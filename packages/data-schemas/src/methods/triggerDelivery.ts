@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { backgroundResultMetadata, MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
-import type { ManualSubscriptionRun } from 'librechat-data-provider';
-import type { FilterQuery, Model, Types } from 'mongoose';
+import type { ManualSubscriptionRun, ScheduleMCPOutcome } from 'librechat-data-provider';
+import type { QueryFilter, Model, Types } from 'mongoose';
 import type {
   AgentBackgroundToolResultReceipt,
   AgentEventActorDetachedAction,
@@ -11,6 +11,8 @@ import type {
   AgentTriggerDeadLetter,
   AgentTriggerDeliveryFailure,
   AgentTriggerHandlingState,
+  AgentTriggerRunStatus,
+  AgentTriggerRunState,
   AgentTriggerDeliveryRecord,
   AgentTriggerDeliveryStatusRecord,
   AgentTriggerOrderingBlock,
@@ -34,10 +36,15 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
 } from '~/types/triggerDelivery';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { activeExpirationFilter } from '~/utils/retention';
@@ -99,7 +106,7 @@ const DEAD_SCOPE = {
       capabilityStatus: 'dead',
     },
   ],
-};
+} satisfies QueryFilter<IAgentTriggerDelivery>;
 /** Detached actions whose outcome a later write on the delivery still has to record. */
 const OPEN_DETACHED_ACTIONS: AgentEventActorDetachedAction['status'][] = [
   'reserved',
@@ -159,7 +166,7 @@ const stagingDeliveryScope = {
     { status: { $in: ['staging', 'capability_staging', 'joining'] } },
     { capabilityStatus: 'publishing' },
   ],
-};
+} satisfies QueryFilter<IAgentTriggerDelivery>;
 const capabilityStatusProjection = {
   publishing: 'capability_staging',
   pending: 'capability_pending',
@@ -320,6 +327,38 @@ export interface SettleAgentTriggerHandlingOutcomeInput {
   settledAt: Date;
   error?: string;
   action?: AgentTriggerHandlingState['action'];
+}
+
+/** How the run a delivery started stands now, as the run reports it. */
+export interface RecordAgentTriggerRunInput {
+  /** A delivery starts at most one run, which every later turn of it continues. */
+  deliveryKey: string;
+  status: AgentTriggerRunStatus;
+  reason?: string;
+  at: Date;
+  /**
+   * The run as its turn knows it. A turn can end before the queue records the run it admitted:
+   * with these, its report starts the record, and the admission that follows keeps it.
+   */
+  conversationId?: string;
+  generationCreatedAt?: number;
+  /**
+   * The resumes the reporting turn follows, 0 for the first. A pause is written only while
+   * the run is on that turn: one reported late, after its run was resumed, is not.
+   */
+  turn?: number;
+  /**
+   * The MCP servers the reporting turn went without, or was refused for: written with the
+   * status, and an empty list clears what an earlier turn left. Omitted by a report that
+   * does not know (the sweep), which leaves the record's list as it is.
+   */
+  mcp?: ScheduleMCPOutcome[];
+}
+
+/** A run still open on its delivery, for the sweep that finishes runs nobody else will. */
+export interface OpenAgentTriggerRun {
+  deliveryKey: string;
+  run: AgentTriggerRunState;
 }
 
 export interface SettleAgentEventActorReceiptInput {
@@ -490,10 +529,31 @@ export interface AgentTriggerDeliveryMethods {
       result: unknown;
       settledAt: Date;
       handling?: AgentTriggerHandlingState;
+      run?: AgentTriggerRunState;
       awaitTerminalHandling?: true;
     },
     recovery?: { required: boolean },
   ) => Promise<boolean>;
+  /**
+   * Records where the run a delivery started stands. An open run may pause, resume or end;
+   * an ended one is never changed. `true` when written, or when it already stood so.
+   */
+  recordAgentTriggerRun: (input: RecordAgentTriggerRunInput) => Promise<boolean>;
+  /**
+   * Records an open run as resumed and running again, on its next turn. Answers the turn,
+   * which the resumed turn reports with, or nothing when the run is not open.
+   */
+  resumeAgentTriggerRun: (deliveryKey: string) => Promise<number | undefined>;
+  /** Open runs not looked at since `before`, oldest first. */
+  listOpenAgentTriggerRuns: (before: Date, limit: number) => Promise<OpenAgentTriggerRun[]>;
+  /** Marks an open run as looked at, so the next pass reaches the others first. */
+  touchAgentTriggerRun: (deliveryKey: string, at: Date) => Promise<void>;
+  settleManualSubscriptionCap: (scope: {
+    deliveryKey: string;
+    subscription: string;
+    owner: string;
+    tenantId: string | null;
+  }) => Promise<boolean>;
   retireAgentTriggerDelivery: (
     input: {
       deliveryKey: string;
@@ -747,7 +807,7 @@ type DeadLetterRow = Pick<
 };
 
 /** Rows of one tenant partition: the tenant's own, or the tenantless ones when none is named. */
-function tenantPartition(tenantId: string | undefined): FilterQuery<IAgentTriggerDelivery> {
+function tenantPartition(tenantId: string | undefined): QueryFilter<IAgentTriggerDelivery> {
   if (typeof tenantId === 'string' && tenantId.trim().length > 0) {
     return { tenantId };
   }
@@ -755,7 +815,7 @@ function tenantPartition(tenantId: string | undefined): FilterQuery<IAgentTrigge
 }
 
 /** Dead roots of one tenant partition. A batch member is reached through its root. */
-function deadLetterFilter(tenantId: string | undefined): FilterQuery<IAgentTriggerDelivery> {
+function deadLetterFilter(tenantId: string | undefined): QueryFilter<IAgentTriggerDelivery> {
   return { $and: [DEAD_SCOPE, tenantPartition(tenantId)], batchRootId: { $exists: false } };
 }
 
@@ -1565,10 +1625,15 @@ export function createAgentTriggerDeliveryMethods(
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1 &&
       input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1 &&
-      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2 &&
+      input.requiredWorkerCapability !== AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1
     ) {
       throw new TypeError('Agent trigger delivery requires an unsupported worker capability');
     }
@@ -1943,7 +2008,7 @@ export function createAgentTriggerDeliveryMethods(
     if (workerCapabilities.some((value) => value.length === 0 || value.length > 128)) {
       throw new TypeError('Agent trigger worker capability is invalid');
     }
-    const capabilityConditions =
+    const capabilityConditions: QueryFilter<IAgentTriggerDelivery>[] =
       workerCapabilities.length === 0
         ? []
         : [
@@ -1980,7 +2045,7 @@ export function createAgentTriggerDeliveryMethods(
               availableAt: { $lte: input.now },
             },
           ];
-    const claimableFilter: FilterQuery<IAgentTriggerDelivery> = {
+    const claimableFilter: QueryFilter<IAgentTriggerDelivery> = {
       $or: [
         {
           requiredWorkerCapability: { $exists: false },
@@ -2433,7 +2498,7 @@ export function createAgentTriggerDeliveryMethods(
   });
 
   const legacyCapabilityFence = (input: AgentTriggerDeliveryFence) => ({
-    status: 'capability_leased',
+    status: 'capability_leased' as const,
     requiredWorkerCapability: { $exists: true },
     leaseBy: input.workerId,
     claimToken: input.claimToken,
@@ -2560,6 +2625,7 @@ export function createAgentTriggerDeliveryMethods(
       result: unknown;
       settledAt: Date;
       handling?: AgentTriggerHandlingState;
+      run?: AgentTriggerRunState;
       awaitTerminalHandling?: true;
     },
     recovery?: { required: boolean },
@@ -2632,6 +2698,13 @@ export function createAgentTriggerDeliveryMethods(
     if (completed?._id == null) {
       return false;
     }
+    // The run's own report may have reached the delivery first; it says more than "running".
+    if (input.run != null) {
+      await Delivery().updateOne(
+        { _id: completed._id, run: { $exists: false } },
+        { $set: { run: input.run } },
+      );
+    }
 
     try {
       await settleBatchMembers(completed, {
@@ -2652,6 +2725,148 @@ export function createAgentTriggerDeliveryMethods(
       });
     }
     return true;
+  }
+
+  async function recordAgentTriggerRun(input: RecordAgentTriggerRunInput): Promise<boolean> {
+    const open = input.status === 'running' || input.status === 'paused';
+    const reason = open ? undefined : input.reason;
+    const mcp = input.mcp != null && input.mcp.length > 0 ? input.mcp : undefined;
+    const clearMCP = input.mcp != null && mcp == null;
+    // A pause stands only on the turn that paused: a later resume moved the run past it.
+    let fence: Record<string, unknown> = {};
+    if (input.status === 'paused' && input.turn != null)
+      fence = { 'run.turn': input.turn > 0 ? input.turn : { $in: [null, 0] } };
+    const advance = async (): Promise<boolean> => {
+      const written = await Delivery().updateOne(
+        {
+          deliveryKey: input.deliveryKey,
+          'run.status': { $in: ['running', 'paused'] },
+          ...fence,
+        },
+        {
+          $set: {
+            'run.status': input.status,
+            ...(reason != null && { 'run.reason': reason }),
+            ...(mcp != null && { 'run.mcp': mcp }),
+            ...(!open && { 'run.endedAt': input.at }),
+          },
+          $unset: {
+            'run.checkedAt': 1,
+            ...(reason == null && { 'run.reason': 1 }),
+            ...(clearMCP && { 'run.mcp': 1 }),
+          },
+        },
+      );
+      return written.matchedCount > 0;
+    };
+    if (await advance()) return true;
+    if (input.conversationId) {
+      // Reported before its admission was recorded: the report starts the run's record.
+      const first: AgentTriggerRunState = {
+        status: input.status,
+        ...(reason != null && { reason }),
+        conversationId: input.conversationId,
+        ...(input.generationCreatedAt != null && {
+          generationCreatedAt: input.generationCreatedAt,
+        }),
+        startedAt: input.at,
+        ...(!open && { endedAt: input.at }),
+        ...(mcp != null && { mcp }),
+      };
+      const started = await Delivery().updateOne(
+        {
+          deliveryKey: input.deliveryKey,
+          'envelope.event.source.type': 'remote_api_key',
+          run: { $exists: false },
+        },
+        { $set: { run: first } },
+      );
+      if (started.matchedCount > 0) return true;
+      // The admission was recorded between the two writes: the run it opened takes the report.
+      if (await advance()) return true;
+    }
+    // Already ended, by this outcome replayed or by another: an ended run stays as it ended.
+    const current = await Delivery()
+      .findOne({ deliveryKey: input.deliveryKey })
+      .select('run.status')
+      .lean<Pick<IAgentTriggerDelivery, 'run'>>();
+    return current?.run?.status === input.status;
+  }
+
+  async function listOpenAgentTriggerRuns(
+    before: Date,
+    limit: number,
+  ): Promise<OpenAgentTriggerRun[]> {
+    const rows = await Delivery()
+      .find({ 'run.status': { $in: ['running', 'paused'] }, updatedAt: { $lt: before } })
+      .sort({ updatedAt: 1 })
+      .limit(limit)
+      .select('-_id deliveryKey run')
+      .lean<Array<Pick<IAgentTriggerDelivery, 'deliveryKey' | 'run'>>>();
+    return rows.flatMap(({ deliveryKey, run }) => (run == null ? [] : [{ deliveryKey, run }]));
+  }
+
+  async function resumeAgentTriggerRun(deliveryKey: string): Promise<number | undefined> {
+    const resumed = await Delivery()
+      .findOneAndUpdate(
+        { deliveryKey, 'run.status': { $in: ['running', 'paused'] } },
+        {
+          $set: { 'run.status': 'running' },
+          $unset: { 'run.checkedAt': 1, 'run.reason': 1 },
+          $inc: { 'run.turn': 1 },
+        },
+        { new: true, projection: { 'run.turn': 1 } },
+      )
+      .lean<Pick<IAgentTriggerDelivery, 'run'>>();
+    return resumed?.run?.turn;
+  }
+
+  async function touchAgentTriggerRun(deliveryKey: string, at: Date): Promise<void> {
+    await Delivery().updateOne(
+      { deliveryKey, 'run.status': { $in: ['running', 'paused'] } },
+      { $set: { 'run.checkedAt': at } },
+    );
+  }
+
+  /** Projects the run's cap outcome without changing the transport lifecycle or its fences. */
+  async function settleManualSubscriptionCap({
+    deliveryKey,
+    subscription,
+    owner,
+    tenantId,
+  }: Parameters<AgentTriggerDeliveryMethods['settleManualSubscriptionCap']>[0]): Promise<boolean> {
+    const scope = {
+      deliveryKey,
+      user: owner,
+      tenantId,
+      requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
+      'envelope.mode': 'fire',
+      'envelope.event.type': MANUAL_SUBSCRIPTION_EVENT,
+      'envelope.event.source.type': 'subscription',
+      'envelope.event.source.id': subscription,
+    };
+    // A retry can acknowledge the same generation without proving admission.
+    const provisional = {
+      status: 'succeeded',
+      'result.mode': 'fire',
+      'result.status': { $in: ['started', 'resumed', 'settled'] },
+    } satisfies QueryFilter<IAgentTriggerDelivery>;
+    return runAsSystem(async () => {
+      const updated = await Delivery().updateOne(
+        { ...scope, ...provisional },
+        { $set: { result: { mode: 'fire', status: 'skipped_cap' } } },
+        { timestamps: false },
+      );
+      if (updated.matchedCount === 1) return true;
+      // When the run row wins the race, leave bookkeeping open for the existing sweep.
+      const unsettled = await Delivery()
+        .exists({
+          ...scope,
+          $or: [{ status: { $in: UNDELIVERED_STATUSES } }, provisional],
+        })
+        .read('primary');
+      return unsettled == null;
+    });
   }
 
   /** Retires an internally pre-admitted delivery when its producer can prove
@@ -2690,7 +2905,7 @@ export function createAgentTriggerDeliveryMethods(
       backgroundToolCompletionRetired: true,
       reason: input.reason.slice(0, MAX_ERROR_MESSAGE_LENGTH),
     };
-    const statusFence = (() => {
+    const statusFence = ((): QueryFilter<IAgentTriggerDelivery> => {
       if (input.onlyIfDead === true) {
         return {
           $or: [
@@ -2933,7 +3148,7 @@ export function createAgentTriggerDeliveryMethods(
       /** Legacy rows keep results only on the parent message. */
       requiredWorkerCapability: { $in: BACKGROUND_RECEIPT_CAPABILITIES },
     };
-    const read = (filter: FilterQuery<IAgentTriggerDelivery>) =>
+    const read = (filter: QueryFilter<IAgentTriggerDelivery>) =>
       Delivery()
         .find({ ...scope, ...filter })
         .select(
@@ -4361,7 +4576,7 @@ export function createAgentTriggerDeliveryMethods(
           'handling.generationCreatedAt': input.generationCreatedAt,
         },
       ],
-    };
+    } satisfies QueryFilter<IAgentTriggerDelivery>;
     const reserved = await Delivery()
       .findOneAndUpdate(
         {
@@ -5084,7 +5299,7 @@ export function createAgentTriggerDeliveryMethods(
   ): Promise<AgentTriggerDeliveryStatusRecord | null> {
     const tenantScope =
       tenantId == null ? { tenantId: null } : { $or: [{ tenantId: null }, { tenantId }] };
-    let delivery = await Delivery()
+    const found = await Delivery()
       .findOne({
         deliveryKey,
         user,
@@ -5093,44 +5308,52 @@ export function createAgentTriggerDeliveryMethods(
         ...tenantScope,
       })
       .select(
-        '-_id deliveryKey status attempts availableAt createdAt settledAt result lastError handling',
+        '-_id deliveryKey status attempts availableAt createdAt settledAt result lastError handling run batchRootId',
       )
-      .lean<AgentTriggerDeliveryStatusRecord>();
-    if (delivery != null && delivery.status === 'batched') {
-      const member = await Delivery()
-        .findOne({ deliveryKey, user, ...tenantScope })
-        .select('batchRootId')
-        .lean<Pick<IAgentTriggerDelivery, 'batchRootId'>>();
-      if (member?.batchRootId == null) {
-        return null;
-      }
-      const root = await Delivery()
-        .findOne({
-          _id: member.batchRootId,
-          user,
-          'envelope.event.source.id': sourceKeyId,
-          'envelope.event.source.type': 'remote_api_key',
-          ...tenantScope,
-        })
-        .select('-_id status attempts availableAt settledAt result lastError handling')
-        .lean<
-          Pick<
-            AgentTriggerDeliveryStatusRecord,
-            | 'status'
-            | 'attempts'
-            | 'availableAt'
-            | 'settledAt'
-            | 'result'
-            | 'lastError'
-            | 'handling'
-          >
-        >();
-      if (root == null) {
-        return null;
-      }
-      delivery = { ...delivery, ...root, deliveryKey };
+      .lean<AgentTriggerDeliveryStatusRecord & Pick<IAgentTriggerDelivery, 'batchRootId'>>();
+    if (found == null) {
+      return null;
     }
-    return delivery;
+    const { batchRootId, ...delivery } = found;
+    if (delivery.status === 'batched' && batchRootId == null) {
+      return null;
+    }
+    if (batchRootId == null || (delivery.status !== 'batched' && delivery.run != null)) {
+      return delivery;
+    }
+    const batched = delivery.status === 'batched';
+    // A batch starts one run, recorded on its root: a member reports that run throughout,
+    // and while it waits, the root's progress as its own.
+    const root = await Delivery()
+      .findOne({
+        _id: batchRootId,
+        user,
+        'envelope.event.source.id': sourceKeyId,
+        'envelope.event.source.type': 'remote_api_key',
+        ...tenantScope,
+      })
+      .select(
+        batched
+          ? '-_id status attempts availableAt settledAt result lastError handling run'
+          : '-_id run',
+      )
+      .lean<
+        Pick<
+          AgentTriggerDeliveryStatusRecord,
+          | 'status'
+          | 'attempts'
+          | 'availableAt'
+          | 'settledAt'
+          | 'result'
+          | 'lastError'
+          | 'handling'
+          | 'run'
+        >
+      >();
+    if (batched) {
+      return root == null ? null : { ...delivery, ...root, deliveryKey };
+    }
+    return root?.run != null ? { ...delivery, run: root.run } : delivery;
   }
 
   async function getManualSubscriptionReceipts(
@@ -5476,6 +5699,7 @@ export function createAgentTriggerDeliveryMethods(
             'envelope.event.source.id': 1,
             'envelope.event.occurredAt': 1,
             'envelope.run.metadata.revision': 1,
+            'envelope.event.payload.subscriptionRevision': 1,
           },
         )
         .sort({ 'envelope.event.occurredAt': 1 })
@@ -5483,7 +5707,11 @@ export function createAgentTriggerDeliveryMethods(
           Array<
             Pick<IAgentTriggerDelivery, 'deliveryKey' | 'user' | 'tenantId'> & {
               envelope?: {
-                event?: { source?: { id?: unknown }; occurredAt?: unknown };
+                event?: {
+                  source?: { id?: unknown };
+                  occurredAt?: unknown;
+                  payload?: { subscriptionRevision?: unknown };
+                };
                 run?: { metadata?: { revision?: unknown } };
               };
             }
@@ -5494,7 +5722,8 @@ export function createAgentTriggerDeliveryMethods(
     return rows.flatMap((row): AgentEventItemDelivery[] => {
       const subscription = row.envelope?.event?.source?.id;
       const occurredAt = row.envelope?.event?.occurredAt;
-      const revision = row.envelope?.run?.metadata?.revision;
+      const revision =
+        row.envelope?.run?.metadata?.revision ?? row.envelope?.event?.payload?.subscriptionRevision;
       if (typeof subscription !== 'string' || typeof occurredAt !== 'number') return [];
       return [
         {
@@ -5750,6 +5979,7 @@ export function createAgentTriggerDeliveryMethods(
     beginAgentTriggerDeliveryAttempt,
     deferAgentTriggerDeliveryAttempt,
     completeAgentTriggerDelivery,
+    settleManualSubscriptionCap,
     retireAgentTriggerDelivery,
     renewAgentTriggerDeliveryProducerLease,
     getAgentTriggerDeliveryProducerLease,
@@ -5766,6 +5996,10 @@ export function createAgentTriggerDeliveryMethods(
     getAgentBackgroundToolResultBatch,
     releaseAgentBackgroundToolResultClaims,
     settleAgentTriggerHandlingOutcome,
+    recordAgentTriggerRun,
+    resumeAgentTriggerRun,
+    listOpenAgentTriggerRuns,
+    touchAgentTriggerRun,
     admitAgentEventActorAction,
     releaseAgentEventActorAction,
     getAgentEventActorActionAdmission,

@@ -20,7 +20,6 @@ const TRACKED_RAIL_IDS = [
   'nav-panel-skills',
   'nav-panel-automations',
   'nav-panel-prompts',
-  'nav-panel-memories',
   'nav-panel-bookmarks',
   'nav-panel-parameters',
   'nav-panel-mcp-builder',
@@ -40,6 +39,23 @@ async function installDisplacementObserver(page: Page) {
     (window as unknown as Record<string, unknown>).__sidebarRectHistory = history;
     (window as unknown as Record<string, unknown>).__convoRowShifts = rowShifts;
 
+    /** A rail panel slides in from the inline start when it mounts (`PanelTransition`), and
+     *  the search field and the chat list inside it can mount while it plays. That slide is designed motion with its own
+     *  coverage in `panel-dialog-motion.spec.ts`, not displacement, so its running translation is
+     *  taken back out and only where layout puts an element is recorded. */
+    const enterOffset = (el: Element): { x: number; y: number } => {
+      const panel = el.closest('[data-panel-transition]');
+      if (!panel || panel.getAnimations().length === 0) {
+        return { x: 0, y: 0 };
+      }
+      const transform = getComputedStyle(panel).transform;
+      if (transform === 'none') {
+        return { x: 0, y: 0 };
+      }
+      const matrix = new DOMMatrixReadOnly(transform);
+      return { x: matrix.m41, y: matrix.m42 };
+    };
+
     const sample = () => {
       for (const id of ids) {
         const el = document.querySelector(`[data-testid="${id}"]`);
@@ -50,9 +66,10 @@ async function installDisplacementObserver(page: Page) {
         if (rect.width === 0 && rect.height === 0) {
           continue;
         }
+        const offset = enterOffset(el);
         const next = {
-          x: Math.round(rect.x),
-          y: Math.round(rect.y),
+          x: Math.round(rect.x - offset.x),
+          y: Math.round(rect.y - offset.y),
           w: Math.round(rect.width),
           h: Math.round(rect.height),
         };
@@ -252,7 +269,7 @@ test('desktop rail actions and footer stay anchored across staggered capability 
 
   await page.route('**/api/insights/access', async (route) => {
     await delay(260);
-    await route.fulfill({ json: { access: true } });
+    await route.fulfill({ json: { access: true, scopes: ['agents'] } });
   });
 
   await page.goto('/c/new');

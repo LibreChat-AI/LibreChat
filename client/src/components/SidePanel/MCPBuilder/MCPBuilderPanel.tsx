@@ -12,6 +12,7 @@ import {
   activateCatalog,
 } from '~/hooks';
 import { PanelFooter, PanelContent, PanelHeader } from '~/components/ui';
+import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import MCPServerCardSkeleton from './MCPServerCardSkeleton';
@@ -32,7 +33,8 @@ export default function MCPBuilderPanel() {
    * releases its catalog ahead of the background warmup schedule */
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
   const workspace = useWorkspace();
-  const panelVisible = workspace || (sidebarExpanded && !location.pathname.startsWith('/insights'));
+  const panelVisible =
+    workspace || (sidebarExpanded && !isPagePath(location.pathname, INSIGHTS_PATH));
   useEffect(() => {
     if (panelVisible) {
       activateCatalog('mcpServers');

@@ -763,9 +763,13 @@ describe('auditLog methods', () => {
       const prototype = mongoose.mongo.Collection.prototype;
       const createIndex = prototype.createIndex;
       const collectionName = AuditLog.collection.name;
-      prototype.createIndex = async function (this: mongoose.mongo.Collection, spec, options) {
+      prototype.createIndex = async function (
+        this: mongoose.mongo.Collection,
+        spec,
+        options?: import('mongodb').CreateIndexesOptions,
+      ) {
         if (this.collectionName !== collectionName) {
-          return createIndex.call(this, spec, options);
+          return createIndex.bind(this)(spec, options);
         }
         throw new mongoose.mongo.MongoServerError({
           ok: 0,

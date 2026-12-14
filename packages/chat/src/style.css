@@ -130,87 +130,115 @@
   direction: ltr;
 }
 
+/* The Thinking pill's label slot resizes with the popover it opens: same
+   duration and curve as the opacity leg of `.animate-composer-popover`. */
+.composer-slot-resize {
+  transition: width 190ms cubic-bezier(0.32, 0.72, 0, 1);
+}
+
 /**
- * The thinking-level slider's stops. Position glides strictly via transform so
- * neither fill nor thumb triggers layout or overshoot; both share the curve so
- * the fill's end stays centred under the thumb throughout.
+ * The thinking-level slider's stops. Position and size glide on a spring with a
+ * slight overshoot, so the thumb and the fill settle onto a stop rather than
+ * stopping dead; both share the curve, so the fill's end stays under the thumb
+ * throughout. Custom CSS because the overshoot curve has no theme token.
  */
 .composer-effort-glide {
-  transition-property: transform;
-  transition-duration: 200ms;
-  transition-timing-function: var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  transition-property: left, width, height;
+  transition-duration: 280ms;
+  transition-timing-function: cubic-bezier(0.34, 1.36, 0.64, 1);
 }
 
 /**
- * The held thumb leans toward the pointer via direct inline transforms updated
- * on the leaf inside requestAnimationFrame. Resting scale (28 / 32 = 0.875)
- * keeps the thumb at 28px without animating layout width/height; while held it
- * tracks the pointer with 0ms lag and settles cleanly on release.
+ * The held thumb leaning toward the pointer (set on the track as
+ * `--effort-lean`, stretched along the pull and squashed across it). It tracks
+ * the pointer directly while held and springs back on release.
  */
 .composer-effort-thumb {
-  transform: scale(0.875);
-  transition: transform 200ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  transform: translateX(var(--effort-lean, 0px))
+    scale(var(--effort-stretch, 1), var(--effort-squash, 1));
+  transition: transform 320ms cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .composer-effort-thumb[data-dragging] {
-  transform: scale(1);
-  transition: none;
+  transition-duration: 60ms;
+  transition-timing-function: linear;
 }
 
 /**
- * The fill leaf mirrors the thumb's direct lean transform while held (0ms lag)
- * and settles back onto the active stop on release.
+ * The fill follows the thumb's lean, so pulling toward a higher level stretches
+ * the fill along with the thumb instead of leaving its end behind, uncovered,
+ * as the thumb leans away. Same clocks as the thumb.
  */
 .composer-effort-fill {
-  transform: translate3d(0, 0, 0);
+  width: calc(100% + var(--effort-lean, 0px));
   transition:
-    transform 200ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
+    width 320ms cubic-bezier(0.34, 1.56, 0.64, 1),
     opacity 100ms ease-out;
 }
 .composer-effort-fill[data-dragging] {
   transition:
-    transform 0ms,
+    width 60ms linear,
     opacity 100ms ease-out;
 }
 
 /**
- * The thinking button's label changing level: compositor-only translate and
- * opacity (no filter blur), driven by `data-settled` so rapid stop changes
- * interrupt cleanly without competing keyframes.
+ * The thinking button's label changing level: the old word blurs out in the
+ * direction of the change while the new one arrives from the other side,
+ * overlapping it briefly, like an odometer. `-up` for a higher level.
  */
+@keyframes composer-label-out-up {
+  to {
+    transform: translateY(-70%);
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+@keyframes composer-label-out-down {
+  to {
+    transform: translateY(70%);
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+@keyframes composer-label-in-up {
+  from {
+    transform: translateY(70%);
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+@keyframes composer-label-in-down {
+  from {
+    transform: translateY(-70%);
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+.composer-label-out-up {
+  animation: composer-label-out-up 220ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
+.composer-label-out-down {
+  animation: composer-label-out-down 220ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+}
 .composer-label-in-up {
-  transform: translate3d(0, 4px, 0);
-  opacity: 0;
-  transition:
-    transform 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    opacity 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  animation: composer-label-in-up 280ms cubic-bezier(0.32, 0.72, 0, 1);
 }
 .composer-label-in-down {
-  transform: translate3d(0, -4px, 0);
-  opacity: 0;
-  transition:
-    transform 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    opacity 160ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
+  animation: composer-label-in-down 280ms cubic-bezier(0.32, 0.72, 0, 1);
 }
-.composer-label-in-up[data-settled],
-.composer-label-in-down[data-settled] {
-  transform: translate3d(0, 0, 0);
-  opacity: 1;
-}
-.composer-label-out-up,
-.composer-label-out-down {
-  transform: translate3d(0, 0, 0);
-  opacity: 1;
-  transition:
-    transform 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1)),
-    opacity 120ms var(--ease-out, cubic-bezier(0.23, 1, 0.32, 1));
-}
-.composer-label-out-up[data-settled] {
-  transform: translate3d(0, -4px, 0);
-  opacity: 0;
-}
-.composer-label-out-down[data-settled] {
-  transform: translate3d(0, 4px, 0);
-  opacity: 0;
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-slot-resize,
+  .composer-effort-glide,
+  .composer-effort-thumb,
+  .composer-effort-fill {
+    transition-duration: 1ms;
+  }
+  .composer-label-out-up,
+  .composer-label-out-down,
+  .composer-label-in-up,
+  .composer-label-in-down {
+    animation-duration: 1ms;
+  }
 }
 
 /**
@@ -239,26 +267,6 @@
 @media (any-pointer: coarse) {
   [data-composer-field-placeholder] {
     font-size: max(16px, var(--markdown-font-size, var(--font-size-base, 1rem)));
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .composer-effort-glide,
-  .composer-effort-thumb,
-  .composer-effort-fill {
-    transition-duration: 1ms;
-  }
-  .composer-label-in-up,
-  .composer-label-in-down {
-    transform: none;
-    opacity: 1;
-    transition: none;
-  }
-  .composer-label-out-up,
-  .composer-label-out-down {
-    transform: none;
-    opacity: 0;
-    transition: none;
   }
 }
 

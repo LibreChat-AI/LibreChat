@@ -78,6 +78,7 @@ jest.mock('~/hooks', () => ({
   },
   useAuthContext: () => mockUseAuthContext(),
   useHasAccess: () => mockUseHasAccess(),
+  useShareScopes: () => ({ canShare: mockUseHasAccess() }),
   useResourcePermissions: () => mockUseResourcePermissions(),
 }));
 

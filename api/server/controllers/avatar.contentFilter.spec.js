@@ -22,7 +22,6 @@ jest.mock('~/models', () => ({
   updateAgent: jest.fn(),
   deleteFileByFilter: jest.fn(),
   updateAssistantDoc: jest.fn(),
-  getAssistants: jest.fn(),
 }));
 jest.mock('~/server/services/Files/strategies', () => ({
   getStrategyFunctions: jest.fn(),
@@ -32,7 +31,6 @@ jest.mock('~/server/services/Files/images/avatar', () => ({
 }));
 jest.mock('~/server/services/Files/process', () => ({
   filterFile: jest.fn(),
-  uploadImageBuffer: jest.fn(),
 }));
 jest.mock('~/server/services/PermissionService', () => ({
   findPubliclyAccessibleResources: jest.fn(),
@@ -58,13 +56,8 @@ jest.mock('~/config', () => ({
 jest.mock('~/cache', () => ({
   getLogStores: jest.fn(),
 }));
-jest.mock('~/server/middleware/assistants/validateAuthor', () => jest.fn());
 jest.mock('~/server/services/ActionService', () => ({
   deleteAssistantActions: jest.fn(),
-}));
-jest.mock('./assistants/helpers', () => ({
-  getOpenAIClient: jest.fn(),
-  fetchAssistants: jest.fn(),
 }));
 
 const fs = require('fs').promises;
@@ -76,10 +69,8 @@ const {
   getBlockedUninspectableFileField,
 } = require('@librechat/api');
 const db = require('~/models');
-const { filterFile, uploadImageBuffer } = require('~/server/services/Files/process');
-const { getOpenAIClient } = require('./assistants/helpers');
+const { filterFile } = require('~/server/services/Files/process');
 const { uploadAgentAvatar } = require('./agents/v1');
-const { uploadAssistantAvatar } = require('./assistants/v1');
 
 describe('entity avatar filename content filtering', () => {
   let readFileSpy;
@@ -191,47 +182,6 @@ describe('entity avatar filename content filtering', () => {
     expect(res.status).toHaveBeenCalledWith(400);
     expect(db.getAgent).not.toHaveBeenCalled();
     expect(readFileSpy).not.toHaveBeenCalled();
-    expect(unlinkSpy).toHaveBeenCalledWith('/tmp/avatar.png');
-  });
-
-  it('blocks an assistant avatar filename before provider or storage work', async () => {
-    const req = createRequest({ assistant_id: 'assistant-1' });
-    const res = createResponse();
-
-    await uploadAssistantAvatar(req, res);
-
-    expect(filterFile).toHaveBeenCalledWith({
-      req,
-      file: req.file,
-      image: true,
-      isAvatar: true,
-    });
-    expect(extractFileContent).toHaveBeenCalledWith({ name: 'avatar.png' });
-    expect(inspectContent).toHaveBeenCalledWith([{ name: 'avatar.png' }], { filters });
-    expect(contentFilterBlockResponse).toHaveBeenCalledWith(finding);
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect(getOpenAIClient).not.toHaveBeenCalled();
-    expect(readFileSpy).not.toHaveBeenCalled();
-    expect(uploadImageBuffer).not.toHaveBeenCalled();
-    expect(unlinkSpy).toHaveBeenCalledWith('/tmp/avatar.png');
-  });
-
-  it('blocks uninspectable assistant avatar content before provider or storage work', async () => {
-    inspectContent.mockReturnValueOnce(null);
-    getBlockedUninspectableFileField.mockReturnValueOnce('content');
-    const req = createRequest({ assistant_id: 'assistant-1' }, opaqueContentFilters);
-    const res = createResponse();
-
-    await uploadAssistantAvatar(req, res);
-
-    expect(getBlockedUninspectableFileField).toHaveBeenCalledWith(opaqueContentFilters, [
-      'content',
-    ]);
-    expect(contentFilterUninspectableResponse).toHaveBeenCalledWith('content');
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect(getOpenAIClient).not.toHaveBeenCalled();
-    expect(readFileSpy).not.toHaveBeenCalled();
-    expect(uploadImageBuffer).not.toHaveBeenCalled();
     expect(unlinkSpy).toHaveBeenCalledWith('/tmp/avatar.png');
   });
 });

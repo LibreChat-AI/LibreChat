@@ -7,6 +7,7 @@ import {
   KnownEndpoints,
   EModelEndpoint,
   defaultModels,
+  initialModelsConfig,
   MAX_MODEL_FETCH_TIMEOUT_MS,
   DEFAULT_MODEL_FETCH_TIMEOUT_MS,
 } from 'librechat-data-provider';
@@ -440,8 +441,6 @@ export interface GetOpenAIModelsOptions extends CatalogDiscoveryOptions {
   user?: string;
   /** Whether to fetch from Azure */
   azure?: boolean;
-  /** Whether to fetch models for the Assistants endpoint */
-  assistants?: boolean;
   /** OpenAI API key (if not using environment variable) */
   openAIApiKey?: string;
   getUserConnection?: () => Promise<{ apiKey?: string; baseURL?: string }>;
@@ -476,11 +475,9 @@ export async function fetchOpenAIModels(
   const apiKey = resolveOpenAIApiKey(opts);
   const openaiBaseURL = 'https://api.openai.com/v1';
   let baseURL = openaiBaseURL;
-  let reverseProxyUrl = opts.userBaseURL ?? process.env.OPENAI_REVERSE_PROXY;
+  const reverseProxyUrl = opts.userBaseURL ?? process.env.OPENAI_REVERSE_PROXY;
 
-  if (opts.assistants && process.env.ASSISTANTS_BASE_URL) {
-    reverseProxyUrl = process.env.ASSISTANTS_BASE_URL;
-  } else if (opts.azure) {
+  if (opts.azure) {
     if (opts.strictDiscovery) {
       throw new Error('Azure model catalog unavailable');
     }
@@ -538,31 +535,17 @@ export async function getOpenAIModels(opts: GetOpenAIModelsOptions = {}): Promis
   if (opts.configuredModels) {
     return opts.configuredModels;
   }
-  let models = defaultModels[EModelEndpoint.openAI];
-
-  if (opts.assistants) {
-    models = defaultModels[EModelEndpoint.assistants];
-  } else if (opts.azure) {
-    models = defaultModels[EModelEndpoint.azureAssistants];
-  }
-
-  let key: string;
-  if (opts.assistants) {
-    key = 'ASSISTANTS_MODELS';
-  } else if (opts.azure) {
-    key = 'AZURE_OPENAI_MODELS';
-  } else {
-    key = 'OPENAI_MODELS';
-  }
-
+  const models = opts.azure
+    ? initialModelsConfig[EModelEndpoint.azureOpenAI]
+    : defaultModels[EModelEndpoint.openAI];
+  const key = opts.azure ? 'AZURE_OPENAI_MODELS' : 'OPENAI_MODELS';
   if (process.env[key]) {
     return splitAndTrim(process.env[key]);
   }
 
   const userProvidesKey = isUserProvided(resolveOpenAIApiKey(opts));
   if (!opts.strictDiscovery && userProvidesKey) return models;
-  const userProvidesURL =
-    !opts.assistants && !opts.azure && isUserProvided(process.env.OPENAI_REVERSE_PROXY);
+  const userProvidesURL = !opts.azure && isUserProvided(process.env.OPENAI_REVERSE_PROXY);
   if (opts.strictDiscovery && (userProvidesKey || userProvidesURL)) {
     const connection = await opts.getUserConnection?.();
     const openAIApiKey = connection?.apiKey;

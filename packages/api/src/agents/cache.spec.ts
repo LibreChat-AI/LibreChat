@@ -136,6 +136,7 @@ describe.each([false, true])('SDK cache accounting (streaming=%s)', (streaming) 
       expect(insertMany).toHaveBeenCalledTimes(1);
       expect(insertMany).toHaveBeenCalledWith([
         expect.objectContaining({ rawAmount: -input, writeTokens: -write, tokenValue: -debit }),
+        expect.objectContaining({ tokenType: 'completion', rawAmount: 0 }),
       ]);
       expect(updateBalance).toHaveBeenCalledTimes(1);
       expect(updateBalance).toHaveBeenCalledWith(
@@ -202,4 +203,63 @@ it('preserves SDK-normalized twelve-hour usage without raw response metadata', (
   };
   expect(getModelEndUsage({ usage_metadata })).toBe(usage_metadata);
   expect(computeUsageCostUSD(usage_metadata, pricing)).toBe(0.5);
+});
+
+it('bills the cache writes of a streamed Chat Completions response', async () => {
+  const chunk = { id: 'chatcmpl_cache', object: 'chat.completion.chunk', created: 1, model };
+  const events = [
+    { ...chunk, choices: [{ index: 0, delta: { role: 'assistant', content: 'ok' } }] },
+    { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] },
+    {
+      ...chunk,
+      choices: [],
+      usage: {
+        prompt_tokens: 1000,
+        completion_tokens: 50,
+        total_tokens: 1050,
+        prompt_tokens_details: { cached_tokens: 600, cache_write_tokens: 300 },
+      },
+    },
+  ];
+  const fetch: NonNullable<NonNullable<OpenAIConfiguration>['fetch']> = async () =>
+    new Response(
+      [...events.map((event) => JSON.stringify(event)), '[DONE]']
+        .map((data) => `data: ${data}\n\n`)
+        .join(''),
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    );
+  const llm = initializeModel({
+    provider: Providers.OPENAI,
+    clientOptions: { model, apiKey: 'test-key', streaming: true, configuration: { fetch } },
+  });
+
+  const usage = getModelEndUsage(await llm.invoke('Verify the patch.'));
+  expect(usage?.input_token_details).toMatchObject({ cache_read: 600, cache_creation: 300 });
+
+  const insertMany = jest.fn().mockResolvedValue(undefined);
+  await recordCollectedUsage(
+    {
+      spendTokens: jest.fn(),
+      spendStructuredTokens: jest.fn(),
+      pricing,
+      bulkWriteOps: { insertMany, updateBalance: jest.fn().mockResolvedValue(undefined) },
+    },
+    {
+      user: 'cache-user',
+      conversationId: 'cache-conversation',
+      model,
+      balance: { enabled: true },
+      collectedUsage: [{ ...usage, model, provider: Providers.OPENAI }],
+    },
+  );
+  expect(insertMany).toHaveBeenCalledWith(
+    expect.arrayContaining([
+      expect.objectContaining({
+        tokenType: 'prompt',
+        rawAmount: -1000,
+        readTokens: -600,
+        writeTokens: -300,
+      }),
+    ]),
+  );
 });

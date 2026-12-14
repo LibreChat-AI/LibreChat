@@ -1,11 +1,6 @@
+import { useMemo } from 'react';
 import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
-import {
-  useQuery,
-  useQueries,
-  useMutation,
-  useQueryClient,
-  useInfiniteQuery,
-} from '@tanstack/react-query';
+import { useQuery, useMutation, useQueryClient, useInfiniteQuery } from '@tanstack/react-query';
 import type {
   SubscriptionTestResult,
   EventActivityPage,
@@ -23,6 +18,7 @@ import type {
   ConnectionUsage,
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
+  SubscriptionGrantStates,
   SubscriptionsResponse,
   SubscriptionActors,
   ConnectionChoice,
@@ -286,6 +282,8 @@ export function useEventSubscriptionMutations(agentId?: string) {
     });
     // An edit can leave a grant behind, so every grant this agent's subscriptions hold is read again.
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant]);
+    // And so is the list's read of every grant's state, which a new or deleted one changes too.
+    void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrants]);
     // Whether a watch is live or paused follows its subscription, so every conversation's list is read again.
     void queryClient.invalidateQueries([QueryKeys.agentEventWatches]);
     // An edit can end a run that was waiting, so the cards' last-run lines are read again.
@@ -319,38 +317,30 @@ export function useEventGrant(id: string, enabled = true) {
   );
 }
 
-/** Reads every listed subscription's grant state in parallel so lists can group attention items before rendering. */
-export function useEventGrants(
-  ids: readonly string[],
-  enabled = true,
-): Map<string, RunGrantView['state']> {
-  const results = useQueries({
-    queries: enabled
-      ? ids.map((id) => ({
-          queryKey: [QueryKeys.agentEventSubscriptionGrant, id],
-          queryFn: () => dataService.getAgentEventSubscriptionGrant(id),
-          retry: false,
-          refetchOnWindowFocus: true,
-        }))
-      : [],
-  });
-  const states = new Map<string, RunGrantView['state']>();
-  if (!enabled) {
-    return states;
-  }
-  ids.forEach((id, index) => {
-    const state = results[index]?.data?.state;
-    if (state != null) {
-      states.set(id, state);
-    }
-  });
-  return states;
+/**
+ * The state of the grant every subscription the caller owns holds, by subscription id, read in
+ * one request so a list can group the ones that need attention before it renders. Empty while
+ * disabled, loading or failed; a subscription whose grant could not be read is absent.
+ */
+export function useEventGrantStates(enabled = true): Map<string, RunGrantView['state']> {
+  const query = useQuery<SubscriptionGrantStates>(
+    [QueryKeys.agentEventSubscriptionGrants],
+    () => dataService.getAgentEventSubscriptionGrants(),
+    { enabled, retry: false, refetchOnWindowFocus: true },
+  );
+  const states = query.data?.states;
+  return useMemo(
+    () => new Map(enabled && states != null ? Object.entries(states) : []),
+    [enabled, states],
+  );
 }
 
 export function useEventGrantMutations(id: string) {
   const queryClient = useQueryClient();
   const refresh = () => {
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrant, id]);
+    // The list's attention badges read every grant's state together.
+    void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionGrants]);
     // Tool access given or taken back decides how a waiting or later run ends.
     void queryClient.invalidateQueries([QueryKeys.agentEventSubscriptionRuns, id]);
   };

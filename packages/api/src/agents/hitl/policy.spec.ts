@@ -592,6 +592,7 @@ describe('toClientPendingAction', () => {
       requestFingerprintV2: 'fp-v2-hash',
       resumeContext: {
         endpoint: 'agents',
+        agent_id: 'agent-1',
         model_parameters: { temperature: 0.5 },
       },
       codeExecutionBinding: {
@@ -604,6 +605,7 @@ describe('toClientPendingAction', () => {
     const clientSafe = toClientPendingAction(full);
     expect(clientSafe).toBeDefined();
     expect(clientSafe?.resumeContext).toBeUndefined();
+    expect(clientSafe?.resumeAgentId).toBe('agent-1');
     expect(clientSafe?.requestFingerprint).toBeUndefined();
     expect(clientSafe?.requestFingerprintV2).toBeUndefined();
     expect(clientSafe?.codeExecutionBinding).toBeUndefined();

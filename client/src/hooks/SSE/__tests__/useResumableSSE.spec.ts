@@ -23,7 +23,12 @@ import {
   pendingUsageFamily,
   removeUsageAtoms,
 } from '~/components/Chat/Input/TokenUsage/store';
-import { applyDraftApproval, mergeDraftApproval, pickDraftApproval } from '~/utils/draftApproval';
+import {
+  applyDraftApproval,
+  mergeDraftApproval,
+  pickDraftApproval,
+  recordSavedApproval,
+} from '~/utils/draftApproval';
 import { registerComposerDraft, captureComposerDraft, bindComposerLaunch } from '~/utils/drafts';
 
 type SSEEventListener = (e: Partial<MessageEvent> & { responseCode?: number }) => void;
@@ -245,9 +250,7 @@ jest.mock('@librechat/chat/react', () => ({
     attachmentHandler: jest.fn(),
     stepHandler: mockStepHandler,
     titleHandler: mockTitleHandler,
-    contentHandler: mockContentHandler,
     syncHandler: mockSyncHandler,
-    resetContentHandler: jest.fn(),
     syncStepMessage: jest.fn(),
     prunePtcTraces: jest.fn(),
     clearStepMaps: mockClearStepMaps,
@@ -282,7 +285,6 @@ const mockFinalHandler = jest.fn();
 const mockCreatedHandler = jest.fn();
 const mockStepHandler = jest.fn();
 const mockTitleHandler = jest.fn();
-const mockContentHandler = jest.fn();
 const mockSyncHandler = jest.fn();
 const mockSetIsSubmitting = jest.fn();
 const mockClearStepMaps = jest.fn();
@@ -6302,4 +6304,23 @@ describe('selectLocalSteersForQueue', () => {
       ]);
     });
   });
+});
+
+test('a saved chat keeps its explicit approval mode through a stale parent refetch', () => {
+  const queryClient = new QueryClient();
+  const saved = {
+    conversationId: CONV_ID,
+    codeApprovalMode: 'fullAccess',
+    lastResponseMessageId: 'previous-reply',
+  } as TConversation;
+
+  recordSavedApproval(queryClient, CONV_ID, 'ask');
+  expect(mergeDraftApproval(queryClient, saved, true).codeApprovalMode).toBe('ask');
+  expect(
+    mergeDraftApproval(queryClient, { ...saved, lastResponseMessageId: 'later-reply' }, true)
+      .codeApprovalMode,
+  ).toBe('ask');
+  const committed = { ...saved, codeApprovalMode: 'ask' as const };
+  expect(mergeDraftApproval(queryClient, committed, true)).toBe(committed);
+  expect(mergeDraftApproval(queryClient, saved, true)).toBe(saved);
 });

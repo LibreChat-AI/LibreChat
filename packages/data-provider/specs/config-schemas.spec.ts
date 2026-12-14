@@ -1965,6 +1965,24 @@ describe('interfaceSchema', () => {
   });
 });
 
+describe('summarization compaction policy', () => {
+  it.each([
+    { threshold: 0.85 },
+    { threshold: 1 },
+    { threshold: false },
+    { overflowRecovery: false },
+  ])('accepts %j', (compaction) => {
+    expect(summarizationConfigSchema.safeParse({ compaction }).success).toBe(true);
+  });
+
+  it.each([{ threshold: 0 }, { threshold: 1.5 }, { threshold: true }, { overflowRecovery: 'no' }])(
+    'rejects %j',
+    (compaction) => {
+      expect(summarizationConfigSchema.safeParse({ compaction }).success).toBe(false);
+    },
+  );
+});
+
 describe('summarizationTriggerSchema', () => {
   it.each([
     ['token_ratio', 0.8],
@@ -2538,6 +2556,37 @@ describe('configSchema langfuse', () => {
       expect(result.data.langfuse?.privacy?.redactionText).toBe('[private]');
     }
   });
+
+  it('accepts the protected trace modes and leaves the mode unset by default', () => {
+    const parse = (protectedTraces?: object) =>
+      configSchema.safeParse({ version: '1.3.7', langfuse: { protectedTraces } });
+
+    for (const mode of ['masked', 'tenant', 'off']) {
+      expect(parse({ mode }).success).toBe(true);
+    }
+    const limits = parse({ maxCharacters: 262_144, maxSpanCharacters: 16_777_216 });
+    expect(limits.success).toBe(true);
+    if (limits.success) {
+      expect(limits.data.langfuse?.protectedTraces).toEqual({
+        maxCharacters: 262_144,
+        maxSpanCharacters: 16_777_216,
+      });
+    }
+    expect(parse({}).success).toBe(true);
+  });
+
+  it.each([
+    ['an unknown mode', { mode: 'full' }],
+    ['an unknown field', { mode: 'masked', central: false }],
+    ['a value limit above the maximum', { maxCharacters: 262_145 }],
+    ['a value limit of zero', { maxCharacters: 0 }],
+    ['a fractional value limit', { maxCharacters: 1.5 }],
+    ['a span limit above the maximum', { maxSpanCharacters: 16_777_217 }],
+  ])('rejects protected traces with %s', (_name, protectedTraces) => {
+    expect(
+      configSchema.safeParse({ version: '1.3.7', langfuse: { protectedTraces } }).success,
+    ).toBe(false);
+  });
 });
 
 describe('interface.traceViewer', () => {
@@ -2768,4 +2817,23 @@ describe('librechat.example.yaml Groq configuration', () => {
       expect(defaults).toContain(spec.preset.model);
     }
   });
+});
+
+describe('interface.logo', () => {
+  it('accepts http(s) URLs and app-relative paths', () => {
+    const logo = {
+      url: 'https://cdn.example.com/logo.svg',
+      darkUrl: '/assets/logo-dark.svg',
+      iconUrl: 'assets/icon.png',
+    };
+
+    expect(interfaceSchema.parse({ logo }).logo).toEqual(logo);
+  });
+
+  it.each(['javascript:alert(1)', 'data:image/svg+xml,<svg/>', '//evil.example/logo.svg', ' '])(
+    'refuses %p so it never reaches an image source',
+    (url) => {
+      expect(interfaceSchema.safeParse({ logo: { url } }).success).toBe(false);
+    },
+  );
 });

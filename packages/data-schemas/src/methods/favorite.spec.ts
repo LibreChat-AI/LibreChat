@@ -54,7 +54,7 @@ describe('favorites Mongo adapter', () => {
   beforeEach(() => harness.reset());
 
   it('enforces compound uniqueness in the database, not only in application checks', async () => {
-    const record = { user: harness.users[0], itemType: 'tool', itemId: 'unique' };
+    const record = { user: harness.users[0], itemType: 'tool' as const, itemId: 'unique' };
     await ToolFavorite.create(record);
     await expect(ToolFavorite.create(record)).rejects.toMatchObject({ code: 11000 });
   });

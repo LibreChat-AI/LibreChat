@@ -27,7 +27,7 @@ const RULES: ReadonlyArray<{ pattern: RegExp; reason: string }> = [
       /\/__(e2e|debug)\/|\/__(requests|reset|sample|hooks)\b|\b(getCodeExecs|getRagQueries|getCodeProvisionedUploads|getRagEmbedded|resetProvisioning)\b/,
     reason:
       "sets, resets or reads a fake harness server's process-wide state (label, code, RAG, " +
-      'assistants, git host, Flux, MCP app): its behavior and request logs serve every worker',
+      'git host, Flux, MCP app): its behavior and request logs serve every worker',
   },
   {
     pattern: /\bstartManagementOidc\(\)/,

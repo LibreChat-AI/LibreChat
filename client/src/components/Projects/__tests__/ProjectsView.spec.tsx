@@ -1,9 +1,12 @@
 import { RecoilRoot } from 'recoil';
+import { getDefaultStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { request } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ProjectListResponse, TChatProject } from 'librechat-data-provider';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import ProjectsView from '../ProjectsView';
 import store from '~/store';
 
@@ -16,7 +19,7 @@ jest.mock('react-router-dom', () => ({
 }));
 
 jest.mock('react-i18next', () => ({
-  useTranslation: () => ({ i18n: { language: 'en-US' } }),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en-US' } }),
 }));
 
 jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
@@ -34,33 +37,15 @@ jest.mock('~/hooks', () => ({
     },
 }));
 
-jest.mock('../ProjectsNavBar', () => ({
-  __esModule: true,
-  default: ({
-    onCreate,
-    search,
-    onSearchChange,
-  }: {
-    onCreate?: () => void;
-    search: string;
-    onSearchChange: (value: string) => void;
-  }) => (
-    <header>
-      <input
-        aria-label="search-projects"
-        value={search}
-        onChange={(event) => onSearchChange(event.target.value)}
-      />
-      {onCreate ? (
-        <button type="button" onClick={onCreate}>
-          {'new-project'}
-        </button>
-      ) : null}
-    </header>
-  ),
-}));
-
-jest.mock('../ProjectCreateDialog', () => () => null);
+const mockCreateDialog: { onCreated?: (project: TChatProject) => void } = {};
+jest.mock(
+  '../ProjectCreateDialog',
+  () =>
+    ({ onCreated }: { onCreated: (project: TChatProject) => void }) => {
+      mockCreateDialog.onCreated = onCreated;
+      return null;
+    },
+);
 jest.mock(
   '../ProjectEditDialog',
   () =>
@@ -131,16 +116,21 @@ const createQueryClient = () =>
     },
   });
 
-const renderView = (queryClient = createQueryClient()) =>
+/** The page by default; `workspace: false` is the side panel. */
+const renderView = (queryClient = createQueryClient(), workspace = true) =>
   render(
     <QueryClientProvider client={queryClient}>
       <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
         <MemoryRouter>
-          <ProjectsView />
+          <WorkspaceContext.Provider value={workspace}>
+            <ProjectsView />
+          </WorkspaceContext.Provider>
         </MemoryRouter>
       </RecoilRoot>
     </QueryClientProvider>,
   );
+
+const emptyState = () => document.querySelector<HTMLElement>('[data-empty-state]') as HTMLElement;
 
 type ProjectsHttpHandler = (url: URL) => Promise<ProjectListResponse>;
 
@@ -321,7 +311,9 @@ describe('ProjectsView', () => {
     expect(await screen.findByText('Project 1')).toBeInTheDocument();
     expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_projects_load_error');
 
-    fireEvent.change(screen.getByLabelText('search-projects'), { target: { value: 'alpha' } });
+    fireEvent.change(screen.getByLabelText('com_ui_search_projects'), {
+      target: { value: 'alpha' },
+    });
 
     expect(await screen.findByText('Alpha')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
@@ -340,16 +332,28 @@ describe('ProjectsView', () => {
       <QueryClientProvider client={queryClient}>
         <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
           <MemoryRouter>
-            <ProjectsView />
+            <WorkspaceContext.Provider value={true}>
+              <ProjectsView />
+            </WorkspaceContext.Provider>
           </MemoryRouter>
         </RecoilRoot>
       </QueryClientProvider>,
     );
-    expect(screen.getByRole('button', { name: 'com_ui_new_project' })).toBeInTheDocument();
+    /* The page bar keeps its own create button; the empty state offers one too. */
+    expect(
+      within(emptyState()).getByRole('button', { name: 'com_ui_new_project' }),
+    ).toBeInTheDocument();
 
-    fireEvent.change(screen.getByLabelText('search-projects'), { target: { value: 'missing' } });
+    fireEvent.change(screen.getByLabelText('com_ui_search_projects'), {
+      target: { value: 'missing' },
+    });
     expect(await screen.findByText('com_ui_no_matching_projects')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
+    expect(
+      within(emptyState()).queryByRole('button', { name: 'com_ui_new_project' }),
+    ).not.toBeInTheDocument();
+    expect(
+      within(emptyState()).getByRole('button', { name: 'com_ui_clear_search' }),
+    ).toBeInTheDocument();
   });
 
   it('hoists edit and delete dialogs and opens them on demand for the selected card', async () => {
@@ -373,5 +377,33 @@ describe('ProjectsView', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[0]);
     fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_delete' }));
     expect(screen.getByRole('dialog', { name: 'delete-dialog' })).toHaveTextContent('Project 1');
+  });
+
+  it('opens a project from its side panel row', async () => {
+    handleProjectsRequest = async () => ({ projects: [makeProject(1)], nextCursor: null });
+
+    renderView(createQueryClient(), false);
+    fireEvent.click(await screen.findByRole('link', { name: 'Project 1' }));
+
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/workspace/projects/p-1'));
+  });
+
+  it('asks an unsaved editor before opening a project created from the side panel', async () => {
+    const leave: { go?: () => void } = {};
+    const guard = jest.fn((go: () => void) => {
+      leave.go = go;
+    });
+    /* A function is read as an updater, so the guard is what the updater returns. */
+    getDefaultStore().set(leaveGuardAtom, () => guard);
+
+    renderView(createQueryClient(), false);
+    await screen.findByText('com_ui_no_projects');
+    act(() => mockCreateDialog.onCreated?.(makeProject(9)));
+
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(mockNavigate).not.toHaveBeenCalled();
+    act(() => leave.go?.());
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/projects/p-9');
+    getDefaultStore().set(leaveGuardAtom, null);
   });
 });

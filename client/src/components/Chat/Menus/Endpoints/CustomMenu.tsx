@@ -1,5 +1,6 @@
 import * as React from 'react';
 import * as Ariakit from '@ariakit/react';
+import { useMenuEscape } from '@librechat/client';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { cn } from '~/utils';
 
@@ -54,6 +55,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
     setOpen: onOpenChange,
   });
   const isOpen = menuStore.useState('open');
+  const handleEscape = useMenuEscape(menuStore);
   const rootMenuStateClass = isOpen
     ? 'bg-surface-active-alt hover:bg-surface-active-alt'
     : 'bg-presentation hover:bg-surface-active-alt';
@@ -82,6 +84,7 @@ export const CustomMenu = React.forwardRef<HTMLDivElement, CustomMenuProps>(func
       </Ariakit.MenuButton>
       <Ariakit.Menu
         open={isOpen}
+        hideOnEscape={handleEscape}
         portal
         overlap
         unmountOnHide

@@ -4,6 +4,7 @@ import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentProjectContextRequest, ResolveChatProjectContextDeps } from '~/projects/context';
 import type { EventProjectBinding, GenerationJobMetadata } from '~/types/stream';
 import type { TurnConversationRequest } from '~/conversations/save';
+import type { HandoffAdmission } from '~/conversations/handoff';
 import type { ProjectsAccessDeps } from '~/projects/access';
 import {
   resolveChatProjectContext,
@@ -169,8 +170,13 @@ export function persistEventTurnSnapshot<T>(
 export function shouldPersistEventInitializationError(
   req: EventProjectRequest,
   input: Parameters<typeof shouldPersistCodeWorkspaceInitializationError>[0],
+  handoff?: HandoffAdmission,
 ): boolean {
-  return canPersistEventFireError(req) && shouldPersistCodeWorkspaceInitializationError(input);
+  return (
+    handoff == null &&
+    canPersistEventFireError(req) &&
+    shouldPersistCodeWorkspaceInitializationError(input)
+  );
 }
 
 /** Uses the version already carried by fire deliveries, including those from older producers. */

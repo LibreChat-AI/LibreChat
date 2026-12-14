@@ -1,16 +1,10 @@
 import { KeyRound } from 'lucide-react';
 import { useWatch, useFormContext } from 'react-hook-form';
 import { Button, Spinner, TooltipAnchor, useMediaQuery } from '@librechat/client';
-import {
-  SystemRoles,
-  Permissions,
-  ResourceType,
-  PermissionBits,
-  PermissionTypes,
-} from 'librechat-data-provider';
+import { SystemRoles, ResourceType, PermissionBits } from 'librechat-data-provider';
 import type { AgentForm, AgentPanelProps } from '~/common';
 import type { SaveState } from './Page/Status';
-import { useLocalize, useAuthContext, useHasAccess, useResourcePermissions } from '~/hooks';
+import { useLocalize, useAuthContext, useShareScopes, useResourcePermissions } from '~/hooks';
 import { WorkspaceActions, useWorkspace } from '~/components/Workspace/presentation';
 import { SaveButton, SaveBar } from '~/components/Workspace/Page/Save';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
@@ -67,14 +61,8 @@ export default function AgentFooter({
   /** The two things the server cannot create an agent without; Save waits for both
    *  instead of failing on submit. */
   const ready = (name ?? '').trim() !== '' && (model ?? '') !== '';
-  const hasAccessToShareAgents = useHasAccess({
-    permissionType: PermissionTypes.AGENTS,
-    permission: Permissions.SHARE,
-  });
-  const hasAccessToShareRemoteAgents = useHasAccess({
-    permissionType: PermissionTypes.REMOTE_AGENTS,
-    permission: Permissions.SHARE,
-  });
+  const hasAccessToShareAgents = useShareScopes(ResourceType.AGENT).canShare;
+  const hasAccessToShareRemoteAgents = useShareScopes(ResourceType.REMOTE_AGENT).canShare;
   const { hasPermission, isLoading: permissionsLoading } = useResourcePermissions(
     ResourceType.AGENT,
     agent?._id || '',

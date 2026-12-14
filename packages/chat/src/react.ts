@@ -228,6 +228,8 @@ export type {
   MessageBodySlotProps,
 } from './react/messages/host';
 export { default as useStreamedAttachments } from './react/messages/useStreamedAttachments';
+export { default as useClipboardCopy } from './react/messages/clipboard';
+export type { ClipboardFormat } from './react/messages/clipboard';
 export { default as useMessageProcess } from './react/messages/useMessageProcess';
 export type { MessageProcess } from './react/messages/useMessageProcess';
 export { default as useContentMetadata } from './react/messages/useContentMetadata';

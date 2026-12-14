@@ -33,6 +33,7 @@ import { useLocalize } from '~/hooks';
 import Sidebar from './Sidebar';
 import { cn } from '~/utils';
 import './navigation.css';
+import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
 
 function getInitialWidth(): number {
   const saved = localStorage.getItem('side:width');
@@ -109,7 +110,7 @@ function UnifiedSidebar({
   }, [configSettled, allowLayoutTransition]);
 
   const links = useUnifiedSidebarLinks();
-  const isInsightsRoute = location.pathname.startsWith('/insights');
+  const isInsightsRoute = isPagePath(location.pathname, INSIGHTS_PATH);
   const isWorkspacePath = isWorkspaceRoute(location.pathname);
   const workspaceActiveId =
     presentation === 'workspace' ? workspacePanel(location.pathname) : undefined;

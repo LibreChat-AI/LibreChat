@@ -49,6 +49,7 @@ import Project from '~/components/SidePanel/Agents/Events/Project';
 import TestDialog from '~/components/SidePanel/Agents/Events/Test';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import { activityHref } from '~/components/Workspace/paths';
 import BackButton from '~/components/SidePanel/BackButton';
 import Status from '~/components/Workspace/Page/Status';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
@@ -88,7 +89,7 @@ interface EventPanelEditorProps {
 
 /**
  * Side-panel presentation of the unified event subscription editor.
- * Shares `useEventForm` and `EventFields` with the full-page editor at `/automations?subscription=`.
+ * Shares `useEventForm` and `EventFields` with the full-page editor at the Activity page's `?subscription=`.
  */
 export default function EventPanelEditor({
   subscription,
@@ -354,7 +355,7 @@ function EventPanelBody({
     }
     askOtherLeaveGuards(() => {
       onBack();
-      const destination = `/automations?${search.toString()}`;
+      const destination = activityHref(search.toString());
       if (isSmallScreen) {
         setSidebarOpen(false, () => navigate(destination));
         return;

@@ -292,20 +292,38 @@ describe("a subscription's first write", () => {
     expect(await names()).toEqual(declared);
   });
 
-  it('takes an index a peer dropped first as dropped: the server answers code 27', async () => {
-    await expect(ScheduleRun.collection.dropIndex('scheduleId_1')).rejects.toMatchObject({
-      code: 27,
-    });
-    // The listing a replica read just before its peer's drop landed.
-    const stale = [...(await ScheduleRun.listIndexes()), ...RETIRED];
-    jest.spyOn(ScheduleRun, 'listIndexes').mockResolvedValueOnce(stale as never);
+  it('treats an index a peer dropped first as dropped', async () => {
+    await earlier();
+    const stale = await ScheduleRun.listIndexes();
+    for (const name of RETIRED_NAMES) {
+      await ScheduleRun.collection.dropIndex(name);
+    }
+    jest.spyOn(ScheduleRun, 'listIndexes').mockResolvedValueOnce(stale);
     const drop = jest.spyOn(ScheduleRun.collection, 'dropIndex');
 
     expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
 
     expect(drop.mock.calls.map(([name]) => name)).toEqual(RETIRED_NAMES);
+    expect(await names()).toEqual(declared);
     expect(logger.error).not.toHaveBeenCalled();
   });
+
+  it.each([{ code: 27 }, { codeName: 'IndexNotFound' }])(
+    'accepts the legacy missing-index response %j',
+    async (response) => {
+      jest
+        .spyOn(ScheduleRun, 'listIndexes')
+        .mockResolvedValueOnce([...(await ScheduleRun.listIndexes()), ...RETIRED]);
+      jest
+        .spyOn(ScheduleRun.collection, 'dropIndex')
+        .mockRejectedValue(
+          new mongoose.mongo.MongoServerError({ message: 'index not found', ...response }),
+        );
+
+      expect(await runs.reserve(delivery('trigger_a'), fresh())).toHaveProperty('run');
+      expect(logger.error).not.toHaveBeenCalled();
+    },
+  );
 
   it('answers blocked when a drop is refused, names the index by code alone, and schedules run on', async () => {
     await earlier();

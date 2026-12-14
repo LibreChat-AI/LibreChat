@@ -10,3 +10,9 @@ export function schedulesEnabled(config: Partial<TInterfaceConfig>['schedules'])
     config != null && config !== false && !(typeof config === 'object' && config.use === false)
   );
 }
+
+export function fixedSchedulesEnabled(config: Partial<TInterfaceConfig>['schedules']): boolean {
+  return (
+    config != null && typeof config === 'object' && config.use !== false && config.fixed === true
+  );
+}

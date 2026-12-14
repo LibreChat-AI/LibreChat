@@ -468,7 +468,6 @@ export function formatToolContent(
   const imageUrls: t.FormattedContent[] = [];
   const uiResources: UIResource[] = [];
   let placementMarkerCount = 0;
-  // Assistants submits only this string; keep its bounded conversion independent from host UI data.
   let currentTextBlock = isRecognizedProvider ? '' : parseAsString(result);
 
   type ContentHandler = undefined | ((item: t.ToolContentPart) => void);

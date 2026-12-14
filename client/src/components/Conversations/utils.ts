@@ -21,8 +21,7 @@ export function areConversationIconFieldsEqual(
     prevConversation.modelLabel === nextConversation.modelLabel &&
     prevConversation.chatGptLabel === nextConversation.chatGptLabel &&
     prevConversation.spec === nextConversation.spec &&
-    prevConversation.agent_id === nextConversation.agent_id &&
-    prevConversation.assistant_id === nextConversation.assistant_id
+    prevConversation.agent_id === nextConversation.agent_id
   );
 }
 

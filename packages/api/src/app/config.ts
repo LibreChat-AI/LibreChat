@@ -17,7 +17,9 @@ import { isEnabled } from '~/utils';
 /**
  * Retrieves the balance configuration object
  * */
-export function getBalanceConfig(appConfig?: AppConfig): Partial<TCustomConfig['balance']> | null {
+export function getBalanceConfig(
+  appConfig?: Pick<AppConfig, 'balance'>,
+): Partial<TCustomConfig['balance']> | null {
   const isLegacyEnabled = isEnabled(process.env.CHECK_BALANCE);
   const startBalance = process.env.START_BALANCE;
   /** @type {} */

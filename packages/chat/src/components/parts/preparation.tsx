@@ -31,7 +31,7 @@ export function ToolPreparation({
     const label = getToolDisplayLabel(name, localize);
     text = label
       ? localize('com_ui_tool_preparing', { 0: label })
-      : localize('com_assistants_preparing_action');
+      : localize('com_ui_preparing_action');
   }
   return <ToolPreparationContext.Provider value={text}>{children}</ToolPreparationContext.Provider>;
 }

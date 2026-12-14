@@ -5,6 +5,7 @@ import {
   isEphemeralAgentId,
   getEphemeralSender,
   resolveSpecArtifacts,
+  normalizeArtifactMode,
   encodeEphemeralAgentId,
   resolveMCPAppsPolicy,
   resolveSpecUserToggles,
@@ -185,7 +186,9 @@ export async function loadEphemeralAgent(
     result.tool_options = toggleToolOptions;
   }
 
-  const artifacts = resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts);
+  const artifacts = normalizeArtifactMode(
+    resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts),
+  );
   if (artifacts != null) {
     result.artifacts = artifacts;
   }

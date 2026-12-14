@@ -1,6 +1,7 @@
 import { LayoutGrid } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { LocalizeFunction } from '~/common';
+import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import { cn } from '~/utils';
 
@@ -35,7 +36,7 @@ export default function MarketplaceItem({
 
   return (
     <MenuItem
-      onClick={() => navigate('/agents')}
+      onClick={() => navigate(MARKETPLACE_PATH)}
       aria-label={label}
       aria-posinset={posInSet}
       aria-setsize={setSize}

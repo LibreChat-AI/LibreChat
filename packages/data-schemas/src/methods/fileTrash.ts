@@ -4,7 +4,7 @@ import type {
   TrashPage,
   TrashedFile,
 } from 'librechat-data-provider';
-import type { FilterQuery, Model, SortOrder } from 'mongoose';
+import type { QueryFilter, Model, SortOrder } from 'mongoose';
 import type { IMongoFile } from '~/types';
 import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
 import { escapeRegExp } from '~/utils/string';
@@ -191,9 +191,9 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
       filterClauses.push({ $or: [{ filename: pattern }, { originalName: pattern }] });
     }
 
-    const baseFilter: FilterQuery<IMongoFile> =
+    const baseFilter: QueryFilter<IMongoFile> =
       filterClauses.length > 0 ? { $and: [baseScope, ...filterClauses] } : baseScope;
-    const pageFilter: FilterQuery<IMongoFile> = decoded
+    const pageFilter: QueryFilter<IMongoFile> = decoded
       ? {
           $and: [
             baseScope,

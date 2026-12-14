@@ -12,6 +12,7 @@ export type ScheduleFormValues = {
   name: string;
   prompt: string;
   agent_id: string;
+  targetConversationId: string;
   /** `''` means unscoped; the picker has no null option of its own. */
   chatProjectId: string;
   codeWorkspaces: CodeWorkspaceSelection[] | null;
@@ -57,6 +58,7 @@ export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFo
       name: '',
       prompt: '',
       agent_id: agentId,
+      targetConversationId: '',
       chatProjectId: '',
       codeWorkspaces: null,
       frequency: 'daily',
@@ -72,6 +74,7 @@ export const getDefaultValues = (schedule?: TSchedule, agentId = ''): ScheduleFo
     name: schedule.name,
     prompt: schedule.prompt,
     agent_id: schedule.agent_id,
+    targetConversationId: schedule.targetConversationId ?? '',
     chatProjectId: schedule.chatProjectId ?? '',
     codeWorkspaces: schedule.codeWorkspaces ?? null,
     // A stored row always has one; the fallback only covers a legacy row written

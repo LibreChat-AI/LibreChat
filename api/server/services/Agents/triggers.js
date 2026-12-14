@@ -1,5 +1,8 @@
 const {
   createAgentTriggerService,
+  createSessionStartAuthorization,
+  createSessionRunBudgetReader,
+  isEnabled,
   createManualActivity,
   createDeadLetters,
   createCheckpointDeletionReclaimer,
@@ -11,6 +14,7 @@ const {
   createBackgroundToolDeadClaimRecovery,
   BACKGROUND_TOOL_COMPLETION_SOURCE,
   createAgentQueuedTurnLifecycle,
+  createEphemeralRunAccess,
   completePromotedSteerHandoff,
   AGENT_QUEUED_TURN_SOURCE,
   GenerationJobManager,
@@ -18,7 +22,13 @@ const {
   createWatchContinueResolver,
 } = require('@librechat/api');
 const mongoose = require('mongoose');
-const { createWatches, createSubscriptions, createEventLogs } = require('@librechat/data-schemas');
+const {
+  createWatches,
+  createSubscriptions,
+  createEventLogs,
+  createEventStops,
+  createTriggerRuns,
+} = require('@librechat/data-schemas');
 const methods = require('~/models');
 const subscriptions = createSubscriptions(mongoose);
 
@@ -66,6 +76,13 @@ const watchContinueAdapter = createWatchContinueResolver({
   watches: createWatches(mongoose),
   subscriptions,
   getMessages: methods.getMessages,
+  recovery: {
+    runs: createTriggerRuns(mongoose),
+    getDelivery: methods.getAgentTriggerDelivery,
+    stops: createEventStops(mongoose),
+    getConvo: methods.getConvo,
+    getEpoch: (id) => GenerationJobManager.getGenerationEpoch(id),
+  },
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
 });
 const eventActorAdapter = createAgentEventContinueResolver({
@@ -73,11 +90,20 @@ const eventActorAdapter = createAgentEventContinueResolver({
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
 });
 let service;
+/** Its MCP lookup is bound at initialization, keeping this module off the MCP service graph. */
+const ephemeralRunAccess = createEphemeralRunAccess({
+  getUserById: methods.getUserById,
+  getRoleByName: methods.getRoleByName,
+});
 const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
   methods,
   getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
   completeSteerHandoff: (handoff) =>
     completePromotedSteerHandoff(GenerationJobManager.steering, handoff),
+  authorizeEphemeralRun: ephemeralRunAccess.authorize,
+  getSessionRunBudget: createSessionRunBudgetReader((options) =>
+    require('~/server/services/Config/app').getAppConfig(options),
+  ),
   getGenerationAdmissionEvidence,
   enqueue: (...args) => service.enqueue(...args),
   retireDelivery: (...args) => service.retire(...args),
@@ -87,6 +113,18 @@ const queuedTurnLifecycle = createAgentQueuedTurnLifecycle({
 service = createAgentTriggerService({
   sourceDispatchers: require('../Responses').backgroundResponseSourceDispatchers,
   methods,
+  authorizeSource: createSessionStartAuthorization({
+    db: methods,
+    moderationEnabled: isEnabled(process.env.OPENAI_MODERATION),
+    getConfig: ({ id, tenantId, role, idOnTheSource }) =>
+      require('~/server/services/Config/app').getAppConfig({
+        userId: id,
+        tenantId,
+        role,
+        idOnTheSource,
+        failClosed: true,
+      }),
+  }),
   recordManualActivity: createManualActivity({
     getSubscription: subscriptions.get,
     getAppConfig: (...args) => require('~/server/services/Config/app').getAppConfig(...args),
@@ -112,6 +150,7 @@ service = createAgentTriggerService({
 });
 
 const initializeAgentTriggerService = async (options) => {
+  ephemeralRunAccess.bind(options?.getAccessibleMCPServers);
   await service.initialize(options);
   await queuedTurnLifecycle.initialize({
     maxIdleIntervalMs: options?.idlePolling?.queuedTurnMaxIntervalMs,
@@ -131,6 +170,7 @@ const purgeAgentTriggerDeliveriesForUser = async (userId) => {
 
 module.exports = {
   isAgentTriggerServiceReady: service.isReady,
+  bindAgentTriggerDispatch: service.bindDispatch,
   initializeAgentTriggerService,
   stopAgentTriggerService,
   dispatchAgentTrigger: service.dispatch,

@@ -1,0 +1,39 @@
+# Use with docker-compose.yml and --profile discord. Expose only the interaction route at the proxy.
+services:
+  api:
+    image: ghcr.io/librechat-ai/librechat:${LIBRECHAT_IMAGE_TAG:-latest}
+    environment:
+      DISCORD_SERVICE_TOKEN: ${DISCORD_SERVICE_TOKEN:-}
+    volumes:
+      - ./librechat.yaml:/app/librechat.yaml:ro
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:${PORT:-3080}/readyz',{signal:AbortSignal.timeout(4000)}).then(r=>{if(!r.ok)process.exitCode=1}).catch(()=>{process.exitCode=1})",
+        ]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 12
+  discord-gateway:
+    profiles: [discord]
+    image: ghcr.io/librechat-ai/librechat-channel-gateway:${LIBRECHAT_IMAGE_TAG:-latest}
+    depends_on:
+      api:
+        condition: service_healthy
+    init: true
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - '127.0.0.1:${DISCORD_GATEWAY_PORT:-3082}:8080'
+    environment:
+      CHANNEL_PROVIDER: discord
+      LIBRECHAT_INTERNAL_URL: http://api:${PORT:-3080}
+      DISCORD_SERVICE_TOKEN: ${DISCORD_SERVICE_TOKEN:-}
+    stop_grace_period: 10s

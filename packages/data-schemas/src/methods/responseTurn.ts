@@ -1,4 +1,5 @@
 import type { ClientSession } from 'mongoose';
+import type { FixedScheduleClaim } from './fixedSchedule';
 import type { AppConfig, IMessage } from '~/types';
 import { createConversationMethods } from './conversation';
 import { createMessageMethods } from './message';
@@ -43,10 +44,16 @@ export async function materializeResponseTurn(
   session: ClientSession,
   writes: ResponseTurnWrites,
   getMCPAppMessageBudget?: () => Promise<number | undefined>,
+  claimFixedScheduleWrite?: FixedScheduleClaim,
 ): Promise<void> {
-  const messages = createMessageMethods(mongoose, { saveSession: session, getMCPAppMessageBudget });
+  const messages = createMessageMethods(mongoose, {
+    saveSession: session,
+    getMCPAppMessageBudget,
+    claimFixedScheduleWrite,
+  });
   const conversations = createConversationMethods(mongoose, {
     saveSession: session,
+    claimFixedScheduleWrite,
     getMessages: messages.getMessages,
     deleteMessages: messages.deleteMessages,
   });

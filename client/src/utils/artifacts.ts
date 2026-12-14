@@ -230,7 +230,18 @@ ${svg}
   };
 }
 
+/** The `react-ts` bundler adds Babel itself and resolves a floating range to the newest
+ * release, but the hosted packager serves only versions it has already built, and its
+ * on-demand fallback fails, so a fresh Babel release times out every preview until
+ * CodeSandbox builds it. Exact versions skip that resolution; bump them only to a version
+ * whose `prod-packager-packages.codesandbox.io/v2/packages/<name>/<version>.json` exists. */
+const babelDependencies = {
+  '@babel/core': '7.29.17',
+  '@babel/runtime': '7.29.17',
+};
+
 const standardDependencies = {
+  ...babelDependencies,
   three: '^0.167.1',
   'lucide-react': '^0.394.0',
   'react-router-dom': '^7.18.5',
@@ -272,6 +283,7 @@ const standardDependencies = {
 };
 
 const mermaidDependencies = {
+  ...babelDependencies,
   mermaid: '^11.4.1',
   'react-zoom-pan-pinch': '^3.6.1',
   'class-variance-authority': '^0.6.0',

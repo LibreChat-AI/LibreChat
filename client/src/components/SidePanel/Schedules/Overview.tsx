@@ -6,6 +6,7 @@ import type { ScheduleRowState } from './state';
 import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { activityHref } from '~/components/Workspace/paths';
 import ScheduleMCPRecovery from './ScheduleMCPRecovery';
 import useScheduleActions from './actions';
 import { useLocalize } from '~/hooks';
@@ -82,7 +83,9 @@ export default function Overview({
         )}
         <RowHead label={localize('com_ui_automations_recent_runs')}>
           <Button asChild variant="ghost" size="xs">
-            <GuardedLink to={`/automations?automation=schedule:${encodeURIComponent(schedule.id)}`}>
+            <GuardedLink
+              to={activityHref(`automation=schedule:${encodeURIComponent(schedule.id)}`)}
+            >
               {localize('com_ui_automations_view_all')}
             </GuardedLink>
           </Button>

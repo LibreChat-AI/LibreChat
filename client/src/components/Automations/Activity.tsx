@@ -19,9 +19,9 @@ import {
   useEventActivityFeed,
   useEventSetupAccess,
 } from '~/data-provider/Events';
+import { schedulesEnabled, fixedSchedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { useGetStartupConfig, useScheduleRunHistory, useSchedulesQuery } from '~/data-provider';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize } from '~/hooks';
-import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { buildActivityRows, filterActivityRows } from './activityRows';
 import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
@@ -30,6 +30,7 @@ import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { ProviderIcon } from '~/components/Events/Provider';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import { cn, getMessageTimestamp } from '~/utils';
+import { FIXED_RUN_PARAM } from './fixed/route';
 import { NoMatches } from '~/components/ui';
 import { subscriptionTitle } from './items';
 
@@ -50,7 +51,7 @@ const STATUS_DOT_CLASSES: Record<ActivityTone, string> = {
 };
 
 /**
- * Automations Activity page (`/automations`).
+ * Automations Activity page (`/workspace/automations/activity`).
  * Shows every scheduled run and event trigger delivery newest-first in a `VirtualizedDataTable`,
  * with result and automation (`?automation=`) filters, managers' Mine/Everyone scope (`?scope=everyone`),
  * and dual cursor paging across schedules and event activity.
@@ -69,6 +70,7 @@ export default function Activity() {
     permission: Permissions.USE,
   });
   const canSchedules = mayUseSchedules && schedulesEnabled(startupConfig?.interface?.schedules);
+  const canReviewFixed = canSchedules && fixedSchedulesEnabled(startupConfig?.interface?.schedules);
   const eventsOn = startupConfig?.agentEventsEnabled === true;
   const mayUseEvents = useHasAccess({
     permissionType: PermissionTypes.AGENT_EVENTS,
@@ -456,17 +458,19 @@ export default function Activity() {
           if (cid == null || cid === '') {
             return null;
           }
+          const run = canReviewFixed ? row.original.fixedPauseRunId : undefined;
+          const search = run ? `?${new URLSearchParams({ [FIXED_RUN_PARAM]: run })}` : '';
           return (
             <Button asChild variant="ghost" size="sm">
-              <GuardedLink to={`/c/${encodeURIComponent(cid)}`}>
-                {localize('com_ui_automations_open_chat')}
+              <GuardedLink to={`/c/${encodeURIComponent(cid)}${search}`}>
+                {localize(run ? 'com_ui_fixed_run_review' : 'com_ui_automations_open_chat')}
               </GuardedLink>
             </Button>
           );
         },
       },
     ],
-    [localize, i18n.language, hour12],
+    [localize, i18n.language, hour12, canReviewFixed],
   );
 
   const renderContent = () => {
@@ -565,7 +569,7 @@ export default function Activity() {
       className="bg-surface-primary-alt text-text-primary flex h-full min-h-0 flex-col"
     >
       <header className="border-border-light shrink-0 border-b">
-        <div className="mx-auto flex min-h-14 w-full max-w-6xl flex-wrap items-center gap-2 px-4 py-2 md:px-6">
+        <div className="mx-auto flex min-h-(--chrome-bar-h) w-full max-w-6xl flex-wrap items-center gap-2 px-4 py-2 md:px-6">
           {mobile && <OpenSidebar />}
           <h1 className="text-text-primary text-base font-semibold">
             {localize('com_ui_events_activity')}

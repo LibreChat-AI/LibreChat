@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
 import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { mbToBytes, EModelEndpoint, isOpenAILikeProvider } from 'librechat-data-provider';
-import type { PDFDocumentLoadingTask } from 'pdfjs-dist/types/src/display/api';
-import { runGuardedEncode } from '~/files/encode/memoryGuard';
-import { getSafeErrorMetadata } from '~/utils/errors';
+import {
+  mbToBytes,
+  EModelEndpoint,
+  isOpenAILikeProvider,
+  pdfPageCountSchema,
+} from 'librechat-data-provider';
+import type { PdfPageCountConfig, PdfPageCountLimits } from 'librechat-data-provider';
 import { getModelMaxTokens } from '~/utils/tokens';
-import { pdfjs } from './pdfjs';
+import { parsePdfInProcess } from './pdf-process';
 
 export interface ValidationResult {
   isValid: boolean;
@@ -39,9 +42,10 @@ export async function validatePdf(
   provider: Providers,
   configuredFileSizeLimit?: number,
   model?: string,
+  parser?: PdfPageCountConfig,
 ): Promise<PDFValidationResult> {
   if (provider === Providers.ANTHROPIC) {
-    return validateAnthropicPdf(pdfBuffer, fileSize, configuredFileSizeLimit, model);
+    return validateAnthropicPdf(pdfBuffer, fileSize, configuredFileSizeLimit, model, parser);
   }
 
   if (provider === Providers.BEDROCK) {
@@ -100,8 +104,13 @@ function cachePdfPageCount(key: string, count: number | null): void {
  * shared encode limiter.
  * @returns The page count, or `null` if the PDF cannot be parsed.
  */
-export async function countPdfPages(pdfBuffer: Buffer): Promise<number | null> {
-  const key = createHash('sha256').update(pdfBuffer).digest('hex');
+export async function countPdfPages(
+  pdfBuffer: Buffer,
+  parser?: PdfPageCountConfig,
+): Promise<number | null> {
+  const limits = pdfPageCountSchema.parse(parser ?? {});
+  const digest = createHash('sha256').update(pdfBuffer).digest('hex');
+  const key = `${limits.timeoutMs}:${limits.maxMemoryMiB}:${digest}`;
   if (pdfPageCountCache.has(key)) {
     const cached = pdfPageCountCache.get(key) ?? null;
     pdfPageCountCache.delete(key);
@@ -116,7 +125,7 @@ export async function countPdfPages(pdfBuffer: Buffer): Promise<number | null> {
 
   const pending = (async () => {
     try {
-      const count = await runGuardedEncode(pdfBuffer.length, () => parsePdfPageCount(pdfBuffer));
+      const count = await parsePdfPageCount(pdfBuffer, limits);
       cachePdfPageCount(key, count);
       return count;
     } finally {
@@ -128,28 +137,15 @@ export async function countPdfPages(pdfBuffer: Buffer): Promise<number | null> {
   return pending;
 }
 
-async function parsePdfPageCount(pdfBuffer: Buffer): Promise<number | null> {
-  let loadingTask: PDFDocumentLoadingTask | undefined;
-  try {
-    loadingTask = pdfjs.getDocument({
-      data: new Uint8Array(pdfBuffer),
-      isEvalSupported: false,
-      disableFontFace: true,
-      useSystemFonts: false,
-      useWasm: false,
-      verbosity: 0,
-    });
-    const { numPages } = await loadingTask.promise;
-    return Number.isInteger(numPages) && numPages >= 0 ? numPages : null;
-  } catch (error) {
-    logger.warn(
-      'Could not count PDF pages, leaving the page limit to the provider:',
-      getSafeErrorMetadata(error),
-    );
-    return null;
-  } finally {
-    await loadingTask?.destroy().catch(() => undefined);
+async function parsePdfPageCount(
+  pdfBuffer: Buffer,
+  limits: PdfPageCountLimits,
+): Promise<number | null> {
+  const count = await parsePdfInProcess(pdfBuffer, limits);
+  if (count === null) {
+    logger.warn('Could not count PDF pages, leaving the page limit to the provider');
   }
+  return count;
 }
 
 /**
@@ -165,6 +161,7 @@ async function validateAnthropicPdf(
   fileSize: number,
   configuredFileSizeLimit?: number,
   model?: string,
+  parser?: PdfPageCountConfig,
 ): Promise<PDFValidationResult> {
   try {
     const providerLimit = mbToBytes(32);
@@ -205,7 +202,7 @@ async function validateAnthropicPdf(
     }
 
     const pageLimit = getAnthropicPdfPageLimit(model);
-    const pageCount = await countPdfPages(pdfBuffer);
+    const pageCount = await countPdfPages(pdfBuffer, parser);
     if (pageCount != null && pageCount > pageLimit) {
       return {
         isValid: false,

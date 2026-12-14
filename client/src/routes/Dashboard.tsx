@@ -1,4 +1,5 @@
 import { Navigate, useParams } from 'react-router-dom';
+import SettingsRedirect from './SettingsRedirect';
 import DashboardRoute from './Layouts/Dashboard';
 
 function PromptsRedirect() {
@@ -15,6 +16,10 @@ const dashboardRoutes = {
     {
       path: 'prompts/*',
       element: <PromptsRedirect />,
+    },
+    {
+      path: 'memories',
+      element: <SettingsRedirect />,
     },
     {
       path: '*',

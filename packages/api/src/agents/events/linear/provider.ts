@@ -189,6 +189,10 @@ export const linear: Linear = {
   title: 'Linear',
   accepted: 200,
   entries,
+  stopEvents: (item) =>
+    parseItemKey(item)?.kind === 'session'
+      ? ['linear.agent_session.created', 'linear.agent_session.prompted']
+      : undefined,
   replyDestination: ({ item }) => {
     const target = parseItemKey(item);
     if (target == null) return;

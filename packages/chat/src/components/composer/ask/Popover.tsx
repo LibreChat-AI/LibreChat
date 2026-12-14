@@ -191,12 +191,19 @@ function QuestionPanel({
               : localize('com_ui_ask_type_below')}
           </Button>
           <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" disabled={locked} onClick={() => skip()}>
+            <Button
+              size="compact"
+              shape="round"
+              variant="outline"
+              disabled={locked}
+              onClick={() => skip()}
+            >
               {localize('com_ui_skip')}
             </Button>
             {multiSelect && options.length > 0 && (
               <Button
-                size="sm"
+                size="compact"
+                shape="round"
                 variant="submit"
                 disabled={locked || (!canSubmit && !composerHasText)}
                 onClick={() => submit(composerText)}
@@ -266,7 +273,7 @@ export default function AskPopover({
       <div className="absolute bottom-full z-10 mb-2 w-full">
         {/* The prompt and answers scroll within their own caps; this outer cap keeps the card on
             screen when both are at their limit on a short viewport. */}
-        <div className="popover border-border-light bg-surface-secondary rounded-theme-popover flex max-h-[70vh] flex-col overflow-y-auto border shadow-sm [view-transition-name:ask-question]">
+        <div className="popover border-border-light bg-surface-secondary rounded-theme-popover flex max-h-[70vh] flex-col gap-2 overflow-y-auto border p-2 shadow-sm [view-transition-name:ask-question]">
           {renderQuestions({
             liveAsk,
             questions: liveAsk.questions,

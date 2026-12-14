@@ -14,3 +14,8 @@ export const REDIS_ABORT_TERMINAL_GRACE_MS =
 /** Maximum time spent inspecting a durable replacement handoff. One final
  * event-reordering grace may follow before the captured subscriber is recycled. */
 export const REDIS_REPLACEMENT_HANDOFF_MAX_WAIT_MS = 30_000;
+
+/** Upper bound for a terminal owner's required persistence barrier. A crashed
+ * owner leaves the durable pending bit behind; the next read or subscriber
+ * promotes it to conservative reconciliation after this window. */
+export const TERMINAL_PERSISTENCE_TIMEOUT_MS = 30_000;

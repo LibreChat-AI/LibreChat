@@ -1346,3 +1346,15 @@ it('does not enqueue when Run Now is cancelled during final claim validation', a
   expect(deps.enqueueTrigger).not.toHaveBeenCalled();
   expect(methods.recordRunOutcome).not.toHaveBeenCalled();
 });
+
+it('never reserves or dispatches a new chat for a stored fixed target', async () => {
+  const { methods } = makeMethods();
+  const deps = makeDeps(methods);
+  const schedule = makeSchedule({ target: 'fixed', targetConversationId: 'fixed-conversation' });
+  await expect(fireSchedule(deps, schedule, { ...LIMITS, fixed: true }, dueAt())).resolves.toEqual({
+    fired: false,
+    error: 'Fixed schedule dispatch is unavailable',
+  });
+  expect(methods.reserveStartedRun).not.toHaveBeenCalled();
+  expect(deps.enqueueTrigger).not.toHaveBeenCalled();
+});

@@ -8,28 +8,31 @@ import {
   useRef,
   useState,
 } from 'react';
-import * as Ariakit from '@ariakit/react';
+import { Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Ellipsis, Folder, FolderPlus, Pencil, Trash2 } from 'lucide-react';
-import { Button, Skeleton, DropdownPopup, buttonVariants } from '@librechat/client';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Button, Skeleton, EmptyState, FilterInput, TooltipAnchor } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
 import type { RefObject } from 'react';
+import type { ProjectDialogOpener } from './ProjectActions';
 import type { ProjectSort } from './ProjectsSortMenu';
-import type { MenuItemProps } from '~/common';
+import { ErrorCard, NoMatches, PanelContent, PanelHeader, VirtualGrid } from '~/components/ui';
 import { formatProjectActivity, formatProjectCount, getProjectErrorStatus } from './format';
 import { useGetStartupConfig, useProjectsInfiniteQuery } from '~/data-provider';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import { TileGrid, Tile } from '~/components/Workspace/Tile';
 import { useLocalize, useProjectsAccess } from '~/hooks';
-import { ErrorCard, VirtualGrid } from '~/components/ui';
+import { projectIdFromPath, projectPath } from './links';
 import ProjectCreateDialog from './ProjectCreateDialog';
 import ProjectDeleteDialog from './ProjectDeleteDialog';
+import useRevealChat from '~/hooks/Nav/useRevealChat';
 import ProjectEditDialog from './ProjectEditDialog';
 import ProjectsSortMenu from './ProjectsSortMenu';
-import ProjectsNavBar from './ProjectsNavBar';
+import ProjectActions from './ProjectActions';
+import ProjectRow from './ProjectRow';
+import { ProjectIcon } from './icon';
 import { cn } from '~/utils';
-
-/** Estimated height of a project card row (`min-h-[8.5rem]` + gap) before measurement. */
-const PROJECT_CARD_ESTIMATE_HEIGHT = 152;
 
 type ProjectDialogRequest = {
   kind: 'edit' | 'delete';
@@ -39,164 +42,122 @@ type ProjectDialogRequest = {
   closeMenu: () => void;
 };
 
-type ProjectCardProps = {
+type ProjectItemProps = {
   project: TChatProject;
   locale?: string;
   showDescription: boolean;
-  onOpen: (projectId: string) => void;
-  onEdit: (
-    project: TChatProject,
-    triggerRef: RefObject<HTMLButtonElement>,
-    closeMenu: () => void,
-  ) => void;
-  onDelete: (
-    project: TChatProject,
-    triggerRef: RefObject<HTMLButtonElement>,
-    closeMenu: () => void,
-  ) => void;
+  active: boolean;
+  onEdit: ProjectDialogOpener;
+  onDelete: ProjectDialogOpener;
 };
 
-const ProjectCard = memo(function ProjectCard({
+/** A page tile on the workspace page, a compact row in the side panel. */
+const ProjectItem = memo(function ProjectItem({
   project,
   locale,
   showDescription,
-  onOpen,
+  active,
   onEdit,
   onDelete,
-}: ProjectCardProps) {
+}: ProjectItemProps) {
   const localize = useLocalize();
-  const menuId = useId();
-  const editMenuRef = useRef<HTMLButtonElement>(null);
-  const deleteMenuRef = useRef<HTMLButtonElement>(null);
-  const [isMenuOpen, setIsMenuOpen] = useState(false);
-  const closeMenu = useCallback(() => setIsMenuOpen(false), []);
+  const workspace = useWorkspace();
+  const count =
+    project.conversationCount === 1
+      ? localize('com_ui_project_chat_count_single')
+      : localize('com_ui_project_chat_count', {
+          replace: { count: formatProjectCount(project.conversationCount, locale) },
+        });
+  if (!workspace) {
+    return (
+      <ProjectRow
+        project={project}
+        count={count}
+        active={active}
+        onEdit={onEdit}
+        onDelete={onDelete}
+      />
+    );
+  }
   const activity = formatProjectActivity(project, locale);
-  const formattedCount = formatProjectCount(project.conversationCount, locale);
-  const menuItems = useMemo<MenuItemProps[]>(
-    () => [
-      {
-        id: `${menuId}-edit`,
-        label: localize('com_ui_edit_project'),
-        icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
-        onClick: () => onEdit(project, editMenuRef, closeMenu),
-        hideOnClick: false,
-        ref: editMenuRef,
-        render: (props) => <button {...props} />,
-      },
-      {
-        id: `${menuId}-delete`,
-        label: localize('com_ui_delete'),
-        icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
-        onClick: () => onDelete(project, deleteMenuRef, closeMenu),
-        hideOnClick: false,
-        ref: deleteMenuRef,
-        render: (props) => <button {...props} />,
-      },
-    ],
-    [closeMenu, localize, menuId, onDelete, onEdit, project],
-  );
-
   return (
-    <article
-      className={cn(
-        'group/project border-border-light bg-surface-secondary relative flex h-full min-h-[8.5rem] max-w-full min-w-0 flex-col rounded-2xl border',
-        'hover:border-border-medium hover:bg-surface-hover transition-colors duration-150 ease-out motion-reduce:transition-none',
-        isMenuOpen && 'bg-surface-hover',
-      )}
-    >
-      <Button
-        type="button"
-        variant="card"
-        size="tile"
-        className="min-h-[8.5rem] w-full max-w-full min-w-0 flex-1 flex-col items-stretch"
-        onClick={() => onOpen(project._id)}
-      >
-        <span className="bg-surface-tertiary text-text-secondary group-hover/project:text-text-primary flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors">
-          <Folder className="size-4" aria-hidden="true" />
-        </span>
-        <span className="text-text-primary mt-2.5 line-clamp-2 max-w-full min-w-0 text-sm font-semibold tracking-tight wrap-anywhere md:line-clamp-1">
-          {project.name}
-        </span>
-        {showDescription && project.description ? (
-          <span className="text-text-secondary mt-1 line-clamp-2 max-w-full min-w-0 text-sm leading-relaxed text-pretty wrap-anywhere">
-            {project.description}
-          </span>
-        ) : null}
-        <span className="text-text-secondary mt-auto flex max-w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 pt-3 text-xs tabular-nums">
-          <span className="whitespace-nowrap">
-            {project.conversationCount === 1
-              ? localize('com_ui_project_chat_count_single')
-              : localize('com_ui_project_chat_count', {
-                  replace: { count: formattedCount },
-                })}
-          </span>
+    <Tile
+      icon={ProjectIcon}
+      title={project.name}
+      description={showDescription ? project.description || undefined : undefined}
+      to={projectPath(project._id)}
+      meta={
+        <span className="flex min-w-0 flex-wrap items-center gap-x-2 tabular-nums">
+          <span>{count}</span>
           {activity ? (
-            <span className="inline-flex items-center gap-2 whitespace-nowrap">
+            <span className="inline-flex items-center gap-2">
               <span aria-hidden="true">·</span>
               <time dateTime={activity.raw}>{activity.label}</time>
             </span>
           ) : null}
         </span>
-      </Button>
-      <div className="absolute inset-e-2 top-2">
-        <DropdownPopup
-          portal={true}
-          focusLoop={true}
-          unmountOnHide={true}
-          menuId={menuId}
-          isOpen={isMenuOpen}
-          setIsOpen={setIsMenuOpen}
-          className="z-[125]"
-          minWidth="11rem"
-          iconClassName="me-2 text-text-secondary"
-          trigger={
-            <Ariakit.MenuButton
-              aria-label={localize('com_ui_more_options')}
-              className={cn(
-                buttonVariants({ variant: 'row-action', size: 'icon-sm' }),
-                'text-text-secondary rounded-lg',
-                isMenuOpen && 'bg-surface-hover-alt text-text-primary',
-              )}
-            >
-              <Ellipsis className="h-4 w-4" aria-hidden="true" />
-            </Ariakit.MenuButton>
-          }
-          items={menuItems}
-        />
-      </div>
-    </article>
+      }
+      actionsGutter="pe-10"
+      actions={<ProjectActions project={project} onEdit={onEdit} onDelete={onDelete} />}
+    />
   );
 });
 
-ProjectCard.displayName = 'ProjectCard';
-
-function ProjectGridSkeleton() {
+/** Mirrors the list: on the page the tile's mark, name, description and meta line, in the
+ *  side panel a row's mark and name. */
+function ProjectsSkeleton() {
+  const workspace = useWorkspace();
+  if (!workspace) {
+    return (
+      <div className="flex flex-col gap-1" aria-hidden="true">
+        {Array.from({ length: 6 }, (_, index) => (
+          <div key={index} className="flex items-center gap-2.5 px-3 py-2">
+            <Skeleton className="size-4 shrink-0 rounded" />
+            <Skeleton className="h-4 w-2/3 rounded" />
+          </div>
+        ))}
+      </div>
+    );
+  }
   return (
-    <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3" aria-hidden="true">
+    <div
+      className="grid auto-rows-fr grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
+      aria-hidden="true"
+    >
       {Array.from({ length: 6 }, (_, index) => (
-        <div
-          key={index}
-          className="bg-surface-secondary flex min-h-[8.5rem] min-w-0 flex-col rounded-2xl p-4"
-        >
-          <Skeleton className="size-9 rounded-xl" />
-          <Skeleton className="mt-3 h-5 w-2/3" />
-          <Skeleton className="mt-2 h-4 w-full" />
-          <Skeleton className="mt-auto h-3 w-24" />
+        <div key={index} className="border-border-light flex gap-3 rounded-2xl border p-4">
+          <Skeleton className="size-10 shrink-0 rounded-xl" />
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            <Skeleton className="h-4 w-2/3 rounded" />
+            <Skeleton className="h-3 w-full rounded" />
+            <Skeleton className="h-3 w-1/2 rounded" />
+          </div>
         </div>
       ))}
     </div>
   );
 }
 
+/** The projects section. On a page, search, sort and create sit in the page bar and the
+ *  projects are tiles; in the side panel the same header heads a compact list of rows. */
 export default function ProjectsView() {
   const localize = useLocalize();
+  const workspace = useWorkspace();
+  const { pathname } = useLocation();
+  const activeId = projectIdFromPath(pathname);
   const { i18n } = useTranslation();
   const locale = i18n?.language || undefined;
+  const titleId = useId();
+  const searchId = useId();
   const navigate = useNavigate();
+  const askBeforeLeaving = useAskBeforeLeaving();
+  const reveal = useRevealChat();
   const [searchParams, setSearchParams] = useSearchParams();
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<ProjectSort>('lastConversationAt');
-  const [isCreating, setIsCreating] = useState(searchParams.get('new') === '1');
+  /** `?new=1` belongs to the page: the panel beside it must not open a second dialog. */
+  const askedToCreate = workspace && searchParams.get('new') === '1';
+  const [isCreating, setIsCreating] = useState(askedToCreate);
   const [dialog, setDialog] = useState<ProjectDialogRequest | null>(null);
   const dialogRef = useRef<ProjectDialogRequest | null>(null);
   dialogRef.current = dialog;
@@ -205,7 +166,7 @@ export default function ProjectsView() {
   const showDescription = startupConfig?.projects?.maxDescriptionLength !== 0;
   const deferredSearch = useDeferredValue(search);
   const isSearchPending = search !== deferredSearch;
-  const scrollRef = useRef<HTMLElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const listHostRef = useRef<HTMLDivElement | null>(null);
 
   const {
@@ -284,40 +245,27 @@ export default function ProjectsView() {
   }, [deferredSearch, sortBy]);
 
   useEffect(() => {
-    if (searchParams.get('new') === '1') {
+    if (askedToCreate) {
       setIsCreating(true);
     }
-  }, [searchParams]);
+  }, [askedToCreate]);
 
   const handleCreateDialogChange = (open: boolean) => {
     setIsCreating(open);
-    if (!open && searchParams.get('new') === '1') {
+    if (!open && askedToCreate) {
       const nextParams = new URLSearchParams(searchParams);
       nextParams.delete('new');
       setSearchParams(nextParams, { replace: true });
     }
   };
 
-  const openProject = useCallback(
-    (projectId: string) => {
-      navigate(`/projects/${projectId}`);
-    },
-    [navigate],
-  );
+  const openEditDialog = useCallback<ProjectDialogOpener>((project, triggerRef, closeMenu) => {
+    setDialog({ kind: 'edit', project, open: true, triggerRef, closeMenu });
+  }, []);
 
-  const openEditDialog = useCallback(
-    (project: TChatProject, triggerRef: RefObject<HTMLButtonElement>, closeMenu: () => void) => {
-      setDialog({ kind: 'edit', project, open: true, triggerRef, closeMenu });
-    },
-    [],
-  );
-
-  const openDeleteDialog = useCallback(
-    (project: TChatProject, triggerRef: RefObject<HTMLButtonElement>, closeMenu: () => void) => {
-      setDialog({ kind: 'delete', project, open: true, triggerRef, closeMenu });
-    },
-    [],
-  );
+  const openDeleteDialog = useCallback<ProjectDialogOpener>((project, triggerRef, closeMenu) => {
+    setDialog({ kind: 'delete', project, open: true, triggerRef, closeMenu });
+  }, []);
 
   const handleDialogOpenChange = useCallback((open: boolean) => {
     if (open) {
@@ -374,10 +322,21 @@ export default function ProjectsView() {
   }, [loadNextPage, nextPageFailed, projects.length, refetch]);
 
   const errorStatus = isError ? getProjectErrorStatus(error) : undefined;
-  const errorMessage =
-    errorStatus === 403
-      ? localize('com_ui_projects_permission_error')
-      : localize('com_ui_projects_load_error');
+  const errorCard = (
+    <ErrorCard
+      message={
+        errorStatus === 403
+          ? localize('com_ui_projects_permission_error')
+          : localize('com_ui_projects_load_error')
+      }
+      action={{
+        label: localize('com_ui_retry'),
+        onClick: handleRetry,
+        disabled: isFetching,
+        'aria-busy': isFetching,
+      }}
+    />
+  );
 
   const showSkeleton = !isError && (isLoading || (isPreviousData && projects.length === 0));
   const showEmpty = !showSkeleton && !isError && !isSearchPending && projects.length === 0;
@@ -387,140 +346,151 @@ export default function ProjectsView() {
     [dialog, projects],
   );
 
+  const empty = deferredSearch ? (
+    <NoMatches
+      icon={ProjectIcon}
+      message={localize('com_ui_no_matching_projects')}
+      onClear={() => setSearch('')}
+    />
+  ) : (
+    <EmptyState
+      icon={ProjectIcon}
+      title={localize('com_ui_no_projects')}
+      description={canCreate ? localize('com_ui_add_first_project') : undefined}
+      action={
+        canCreate ? (
+          <Button size="sm" onClick={() => setIsCreating(true)}>
+            <Plus className="size-4" aria-hidden="true" />
+            {localize('com_ui_new_project')}
+          </Button>
+        ) : undefined
+      }
+    />
+  );
+
+  const filter = (
+    <FilterInput
+      inputId={searchId}
+      label={localize('com_ui_search_projects')}
+      value={search}
+      onChange={(event) => setSearch(event.target.value)}
+      containerClassName="min-w-0 flex-1"
+      className="min-w-0"
+    />
+  );
+  const paging = {
+    label: localize('com_ui_your_projects'),
+    hasMore: hasNextPage === true && !isPreviousData && !isSearchPending,
+    loading: isFetchingNextPage,
+    disabled: isError || isFetching || nextPageFailed,
+    onLoadMore: loadNextPage,
+  };
+  const items = projects.map((project) => (
+    <ProjectItem
+      key={project._id}
+      project={project}
+      locale={locale}
+      showDescription={showDescription}
+      active={project._id === activeId}
+      onEdit={openEditDialog}
+      onDelete={openDeleteDialog}
+    />
+  ));
+
   return (
-    <main
-      ref={scrollRef}
-      className="bg-surface-primary-alt text-text-primary flex h-full min-h-0 flex-col overflow-auto"
+    <section
+      aria-labelledby={titleId}
+      className={cn('flex h-full min-h-0 flex-col', !workspace && 'pt-2')}
     >
-      <ProjectsNavBar
-        onCreate={canCreate ? () => setIsCreating(true) : undefined}
-        search={search}
-        onSearchChange={setSearch}
+      <PanelHeader
+        title={localize('com_ui_projects')}
+        titleId={titleId}
+        action={
+          canCreate ? (
+            <TooltipAnchor
+              description={localize('com_ui_new_project')}
+              side="bottom"
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 shrink-0"
+                  aria-label={localize('com_ui_new_project')}
+                  onClick={() => setIsCreating(true)}
+                >
+                  <Plus className="size-4" aria-hidden="true" />
+                </Button>
+              }
+            />
+          ) : undefined
+        }
+        search={
+          <div
+            role="search"
+            className="flex min-w-0 items-center gap-2 overflow-clip [overflow-clip-margin:0.25rem]"
+          >
+            <ProjectsSortMenu sortBy={sortBy} onSortChange={setSortBy} />
+            {filter}
+          </div>
+        }
       />
 
-      <div className="flex w-full min-w-0 flex-1 flex-col px-4 pt-3 pb-10 md:px-6 md:pt-4">
-        <div className="flex min-h-8 flex-wrap items-center justify-between gap-3">
-          <h2 className="text-text-primary text-sm font-medium">
-            {localize('com_ui_your_projects')}
-          </h2>
-          {!showSkeleton && projects.length > 0 ? (
-            <ProjectsSortMenu sortBy={sortBy} onSortChange={setSortBy} />
-          ) : null}
-        </div>
+      <ProjectCreateDialog
+        open={isCreating && canCreate}
+        onOpenChange={handleCreateDialogChange}
+        onCreated={(project) => {
+          const open = () => navigate(projectPath(project._id));
+          /* Beside the chat an editor may hold unsaved edits, and a phone's drawer covers the
+             page the new project opens on, as a row's click knows. */
+          askBeforeLeaving(() => (workspace ? open() : reveal(open)));
+        }}
+      />
 
-        <ProjectCreateDialog
-          open={isCreating && canCreate}
-          onOpenChange={handleCreateDialogChange}
-          onCreated={(project) => navigate(`/projects/${project._id}`)}
+      {dialog?.kind === 'edit' && activeDialogProject != null ? (
+        <ProjectEditDialog
+          open={dialog.open}
+          onOpenChange={handleDialogOpenChange}
+          project={activeDialogProject}
+          triggerRef={dialog.triggerRef}
         />
+      ) : null}
 
-        {dialog?.kind === 'edit' && activeDialogProject != null ? (
-          <ProjectEditDialog
-            open={dialog.open}
-            onOpenChange={handleDialogOpenChange}
-            project={activeDialogProject}
-            triggerRef={dialog.triggerRef}
-          />
-        ) : null}
+      {dialog?.kind === 'delete' && activeDialogProject != null ? (
+        <ProjectDeleteDialog
+          open={dialog.open}
+          onOpenChange={handleDialogOpenChange}
+          project={activeDialogProject}
+          triggerRef={dialog.triggerRef}
+        />
+      ) : null}
 
-        {dialog?.kind === 'delete' && activeDialogProject != null ? (
-          <ProjectDeleteDialog
-            open={dialog.open}
-            onOpenChange={handleDialogOpenChange}
-            project={activeDialogProject}
-            triggerRef={dialog.triggerRef}
-          />
-        ) : null}
-
+      <PanelContent
+        ref={scrollRef}
+        isLoading={showSkeleton}
+        skeleton={<ProjectsSkeleton />}
+        className={workspace ? undefined : 'px-3 pb-3'}
+      >
         <div
           ref={listHostRef}
           tabIndex={-1}
-          className="mt-4 flex min-w-0 flex-1 flex-col focus-visible:outline-hidden"
+          className="flex min-h-full min-w-0 flex-col focus-visible:outline-hidden"
         >
-          {showSkeleton && <ProjectGridSkeleton />}
-
-          {!showSkeleton && isError && projects.length === 0 && (
-            <ErrorCard
-              message={errorMessage}
-              action={{
-                label: localize('com_ui_retry'),
-                onClick: handleRetry,
-                disabled: isFetching,
-                'aria-busy': isFetching,
-              }}
-            />
-          )}
-
-          {!showSkeleton && projects.length > 0 && (
+          {isError && projects.length === 0 && errorCard}
+          {projects.length > 0 && (
             <>
-              <VirtualGrid
-                label={localize('com_ui_your_projects')}
-                tiles={true}
-                gap={3}
-                estimateSize={PROJECT_CARD_ESTIMATE_HEIGHT}
-                hasMore={hasNextPage === true && !isPreviousData && !isSearchPending}
-                loading={isFetchingNextPage}
-                disabled={isError || isFetching || nextPageFailed}
-                onLoadMore={loadNextPage}
-              >
-                {projects.map((project) => (
-                  <ProjectCard
-                    key={project._id}
-                    project={project}
-                    locale={locale}
-                    showDescription={showDescription}
-                    onOpen={openProject}
-                    onEdit={openEditDialog}
-                    onDelete={openDeleteDialog}
-                  />
-                ))}
-              </VirtualGrid>
-              {isError && (
-                <ErrorCard
-                  className="mt-4"
-                  message={errorMessage}
-                  action={{
-                    label: localize('com_ui_retry'),
-                    onClick: handleRetry,
-                    disabled: isFetching,
-                    'aria-busy': isFetching,
-                  }}
-                />
+              {workspace ? (
+                <TileGrid {...paging}>{items}</TileGrid>
+              ) : (
+                <VirtualGrid {...paging} gap={1} estimateSize={32}>
+                  {items}
+                </VirtualGrid>
               )}
+              {isError && <div className="mt-4">{errorCard}</div>}
             </>
           )}
-
-          {showEmpty && (
-            <div className="bg-surface-secondary flex flex-1 flex-col items-center justify-center rounded-2xl px-6 py-16 text-center">
-              <span className="bg-surface-tertiary text-text-secondary flex h-14 w-14 items-center justify-center rounded-2xl">
-                <FolderPlus className="h-7 w-7" aria-hidden="true" />
-              </span>
-              <h3 className="text-text-primary mt-4 text-base font-semibold text-balance">
-                {deferredSearch
-                  ? localize('com_ui_no_matching_projects')
-                  : localize('com_ui_no_projects')}
-              </h3>
-              {!deferredSearch && canCreate ? (
-                <>
-                  <p className="text-text-secondary mt-1 max-w-sm text-sm text-pretty">
-                    {localize('com_ui_add_first_project')}
-                  </p>
-                  <Button
-                    type="button"
-                    variant="default"
-                    size="sm"
-                    className="mt-5"
-                    onClick={() => setIsCreating(true)}
-                  >
-                    <FolderPlus className="size-theme-icon" aria-hidden="true" />
-                    {localize('com_ui_new_project')}
-                  </Button>
-                </>
-              ) : null}
-            </div>
-          )}
+          {showEmpty && empty}
         </div>
-      </div>
-    </main>
+      </PanelContent>
+    </section>
   );
 }

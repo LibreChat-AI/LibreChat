@@ -20,7 +20,7 @@ describe('getHeaderModelName', () => {
     expect(getHeaderModelName('agent_abc')).toBeUndefined();
   });
 
-  /* An Assistants-endpoint message keys the assistant map by `assistant.id`, so
+  /* Older messages use the stored document id, so
      its `model` field holds an `asst_` id rather than a model name. */
   it('prefers a real model over an assistant document id', () => {
     expect(getHeaderModelName(undefined, 'gpt-4o', 'asst_abc')).toBe('gpt-4o');

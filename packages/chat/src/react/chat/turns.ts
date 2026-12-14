@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useStore, useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
-import { Constants, EModelEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import { Constants, EModelEndpoint, isRetiredEndpoint } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { TAskFunction, TRegenerateFunction } from '../../core';
 import type { ChatTurnsParams, TurnServices } from './host';
@@ -68,7 +68,7 @@ export function useTurns(
    * send lock shared by `useSteering` and `useQueueDrain`.
    *
    * Released on every commit that is not submitting rather than only on a `true -> false`
-   * transition: a start that never flips `isSubmitting` here (Assistants set it from the SSE
+   * transition: a start that never flips `isSubmitting` here (it can be set from the SSE
    * handler, and a start that fails outright never sets it at all) would otherwise latch the
    * composer shut for good.
    */
@@ -166,7 +166,11 @@ export function useTurns(
 
     /** The builder resolves `promptPrefix` on its copy; the pane's conversation stays as is. */
     const conversation = immutableConversation == null ? null : { ...immutableConversation };
-    if (services.canSubmit?.(conversation) === false) {
+    if (
+      isRetiredEndpoint(conversation?.endpoint) ||
+      isRetiredEndpoint(conversation?.endpointType) ||
+      services.canSubmit?.(conversation) === false
+    ) {
       return false;
     }
     const codeDecision = resolveTurnCode(services.readCodeInputs(), conversation);
@@ -234,16 +238,7 @@ export function useTurns(
     const replaysTurn = regenerateShaped || isContinued || isEdited;
     const manualSkills =
       overrideManualSkills ?? (replaysTurn ? [] : drain(pendingManualSkillsByConvoId, convoKey));
-    /**
-     * Quoted excerpts resolve like manual skills, but are skipped entirely for Assistants
-     * endpoints: those bypass the server's quote merge, so the quote UI is hidden there and a
-     * selection queued on another endpoint must not ride along. The queue is left untouched so
-     * it survives a switch back.
-     */
-    let quotes: string[] = [];
-    if (!isAssistantsEndpoint(endpoint)) {
-      quotes = overrideQuotes ?? (replaysTurn ? [] : drain(pendingQuotesByConvoId, convoKey));
-    }
+    const quotes = overrideQuotes ?? (replaysTurn ? [] : drain(pendingQuotesByConvoId, convoKey));
     let reasoningOverride = overrideReasoning ?? undefined;
     const reasoningStateKey = getReasoningStateKey(conversationId, index);
     const drainedReasoning = overrideReasoning === undefined && !replaysTurn;

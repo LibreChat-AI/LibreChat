@@ -39,10 +39,10 @@ export default function WorkspaceToggle() {
           id={labels ? CLOSE_SIDEBAR_ID : undefined}
           data-testid={labels ? 'close-sidebar-button' : 'open-sidebar-button'}
           variant="nav"
-          size={labels ? 'nav-row' : 'icon'}
+          size="icon"
           aria-label={label}
           aria-expanded={labels}
-          className={labels ? 'w-full shrink-0' : 'h-9 w-9 shrink-0'}
+          className="h-9 w-9 shrink-0"
           onClick={() => setPreference(labels ? 'icons' : 'labels')}
         >
           <SidebarIcon
@@ -50,9 +50,6 @@ export default function WorkspaceToggle() {
             animation={labels ? 'panel-left-close' : 'panel-left-open'}
             className="h-5 w-5 shrink-0 rtl:-scale-x-100"
           />
-          <span data-sidebar-navigation-label="" aria-hidden={!labels}>
-            {label}
-          </span>
         </Button>
       }
     />

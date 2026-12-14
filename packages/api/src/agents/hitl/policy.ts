@@ -880,6 +880,7 @@ const RESUME_REQUEST_CONTROL_KEYS = new Set<string>([
   'generationProtocolVersion',
   'actionId',
   'decisions',
+  'resumeCodeApprovalMode',
   'answer',
   'answers',
   'isTemporary',
@@ -1023,14 +1024,17 @@ export function toClientPendingAction(
     projectContextKey: _projectContextKey,
     requestFingerprint: _requestFingerprint,
     requestFingerprintV2: _requestFingerprintV2,
-    resumeContext: _resumeContext,
+    resumeContext,
     resumeAgentIds: _resumeAgentIds,
     codeExecutionBinding: _codeExecutionBinding,
     toolApprovalBindings: _toolApprovalBindings,
     toolApprovalAliases: _toolApprovalAliases,
     ...clientSafe
   } = pendingAction;
-  return clientSafe;
+  const agent = resumeContext?.agent_id;
+  return typeof agent === 'string' && agent !== ''
+    ? { ...clientSafe, resumeAgentId: agent }
+    : clientSafe;
 }
 
 /**

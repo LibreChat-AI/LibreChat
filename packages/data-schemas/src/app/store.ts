@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { PrincipalType } from 'librechat-data-provider';
 import type { PrincipalModel, TCustomConfig } from 'librechat-data-provider';
 import type { ConfigLocation, ConfigPathSegments } from './paths';
@@ -77,6 +78,8 @@ export interface ConfigRecord {
   isActive: boolean;
   /** Incremented by every write; `0` for a legacy document that never had it. */
   configVersion: number;
+  /** Verified section fingerprints; missing or stale entries carry no trust. */
+  platformSections?: Record<string, string>;
   tenantId?: string;
   createdAt?: Date;
   updatedAt?: Date;
@@ -86,7 +89,9 @@ export interface ConfigRecord {
 export type ConfigDraft = Pick<
   ConfigRecord,
   'principalModel' | 'priority' | 'overrides' | 'tombstones' | 'isActive'
->;
+> & {
+  platformSections?: Record<string, string>;
+};
 
 /** The parts of a document that name its principal and its tombstones. */
 export type ConfigTombstones = Pick<
@@ -372,6 +377,51 @@ function isUnchangedDraft(current: ConfigRecord, draft: ConfigDraft): boolean {
   );
 }
 
+/** Fingerprints cover both values and tombstones; old replicas cannot silently preserve trust after an edit. */
+export function getPlatformSectionFingerprint(
+  section: string,
+  state: Pick<ConfigRecord, 'overrides' | 'tombstones'>,
+): string {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) {
+      return value.map(canonical);
+    }
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(
+        Object.entries(value)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, item]) => [key, canonical(item)]),
+      );
+    }
+    return value;
+  };
+  const overrides: unknown = Object.getOwnPropertyDescriptor(state.overrides, section)?.value;
+  const tombstones = state.tombstones
+    .filter((path) => path === section || path.startsWith(`${section}.`))
+    .sort();
+  return createHash('sha256')
+    .update(JSON.stringify(canonical([overrides ?? null, tombstones])))
+    .digest('hex');
+}
+
+/** Only fingerprints matching the content of this section remain authoritative. */
+export function verifiedPlatformSections(
+  state: Pick<ConfigRecord, 'overrides' | 'tombstones'> & { configVersion?: number },
+  sections?: Record<string, string>,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(sections ?? {}).filter(
+      ([section, fingerprint]) =>
+        section !== '__proto__' &&
+        section !== 'constructor' &&
+        section !== 'prototype' &&
+        typeof fingerprint === 'string' &&
+        fingerprint ===
+          `${state.configVersion ?? 0}:${getPlatformSectionFingerprint(section, state)}`,
+    ),
+  );
+}
+
 /** Everything a stored document carries over to another principal or into a rewrite. */
 export function toConfigDraft(record: ConfigRecord): ConfigDraft {
   return {
@@ -379,6 +429,7 @@ export function toConfigDraft(record: ConfigRecord): ConfigDraft {
     priority: record.priority,
     ...toConfigOverrideState(record),
     isActive: record.isActive,
+    platformSections: record.platformSections,
   };
 }
 

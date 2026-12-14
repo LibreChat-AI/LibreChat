@@ -38,6 +38,7 @@ it('bounds simultaneous durable turns while allowing several turns for the same 
   if (bootstrap.mode !== 'shared') throw new Error('Expected shared config');
   const client = new WorkspaceClient(bootstrap.config);
   jest.spyOn(client, 'bootstrap').mockResolvedValue({
+    messageAdapter: false,
     gateway: channelGatewayWirePolicySchema.parse({
       ...channelConfigSchema.parse({ transport: 'webhook' }),
       version: 1,

@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react';
-import { Folder } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { Button, Input, Label, Spinner, Textarea, useToastContext } from '@librechat/client';
 import {
@@ -11,6 +10,7 @@ import type { TChatProject } from 'librechat-data-provider';
 import { useUpdateProjectMutation, useGetStartupConfig } from '~/data-provider';
 import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
+import { ProjectIcon } from './icon';
 import { cn } from '~/utils';
 
 export const workspaceFocusEvent = 'focus-project-name';
@@ -213,7 +213,7 @@ export default function ProjectEditor({
             className="bg-surface-secondary text-text-secondary flex size-12 shrink-0 items-center justify-center rounded-2xl"
             aria-hidden="true"
           >
-            <Folder className="size-6" aria-hidden="true" />
+            <ProjectIcon className="size-6" aria-hidden="true" />
           </span>
         ) : null}
         <div className={cn('w-full min-w-0', !isWorkspace && 'space-y-2')}>

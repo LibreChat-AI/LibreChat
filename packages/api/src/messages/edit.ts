@@ -138,8 +138,8 @@ export async function handleMessageEdit(
       content: [{ [currentPartType]: text }],
     });
 
-    /** A text part is `string | { value, annotations }`. The Assistants thread sync
-     *  persists the structured form with its file citations intact, and the editor
+    /** A text part is `string | { value, annotations }`. Historical provider messages
+     *  preserve the structured form with its file citations intact, and the editor
      *  reads it through the same union, so an edit has to be written into `value`
      *  rather than over the whole part. The same object is what gets counted below,
      *  and the tokenizer measures `length`, which an object does not have. */

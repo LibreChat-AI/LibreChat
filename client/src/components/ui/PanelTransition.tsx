@@ -3,8 +3,8 @@ import type { ReactNode } from 'react';
 import { cn } from '~/utils';
 
 const ENTER = {
-  start: 'slide-in-from-left-2 rtl:slide-in-from-right-2',
-  end: 'slide-in-from-right-2 rtl:slide-in-from-left-2',
+  start: 'motion-safe:slide-in-from-left-2 motion-safe:rtl:slide-in-from-right-2',
+  end: 'motion-safe:slide-in-from-right-2 motion-safe:rtl:slide-in-from-left-2',
 };
 
 interface PanelTransitionProps {
@@ -15,6 +15,8 @@ interface PanelTransitionProps {
   /** For a switch nested in a panel that already plays its own enter: only a change of `id`
    *  animates, so the first view does not move twice. */
   skipInitial?: boolean;
+  /** For a switch between peers (the rail's panels): the next one replaces the last in place. */
+  instant?: boolean;
   /** The edge it travels from: the rail's panels arrive from the start, a pane beside the chat from the end. */
   from?: 'start' | 'end';
 }
@@ -30,6 +32,7 @@ export default function PanelTransition({
   children,
   className,
   skipInitial = false,
+  instant = false,
   from = 'start',
 }: PanelTransitionProps) {
   const initial = useRef(id);
@@ -37,14 +40,14 @@ export default function PanelTransition({
   if (id !== initial.current) {
     changed.current = true;
   }
-  const animate = !skipInitial || changed.current;
+  const animate = !instant && (!skipInitial || changed.current);
   return (
     <div
       key={id}
       data-panel-transition=""
       className={cn(
         animate && [
-          'motion-safe:animate-in fade-in-0 ease-(--resize-ease) motion-safe:duration-200 motion-reduce:animate-none',
+          'motion-safe:animate-in motion-safe:fade-in-0 ease-(--resize-ease) motion-safe:duration-200 motion-reduce:animate-none',
           ENTER[from],
         ],
         className,

@@ -1,4 +1,5 @@
 const {
+  GenerationJobManager,
   createAgentQueuedTurnEnqueueHandlers,
   handleAgentQueuedTurnList,
   handleAgentQueuedTurnCancel,
@@ -23,6 +24,7 @@ const dependencies = (req) => {
     updateFilesUsage: db.updateFilesUsage,
     checkAgentAccess: createAgentAccessCheck(req),
     isPrincipalActive: db.isAgentTriggerPrincipalActive,
+    getGenerationJob: (conversationId) => GenerationJobManager.getJob(conversationId),
   };
 };
 

@@ -7,7 +7,6 @@ import {
   ReasoningParameterFormat,
   getEndpointField,
   isAgentsEndpoint,
-  isAssistantsEndpoint,
   reasoningOverrideSchema,
   isReasoningOverrideSupported,
   resolveReasoningSettingForTarget,
@@ -166,7 +165,6 @@ export function useComposerReasoning({
   const explicitlyUnavailable =
     enabled === false ||
     hasAddedConversation ||
-    isAssistantsEndpoint(endpoint) ||
     endpointsConfig[provider]?.customParams?.reasoningFormat === ReasoningParameterFormat.disabled;
   const available =
     enabled === true &&

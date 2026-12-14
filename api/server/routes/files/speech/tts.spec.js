@@ -13,6 +13,7 @@ jest.mock('@librechat/api', () => ({
   extractStoredMessageContent: jest.fn((input) => [input]),
   contentFilterBlockResponse: jest.fn(() => mockBlockResponse),
   restoreTenantContextFromReq: (req, res, next) => next(),
+  rejectNonStringUploadFields: (req, res, next) => next(),
 }));
 
 jest.mock('@librechat/data-schemas', () => ({

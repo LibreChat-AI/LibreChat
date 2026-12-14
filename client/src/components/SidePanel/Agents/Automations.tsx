@@ -19,6 +19,7 @@ import useRunSync from '~/components/SidePanel/Schedules/useRunSync';
 import { useOpenEventConnections } from '~/components/Events/state';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import CreateMenu from '~/components/Automations/CreateMenu';
+import { activityHref } from '~/components/Workspace/paths';
 import { useHasAccess, useLocalize } from '~/hooks';
 import { useSchedulesQuery } from '~/data-provider';
 
@@ -170,7 +171,7 @@ export default function Automations({
     askBeforeLeaving(() => {
       if (trigger === 'schedule') {
         if (workspace) {
-          navigate(`/automations?schedule=new&agent=${encodeURIComponent(agentId)}`);
+          navigate(activityHref(`schedule=new&agent=${encodeURIComponent(agentId)}`));
           return;
         }
         setAgentFilter(agentId);
@@ -180,7 +181,9 @@ export default function Automations({
       }
       if (workspace) {
         navigate(
-          `/automations?subscription=new&provider=${encodeURIComponent(trigger)}&agent=${encodeURIComponent(agentId)}`,
+          activityHref(
+            `subscription=new&provider=${encodeURIComponent(trigger)}&agent=${encodeURIComponent(agentId)}`,
+          ),
         );
         return;
       }

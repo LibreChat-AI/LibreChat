@@ -4,7 +4,7 @@ import debounce from 'lodash/debounce';
 import { useToastContext } from '@librechat/client';
 import { useRecoilValue, useRecoilState } from 'recoil';
 import { resolveComposerKeyDown } from '@librechat/chat';
-import { Constants, EToolResources, isAssistantsEndpoint } from 'librechat-data-provider';
+import { Constants, EToolResources } from 'librechat-data-provider';
 import type { TEndpointOption } from 'librechat-data-provider';
 import type { KeyboardEvent } from 'react';
 import type { UploadLifecycleCallbacks } from '~/hooks/Files/useFileHandling';
@@ -26,7 +26,6 @@ import {
   getEntity,
   checkIfScrollable,
 } from '~/utils';
-import { useAssistantsMapContext } from '~/Providers/AssistantsMapContext';
 import { useLatestMessageMeta } from '~/hooks/Messages/useLatestMessage';
 import { useChatFormContext, useUploadModalContext } from '~/Providers';
 import useComposerBindings from '~/hooks/Input/useComposerBindings';
@@ -87,7 +86,6 @@ export default function useTextarea({
   } = useUploadOptions();
   const routeFiles = useFileUploadRouter();
   const { openModal } = useUploadModalContext();
-  const assistantMap = useAssistantsMapContext();
   const checkHealth = useInteractionHealthCheck();
   const pasteLongTextAsFile = useRecoilValue(store.pasteLongTextAsFile);
   const { shortcutsEnabled, submitOverride, yieldedChords } = useComposerBindings();
@@ -109,17 +107,14 @@ export default function useTextarea({
   );
 
   const { endpoint = '' } = conversation || {};
-  const { entity, isAgent, isAssistant } = getEntity({
+  const { entity, isAgent } = getEntity({
     endpoint,
     agentsMap,
-    assistantMap,
     agent_id: conversation?.agent_id,
-    assistant_id: conversation?.assistant_id,
   });
   const entityName = entity?.name ?? '';
 
-  const isNotAppendable =
-    latestMessage?.error === true && latestMessage.isCreatedByUser === true && !isAssistant;
+  const isNotAppendable = latestMessage?.error === true && latestMessage.isCreatedByUser === true;
   // && (conversationId?.length ?? 0) > 6; // also ensures that we don't show the wrong placeholder
 
   const insertComposerText = useCallback(
@@ -191,16 +186,9 @@ export default function useTextarea({
       if (disabled) {
         return localize('com_endpoint_config_placeholder');
       }
-      const currentEndpoint = conversation?.endpoint ?? '';
       const currentAgentId = conversation?.agent_id ?? '';
-      const currentAssistantId = conversation?.assistant_id ?? '';
       if (isAgent && (!currentAgentId || !agentsMap?.[currentAgentId])) {
         return localize('com_endpoint_agent_placeholder');
-      } else if (
-        isAssistant &&
-        (!currentAssistantId || !assistantMap?.[currentEndpoint]?.[currentAssistantId])
-      ) {
-        return localize('com_endpoint_assistant_placeholder');
       }
 
       if (isNotAppendable) {
@@ -212,7 +200,7 @@ export default function useTextarea({
       }
 
       let sender: string | undefined;
-      if (isAssistant || isAgent) {
+      if (isAgent) {
         sender = getEntityName({ name: entityName, isAgent, localize });
       } else if (conversation) {
         sender = getSender(conversation as TEndpointOption);
@@ -250,8 +238,6 @@ export default function useTextarea({
     agentsMap,
     entityName,
     textAreaRef,
-    isAssistant,
-    assistantMap,
     conversation,
     latestMessage,
     isNotAppendable,
@@ -357,11 +343,6 @@ export default function useTextarea({
       };
 
       try {
-        /** Assistants use their own upload path; bypass option resolution like drag-and-drop does */
-        if (isAssistantsEndpoint(conversation?.endpoint)) {
-          return await upload();
-        }
-
         /* Unified mode decides the destination from the file itself, matching the drop
          * handler. A caller that already knows where the file belongs, as the long-text
          * paste does, still passes that through. */
@@ -411,7 +392,6 @@ export default function useTextarea({
       showToast,
       openModal,
       routeFiles,
-      conversation,
       setFilesLoading,
       getUploadOptions,
       isUploadConfigPending,
@@ -463,7 +443,6 @@ export default function useTextarea({
       const attachment = resolvePastedTextFile(pastedText, {
         enabled: pasteLongTextAsFile,
         uploadsDisabled,
-        isAssistants: isAssistantsEndpoint(conversation?.endpoint),
         attachedFilenames,
         configPending: isUploadConfigPending,
         getOptions: getUploadOptions,

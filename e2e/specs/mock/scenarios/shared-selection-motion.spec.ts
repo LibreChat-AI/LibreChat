@@ -371,103 +371,23 @@ test('Radio animates without transition-all or width/height CSS transitions acro
   await expectRadioIndicatorAligned(expiryGroup);
 });
 
+const AUTO_SEND_LABEL = 'Send prompts immediately when selected';
+
 test('ExpandingToggle scopes transition to grid-template-columns, reveals on fine hover and focus, and avoids sticky touch hover @scenario:expanding-toggle-scoped-hover-motion', async ({
   browser,
   context,
   page,
 }, testInfo) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
-  const setupMemoriesPage = async (target: Page) => {
-    let memoriesEnabled = true;
-    let cachedUser: Record<string, unknown> | null = null;
+  const setupPromptsPage = async (target: Page) => {
     await target.addInitScript(() => {
       localStorage.setItem('sidebarPresentation', JSON.stringify('workspace'));
     });
-    await target.route(/\/api\/user(?:\?|$)/, async (route) => {
-      if (route.request().method() !== 'GET') {
-        return route.fallback();
-      }
-      if (cachedUser) {
-        return route.fulfill({
-          json: {
-            ...cachedUser,
-            personalization: {
-              ...((cachedUser.personalization as Record<string, unknown> | undefined) ?? {}),
-              memories: memoriesEnabled,
-            },
-          },
-        });
-      }
-      const response = await route.fetch();
-      if (!response.ok()) {
-        return route.fulfill({ response });
-      }
-      const user = (await response.json()) as Record<string, unknown>;
-      cachedUser = user;
-      await route.fulfill({
-        response,
-        json: {
-          ...user,
-          personalization: {
-            ...((user.personalization as Record<string, unknown> | undefined) ?? {}),
-            memories: memoriesEnabled,
-          },
-        },
-      });
-    });
-    await target.route(/\/api\/roles\/[^/?]+$/, async (route) => {
-      const response = await route.fetch();
-      const role = await response.json();
-      role.permissions = {
-        ...role.permissions,
-        MEMORIES: {
-          ...(role.permissions?.MEMORIES ?? {}),
-          USE: true,
-          READ: true,
-          CREATE: true,
-          UPDATE: true,
-          OPT_OUT: true,
-        },
-      };
-      await route.fulfill({ response, json: role });
-    });
-    await target.route(/\/api\/memories(?:\/|\?|$)/, (route) => {
-      if (route.request().method() !== 'GET') {
-        if (
-          route.request().method() === 'PATCH' &&
-          route.request().url().includes('/api/memories/preferences')
-        ) {
-          const body = route.request().postDataJSON() as { memories?: boolean } | null;
-          if (typeof body?.memories === 'boolean') {
-            memoriesEnabled = body.memories;
-          }
-          return route.fulfill({
-            json: { updated: true, preferences: { memories: memoriesEnabled } },
-          });
-        }
-        return route.fulfill({ json: { updated: true } });
-      }
-      return route.fulfill({
-        json: {
-          memories: [
-            {
-              key: 'pref',
-              value: 'Concise motion',
-              tokenCount: 10,
-              updated_at: '2026-12-01T10:00:00.000Z',
-            },
-          ],
-          totalTokens: 10,
-          tokenLimit: 10000,
-          usagePercentage: 0.1,
-        },
-      });
-    });
   };
-  await setupMemoriesPage(page);
+  await setupPromptsPage(page);
 
-  await page.goto('/workspace/memories', { timeout: 15000 });
-  const toggle = page.getByRole('button', { name: 'Use memory', exact: true });
+  await page.goto('/workspace/prompts', { timeout: 15000 });
+  const toggle = page.getByRole('button', { name: AUTO_SEND_LABEL, exact: true });
   await expect(toggle).toBeVisible({ timeout: 15000 });
 
   const readState = (target: Locator = toggle) =>
@@ -518,18 +438,13 @@ test('ExpandingToggle scopes transition to grid-template-columns, reveals on fin
     });
     try {
       const touchPage = await touchContext.newPage();
-      await setupMemoriesPage(touchPage);
-      await touchPage.goto('/workspace/memories', { timeout: 15000 });
-      const touchToggle = touchPage.getByRole('button', { name: 'Use memory', exact: true });
+      await setupPromptsPage(touchPage);
+      await touchPage.goto('/workspace/prompts', { timeout: 15000 });
+      const touchToggle = touchPage.getByRole('button', { name: AUTO_SEND_LABEL, exact: true });
       await expect(touchToggle).toBeVisible({ timeout: 15000 });
       const touchRest = await readState(touchToggle);
       expect(touchRest.fineHover).toBe(false);
-      const prefPatch = touchPage.waitForResponse(
-        (res) =>
-          res.url().includes('/api/memories/preferences') && res.request().method() === 'PATCH',
-      );
       await tapElement(touchPage, touchToggle);
-      await prefPatch;
       await expect(touchToggle).toHaveAttribute(
         'aria-pressed',
         touchRest.pressed === 'true' ? 'false' : 'true',
@@ -543,12 +458,7 @@ test('ExpandingToggle scopes transition to grid-template-columns, reveals on fin
   } else {
     // Coarse touch device: tap toggles pressed state without sticky hover expansion
     const beforePressed = rest.pressed;
-    const prefPatch = page.waitForResponse(
-      (res) =>
-        res.url().includes('/api/memories/preferences') && res.request().method() === 'PATCH',
-    );
     await tapElement(page, toggle);
-    await prefPatch;
     await expect(toggle).toHaveAttribute(
       'aria-pressed',
       beforePressed === 'true' ? 'false' : 'true',

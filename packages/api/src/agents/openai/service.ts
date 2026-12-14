@@ -32,7 +32,7 @@ import type {
   StatefulCodeEnvironment,
   TAgentsEndpoint,
 } from 'librechat-data-provider';
-import type { Response as ServerResponse, Request } from 'express';
+import type { Response as ServerResponse, Request, RequestHandler } from 'express';
 import type {
   ChatCompletionResponse,
   OpenAIResponseContext,
@@ -713,6 +713,45 @@ export function buildNonStreamingResponse(
       },
     ],
     usage,
+    ...(context.mcp != null && { mcp: context.mcp }),
+  };
+}
+
+function rejectChatCompletionOutputProtection(
+  res: ServerResponse,
+  config?: AssistantConfig,
+): boolean {
+  if (!requiresAssistantProtection(config)) return false;
+
+  const toolText = config?.config?.outputProtection?.toolText != null;
+  sendErrorResponse(
+    res,
+    400,
+    toolText
+      ? 'Tool output protection is not supported on this endpoint.'
+      : 'Assistant reply protection is not supported on this endpoint.',
+    'invalid_request_error',
+    toolText ? ErrorTypes.TOOL_OUTPUT_UNSUPPORTED : ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
+  );
+  return true;
+}
+
+export const admitChatCompletionOutputProtection: RequestHandler = (req, res, next) => {
+  const { config } = req as Request & { config?: AssistantConfig };
+  if (!rejectChatCompletionOutputProtection(res, config)) next();
+};
+
+type ChatCompletionController = (
+  req: Request & { config?: AssistantConfig },
+  res: ServerResponse,
+) => Promise<void>;
+
+export function withChatCompletionOutputAdmission(
+  controller: ChatCompletionController,
+): ChatCompletionController {
+  return async (req, res) => {
+    if (rejectChatCompletionOutputProtection(res, req.config)) return;
+    await controller(req, res);
   };
 }
 
@@ -734,16 +773,7 @@ export async function createAgentChatCompletion(
   res: ServerResponse,
   deps: ChatCompletionDependencies,
 ): Promise<void> {
-  if (requiresAssistantProtection(deps.appConfig)) {
-    sendErrorResponse(
-      res,
-      400,
-      'Assistant reply protection is not supported on this endpoint.',
-      'invalid_request_error',
-      ErrorTypes.ASSISTANT_OUTPUT_UNSUPPORTED,
-    );
-    return;
-  }
+  if (rejectChatCompletionOutputProtection(res, deps.appConfig)) return;
 
   // Validate request
   const validation = validateRequest(req.body);

@@ -11,15 +11,28 @@ jest.mock('~/Providers', () => ({
 }));
 jest.mock('~/hooks/Messages/useConversationUIResources');
 
-jest.mock('../../Chat/Messages/Content/UIResourceCarousel', () => ({
+jest.mock('../Renderer', () => ({
   __esModule: true,
-  default: ({ uiResources }: { uiResources: UIResource[] }) => (
+  default: () => null,
+  isSupportedUIResource: (resource: UIResource | undefined) => resource != null,
+}));
+
+jest.mock('@librechat/chat/components', () => ({
+  __esModule: true,
+  ResourceCarousel: ({ resources: uiResources }: { resources: UIResource[] }) => (
     <div data-testid="ui-resource-carousel" data-resource-count={uiResources.length}>
       {uiResources.map((resource, index) => (
         <div key={index} data-testid={`resource-${index}`} data-resource-uri={resource.uri} />
       ))}
     </div>
   ),
+}));
+
+jest.mock('~/Providers/MessagePartsHostContext', () => ({
+  useMessagePartsHost: () => ({ useMessagesAsk: () => undefined }),
+}));
+jest.mock('~/Providers/MCPAppsPolicyContext', () => ({
+  useMCPAppsPolicy: () => ({ legacyHtmlEnabled: true }),
 }));
 
 const mockUseMessagesConversation = useOptionalMessagesConversation as jest.MockedFunction<

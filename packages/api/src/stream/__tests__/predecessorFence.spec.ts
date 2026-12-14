@@ -44,6 +44,31 @@ function createWakeupJob(store: InMemoryJobStore, streamId: string) {
 }
 
 describe('generation predecessor create fence', () => {
+  test('an expired preflight cannot create a generation even with no current epoch', async () => {
+    const store = new InMemoryJobStore();
+    const id = 'expired-creation';
+    await expect(
+      store.createJob(
+        id,
+        'owner-1',
+        id,
+        undefined,
+        {},
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        'expired-attempt',
+        0,
+        true,
+        Date.now() - 1000,
+      ),
+    ).rejects.toMatchObject({ code: 'GENERATION_ADMISSION_EXPIRED' });
+    await expect(store.getJob(id)).resolves.toBeNull();
+    await store.destroy();
+  });
+
   test('an empty snapshot cannot admit a second writer after a wake-up settles', async () => {
     const store = new InMemoryJobStore();
     const stream = 'empty-snapshot-race';

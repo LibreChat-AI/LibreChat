@@ -434,3 +434,42 @@ passing on every version):
 | MongoDB 8.2.6 (local)       | supported                | supported                 | stored                 |
 | Amazon DocumentDB 5.0       | **not yet run**          | **not yet run**           | **not yet run**        |
 | Azure Cosmos DB for MongoDB | **not yet run**          | **not yet run**           | **not yet run**        |
+
+## People search and query planner v1 (2026-12-09)
+
+People search (users, groups, principals, the admin user picker and bot
+manager search) matches word prefixes of stored token arrays with anchored
+`$regex` predicates, one `$or` branch per token field plus a `$exists: false`
+fallback per field for documents written before the tokens existed. MongoDB
+plans it as an `OR` of six index scans over three multikey indexes.
+
+AWS documents that, on DocumentDB, "to utilize an index with the `$regex`
+operator, you must use the `hint()` command" and that "the `hint()` method can
+only be used with one index at a time"
+([functional-differences.html](https://docs.aws.amazon.com/documentdb/latest/developerguide/functional-differences.html)).
+Planner version 2.0 "includes index scan support for `$regex`, without the need
+of providing `$hint`", on prefix searches only
+([query-planner.html](https://docs.aws.amazon.com/documentdb/latest/devguide/query-planner.html)).
+So on planner v1 the search scans the collection, as it did on every engine
+before the token fields existed; on v2 it can use the indexes.
+
+| Engine and planner                                          | People search                     |
+| ----------------------------------------------------------- | --------------------------------- |
+| 5.0 instance-based, `plannerVersion` 1.0                    | scans the collection              |
+| 5.0 instance-based, `plannerVersion` 2.0 (patch 3.0.15902+) | index-bound per AWS docs, not run |
+| 8.0 (planner v3 by default)                                 | not run                           |
+| 4.0 and elastic clusters (planner v1 only)                  | scans the collection              |
+
+Remedy: set the cluster parameter `plannerVersion` to 2.0 (apply immediately).
+The startup check `warnOnMissingSearchTokens` asks the server to plan, not run,
+the filter people search builds and warns when the plan scans although the
+token indexes exist, naming the planner version DocumentDB reports in
+`queryPlanner.plannerVersion`.
+
+Not done: splitting the `$or` into one hinted query per index. Each search
+would need six or more queries merged in memory, every limit and sort repeated
+per branch, and it would rest on behaviour AWS does not document: whether v1
+bounds a hinted multikey index under `$exists: false` or with a residual `$or`
+(v1 is documented to reject `hint()` on a multikey index it considers
+unsuited). None of it can be checked without a live cluster, while the
+parameter fixes every `$regex` query on the supported engine.

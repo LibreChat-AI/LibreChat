@@ -5,6 +5,7 @@ import { ACKNOWLEDGED, openLinear } from './source';
 import { stableUuid } from '../post';
 
 const WORKSPACE = 'dc844923-f9a4-40a3-825c-dea7747e57d6';
+const binding = { provider: 'linear', installation: WORKSPACE, id: 'conn_original' } as const;
 const SESSION = '8c2f7d7e-1a4b-4d6f-9c33-5e1b0a7f4d90';
 const ISSUE = '5a6b7c8d-1a2b-4c3d-8e9f-0a1b2c3d4e5f';
 const NOW = Date.UTC(2026, 11, 1, 12, 0, 0);
@@ -67,9 +68,7 @@ describe('the Linear source posting a reply', () => {
     const { source, sent } = linear(activity);
     const target = { item: `linear:session:${SESSION}` };
     expect(source.reply?.awaits?.(target)).toBe(true);
-    await expect(
-      source.reply?.post(WORKSPACE, target, 'Done.', 'run-1', 'answer'),
-    ).resolves.toEqual({
+    await expect(source.reply?.post(binding, target, 'Done.', 'run-1', 'answer')).resolves.toEqual({
       ok: true,
     });
     expect(sent).toHaveLength(1);
@@ -86,7 +85,7 @@ describe('the Linear source posting a reply', () => {
   it('tells a session its run did not finish, with an error activity', async () => {
     const { source, sent } = linear(activity);
     await source.reply?.post(
-      WORKSPACE,
+      binding,
       { item: `linear:session:${SESSION}` },
       'No.',
       'run-1',
@@ -99,15 +98,13 @@ describe('the Linear source posting a reply', () => {
     const { source, sent } = linear(commented);
     const target = { item: `linear:issue:${ISSUE}` };
     expect(source.reply?.awaits?.(target)).toBe(false);
-    await expect(
-      source.reply?.post(WORKSPACE, target, 'Done.', 'run-2', 'answer'),
-    ).resolves.toEqual({
+    await expect(source.reply?.post(binding, target, 'Done.', 'run-2', 'answer')).resolves.toEqual({
       ok: true,
     });
     expect(sent[0].variables).toEqual({
       input: { issueId: ISSUE, body: 'Done.', id: stableUuid('run-2', 'linear:comment') },
     });
-    await expect(source.reply?.post(WORKSPACE, target, 'x', 'run-2', 'error')).resolves.toEqual({
+    await expect(source.reply?.post(binding, target, 'x', 'run-2', 'error')).resolves.toEqual({
       ok: false,
       code: 'invalid',
     });
@@ -127,7 +124,7 @@ describe('the Linear source posting a reply', () => {
     ] as const) {
       const { source } = linear(answer);
       const posted = await source.reply?.post(
-        WORKSPACE,
+        binding,
         { item: `linear:session:${SESSION}` },
         'x',
         'run-3',
@@ -141,7 +138,7 @@ describe('the Linear source posting a reply', () => {
   it('asks nothing for a target that is not an issue or a session of its own', async () => {
     const { source, sent } = linear(activity);
     await expect(
-      source.reply?.post(WORKSPACE, { item: 'github:pr:1#2' }, 'x', 'k', 'answer'),
+      source.reply?.post(binding, { item: 'github:pr:1#2' }, 'x', 'k', 'answer'),
     ).resolves.toEqual({ ok: false, code: 'invalid' });
     expect(sent).toEqual([]);
   });

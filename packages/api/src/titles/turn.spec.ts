@@ -47,6 +47,27 @@ describe('admitTurnTitle', () => {
     expect(tasks.admit).not.toHaveBeenCalled();
   });
 
+  it('uses the reviewed title only on a trusted session-start dispatch', async () => {
+    const { tasks } = createTasks();
+    const req = {
+      ...request(),
+      body: {
+        text: 'First message',
+        agentTrigger: {
+          event: {
+            type: 'agent.session.start',
+            source: { type: 'internal', id: 'agent-session-start' },
+          },
+          metadata: { title: 'Reviewed title' },
+        },
+      },
+    };
+    const deps = { tasks, generate: jest.fn() };
+    expect(await admitTurnTitle(deps, { ...req, _isAgentTrigger: true }, firstTurn)).toBeNull();
+    expect(tasks.admit).not.toHaveBeenCalled();
+    expect(await admitTurnTitle(deps, req, firstTurn)).not.toBeNull();
+  });
+
   it('admits nothing without a generator', async () => {
     expect(await admitTurnTitle(null, request(), firstTurn)).toBeNull();
   });

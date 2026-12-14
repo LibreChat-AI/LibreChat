@@ -1,5 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useAtom, useSetAtom } from 'jotai';
+import { isRetiredEndpoint } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
 import type { MouseEvent } from 'react';
 import type { ChatContract } from './contract';
@@ -34,6 +35,8 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
   const newConversation = host.useNewConversation(index);
   const { conversation, setConversation } = host.usePaneConversation(index);
   const conversationId = conversation?.conversationId;
+  const readOnly =
+    isRetiredEndpoint(conversation?.endpoint) || isRetiredEndpoint(conversation?.endpointType);
 
   /** Use paramId (from URL) as primary source for query key - this must match what ChatView uses
   Falling back to conversationId (Recoil) only if paramId is not available */
@@ -124,6 +127,7 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
     (): ChatContract => ({
       newConversation,
       conversation,
+      readOnly,
       setConversation,
       isSubmitting,
       setIsSubmitting,
@@ -159,6 +163,7 @@ export default function useChatHelpers(index = 0, paramId?: string): ChatContrac
     [
       newConversation,
       conversation,
+      readOnly,
       setConversation,
       isSubmitting,
       setIsSubmitting,

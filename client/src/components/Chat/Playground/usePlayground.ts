@@ -41,7 +41,7 @@ const reasons = new Map<string, TranslationKeys>([
   ['playground_stale', 'com_ui_playground_stale'],
   ['conversation_busy', 'com_ui_playground_busy'],
   ['compaction_history_locked', 'com_ui_playground_compacted'],
-  ['assistants_history_locked', 'com_ui_playground_assistants'],
+  ['assistants_history_locked', 'com_ui_conversation_read_only'],
   ['agent_history_locked', 'com_ui_delete_message_agent_thread'],
 ]);
 

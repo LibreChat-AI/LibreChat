@@ -14,6 +14,11 @@ export interface IAgentApiKey extends Document {
   tenantId?: string;
   /** MCP grants the owner made for this key, by the agent each one covers. */
   mcpGrants?: Record<string, unknown>;
+  /**
+   * A run this key starts is refused when an MCP server its agent selected does not load,
+   * rather than going on without it. Unset follows `endpoints.agents.remoteApi.mcpStrict`.
+   */
+  mcpStrict?: boolean;
 }
 
 const agentApiKeySchema: Schema<IAgentApiKey> = new Schema(
@@ -64,6 +69,9 @@ const agentApiKeySchema: Schema<IAgentApiKey> = new Schema(
     mcpGrants: {
       type: Schema.Types.Mixed,
       default: undefined,
+    },
+    mcpStrict: {
+      type: Boolean,
     },
   },
   { timestamps: true },

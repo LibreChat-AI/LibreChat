@@ -22,6 +22,7 @@ const {
   isTwoFactorEnrollmentRequired,
   getSafeErrorMetadata,
   sanitizeUserForAuthResponse,
+  getAzureResponseEndpoint,
   clearSessionHintCookie,
   getOpenIDBearerAudiences,
   selectReusableOpenIDBearer,
@@ -56,6 +57,7 @@ const {
 const OpenIDRefreshFlight = require('~/server/services/OpenIDRefreshFlight');
 
 const AUTH_REFRESH_USER_PROJECTION = '-password -__v -totpSecret -backupCodes -federatedTokens';
+const azureEndpoint = getAzureResponseEndpoint(process.env);
 /**
  * Max age (ms) LibreChat reuses a cached OpenID session token before forcing an IdP refresh.
  * Env-overridable (accepts an arithmetic expression, e.g. `60 * 60 * 24 * 1000`, like
@@ -213,6 +215,7 @@ const resetPasswordController = createResetPasswordController({
 });
 
 const refreshLocalSession = createLocalRefreshHandler({
+  endpoint: azureEndpoint,
   getAppConfig,
   userProjection: AUTH_REFRESH_USER_PROJECTION,
   getUserById,
@@ -287,7 +290,7 @@ const refreshController = async (req, res) => {
                 });
                 return res.status(200).send({
                   token: reusableSessionToken.token,
-                  user: sanitizeUserForAuthResponse(user),
+                  user: sanitizeUserForAuthResponse(user, azureEndpoint),
                 });
               });
             },
@@ -422,7 +425,9 @@ const refreshController = async (req, res) => {
           },
           (sendAuthorized) =>
             sendAuthorized(() =>
-              res.status(200).send({ token, user: sanitizeUserForAuthResponse(user) }),
+              res
+                .status(200)
+                .send({ token, user: sanitizeUserForAuthResponse(user, azureEndpoint) }),
             ),
         );
       });
@@ -500,7 +505,7 @@ const refreshController = async (req, res) => {
                       sendAuthorized(() =>
                         res.status(200).send({
                           token: appAuthToken,
-                          user: sanitizeUserForAuthResponse(bridgeUser),
+                          user: sanitizeUserForAuthResponse(bridgeUser, azureEndpoint),
                         }),
                       ),
                   );

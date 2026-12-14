@@ -145,6 +145,20 @@ export function resolveModelHeaders({
  * nothing carries across requests.
  */
 const resolvedHeaderMaps = new WeakSet<object>();
+const literalHeaderNames = new WeakMap<object, ReadonlySet<string>>();
+
+/** Keep credential values out of the template resolver, even when they contain `${...}`. */
+export function setLiteralHeader(
+  headers: Record<string, string>,
+  name: string,
+  value: string,
+): void {
+  headers[name] = value;
+  const names = new Set(literalHeaderNames.get(headers));
+  names.add(name);
+  literalHeaderNames.set(headers, names);
+}
+
 const googleManagedHeaders = new WeakMap<object, ReadonlySet<string>>();
 
 /** Retain header provenance while layering provider credentials over operator templates. */
@@ -208,7 +222,23 @@ export function resolveConfigHeaders({
     if (resolvedHeaderMaps.has(headers)) {
       return headers;
     }
-    const resolved = resolveModelHeaders({ headers, user, tenantId, body, agent, customUserVars });
+    const literal = literalHeaderNames.get(headers);
+    const templates = literal
+      ? Object.fromEntries(Object.entries(headers).filter(([name]) => !literal.has(name)))
+      : headers;
+    const resolved = resolveModelHeaders({
+      headers: templates,
+      user,
+      tenantId,
+      body,
+      agent,
+      customUserVars,
+    });
+    if (literal) {
+      for (const name of literal) {
+        resolved[name] = headers[name];
+      }
+    }
     resolvedHeaderMaps.add(resolved);
     return resolved;
   };

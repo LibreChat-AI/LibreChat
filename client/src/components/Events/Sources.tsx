@@ -1,8 +1,9 @@
 import { useId, useMemo, useRef, useState } from 'react';
 import copy from 'copy-to-clipboard';
+import { Check, Copy } from 'lucide';
 import * as Ariakit from '@ariakit/react';
+import { Ellipsis, KeyRound, Trash, Undo2 } from 'lucide-react';
 import { CONNECTION_NAME_MAX_LENGTH } from 'librechat-data-provider';
-import { Check, Copy, Ellipsis, KeyRound, Trash, Undo2 } from 'lucide-react';
 import {
   Chip,
   Alert,
@@ -11,6 +12,7 @@ import {
   Button,
   Spinner,
   OGDialog,
+  MorphIcon,
   DropdownPopup,
   OGDialogTemplate,
 } from '@librechat/client';
@@ -201,11 +203,7 @@ function Field({ label, value }: { label: TranslationKeys; value: string }) {
           aria-label={`${localize('com_ui_copy')}: ${localize(label)}`}
           onClick={() => setCopied(copy(value, { format: 'text/plain' }))}
         >
-          {copied ? (
-            <Check className="size-3.5" aria-hidden="true" />
-          ) : (
-            <Copy className="size-3.5" aria-hidden="true" />
-          )}
+          <MorphIcon icon={copied ? Check : Copy} className="size-3.5" />
         </Button>
         <span aria-live="polite" className="sr-only">
           {copied ? localize('com_ui_copied') : ''}

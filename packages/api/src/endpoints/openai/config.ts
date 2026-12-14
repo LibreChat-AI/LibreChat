@@ -12,10 +12,10 @@ import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { createSSRFSafeAgents, createSSRFSafeUndiciConnect } from '~/auth';
 import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
+import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
 import { constructAzureResponsesURL } from '~/utils/azure';
 import { transformToOpenAIConfig } from './transform';
 import { createFetch } from '~/utils/generators';
-import { mergeHeaders } from '~/utils/headers';
 
 type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 type FetchOptions = RequestInit & { dispatcher?: Dispatcher };
@@ -223,6 +223,9 @@ export function getOpenAIConfig(
       inferenceParameters,
       modelOptions,
       useOpenRouter,
+      promptCacheKeyEnabled: options.promptCacheKeyEnabled,
+      promptCacheScope: options.promptCacheScope,
+      promptCacheRetention: options.promptCacheRetention,
       requestIdentity: options.requestIdentity,
       reasoningEfforts: options.reasoningEfforts,
       reasoningFormat: getReasoningFormat({
@@ -256,11 +259,12 @@ export function getOpenAIConfig(
   }
 
   const configOptions: t.OpenAIConfiguration = {};
+  let defaultHeaders: Record<string, string> | undefined;
   if (baseURL) {
     configOptions.baseURL = baseURL;
   }
   if (useOpenRouter || isVercel) {
-    configOptions.defaultHeaders = Object.assign(
+    defaultHeaders = Object.assign(
       {
         'HTTP-Referer': 'https://librechat.ai',
         'X-Title': 'LibreChat',
@@ -270,7 +274,10 @@ export function getOpenAIConfig(
       headers,
     );
   } else if (headers) {
-    configOptions.defaultHeaders = headers;
+    defaultHeaders = headers;
+  }
+  if (defaultHeaders) {
+    configOptions.defaultHeaders = defaultHeaders;
   }
 
   if (defaultQuery) {
@@ -313,10 +320,9 @@ export function getOpenAIConfig(
       responsesURL.hash = '';
       configOptions.baseURL = responsesURL.toString();
 
-      configOptions.defaultHeaders = {
-        ...configOptions.defaultHeaders,
-        'api-key': apiKey,
-      };
+      const headers: Record<string, string> = { ...defaultHeaders };
+      setLiteralHeader(headers, 'api-key', apiKey);
+      configOptions.defaultHeaders = headers;
       configOptions.defaultQuery = {
         ...urlQuery,
         ...configOptions.defaultQuery,

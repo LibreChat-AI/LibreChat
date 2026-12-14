@@ -95,7 +95,7 @@ const BUILTIN_DEFINITIONS: BuiltinDef[] = [
   {
     id: AgentCapabilities.file_search,
     iconKey: 'file_search',
-    nameKey: 'com_assistants_file_search',
+    nameKey: 'com_ui_tool_name_file_search',
     descriptionKey: 'com_agents_file_search_info',
   },
 ];

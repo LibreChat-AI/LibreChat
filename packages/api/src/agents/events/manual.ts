@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { AppConfig, EventLogs, Subscriptions } from '@librechat/data-schemas';
+import type { AllMethods, AppConfig, EventLogs, Subscriptions } from '@librechat/data-schemas';
 import type { Subscription, SubscriptionIdentity } from 'librechat-data-provider';
 import type { AgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import {
@@ -74,7 +74,7 @@ export function createManualActivity(deps: {
     )
       return;
     const delivery = getAgentTriggerIdempotencyKey(envelope);
-    const key = `evl_${createHash('sha256').update(delivery).digest('base64url')}`;
+    const key = manualLogKey(delivery);
     const keep = retentionMs(config?.endpoints?.agents?.events?.log?.retentionDays);
     if (receivedAt + keep <= Date.now()) return;
     await deps.record(
@@ -92,5 +92,23 @@ export function createManualActivity(deps: {
       },
       delivery,
     );
+  };
+}
+
+function manualLogKey(delivery: string): string {
+  return `evl_${createHash('sha256').update(delivery).digest('base64url')}`;
+}
+
+export function createManualCapSettlement(deps: {
+  delivery: AllMethods['settleManualSubscriptionCap'];
+  log: EventLogs['settle'];
+}): AllMethods['settleManualSubscriptionCap'] {
+  return async (scope) => {
+    const { deliveryKey: delivery } = scope;
+    const [done] = await Promise.all([
+      deps.delivery(scope),
+      deps.log([{ key: manualLogKey(delivery), outcome: 'skipped', delivery }]),
+    ]);
+    return done;
   };
 }

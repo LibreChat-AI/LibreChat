@@ -4,6 +4,7 @@ import { Navigate, useLocation, useSearchParams } from 'react-router-dom';
 import { useOpenEventConnections } from '~/components/Events/state';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { activityHref } from '~/components/Workspace/paths';
 import Schedule from '~/components/Automations/Schedule';
 import Activity from '~/components/Automations/Activity';
 import { useGetStartupConfig } from '~/data-provider';
@@ -27,9 +28,10 @@ function rewriteLegacyActivityParams(params: URLSearchParams, scopeEveryone: boo
 }
 
 /**
- * Automations page: `/automations` is Activity, `?schedule=` opens the full-page schedule editor,
- * `?subscription=` opens the full-page event trigger editor, and legacy tab URLs redirect cleanly
- * (`?tab=connections` opens Settings > Account > Connected accounts).
+ * Automations page: `/workspace/automations/activity` is Activity, `?schedule=` opens the
+ * full-page schedule editor, `?subscription=` opens the full-page event trigger editor, and
+ * legacy tab URLs redirect cleanly (`?tab=connections` opens Settings > Account > Connected
+ * accounts).
  */
 export default function Automations() {
   const { data: config, isSuccess, isError } = useGetStartupConfig();
@@ -84,12 +86,12 @@ function AvailableAutomations() {
   if (tab === 'activity') {
     const next = rewriteLegacyActivityParams(params, false);
     const query = next.toString();
-    return <Navigate to={`/automations${query ? `?${query}` : ''}`} replace />;
+    return <Navigate to={activityHref(query)} replace />;
   }
 
   if (tab === 'all') {
     const next = rewriteLegacyActivityParams(params, true);
-    return <Navigate to={`/automations?${next.toString()}`} replace />;
+    return <Navigate to={activityHref(next.toString())} replace />;
   }
 
   if (schedule != null && schedule !== '') {
@@ -148,5 +150,5 @@ export function EventsRedirect() {
     params.delete('tab');
   }
   const query = target.toString();
-  return <Navigate to={`/automations${query ? `?${query}` : ''}`} replace />;
+  return <Navigate to={activityHref(query)} replace />;
 }

@@ -7,7 +7,7 @@ import {
   SUBSCRIPTION_PROMPT_MAX_LENGTH,
 } from 'librechat-data-provider';
 import type { Subscription } from 'librechat-data-provider';
-import type { FilterQuery, Model } from 'mongoose';
+import type { QueryFilter, Model } from 'mongoose';
 import type { SubscriptionDraft, SubscriptionPatch, Subscriptions } from './subscription';
 import type { SubscriptionRecord } from '~/models/subscription';
 import type { WatchRecord } from '~/models/watch';
@@ -67,7 +67,7 @@ const edit = (
 const read = (id: string, tenantId = TENANT_A) => as(tenantId, async () => subscriptions.get(id));
 
 /** Names the index the winning plan scans, or `COLLSCAN` when it reads the whole collection. */
-async function scan(filter: FilterQuery<SubscriptionRecord>): Promise<string> {
+async function scan(filter: QueryFilter<SubscriptionRecord>): Promise<string> {
   const plan = (await runAsSystem(async () =>
     Rows.find(filter).explain('queryPlanner'),
   )) as unknown as { queryPlanner: { winningPlan: unknown } };
@@ -520,7 +520,7 @@ describe('indexes', () => {
     });
     // `find` is overloaded, so the spy's argument tuple is typed as its zero-argument form.
     const [routing, mine, forAgent, admission] = (find.mock.calls as unknown[][]).map(
-      ([filter]) => filter as FilterQuery<SubscriptionRecord>,
+      ([filter]) => filter as QueryFilter<SubscriptionRecord>,
     );
     find.mockRestore();
 

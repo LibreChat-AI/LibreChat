@@ -6,7 +6,7 @@ import type { ScanOptions } from '@redis/client/dist/lib/commands/SCAN';
 import type { RedisClientType, RedisClusterType } from '@redis/client';
 import type { Redis, Cluster } from 'ioredis';
 import type { ReadonlyRecoveryHandler } from './recovery';
-import { createReadonlyRecovery, isReadonlyReplicaError } from './recovery';
+import { createReadonlyRecovery, reconnectOnReadonly } from './recovery';
 import { createRedisRetryStrategy } from './retry';
 import { startRedisHeartbeat } from './heartbeat';
 import { cacheConfig } from './cacheConfig';
@@ -56,13 +56,7 @@ if (cacheConfig.USE_REDIS) {
       initialDelay: 50,
       log: (message) => logger.error(message),
     }),
-    reconnectOnError: (err: Error) => {
-      if (isReadonlyReplicaError(err)) {
-        logger.warn('ioredis reconnecting due to READONLY error');
-        return 2; // Return retry delay instead of boolean
-      }
-      return false;
-    },
+    reconnectOnError: reconnectOnReadonly,
     enableOfflineQueue: cacheConfig.REDIS_ENABLE_OFFLINE_QUEUE,
     connectTimeout: cacheConfig.REDIS_CONNECT_TIMEOUT,
     // A lost reply does not prove a write failed. Reconnect without replaying it.

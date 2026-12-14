@@ -15,11 +15,6 @@ jest.mock('./retention', () => ({
   getAgentFileRetentionExpiry: jest.fn(async () => ({})),
 }));
 jest.mock('./Audio/STTService', () => ({ STTService: class {} }));
-jest.mock('~/server/controllers/assistants/v2', () => ({
-  addResourceFileId: jest.fn(),
-  deleteResourceFileId: jest.fn(),
-}));
-jest.mock('~/server/controllers/assistants/helpers', () => ({ getOpenAIClient: jest.fn() }));
 jest.mock('~/server/services/Tools/credentials', () => ({ loadAuthValues: jest.fn() }));
 jest.mock('~/server/services/Config', () => ({ checkCapability: jest.fn() }));
 jest.mock('~/server/utils/queue', () => ({ LB_QueueAsyncCall: jest.fn() }));

@@ -132,7 +132,6 @@ describe('RevokeKeys', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(setDialogOpen).toHaveBeenCalledWith(false);
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.name]);
-    expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.assistantDocs]);
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.mcpTools]);
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.actions]);
     expect(invalidateSpy).toHaveBeenCalledWith([QueryKeys.tools]);

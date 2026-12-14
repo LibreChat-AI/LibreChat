@@ -17,7 +17,10 @@ import {
   resolvePersistedCodeApprovalMode,
 } from '~/agents/hitl/byom';
 
-type Store = Pick<ConversationMethods, 'getConvo' | 'saveConvo' | 'appendConvoMessageReference'> &
+type Store = Pick<
+  ConversationMethods,
+  'getConvo' | 'searchConversation' | 'saveConvo' | 'appendConvoMessageReference'
+> &
   Pick<MessageMethods, 'saveMessage'>;
 
 let mongoServer: MongoMemoryServer;
@@ -52,6 +55,7 @@ beforeAll(async () => {
   const methods = createMethods(mongoose);
   store = {
     getConvo: methods.getConvo,
+    searchConversation: methods.searchConversation,
     saveConvo: methods.saveConvo,
     appendConvoMessageReference: methods.appendConvoMessageReference,
     saveMessage: methods.saveMessage,
@@ -79,6 +83,45 @@ it.each([undefined, 'previous'])(
     expect(ctx.messageHistoryRevision).toBe(revision);
   },
 );
+
+it('keeps the approved title and provenance on direct error inserts and admission reads', async () => {
+  const userId = new mongoose.Types.ObjectId().toString();
+  const conversationId = randomUUID();
+  const req = {
+    ...createRequest(userId),
+    _isAgentTrigger: true,
+    body: {
+      newConversationId: conversationId,
+      agentTrigger: {
+        event: {
+          type: 'agent.session.start',
+          source: { type: 'internal', id: 'agent-session-start' },
+        },
+        metadata: { title: 'Approved error chat' },
+      },
+    },
+  };
+  const ctx = getConversationWriteContext(req);
+  const other = randomUUID();
+  await store.saveConvo(ctx, { conversationId: other, endpoint: 'agents' });
+  expect(await store.getConvo(userId, other)).not.toHaveProperty('sessionStarted');
+  await store.saveConvo(ctx, { conversationId, endpoint: 'agents' });
+  expect(await store.getConvo(userId, conversationId)).toMatchObject({
+    title: 'Approved error chat',
+    sessionStarted: true,
+  });
+  await store.saveConvo(
+    { userId },
+    { conversationId, title: 'Renamed' },
+    { titleSource: 'manual' },
+  );
+  await store.saveConvo(ctx, { conversationId, endpoint: 'agents' });
+  const row = await store.searchConversation(conversationId, '-messages +sessionStarted');
+  expect(row).toMatchObject({ title: 'Renamed', titleSetByUser: true, sessionStarted: true });
+  expect(row).not.toHaveProperty('messages');
+  const unsigned = getConversationWriteContext({ ...req, _isAgentTrigger: false });
+  expect(unsigned).not.toHaveProperty('initialSession');
+});
 
 describe('seedTurnConversation', () => {
   it('creates the row a deferred first message has not written yet', async () => {

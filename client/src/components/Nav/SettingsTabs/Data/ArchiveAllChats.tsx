@@ -121,7 +121,9 @@ export const ArchiveAllChats = () => {
 
   return (
     <div className="flex items-center justify-between">
-      <Label id="archive-all-chats-label">{localize('com_nav_archive_all_chats')}</Label>
+      <Label variant="row" id="archive-all-chats-label">
+        {localize('com_nav_archive_all_chats')}
+      </Label>
       <OGDialog open={open} onOpenChange={setOpen}>
         <OGDialogTrigger asChild>
           <Button
@@ -153,7 +155,7 @@ export const ArchiveAllChats = () => {
                 aria-busy={isArchivePending}
                 disabled={isArchivePending || saving}
                 variant="submit"
-                className="border-none font-normal max-sm:order-first max-sm:w-full sm:order-none"
+                className="border-none font-normal"
                 onClick={archiveAllChats}
               >
                 {isArchivePending ? <Spinner /> : localize('com_ui_archive')}

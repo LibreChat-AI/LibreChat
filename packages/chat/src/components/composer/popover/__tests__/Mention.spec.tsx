@@ -62,7 +62,6 @@ const renderMention = (props: Partial<MentionPopoverProps> = {}, host?: Composer
       placeholder={PLACEHOLDER}
       options={options}
       isLoading={false}
-      assistantListMap={{}}
       onClose={onClose}
       onSelectMention={onSelectMention}
       {...props}

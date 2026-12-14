@@ -19,6 +19,7 @@ import {
   SUBSCRIPTION_RULES_DEFAULT,
 } from 'librechat-data-provider';
 import type {
+  SubscriptionGrantStates,
   SubscriptionFilterKey,
   SubscriptionIdentity,
   SubscriptionFilters,
@@ -132,6 +133,8 @@ export interface SubscriptionHandlersDeps {
   manual?: Pick<AgentTriggerService, 'enqueue'> & Pick<SubscriptionHost, 'checkManualGrant'>;
   receipts?: AgentTriggerDeliveryMethods['getManualSubscriptionReceipts'];
   grants: () => RunGrantService<SubscriptionIdentity>;
+  /** The state of every grant one owner's subscriptions hold, read together. */
+  grantStates: SubscriptionHost['grantStates'];
   /**
    * The record of subscriptions' runs: an owner's latest, and whether a run can be put on
    * record here at all. Absent, no run is listed and the list says nothing of the record.
@@ -216,6 +219,8 @@ export interface SubscriptionHandlers {
   test: (req: ServerRequest, res: Response) => Promise<void>;
   /** The grant of the caller's subscription in the request's path: read, confirm, revoke. */
   grant: Pick<RunGrantHandlers, 'get' | 'confirm' | 'revoke'>;
+  /** The state of the grant each of the caller's subscriptions holds, in one request. */
+  grants: (req: ServerRequest, res: Response) => Promise<void>;
 }
 
 class Refusal extends Error {
@@ -942,6 +947,13 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       res.json({ connections });
     }),
 
+    grants: handler(async (req, res) => {
+      const states = await deps.grantStates({
+        ownerId: req.user.id,
+        tenantId: req.user.tenantId ?? null,
+      });
+      res.json({ states } satisfies SubscriptionGrantStates);
+    }),
     grant: {
       get: (req, res) => grants().get(req, res),
       confirm: (req, res) => grants().confirm(req, res),

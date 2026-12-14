@@ -11,12 +11,12 @@ export interface CodeAnalyzeProps {
   initialProgress: number;
   /** The Python the code interpreter ran. */
   code: string;
-  /** The run's outputs as the Assistants API reports them; the card shows their `logs`. */
+  /** Stored execution outputs; the card shows their `logs`. */
   outputs: Record<string, unknown>[];
   onExpand?: () => void;
 }
 
-/** The card for an Assistants code-interpreter call: the code it ran and what the run logged. */
+/** The card for a saved code-interpreter call: the code it ran and what the run logged. */
 export default function CodeAnalyze({
   initialProgress = 0.1,
   code,
@@ -42,7 +42,7 @@ export default function CodeAnalyze({
   }, '');
 
   /**
-   * The legacy assistants-endpoint card: it never receives run-step metadata,
+   * The historical code card: it never receives run-step metadata,
    * so it genuinely has only these two states and maps them directly rather
    * than through `resolveToolCallPhase`, which needs signals this card has no
    * access to. The announcement and the icon below read this same value.

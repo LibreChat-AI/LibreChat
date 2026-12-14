@@ -2,7 +2,13 @@ import { useCallback } from 'react';
 import { useParams } from 'react-router-dom';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
-import { buildTree, Constants, dataService, QueryKeys } from 'librechat-data-provider';
+import {
+  buildTree,
+  isRetiredEndpoint,
+  Constants,
+  dataService,
+  QueryKeys,
+} from 'librechat-data-provider';
 import type { TConversation, TMessage, TPreset } from 'librechat-data-provider';
 import {
   ScreenshotLimitError,
@@ -22,6 +28,46 @@ type ExportValues = {
   fieldValues: string[];
 };
 type ExportEntries = ExportValues[];
+
+/** A historical export is a snapshot, not a runnable preset. */
+function exportOptions(conversation: TConversation | null): Record<string, unknown> {
+  if (
+    !conversation ||
+    (!isRetiredEndpoint(conversation.endpoint) && !isRetiredEndpoint(conversation.endpointType))
+  ) {
+    return cleanupPreset({ preset: conversation as TPreset });
+  }
+
+  // Do not serialize the entire record: only include user-visible endpoint options.
+  const {
+    endpoint,
+    endpointType,
+    title,
+    model,
+    instructions,
+    promptPrefix,
+    artifacts,
+    iconURL,
+    greeting,
+    spec,
+    chatProjectId,
+  } = conversation;
+  return Object.fromEntries(
+    Object.entries({
+      endpoint,
+      endpointType,
+      title,
+      model,
+      instructions,
+      promptPrefix,
+      artifacts,
+      iconURL,
+      greeting,
+      spec,
+      chatProjectId,
+    }).filter(([, value]) => value !== undefined),
+  );
+}
 
 /** Export and download helpers load on first use, since most sessions never export. */
 const loadDownload = () => importWithRecovery(() => import('downloadjs')).then((m) => m.default);
@@ -209,7 +255,7 @@ export default function useExportConversation({
 
     if (includeOptions === true) {
       data += '\n## Options\n';
-      const options = cleanupPreset({ preset: conversation as TPreset });
+      const options = exportOptions(conversation);
 
       for (const key of Object.keys(options)) {
         data += `- ${key}: ${options[key]}\n`;
@@ -266,7 +312,7 @@ export default function useExportConversation({
 
     if (includeOptions === true) {
       data += '\nOptions\n########################\n';
-      const options = cleanupPreset({ preset: conversation as TPreset });
+      const options = exportOptions(conversation);
 
       for (const key of Object.keys(options)) {
         data += `${key}: ${options[key]}\n`;
@@ -323,7 +369,7 @@ export default function useExportConversation({
     };
 
     if (includeOptions === true) {
-      data['options'] = cleanupPreset({ preset: conversation as TPreset });
+      data['options'] = exportOptions(conversation);
     }
 
     const messages = await buildMessageTree({

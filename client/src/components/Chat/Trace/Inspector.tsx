@@ -1,8 +1,9 @@
 import { memo, useId, useState } from 'react';
 import copy from 'copy-to-clipboard';
+import { Copy, Check } from 'lucide';
 import { Link } from 'react-router-dom';
-import { X, Copy, Check, MessageSquare } from 'lucide-react';
-import { Button, Spinner, buttonVariants } from '@librechat/client';
+import { X, MessageSquare } from 'lucide-react';
+import { Button, Spinner, MorphIcon, buttonVariants } from '@librechat/client';
 import type { TTraceContent, TTraceRecordDetail } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { RecordPresentation, ToolCallView } from './present';
@@ -203,11 +204,7 @@ function AgentCard({ agent, agentId }: { agent: RecordPresentation['agent']; age
           onClick={copyId}
           aria-label={localize(copied ? 'com_ui_copied' : 'com_ui_trace_copy_agent_id')}
         >
-          {copied ? (
-            <Check className="size-4" aria-hidden="true" />
-          ) : (
-            <Copy className="size-4" aria-hidden="true" />
-          )}
+          <MorphIcon icon={copied ? Check : Copy} className="size-4" />
         </Button>
       </div>
       {agent != null && (

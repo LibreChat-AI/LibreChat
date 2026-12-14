@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useState, useCallback } from 'react';
+import { useId, useState, useCallback } from 'react';
 import { Eye, EyeOff, Copy, Check } from 'lucide';
 import { floatingLabel, floatingSecretButton } from './floating';
 import { cn, disabledInkClasses } from '~/utils';
@@ -27,6 +27,14 @@ export interface SecretInputProps
   controlsClassName?: string;
   buttonClassName?: string;
   controlsOnHover?: boolean;
+  /**
+   * A value is already stored but never sent to the client. While the field is still empty it
+   * shows a masked placeholder and cannot be revealed; the first edit clears it, so the field
+   * holds only what was typed.
+   */
+  saved?: boolean;
+  /** The screen reader hint for a stored value (default: "Saved"). */
+  savedLabel?: string;
 }
 
 const SecretInput: React.ForwardRefExoticComponent<
@@ -50,12 +58,19 @@ const SecretInput: React.ForwardRefExoticComponent<
       copyFeedbackDuration = 2000,
       disabled,
       value,
+      saved = false,
+      savedLabel = 'Saved',
+      onChange,
+      onKeyDown,
       ...props
     },
     ref,
   ) => {
     const isFloating = variant === 'floating';
+    const hintId = useId();
     const [isVisible, setIsVisible] = useState(false);
+    const [edited, setEdited] = useState(false);
+    const masked = saved && !edited && (value == null || value === '');
     const [isCopied, setIsCopied] = useState(false);
 
     const toggleVisibility = useCallback(() => {
@@ -105,7 +120,34 @@ const SecretInput: React.ForwardRefExoticComponent<
           placeholder={isFloating ? ' ' : undefined}
           spellCheck={false}
           {...props}
+          aria-describedby={
+            masked
+              ? [hintId, props['aria-describedby']].filter(Boolean).join(' ')
+              : props['aria-describedby']
+          }
+          onChange={(event) => {
+            setEdited(true);
+            onChange?.(event);
+          }}
+          onKeyDown={(event) => {
+            /** Deleting the placeholder clears it, as typing over it does. */
+            if (masked && (event.key === 'Backspace' || event.key === 'Delete')) setEdited(true);
+            onKeyDown?.(event);
+          }}
         />
+        {masked && (
+          <>
+            <span
+              aria-hidden="true"
+              className="text-field-text pointer-events-none absolute inset-y-0 start-3 flex items-center text-sm tracking-widest select-none"
+            >
+              ••••••••••••
+            </span>
+            <span id={hintId} className="sr-only">
+              {savedLabel}
+            </span>
+          </>
+        )}
         {label != null && (
           <label htmlFor={id} className={cn(isFloating && floatingLabel, labelClassName)}>
             {label}
@@ -143,10 +185,10 @@ const SecretInput: React.ForwardRefExoticComponent<
           <button
             type="button"
             onClick={toggleVisibility}
-            disabled={disabled}
+            disabled={disabled || masked}
             className={cn(
               'text-text-secondary focus-visible:ring-focus-control inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors duration-150 focus-visible:ring-2 focus-visible:outline-hidden [&>svg]:block',
-              disabled
+              disabled || masked
                 ? 'cursor-not-allowed opacity-50'
                 : 'hover:bg-surface-hover hover:text-text-primary',
               disabledInkClasses,

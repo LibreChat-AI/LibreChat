@@ -20,6 +20,7 @@ const identifier = z
   .regex(/^[\w-]+$/);
 const bootstrapSchema = z.object({
   gateway: channelGatewayWirePolicySchema,
+  messageAdapter: z.boolean().default(false),
   workers: sharedSlackGatewayWirePolicySchema,
 });
 const appSecuritySchema = z.object({

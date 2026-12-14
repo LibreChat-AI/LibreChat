@@ -33,7 +33,12 @@ export default function Nav({ links }: { links: NavLink[] }) {
       <Suspense fallback={<PanelLoading />}>
         {links.map((link) =>
           link.id === effectiveActive && link.Component ? (
-            <PanelTransition key={link.id} id={link.id} className="flex min-h-0 flex-1 flex-col">
+            <PanelTransition
+              key={link.id}
+              id={link.id}
+              instant
+              className="flex min-h-0 flex-1 flex-col"
+            >
               <link.Component />
             </PanelTransition>
           ) : null,

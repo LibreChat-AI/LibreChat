@@ -415,10 +415,16 @@ it.each(['delete', 'quiesce'] as const)(
   30_000,
 );
 
-const redisDescribe = process.env.B2_REDIS_SOCKET ? describe : describe.skip;
+/**
+ * The agents integration lane sets REDIS_URI; any other name skips these cases silently there.
+ * They read the global `stream:schedule_reconcile:v1` set whole, so point it at a disposable Redis;
+ * each case deletes its job in `finally`, so a failure does not leave one for the next case.
+ */
+const REDIS_URI = process.env.REDIS_URI;
+const redisDescribe = REDIS_URI ? describe : describe.skip;
 redisDescribe('real Redis scheduled provider drain', () => {
   it('holds real Redis schedule evidence and Mongo capacity until the exact provider acknowledges drain', async () => {
-    const redis = new Redis({ path: process.env.B2_REDIS_SOCKET!, lazyConnect: true });
+    const redis = new Redis(REDIS_URI!, { lazyConnect: true });
     await redis.connect();
     const f = await fixture(new RedisJobStore(redis));
     try {
@@ -468,6 +474,7 @@ redisDescribe('real Redis scheduled provider drain', () => {
       );
       expect(await f.store.getJob(f.job.streamId)).toBeNull();
     } finally {
+      await f.store.deleteJob(f.job.streamId);
       await f.close();
       await redis.quit();
     }
@@ -478,7 +485,7 @@ redisDescribe('host-confirmed Redis provider owner loss', () => {
   it.each(['receipt', 'initial retention'] as const)(
     'recovers a terminated worker from %s without treating a live or unknown owner as drained',
     async (mode) => {
-      const redis = new Redis({ path: process.env.B2_REDIS_SOCKET!, lazyConnect: true });
+      const redis = new Redis(REDIS_URI!, { lazyConnect: true });
       await redis.connect();
       const f = await fixture(
         new RedisJobStore(redis, { runningTtl: 1 }),
@@ -504,11 +511,11 @@ redisDescribe('host-confirmed Redis provider owner loss', () => {
           [
             '-e',
             `const Redis=require('ioredis');const {RedisJobStore}=require('./dist/index.cjs');
-        const client=new Redis({path:process.argv[1]});const store=new RedisJobStore(client);
+        const client=new Redis(process.argv[1]);const store=new RedisJobStore(client);
         store.beginProviderExecution(process.argv[2],Number(process.argv[3]),process.argv[4]).then(started=>{
           if(!started)process.exit(2);process.stdout.write('started\\n');setInterval(()=>{},1000);
         }).catch(()=>process.exit(3));`,
-            process.env.B2_REDIS_SOCKET!,
+            REDIS_URI!,
             f.job.streamId,
             String(f.job.createdAt),
             segment,
@@ -584,6 +591,7 @@ redisDescribe('host-confirmed Redis provider owner loss', () => {
           worker.kill('SIGKILL');
           await exited;
         }
+        await f.store.deleteJob(f.job.streamId);
         await f.close();
         await redis.quit();
       }
@@ -1828,7 +1836,7 @@ it.each(['reused caller', 'creating caller', 'SDK deadline'] as const)(
 
 redisDescribe('retained creation recovery across worker loss', () => {
   it('repairs a retained creation from its durable Mongo run after the creator exits before indexing', async () => {
-    const redis = new Redis({ path: process.env.B2_REDIS_SOCKET!, lazyConnect: true });
+    const redis = new Redis(REDIS_URI!, { lazyConnect: true });
     await redis.connect();
     const f = await fixture(new RedisJobStore(redis, { runningTtl: 1 }), true);
     let worker: ReturnType<typeof spawn> | undefined;
@@ -1846,11 +1854,11 @@ redisDescribe('retained creation recovery across worker loss', () => {
         [
           '-e',
           `const Redis=require('ioredis');const {RedisJobStore}=require('./dist/index.cjs');
-        const redis=new Redis({path:process.argv[1]});const store=new RedisJobStore(redis,{runningTtl:1});
+        const redis=new Redis(process.argv[1]);const store=new RedisJobStore(redis,{runningTtl:1});
         store.reconcileJobMembership=async()=>{process.stdout.write('committed\\n');await new Promise(()=>{});};
         store.createJob(process.argv[2],process.argv[3],process.argv[2],undefined,JSON.parse(process.argv[4])).catch(()=>process.exit(2));
         setInterval(()=>{},1000);`,
-          process.env.B2_REDIS_SOCKET!,
+          REDIS_URI!,
           f.job.streamId,
           f.owner,
           JSON.stringify(metadata),
@@ -1897,6 +1905,7 @@ redisDescribe('retained creation recovery across worker loss', () => {
         worker.kill('SIGKILL');
         await exited;
       }
+      await f.store.deleteJob(f.job.streamId);
       await f.close();
       await redis.quit();
     }

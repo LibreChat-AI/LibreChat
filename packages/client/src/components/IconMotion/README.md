@@ -10,13 +10,15 @@ does not enable motion outside a scope. Use `off` to veto motion inside a scope.
 `ActionIcon` adds a writing stroke to the new-chat pencil, hidden at rest.
 Brain flexes its canonical folds without extra particles. MCP slides its inner link
 and connected outer bands apart along their diagonal, then gently seats them again.
+Workflow relays a hand-off: the first node dips, the connector dims while it crosses, the second node dips and both settle.
 
 The recipe registry is an explicit list of moving SVG parts. Its selectors refer
 to the installed Lucide 0.528 artwork. Check those selectors when updating Lucide.
 Do not add a fallback animation for unknown graphics. Model-provider logos, status
 indicators, loading spinners, individual folder icons, overflow dots and disclosure
 chevrons remain static. Sidebar search and overflow menus opt out. State feedback
-such as Copy to Check switches instantly through MorphIcon's static endpoint mode.
+such as Copy to Check is not hover motion: `MorphIcon` morphs it on every surface, and
+reduced motion swaps it instantly.
 
 ## Motion language
 

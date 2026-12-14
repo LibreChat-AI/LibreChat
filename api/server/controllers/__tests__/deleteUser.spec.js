@@ -45,7 +45,7 @@ jest.mock('../../../../packages/api/src/mcp/oauth/cleanup', () => ({
 
 const mockPurgeSubscriptions = jest.fn(async () => 0);
 jest.mock('@librechat/data-schemas', () => ({
-  logger: { error: jest.fn(), info: jest.fn() },
+  logger: { error: jest.fn(), info: jest.fn(), warn: jest.fn() },
   webSearchKeys: [],
   createSubscriptions: () => ({ purge: mockPurgeSubscriptions }),
 }));
@@ -54,11 +54,13 @@ jest.mock('librechat-data-provider', () => ({
   Tools: {},
   CacheKeys: {},
   Constants: { mcp_delimiter: '::', mcp_prefix: 'mcp_' },
-  FileSources: {},
+  FileSources: { text: 'text' },
+  getCodeEnvRefs: jest.fn(() => []),
 }));
 
 jest.mock('@librechat/api', () => ({
   clearSessionHintCookie: jest.fn(),
+  isRagEnabled: jest.fn(() => false),
   createEmailChangeService: jest.fn(() => ({
     requestEmailChange: jest.fn(),
     confirmEmailChange: jest.fn(),
@@ -124,7 +126,7 @@ jest.mock('~/models', () => ({
   deleteTransactions: jest.fn(),
   deleteBalancesForUser: jest.fn(),
   deleteAllAgentApiKeys: jest.fn(),
-  deleteAssistants: jest.fn(),
+  deleteLegacyAssistants: jest.fn(),
   deleteConversationTags: jest.fn(),
   deleteAllUserMemories: jest.fn(),
   deleteActions: jest.fn(),
@@ -287,11 +289,26 @@ describe('deleteUserController - 2FA enforcement', () => {
     expect(fileRequest.user).toBe(req.user);
   });
 
+  it('keeps chats and the account when file preflight blocks erasure', async () => {
+    const req = { user: { id: USER_ID, _id: USER_ID }, body: {}, config: {} };
+    const res = createRes();
+    mockGetUserById.mockResolvedValue({ _id: USER_ID, twoFactorEnabled: false });
+    mockGetFiles.mockResolvedValueOnce([{ file_id: 'file-1', embedded: true }]);
+
+    await deleteUserController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(mockDeleteConvos).not.toHaveBeenCalled();
+    expect(mockProcessDeleteRequest).not.toHaveBeenCalled();
+    expect(mockDeleteUserById).not.toHaveBeenCalled();
+    expect(mockCancelAgentTriggerUserDeletion).toHaveBeenCalled();
+  });
+
   it.each(['reported', 'thrown'])('retains the account on %s failure', async (failure) => {
     const req = { user: { id: USER_ID, _id: USER_ID }, body: {} };
     const res = createRes();
     mockGetUserById.mockResolvedValue({ _id: USER_ID, twoFactorEnabled: false });
-    mockGetFiles.mockResolvedValue([{ file_id: 'file-1', embedded: true }]);
+    mockGetFiles.mockResolvedValueOnce([{ file_id: 'file-1', source: 'local' }]);
     if (failure === 'reported') {
       mockProcessDeleteRequest.mockResolvedValueOnce({
         deletedFileIds: [],

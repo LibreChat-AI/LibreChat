@@ -6,6 +6,7 @@ import ProviderError from './ProviderError';
 import UserKeyError from './UserKeyError';
 import BalanceError from './BalanceError';
 import ContextError from './ContextError';
+import FilterError from './FilterError';
 import ModelError from './ModelError';
 import LimitError from './LimitError';
 import AgentError from './AgentError';
@@ -50,6 +51,7 @@ function errorRenderers(): Record<string, ErrorRenderer> {
     [ViolationTypes.FILE_UPLOAD_LIMIT]: LimitError,
     [ViolationTypes.TTS_LIMIT]: LimitError,
     [ViolationTypes.STT_LIMIT]: LimitError,
+    [ErrorTypes.CONTENT_FILTER_BLOCK]: FilterError,
   };
   return renderers;
 }

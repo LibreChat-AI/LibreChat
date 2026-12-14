@@ -722,6 +722,28 @@ describe('initializeCustom – token-config fetch header forwarding', () => {
     expect(cached['openai/gpt-4o']).toEqual({ prompt: 2.5, completion: 10, context: 128000 });
   });
 
+  it('uses a structured-looking custom Anthropic key literally', async () => {
+    const key = JSON.stringify({ GOOGLE_SERVICE_KEY: { project_id: 'project' } });
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: key,
+      baseURL: 'https://anthropic-proxy.example.com',
+      provider: EModelEndpoint.anthropic,
+    });
+    const params: BaseInitializeParams = {
+      req: {
+        user: { id: 'user-1' },
+        body: {},
+        config: {},
+      } as BaseInitializeParams['req'],
+      endpoint: 'Claude-Proxy',
+      model_parameters: { model: 'claude-sonnet-4-5' },
+      db: { getUserKeyValues: jest.fn() } as unknown as BaseInitializeParams['db'],
+    };
+    const result = await initializeCustom(params);
+    expect(result.llmConfig).toMatchObject({ apiKey: key });
+    expect(result.llmConfig).not.toHaveProperty('createClient');
+  });
+
   it('applies freeOfCharge to native Anthropic custom endpoints', async () => {
     mockGetCustomEndpointConfig.mockReturnValue({
       apiKey: 'sk-test-key',
@@ -1132,5 +1154,37 @@ describe('initializeCustom: stored reasoning effort', () => {
     expect(mockGetOpenAIConfig.mock.calls[0][1].modelOptions).not.toHaveProperty(
       'reasoning_effort',
     );
+  });
+});
+
+describe('initializeCustom – prompt cache key opt-in', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('forwards the endpoint promptCacheKey and promptCacheScope settings', async () => {
+    const params = createParams({ baseURL: 'https://api.x.ai/v1' });
+    mockGetCustomEndpointConfig.mockReturnValue({
+      apiKey: 'sk-test-key',
+      baseURL: 'https://api.x.ai/v1',
+      models: {},
+      promptCacheKey: true,
+      promptCacheScope: 'shared',
+    });
+
+    await initializeCustom(params);
+
+    expect(mockGetOpenAIConfig.mock.calls[0][1]).toMatchObject({
+      promptCacheKeyEnabled: true,
+      promptCacheScope: 'shared',
+    });
+  });
+
+  it('sends no opt-in by default', async () => {
+    await initializeCustom(createParams({ baseURL: 'https://api.x.ai/v1' }));
+
+    expect(mockGetOpenAIConfig.mock.calls[0][1]).toMatchObject({
+      promptCacheKeyEnabled: undefined,
+    });
   });
 });

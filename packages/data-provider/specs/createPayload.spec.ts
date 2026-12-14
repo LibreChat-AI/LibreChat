@@ -57,12 +57,6 @@ describe('createPayload server URL', () => {
       { environmentId: 'personal-vm', workspaceId: 'project-a' },
     ]);
   });
-
-  it('does not touch the assistants URL, which carries no endpoint segment', () => {
-    const { server } = createPayload(makeSubmission(EModelEndpoint.assistants));
-
-    expect(server).toBe(EndpointURLs[EModelEndpoint.assistants]);
-  });
 });
 
 describe('createPayload compaction', () => {

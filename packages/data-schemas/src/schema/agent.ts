@@ -182,6 +182,19 @@ const agentSchema: Schema<IAgent> = new Schema<IAgent>(
       type: [String],
       default: [],
     },
+    mcpServerGrants: {
+      type: [
+        new Schema(
+          {
+            name: { type: String, required: true },
+            source: { type: String, enum: ['user', 'config'], required: true },
+            dbId: String,
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
     /** Per-tool configuration (defer_loading, allowed_callers, run_in_background, describe_intent) */
     tool_options: {
       type: Schema.Types.Mixed,
@@ -263,5 +276,8 @@ agentSchema.index(
     partialFilterExpression: { code_environment_ids: { $exists: true } },
   },
 );
+
+// Bounded candidate pages for owner-scoped session inspection.
+agentSchema.index({ tenantId: 1, _id: -1 });
 
 export default agentSchema;

@@ -1867,60 +1867,6 @@ describe('useFileHandling', () => {
       expect(formData.get('useResponsesApi')).toBeNull();
     });
 
-    it('does not enter assistants upload path when override is agents', async () => {
-      mockConversation = {
-        conversationId: 'convo-1',
-        endpoint: 'assistants',
-        endpointType: 'assistants',
-      };
-
-      const useFileHandling = await loadHook();
-      const { result } = renderHook(() =>
-        useFileHandling({
-          endpointOverride: EModelEndpoint.agents,
-          additionalMetadata: { agent_id: 'agent-123' },
-        }),
-      );
-
-      const textFile = new File(['hello'], 'test.txt', { type: 'text/plain' });
-
-      await act(async () => {
-        await result.current.handleFiles([textFile]);
-      });
-
-      expect(mockMutate).toHaveBeenCalledTimes(1);
-      const formData: FormData = mockMutate.mock.calls[0][0];
-      expect(formData.get('endpoint')).toBe(EModelEndpoint.agents);
-      expect(formData.get('message_file')).toBeNull();
-      expect(formData.get('version')).toBeNull();
-      expect(formData.get('model')).toBeNull();
-      expect(formData.get('assistant_id')).toBeNull();
-    });
-
-    it('enters assistants path without override when conversation is assistants', async () => {
-      mockConversation = {
-        conversationId: 'convo-1',
-        endpoint: 'assistants',
-        endpointType: 'assistants',
-        assistant_id: 'asst-456',
-        model: 'gpt-4',
-      };
-
-      const useFileHandling = await loadHook();
-      const { result } = renderHook(() => useFileHandling());
-
-      const textFile = new File(['hello'], 'test.txt', { type: 'text/plain' });
-
-      await act(async () => {
-        await result.current.handleFiles([textFile]);
-      });
-
-      expect(mockMutate).toHaveBeenCalledTimes(1);
-      const formData: FormData = mockMutate.mock.calls[0][0];
-      expect(formData.get('endpoint')).toBe('assistants');
-      expect(formData.get('message_file')).toBe('true');
-    });
-
     it('falls back to "default" when no conversation endpoint and no override', async () => {
       mockConversation = {
         conversationId: Constants.NEW_CONVO as string,
@@ -1964,34 +1910,6 @@ describe('useFileHandling', () => {
       const formData: FormData = mockMutate.mock.calls[0][0];
       expect(formData.get('conversationId')).toBeNull();
       expect(formData.get('isTemporary')).toBe('true');
-    });
-
-    it('does not send temporary flag for assistant builder uploads', async () => {
-      mockIsTemporary = true;
-      mockConversation = {
-        conversationId: 'temporary-convo',
-        endpoint: 'openAI',
-        endpointType: 'custom',
-      };
-
-      const useFileHandling = await loadHook();
-      const { result } = renderHook(() =>
-        useFileHandling({
-          additionalMetadata: { assistant_id: 'asst-123' },
-        }),
-      );
-
-      const textFile = new File(['hello'], 'test.txt', { type: 'text/plain' });
-
-      await act(async () => {
-        await result.current.handleFiles([textFile]);
-      });
-
-      expect(mockMutate).toHaveBeenCalledTimes(1);
-      const formData: FormData = mockMutate.mock.calls[0][0];
-      expect(formData.get('assistant_id')).toBe('asst-123');
-      expect(formData.get('conversationId')).toBeNull();
-      expect(formData.get('isTemporary')).toBeNull();
     });
 
     it('does not send temporary flag for agent builder uploads', async () => {

@@ -12,12 +12,14 @@ import { WorkspaceClient } from './client';
 import { slackRouteLookup } from './route';
 import { loadBootstrap } from '../config';
 import { SharedGatewayApp } from './app';
+import { slack } from '../providers';
 
 const settings: SharedSlackGatewayBootstrap = {
   gateway: channelGatewayWirePolicySchema.parse({
     ...channelConfigSchema.parse({ transport: 'webhook' }),
     version: 1,
   }),
+  messageAdapter: false,
   workers: sharedSlackGatewayPolicySchema.parse({ ingressConcurrency: 1 }),
 };
 const envelope = (team = 'T1') => ({
@@ -36,7 +38,7 @@ const envelope = (team = 'T1') => ({
 const json = (body: object, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
-function fixture() {
+function fixture(messageAdapter?: boolean) {
   const bootstrap = loadBootstrap({
     CHANNEL_SERVICE_TOKEN: 'test-service-token-32-characters-minimum',
   });
@@ -44,13 +46,15 @@ function fixture() {
   const calls: Array<{ path: string; tenant: string | null; body: Record<string, unknown> }> = [];
   let unmapped: 'unmapped' | 'retired_thread' | undefined;
   let routingGate: Promise<void> | undefined;
+  let admission = { status: 200, body: { runId: 'durable-run', duplicate: false } as object };
+  const normalize = jest.fn(slack.channels.normalize);
   const transport = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>(
     async (input, init) => {
       const path = new URL(String(input)).pathname;
       const body = JSON.parse(String(init?.body ?? '{}'));
       const tenant = new Headers(init?.headers).get('X-Tenant-Id');
       calls.push({ path, tenant, body });
-      if (path.endsWith('/service/workspaces')) return json(settings);
+      if (path.endsWith('/service/workspaces')) return json({ ...settings, messageAdapter });
       if (path.endsWith('/app'))
         return json({
           tenantId: body.tenantId,
@@ -105,19 +109,42 @@ function fixture() {
           gateway: settings.gateway,
         } satisfies ChannelServiceBundle);
       }
-      if (path.endsWith('/runs')) return json({ runId: 'durable-run' });
+      if (path.endsWith('/runs')) return json(admission.body, admission.status);
+      if (path.endsWith('/identity/UACTOR')) return json({ ok: true, value: null });
+      if (path.endsWith('/identity/UACTOR/ticket'))
+        return json({
+          ok: true,
+          value: {
+            linkId: 'link-a',
+            attempt: 'b'.repeat(64),
+            url: `https://chat.example/channels/link#${'a'.repeat(43)}`,
+            expiresAtMs: Date.now() + 60_000,
+          },
+        });
+      if (path.endsWith('/stop-thread')) return json({ cancellationRequested: false });
       throw new Error(`Unexpected fixture path ${path}`);
     },
   );
   const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
   const client = new WorkspaceClient(bootstrap.config, transport);
-  const app = new SharedGatewayApp(bootstrap.config, client, settings, log, transport);
+  const app = new SharedGatewayApp(
+    bootstrap.config,
+    client,
+    settings,
+    log,
+    { normalize },
+    transport,
+  );
   app.ready = true;
   return {
     app,
     calls,
     transport,
     log,
+    normalize,
+    setAdmission: (status: number, body: object) => {
+      admission = { status, body };
+    },
     setUnmapped: (kind: 'unmapped' | 'retired_thread' = 'unmapped') => {
       unmapped = kind;
     },
@@ -127,12 +154,19 @@ function fixture() {
   };
 }
 
-describe('shared signed Slack HTTP ingress', () => {
+describe.each([undefined, false, true])(
+  'shared signed Slack HTTP ingress (adapter: %s)',
+  (enabled) => {
+    parity(enabled);
+  },
+);
+
+function parity(enabled: boolean | undefined) {
   let current: ReturnType<typeof fixture>;
   let server: ReturnType<typeof createServer>;
   let base: string;
   beforeEach(async () => {
-    current = fixture();
+    current = fixture(enabled);
     server = createServer((req, res) => void current.app.http(req, res));
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -169,6 +203,7 @@ describe('shared signed Slack HTTP ingress', () => {
     const challenge = await send({ type: 'url_verification', challenge: 'test-challenge' });
     expect(await challenge.json()).toEqual({ challenge: 'test-challenge' });
     expect(current.calls.filter(({ path }) => path.endsWith('/resolve'))).toHaveLength(0);
+    expect(current.normalize).not.toHaveBeenCalled();
   });
   it('uses each resolved tenant/binding for durable admission without forwarding a caller tenant', async () => {
     expect((await send(envelope())).status).toBe(200);
@@ -183,6 +218,127 @@ describe('shared signed Slack HTTP ingress', () => {
         .filter(({ path }) => path.includes('/service/workspaces'))
         .every(({ tenant }) => tenant === null),
     ).toBe(true);
+  });
+  it.each([
+    { event: envelope().event, channel: 'C1', thread: '1.000001', input: 'hello' },
+    {
+      event: {
+        ...envelope().event,
+        ts: '2.000002',
+        thread_ts: '1.000001',
+        text: '<@UBOT> reply',
+      },
+      channel: 'C1',
+      thread: '1.000001',
+      input: 'reply',
+    },
+    {
+      event: {
+        ...envelope().event,
+        type: 'message',
+        channel: 'D1',
+        channel_type: 'im',
+        text: '  hi <@UBOT>  ',
+      },
+      channel: 'D1',
+      thread: '1.000001',
+      input: 'hi <@UBOT>',
+    },
+  ])(
+    'preserves admission and lookup identities for $input without extra HTTP calls',
+    async ({ event, channel, thread, input }) => {
+      expect((await send({ ...envelope(), event })).status).toBe(200);
+      expect(current.calls.map(({ path }) => path)).toEqual([
+        '/api/channels/service/workspaces',
+        '/api/channels/service/workspaces/app',
+        '/api/channels/service/workspaces/resolve',
+        '/api/channels/service/slack/org.a/binding-a',
+        '/api/channels/service/binding-a/runs',
+      ]);
+      const expected = {
+        eventId: 'event-T1',
+        externalChannelId: channel,
+        externalThreadKey: `${channel}:${thread}`,
+        externalMessageKey: `${channel}:${event.ts}`,
+        actor: { teamId: 'T1', appId: 'A1', externalUserId: 'UACTOR' },
+        input,
+      };
+      expect(current.calls[2].body).toEqual({
+        appId: 'A1',
+        teamId: 'T1',
+        tenantId: 'org.a',
+        target: {
+          kind: 'thread',
+          actorId: 'UACTOR',
+          externalChannelId: channel,
+          externalThreadKey: expected.externalThreadKey,
+        },
+      });
+      expect(current.calls[4]).toMatchObject({ tenant: 'org.a', body: expected });
+      if (enabled) {
+        expect(current.normalize).toHaveBeenCalledTimes(1);
+        expect(current.normalize.mock.results[0].value).toEqual({
+          kind: 'message',
+          admission: expected,
+        });
+      } else {
+        expect(current.normalize).not.toHaveBeenCalled();
+      }
+    },
+  );
+  it.each([
+    { status: 200, body: { runId: 'durable-run', duplicate: true }, expected: 200 },
+    { status: 200, body: { duplicate: false }, expected: 503 },
+    { status: 403, body: { error: 'forbidden' }, expected: 503 },
+    { status: 503, body: { error: 'unavailable' }, expected: 503 },
+  ])(
+    'preserves acknowledgement ($status -> $expected) without another admission',
+    async ({ status, body, expected }) => {
+      current.setAdmission(status, body);
+      expect((await send(envelope())).status).toBe(expected);
+      expect(current.calls.filter(({ path }) => path.endsWith('/runs'))).toHaveLength(1);
+    },
+  );
+  it('keeps explicit link_required on the existing private reply path', async () => {
+    current.setAdmission(403, { error: 'channel_link_required' });
+    const reply = jest.spyOn(SlackClient.prototype, 'ephemeral').mockResolvedValue();
+    expect((await send(envelope())).status).toBe(200);
+    expect(current.calls.slice(4).map(({ path, tenant }) => [path, tenant])).toEqual([
+      ['/api/channels/service/binding-a/runs', 'org.a'],
+      ['/api/channels/service/binding-a/identity/UACTOR', 'org.a'],
+      ['/api/channels/service/binding-a/identity/UACTOR/ticket', 'org.a'],
+    ]);
+    expect(reply).toHaveBeenCalledTimes(1);
+    expect(reply).toHaveBeenCalledWith(
+      'xoxb-test-token',
+      expect.objectContaining({ channel: 'C1', user: 'UACTOR' }),
+      expect.any(AbortSignal),
+    );
+    reply.mockRejectedValueOnce(new SlackWriteError('unknown'));
+    expect((await send(envelope())).status).toBe(503);
+  });
+  it('leaves native Stop outside the adapter', async () => {
+    const event = {
+      ...envelope().event,
+      type: 'agent_session_stopped',
+      thread_ts: '1.000001',
+      event_ts: '1.000002',
+    };
+    expect((await send({ ...envelope(), event })).status).toBe(200);
+    expect(current.calls.at(-1)?.path).toBe('/api/channels/service/binding-a/runs/stop-thread');
+    expect(current.normalize).not.toHaveBeenCalled();
+  });
+  it.each([
+    { user: 'UBOT' },
+    { text: ' <@UBOT> ' },
+    { bot_id: 'B1' },
+    { subtype: 'message_changed' },
+    { type: 'message', channel_type: 'channel' },
+  ])('does not admit ignored activity: %p', async (overrides) => {
+    expect(
+      (await send({ ...envelope(), event: { ...envelope().event, ...overrides } })).status,
+    ).toBe(200);
+    expect(current.calls.some(({ path }) => path.endsWith('/runs'))).toBe(false);
   });
   it('isolates callback tenants and validates each app with its own secret', async () => {
     const wrongTenant = await send(envelope(), true, 'org.b');
@@ -266,6 +422,7 @@ describe('shared signed Slack HTTP ingress', () => {
 
   it('checks lifecycle notifications with the service instead of disconnecting from event timestamps', async () => {
     expect((await send({ ...envelope(), event: { type: 'app_uninstalled' } })).status).toBe(200);
+    expect(current.normalize).not.toHaveBeenCalled();
     expect(current.calls.find(({ path }) => path.endsWith('/lifecycle'))?.body).toEqual({
       tenantId: 'org.a',
       appId: 'A1',
@@ -273,7 +430,7 @@ describe('shared signed Slack HTTP ingress', () => {
     });
     expect(current.calls.some(({ path }) => path.endsWith('/runs'))).toBe(false);
   });
-});
+}
 
 it('routes action references by durable run/link/message identity and rejects a different app', () => {
   const payload = {

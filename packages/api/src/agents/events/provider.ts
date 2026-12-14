@@ -386,7 +386,7 @@ export interface Replying {
    * that it did not, which only a target that waits on an answer is sent (see `awaits`).
    */
   post(
-    installation: string,
+    connection: Pick<Connection, 'id' | 'provider' | 'installation' | 'tenantId'>,
     target: ReplyTarget,
     body: string,
     key: string,
@@ -608,6 +608,8 @@ export interface Provider<S = unknown> {
    * never asked of it; see `groupOf`. A later `custom` grouping derives its key here as well.
    */
   group?(occurrence: Occurrence, by: SubscriptionGroupBy): Group | null;
+  /** Event types for an item whose turns can be stopped by the provider. */
+  stopEvents?(item: string): readonly string[] | undefined;
   /** Fixed model-facing description of a reply destination, absent for an invalid target. */
   replyDestination?(target: ReplyTarget): string | undefined;
   /**

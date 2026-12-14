@@ -133,3 +133,8 @@ export type { ToolContentQuery };
 export const ToolContentQueryContext: Context<ToolContentQuery | null | undefined> = createContext<
   ToolContentQuery | null | undefined
 >(undefined);
+
+/** Resets preview-owned state without remounting the surrounding chat. */
+export const ToolContentScopeContext: Context<string | undefined> = createContext<
+  string | undefined
+>(undefined);

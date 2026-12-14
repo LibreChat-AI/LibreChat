@@ -1,4 +1,4 @@
-import { memo, useRef, useMemo, useState, useEffect } from 'react';
+import { memo, useRef, useMemo, useState, useEffect, useLayoutEffect } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { ChevronDown } from 'lucide-react';
 import { Button, TooltipAnchor, useMediaQuery, useLocalize, cn } from '@librechat/client';
@@ -15,8 +15,8 @@ export interface ThinkingControlProps {
   onChange: (value: TReasoningOverride) => void;
 }
 
-/** Past the 160ms label transition plus two animation frames, with room for a busy frame. */
-const LABEL_ROLL_FALLBACK_MS = 260;
+/** Past the longest label roll (280ms in the app's stylesheet), with room for a busy frame. */
+const LABEL_ROLL_FALLBACK_MS = 400;
 
 /** The label roll's state: the word shown, the one leaving, and which way they move. */
 type LabelState = {
@@ -60,7 +60,9 @@ function ThinkingControl({
   const popover = Ariakit.usePopoverStore({ placement: isMobile ? 'top' : 'bottom' });
   const open = popover.useState('open');
   const disclosureRef = useRef<HTMLButtonElement>(null);
-  const [settledTurn, setSettledTurn] = useState(0);
+  const ghostsRef = useRef<HTMLSpanElement>(null);
+  const currentRef = useRef<HTMLSpanElement>(null);
+  const [slotWidth, setSlotWidth] = useState<number>();
 
   /* The conversation only holds a value once the user touches the control; an
      admin can still override the setting's default (e.g. reasoning_effort:
@@ -99,29 +101,10 @@ function ThinkingControl({
   const clearPrevious = (turn: number) =>
     setLabel((state) => (state.turn === turn ? { ...state, previous: null } : state));
 
-  /* The outgoing word normally leaves when its transition ends. A host that
-     does not load the package stylesheet or reduces motion to none would not
-     fire `transitionend`, so the fallback timer clears it either way. */
+  /* The outgoing word normally leaves when its animation ends. The animation is defined by the
+     host's stylesheet, so a host that does not load it would keep both words stacked in the
+     slot; past the longest roll, the outgoing word is dropped either way. */
   const rolling = label.previous != null;
-  useEffect(() => {
-    if (label.turn === 0) {
-      return;
-    }
-    const turn = label.turn;
-    let innerFrame: number | null = null;
-    const outerFrame = requestAnimationFrame(() => {
-      innerFrame = requestAnimationFrame(() => {
-        setSettledTurn(turn);
-      });
-    });
-    return () => {
-      cancelAnimationFrame(outerFrame);
-      if (innerFrame != null) {
-        cancelAnimationFrame(innerFrame);
-      }
-    };
-  }, [label.turn]);
-
   useEffect(() => {
     if (!rolling) {
       return;
@@ -134,9 +117,9 @@ function ThinkingControl({
     return () => window.clearTimeout(timer);
   }, [rolling, label.turn]);
 
-  /* Every label this button can show, in the active language. Rendered as
-     zero-height grid sizers only while the popup is open so the slot follows
-     browser zoom and font scaling naturally without inline pixel widths. */
+  /* Every label this button can show, in the active language. All of them get
+     measured rather than picking by character count: the longest string is not
+     the widest one in a proportional font, and even less so across languages. */
   const optionLabels = useMemo(() => {
     const seen = new Set<string>([localize('com_ui_auto')]);
     for (const option of setting.options ?? []) {
@@ -145,7 +128,29 @@ function ThinkingControl({
     }
     return [...seen];
   }, [setting, localize]);
-  const labelSettled = settledTurn === label.turn;
+
+  /* Both candidate widths come from out-of-flow ghosts. The visible label is a
+     block that fills the slot, so measuring it just returned the slot's current
+     width and the button never shrank back down.
+     Measured after commit, not during render: a ref read mid-render returns the
+     previous layout, so closing right after a level change animated to the old
+     label's width. */
+  useLayoutEffect(() => {
+    const ghosts = ghostsRef.current;
+    const widest =
+      ghosts != null
+        ? Math.max(
+            0,
+            ...Array.from(ghosts.children, (el) =>
+              el instanceof HTMLElement ? el.offsetWidth : 0,
+            ),
+          )
+        : 0;
+    const measured = open ? widest : (currentRef.current?.offsetWidth ?? 0);
+    if (measured > 0) {
+      setSlotWidth(measured);
+    }
+  }, [open, display, optionLabels]);
 
   /* Opens downward on wider screens; Ariakit flips it above on its own once
      the composer sits low enough in the viewport that there is no room below. */
@@ -167,48 +172,62 @@ function ThinkingControl({
         }
         className="flex shrink-0"
       >
-        {/* Closed, the button hugs its label naturally so zoom or font changes
-            never clip it. Open, zero-height grid sizers hold the widest option
-            at the live font size so picking levels never shifts sibling controls
-            in the bar. */}
-        <span className="relative inline-grid overflow-hidden text-center whitespace-nowrap">
-          {open &&
-            optionLabels.map((text) => (
-              <span
-                key={`sizer-${text}`}
-                aria-hidden="true"
-                className="pointer-events-none invisible col-start-1 row-start-1 h-0 overflow-hidden select-none"
-              >
+        {/* Closed, the button hugs its label so it takes no more room in the bar
+            than it needs. Open, it widens to the longest label and the text
+            centres, so changing levels while the popup is up never shifts the
+            row. A level change never dips the label to transparent (a plain
+            keyed crossfade did, and read as a flicker): the new word arrives
+            while the old one is still leaving, so one is always legible. */}
+        <span
+          /* `composer-slot-resize` runs on `animate-composer-popover`'s clock,
+             so the button and the popup resize together. */
+          className="composer-slot-resize relative block overflow-hidden"
+          style={{ width: slotWidth }}
+        >
+          <span
+            ref={ghostsRef}
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute top-0 left-0 w-max"
+          >
+            {optionLabels.map((text) => (
+              <span key={text} className="block whitespace-nowrap">
                 {text}
               </span>
             ))}
-          {label.previous != null && (
-            <span
-              key={`out-${label.turn}`}
-              aria-hidden="true"
-              data-settled={labelSettled || undefined}
-              onTransitionEnd={(event) => {
-                if (event.target === event.currentTarget) {
-                  clearPrevious(label.turn);
-                }
-              }}
-              className={cn(
-                'col-start-1 row-start-1',
-                label.up ? 'composer-label-out-up' : 'composer-label-out-down',
-              )}
-            >
-              {label.previous}
-            </span>
-          )}
+          </span>
           <span
-            key={`in-${label.turn}`}
-            data-settled={labelSettled || undefined}
-            className={cn(
-              'col-start-1 row-start-1',
-              label.turn > 0 && (label.up ? 'composer-label-in-up' : 'composer-label-in-down'),
-            )}
+            ref={currentRef}
+            aria-hidden="true"
+            className="pointer-events-none invisible absolute top-0 left-0 w-max whitespace-nowrap"
           >
             {display}
+          </span>
+          {/* Always centred: flipping alignment as the width animated made the
+              label jump sideways mid-transition. Closed the slot is exactly the
+              label's width, so centred and left are identical anyway. */}
+          <span className="grid text-center whitespace-nowrap">
+            {label.previous != null && (
+              <span
+                key={`out-${label.turn}`}
+                aria-hidden="true"
+                onAnimationEnd={() => clearPrevious(label.turn)}
+                className={cn(
+                  'col-start-1 row-start-1',
+                  label.up ? 'composer-label-out-up' : 'composer-label-out-down',
+                )}
+              >
+                {label.previous}
+              </span>
+            )}
+            <span
+              key={`in-${label.turn}`}
+              className={cn(
+                'col-start-1 row-start-1',
+                label.turn > 0 && (label.up ? 'composer-label-in-up' : 'composer-label-in-down'),
+              )}
+            >
+              {display}
+            </span>
           </span>
         </span>
         {/* Turns to point at the popup, which is the only cue that the button
