@@ -57,6 +57,27 @@ describe('Webhooks', () => {
     expect(await screen.findByRole('button', { name: 'Deploy events' })).toBeInTheDocument();
   });
 
+  it('returns focus to the row that opened an endpoint when it closes', async () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Webhooks
+          open
+          access={{ read: true, manage: true, use: true }}
+          onOpenChange={() => {}}
+          triggerRef={createRef()}
+        />
+      </QueryClientProvider>,
+    );
+    const row = await screen.findByRole('button', { name: 'Deploy events' });
+    fireEvent.click(row);
+    await screen.findByRole('button', { name: 'com_ui_rotate' });
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    await act(async () => {
+      jest.advanceTimersByTime(10);
+    });
+    expect(row).toHaveFocus();
+  });
+
   it('keeps Rotate locked while a rotation started before closing is in flight, then frees it', async () => {
     let answer: (value: unknown) => void = () => {};
     jest

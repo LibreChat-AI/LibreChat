@@ -60,7 +60,10 @@ export default function Webhooks({
   const drafts = useRef(0);
   const [draft, setDraft] = useState(0);
   const [sent, setSent] = useState<number | null>(null);
-  const show = (target: string | 'new') => {
+  /** The button that opened the endpoint dialog, which takes focus back when it closes. */
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const show = (target: string | 'new', button: HTMLButtonElement) => {
+    opener.current = button;
     if (target === 'new') {
       drafts.current += 1;
       setDraft(drafts.current);
@@ -123,7 +126,7 @@ export default function Webhooks({
             {shown.length > 0 && (
               <ul className="flex max-h-[50vh] flex-col overflow-y-auto">
                 {shown.map((one) => (
-                  <Row key={one.id} source={one} onOpen={() => show(one.id)} />
+                  <Row key={one.id} source={one} onOpen={(button) => show(one.id, button)} />
                 ))}
               </ul>
             )}
@@ -136,7 +139,11 @@ export default function Webhooks({
         }
         buttons={
           addable ? (
-            <Button type="button" aria-haspopup="dialog" onClick={() => show('new')}>
+            <Button
+              type="button"
+              aria-haspopup="dialog"
+              onClick={(event) => show('new', event.currentTarget)}
+            >
               <Plus className="size-4" aria-hidden="true" />
               {localize('com_ui_integrations_add_webhook')}
             </Button>
@@ -147,6 +154,7 @@ export default function Webhooks({
         <Endpoint
           key={draft}
           open={editing}
+          triggerRef={opener}
           source={source}
           canManage={access.manage}
           mutations={mutations}
@@ -180,7 +188,13 @@ export default function Webhooks({
   );
 }
 
-function Row({ source, onOpen }: { source: EventSource; onOpen: () => void }) {
+function Row({
+  source,
+  onOpen,
+}: {
+  source: EventSource;
+  onOpen: (button: HTMLButtonElement) => void;
+}) {
   const localize = useLocalize();
   return (
     <li className="hover:bg-surface-hover flex items-center gap-2 rounded-lg pe-2 transition-colors motion-reduce:transition-none">
@@ -189,7 +203,7 @@ function Row({ source, onOpen }: { source: EventSource; onOpen: () => void }) {
         variant="ghost"
         aria-haspopup="dialog"
         className="min-w-0 flex-1 justify-start"
-        onClick={onOpen}
+        onClick={(event) => onOpen(event.currentTarget)}
       >
         <span className="text-text-primary truncate text-sm font-normal">{source.name}</span>
         {source.status !== 'active' && (
@@ -232,6 +246,7 @@ function Field({ label, value }: { label: string; value: string }) {
  */
 function Endpoint({
   open,
+  triggerRef,
   source,
   canManage,
   mutations,
@@ -242,6 +257,7 @@ function Endpoint({
   onClose,
 }: {
   open: boolean;
+  triggerRef: RefObject<HTMLButtonElement | null>;
   source?: EventSource;
   canManage: boolean;
   mutations: ReturnType<typeof useEventSourceMutations>;
@@ -295,7 +311,7 @@ function Endpoint({
 
   if (source == null) {
     return (
-      <OGDialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <OGDialog open={open} onOpenChange={(next) => !next && onClose()} triggerRef={triggerRef}>
         <OGDialogTemplate
           className="w-11/12 max-w-lg"
           title={localize('com_ui_integrations_add_webhook')}
@@ -340,7 +356,7 @@ function Endpoint({
   }
 
   return (
-    <OGDialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <OGDialog open={open} onOpenChange={(next) => !next && onClose()} triggerRef={triggerRef}>
       <OGDialogTemplate
         className="w-11/12 max-w-lg"
         title={source.name}
