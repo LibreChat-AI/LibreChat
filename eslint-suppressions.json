@@ -460,11 +460,6 @@
       "count": 7
     }
   },
-  "client/src/components/SidePanel/Agents/MCPToolItem.tsx": {
-    "shadcn/no-restyle": {
-      "count": 2
-    }
-  },
   "client/src/components/SidePanel/Agents/OptionToggle.tsx": {
     "design/disabled-recipe": {
       "count": 1
@@ -484,11 +479,6 @@
   "client/src/components/SidePanel/Agents/Tools/CategoryFilter.tsx": {
     "shadcn/no-restyle": {
       "count": 2
-    }
-  },
-  "client/src/components/SidePanel/Agents/Tools/ItemDialog/sections/McpSection.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
     }
   },
   "client/src/components/SidePanel/Agents/Tools/ItemDialog/sections/ToolSection.tsx": {
