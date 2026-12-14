@@ -112,4 +112,20 @@ describe('ItemDialog', () => {
     fireEvent.click(screen.getByTestId('mock-close'));
     expect(onClose).toHaveBeenCalled();
   });
+
+  test('an action keeps Remove from agent in its footer but ends in its own Save, not Done', () => {
+    const onRemove = jest.fn();
+    const action: AgentItem = {
+      kind: 'action',
+      id: 'act1',
+      name: 'Weather',
+      description: '',
+      iconKey: 'action',
+      endpointCount: 1,
+    };
+    render(<ItemDialog item={action} agentId="a1" onClose={jest.fn()} onRemove={onRemove} />);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_tools_remove' }));
+    expect(onRemove).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button', { name: 'com_ui_done' })).toBeNull();
+  });
 });
