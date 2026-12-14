@@ -562,17 +562,25 @@ export function createAgentKind(deps: AgentKindDeps): MarketplaceKind {
         return fail(ListingErrorCodes.INVALID, 'mcpServers');
       }
       const servers: AgentSource['servers'] = {};
+      /** Servers the deployment configures; every user of the deployment has these. */
+      const configured = new Set(Object.keys(req.config?.mcpConfig ?? {}));
+      let unresolved: string | undefined;
       await mapWithConcurrency([...names], 4, async (name) => {
         const server = await deps.findMCPServerByServerName(name);
-        /** A name with no stored server is a config server every user of the deployment has. */
         if (server) {
           servers[name] = await reference(
             ResourceType.MCPSERVER,
             server._id.toString(),
             server.listingId,
           );
+        } else if (!configured.has(name)) {
+          unresolved ??= name;
         }
       });
+      /** A server neither stored nor configured would install as a tool that cannot run. */
+      if (unresolved) {
+        return fail(ListingErrorCodes.DEPENDENCY_MISSING, `mcpServers.${unresolved}`);
+      }
       /** Skills the source has switched off are not part of the agent as its owner runs it. */
       const scope = resolveAgentSkillsScope(
         agent.skills,
