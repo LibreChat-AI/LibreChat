@@ -275,6 +275,26 @@ describe('provenance and promotion', () => {
     expect(result.promoted).toMatchObject({ ok: true, value: { reviewState: 'pending' } });
     expect(result.reissued).toMatchObject({ ok: true, value: { reviewState: 'pending' } });
   });
+
+  it('queues a new version whose content a removed listing carried', async () => {
+    const result = await inTenant(async () => {
+      const mine = await createPrompt();
+      const first = await service.first(context(), { source: { type: 'promptGroup', id: mine } });
+      const listingId = 'value' in first ? first.value.listingId : '';
+      const other = await createPrompt(undefined, 'Shared text.');
+      const carried = await service.first(context(), {
+        source: { type: 'promptGroup', id: other },
+      });
+      const carriedId = 'value' in carried ? carried.value.listingId : '';
+      await mongoose.models.Listing.updateOne({ _id: carriedId }, { $set: { state: 'removed' } });
+      await mongoose.models.Prompt.updateOne(
+        { groupId: mine },
+        { $set: { prompt: 'Shared text.' } },
+      );
+      return service.next(context(), listingId, {});
+    });
+    expect(result).toMatchObject({ ok: true, value: { reviewState: 'pending' } });
+  });
 });
 
 describe('publishing a skill', () => {
