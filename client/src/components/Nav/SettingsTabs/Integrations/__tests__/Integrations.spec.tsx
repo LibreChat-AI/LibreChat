@@ -69,7 +69,7 @@ jest.mock('~/components/Nav/Settings/ConnectedAccounts', () => ({
   __esModule: true,
   default: () => <div data-testid="pull-account" />,
 }));
-jest.mock('~/components/Channels/discord/Settings', () => () => <p>discord</p>);
+jest.mock('~/components/Channels/discord/Settings', () => () => <p data-testid="discord" />);
 jest.mock('~/components/Channels/Workspaces', () => () => <div data-testid="slack-row" />);
 jest.mock('~/components/Events/Letters', () => () => <div data-testid="letters" />);
 
@@ -129,7 +129,7 @@ describe('Integrations', () => {
       expect(before(connected, text(key))).toBe(true);
       expect(before(text(key), available)).toBe(true);
     }
-    expect(before(available, text('discord'))).toBe(true);
+    expect(before(available, screen.getByTestId('discord'))).toBe(true);
   });
 
   it('opens the provider a deep link asks for, once', async () => {

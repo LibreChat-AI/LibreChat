@@ -21,7 +21,7 @@ import Letters from '~/components/Events/Letters';
 import Detail from './Detail';
 import { cn } from '~/utils';
 
-type Key = IntegrationDialog | 'gitlab' | 'bitbucket' | 'slack' | 'account';
+type Key = IntegrationDialog | 'gitlab' | 'bitbucket' | 'slack' | 'discord' | 'account';
 
 interface Entry {
   key: Key;
