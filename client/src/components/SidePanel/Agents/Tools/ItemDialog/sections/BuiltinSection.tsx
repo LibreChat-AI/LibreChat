@@ -1,6 +1,5 @@
-import { useId } from 'react';
-import { Bot, Layers } from 'lucide-react';
-import { Radio, ChoiceCards } from '@librechat/client';
+import { ExternalLink } from 'lucide-react';
+import { Radio } from '@librechat/client';
 import { useFormContext, useWatch } from 'react-hook-form';
 import { Tools, MemoryScope, ArtifactModes, AgentCapabilities } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
@@ -14,6 +13,7 @@ import CodeSettings from '../../../Code/Settings';
 import SearchAction from '../../../Search/Action';
 import FileContext from '../../../FileContext';
 import FileSearch from '../../../FileSearch';
+import Group from '../../../Builder/Group';
 import CodeFiles from '../../../Code/Files';
 import { useLocalize } from '~/hooks';
 
@@ -58,6 +58,7 @@ interface ArtifactsConfigProps {
   onChange: (next: ArtifactModes) => void;
 }
 
+/** Mode beside its choices; the active mode's explanation sits behind the heading's Info. */
 function ArtifactsConfig({ value, onChange }: ArtifactsConfigProps) {
   const localize = useLocalize();
   const options = ARTIFACT_MODES.map((mode) => ({
@@ -65,46 +66,42 @@ function ArtifactsConfig({ value, onChange }: ArtifactsConfigProps) {
     label: localize(mode.labelKey),
   }));
   const active = ARTIFACT_MODES.find((mode) => mode.value === value);
+  const radio = (
+    <Radio
+      size="sm"
+      options={options}
+      value={value}
+      onChange={(next) => {
+        if (
+          next === ArtifactModes.DEFAULT ||
+          next === ArtifactModes.SHADCNUI ||
+          next === ArtifactModes.CUSTOM
+        )
+          onChange(next);
+      }}
+      aria-label={localize('com_ui_artifacts_mode')}
+    />
+  );
 
   return (
-    <div className="flex flex-col gap-3">
-      <span id="artifacts-mode-label" className="text-text-primary text-sm font-medium">
-        {localize('com_ui_artifacts_mode')}
-      </span>
-      <Radio
-        options={options}
-        value={value}
-        onChange={(next) => {
-          if (
-            next === ArtifactModes.DEFAULT ||
-            next === ArtifactModes.SHADCNUI ||
-            next === ArtifactModes.CUSTOM
-          )
-            onChange(next);
-        }}
-        fullWidth
-        aria-labelledby="artifacts-mode-label"
-      />
-      {active?.infoKey ? (
-        <p className="text-text-secondary text-sm leading-relaxed">
-          {localize(active.infoKey)}
-          {active.docs ? (
-            <>
-              {' '}
-              <a
-                href={active.docs.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={localize(active.docs.labelKey)}
-                className="text-link hover:text-link-hover underline"
-              >
-                {localize('com_ui_learn_more')}
-              </a>
-            </>
-          ) : null}
-        </p>
+    <Group
+      title={localize('com_ui_artifacts_mode')}
+      info={active?.infoKey ? localize(active.infoKey) : undefined}
+      action={radio}
+    >
+      {active?.docs ? (
+        <a
+          href={active.docs.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label={localize(active.docs.labelKey)}
+          className="text-text-primary hover:text-text-secondary inline-flex w-fit items-center gap-2 text-sm"
+        >
+          <ExternalLink className="size-4" aria-hidden="true" />
+          {localize('com_ui_learn_more')}
+        </a>
       ) : null}
-    </div>
+    </Group>
   );
 }
 
@@ -113,35 +110,34 @@ interface MemoryConfigProps {
   onChange: (next: MemoryScope) => void;
 }
 
+/** Where memories are kept. The chosen scope's consequence stays visible under the choice,
+ *  since "this agent only" also hides the memories already saved. */
 function MemoryConfig({ value, onChange }: MemoryConfigProps) {
   const localize = useLocalize();
-  const titleId = useId();
+  const scope = value === MemoryScope.agent ? MemoryScope.agent : MemoryScope.user;
+  const title = localize('com_agents_memory_scope_title');
 
   return (
-    <div className="flex flex-col gap-3">
-      <h3 id={titleId} className="text-text-primary text-sm font-medium">
-        {localize('com_agents_memory_scope_title')}
-      </h3>
-      <ChoiceCards
-        aria-labelledby={titleId}
-        value={value === MemoryScope.agent ? MemoryScope.agent : MemoryScope.user}
+    <Group title={title}>
+      <Radio
+        fullWidth
+        size="sm"
+        aria-label={title}
+        value={scope}
         onChange={(next) => onChange(next as MemoryScope)}
         options={[
-          {
-            value: MemoryScope.user,
-            label: localize('com_agents_memory_scope_shared'),
-            description: localize('com_agents_memory_scope_shared_info'),
-            icon: <Layers className="size-5" strokeWidth={1.5} />,
-          },
-          {
-            value: MemoryScope.agent,
-            label: localize('com_agents_memory_scope_agent'),
-            description: localize('com_agents_memory_scope_info'),
-            icon: <Bot className="size-5" strokeWidth={1.5} />,
-          },
+          { value: MemoryScope.user, label: localize('com_agents_memory_scope_shared') },
+          { value: MemoryScope.agent, label: localize('com_agents_memory_scope_agent') },
         ]}
       />
-    </div>
+      <p className="text-text-secondary text-sm">
+        {localize(
+          scope === MemoryScope.agent
+            ? 'com_agents_memory_scope_info'
+            : 'com_agents_memory_scope_shared_info',
+        )}
+      </p>
+    </Group>
   );
 }
 
@@ -218,6 +214,8 @@ export default function BuiltinSection({
 
   const localizedDescription =
     description &&
+    builtinId !== 'artifacts' &&
+    builtinId !== 'memory' &&
     builtinId !== 'subagents' &&
     builtinId !== 'subagent_graphs' &&
     builtinId !== 'handoffs'
