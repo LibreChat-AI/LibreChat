@@ -79,8 +79,12 @@ bun e2e/keys/live.ts --help              # every variable it reads
 Everything comes from the environment. `LIVE_BASE_URL` defaults to `http://localhost:3080`;
 `LIVE_KEY` is the test user's key. Each other case names the variables it needs (agents such as
 `LIVE_AGENT` or `LIVE_AGENT_SIGNIN`, keys such as `LIVE_KEY_EXPIRED` or `LIVE_KEY_EMPTY`) and
-reports `skipped` with the missing names when they are unset. Cases that need a deployment feature
-stay skipped until it is enabled: `LIVE_BACKGROUND=1` when `remoteApi.background.enabled` is on.
+reports `skipped` with the missing names when they are unset. An agent for an MCP case lists the
+server's tools by name, or selects them all with `sys__all__sys_mcp_<server>`: the bare pin
+`sys__server__sys_mcp_<server>` marks the server as attached but loads none of its tools, so a run
+never reaches its sign-in and the MCP cases pass or fail for the wrong reason. Cases that need a
+deployment feature stay skipped until it is enabled: `LIVE_BACKGROUND=1` when
+`remoteApi.background.enabled` is on.
 Keep the values in a mode-600 file and load it with `set -a; . file; set +a`; the script never
 prints a key or token, and `--verbose` shows `Authorization` redacted.
 
