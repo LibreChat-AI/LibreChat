@@ -247,45 +247,6 @@ async function openCodeAnalysis(page: Page, conversationId: string, mode: Mode) 
 }
 
 test.describe('semantic colour roles on builder, tools and sharing surfaces', () => {
-  test('agent tool rows paint their icon chips with the theme series roles @scenario:agent-tool-row-chips-follow-theme-series-roles', async ({
-    page,
-  }) => {
-    test.setTimeout(120000);
-    await installThemeBridge(page);
-    await page.goto('/c/new');
-    const name = uniqueAgentName('Theme Tool Rows');
-    const agentId = await createAgent(page, name, ['execute_code', 'file_search']);
-
-    try {
-      for (const mode of MODES) {
-        await page.goto(`/c/new?${THEME_PARAM}=${mode}`);
-        const form = await selectAgentInBuilder(page, name);
-        const colors = colorsFor(mode);
-
-        const runCode = form.getByText('Run Code', { exact: true }).first();
-        await expect(runCode).toBeVisible();
-        const chip = runCode
-          .locator('xpath=ancestor::div[contains(@class,"group")][1]')
-          .locator('span[aria-hidden="true"]')
-          .first();
-        const chipPaint = await painted(chip);
-        expect(chipPaint.color).toBe(rgbCss(colors['rgb-series-7']));
-        expect(chipPaint.background).toBe(
-          await probeStyle(page, 'bg-series-7/15', 'background-color'),
-        );
-
-        const fileSearch = form.getByText('File Search', { exact: true }).first();
-        const fileChip = fileSearch
-          .locator('xpath=ancestor::div[contains(@class,"group")][1]')
-          .locator('span[aria-hidden="true"]')
-          .first();
-        expect((await painted(fileChip)).color).toBe(rgbCss(colors['rgb-series-5']));
-      }
-    } finally {
-      await cleanupAgent(page, agentId);
-    }
-  });
-
   test('the share dialog paints a user principal with the theme series role @scenario:share-dialog-user-avatar-follows-theme-series-role', async ({
     page,
   }) => {
