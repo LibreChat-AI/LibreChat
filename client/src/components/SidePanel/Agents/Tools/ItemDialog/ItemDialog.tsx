@@ -22,6 +22,8 @@ export default function ItemDialog({ item, agentId, onClose, onRemove }: Props) 
     item?.kind === 'builtin' &&
     (item.id === 'subagents' || item.id === 'subagent_graphs' || item.id === 'handoffs');
   const isAction = item?.kind === 'action';
+  /** Actions and web search end in their own Save, so they bring their own footer. */
+  const ownFooter = isAction || item?.id === 'web_search';
   const contentRef = useRef<HTMLDivElement | null>(null);
   const setContent = useCallback((node: HTMLDivElement | null) => {
     contentRef.current = node;
@@ -64,15 +66,15 @@ export default function ItemDialog({ item, agentId, onClose, onRemove }: Props) 
                 <ItemDialogBody item={item} agentId={agentId} onClose={onClose} />
               </AgentPickerPortalContext.Provider>
             </div>
-            {(!isAction || onRemove != null) && (
+            {(!ownFooter || onRemove != null) && (
               <div className="flex items-center gap-2 px-6 pb-6">
                 {onRemove != null && (
                   <Button type="button" variant="outline" onClick={onRemove}>
                     {localize('com_ui_tools_remove')}
                   </Button>
                 )}
-                {/* An action saves from its own form, so it ends there instead of in Done. */}
-                {!isAction && (
+                {/* Actions and web search save from their own form, so they end there instead of in Done. */}
+                {!ownFooter && (
                   <Button type="button" className="ms-auto" onClick={onClose}>
                     {localize('com_ui_done')}
                   </Button>

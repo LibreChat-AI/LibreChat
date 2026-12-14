@@ -24,6 +24,7 @@ export default function ItemDialogBody({ item, agentId, onClose }: Props) {
         knowledgeFiles={knowledgeFiles}
         codeFiles={codeFiles}
         description={item.description}
+        onClose={onClose}
       />
     );
   }
