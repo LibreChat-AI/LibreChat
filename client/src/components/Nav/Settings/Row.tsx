@@ -35,11 +35,12 @@ export default function Row({
     <div
       data-row
       className={cn(
-        'hover:bg-surface-hover flex min-h-11 items-center justify-between gap-4 rounded-lg px-2 py-1.5 transition-colors motion-reduce:transition-none',
+        'hover:bg-surface-hover flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg px-2 py-1.5 transition-colors motion-reduce:transition-none',
         className,
       )}
     >
-      <div className="min-w-0 flex-1">
+      {/* The label never narrows past 8rem: a control that does not fit beside it wraps below */}
+      <div className="min-w-32 flex-1">
         <div className="flex items-center gap-1.5">
           <Label variant="row" id={id} htmlFor={htmlFor} className="w-auto min-w-0 break-words">
             {label}
@@ -51,7 +52,9 @@ export default function Row({
           <div className="text-text-secondary text-xs break-words">{description}</div>
         )}
       </div>
-      {children != null && <div className="flex shrink-0 items-center gap-2">{children}</div>}
+      {children != null && (
+        <div className="ms-auto flex max-w-full shrink-0 items-center gap-2">{children}</div>
+      )}
     </div>
   );
 }
