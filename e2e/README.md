@@ -61,6 +61,35 @@ authenticated shell, sends one real prompt, reloads the resulting conversation, 
 the conversation created by that run through LibreChat's authenticated API. Keep deterministic
 provider behavior and destructive database fixtures in the mock profile instead.
 
+## API key live test
+
+`e2e/keys/live.ts` sends real agent runs to a running deployment with a personal API key, and
+prints one line per case: case, `pass`/`fail`/`skipped`, HTTP status, duration, and on failure the
+error code and a truncated body. It covers each entry point (chat completions, Responses, background
+Responses, events), MCP servers by auth type, built-in tools, approval, refused keys, the rate,
+concurrency and balance limits, long and incrementally delivered streams, replicas, and delegated
+mode. It is a standalone Bun script with no dependencies.
+
+```sh
+bun e2e/keys/live.ts --dry-run           # what each case sends and whether it would run
+bun e2e/keys/live.ts --rows 1,5,6.rate   # a row, or single cases by id
+bun e2e/keys/live.ts --help              # every variable it reads
+```
+
+Everything comes from the environment. `LIVE_BASE_URL` defaults to `http://localhost:3080`;
+`LIVE_KEY` is the test user's key. Each other case names the variables it needs (agents such as
+`LIVE_AGENT` or `LIVE_AGENT_SIGNIN`, keys such as `LIVE_KEY_EXPIRED` or `LIVE_KEY_EMPTY`) and
+reports `skipped` with the missing names when they are unset. Cases that need a deployment feature
+stay skipped until it is enabled: `LIVE_BACKGROUND=1` when `remoteApi.background.enabled` is on.
+Keep the values in a mode-600 file and load it with `set -a; . file; set +a`; the script never
+prints a key or token, and `--verbose` shows `Authorization` redacted.
+
+The runs use the deployment's model provider and are billed to the key's owner. Use a dedicated
+test account and a no-tool agent on an inexpensive model where possible. `6.rate` runs last and
+spends the minute's rate window (about `LIVE_RATE_MAX` + 1 requests, refused before any model call);
+it stops at the first 429. `4.background` prints a review link and waits for the key owner to
+approve in the browser, up to `LIVE_APPROVAL_WAIT_SECONDS`.
+
 ## Email Delivery
 
 The registered-email flow has a dedicated profile because enabling SMTP changes registration into a verification-required workflow. It starts a disposable local SMTP mailbox, verifies the setup account from the delivered message, and then tests the Settings → Account email change, verification link, notifications to both addresses, and login with the new address:
