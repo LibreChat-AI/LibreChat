@@ -60,11 +60,14 @@ export default function Webhooks({
   const [secrets, setSecrets] = useState<Record<string, string>>({});
   const keep = (answer: EventSourceSecret) =>
     setSecrets((current) => ({ ...current, [answer.source.id]: answer.secret }));
-  /** Counts Add webhook drafts, so a creation only selects its result in the draft that sent it. */
+  /** Counts Add webhook drafts, so a creation answers only in the draft that sent it. */
   const drafts = useRef(0);
+  const [draft, setDraft] = useState(0);
+  const [sent, setSent] = useState<number | null>(null);
   const show = (target: string | 'new') => {
     if (target === 'new') {
       drafts.current += 1;
+      setDraft(drafts.current);
     }
     setSelected(target);
     setEditing(true);
@@ -152,10 +155,12 @@ export default function Webhooks({
           mutations={mutations}
           secret={source != null ? secrets[source.id] : undefined}
           onAnswer={keep}
+          sentHere={sent === draft}
           onCreate={() => {
-            const draft = drafts.current;
+            const mine = drafts.current;
+            setSent(mine);
             return (made) => {
-              if (drafts.current === draft) {
+              if (drafts.current === mine) {
                 setSelected((current) => (current === 'new' ? made : current));
               }
             };
@@ -235,6 +240,7 @@ function Endpoint({
   mutations,
   secret,
   onAnswer,
+  sentHere,
   onCreate,
   onClose,
 }: {
@@ -245,6 +251,8 @@ function Endpoint({
   /** This endpoint's secret, while it has not been shown and closed yet. */
   secret?: string;
   onAnswer: (answer: EventSourceSecret) => void;
+  /** Whether the creation in the shared mutation was sent from this draft. */
+  sentHere: boolean;
   /** Called when a creation is sent; returns what to do with its id once it lands. */
   onCreate: () => (id: string) => void;
   onClose: () => void;
@@ -261,7 +269,7 @@ function Endpoint({
   const turning = held || rotate.isLoading;
   const usage = useEventConnectionUsage(source?.id ?? '', asking === 'remove');
   /** The shared mutations outlive a closed dialog, so each error shows only where it was asked. */
-  const created: unknown = source == null ? create.error : undefined;
+  const created: unknown = source == null && sentHere ? create.error : undefined;
   const rotated: unknown =
     source != null && rotate.variables === source.id ? rotate.error : undefined;
   const failure = created ?? rotated;
@@ -326,7 +334,7 @@ function Endpoint({
               variant="submit"
               disabled={name.trim() === '' || create.isLoading}
             >
-              {create.isLoading && <Spinner className="size-4" aria-hidden="true" />}
+              {create.isLoading && sentHere && <Spinner className="size-4" aria-hidden="true" />}
               {localize('com_ui_add')}
             </Button>
           }
