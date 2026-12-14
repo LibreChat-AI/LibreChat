@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
-import { Slider, InputNumber, Switch } from '@librechat/client';
 import { useRecoilState, useRecoilValue } from 'recoil';
+import { Slider, InputNumber, Switch } from '@librechat/client';
 import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
