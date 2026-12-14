@@ -5,7 +5,11 @@ import { useOutletContext } from 'react-router-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useResetPasswordMutation } from 'librechat-data-provider/react-query';
 import { FieldMessage, Spinner, Button, SecretInput, Alert } from '@librechat/client';
-import { CREDENTIAL_RETIREMENT_INCOMPLETE_CODE, loginPage } from 'librechat-data-provider';
+import {
+  CREDENTIAL_RETIREMENT_INCOMPLETE_CODE,
+  INVALID_RESET_TOKEN_CODE,
+  loginPage,
+} from 'librechat-data-provider';
 import type { TResetPassword } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
 import AuthStatus, { AuthLink } from './Status';
@@ -36,14 +40,13 @@ function ResetPassword() {
     setFailed(false);
     resetPassword.mutate(data, {
       onError: (error) => {
-        const response = (error as { response?: { status?: number; data?: { code?: string } } })
-          ?.response;
-        if (response?.data?.code === CREDENTIAL_RETIREMENT_INCOMPLETE_CODE) {
+        const code = (error as { response?: { data?: { code?: string } } })?.response?.data?.code;
+        if (code === CREDENTIAL_RETIREMENT_INCOMPLETE_CODE) {
           setRetirementIncomplete(true);
           return;
         }
         /** Only the server's refusal of the link ends the form; anything else can be retried. */
-        if (response?.status === 400) {
+        if (code === INVALID_RESET_TOKEN_CODE) {
           setExpired(true);
           return;
         }
