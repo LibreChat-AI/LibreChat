@@ -223,33 +223,33 @@ export default function Detail({
                   <InfoHoverCard text={localize('com_ui_integrations_organization_info')} />
                 </h3>
                 {installable && (
-                  <span className="ms-auto flex items-center gap-1">
-                    {github && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={install.isLoading}
-                        onClick={() => start('authorize')}
-                      >
-                        {localize('com_ui_integrations_already_installed')}
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={install.isLoading}
-                      aria-busy={install.isLoading}
-                      onClick={() => start('url')}
-                    >
-                      {localize('com_ui_integrations_install_app')}
-                    </Button>
-                  </span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="ms-auto"
+                    disabled={install.isLoading}
+                    aria-busy={install.isLoading}
+                    onClick={() => start('url')}
+                  >
+                    {localize('com_ui_integrations_install_app')}
+                  </Button>
                 )}
               </div>
               {installs.length > 0 && (
                 <ul className="flex flex-col gap-2">{installs.map((one) => item(one))}</ul>
+              )}
+              {installable && github && (
+                <Button
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className="-ms-2 self-start"
+                  disabled={install.isLoading}
+                  onClick={() => start('authorize')}
+                >
+                  {localize('com_ui_integrations_already_installed')}
+                </Button>
               )}
             </section>
           )}
