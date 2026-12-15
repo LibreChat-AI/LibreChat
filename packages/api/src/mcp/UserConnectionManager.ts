@@ -57,6 +57,8 @@ type PendingConnection = {
   oauth: OAuthLifecycleRelay;
   directBearerRecoveryState: t.DirectBearerRecoveryState;
   configGeneration: string;
+  guard: ConnectionCreationGuard;
+  customUserVars?: t.UserMCPConnectionOptions['customUserVars'];
   signal?: AbortSignal;
 };
 
@@ -86,16 +88,35 @@ type ConnectionTeardownOptions = {
   /** The creation that requested the teardown; it is fenced by its own replacement. */
   preservedCreation?: ConnectionCreationGuard;
   reason?: ConnectionTeardownReason;
+  /** A cache rotation of unknown cause fences retries, but joiners can adopt this result. */
+  adoptPendingResult?: boolean;
   /** Limits an internal lifecycle teardown to one negotiated session. */
   capabilityProfile?: MCPClientCapabilityProfile;
 };
 
-type ConnectionCreationGuard = { cancelledBy: ConnectionTeardownReason | null };
+type ConnectionCreationGuard = {
+  cancelledBy: ConnectionTeardownReason | 'publication' | null;
+  joined?: ConnectionCreationGuard;
+  retiredPublication?: boolean;
+};
 
 type ConnectionMutationFence = {
-  assertCurrent: () => void;
+  assertCurrent: (mode?: 'adopt') => void;
   release: () => void;
 };
+
+function sameCustomUserVars(
+  left: PendingConnection['customUserVars'],
+  right: PendingConnection['customUserVars'],
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && left[key] === right[key])
+  );
+}
 
 /** Signals that a teardown fenced an in-flight creation before it could finish. */
 class ConnectionCreationCancelledError extends Error {
@@ -333,7 +354,7 @@ export abstract class UserConnectionManager {
     }
     throw new ConnectionCreationCancelledError(
       `[MCP][User: ${userId}][${serverName}] Connection creation was cancelled during teardown`,
-      guard.cancelledBy,
+      guard.cancelledBy === 'publication' ? 'mutation' : guard.cancelledBy,
     );
   }
 
@@ -343,14 +364,35 @@ export abstract class UserConnectionManager {
     serverName: string,
     capabilityProfile: MCPClientCapabilityProfile = STANDARD_MCP_CAPABILITY_PROFILE,
   ): ConnectionMutationFence {
+    return this.registerMutationFence(userId, serverName, capabilityProfile);
+  }
+
+  private registerMutationFence(
+    userId: string,
+    serverName: string,
+    capabilityProfile: MCPClientCapabilityProfile,
+    pending?: PendingConnection,
+    customUserVars?: PendingConnection['customUserVars'],
+  ): ConnectionMutationFence {
     const key = getUserConnectionKey(userId, serverName, capabilityProfile);
-    const guard: ConnectionCreationGuard = { cancelledBy: null };
+    const guard: ConnectionCreationGuard = {
+      joined: pending?.guard,
+      /** Late waiters may adopt a result, but must not retry from captured inputs either. */
+      cancelledBy: pending?.guard.retiredPublication ? 'publication' : null,
+    };
     this.registerConnectionCreation(key, guard);
     return {
-      assertCurrent: () => {
-        /** Lifecycle churn does not invalidate the captured config; a committed mutation does. */
+      assertCurrent: (mode) => {
         if (guard.cancelledBy === 'lifecycle') {
           guard.cancelledBy = null;
+        }
+        if (
+          guard.cancelledBy === 'publication' &&
+          mode === 'adopt' &&
+          pending &&
+          sameCustomUserVars(pending.customUserVars, customUserVars)
+        ) {
+          return;
         }
         this.assertCreationNotCancelled(guard, userId, serverName);
       },
@@ -358,16 +400,19 @@ export abstract class UserConnectionManager {
     };
   }
 
-  /** A mutation fence outranks a lifecycle one: the stale inputs stay stale either way. */
   private cancelConnectionCreations(
     key: string,
     reason: ConnectionTeardownReason,
     preserved?: ConnectionCreationGuard,
+    adopt = false,
   ): void {
+    if (adopt && preserved) {
+      preserved.retiredPublication = true;
+    }
     for (const guard of this.activeConnectionCreations.get(key) ?? []) {
-      if (guard !== preserved && guard.cancelledBy !== 'mutation') {
-        guard.cancelledBy = reason;
-      }
+      if (guard === preserved || guard.cancelledBy === 'mutation') continue;
+      if (reason === 'lifecycle' && guard.cancelledBy === 'publication') continue;
+      guard.cancelledBy = adopt && preserved && guard.joined === preserved ? 'publication' : reason;
     }
   }
 
@@ -709,10 +754,12 @@ export abstract class UserConnectionManager {
           return this.getUserConnection(opts);
         }
         logger.debug(`[MCP][User: ${userId}] Joining in-flight connection attempt`);
-        const mutationFence = this.createConnectionMutationFence(
+        const mutationFence = this.registerMutationFence(
           userId,
           serverName,
           capabilityProfile,
+          pending,
+          opts.customUserVars,
         );
         try {
           await pending.oauth.add({
@@ -729,7 +776,7 @@ export abstract class UserConnectionManager {
           );
           const connection = await pending.promise;
           opts.signal?.throwIfAborted();
-          mutationFence?.assertCurrent();
+          mutationFence.assertCurrent('adopt');
           if (pending.directBearerRecoveryState.attempted) {
             directBearerRecoveryState.attempted = true;
           }
@@ -738,8 +785,8 @@ export abstract class UserConnectionManager {
           return connection;
         } catch (error) {
           opts.signal?.throwIfAborted();
-          mutationFence?.assertCurrent();
-          if (!mutationFence || !pending.signal?.aborted || error !== pending.signal.reason) {
+          mutationFence.assertCurrent();
+          if (!pending.signal?.aborted || error !== pending.signal.reason) {
             throw error;
           }
           /** The stopped leader owns its aborted attempt, not this still-active request.
@@ -749,7 +796,7 @@ export abstract class UserConnectionManager {
             this.pendingConnections.delete(lockKey);
           }
         } finally {
-          mutationFence?.release();
+          mutationFence.release();
         }
       }
     }
@@ -786,6 +833,8 @@ export abstract class UserConnectionManager {
         oauth: pendingOAuth,
         directBearerRecoveryState,
         configGeneration,
+        guard: creationGuard,
+        customUserVars: opts.customUserVars,
         signal: opts.signal,
       });
     }
@@ -906,16 +955,12 @@ export abstract class UserConnectionManager {
       logger.info(
         `[MCP][User: ${userId}][${serverName}] Cache generation changed, disconnecting stale connection`,
       );
-      /** Only the pooled connection is stale here, not anything a concurrent caller resolved: an
-       *  OAuth refresh rotates the generation routinely, and every caller that reaches this point
-       *  has already observed the rotation. A committed config or credential change fences its
-       *  in-flight creations with its own `mutation` teardown; this lazy check retires the
-       *  connection object, so siblings re-establish instead of failing (see #15329). */
       await this.disconnectUserConnection(userId, serverName, {
         preservedCreation: creationGuard,
-        reason: 'lifecycle',
+        adoptPendingResult: true,
         capabilityProfile,
       });
+      this.assertCreationNotCancelled(creationGuard, userId, serverName);
       connection = undefined;
     }
 
@@ -1639,7 +1684,12 @@ export abstract class UserConnectionManager {
   public async disconnectUserConnection(
     userId: string,
     serverName: string,
-    { preservedCreation, reason = 'mutation', capabilityProfile }: ConnectionTeardownOptions = {},
+    {
+      preservedCreation,
+      reason = 'mutation',
+      adoptPendingResult,
+      capabilityProfile,
+    }: ConnectionTeardownOptions = {},
   ): Promise<void> {
     if (capabilityProfile == null) {
       await Promise.all(
@@ -1647,6 +1697,7 @@ export abstract class UserConnectionManager {
           this.disconnectUserConnection(userId, serverName, {
             preservedCreation,
             reason,
+            adoptPendingResult,
             capabilityProfile: profile,
           }),
         ),
@@ -1655,7 +1706,12 @@ export abstract class UserConnectionManager {
     }
     const pendingKey = getUserConnectionKey(userId, serverName, capabilityProfile);
     const pending = this.pendingConnections.get(pendingKey);
-    this.cancelConnectionCreations(pendingKey, reason, preservedCreation);
+    const adopt =
+      adoptPendingResult === true &&
+      reason === 'mutation' &&
+      pending != null &&
+      pending.guard === preservedCreation;
+    this.cancelConnectionCreations(pendingKey, reason, preservedCreation, adopt);
     if (pending && preservedCreation == null) {
       this.pendingConnections.delete(pendingKey);
     }

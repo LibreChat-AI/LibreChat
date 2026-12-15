@@ -7881,8 +7881,7 @@ describe('MCPManager', () => {
     });
 
     it('resolves every concurrent caller when a rotated publication generation retires the pooled connection', async () => {
-      /** An OAuth refresh rotates the generation; parallel tool calls then race to retire the
-       *  connection pooled under the old one. None of them is stale: each observed the rotation. */
+      /** Parallel callers share the replacement attempt rather than retrying their own inputs. */
       const generationSpy = jest
         .spyOn(toolsChanged, 'getMCPToolsChangedGeneration')
         .mockResolvedValue('generation-a');
@@ -7920,6 +7919,110 @@ describe('MCPManager', () => {
         generationSpy.mockRestore();
       }
     });
+
+    it('rejects queued work and mismatched waiters after a remote credential rotation', async () => {
+      const generation = jest
+        .spyOn(toolsChanged, 'getMCPToolsChangedGeneration')
+        .mockResolvedValue('before');
+      const original = newUserConnection();
+      const replacement = newUserConnection();
+      const config: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp',
+        source: 'user',
+        dbId: 'server-1',
+      };
+      const opts = { serverName, user: mockUser, serverConfig: config };
+      mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+      jest.mocked(MCPConnectionFactory.create).mockResolvedValue(original);
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      await manager.getUserConnection({ ...opts, customUserVars: { API_KEY: 'old' } });
+
+      const read = Promise.withResolvers<string>();
+      const started = Promise.withResolvers<void>();
+      generation.mockImplementationOnce(() => {
+        started.resolve();
+        return read.promise;
+      });
+      generation.mockResolvedValue('after');
+      jest.mocked(MCPConnectionFactory.create).mockResolvedValue(replacement);
+
+      const leader = manager.getUserConnection({ ...opts, customUserVars: { API_KEY: 'new' } });
+      await started.promise;
+      const matching = manager.getUserConnection({ ...opts, customUserVars: { API_KEY: 'new' } });
+      const mismatched = manager.getUserConnection({ ...opts, customUserVars: { API_KEY: 'old' } });
+      const queued = manager.getUserConnection({
+        ...opts,
+        forceNew: true,
+        customUserVars: { API_KEY: 'old' },
+      });
+      const outcomes = Promise.allSettled([leader, matching, mismatched, queued]);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      read.resolve('after');
+
+      const [created, joined, stale, forced] = await outcomes;
+      expect(created).toEqual({ status: 'fulfilled', value: replacement });
+      expect(joined).toEqual({ status: 'fulfilled', value: replacement });
+      for (const outcome of [stale, forced]) {
+        expect(outcome).toMatchObject({
+          status: 'rejected',
+          reason: { message: expect.stringContaining('Connection creation was cancelled') },
+        });
+      }
+      expect(MCPConnectionFactory.create).toHaveBeenCalledTimes(2);
+      expect(manager.getUserConnections(userId)?.get(serverName)).toBe(replacement);
+    });
+
+    it.each(['abort', 'mutation'] as const)(
+      'does not replay a late waiter’s inputs after a replacement is stopped by %s',
+      async (cause) => {
+        const generation = jest
+          .spyOn(toolsChanged, 'getMCPToolsChangedGeneration')
+          .mockResolvedValue('before');
+        const original = newUserConnection();
+        const disposing = Promise.withResolvers<void>();
+        const disposed = Promise.withResolvers<void>();
+        jest.mocked(original.dispose).mockImplementation(() => {
+          disposing.resolve();
+          return disposed.promise;
+        });
+        mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+        const config: t.ParsedServerConfig = {
+          type: 'streamable-http',
+          url: 'https://mcp.example.com/mcp',
+          source: 'user',
+          dbId: 'server-1',
+        };
+        const opts = { serverName, user: mockUser, serverConfig: config };
+        const factory = jest.mocked(MCPConnectionFactory.create).mockResolvedValue(original);
+        const manager = await MCPManager.createInstance(newMCPServersConfig());
+        await manager.getUserConnection(opts);
+
+        const controller = new AbortController();
+        generation.mockResolvedValue('after');
+        factory.mockResolvedValue(newUserConnection());
+        const leader = manager.getUserConnection({ ...opts, signal: controller.signal });
+        await disposing.promise;
+        const waiter = manager.getUserConnection(opts);
+        const outcomes = Promise.allSettled([leader, waiter]);
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        if (cause === 'abort') {
+          controller.abort(new Error('leader stopped'));
+        } else {
+          await manager.disconnectUserConnection(userId, serverName);
+        }
+        disposed.resolve();
+
+        const [stopped, joined] = await outcomes;
+        const cancelled = expect.stringContaining('Connection creation was cancelled');
+        expect(stopped).toMatchObject({
+          status: 'rejected',
+          reason: { message: cause === 'abort' ? 'leader stopped' : cancelled },
+        });
+        expect(joined).toMatchObject({ status: 'rejected', reason: { message: cancelled } });
+        expect(factory).toHaveBeenCalledTimes(1);
+      },
+    );
 
     it('tears down idle users with a lifecycle teardown', async () => {
       mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
