@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import type { TListingScanFinding } from 'librechat-data-provider';
 
 /** Bump when a rule changes, so stored versions say which scanner saw them. */
-export const SCANNER_VERSION = 1;
+export const SCANNER_VERSION = 2;
 
 export interface ScanFile {
   path: string;
@@ -31,6 +31,22 @@ const SECRET_RULES: ReadonlyArray<{ rule: string; pattern: RegExp }> = [
     pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,1024}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/,
   },
   { rule: 'private-key', pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
+  { rule: 'stripe-key', pattern: /(?<![A-Za-z0-9])[rs]k_live_[A-Za-z0-9]{16,}/ },
+  { rule: 'google-api-key', pattern: /(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/ },
+  { rule: 'gitlab-token', pattern: /(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{20,}/ },
+  { rule: 'huggingface-token', pattern: /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}/ },
+  {
+    rule: 'slack-webhook',
+    pattern:
+      /https:\/\/hooks\.slack\.com\/services\/T[A-Z0-9]{6,}\/B[A-Z0-9]{6,}\/[A-Za-z0-9]{20,}/,
+  },
+  {
+    // A literal header value; a placeholder (${VAR}, {{name}}, <token>) is not a credential.
+    rule: 'bearer-token',
+    pattern: /authorization["']?\s*[:=]\s*["']?bearer\s+(?![$<{])[A-Za-z0-9._~+/-]{16,}/i,
+  },
+  /** A header value stored on its own, as a JSON payload keeps it apart from its name. */
+  { rule: 'bearer-token', pattern: /^\s*bearer\s+(?![$<{])[A-Za-z0-9._~+/-]{16,}\s*$/i },
   {
     // user:password userinfo; a password that is one complete placeholder (${VAR}, {name}, {{name}}, <value>, or encoded) is a template, not a credential.
     rule: 'url-credentials',
@@ -52,6 +68,15 @@ const SECRET_RULES: ReadonlyArray<{ rule: string; pattern: RegExp }> = [
 ];
 
 const ENTROPY_CANDIDATE = /[A-Za-z0-9_+=-]{32,}/g;
+/** A long hex run is a common key or token shape; hashes look the same, so it only warns. */
+const HEX_CANDIDATE = /(?<![0-9a-f])[0-9a-f]{32,}(?![0-9a-f])/i;
+/**
+ * Characters that change what a reader sees without being seen: Unicode tag characters and bidi
+ * embedding, override and isolate controls. They block; other format characters only warn,
+ * except the joiners that emoji and several scripts rely on.
+ */
+const HIDDEN = /[\u{E0000}-\u{E007F}\u202A-\u202E\u2066-\u2069]/u;
+const FORMAT = /(?![\u200C\u200D])\p{Cf}/u;
 const ENTROPY_THRESHOLD = 4.2;
 
 function entropy(value: string): number {
@@ -144,6 +169,11 @@ export function scanListingContent(
     }
   };
   const scan = (path: string, text: string) => {
+    if (HIDDEN.test(text)) {
+      add(blocked, path, 'hidden-characters');
+    } else if (FORMAT.test(text)) {
+      add(warnings, path, 'format-characters');
+    }
     const decoded = decode(text);
     for (const { rule, pattern } of SECRET_RULES) {
       if (pattern.test(text) || (decoded !== text && pattern.test(decoded))) {
@@ -155,6 +185,9 @@ export function scanListingContent(
         add(warnings, path, 'high-entropy');
         break;
       }
+    }
+    if (HEX_CANDIDATE.test(text)) {
+      add(warnings, path, 'hex-token');
     }
   };
   for (const [path, text] of strings(payload, 'payload')) {
@@ -171,6 +204,7 @@ export function scanListingContent(
   files.forEach((file, index) => {
     const hidden =
       leaks(file.path) ||
+      HIDDEN.test(file.path) ||
       [...file.path.matchAll(ENTROPY_CANDIDATE)].some((match) => looksRandom(match[0]));
     const path = hidden ? `files[${index}]` : `files.${file.path}`;
     /** A credential or random token in the file name is flagged too; the path never echoes it. */

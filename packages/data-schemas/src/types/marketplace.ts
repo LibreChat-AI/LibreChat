@@ -103,6 +103,8 @@ export interface IListingVersion {
   files?: ListingVersionFile[];
   /** sha256 of the canonical payload JSON plus file hashes. */
   payloadHash: string;
+  /** What was submitted (payload hash, card, changelog), so a repeat of a pending submission reuses it. */
+  contentDigest?: string;
   requires: Array<{ listingId: Types.ObjectId; minVersion: number }>;
   capabilities: ListingCapability[];
   /** mcpServer: tool names seen at review. */

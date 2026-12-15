@@ -39,6 +39,7 @@ const listingVersionSchema: Schema<IListingVersionDocument> = new Schema<IListin
       default: undefined,
     },
     payloadHash: { type: String, required: true },
+    contentDigest: { type: String },
     requires: {
       type: [
         new Schema(
@@ -90,6 +91,15 @@ tenantIndex(listingVersionSchema, { tenantId: 1, 'files.sha256': 1 });
 tenantIndex(listingVersionSchema, { tenantId: 1, submittedBy: 1, createdAt: 1 });
 /** Finds the versions of a payload by hash, for the first-publish provenance check. */
 tenantIndex(listingVersionSchema, { tenantId: 1, payloadHash: 1 });
+/** One pending version per submitter and content: a repeated submission reuses it instead of queueing another. */
+tenantIndex(
+  listingVersionSchema,
+  { tenantId: 1, listingId: 1, submittedBy: 1, contentDigest: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { 'review.state': 'pending', contentDigest: { $exists: true } },
+  },
+);
 /** Approvals interrupted between the version and listing writes, so the queue can offer them again. */
 tenantIndex(
   listingVersionSchema,

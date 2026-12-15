@@ -31,3 +31,15 @@ export function slugify(name: string, fallback: string): string {
 export function isReservedSlug(slug: string): boolean {
   return RESERVED.has(slug);
 }
+
+/** Words that would pass a listing off as the platform's own wherever they appear in its name. */
+const PLATFORM = new Set(['official', 'librechat', 'anthropic']);
+
+/**
+ * Whether a card name is reserved: its slug is a reserved word (a route or the platform), or one
+ * of its words claims the platform. Checked on the final name of every version, not only the first slug.
+ */
+export function isReservedName(name: string): boolean {
+  const slug = slugify(name, '');
+  return RESERVED.has(slug) || slug.split('-').some((word) => PLATFORM.has(word));
+}

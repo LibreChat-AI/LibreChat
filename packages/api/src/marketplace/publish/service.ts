@@ -26,8 +26,8 @@ import type { ServerRequest } from '~/types';
 import { scanListingContent, canonicalJson, payloadHash, sha256, SCANNER_VERSION } from '../scan';
 import { extractPromptContent } from '~/protection/adapters/submissions';
 import { runApprovalCommit, runBeforeApprove } from '../approval';
+import { isReservedName, isReservedSlug, slugify } from './slug';
 import { inspectContent } from '~/protection/runtime';
-import { isReservedSlug, slugify } from './slug';
 import { requiresReview } from '../kinds';
 
 /** Anything that prints as an id, so a driver id type fits without being named here. */
@@ -55,6 +55,8 @@ export interface PublishVersionInput {
   payload: Record<string, unknown>;
   files?: Array<{ path: string; size: number; sha256: string; storageKey: string }>;
   payloadHash: string;
+  /** What was submitted; a pending version of the same submitter and digest is reused. */
+  contentDigest: string;
   /** The user submitting it; the daily version cap counts by them. */
   submittedBy: string;
   /** Listings this version needs installed first. */
@@ -96,7 +98,13 @@ export interface PublishMethods {
   createListingVersion: (
     input: PublishVersionInput,
     attempts?: number,
-  ) => Promise<{ _id: Ref; version: number }>;
+  ) => Promise<{ _id: Ref; version: number; reused?: boolean }>;
+  /** Whether the submitter already has a pending version of the listing with this content. */
+  hasPendingVersion: (params: {
+    listingId: string;
+    submittedBy: string;
+    contentDigest: string;
+  }) => Promise<boolean>;
   approveListingVersion: (params: {
     listingId: string;
     versionId: string;
@@ -181,6 +189,10 @@ const digestOf = (
     }),
   );
 
+/** What a submission stores: identical bytes, card and changelog are the same submission. */
+const contentOf = (prepared: { hash: string; card: TListingCard }, changelog?: string): string =>
+  sha256(canonicalJson({ hash: prepared.hash, card: prepared.card, changelog: changelog ?? '' }));
+
 /** A publish must carry the digest of the preview it reviewed, and always does when it acknowledges warnings. */
 const changed = (
   prepared: Parameters<typeof digestOf>[0],
@@ -263,6 +275,10 @@ export function createPublishService(deps: PublishDeps): PublishService {
       return fail(ListingErrorCodes.INVALID);
     }
     const card = kind.card(projection, request.card, base);
+    /** The final name of every version, not only the first slug, may not claim a reserved word. */
+    if (isReservedName(card.name)) {
+      return fail(ListingErrorCodes.NAME_RESERVED);
+    }
     try {
       const finding = inspectContent(
         [
@@ -358,6 +374,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
         payload: prepared.projection.payload,
         ...(prepared.files.length > 0 ? { files: prepared.files } : {}),
         payloadHash: prepared.hash,
+        contentDigest: contentOf(prepared, input.changelog),
         requires: (kind.requires?.(prepared.projection) ?? []).map((entry) => ({
           listingId: entry.listingId,
           minVersion: entry.minVersion,
@@ -654,9 +671,6 @@ export function createPublishService(deps: PublishDeps): PublishService {
       return fail(ListingErrorCodes.FORBIDDEN);
     }
     const dryRun = request.dryRun === true;
-    if (!dryRun && (await overVersionCap(context, context.user.id))) {
-      return fail(ListingErrorCodes.LIMIT_REACHED);
-    }
     const prepared = await prepare(context, kind, sourceId, request, listing.card, dryRun);
     if (!prepared.ok) {
       return prepared;
@@ -666,6 +680,17 @@ export function createPublishService(deps: PublishDeps): PublishService {
     }
     if (changed(prepared.value, request)) {
       return fail(ListingErrorCodes.PREVIEW_CHANGED);
+    }
+    /** A repeat of a submission still pending reuses it, so it is not charged to the daily cap again. */
+    if (
+      (await overVersionCap(context, context.user.id)) &&
+      !(await db.hasPendingVersion({
+        listingId,
+        submittedBy: context.user.id,
+        contentDigest: contentOf(prepared.value, request.changelog),
+      }))
+    ) {
+      return fail(ListingErrorCodes.LIMIT_REACHED);
     }
     const result = await cut(context, kind, listing, prepared.value, request);
     return result.ok
