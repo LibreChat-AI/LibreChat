@@ -6606,8 +6606,8 @@ export const alternateName = {
   [KnownEndpoints.helicone]: 'Helicone',
 };
 
-const responsesOnlyOpenAIModels = ['gpt-6-astra'];
-/** Tool calls with Sol, Luna and Terra require the Responses API. */
+/** Tool calls with Astra, Sol, Luna and Terra require the Responses API. */
+const responsesOnlyOpenAIModels = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra'];
 const responsesReasoningOpenAIModels = [
   'gpt-6.2-sol',
   'gpt-6.1-sol',

@@ -32,9 +32,9 @@ import {
   reasoningOverrideSchema,
   ReasoningParameterFormat,
 } from './schemas';
+import { gpt6Tier, gpt6Release, alwaysReasons, supportsProMode } from './families';
 import { getGeminiForegroundLimits, supportsGeminiXHighThinking } from './gemini';
 import { resolveEffectiveUseResponsesApi } from './file-config';
-import { gpt6Tier, gpt6Release } from './families';
 import { clampSettingRange } from './generate';
 
 // Base definitions
@@ -1820,25 +1820,32 @@ function applyModelFamilyDefaults(
       });
   }
   const tier = gpt6Tier(model);
-  if (tier === 'sol' || tier === 'terra' || tier === 'luna') {
-    const sol62 =
-      gpt6Release(model)?.toLowerCase() === 'gpt-6.2-sol' &&
-      (responsesApiRouting?.[model]?.firstPartyEndpoint ??
-        responsesApiRouting?.[`${gpt6Release(model)}-*`]?.firstPartyEndpoint ??
-        false);
-    const supportedSettings = sol62
+  const reasoningOnly =
+    alwaysReasons(model) &&
+    (responsesApiRouting?.[model]?.firstPartyEndpoint ??
+      responsesApiRouting?.[`${gpt6Release(model)}-*`]?.firstPartyEndpoint ??
+      false);
+  if (tier === 'sol' || tier === 'terra' || tier === 'luna' || reasoningOnly) {
+    const supportedSettings = reasoningOnly
       ? settings.filter((setting) => !['temperature', 'top_p'].includes(setting.key))
       : settings;
     return supportedSettings.map((setting) => {
-      if (sol62 && setting.key === 'max_tokens') {
+      if (reasoningOnly && setting.key === 'max_tokens') {
         return { ...setting, range: { min: 1, max: 128000, step: 1 } };
+      }
+      if (reasoningOnly && setting.key === 'reasoning_mode' && !supportsProMode(model)) {
+        return {
+          ...setting,
+          options: setting.options?.filter((mode) => mode !== ReasoningMode.pro),
+        };
       }
       if (setting.key === 'reasoning_effort') {
         return {
           ...setting,
           options: setting.options?.filter(
             (effort) =>
-              effort !== ReasoningEffort.minimal && (!sol62 || effort !== ReasoningEffort.none),
+              effort !== ReasoningEffort.minimal &&
+              (!reasoningOnly || effort !== ReasoningEffort.none),
           ),
         };
       }

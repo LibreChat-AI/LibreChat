@@ -23,7 +23,7 @@ import {
   normalizeEndpointName,
   mapModelToAzureConfig,
   resolveUseResponsesApi,
-  gpt6Release,
+  alwaysReasons,
 } from 'librechat-data-provider';
 import type {
   SummarizationConfig as AgentSummarizationConfig,
@@ -113,7 +113,7 @@ import {
   getOpenAILLMConfig,
   isNativeCyberRequest,
   resolveReasoningParams,
-  applySol62Constraints,
+  applyReasoningOnlyConstraints,
 } from '~/endpoints/openai/llm';
 import {
   createAssistantModel,
@@ -1701,10 +1701,7 @@ function shapeSummarizationConfig(
 
   const inheritedParameters: Record<string, unknown> | undefined =
     provider === fallbackProvider ? agent?.model_parameters : undefined;
-  if (
-    gpt6Release(model)?.toLowerCase() === 'gpt-6.2-sol' &&
-    (provider === Providers.OPENAI || provider === Providers.AZURE)
-  ) {
+  if (alwaysReasons(model) && (provider === Providers.OPENAI || provider === Providers.AZURE)) {
     const baseURL = transportOverrides.baseURL;
     const nativeTransport =
       baseURL == null
@@ -1719,7 +1716,7 @@ function shapeSummarizationConfig(
           }).llmConfig.firstPartyEndpoint === true;
     if (nativeTransport) {
       parameters = { ...parameters, firstPartyEndpoint: true };
-      applySol62Constraints(parameters, inheritedParameters);
+      applyReasoningOnlyConstraints(model, parameters, inheritedParameters);
     }
   }
 

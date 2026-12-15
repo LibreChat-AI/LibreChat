@@ -172,6 +172,8 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'gpt-5.6-luna': { prompt: 0.2, completion: 1.2 },
     'gpt-6-cyber': { prompt: 20, completion: 100 },
     'gpt-6-astra': { prompt: 10, completion: 50 },
+    'gpt-6.2-astra': { prompt: 8, completion: 40 },
+    'gpt-6.3-astra': { prompt: 8, completion: 40 },
     'gpt-6-sol': { prompt: 2, completion: 10 },
     'gpt-6.2-sol': { prompt: 2, completion: 10 },
     'gpt-6.1-terra': { prompt: 1, completion: 5 },
@@ -454,6 +456,8 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   'gpt-5.6-luna': { write: 0.25, read: 0.02 },
   'gpt-6-cyber': { write: 25, write12h: 50, read: 2 },
   'gpt-6-astra': { write: 12.5, read: 1 },
+  'gpt-6.2-astra': { write: 10, write12h: 20, read: 0.4 },
+  'gpt-6.3-astra': { write: 10, write12h: 20, read: 0.4 },
   'gpt-6-sol': { write: 2.5, read: 0.2 },
   'gpt-6.2-sol': { write: 2.5, read: 0.1 },
   'gpt-6.1-terra': { write: 1.25, read: 0.05 },
@@ -533,6 +537,8 @@ export const premiumTokenValues: Record<
   'gpt-5.6-luna': { threshold: 272000, prompt: 0.4, completion: 1.8 },
   'gpt-6-cyber': { threshold: 272000, prompt: 40, completion: 150 },
   'gpt-6-astra': { threshold: 272000, prompt: 20, completion: 75 },
+  'gpt-6.2-astra': { threshold: 272000, prompt: 16, completion: 60 },
+  'gpt-6.3-astra': { threshold: 272000, prompt: 16, completion: 60 },
   'gpt-6-sol': { threshold: 272000, prompt: 4, completion: 15 },
   'gpt-6.2-sol': { threshold: 272000, prompt: 4, completion: 15 },
   'gpt-6.1-terra': { threshold: 272000, prompt: 2, completion: 7.5 },
@@ -556,7 +562,7 @@ export const premiumTokenValues: Record<
  */
 export const premiumCacheTokenValues: Record<
   string,
-  { threshold: number; write?: number; read: number }
+  { threshold: number; write?: number; read: number; write12h?: number }
 > = {
   'claude-haiku-5-5': { threshold: 100000, write: 0.625, read: 0.05 },
   'claude-haiku-5.5': { threshold: 100000, write: 0.625, read: 0.05 },
@@ -569,6 +575,8 @@ export const premiumCacheTokenValues: Record<
   // OpenAI publishes no long-context cache-write rate for Cyber.
   'gpt-6-cyber': { threshold: 272000, read: 4 },
   'gpt-6-astra': { threshold: 272000, write: 25, read: 2 },
+  'gpt-6.2-astra': { threshold: 272000, write: 20, write12h: 40, read: 0.8 },
+  'gpt-6.3-astra': { threshold: 272000, write: 20, write12h: 40, read: 0.8 },
   'gpt-6-sol': { threshold: 272000, write: 5, read: 0.4 },
   'gpt-6.2-sol': { threshold: 272000, write: 5, read: 0.2 },
   'gpt-6.1-terra': { threshold: 272000, write: 2.5, read: 0.1 },
@@ -787,7 +795,7 @@ export function createTxMethods(
    */
   function getPremiumCacheRate(
     valueKey: string,
-    cacheType: 'write' | 'read',
+    cacheType: 'write' | 'read' | 'write12h',
     inputTokenCount?: number | null,
   ): number | null | undefined {
     if (inputTokenCount == null) {
@@ -826,13 +834,9 @@ export function createTxMethods(
       const override = getEndpointTokenConfigEntry(endpointTokenConfig, model);
       if (override != null) return override.write12h ?? null;
       const key = valueKey ?? (model ? getValueKey(model, endpoint) : undefined);
-      if (
-        !key ||
-        (inputTokenCount != null &&
-          inputTokenCount > (premiumCacheTokenValues[key]?.threshold ?? Infinity))
-      )
-        return null;
-      return cacheTokenValues[key]?.write12h ?? null;
+      if (!key) return null;
+      const premium = getPremiumCacheRate(key, cacheType, inputTokenCount);
+      return premium !== undefined ? premium : (cacheTokenValues[key]?.write12h ?? null);
     }
 
     if (cacheType === 'write1h') {

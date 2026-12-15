@@ -3688,6 +3688,9 @@ describe.each([
   ['gpt-6.2-sol', 2, 0.1, 2.5, 10],
   ['gpt-6.1-terra', 1, 0.05, 1.25, 5],
   ['gpt-6-luna', 0.1, 0.01, 0.125, 0.5],
+  // https://developers.openai.com/api/docs/pricing
+  ['gpt-6.3-astra', 8, 0.4, 10, 40],
+  ['gpt-6.2-astra', 8, 0.4, 10, 40],
 ] as const)('%s published pricing', (model, input, read, write, output) => {
   it.each([272000, 272001])(
     'applies full-request rates at %i total input tokens',
@@ -3710,6 +3713,36 @@ describe.each([
       }
     },
   );
+});
+
+/** https://developers.openai.com/api/docs/pricing (12h writes, healthcare and legal configurations) */
+describe.each(['gpt-6.3-astra', 'gpt-6.2-astra'])('%s variants and 12-hour writes', (model) => {
+  it('resolves every published id to its own release', () => {
+    for (const name of [`${model}-healthcare`, `${model}-law`, `${model}/openai`]) {
+      expect(getValueKey(name)).toBe(model);
+    }
+    expect(getValueKey('gpt-6-astra-healthcare')).toBe('gpt-6-astra');
+  });
+
+  it('prices 12-hour writes on both sides of the long-context threshold', () => {
+    const rate = (inputTokenCount?: number) =>
+      getCacheMultiplier({ model, cacheType: 'write12h', inputTokenCount });
+    expect(rate()).toBe(20);
+    expect(rate(272000)).toBe(20);
+    expect(rate(272001)).toBe(40);
+  });
+
+  /** Global cross-Region rates: https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards-openai.html */
+  it('uses the published global rates for Bedrock ids', () => {
+    for (const prefix of ['openai.', 'us.openai.', 'global.openai.']) {
+      const name = `${prefix}${model}`;
+      const endpoint = 'bedrock';
+      expect(getMultiplier({ model: name, endpoint, tokenType: 'prompt' })).toBe(8);
+      expect(getMultiplier({ model: name, endpoint, tokenType: 'completion' })).toBe(40);
+      expect(getCacheMultiplier({ model: name, endpoint, cacheType: 'read' })).toBe(0.4);
+      expect(getCacheMultiplier({ model: name, endpoint, cacheType: 'write' })).toBe(10);
+    }
+  });
 });
 
 describe('Terra native and Bedrock pricing isolation', () => {
