@@ -849,28 +849,7 @@ test.describe('MCP Apps full integration', () => {
       .toBe(1);
     await expect(navigatedFrame).toHaveCount(1);
     await app.getByTestId('navigate-view').click();
-    await expect(navigatedFrame).toHaveCount(1);
-    await expect.poll(() => app.locator('body').evaluate(() => location.href)).toBe('about:blank');
-    const navigatedRead = page
-      .waitForRequest((request) => new URL(request.url()).pathname === '/api/mcp/resources/read', {
-        timeout: 1500,
-      })
-      .then(
-        () => true,
-        () => false,
-      );
-    await app.locator('body').evaluate(() => {
-      window.parent.postMessage(
-        {
-          jsonrpc: '2.0',
-          id: 'navigated-document',
-          method: 'resources/read',
-          params: { uri: 'ui://e2e/details/current' },
-        },
-        '*',
-      );
-    });
-    expect(await navigatedRead).toBe(false);
+    await expect(navigatedFrame).toHaveCount(0);
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
 
     const share = await createShare(page, conversationId!);
