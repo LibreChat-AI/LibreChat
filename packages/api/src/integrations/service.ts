@@ -556,6 +556,10 @@ export function createIntegrationService({
       );
       if (!result.ok) throw new Error('Account limit reached');
       const account = result.value;
+      if (state.accountId != null && result.created) {
+        await accounts.remove(userId, account.id);
+        throw new Error('The account to re-consent is no longer connected');
+      }
       const record = {
         accessToken: issued.accessToken,
         ...(issued.refreshToken != null ? { refreshToken: issued.refreshToken } : {}),
@@ -580,11 +584,14 @@ export function createIntegrationService({
       }
       reading.delete(`${userId}\0${account.id}`);
       await ensureDefaults(userId, account, features);
-      /** An account deletion that started during the flow wins: undo what this flow stored. */
-      if (!(await store.isAgentTriggerPrincipalActive(userId))) {
+      /** A user deletion or disconnect that started during the flow wins: undo what it stored. */
+      const lost = state.accountId != null && (await accounts.get(userId, account.id)) == null;
+      if (lost || !(await store.isAgentTriggerPrincipalActive(userId))) {
         await accounts.deleteToken(userId, account.id);
         await accounts.remove(userId, account.id);
-        throw new Error('Inactive user');
+        throw new Error(
+          lost ? 'The account to re-consent is no longer connected' : 'Inactive user',
+        );
       }
       return account;
     },
@@ -606,7 +613,9 @@ export function createIntegrationService({
         legacy = gh != null ? await legacyGrant(userId, gh) : undefined;
         if (gh != null && legacy != null) {
           const lineage = legacy.record.lineage;
-          const key = `${userId}\0${lineage}`;
+          /** Keyed by token too: a rejected token that is later refreshed gets another try. */
+          const tag = createHash('sha256').update(legacy.record.accessToken).digest('base64url');
+          const key = `${userId}\0${lineage}\0${tag}`;
           /** An expired token is linked once the pull request flow has refreshed it. */
           const ready = isLive(legacy.record, 0) && !unlinked.has(key);
           if (ready && !held.some((h) => h.credential.lineage === lineage)) {
