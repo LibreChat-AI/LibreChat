@@ -1,0 +1,78 @@
+import { Schema } from 'mongoose';
+import type { IArtifact, IArtifactBlob, IArtifactFile, IArtifactVersion } from '~/types/exhibit';
+
+export const ARTIFACT_TITLE_MAX_LENGTH = 200;
+export const ARTIFACT_DESCRIPTION_MAX_LENGTH = 2000;
+
+export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
+  {
+    artifactId: { type: String, required: true },
+    author: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    title: { type: String, required: true, maxlength: ARTIFACT_TITLE_MAX_LENGTH },
+    description: { type: String, maxlength: ARTIFACT_DESCRIPTION_MAX_LENGTH },
+    kind: { type: String, enum: ['html', 'react', 'document', 'diagram'], required: true },
+    currentVersion: { type: Number, required: true, default: 0 },
+    lastNumber: { type: Number, required: true, default: 0 },
+    revision: { type: Number, required: true, default: 1 },
+    deletingAt: { type: Date },
+    tenantId: { type: String },
+  },
+  { timestamps: true },
+);
+
+artifactSchema.index({ artifactId: 1, tenantId: 1 }, { unique: true });
+artifactSchema.index({ deletingAt: 1 }, { sparse: true });
+
+const artifactFileSchema: Schema<IArtifactFile> = new Schema<IArtifactFile>(
+  {
+    path: { type: String, required: true },
+    size: { type: Number, required: true },
+    sha256: { type: String, required: true },
+    blobId: { type: Schema.Types.ObjectId, ref: 'ArtifactBlob', required: true },
+  },
+  { _id: false },
+);
+
+export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtifactVersion>(
+  {
+    artifactId: { type: String, required: true },
+    number: { type: Number, required: true },
+    files: { type: [artifactFileSchema], required: true },
+    entry: { type: String, required: true },
+    fileCount: { type: Number, required: true },
+    totalSize: { type: Number, required: true },
+    published: { type: Boolean, required: true, default: false },
+    createdBy: {
+      user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    },
+    tenantId: { type: String },
+  },
+  { timestamps: { createdAt: true, updatedAt: false } },
+);
+
+artifactVersionSchema.index({ artifactId: 1, number: 1, tenantId: 1 }, { unique: true });
+/** Answers whether a crashed writer left rows behind, asked after each publish, from the index alone. */
+artifactVersionSchema.index({ artifactId: 1, published: 1, number: 1, tenantId: 1 });
+/** The collector's reference check. */
+artifactVersionSchema.index({ 'files.blobId': 1 });
+
+export const artifactBlobSchema: Schema<IArtifactBlob> = new Schema<IArtifactBlob>(
+  {
+    artifactId: { type: String, required: true },
+    sha256: { type: String, required: true },
+    size: { type: Number, required: true },
+    content: { type: String },
+    state: {
+      type: String,
+      enum: ['pending', 'ready', 'condemned', 'doomed'],
+      required: true,
+    },
+    checkAt: { type: Date },
+    tenantId: { type: String },
+  },
+  { timestamps: true },
+);
+
+/** Not unique: two writers storing the same content at once keep a copy each, which is harmless. */
+artifactBlobSchema.index({ artifactId: 1, sha256: 1 });
+artifactBlobSchema.index({ checkAt: 1 }, { sparse: true });

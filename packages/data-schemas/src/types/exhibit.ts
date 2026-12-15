@@ -1,0 +1,145 @@
+import type { Types } from 'mongoose';
+
+/**
+ * Standalone artifacts: stored entities with immutable versions, shared through
+ * the ACL system. Unrelated to the `:::artifact` text directive in messages and
+ * to channel response files, which also use the word "artifact" in this codebase;
+ * the internal module is called `exhibit` to keep the three apart.
+ */
+export type ArtifactKind = 'html' | 'react' | 'document' | 'diagram';
+
+export interface IArtifact {
+  /** Public id. Version and blob rows reference it so they can be read in parallel with the row. */
+  artifactId: string;
+  /** Creator. Access is decided by ACL grants, never by this field. */
+  author: Types.ObjectId;
+  title: string;
+  description?: string;
+  kind: ArtifactKind;
+  /** Number of the live version. `0` only until the first version is published. */
+  currentVersion: number;
+  /** Highest version number handed to a writer, published or not. */
+  lastNumber: number;
+  /** Increases when the title or description changes; publishing is guarded by `currentVersion`. */
+  revision: number;
+  /** Set when deletion starts; the row is hidden from every read from then on. */
+  deletingAt?: Date;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IArtifactFile {
+  path: string;
+  size: number;
+  sha256: string;
+  blobId: Types.ObjectId;
+}
+
+export interface IArtifactVersion {
+  artifactId: string;
+  /** Unique per artifact and increasing, with gaps where a writer lost a race. */
+  number: number;
+  files: IArtifactFile[];
+  /** Path of the file to open first. */
+  entry: string;
+  fileCount: number;
+  totalSize: number;
+  /** See `isVersionPublished`: the live version may not carry this flag yet. */
+  published: boolean;
+  createdBy: { user: Types.ObjectId };
+  tenantId?: string;
+  createdAt: Date;
+}
+
+/**
+ * `ready` rows can be referenced by new versions. The collector moves a row to
+ * `condemned` while it checks for references and to `doomed` once it has decided
+ * to delete the content; `doomed` is final.
+ */
+export type ArtifactBlobState = 'pending' | 'ready' | 'condemned' | 'doomed';
+
+/** Content of one or more identical files within a single artifact. */
+export interface IArtifactBlob {
+  artifactId: string;
+  sha256: string;
+  size: number;
+  content?: string;
+  state: ArtifactBlobState;
+  /** Earliest time the collector may examine this row. Absent while nothing can have orphaned it. */
+  checkAt?: Date;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type LeanArtifact = IArtifact & { _id: Types.ObjectId };
+export type LeanArtifactVersion = IArtifactVersion & { _id: Types.ObjectId };
+export type LeanArtifactBlob = IArtifactBlob & { _id: Types.ObjectId };
+
+export interface ArtifactSnapshot {
+  artifact: LeanArtifact;
+  version: LeanArtifactVersion;
+}
+
+export interface ArtifactLimits {
+  /** Bytes in one file. */
+  fileSize: number;
+  /** Bytes across all files of one version. */
+  versionSize: number;
+  /** Files in one version. */
+  files: number;
+}
+
+export type ArtifactInputCode =
+  | 'invalid_title'
+  | 'invalid_description'
+  | 'invalid_path'
+  | 'duplicate_path'
+  | 'file_not_found'
+  | 'file_too_large'
+  | 'version_too_large'
+  | 'too_many_files'
+  | 'no_files'
+  | 'entry_required'
+  | 'entry_not_found';
+
+export type ArtifactInputFailure = { code: ArtifactInputCode; path?: string };
+
+export type ArtifactFailure =
+  | ArtifactInputFailure
+  | { code: 'not_found' }
+  | { code: 'version_not_found' }
+  | { code: 'version_conflict'; current: ArtifactSnapshot };
+
+export type ArtifactResult<T, E = ArtifactFailure> =
+  | { ok: true; value: T }
+  | { ok: false; error: E };
+
+export interface ArtifactFileInput {
+  path: string;
+  content: string;
+}
+
+export interface CreateArtifactInput {
+  author: Types.ObjectId;
+  title: string;
+  description?: string;
+  kind: ArtifactKind;
+  files: ArtifactFileInput[];
+  entry?: string;
+}
+
+export interface PublishArtifactInput {
+  artifactId: string;
+  user: Types.ObjectId;
+  /** The live version the writer started from. A different live version is a conflict. */
+  baseVersion: number;
+  /** Version whose files this one starts from; defaults to `baseVersion`. */
+  from?: number;
+  /** Files to add, or to replace by exact path. */
+  files?: ArtifactFileInput[];
+  remove?: string[];
+  entry?: string;
+  title?: string;
+}
