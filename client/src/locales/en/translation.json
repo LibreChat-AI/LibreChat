@@ -1973,6 +1973,7 @@
   "com_ui_chats_load_error": "Couldn't load your chats",
   "com_ui_chats": "Chats",
   "com_ui_workspace_search_agents": "Search agents",
+  "com_ui_workspace_no_chats": "No conversations to show.",
   "com_ui_check_internet": "Check your internet connection",
   "com_ui_clear": "Clear",
   "com_ui_clear_all": "Clear all",

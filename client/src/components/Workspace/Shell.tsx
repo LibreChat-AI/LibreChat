@@ -50,7 +50,7 @@ export default function WorkspaceShell({
               {showBar ? (
                 /* No rule under the bar: the content's top fade marks where it scrolls
                   beneath, so at rest the bar and the page read as one surface. */
-                <header className="group/bar shrink-0">
+                <header className="shrink-0">
                   {/* Shares the content column so the search and actions line up with the
                     page beneath them at every width. On a phone the search wraps to its own
                     row under the name and actions. */}
@@ -61,12 +61,16 @@ export default function WorkspaceShell({
                     {mobile && <WorkspaceToggle />}
                     {/* A page that edits one item names it in its way back instead, so the
                       section's name then stays for screen readers. */}
-                    <h1 className="text-text-primary me-auto min-w-0 truncate text-xl font-semibold group-has-[[data-workspace-back]]/bar:sr-only">
+                    <h1
+                      data-workspace-title=""
+                      className="text-text-primary me-auto min-w-0 truncate text-xl font-semibold"
+                    >
                       {title}
                     </h1>
                     <div
                       ref={setSearch}
-                      className="order-last flex min-w-0 basis-full items-center gap-2 group-has-[[data-workspace-back]]/bar:order-none group-has-[[data-workspace-back]]/bar:w-auto group-has-[[data-workspace-back]]/bar:flex-1 group-has-[[data-workspace-back]]/bar:basis-auto empty:hidden md:order-none md:w-72 md:basis-auto"
+                      data-workspace-search=""
+                      className="order-last flex min-w-0 basis-full items-center gap-2 empty:hidden md:order-none md:w-72 md:basis-auto"
                     />
                     <div
                       ref={setActions}
