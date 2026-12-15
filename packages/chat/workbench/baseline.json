@@ -1,41 +1,41 @@
 {
-  "startedAt": "2026-12-15T15:18:35.688Z",
+  "startedAt": "2026-12-15T16:24:06.600Z",
   "machine": "win32, Intel(R) Core(TM) i9-14900KF, 32 threads",
   "status": "complete",
-  "ms": 42135,
+  "ms": 44031,
   "views": {
     "streaming-panel": {
       "url": "?speed=fast&scenario=streaming&frame=panel&bar=off",
       "screenshot": "streaming-panel.png",
-      "ms": 2982,
+      "ms": 3114,
       "status": "ok",
       "saved": 24,
-      "firstContentMs": 147.8,
+      "firstContentMs": 191.5,
       "phases": {
         "open": {
-          "commits": 32,
-          "reactMs": 129.4,
+          "commits": 29,
+          "reactMs": 154.9,
           "settledRows": 155,
           "parts": {
             "history": {
               "mounts": 3,
-              "renders": 7,
-              "ms": 0.9
+              "renders": 22,
+              "ms": 1.7
             },
             "header": {
               "mounts": 105,
-              "renders": 782,
-              "ms": 12.7
+              "renders": 1091,
+              "ms": 17.8
             },
             "composer": {
               "mounts": 36,
-              "renders": 64,
-              "ms": 2.9
+              "renders": 86,
+              "ms": 4.2
             },
             "settled": {
               "mounts": 2483,
               "renders": 1388,
-              "ms": 98.4
+              "ms": 105.7
             },
             "live": {
               "mounts": 0,
@@ -43,16 +43,16 @@
               "ms": 0
             },
             "shell": {
-              "mounts": 53,
-              "renders": 69,
-              "ms": 14.5
+              "mounts": 54,
+              "renders": 149,
+              "ms": 25.5
             }
           },
           "again": {
-            "header/ContextProvider": 498,
+            "header/ContextProvider": 682,
             "settled/Anonymous": 276,
-            "header/ScopedContextProvider": 187,
-            "header/Anonymous": 72,
+            "header/ScopedContextProvider": 239,
+            "header/Anonymous": 113,
             "settled/TimestampText": 72,
             "settled/MessageTimestamp": 72,
             "settled/ErrorSourceProvider": 72,
@@ -65,41 +65,42 @@
         },
         "send": {
           "commits": 14,
-          "reactMs": 22.1,
+          "reactMs": 24.9,
           "settledRows": 51,
           "parts": {
             "history": {
               "mounts": 0,
-              "renders": 0,
-              "ms": 0
+              "renders": 3,
+              "ms": 0.1
             },
             "header": {
               "mounts": 0,
-              "renders": 18,
-              "ms": 0.3
+              "renders": 124,
+              "ms": 0.6
             },
             "composer": {
               "mounts": 0,
               "renders": 30,
-              "ms": 0.5
+              "ms": 0.6
             },
             "settled": {
               "mounts": 16,
               "renders": 811,
-              "ms": 14.4
+              "ms": 15.2
             },
             "live": {
               "mounts": 112,
               "renders": 73,
-              "ms": 5.4
+              "ms": 6.2
             },
             "shell": {
               "mounts": 0,
-              "renders": 35,
-              "ms": 1.5
+              "renders": 46,
+              "ms": 2.2
             }
           },
           "again": {
+            "header/ContextProvider": 78,
             "settled/Anonymous": 76,
             "settled/TimestampText": 48,
             "settled/MessageTimestamp": 48,
@@ -110,13 +111,12 @@
             "settled/MessageFooter": 48,
             "settled/RowReachProvider": 48,
             "settled/MessageRow": 48,
-            "settled/ContentRow": 48,
-            "settled/Row": 48
+            "settled/ContentRow": 48
           }
         },
         "stream": {
           "commits": 129,
-          "reactMs": 126.8,
+          "reactMs": 156.5,
           "settledRows": 0,
           "parts": {
             "history": {
@@ -132,22 +132,22 @@
             "composer": {
               "mounts": 0,
               "renders": 654,
-              "ms": 11.9
+              "ms": 13.9
             },
             "settled": {
               "mounts": 0,
               "renders": 0,
-              "ms": 0.4
+              "ms": 0.7
             },
             "live": {
               "mounts": 152,
               "renders": 3175,
-              "ms": 94.9
+              "ms": 117.4
             },
             "shell": {
               "mounts": 0,
               "renders": 763,
-              "ms": 19.6
+              "ms": 24.5
             }
           },
           "again": {
@@ -166,39 +166,39 @@
           }
         },
         "settle": {
-          "commits": 11,
-          "reactMs": 22,
+          "commits": 8,
+          "reactMs": 24.4,
           "settledRows": 72,
           "parts": {
             "history": {
               "mounts": 0,
-              "renders": 4,
-              "ms": 0.2
+              "renders": 9,
+              "ms": 0
             },
             "header": {
               "mounts": 0,
-              "renders": 0,
-              "ms": 0
+              "renders": 99,
+              "ms": 0.8
             },
             "composer": {
               "mounts": 10,
-              "renders": 35,
-              "ms": 0.7
+              "renders": 46,
+              "ms": 0.6
             },
             "settled": {
               "mounts": 0,
               "renders": 1116,
-              "ms": 9.5
+              "ms": 10.2
             },
             "live": {
               "mounts": 38,
               "renders": 496,
-              "ms": 9.9
+              "ms": 10
             },
             "shell": {
               "mounts": 0,
-              "renders": 46,
-              "ms": 1.7
+              "renders": 91,
+              "ms": 2.8
             }
           },
           "again": {
@@ -224,44 +224,44 @@
         "over50": 0
       },
       "longTasks": {
-        "count": 2,
-        "ms": 212
+        "count": 3,
+        "ms": 289
       },
       "nodes": 1118,
-      "heapMb": 18.8
+      "heapMb": 19.1
     },
     "streaming-wide": {
       "url": "?speed=fast&scenario=streaming&frame=wide&bar=off",
       "screenshot": "streaming-wide.png",
-      "ms": 2929,
+      "ms": 3079,
       "status": "ok",
       "saved": 24,
-      "firstContentMs": 147,
+      "firstContentMs": 159.7,
       "phases": {
         "open": {
-          "commits": 32,
-          "reactMs": 126.9,
+          "commits": 29,
+          "reactMs": 147.2,
           "settledRows": 155,
           "parts": {
             "history": {
               "mounts": 3,
-              "renders": 7,
-              "ms": 0.9
+              "renders": 22,
+              "ms": 1.4
             },
             "header": {
               "mounts": 105,
-              "renders": 782,
-              "ms": 12.6
+              "renders": 1091,
+              "ms": 17
             },
             "composer": {
               "mounts": 36,
-              "renders": 64,
-              "ms": 2.8
+              "renders": 86,
+              "ms": 3.7
             },
             "settled": {
               "mounts": 2483,
               "renders": 1388,
-              "ms": 96.4
+              "ms": 105.8
             },
             "live": {
               "mounts": 0,
@@ -269,16 +269,16 @@
               "ms": 0
             },
             "shell": {
-              "mounts": 53,
-              "renders": 69,
-              "ms": 14.2
+              "mounts": 54,
+              "renders": 149,
+              "ms": 19.3
             }
           },
           "again": {
-            "header/ContextProvider": 498,
+            "header/ContextProvider": 682,
             "settled/Anonymous": 276,
-            "header/ScopedContextProvider": 187,
-            "header/Anonymous": 72,
+            "header/ScopedContextProvider": 239,
+            "header/Anonymous": 113,
             "settled/TimestampText": 72,
             "settled/MessageTimestamp": 72,
             "settled/ErrorSourceProvider": 72,
@@ -291,41 +291,42 @@
         },
         "send": {
           "commits": 14,
-          "reactMs": 22.4,
+          "reactMs": 24.8,
           "settledRows": 51,
           "parts": {
             "history": {
               "mounts": 0,
-              "renders": 0,
+              "renders": 3,
               "ms": 0
             },
             "header": {
               "mounts": 0,
-              "renders": 18,
-              "ms": 0.1
+              "renders": 124,
+              "ms": 0.7
             },
             "composer": {
               "mounts": 0,
               "renders": 30,
-              "ms": 0.8
+              "ms": 0.6
             },
             "settled": {
               "mounts": 16,
               "renders": 811,
-              "ms": 13.9
+              "ms": 15.1
             },
             "live": {
               "mounts": 112,
               "renders": 73,
-              "ms": 5.7
+              "ms": 6
             },
             "shell": {
               "mounts": 0,
-              "renders": 35,
-              "ms": 1.9
+              "renders": 46,
+              "ms": 2.4
             }
           },
           "again": {
+            "header/ContextProvider": 78,
             "settled/Anonymous": 76,
             "settled/TimestampText": 48,
             "settled/MessageTimestamp": 48,
@@ -336,13 +337,12 @@
             "settled/MessageFooter": 48,
             "settled/RowReachProvider": 48,
             "settled/MessageRow": 48,
-            "settled/ContentRow": 48,
-            "settled/Row": 48
+            "settled/ContentRow": 48
           }
         },
         "stream": {
           "commits": 129,
-          "reactMs": 126.5,
+          "reactMs": 142.8,
           "settledRows": 0,
           "parts": {
             "history": {
@@ -358,22 +358,22 @@
             "composer": {
               "mounts": 0,
               "renders": 654,
-              "ms": 11.5
+              "ms": 14.8
             },
             "settled": {
               "mounts": 0,
               "renders": 0,
-              "ms": 0.1
+              "ms": 0.7
             },
             "live": {
               "mounts": 152,
               "renders": 3175,
-              "ms": 94.6
+              "ms": 105.7
             },
             "shell": {
               "mounts": 0,
               "renders": 763,
-              "ms": 20.3
+              "ms": 21.6
             }
           },
           "again": {
@@ -392,39 +392,39 @@
           }
         },
         "settle": {
-          "commits": 11,
-          "reactMs": 19.3,
+          "commits": 8,
+          "reactMs": 25.7,
           "settledRows": 72,
           "parts": {
             "history": {
               "mounts": 0,
-              "renders": 4,
+              "renders": 9,
               "ms": 0.2
             },
             "header": {
               "mounts": 0,
-              "renders": 0,
-              "ms": 0
+              "renders": 99,
+              "ms": 0.5
             },
             "composer": {
               "mounts": 10,
-              "renders": 35,
-              "ms": 0.7
+              "renders": 46,
+              "ms": 0.8
             },
             "settled": {
               "mounts": 0,
               "renders": 1116,
-              "ms": 8.1
+              "ms": 10.8
             },
             "live": {
               "mounts": 38,
               "renders": 496,
-              "ms": 8.8
+              "ms": 10.6
             },
             "shell": {
               "mounts": 0,
-              "renders": 46,
-              "ms": 1.5
+              "renders": 91,
+              "ms": 2.8
             }
           },
           "again": {
@@ -450,44 +450,44 @@
         "over50": 0
       },
       "longTasks": {
-        "count": 2,
-        "ms": 203
+        "count": 3,
+        "ms": 282
       },
       "nodes": 1118,
-      "heapMb": 18.8
+      "heapMb": 19.1
     },
     "streaming-page": {
       "url": "?speed=fast&scenario=streaming&frame=page&bar=off",
       "screenshot": "streaming-page.png",
-      "ms": 2984,
+      "ms": 3094,
       "status": "ok",
       "saved": 24,
-      "firstContentMs": 143.4,
+      "firstContentMs": 167.3,
       "phases": {
         "open": {
-          "commits": 32,
-          "reactMs": 125.2,
+          "commits": 29,
+          "reactMs": 146.2,
           "settledRows": 155,
           "parts": {
             "history": {
               "mounts": 3,
-              "renders": 7,
-              "ms": 1
+              "renders": 22,
+              "ms": 1.5
             },
             "header": {
               "mounts": 105,
-              "renders": 782,
-              "ms": 11.5
+              "renders": 1091,
+              "ms": 15.5
             },
             "composer": {
               "mounts": 36,
-              "renders": 64,
-              "ms": 3.2
+              "renders": 86,
+              "ms": 3.5
             },
             "settled": {
               "mounts": 2483,
               "renders": 1388,
-              "ms": 95.8
+              "ms": 106.9
             },
             "live": {
               "mounts": 0,
@@ -495,16 +495,16 @@
               "ms": 0
             },
             "shell": {
-              "mounts": 53,
-              "renders": 69,
-              "ms": 13.7
+              "mounts": 54,
+              "renders": 149,
+              "ms": 18.8
             }
           },
           "again": {
-            "header/ContextProvider": 498,
+            "header/ContextProvider": 682,
             "settled/Anonymous": 276,
-            "header/ScopedContextProvider": 187,
-            "header/Anonymous": 72,
+            "header/ScopedContextProvider": 239,
+            "header/Anonymous": 113,
             "settled/TimestampText": 72,
             "settled/MessageTimestamp": 72,
             "settled/ErrorSourceProvider": 72,
@@ -517,28 +517,28 @@
         },
         "send": {
           "commits": 14,
-          "reactMs": 22.9,
+          "reactMs": 25,
           "settledRows": 51,
           "parts": {
             "history": {
               "mounts": 0,
-              "renders": 0,
+              "renders": 3,
               "ms": 0
             },
             "header": {
               "mounts": 0,
-              "renders": 18,
-              "ms": 0.2
+              "renders": 124,
+              "ms": 0.8
             },
             "composer": {
               "mounts": 0,
               "renders": 30,
-              "ms": 0.6
+              "ms": 0.4
             },
             "settled": {
               "mounts": 16,
               "renders": 811,
-              "ms": 14.9
+              "ms": 16.3
             },
             "live": {
               "mounts": 112,
@@ -547,11 +547,12 @@
             },
             "shell": {
               "mounts": 0,
-              "renders": 35,
-              "ms": 1.8
+              "renders": 46,
+              "ms": 2.1
             }
           },
           "again": {
+            "header/ContextProvider": 78,
             "settled/Anonymous": 76,
             "settled/TimestampText": 48,
             "settled/MessageTimestamp": 48,
@@ -562,13 +563,12 @@
             "settled/MessageFooter": 48,
             "settled/RowReachProvider": 48,
             "settled/MessageRow": 48,
-            "settled/ContentRow": 48,
-            "settled/Row": 48
+            "settled/ContentRow": 48
           }
         },
         "stream": {
           "commits": 129,
-          "reactMs": 127.1,
+          "reactMs": 139.7,
           "settledRows": 0,
           "parts": {
             "history": {
@@ -584,22 +584,22 @@
             "composer": {
               "mounts": 0,
               "renders": 654,
-              "ms": 12.1
+              "ms": 13.5
             },
             "settled": {
               "mounts": 0,
               "renders": 0,
-              "ms": 0.5
+              "ms": 0.7
             },
             "live": {
               "mounts": 152,
               "renders": 3175,
-              "ms": 94.4
+              "ms": 104.8
             },
             "shell": {
               "mounts": 0,
               "renders": 763,
-              "ms": 20.1
+              "ms": 20.7
             }
           },
           "again": {
@@ -618,39 +618,39 @@
           }
         },
         "settle": {
-          "commits": 11,
-          "reactMs": 21,
+          "commits": 8,
+          "reactMs": 26.1,
           "settledRows": 72,
           "parts": {
             "history": {
               "mounts": 0,
-              "renders": 4,
+              "renders": 9,
               "ms": 0.2
             },
             "header": {
               "mounts": 0,
-              "renders": 0,
-              "ms": 0
+              "renders": 99,
+              "ms": 0.6
             },
             "composer": {
               "mounts": 10,
-              "renders": 35,
-              "ms": 0.6
+              "renders": 46,
+              "ms": 0.7
             },
             "settled": {
               "mounts": 0,
               "renders": 1116,
-              "ms": 9.1
+              "ms": 11.4
             },
             "live": {
               "mounts": 38,
               "renders": 496,
-              "ms": 9.5
+              "ms": 10.6
             },
             "shell": {
               "mounts": 0,
-              "renders": 46,
-              "ms": 1.6
+              "renders": 91,
+              "ms": 2.6
             }
           },
           "again": {
@@ -671,836 +671,661 @@
       },
       "gaps": {
         "frames": 111,
-        "p95": 16.8,
-        "worst": 16.8,
-        "over50": 0
-      },
-      "longTasks": {
-        "count": 2,
-        "ms": 204
-      },
-      "nodes": 1105,
-      "heapMb": 18.8
-    },
-    "empty-panel": {
-      "url": "?speed=fast&scenario=empty&frame=panel&bar=off",
-      "screenshot": "empty-panel.png",
-      "ms": 899,
-      "status": "ok",
-      "saved": 0,
-      "firstContentMs": 31.3,
-      "phases": {
-        "open": {
-          "commits": 28,
-          "reactMs": 27.4,
-          "settledRows": 0,
-          "parts": {
-            "history": {
-              "mounts": 2,
-              "renders": 2,
-              "ms": 0.5
-            },
-            "header": {
-              "mounts": 164,
-              "renders": 1099,
-              "ms": 15.8
-            },
-            "composer": {
-              "mounts": 16,
-              "renders": 14,
-              "ms": 1.3
-            },
-            "settled": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 37,
-              "renders": 22,
-              "ms": 9.8
-            }
-          },
-          "again": {
-            "header/ContextProvider": 696,
-            "header/ScopedContextProvider": 269,
-            "header/Anonymous": 101,
-            "header/HeadingLevel": 12,
-            "composer/Anonymous": 6,
-            "header/Menu": 5,
-            "shell/Anonymous": 4,
-            "header/TooltipAnchor": 4,
-            "composer/TextareaAutosize": 3,
-            "header/MenuProvider": 3,
-            "header/DropdownPopup": 3,
-            "header/AgentPicker": 3
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 1,
-        "ms": 85
-      },
-      "nodes": 55,
-      "heapMb": 10.4
-    },
-    "empty-wide": {
-      "url": "?speed=fast&scenario=empty&frame=wide&bar=off",
-      "screenshot": "empty-wide.png",
-      "ms": 900,
-      "status": "ok",
-      "saved": 0,
-      "firstContentMs": 33,
-      "phases": {
-        "open": {
-          "commits": 28,
-          "reactMs": 27.9,
-          "settledRows": 0,
-          "parts": {
-            "history": {
-              "mounts": 2,
-              "renders": 2,
-              "ms": 0.4
-            },
-            "header": {
-              "mounts": 164,
-              "renders": 1099,
-              "ms": 15.5
-            },
-            "composer": {
-              "mounts": 16,
-              "renders": 14,
-              "ms": 1.3
-            },
-            "settled": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 37,
-              "renders": 22,
-              "ms": 10.7
-            }
-          },
-          "again": {
-            "header/ContextProvider": 696,
-            "header/ScopedContextProvider": 269,
-            "header/Anonymous": 101,
-            "header/HeadingLevel": 12,
-            "composer/Anonymous": 6,
-            "header/Menu": 5,
-            "shell/Anonymous": 4,
-            "header/TooltipAnchor": 4,
-            "composer/TextareaAutosize": 3,
-            "header/MenuProvider": 3,
-            "header/DropdownPopup": 3,
-            "header/AgentPicker": 3
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 1,
-        "ms": 85
-      },
-      "nodes": 55,
-      "heapMb": 10.4
-    },
-    "empty-page": {
-      "url": "?speed=fast&scenario=empty&frame=page&bar=off",
-      "screenshot": "empty-page.png",
-      "ms": 880,
-      "status": "ok",
-      "saved": 0,
-      "firstContentMs": 29.8,
-      "phases": {
-        "open": {
-          "commits": 28,
-          "reactMs": 27.5,
-          "settledRows": 0,
-          "parts": {
-            "history": {
-              "mounts": 2,
-              "renders": 2,
-              "ms": 0.7
-            },
-            "header": {
-              "mounts": 164,
-              "renders": 1099,
-              "ms": 15.3
-            },
-            "composer": {
-              "mounts": 16,
-              "renders": 14,
-              "ms": 1.4
-            },
-            "settled": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 37,
-              "renders": 22,
-              "ms": 10.1
-            }
-          },
-          "again": {
-            "header/ContextProvider": 696,
-            "header/ScopedContextProvider": 269,
-            "header/Anonymous": 101,
-            "header/HeadingLevel": 12,
-            "composer/Anonymous": 6,
-            "header/Menu": 5,
-            "shell/Anonymous": 4,
-            "header/TooltipAnchor": 4,
-            "composer/TextareaAutosize": 3,
-            "header/MenuProvider": 3,
-            "header/DropdownPopup": 3,
-            "header/AgentPicker": 3
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 1,
-        "ms": 85
-      },
-      "nodes": 42,
-      "heapMb": 10.3
-    },
-    "short-panel": {
-      "url": "?speed=fast&scenario=short&frame=panel&bar=off",
-      "screenshot": "short-panel.png",
-      "ms": 1073,
-      "status": "ok",
-      "saved": 2,
-      "firstContentMs": 92.5,
-      "phases": {
-        "open": {
-          "commits": 33,
-          "reactMs": 65.8,
-          "settledRows": 11,
-          "parts": {
-            "history": {
-              "mounts": 3,
-              "renders": 7,
-              "ms": 1
-            },
-            "header": {
-              "mounts": 105,
-              "renders": 800,
-              "ms": 11.2
-            },
-            "composer": {
-              "mounts": 34,
-              "renders": 43,
-              "ms": 2.7
-            },
-            "settled": {
-              "mounts": 251,
-              "renders": 131,
-              "ms": 38.3
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 53,
-              "renders": 62,
-              "ms": 12.6
-            }
-          },
-          "again": {
-            "header/ContextProvider": 511,
-            "header/ScopedContextProvider": 190,
-            "header/Anonymous": 74,
-            "composer/Anonymous": 18,
-            "settled/Anonymous": 18,
-            "composer/TextareaAutosize": 9,
-            "header/HeadingLevel": 8,
-            "settled/MarkdownBlock": 8,
-            "shell/Anonymous": 6,
-            "settled/Markdown": 6,
-            "shell/Recovery": 5,
-            "header/Menu": 5
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 2,
-        "ms": 139
-      },
-      "nodes": 175,
-      "heapMb": 12
-    },
-    "short-wide": {
-      "url": "?speed=fast&scenario=short&frame=wide&bar=off",
-      "screenshot": "short-wide.png",
-      "ms": 1100,
-      "status": "ok",
-      "saved": 2,
-      "firstContentMs": 89.8,
-      "phases": {
-        "open": {
-          "commits": 32,
-          "reactMs": 63.7,
-          "settledRows": 11,
-          "parts": {
-            "history": {
-              "mounts": 3,
-              "renders": 7,
-              "ms": 1
-            },
-            "header": {
-              "mounts": 105,
-              "renders": 800,
-              "ms": 11.2
-            },
-            "composer": {
-              "mounts": 34,
-              "renders": 43,
-              "ms": 2.3
-            },
-            "settled": {
-              "mounts": 251,
-              "renders": 131,
-              "ms": 36.8
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 53,
-              "renders": 62,
-              "ms": 12.4
-            }
-          },
-          "again": {
-            "header/ContextProvider": 511,
-            "header/ScopedContextProvider": 190,
-            "header/Anonymous": 74,
-            "composer/Anonymous": 18,
-            "settled/Anonymous": 18,
-            "composer/TextareaAutosize": 9,
-            "header/HeadingLevel": 8,
-            "settled/MarkdownBlock": 8,
-            "shell/Anonymous": 6,
-            "settled/Markdown": 6,
-            "shell/Recovery": 5,
-            "header/Menu": 5
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 2,
-        "ms": 139
-      },
-      "nodes": 175,
-      "heapMb": 12
-    },
-    "short-page": {
-      "url": "?speed=fast&scenario=short&frame=page&bar=off",
-      "screenshot": "short-page.png",
-      "ms": 1099,
-      "status": "ok",
-      "saved": 2,
-      "firstContentMs": 91.5,
-      "phases": {
-        "open": {
-          "commits": 32,
-          "reactMs": 65.9,
-          "settledRows": 11,
-          "parts": {
-            "history": {
-              "mounts": 3,
-              "renders": 7,
-              "ms": 1.2
-            },
-            "header": {
-              "mounts": 105,
-              "renders": 800,
-              "ms": 11.4
-            },
-            "composer": {
-              "mounts": 34,
-              "renders": 43,
-              "ms": 2.7
-            },
-            "settled": {
-              "mounts": 251,
-              "renders": 131,
-              "ms": 37.8
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 53,
-              "renders": 62,
-              "ms": 12.8
-            }
-          },
-          "again": {
-            "header/ContextProvider": 511,
-            "header/ScopedContextProvider": 190,
-            "header/Anonymous": 74,
-            "composer/Anonymous": 18,
-            "settled/Anonymous": 18,
-            "composer/TextareaAutosize": 9,
-            "header/HeadingLevel": 8,
-            "settled/MarkdownBlock": 8,
-            "shell/Anonymous": 6,
-            "settled/Markdown": 6,
-            "shell/Recovery": 5,
-            "header/Menu": 5
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 2,
-        "ms": 141
-      },
-      "nodes": 162,
-      "heapMb": 12
-    },
-    "long-panel": {
-      "url": "?speed=fast&scenario=long&frame=panel&bar=off",
-      "screenshot": "long-panel.png",
-      "ms": 2269,
-      "status": "ok",
-      "saved": 400,
-      "firstContentMs": 650.7,
-      "phases": {
-        "open": {
-          "commits": 31,
-          "reactMs": 772.3,
-          "settledRows": 2239,
-          "parts": {
-            "history": {
-              "mounts": 3,
-              "renders": 7,
-              "ms": 1
-            },
-            "header": {
-              "mounts": 105,
-              "renders": 800,
-              "ms": 10.7
-            },
-            "composer": {
-              "mounts": 34,
-              "renders": 43,
-              "ms": 2.2
-            },
-            "settled": {
-              "mounts": 41282,
-              "renders": 16256,
-              "ms": 735.9
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 53,
-              "renders": 62,
-              "ms": 22.5
-            }
-          },
-          "again": {
-            "settled/Anonymous": 4113,
-            "settled/TimestampText": 800,
-            "settled/MessageTimestamp": 800,
-            "settled/ErrorSourceProvider": 800,
-            "settled/SiblingSwitch": 800,
-            "settled/Toolbar": 800,
-            "settled/SubRow": 800,
-            "settled/MessageFooter": 800,
-            "settled/RowReachProvider": 800,
-            "settled/MessageRow": 800,
-            "settled/ContentRow": 800,
-            "settled/Row": 800
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 4,
-        "ms": 1375
-      },
-      "nodes": 14824,
-      "heapMb": 63.6
-    },
-    "long-wide": {
-      "url": "?speed=fast&scenario=long&frame=wide&bar=off",
-      "screenshot": "long-wide.png",
-      "ms": 2233,
-      "status": "ok",
-      "saved": 400,
-      "firstContentMs": 639.8,
-      "phases": {
-        "open": {
-          "commits": 31,
-          "reactMs": 746.4,
-          "settledRows": 2239,
-          "parts": {
-            "history": {
-              "mounts": 3,
-              "renders": 7,
-              "ms": 1
-            },
-            "header": {
-              "mounts": 105,
-              "renders": 800,
-              "ms": 10.2
-            },
-            "composer": {
-              "mounts": 34,
-              "renders": 43,
-              "ms": 2.5
-            },
-            "settled": {
-              "mounts": 41282,
-              "renders": 16256,
-              "ms": 710
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 53,
-              "renders": 62,
-              "ms": 22.7
-            }
-          },
-          "again": {
-            "settled/Anonymous": 4113,
-            "settled/TimestampText": 800,
-            "settled/MessageTimestamp": 800,
-            "settled/ErrorSourceProvider": 800,
-            "settled/SiblingSwitch": 800,
-            "settled/Toolbar": 800,
-            "settled/SubRow": 800,
-            "settled/MessageFooter": 800,
-            "settled/RowReachProvider": 800,
-            "settled/MessageRow": 800,
-            "settled/ContentRow": 800,
-            "settled/Row": 800
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 4,
-        "ms": 1349
-      },
-      "nodes": 14824,
-      "heapMb": 63.6
-    },
-    "long-page": {
-      "url": "?speed=fast&scenario=long&frame=page&bar=off",
-      "screenshot": "long-page.png",
-      "ms": 2217,
-      "status": "ok",
-      "saved": 400,
-      "firstContentMs": 631.8,
-      "phases": {
-        "open": {
-          "commits": 31,
-          "reactMs": 756.5,
-          "settledRows": 2239,
-          "parts": {
-            "history": {
-              "mounts": 3,
-              "renders": 7,
-              "ms": 1.2
-            },
-            "header": {
-              "mounts": 105,
-              "renders": 800,
-              "ms": 10.3
-            },
-            "composer": {
-              "mounts": 34,
-              "renders": 43,
-              "ms": 2.9
-            },
-            "settled": {
-              "mounts": 41282,
-              "renders": 16255,
-              "ms": 720.6
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 53,
-              "renders": 62,
-              "ms": 21.5
-            }
-          },
-          "again": {
-            "settled/Anonymous": 4113,
-            "settled/TimestampText": 800,
-            "settled/MessageTimestamp": 800,
-            "settled/ErrorSourceProvider": 800,
-            "settled/SiblingSwitch": 800,
-            "settled/Toolbar": 800,
-            "settled/SubRow": 800,
-            "settled/MessageFooter": 800,
-            "settled/RowReachProvider": 800,
-            "settled/MessageRow": 800,
-            "settled/ContentRow": 800,
-            "settled/Row": 800
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 4,
-        "ms": 1352
-      },
-      "nodes": 14811,
-      "heapMb": 63.6
-    },
-    "reopened-panel": {
-      "url": "?speed=fast&scenario=reopened&frame=panel&bar=off",
-      "screenshot": "reopened-panel.png",
-      "ms": 1782,
-      "status": "ok",
-      "saved": 4,
-      "firstContentMs": 90.4,
-      "phases": {
-        "open": {
-          "commits": 23,
-          "reactMs": 69.9,
-          "settledRows": 18,
-          "parts": {
-            "history": {
-              "mounts": 3,
-              "renders": 4,
-              "ms": 0.9
-            },
-            "header": {
-              "mounts": 33,
-              "renders": 68,
-              "ms": 3.7
-            },
-            "composer": {
-              "mounts": 30,
-              "renders": 48,
-              "ms": 2.8
-            },
-            "settled": {
-              "mounts": 420,
-              "renders": 100,
-              "ms": 33.1
-            },
-            "live": {
-              "mounts": 164,
-              "renders": 147,
-              "ms": 16.1
-            },
-            "shell": {
-              "mounts": 53,
-              "renders": 59,
-              "ms": 13.3
-            }
-          },
-          "again": {
-            "header/ContextProvider": 46,
-            "settled/Anonymous": 38,
-            "composer/Anonymous": 20,
-            "composer/TextareaAutosize": 10,
-            "header/ScopedContextProvider": 9,
-            "header/Anonymous": 8,
-            "live/Markdown": 8,
-            "live/MarkdownBlock": 8,
-            "live/CollapsibleText": 7,
-            "shell/ConversationFilesProvider": 6,
-            "shell/Messages": 6,
-            "composer/TooltipAnchor": 6
-          }
-        },
-        "stream": {
-          "commits": 56,
-          "reactMs": 80.9,
-          "settledRows": 0,
-          "parts": {
-            "history": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "header": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "composer": {
-              "mounts": 0,
-              "renders": 324,
-              "ms": 6.8
-            },
-            "settled": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "live": {
-              "mounts": 49,
-              "renders": 1704,
-              "ms": 63.7
-            },
-            "shell": {
-              "mounts": 0,
-              "renders": 378,
-              "ms": 10.4
-            }
-          },
-          "again": {
-            "live/MarkdownBlock": 113,
-            "live/Markdown": 111,
-            "composer/Anonymous": 108,
-            "live/CodeBlockProvider": 56,
-            "live/ArtifactProvider": 56,
-            "live/MarkdownBlocks": 55,
-            "live/Boundary": 55,
-            "live/MarkdownErrorBoundary": 55,
-            "live/HeaderLabel": 54,
-            "live/MessageTimestamp": 54,
-            "live/CollapsibleText": 54,
-            "live/TextPart": 54
-          }
-        },
-        "settle": {
-          "commits": 9,
-          "reactMs": 17,
-          "settledRows": 12,
-          "parts": {
-            "history": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "header": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "composer": {
-              "mounts": 10,
-              "renders": 35,
-              "ms": 0.9
-            },
-            "settled": {
-              "mounts": 0,
-              "renders": 186,
-              "ms": 2.2
-            },
-            "live": {
-              "mounts": 38,
-              "renders": 502,
-              "ms": 12.7
-            },
-            "shell": {
-              "mounts": 0,
-              "renders": 46,
-              "ms": 1.2
-            }
-          },
-          "again": {
-            "live/MarkdownBlock": 51,
-            "live/Markdown": 33,
-            "live/Part": 30,
-            "live/PartWithContext": 30,
-            "live/Anonymous": 29,
-            "live/CodeBlockProvider": 24,
-            "live/ArtifactProvider": 24,
-            "settled/Anonymous": 18,
-            "live/Container": 17,
-            "composer/Anonymous": 12,
-            "settled/TimestampText": 12,
-            "settled/MessageTimestamp": 12
-          }
-        }
-      },
-      "gaps": {
-        "frames": 53,
         "p95": 16.7,
         "worst": 16.8,
         "over50": 0
       },
       "longTasks": {
-        "count": 1,
-        "ms": 83
+        "count": 2,
+        "ms": 241
       },
-      "nodes": 380,
-      "heapMb": 14.7
+      "nodes": 1105,
+      "heapMb": 19.1
     },
-    "reopened-wide": {
-      "url": "?speed=fast&scenario=reopened&frame=wide&bar=off",
-      "screenshot": "reopened-wide.png",
-      "ms": 1833,
+    "empty-panel": {
+      "url": "?speed=fast&scenario=empty&frame=panel&bar=off",
+      "screenshot": "empty-panel.png",
+      "ms": 919,
       "status": "ok",
-      "saved": 4,
-      "firstContentMs": 91.4,
+      "saved": 0,
+      "firstContentMs": 35.3,
       "phases": {
         "open": {
-          "commits": 23,
-          "reactMs": 71.9,
+          "commits": 27,
+          "reactMs": 30.8,
+          "settledRows": 0,
+          "parts": {
+            "history": {
+              "mounts": 2,
+              "renders": 6,
+              "ms": 0.7
+            },
+            "header": {
+              "mounts": 164,
+              "renders": 1043,
+              "ms": 16.8
+            },
+            "composer": {
+              "mounts": 16,
+              "renders": 19,
+              "ms": 1.5
+            },
+            "settled": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 37,
+              "renders": 43,
+              "ms": 11.8
+            }
+          },
+          "again": {
+            "header/ContextProvider": 658,
+            "header/ScopedContextProvider": 249,
+            "header/Anonymous": 99,
+            "header/HeadingLevel": 11,
+            "shell/Anonymous": 6,
+            "header/Menu": 6,
+            "composer/Anonymous": 6,
+            "header/TooltipAnchor": 5,
+            "header/MenuProvider": 4,
+            "header/DropdownPopup": 4,
+            "header/AgentPicker": 4,
+            "history/History": 3
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 2,
+        "ms": 142
+      },
+      "nodes": 55,
+      "heapMb": 10.5
+    },
+    "empty-wide": {
+      "url": "?speed=fast&scenario=empty&frame=wide&bar=off",
+      "screenshot": "empty-wide.png",
+      "ms": 931,
+      "status": "ok",
+      "saved": 0,
+      "firstContentMs": 35.5,
+      "phases": {
+        "open": {
+          "commits": 27,
+          "reactMs": 32.2,
+          "settledRows": 0,
+          "parts": {
+            "history": {
+              "mounts": 2,
+              "renders": 6,
+              "ms": 0.6
+            },
+            "header": {
+              "mounts": 164,
+              "renders": 1043,
+              "ms": 17.4
+            },
+            "composer": {
+              "mounts": 16,
+              "renders": 19,
+              "ms": 1.6
+            },
+            "settled": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 37,
+              "renders": 43,
+              "ms": 12.6
+            }
+          },
+          "again": {
+            "header/ContextProvider": 658,
+            "header/ScopedContextProvider": 249,
+            "header/Anonymous": 99,
+            "header/HeadingLevel": 11,
+            "shell/Anonymous": 6,
+            "header/Menu": 6,
+            "composer/Anonymous": 6,
+            "header/TooltipAnchor": 5,
+            "header/MenuProvider": 4,
+            "header/DropdownPopup": 4,
+            "header/AgentPicker": 4,
+            "history/History": 3
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 2,
+        "ms": 148
+      },
+      "nodes": 55,
+      "heapMb": 10.5
+    },
+    "empty-page": {
+      "url": "?speed=fast&scenario=empty&frame=page&bar=off",
+      "screenshot": "empty-page.png",
+      "ms": 914,
+      "status": "ok",
+      "saved": 0,
+      "firstContentMs": 30.2,
+      "phases": {
+        "open": {
+          "commits": 28,
+          "reactMs": 30,
+          "settledRows": 0,
+          "parts": {
+            "history": {
+              "mounts": 2,
+              "renders": 6,
+              "ms": 0.7
+            },
+            "header": {
+              "mounts": 164,
+              "renders": 1114,
+              "ms": 16.2
+            },
+            "composer": {
+              "mounts": 16,
+              "renders": 19,
+              "ms": 1.3
+            },
+            "settled": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 37,
+              "renders": 43,
+              "ms": 11.8
+            }
+          },
+          "again": {
+            "header/ContextProvider": 703,
+            "header/ScopedContextProvider": 269,
+            "header/Anonymous": 104,
+            "header/HeadingLevel": 12,
+            "shell/Anonymous": 6,
+            "header/Menu": 6,
+            "composer/Anonymous": 6,
+            "header/TooltipAnchor": 5,
+            "header/MenuProvider": 4,
+            "header/DropdownPopup": 4,
+            "header/AgentPicker": 4,
+            "history/History": 3
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 1,
+        "ms": 92
+      },
+      "nodes": 42,
+      "heapMb": 10.5
+    },
+    "short-panel": {
+      "url": "?speed=fast&scenario=short&frame=panel&bar=off",
+      "screenshot": "short-panel.png",
+      "ms": 1105,
+      "status": "ok",
+      "saved": 2,
+      "firstContentMs": 98.3,
+      "phases": {
+        "open": {
+          "commits": 29,
+          "reactMs": 71.3,
+          "settledRows": 11,
+          "parts": {
+            "history": {
+              "mounts": 3,
+              "renders": 19,
+              "ms": 1.2
+            },
+            "header": {
+              "mounts": 105,
+              "renders": 1003,
+              "ms": 14.3
+            },
+            "composer": {
+              "mounts": 34,
+              "renders": 60,
+              "ms": 2.8
+            },
+            "settled": {
+              "mounts": 251,
+              "renders": 131,
+              "ms": 34.5
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 54,
+              "renders": 124,
+              "ms": 18.5
+            }
+          },
+          "again": {
+            "header/ContextProvider": 630,
+            "header/ScopedContextProvider": 219,
+            "header/Anonymous": 103,
+            "composer/Anonymous": 19,
+            "settled/Anonymous": 18,
+            "shell/Anonymous": 14,
+            "header/Menu": 10,
+            "composer/TextareaAutosize": 10,
+            "header/HeadingLevel": 9,
+            "header/TooltipAnchor": 8,
+            "header/MenuProvider": 8,
+            "header/DropdownPopup": 8
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 2,
+        "ms": 143
+      },
+      "nodes": 175,
+      "heapMb": 12.3
+    },
+    "short-wide": {
+      "url": "?speed=fast&scenario=short&frame=wide&bar=off",
+      "screenshot": "short-wide.png",
+      "ms": 1118,
+      "status": "ok",
+      "saved": 2,
+      "firstContentMs": 95.4,
+      "phases": {
+        "open": {
+          "commits": 29,
+          "reactMs": 71,
+          "settledRows": 11,
+          "parts": {
+            "history": {
+              "mounts": 3,
+              "renders": 19,
+              "ms": 1.1
+            },
+            "header": {
+              "mounts": 105,
+              "renders": 1003,
+              "ms": 14.6
+            },
+            "composer": {
+              "mounts": 34,
+              "renders": 60,
+              "ms": 2.9
+            },
+            "settled": {
+              "mounts": 251,
+              "renders": 131,
+              "ms": 34.8
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 54,
+              "renders": 124,
+              "ms": 17.6
+            }
+          },
+          "again": {
+            "header/ContextProvider": 630,
+            "header/ScopedContextProvider": 219,
+            "header/Anonymous": 103,
+            "composer/Anonymous": 19,
+            "settled/Anonymous": 18,
+            "shell/Anonymous": 14,
+            "header/Menu": 10,
+            "composer/TextareaAutosize": 10,
+            "header/HeadingLevel": 9,
+            "header/TooltipAnchor": 8,
+            "header/MenuProvider": 8,
+            "header/DropdownPopup": 8
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 2,
+        "ms": 143
+      },
+      "nodes": 175,
+      "heapMb": 12.3
+    },
+    "short-page": {
+      "url": "?speed=fast&scenario=short&frame=page&bar=off",
+      "screenshot": "short-page.png",
+      "ms": 1100,
+      "status": "ok",
+      "saved": 2,
+      "firstContentMs": 96.4,
+      "phases": {
+        "open": {
+          "commits": 29,
+          "reactMs": 75,
+          "settledRows": 11,
+          "parts": {
+            "history": {
+              "mounts": 3,
+              "renders": 19,
+              "ms": 1.1
+            },
+            "header": {
+              "mounts": 105,
+              "renders": 1003,
+              "ms": 15.2
+            },
+            "composer": {
+              "mounts": 34,
+              "renders": 60,
+              "ms": 2.7
+            },
+            "settled": {
+              "mounts": 251,
+              "renders": 131,
+              "ms": 39.3
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 54,
+              "renders": 124,
+              "ms": 16.7
+            }
+          },
+          "again": {
+            "header/ContextProvider": 630,
+            "header/ScopedContextProvider": 219,
+            "header/Anonymous": 103,
+            "composer/Anonymous": 19,
+            "settled/Anonymous": 18,
+            "shell/Anonymous": 14,
+            "header/Menu": 10,
+            "composer/TextareaAutosize": 10,
+            "header/HeadingLevel": 9,
+            "header/TooltipAnchor": 8,
+            "header/MenuProvider": 8,
+            "header/DropdownPopup": 8
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 2,
+        "ms": 148
+      },
+      "nodes": 162,
+      "heapMb": 12.2
+    },
+    "long-panel": {
+      "url": "?speed=fast&scenario=long&frame=panel&bar=off",
+      "screenshot": "long-panel.png",
+      "ms": 2437,
+      "status": "ok",
+      "saved": 400,
+      "firstContentMs": 695.9,
+      "phases": {
+        "open": {
+          "commits": 28,
+          "reactMs": 819.6,
+          "settledRows": 2239,
+          "parts": {
+            "history": {
+              "mounts": 3,
+              "renders": 19,
+              "ms": 1.4
+            },
+            "header": {
+              "mounts": 105,
+              "renders": 1003,
+              "ms": 12.5
+            },
+            "composer": {
+              "mounts": 34,
+              "renders": 60,
+              "ms": 2.9
+            },
+            "settled": {
+              "mounts": 41282,
+              "renders": 16256,
+              "ms": 776.5
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 54,
+              "renders": 124,
+              "ms": 26.3
+            }
+          },
+          "again": {
+            "settled/Anonymous": 4113,
+            "settled/TimestampText": 800,
+            "settled/MessageTimestamp": 800,
+            "settled/ErrorSourceProvider": 800,
+            "settled/SiblingSwitch": 800,
+            "settled/Toolbar": 800,
+            "settled/SubRow": 800,
+            "settled/MessageFooter": 800,
+            "settled/RowReachProvider": 800,
+            "settled/MessageRow": 800,
+            "settled/ContentRow": 800,
+            "settled/Row": 800
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 4,
+        "ms": 1474
+      },
+      "nodes": 14824,
+      "heapMb": 63.9
+    },
+    "long-wide": {
+      "url": "?speed=fast&scenario=long&frame=wide&bar=off",
+      "screenshot": "long-wide.png",
+      "ms": 2451,
+      "status": "ok",
+      "saved": 400,
+      "firstContentMs": 719,
+      "phases": {
+        "open": {
+          "commits": 28,
+          "reactMs": 815.5,
+          "settledRows": 2239,
+          "parts": {
+            "history": {
+              "mounts": 3,
+              "renders": 19,
+              "ms": 1.4
+            },
+            "header": {
+              "mounts": 105,
+              "renders": 1003,
+              "ms": 13.7
+            },
+            "composer": {
+              "mounts": 34,
+              "renders": 60,
+              "ms": 2.9
+            },
+            "settled": {
+              "mounts": 41282,
+              "renders": 16256,
+              "ms": 770.5
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 54,
+              "renders": 124,
+              "ms": 27
+            }
+          },
+          "again": {
+            "settled/Anonymous": 4113,
+            "settled/TimestampText": 800,
+            "settled/MessageTimestamp": 800,
+            "settled/ErrorSourceProvider": 800,
+            "settled/SiblingSwitch": 800,
+            "settled/Toolbar": 800,
+            "settled/SubRow": 800,
+            "settled/MessageFooter": 800,
+            "settled/RowReachProvider": 800,
+            "settled/MessageRow": 800,
+            "settled/ContentRow": 800,
+            "settled/Row": 800
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 4,
+        "ms": 1488
+      },
+      "nodes": 14824,
+      "heapMb": 63.9
+    },
+    "long-page": {
+      "url": "?speed=fast&scenario=long&frame=page&bar=off",
+      "screenshot": "long-page.png",
+      "ms": 2592,
+      "status": "ok",
+      "saved": 400,
+      "firstContentMs": 747.8,
+      "phases": {
+        "open": {
+          "commits": 28,
+          "reactMs": 879.6,
+          "settledRows": 2239,
+          "parts": {
+            "history": {
+              "mounts": 3,
+              "renders": 19,
+              "ms": 1.2
+            },
+            "header": {
+              "mounts": 105,
+              "renders": 1003,
+              "ms": 14.2
+            },
+            "composer": {
+              "mounts": 34,
+              "renders": 60,
+              "ms": 2.7
+            },
+            "settled": {
+              "mounts": 41282,
+              "renders": 16255,
+              "ms": 835.2
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 54,
+              "renders": 124,
+              "ms": 26.3
+            }
+          },
+          "again": {
+            "settled/Anonymous": 4113,
+            "settled/TimestampText": 800,
+            "settled/MessageTimestamp": 800,
+            "settled/ErrorSourceProvider": 800,
+            "settled/SiblingSwitch": 800,
+            "settled/Toolbar": 800,
+            "settled/SubRow": 800,
+            "settled/MessageFooter": 800,
+            "settled/RowReachProvider": 800,
+            "settled/MessageRow": 800,
+            "settled/ContentRow": 800,
+            "settled/Row": 800
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 4,
+        "ms": 1574
+      },
+      "nodes": 14811,
+      "heapMb": 63.9
+    },
+    "reopened-panel": {
+      "url": "?speed=fast&scenario=reopened&frame=panel&bar=off",
+      "screenshot": "reopened-panel.png",
+      "ms": 1891,
+      "status": "ok",
+      "saved": 4,
+      "firstContentMs": 97.3,
+      "phases": {
+        "open": {
+          "commits": 20,
+          "reactMs": 80.4,
           "settledRows": 18,
           "parts": {
             "history": {
               "mounts": 3,
-              "renders": 4,
+              "renders": 16,
               "ms": 1.2
             },
             "header": {
               "mounts": 33,
-              "renders": 68,
-              "ms": 3.6
+              "renders": 198,
+              "ms": 6.1
             },
             "composer": {
               "mounts": 30,
-              "renders": 48,
-              "ms": 3.2
+              "renders": 64,
+              "ms": 4
             },
             "settled": {
               "mounts": 420,
               "renders": 100,
-              "ms": 33.9
+              "ms": 34.9
             },
             "live": {
               "mounts": 164,
@@ -1508,29 +1333,29 @@
               "ms": 17
             },
             "shell": {
-              "mounts": 53,
-              "renders": 59,
-              "ms": 13
+              "mounts": 54,
+              "renders": 121,
+              "ms": 17.2
             }
           },
           "again": {
-            "header/ContextProvider": 46,
+            "header/ContextProvider": 120,
             "settled/Anonymous": 38,
-            "composer/Anonymous": 20,
-            "composer/TextareaAutosize": 10,
-            "header/ScopedContextProvider": 9,
-            "header/Anonymous": 8,
-            "live/Markdown": 8,
-            "live/MarkdownBlock": 8,
-            "live/CollapsibleText": 7,
-            "shell/ConversationFilesProvider": 6,
-            "shell/Messages": 6,
-            "composer/TooltipAnchor": 6
+            "header/Anonymous": 30,
+            "composer/Anonymous": 22,
+            "header/ScopedContextProvider": 18,
+            "shell/Anonymous": 12,
+            "composer/TextareaAutosize": 11,
+            "composer/TooltipAnchor": 9,
+            "composer/Composer": 9,
+            "composer/ChatComposer": 9,
+            "shell/ChatPane": 9,
+            "shell/Conversation": 9
           }
         },
         "stream": {
           "commits": 57,
-          "reactMs": 92.3,
+          "reactMs": 87.8,
           "settledRows": 0,
           "parts": {
             "history": {
@@ -1546,7 +1371,7 @@
             "composer": {
               "mounts": 0,
               "renders": 324,
-              "ms": 7.8
+              "ms": 6.2
             },
             "settled": {
               "mounts": 0,
@@ -1556,12 +1381,12 @@
             "live": {
               "mounts": 49,
               "renders": 1711,
-              "ms": 74.4
+              "ms": 70.7
             },
             "shell": {
               "mounts": 0,
               "renders": 378,
-              "ms": 10.1
+              "ms": 10.9
             }
           },
           "again": {
@@ -1580,29 +1405,29 @@
           }
         },
         "settle": {
-          "commits": 9,
-          "reactMs": 17,
+          "commits": 8,
+          "reactMs": 19.5,
           "settledRows": 12,
           "parts": {
             "history": {
               "mounts": 0,
-              "renders": 0,
-              "ms": 0
+              "renders": 9,
+              "ms": 0.2
             },
             "header": {
               "mounts": 0,
-              "renders": 0,
-              "ms": 0
+              "renders": 99,
+              "ms": 0.8
             },
             "composer": {
               "mounts": 10,
-              "renders": 35,
-              "ms": 0.6
+              "renders": 46,
+              "ms": 1.2
             },
             "settled": {
               "mounts": 0,
               "renders": 186,
-              "ms": 2.3
+              "ms": 2.2
             },
             "live": {
               "mounts": 38,
@@ -1611,11 +1436,12 @@
             },
             "shell": {
               "mounts": 0,
-              "renders": 46,
-              "ms": 1.1
+              "renders": 91,
+              "ms": 2.1
             }
           },
           "again": {
+            "header/ContextProvider": 60,
             "live/MarkdownBlock": 51,
             "live/Markdown": 33,
             "live/Part": 30,
@@ -1625,9 +1451,8 @@
             "live/ArtifactProvider": 24,
             "settled/Anonymous": 18,
             "live/Container": 17,
-            "composer/Anonymous": 12,
-            "settled/TimestampText": 12,
-            "settled/MessageTimestamp": 12
+            "header/Anonymous": 15,
+            "composer/Anonymous": 13
           }
         }
       },
@@ -1639,73 +1464,73 @@
       },
       "longTasks": {
         "count": 1,
-        "ms": 85
+        "ms": 91
       },
       "nodes": 380,
-      "heapMb": 14.7
+      "heapMb": 15
     },
-    "reopened-page": {
-      "url": "?speed=fast&scenario=reopened&frame=page&bar=off",
-      "screenshot": "reopened-page.png",
-      "ms": 1851,
+    "reopened-wide": {
+      "url": "?speed=fast&scenario=reopened&frame=wide&bar=off",
+      "screenshot": "reopened-wide.png",
+      "ms": 1880,
       "status": "ok",
       "saved": 4,
-      "firstContentMs": 87.7,
+      "firstContentMs": 95.9,
       "phases": {
         "open": {
-          "commits": 23,
-          "reactMs": 71.5,
+          "commits": 20,
+          "reactMs": 79,
           "settledRows": 18,
           "parts": {
             "history": {
               "mounts": 3,
-              "renders": 4,
-              "ms": 1
+              "renders": 16,
+              "ms": 1.1
             },
             "header": {
               "mounts": 33,
-              "renders": 68,
-              "ms": 4.1
+              "renders": 198,
+              "ms": 6.1
             },
             "composer": {
               "mounts": 30,
-              "renders": 48,
-              "ms": 2.5
+              "renders": 64,
+              "ms": 3.3
             },
             "settled": {
               "mounts": 420,
               "renders": 100,
-              "ms": 32.5
+              "ms": 33.5
             },
             "live": {
               "mounts": 164,
               "renders": 147,
-              "ms": 17.1
+              "ms": 16.6
             },
             "shell": {
-              "mounts": 53,
-              "renders": 59,
-              "ms": 14.3
+              "mounts": 54,
+              "renders": 121,
+              "ms": 18.4
             }
           },
           "again": {
-            "header/ContextProvider": 46,
+            "header/ContextProvider": 120,
             "settled/Anonymous": 38,
-            "composer/Anonymous": 20,
-            "composer/TextareaAutosize": 10,
-            "header/ScopedContextProvider": 9,
-            "header/Anonymous": 8,
-            "live/Markdown": 8,
-            "live/MarkdownBlock": 8,
-            "live/CollapsibleText": 7,
-            "shell/ConversationFilesProvider": 6,
-            "shell/Messages": 6,
-            "composer/TooltipAnchor": 6
+            "header/Anonymous": 30,
+            "composer/Anonymous": 22,
+            "header/ScopedContextProvider": 18,
+            "shell/Anonymous": 12,
+            "composer/TextareaAutosize": 11,
+            "composer/TooltipAnchor": 9,
+            "composer/Composer": 9,
+            "composer/ChatComposer": 9,
+            "shell/ChatPane": 9,
+            "shell/Conversation": 9
           }
         },
         "stream": {
-          "commits": 67,
-          "reactMs": 96.4,
+          "commits": 57,
+          "reactMs": 95.6,
           "settledRows": 0,
           "parts": {
             "history": {
@@ -1721,22 +1546,22 @@
             "composer": {
               "mounts": 0,
               "renders": 324,
-              "ms": 7.8
+              "ms": 8.1
             },
             "settled": {
               "mounts": 0,
               "renders": 0,
-              "ms": 0.1
+              "ms": 0
             },
             "live": {
               "mounts": 49,
-              "renders": 1713,
-              "ms": 76.7
+              "renders": 1711,
+              "ms": 76.1
             },
             "shell": {
-              "mounts": 4,
-              "renders": 406,
-              "ms": 11.8
+              "mounts": 0,
+              "renders": 378,
+              "ms": 11.4
             }
           },
           "again": {
@@ -1755,42 +1580,43 @@
           }
         },
         "settle": {
-          "commits": 9,
-          "reactMs": 32.9,
+          "commits": 8,
+          "reactMs": 20.5,
           "settledRows": 12,
           "parts": {
             "history": {
               "mounts": 0,
-              "renders": 0,
-              "ms": 0
+              "renders": 9,
+              "ms": 0.2
             },
             "header": {
               "mounts": 0,
-              "renders": 0,
-              "ms": 0
+              "renders": 99,
+              "ms": 1
             },
             "composer": {
               "mounts": 10,
-              "renders": 35,
-              "ms": 1.3
+              "renders": 46,
+              "ms": 1
             },
             "settled": {
               "mounts": 0,
               "renders": 186,
-              "ms": 4.6
+              "ms": 2.7
             },
             "live": {
               "mounts": 38,
               "renders": 502,
-              "ms": 24.1
+              "ms": 13.7
             },
             "shell": {
               "mounts": 0,
-              "renders": 46,
-              "ms": 2.9
+              "renders": 91,
+              "ms": 1.9
             }
           },
           "again": {
+            "header/ContextProvider": 60,
             "live/MarkdownBlock": 51,
             "live/Markdown": 33,
             "live/Part": 30,
@@ -1800,57 +1626,231 @@
             "live/ArtifactProvider": 24,
             "settled/Anonymous": 18,
             "live/Container": 17,
-            "composer/Anonymous": 12,
-            "settled/TimestampText": 12,
-            "settled/MessageTimestamp": 12
+            "header/Anonymous": 15,
+            "composer/Anonymous": 13
           }
         }
       },
       "gaps": {
         "frames": 53,
-        "p95": 16.7,
+        "p95": 16.8,
         "worst": 16.8,
         "over50": 0
       },
       "longTasks": {
         "count": 1,
-        "ms": 83
+        "ms": 95
+      },
+      "nodes": 380,
+      "heapMb": 15
+    },
+    "reopened-page": {
+      "url": "?speed=fast&scenario=reopened&frame=page&bar=off",
+      "screenshot": "reopened-page.png",
+      "ms": 1866,
+      "status": "ok",
+      "saved": 4,
+      "firstContentMs": 91.9,
+      "phases": {
+        "open": {
+          "commits": 20,
+          "reactMs": 82.3,
+          "settledRows": 18,
+          "parts": {
+            "history": {
+              "mounts": 3,
+              "renders": 16,
+              "ms": 1.4
+            },
+            "header": {
+              "mounts": 33,
+              "renders": 198,
+              "ms": 5.2
+            },
+            "composer": {
+              "mounts": 30,
+              "renders": 64,
+              "ms": 3.4
+            },
+            "settled": {
+              "mounts": 420,
+              "renders": 100,
+              "ms": 36.8
+            },
+            "live": {
+              "mounts": 164,
+              "renders": 147,
+              "ms": 17
+            },
+            "shell": {
+              "mounts": 54,
+              "renders": 121,
+              "ms": 18.5
+            }
+          },
+          "again": {
+            "header/ContextProvider": 120,
+            "settled/Anonymous": 38,
+            "header/Anonymous": 30,
+            "composer/Anonymous": 22,
+            "header/ScopedContextProvider": 18,
+            "shell/Anonymous": 12,
+            "composer/TextareaAutosize": 11,
+            "composer/TooltipAnchor": 9,
+            "composer/Composer": 9,
+            "composer/ChatComposer": 9,
+            "shell/ChatPane": 9,
+            "shell/Conversation": 9
+          }
+        },
+        "stream": {
+          "commits": 66,
+          "reactMs": 94,
+          "settledRows": 0,
+          "parts": {
+            "history": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "header": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "composer": {
+              "mounts": 0,
+              "renders": 324,
+              "ms": 7.6
+            },
+            "settled": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "live": {
+              "mounts": 49,
+              "renders": 1713,
+              "ms": 73.1
+            },
+            "shell": {
+              "mounts": 4,
+              "renders": 406,
+              "ms": 13.3
+            }
+          },
+          "again": {
+            "live/MarkdownBlock": 115,
+            "live/Markdown": 112,
+            "composer/Anonymous": 108,
+            "live/CodeBlockProvider": 57,
+            "live/ArtifactProvider": 57,
+            "live/MarkdownBlocks": 55,
+            "live/Boundary": 55,
+            "live/MarkdownErrorBoundary": 55,
+            "live/HeaderLabel": 54,
+            "live/MessageTimestamp": 54,
+            "live/CollapsibleText": 54,
+            "live/TextPart": 54
+          }
+        },
+        "settle": {
+          "commits": 8,
+          "reactMs": 20.7,
+          "settledRows": 12,
+          "parts": {
+            "history": {
+              "mounts": 0,
+              "renders": 9,
+              "ms": 0.3
+            },
+            "header": {
+              "mounts": 0,
+              "renders": 99,
+              "ms": 0.9
+            },
+            "composer": {
+              "mounts": 10,
+              "renders": 46,
+              "ms": 0.8
+            },
+            "settled": {
+              "mounts": 0,
+              "renders": 186,
+              "ms": 2.6
+            },
+            "live": {
+              "mounts": 38,
+              "renders": 502,
+              "ms": 14.4
+            },
+            "shell": {
+              "mounts": 0,
+              "renders": 91,
+              "ms": 1.7
+            }
+          },
+          "again": {
+            "header/ContextProvider": 60,
+            "live/MarkdownBlock": 51,
+            "live/Markdown": 33,
+            "live/Part": 30,
+            "live/PartWithContext": 30,
+            "live/Anonymous": 29,
+            "live/CodeBlockProvider": 24,
+            "live/ArtifactProvider": 24,
+            "settled/Anonymous": 18,
+            "live/Container": 17,
+            "header/Anonymous": 15,
+            "composer/Anonymous": 13
+          }
+        }
+      },
+      "gaps": {
+        "frames": 53,
+        "p95": 16.8,
+        "worst": 16.8,
+        "over50": 0
+      },
+      "longTasks": {
+        "count": 1,
+        "ms": 93
       },
       "nodes": 367,
-      "heapMb": 14.7
+      "heapMb": 15
     },
     "failed-panel": {
       "url": "?speed=fast&scenario=failed&frame=panel&bar=off",
       "screenshot": "failed-panel.png",
-      "ms": 960,
+      "ms": 979,
       "status": "ok",
       "saved": 6,
-      "firstContentMs": 93.5,
+      "firstContentMs": 99.8,
       "phases": {
         "open": {
-          "commits": 31,
-          "reactMs": 66.7,
+          "commits": 27,
+          "reactMs": 71.8,
           "settledRows": 32,
           "parts": {
             "history": {
               "mounts": 3,
-              "renders": 7,
-              "ms": 1.2
+              "renders": 19,
+              "ms": 1
             },
             "header": {
               "mounts": 105,
-              "renders": 800,
-              "ms": 11
+              "renders": 1003,
+              "ms": 14.1
             },
             "composer": {
               "mounts": 34,
-              "renders": 43,
-              "ms": 2.4
+              "renders": 60,
+              "ms": 3.3
             },
             "settled": {
               "mounts": 581,
               "renders": 235,
-              "ms": 39.7
+              "ms": 37.1
             },
             "live": {
               "mounts": 0,
@@ -1858,67 +1858,67 @@
               "ms": 0
             },
             "shell": {
-              "mounts": 53,
-              "renders": 62,
-              "ms": 12.4
+              "mounts": 54,
+              "renders": 124,
+              "ms": 16.3
             }
           },
           "again": {
-            "header/ContextProvider": 511,
-            "header/ScopedContextProvider": 190,
-            "header/Anonymous": 74,
+            "header/ContextProvider": 630,
+            "header/ScopedContextProvider": 219,
+            "header/Anonymous": 103,
             "settled/Anonymous": 50,
-            "composer/Anonymous": 18,
+            "composer/Anonymous": 19,
+            "shell/Anonymous": 14,
             "settled/TimestampText": 12,
             "settled/MessageTimestamp": 12,
             "settled/ErrorSourceProvider": 12,
             "settled/SiblingSwitch": 12,
             "settled/Toolbar": 12,
-            "settled/SubRow": 12,
-            "settled/MessageFooter": 12
+            "settled/SubRow": 12
           }
         }
       },
       "gaps": null,
       "longTasks": {
         "count": 2,
-        "ms": 144
+        "ms": 150
       },
       "nodes": 267,
-      "heapMb": 12.6
+      "heapMb": 12.8
     },
     "failed-wide": {
       "url": "?speed=fast&scenario=failed&frame=wide&bar=off",
       "screenshot": "failed-wide.png",
-      "ms": 942,
+      "ms": 1014,
       "status": "ok",
       "saved": 6,
-      "firstContentMs": 98.2,
+      "firstContentMs": 107.7,
       "phases": {
         "open": {
-          "commits": 31,
-          "reactMs": 69.7,
+          "commits": 27,
+          "reactMs": 77.8,
           "settledRows": 32,
           "parts": {
             "history": {
               "mounts": 3,
-              "renders": 7,
-              "ms": 1.2
+              "renders": 19,
+              "ms": 1.5
             },
             "header": {
               "mounts": 105,
-              "renders": 800,
-              "ms": 11
+              "renders": 1003,
+              "ms": 15.3
             },
             "composer": {
               "mounts": 34,
-              "renders": 43,
-              "ms": 2.4
+              "renders": 60,
+              "ms": 2.7
             },
             "settled": {
               "mounts": 581,
               "renders": 235,
-              "ms": 39.4
+              "ms": 41.1
             },
             "live": {
               "mounts": 0,
@@ -1926,67 +1926,67 @@
               "ms": 0
             },
             "shell": {
-              "mounts": 53,
-              "renders": 62,
-              "ms": 15.7
+              "mounts": 54,
+              "renders": 124,
+              "ms": 17.2
             }
           },
           "again": {
-            "header/ContextProvider": 511,
-            "header/ScopedContextProvider": 190,
-            "header/Anonymous": 74,
+            "header/ContextProvider": 630,
+            "header/ScopedContextProvider": 219,
+            "header/Anonymous": 103,
             "settled/Anonymous": 50,
-            "composer/Anonymous": 18,
+            "composer/Anonymous": 19,
+            "shell/Anonymous": 14,
             "settled/TimestampText": 12,
             "settled/MessageTimestamp": 12,
             "settled/ErrorSourceProvider": 12,
             "settled/SiblingSwitch": 12,
             "settled/Toolbar": 12,
-            "settled/SubRow": 12,
-            "settled/MessageFooter": 12
+            "settled/SubRow": 12
           }
         }
       },
       "gaps": null,
       "longTasks": {
         "count": 2,
-        "ms": 143
+        "ms": 156
       },
       "nodes": 267,
-      "heapMb": 12.6
+      "heapMb": 12.9
     },
     "failed-page": {
       "url": "?speed=fast&scenario=failed&frame=page&bar=off",
       "screenshot": "failed-page.png",
-      "ms": 1166,
+      "ms": 998,
       "status": "ok",
       "saved": 6,
-      "firstContentMs": 180.7,
+      "firstContentMs": 93.2,
       "phases": {
         "open": {
-          "commits": 30,
-          "reactMs": 135,
+          "commits": 27,
+          "reactMs": 71.3,
           "settledRows": 32,
           "parts": {
             "history": {
               "mounts": 3,
-              "renders": 7,
-              "ms": 1.9
+              "renders": 19,
+              "ms": 1.4
             },
             "header": {
               "mounts": 105,
-              "renders": 800,
-              "ms": 22
+              "renders": 1003,
+              "ms": 14.5
             },
             "composer": {
               "mounts": 34,
-              "renders": 43,
-              "ms": 5.1
+              "renders": 60,
+              "ms": 2.4
             },
             "settled": {
               "mounts": 581,
               "renders": 235,
-              "ms": 82.5
+              "ms": 37.6
             },
             "live": {
               "mounts": 0,
@@ -1994,46 +1994,46 @@
               "ms": 0
             },
             "shell": {
-              "mounts": 53,
-              "renders": 62,
-              "ms": 23.5
+              "mounts": 54,
+              "renders": 124,
+              "ms": 15.4
             }
           },
           "again": {
-            "header/ContextProvider": 511,
-            "header/ScopedContextProvider": 190,
-            "header/Anonymous": 74,
+            "header/ContextProvider": 630,
+            "header/ScopedContextProvider": 219,
+            "header/Anonymous": 103,
             "settled/Anonymous": 50,
-            "composer/Anonymous": 18,
+            "composer/Anonymous": 19,
+            "shell/Anonymous": 14,
             "settled/TimestampText": 12,
             "settled/MessageTimestamp": 12,
             "settled/ErrorSourceProvider": 12,
             "settled/SiblingSwitch": 12,
             "settled/Toolbar": 12,
-            "settled/SubRow": 12,
-            "settled/MessageFooter": 12
+            "settled/SubRow": 12
           }
         }
       },
       "gaps": null,
       "longTasks": {
-        "count": 3,
-        "ms": 303
+        "count": 2,
+        "ms": 153
       },
       "nodes": 254,
-      "heapMb": 12.6
+      "heapMb": 12.8
     },
     "cards-panel": {
       "url": "?speed=fast&scenario=cards&frame=panel&bar=off",
       "screenshot": "cards-panel.png",
-      "ms": 749,
+      "ms": 777,
       "status": "ok",
       "saved": 0,
-      "firstContentMs": 17.3,
+      "firstContentMs": 19.9,
       "phases": {
         "open": {
           "commits": 3,
-          "reactMs": 14.1,
+          "reactMs": 15.6,
           "settledRows": 0,
           "parts": {
             "history": {
@@ -2064,7 +2064,7 @@
             "shell": {
               "mounts": 98,
               "renders": 6,
-              "ms": 14.1
+              "ms": 15.6
             }
           },
           "again": {
@@ -2076,7 +2076,7 @@
       "gaps": null,
       "longTasks": {
         "count": 1,
-        "ms": 85
+        "ms": 93
       },
       "nodes": 107,
       "heapMb": 9.1
@@ -2084,14 +2084,14 @@
     "cards-wide": {
       "url": "?speed=fast&scenario=cards&frame=wide&bar=off",
       "screenshot": "cards-wide.png",
-      "ms": 742,
+      "ms": 792,
       "status": "ok",
       "saved": 0,
-      "firstContentMs": 17.1,
+      "firstContentMs": 19.1,
       "phases": {
         "open": {
           "commits": 3,
-          "reactMs": 13.9,
+          "reactMs": 15.7,
           "settledRows": 0,
           "parts": {
             "history": {
@@ -2122,7 +2122,7 @@
             "shell": {
               "mounts": 98,
               "renders": 6,
-              "ms": 13.9
+              "ms": 15.7
             }
           },
           "again": {
@@ -2134,7 +2134,7 @@
       "gaps": null,
       "longTasks": {
         "count": 1,
-        "ms": 84
+        "ms": 91
       },
       "nodes": 107,
       "heapMb": 9.1
@@ -2142,14 +2142,14 @@
     "cards-page": {
       "url": "?speed=fast&scenario=cards&frame=page&bar=off",
       "screenshot": "cards-page.png",
-      "ms": 744,
+      "ms": 760,
       "status": "ok",
       "saved": 0,
-      "firstContentMs": 18.1,
+      "firstContentMs": 18.6,
       "phases": {
         "open": {
           "commits": 3,
-          "reactMs": 14.8,
+          "reactMs": 15,
           "settledRows": 0,
           "parts": {
             "history": {
@@ -2180,7 +2180,7 @@
             "shell": {
               "mounts": 98,
               "renders": 6,
-              "ms": 14.8
+              "ms": 15
             }
           },
           "again": {
@@ -2192,7 +2192,7 @@
       "gaps": null,
       "longTasks": {
         "count": 1,
-        "ms": 87
+        "ms": 92
       },
       "nodes": 94,
       "heapMb": 9.1
@@ -2200,35 +2200,35 @@
     "short-panel-dark": {
       "url": "?speed=fast&scenario=short&mode=dark&bar=off",
       "screenshot": "short-panel-dark.png",
-      "ms": 1050,
+      "ms": 1117,
       "status": "ok",
       "saved": 2,
-      "firstContentMs": 91.8,
+      "firstContentMs": 97,
       "phases": {
         "open": {
-          "commits": 33,
-          "reactMs": 63.1,
+          "commits": 29,
+          "reactMs": 70.5,
           "settledRows": 11,
           "parts": {
             "history": {
               "mounts": 3,
-              "renders": 7,
-              "ms": 1
+              "renders": 19,
+              "ms": 1.1
             },
             "header": {
               "mounts": 105,
-              "renders": 800,
-              "ms": 10.5
+              "renders": 1003,
+              "ms": 13.6
             },
             "composer": {
               "mounts": 34,
-              "renders": 43,
-              "ms": 2.5
+              "renders": 60,
+              "ms": 2.8
             },
             "settled": {
               "mounts": 251,
               "renders": 131,
-              "ms": 36.8
+              "ms": 34.9
             },
             "live": {
               "mounts": 0,
@@ -2236,228 +2236,24 @@
               "ms": 0
             },
             "shell": {
-              "mounts": 53,
-              "renders": 62,
-              "ms": 12.3
+              "mounts": 54,
+              "renders": 124,
+              "ms": 18.1
             }
           },
           "again": {
-            "header/ContextProvider": 511,
-            "header/ScopedContextProvider": 190,
-            "header/Anonymous": 74,
-            "composer/Anonymous": 18,
+            "header/ContextProvider": 630,
+            "header/ScopedContextProvider": 219,
+            "header/Anonymous": 103,
+            "composer/Anonymous": 19,
             "settled/Anonymous": 18,
-            "composer/TextareaAutosize": 9,
-            "header/HeadingLevel": 8,
-            "settled/MarkdownBlock": 8,
-            "shell/Anonymous": 6,
-            "settled/Markdown": 6,
-            "shell/Recovery": 5,
-            "header/Menu": 5
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 2,
-        "ms": 137
-      },
-      "nodes": 175,
-      "heapMb": 12
-    },
-    "short-panel-reference": {
-      "url": "?speed=fast&scenario=short&theme=reference&bar=off",
-      "screenshot": "short-panel-reference.png",
-      "ms": 1099,
-      "status": "ok",
-      "saved": 2,
-      "firstContentMs": 91.9,
-      "phases": {
-        "open": {
-          "commits": 32,
-          "reactMs": 63.8,
-          "settledRows": 11,
-          "parts": {
-            "history": {
-              "mounts": 3,
-              "renders": 7,
-              "ms": 1.2
-            },
-            "header": {
-              "mounts": 105,
-              "renders": 800,
-              "ms": 10.9
-            },
-            "composer": {
-              "mounts": 34,
-              "renders": 43,
-              "ms": 2
-            },
-            "settled": {
-              "mounts": 251,
-              "renders": 131,
-              "ms": 36.2
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 53,
-              "renders": 64,
-              "ms": 13.5
-            }
-          },
-          "again": {
-            "header/ContextProvider": 511,
-            "header/ScopedContextProvider": 190,
-            "header/Anonymous": 74,
-            "composer/Anonymous": 18,
-            "settled/Anonymous": 18,
-            "composer/TextareaAutosize": 9,
-            "header/HeadingLevel": 8,
-            "settled/MarkdownBlock": 8,
-            "shell/Anonymous": 6,
-            "settled/Markdown": 6,
-            "shell/Recovery": 5,
-            "header/Menu": 5
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 2,
-        "ms": 137
-      },
-      "nodes": 175,
-      "heapMb": 12.1
-    },
-    "short-panel-reference-dark": {
-      "url": "?speed=fast&scenario=short&theme=reference&mode=dark&bar=off",
-      "screenshot": "short-panel-reference-dark.png",
-      "ms": 1100,
-      "status": "ok",
-      "saved": 2,
-      "firstContentMs": 94.3,
-      "phases": {
-        "open": {
-          "commits": 32,
-          "reactMs": 64,
-          "settledRows": 11,
-          "parts": {
-            "history": {
-              "mounts": 3,
-              "renders": 7,
-              "ms": 1
-            },
-            "header": {
-              "mounts": 105,
-              "renders": 800,
-              "ms": 10.7
-            },
-            "composer": {
-              "mounts": 34,
-              "renders": 43,
-              "ms": 2.3
-            },
-            "settled": {
-              "mounts": 251,
-              "renders": 131,
-              "ms": 36.6
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 53,
-              "renders": 64,
-              "ms": 13.4
-            }
-          },
-          "again": {
-            "header/ContextProvider": 511,
-            "header/ScopedContextProvider": 190,
-            "header/Anonymous": 74,
-            "composer/Anonymous": 18,
-            "settled/Anonymous": 18,
-            "composer/TextareaAutosize": 9,
-            "header/HeadingLevel": 8,
-            "settled/MarkdownBlock": 8,
-            "shell/Anonymous": 6,
-            "settled/Markdown": 6,
-            "shell/Recovery": 5,
-            "header/Menu": 5
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 2,
-        "ms": 137
-      },
-      "nodes": 175,
-      "heapMb": 12.1
-    },
-    "short-panel-host-after": {
-      "url": "?speed=fast&scenario=short&layer=after&bar=off",
-      "screenshot": "short-panel-host-after.png",
-      "ms": 1067,
-      "status": "ok",
-      "saved": 2,
-      "firstContentMs": 90.2,
-      "phases": {
-        "open": {
-          "commits": 32,
-          "reactMs": 67.2,
-          "settledRows": 11,
-          "parts": {
-            "history": {
-              "mounts": 3,
-              "renders": 7,
-              "ms": 1.2
-            },
-            "header": {
-              "mounts": 105,
-              "renders": 800,
-              "ms": 11
-            },
-            "composer": {
-              "mounts": 34,
-              "renders": 43,
-              "ms": 2.6
-            },
-            "settled": {
-              "mounts": 251,
-              "renders": 131,
-              "ms": 37.8
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 53,
-              "renders": 62,
-              "ms": 14.6
-            }
-          },
-          "again": {
-            "header/ContextProvider": 511,
-            "header/ScopedContextProvider": 190,
-            "header/Anonymous": 74,
-            "composer/Anonymous": 18,
-            "settled/Anonymous": 18,
-            "composer/TextareaAutosize": 9,
-            "header/HeadingLevel": 8,
-            "settled/MarkdownBlock": 8,
-            "shell/Anonymous": 6,
-            "settled/Markdown": 6,
-            "shell/Recovery": 5,
-            "header/Menu": 5
+            "shell/Anonymous": 14,
+            "header/Menu": 10,
+            "composer/TextareaAutosize": 10,
+            "header/HeadingLevel": 9,
+            "header/TooltipAnchor": 8,
+            "header/MenuProvider": 8,
+            "header/DropdownPopup": 8
           }
         }
       },
@@ -2467,189 +2263,219 @@
         "ms": 140
       },
       "nodes": 175,
-      "heapMb": 12
+      "heapMb": 12.3
+    },
+    "short-panel-reference": {
+      "url": "?speed=fast&scenario=short&theme=reference&bar=off",
+      "screenshot": "short-panel-reference.png",
+      "ms": 1099,
+      "status": "ok",
+      "saved": 2,
+      "firstContentMs": 95.9,
+      "phases": {
+        "open": {
+          "commits": 29,
+          "reactMs": 69.1,
+          "settledRows": 11,
+          "parts": {
+            "history": {
+              "mounts": 3,
+              "renders": 19,
+              "ms": 1.2
+            },
+            "header": {
+              "mounts": 105,
+              "renders": 1003,
+              "ms": 13.5
+            },
+            "composer": {
+              "mounts": 34,
+              "renders": 60,
+              "ms": 3.4
+            },
+            "settled": {
+              "mounts": 251,
+              "renders": 131,
+              "ms": 34.7
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 54,
+              "renders": 126,
+              "ms": 16.3
+            }
+          },
+          "again": {
+            "header/ContextProvider": 630,
+            "header/ScopedContextProvider": 219,
+            "header/Anonymous": 103,
+            "composer/Anonymous": 19,
+            "settled/Anonymous": 18,
+            "shell/Anonymous": 14,
+            "header/Menu": 10,
+            "composer/TextareaAutosize": 10,
+            "header/HeadingLevel": 9,
+            "header/TooltipAnchor": 8,
+            "header/MenuProvider": 8,
+            "header/DropdownPopup": 8
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 2,
+        "ms": 140
+      },
+      "nodes": 175,
+      "heapMb": 12.3
+    },
+    "short-panel-reference-dark": {
+      "url": "?speed=fast&scenario=short&theme=reference&mode=dark&bar=off",
+      "screenshot": "short-panel-reference-dark.png",
+      "ms": 1067,
+      "status": "ok",
+      "saved": 2,
+      "firstContentMs": 93.9,
+      "phases": {
+        "open": {
+          "commits": 29,
+          "reactMs": 68,
+          "settledRows": 11,
+          "parts": {
+            "history": {
+              "mounts": 3,
+              "renders": 19,
+              "ms": 1.3
+            },
+            "header": {
+              "mounts": 105,
+              "renders": 1003,
+              "ms": 13.9
+            },
+            "composer": {
+              "mounts": 34,
+              "renders": 60,
+              "ms": 2.7
+            },
+            "settled": {
+              "mounts": 251,
+              "renders": 131,
+              "ms": 33.9
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 54,
+              "renders": 126,
+              "ms": 16.2
+            }
+          },
+          "again": {
+            "header/ContextProvider": 630,
+            "header/ScopedContextProvider": 219,
+            "header/Anonymous": 103,
+            "composer/Anonymous": 19,
+            "settled/Anonymous": 18,
+            "shell/Anonymous": 14,
+            "header/Menu": 10,
+            "composer/TextareaAutosize": 10,
+            "header/HeadingLevel": 9,
+            "header/TooltipAnchor": 8,
+            "header/MenuProvider": 8,
+            "header/DropdownPopup": 8
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 2,
+        "ms": 140
+      },
+      "nodes": 175,
+      "heapMb": 12.3
+    },
+    "short-panel-host-after": {
+      "url": "?speed=fast&scenario=short&layer=after&bar=off",
+      "screenshot": "short-panel-host-after.png",
+      "ms": 1098,
+      "status": "ok",
+      "saved": 2,
+      "firstContentMs": 89.6,
+      "phases": {
+        "open": {
+          "commits": 30,
+          "reactMs": 66.5,
+          "settledRows": 11,
+          "parts": {
+            "history": {
+              "mounts": 3,
+              "renders": 19,
+              "ms": 1.1
+            },
+            "header": {
+              "mounts": 105,
+              "renders": 1003,
+              "ms": 13.1
+            },
+            "composer": {
+              "mounts": 34,
+              "renders": 60,
+              "ms": 2.5
+            },
+            "settled": {
+              "mounts": 251,
+              "renders": 131,
+              "ms": 34
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 54,
+              "renders": 124,
+              "ms": 15.8
+            }
+          },
+          "again": {
+            "header/ContextProvider": 630,
+            "header/ScopedContextProvider": 219,
+            "header/Anonymous": 103,
+            "composer/Anonymous": 19,
+            "settled/Anonymous": 18,
+            "shell/Anonymous": 14,
+            "header/Menu": 10,
+            "composer/TextareaAutosize": 10,
+            "header/HeadingLevel": 9,
+            "header/TooltipAnchor": 8,
+            "header/MenuProvider": 8,
+            "header/DropdownPopup": 8
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 2,
+        "ms": 139
+      },
+      "nodes": 175,
+      "heapMb": 12.3
     },
     "cards-panel-dark": {
       "url": "?speed=fast&scenario=cards&mode=dark&bar=off",
       "screenshot": "cards-panel-dark.png",
-      "ms": 736,
+      "ms": 745,
       "status": "ok",
       "saved": 0,
-      "firstContentMs": 18.4,
-      "phases": {
-        "open": {
-          "commits": 3,
-          "reactMs": 15.3,
-          "settledRows": 0,
-          "parts": {
-            "history": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "header": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "composer": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "settled": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 98,
-              "renders": 6,
-              "ms": 15.3
-            }
-          },
-          "again": {
-            "shell/ApprovalStateProvider": 5,
-            "shell/ChatRoot": 1
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 1,
-        "ms": 86
-      },
-      "nodes": 107,
-      "heapMb": 9.1
-    },
-    "cards-panel-reference": {
-      "url": "?speed=fast&scenario=cards&theme=reference&bar=off",
-      "screenshot": "cards-panel-reference.png",
-      "ms": 730,
-      "status": "ok",
-      "saved": 0,
-      "firstContentMs": 19.6,
-      "phases": {
-        "open": {
-          "commits": 3,
-          "reactMs": 15.1,
-          "settledRows": 0,
-          "parts": {
-            "history": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "header": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "composer": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "settled": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 98,
-              "renders": 6,
-              "ms": 15.1
-            }
-          },
-          "again": {
-            "shell/ApprovalStateProvider": 5,
-            "shell/ChatRoot": 1
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 1,
-        "ms": 85
-      },
-      "nodes": 107,
-      "heapMb": 9.2
-    },
-    "cards-panel-reference-dark": {
-      "url": "?speed=fast&scenario=cards&theme=reference&mode=dark&bar=off",
-      "screenshot": "cards-panel-reference-dark.png",
-      "ms": 731,
-      "status": "ok",
-      "saved": 0,
-      "firstContentMs": 19.2,
-      "phases": {
-        "open": {
-          "commits": 3,
-          "reactMs": 14.8,
-          "settledRows": 0,
-          "parts": {
-            "history": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "header": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "composer": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "settled": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "live": {
-              "mounts": 0,
-              "renders": 0,
-              "ms": 0
-            },
-            "shell": {
-              "mounts": 98,
-              "renders": 6,
-              "ms": 14.8
-            }
-          },
-          "again": {
-            "shell/ApprovalStateProvider": 5,
-            "shell/ChatRoot": 1
-          }
-        }
-      },
-      "gaps": null,
-      "longTasks": {
-        "count": 1,
-        "ms": 84
-      },
-      "nodes": 107,
-      "heapMb": 9.2
-    },
-    "cards-panel-host-after": {
-      "url": "?speed=fast&scenario=cards&layer=after&bar=off",
-      "screenshot": "cards-panel-host-after.png",
-      "ms": 746,
-      "status": "ok",
-      "saved": 0,
-      "firstContentMs": 17.4,
+      "firstContentMs": 18.3,
       "phases": {
         "open": {
           "commits": 3,
@@ -2696,7 +2522,181 @@
       "gaps": null,
       "longTasks": {
         "count": 1,
-        "ms": 85
+        "ms": 84
+      },
+      "nodes": 107,
+      "heapMb": 9.1
+    },
+    "cards-panel-reference": {
+      "url": "?speed=fast&scenario=cards&theme=reference&bar=off",
+      "screenshot": "cards-panel-reference.png",
+      "ms": 749,
+      "status": "ok",
+      "saved": 0,
+      "firstContentMs": 18.9,
+      "phases": {
+        "open": {
+          "commits": 3,
+          "reactMs": 14.5,
+          "settledRows": 0,
+          "parts": {
+            "history": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "header": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "composer": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "settled": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 98,
+              "renders": 6,
+              "ms": 14.5
+            }
+          },
+          "again": {
+            "shell/ApprovalStateProvider": 5,
+            "shell/ChatRoot": 1
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 1,
+        "ms": 86
+      },
+      "nodes": 107,
+      "heapMb": 9.2
+    },
+    "cards-panel-reference-dark": {
+      "url": "?speed=fast&scenario=cards&theme=reference&mode=dark&bar=off",
+      "screenshot": "cards-panel-reference-dark.png",
+      "ms": 739,
+      "status": "ok",
+      "saved": 0,
+      "firstContentMs": 22.5,
+      "phases": {
+        "open": {
+          "commits": 3,
+          "reactMs": 17.2,
+          "settledRows": 0,
+          "parts": {
+            "history": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "header": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "composer": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "settled": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 98,
+              "renders": 6,
+              "ms": 17.2
+            }
+          },
+          "again": {
+            "shell/ApprovalStateProvider": 5,
+            "shell/ChatRoot": 1
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 1,
+        "ms": 86
+      },
+      "nodes": 107,
+      "heapMb": 9.2
+    },
+    "cards-panel-host-after": {
+      "url": "?speed=fast&scenario=cards&layer=after&bar=off",
+      "screenshot": "cards-panel-host-after.png",
+      "ms": 746,
+      "status": "ok",
+      "saved": 0,
+      "firstContentMs": 17.4,
+      "phases": {
+        "open": {
+          "commits": 3,
+          "reactMs": 14.3,
+          "settledRows": 0,
+          "parts": {
+            "history": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "header": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "composer": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "settled": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "live": {
+              "mounts": 0,
+              "renders": 0,
+              "ms": 0
+            },
+            "shell": {
+              "mounts": 98,
+              "renders": 6,
+              "ms": 14.3
+            }
+          },
+          "again": {
+            "shell/ApprovalStateProvider": 5,
+            "shell/ChatRoot": 1
+          }
+        }
+      },
+      "gaps": null,
+      "longTasks": {
+        "count": 1,
+        "ms": 88
       },
       "nodes": 107,
       "heapMb": 9.1

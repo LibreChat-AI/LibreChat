@@ -62,8 +62,8 @@ export const catalog = {
 };
 ```
 
-A scene is drawn inside `ChatRoot` and is over once it is drawn. One that plays something, such as
-a preview that fills in, sets `plays: true` and calls the `done` prop when it ends; its `enter` prop
+A scene is drawn inside `ChatRoot` and is over once it is drawn. One that plays something, such as a
+preview that fills in, sets `plays: true` and calls the `done` prop when it ends; its `enter` prop
 moves the counts to the `stream` phase. `looks: true` also measures a scenario dark, in the
 reference theme and under the host's styles.
 
@@ -74,16 +74,16 @@ Store a new baseline afterwards. Use invented content only; the repository is pu
 Two things stand in for exports the package does not have yet, and go once it does:
 
 - `drive.ts` opens a chat and sends a turn by clicking the history row, the agent picker and Send,
-  because the panel has no controller to call.
+  as a reader would. `createChatController` can open the chat instead.
 - `replay/wire.ts` answers the page's `fetch` and `XMLHttpRequest` for an address that does not
-  exist, because `ChatPanel` takes a server address and not a backend object.
+  exist, because `ChatPanel` takes a server address. `extendBackend` can answer them without that.
 
 ## The measure command
 
 It builds the page for production with React's profiling renderer and opens each view in one
 Chromium. It always ends: a view that takes over 20 s is marked `timeout`, its browser is killed and
-the next view gets a new one, and the whole run stops after 210 s. The exit code is 0 only when every
-view was measured.
+the next view gets a new one, and the whole run stops after 210 s. The exit code is 0 only when
+every view was measured.
 
 ```sh
 npm run measure -- --only streaming   # the views whose name starts with this
@@ -94,8 +94,8 @@ npm run measure:test                  # the deadlines and the comparison
 
 `measure.mts` lists the other options.
 
-**A pull request that touches rendering quotes the output of `--compare`.** When the change is
-meant to move a number, it stores the new baseline too.
+**A pull request that touches rendering quotes the output of `--compare`.** When the change is meant
+to move a number, it stores the new baseline too.
 
 ### Reading `report.json`
 
@@ -115,13 +115,13 @@ The phases are `open` (until a turn is sent), `send`, `stream` (from the reply's
 `settle` (from its end). Each holds:
 
 - `commits` and `reactMs`, React's own time without layout and paint.
-- `settledRows`: saved messages drawn again, or mounted again. It is 0 in `stream`, and a rise there fails
-  `--compare`.
+- `settledRows`: saved messages drawn again, or mounted again. It is 0 in `stream`, and a rise there
+  fails `--compare`.
 - `parts`: components mounted, drawn again and their time, for the `history`, `header`, `composer`,
   `settled` rows, `live` rows and `shell`, which is the rest. The probe knows the first three by
   component name; rename one and `owners` in `probe.ts` needs the new name.
 - `again`: the components drawn again most often.
 
-Counts in a turn the page sends are the same on every run, so any change is reported. Counts while
-a chat opens or is joined half way shift slightly, and times shift with the machine, so they have
+Counts in a turn the page sends are the same on every run, so any change is reported. Counts while a
+chat opens or is joined half way shift slightly, and times shift with the machine, so they have
 tolerances, stated in `compare.mts`. Times are compared only with a baseline from the same machine.
