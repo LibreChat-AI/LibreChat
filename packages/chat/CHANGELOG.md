@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.6
 
 - `createChatController` and the `chat` prop let a host open chats, start new ones, choose what they run against and read which chat a `ChatPanel` shows. A controller outlives its panel, so a docked panel and a full-size one can show the same chat in turn.
 - A chat can run against a model spec or a plain endpoint, not only a saved agent. `defaultTarget` is where new chats go when nothing is chosen, and a new chat whose remembered agent is gone moves to it.
@@ -10,7 +10,7 @@
 - `open` on a controller returns a promise that tells whether that chat opened, does not exist, could not be read, or was replaced by another.
 - A turn that runs against a model spec carries the settings the deployment presets for it, such as an output limit.
 - `ChatBackend` gains two optional methods, `getConversation` and `getAgent`, which read `/api/convos/:id` and `/api/agents/:id`. A backend without them keeps working: a saved chat's target comes from its last reply.
-- `ChatPanel`, its props and the types above are now part of the supported API.
+- `ChatPanel`, its props and the types above are now part of the supported API. `ChatHistory`, `ChatTranscript` and `ChatComposer` are what the parts are built on and are not supported; they leave `@librechat/chat/host` in `0.2.0`. Use `ChatPanelHistory`, `ChatPanelThread` with `ChatPanelMessages`, and `ChatPanelComposer`.
 
 ## 0.1.0-next.5
 
