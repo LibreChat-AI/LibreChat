@@ -43,6 +43,7 @@ import type {
   TChatProjectFile,
   TChatProjectsConfig,
 } from 'librechat-data-provider';
+import type { RefObject } from 'react';
 import type { FileView } from '~/components/Chat/Input/Composer/Files';
 import {
   useAddProjectFileMutation,
@@ -159,6 +160,17 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const pickerMenuRef = useRef<HTMLButtonElement>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  /** The Add files button, or the heading while a full project keeps that button disabled. */
+  const focusFallback = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        const add = addButtonRef.current;
+        return add && !add.disabled ? add : headingRef.current;
+      },
+    }),
+    [],
+  );
   const fileTriggerRef = useRef<HTMLButtonElement | null>(null);
   const fileMenuId = useId();
   const [isFileMenuOpen, setIsFileMenuOpen] = useState(false);
@@ -469,7 +481,12 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
     >
       <div className="mb-3 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1">
-          <h2 id="project-resources-heading" className="text-text-primary text-sm font-semibold">
+          <h2
+            ref={headingRef}
+            tabIndex={-1}
+            id="project-resources-heading"
+            className="text-text-primary text-sm font-semibold outline-hidden"
+          >
             {localize('com_ui_project_files')}
           </h2>
           <InfoHoverCard
@@ -685,7 +702,7 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
         onRemove={remove}
         isRemoving={removeFile.isLoading}
         triggerRef={fileTriggerRef}
-        fallbackTriggerRef={addButtonRef}
+        fallbackTriggerRef={focusFallback}
       />
 
       <OGDialog
