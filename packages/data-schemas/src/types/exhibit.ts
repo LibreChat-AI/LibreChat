@@ -20,8 +20,9 @@ export interface IArtifact {
   currentVersion: number;
   /** Highest version number handed to a writer, published or not. */
   lastNumber: number;
-  /** Increases when the title or description changes; publishing is guarded by `currentVersion`. */
+  /** Guards title and description edits; publishing is guarded by `currentVersion`. */
   revision: number;
+  archivedAt?: Date;
   /** Set when deletion starts; the row is hidden from every read from then on. */
   deletingAt?: Date;
   tenantId?: string;
@@ -45,6 +46,8 @@ export interface IArtifactVersion {
   entry: string;
   fileCount: number;
   totalSize: number;
+  /** Labelled versions are never pruned. */
+  label?: string;
   /** See `isVersionPublished`: the live version may not carry this flag yet. */
   published: boolean;
   createdBy: { user: Types.ObjectId };
@@ -76,6 +79,7 @@ export interface IArtifactBlob {
 export type LeanArtifact = IArtifact & { _id: Types.ObjectId };
 export type LeanArtifactVersion = IArtifactVersion & { _id: Types.ObjectId };
 export type LeanArtifactBlob = IArtifactBlob & { _id: Types.ObjectId };
+export type ArtifactVersionSummary = Omit<LeanArtifactVersion, 'files'>;
 
 export interface ArtifactSnapshot {
   artifact: LeanArtifact;
@@ -93,17 +97,23 @@ export interface ArtifactLimits {
   versionSize: number;
   /** Files in one version. */
   files: number;
+  /** Newest published versions kept per artifact. Older labelled versions are kept as well. */
+  versions: number;
+  /** Labelled versions per artifact. */
+  labelled: number;
 }
 
 export type ArtifactInputCode =
   | 'invalid_title'
   | 'invalid_description'
+  | 'invalid_label'
   | 'invalid_path'
   | 'duplicate_path'
   | 'file_not_found'
   | 'file_too_large'
   | 'version_too_large'
   | 'too_many_files'
+  | 'too_many_labels'
   | 'no_files'
   | 'entry_required'
   | 'entry_not_found';
@@ -114,7 +124,8 @@ export type ArtifactFailure =
   | ArtifactInputFailure
   | { code: 'not_found' }
   | { code: 'version_not_found' }
-  | { code: 'version_conflict'; current: ArtifactSnapshot };
+  | { code: 'version_conflict'; current: ArtifactSnapshot }
+  | { code: 'revision_conflict'; current: LeanArtifact };
 
 export type ArtifactResult<T, E = ArtifactFailure> =
   | { ok: true; value: T }
@@ -145,5 +156,42 @@ export interface PublishArtifactInput {
   files?: ArtifactFileInput[];
   remove?: string[];
   entry?: string;
+  label?: string;
   title?: string;
+}
+
+export interface UpdateArtifactInput {
+  artifactId: string;
+  expectedRevision: number;
+  title?: string;
+  /** An empty string clears the description. */
+  description?: string;
+}
+
+export interface LabelArtifactInput {
+  artifactId: string;
+  number: number;
+  /** `null` clears the label. */
+  label: string | null;
+}
+
+export interface ListArtifactsParams {
+  /** Ids the caller may view, from the ACL. */
+  accessibleIds: Types.ObjectId[];
+  author?: Types.ObjectId;
+  excludeAuthor?: Types.ObjectId;
+  archived?: boolean;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface ListArtifactsResult {
+  artifacts: LeanArtifact[];
+  nextCursor: string | null;
+}
+
+export interface ListArtifactVersionsResult {
+  versions: ArtifactVersionSummary[];
+  /** Pass as `before` to read the next page. */
+  nextBefore: number | null;
 }

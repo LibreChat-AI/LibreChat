@@ -3,6 +3,7 @@ import type { IArtifact, IArtifactBlob, IArtifactFile, IArtifactVersion } from '
 
 export const ARTIFACT_TITLE_MAX_LENGTH = 200;
 export const ARTIFACT_DESCRIPTION_MAX_LENGTH = 2000;
+export const ARTIFACT_LABEL_MAX_LENGTH = 100;
 
 export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
   {
@@ -14,6 +15,7 @@ export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
     currentVersion: { type: Number, required: true, default: 0 },
     lastNumber: { type: Number, required: true, default: 0 },
     revision: { type: Number, required: true, default: 1 },
+    archivedAt: { type: Date },
     deletingAt: { type: Date },
     tenantId: { type: String },
   },
@@ -21,6 +23,8 @@ export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
 );
 
 artifactSchema.index({ artifactId: 1, tenantId: 1 }, { unique: true });
+artifactSchema.index({ tenantId: 1, updatedAt: -1, _id: -1 });
+artifactSchema.index({ author: 1, updatedAt: -1, _id: -1 });
 artifactSchema.index({ deletingAt: 1 }, { sparse: true });
 
 const artifactFileSchema: Schema<IArtifactFile> = new Schema<IArtifactFile>(
@@ -41,6 +45,7 @@ export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtif
     entry: { type: String, required: true },
     fileCount: { type: Number, required: true },
     totalSize: { type: Number, required: true },
+    label: { type: String, maxlength: ARTIFACT_LABEL_MAX_LENGTH },
     published: { type: Boolean, required: true, default: false },
     createdBy: {
       user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
@@ -51,7 +56,7 @@ export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtif
 );
 
 artifactVersionSchema.index({ artifactId: 1, number: 1, tenantId: 1 }, { unique: true });
-/** Answers whether a crashed writer left rows behind, asked after each publish, from the index alone. */
+/** Answers the two questions asked after each publish (dead rows, kept count) from the index alone. */
 artifactVersionSchema.index({ artifactId: 1, published: 1, number: 1, tenantId: 1 });
 /** The collector's reference check. */
 artifactVersionSchema.index({ 'files.blobId': 1 });

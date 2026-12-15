@@ -16,8 +16,9 @@ import type {
 } from '~/types/exhibit';
 import type { AddedFile, Manifest } from './manifest';
 import type { ExhibitReadMethods } from './read';
-import { buildManifest, parseDescription, parseTitle } from './manifest';
+import { buildManifest, parseDescription, parseLabel, parseTitle } from './manifest';
 import { getSafeErrorFields } from '~/utils/errors';
+import { countLabelled } from './read';
 import logger from '~/config/winston';
 
 /** How long the collector leaves content alone after a writer stored or reused it. */
@@ -37,6 +38,7 @@ interface Draft {
   artifact: LeanArtifact;
   manifest: Manifest;
   user: Types.ObjectId;
+  label?: string;
   title?: string;
   /** Set when files are carried over from a version other than the live one. */
   restoredFrom?: number;
@@ -160,76 +162,114 @@ export function createExhibitPublishMethods(
     return false;
   }
 
-  /** Deletes version rows, first making their content due for examination. */
+  /**
+   * Deletes version rows, first making their content due for examination. The rows are
+   * settled up front: one that starts to match `filter` halfway would otherwise be
+   * deleted with content nobody scheduled.
+   */
   async function dropVersions(filter: QueryFilter<IArtifactVersion>): Promise<void> {
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
-    const blobIds = await ArtifactVersion.distinct('files.blobId', filter);
-    if (blobIds.length > 0) {
-      await ArtifactBlob.updateMany(
-        { _id: { $in: blobIds } },
-        { $max: { checkAt: new Date(Date.now() + BLOB_RECHECK_MS) } },
-      );
+    const rows = await ArtifactVersion.find(filter)
+      .select('files.blobId')
+      .lean<Pick<LeanArtifactVersion, '_id' | 'files'>[]>();
+    if (rows.length === 0) {
+      return;
     }
-    await ArtifactVersion.deleteMany(filter);
+    const blobIds = new Set(rows.flatMap((row) => row.files.map((file) => file.blobId.toString())));
+    await ArtifactBlob.updateMany(
+      { _id: { $in: [...blobIds] } },
+      { $max: { checkAt: new Date(Date.now() + BLOB_RECHECK_MS) } },
+    );
+    await ArtifactVersion.deleteMany({ ...filter, _id: { $in: rows.map((row) => row._id) } });
   }
 
   /**
-   * Removes rows below `number` that never became live. `currentVersion` only
-   * increases, so an unpublished row below a number that has been live belongs to
-   * a writer that can no longer win.
+   * Removes rows below `number` that never became live, then unlabelled versions older
+   * than the newest `keep`. `currentVersion` only increases, so an unpublished row below
+   * a number that has been live belongs to a writer that can no longer win.
+   *
+   * Passes of consecutive publishes can overlap. Each only deletes versions that have
+   * `keep` newer ones, so no order of events removes more than the latest pass would.
    */
-  async function dropDead(artifactId: string, number: number): Promise<void> {
+  async function tidy(artifactId: string, number: number, keep: number): Promise<void> {
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
     const dead = { artifactId, published: false, number: { $lt: number } };
-    if (await ArtifactVersion.exists(dead)) {
+    const [hasDead, newestExcess] = await Promise.all([
+      ArtifactVersion.exists(dead),
+      ArtifactVersion.findOne({ artifactId, published: true, number: { $lt: number } })
+        .sort({ number: -1 })
+        .skip(Math.max(0, keep - 1))
+        .select('-_id number')
+        .lean<Pick<IArtifactVersion, 'number'>>(),
+    ]);
+    if (hasDead) {
       await dropVersions(dead);
+    }
+    if (newestExcess) {
+      await dropVersions({
+        artifactId,
+        published: true,
+        label: { $exists: false },
+        number: { $lte: newestExcess.number },
+      });
     }
   }
 
   /**
-   * Decides what happened when moving the pointer failed without an answer.
-   * `null` means still undecided: the write could yet arrive, so nothing may be undone.
+   * Decides what happened when moving the pointer failed without an answer, and returns
+   * the artifact if it did move. `undefined` means undecided, so nothing may be undone:
+   * either the write could yet arrive, or a later publish already removed the row, which
+   * happens both to a version that was live and to one that never was.
    */
-  async function resolveMove(artifact: LeanArtifact, number: number): Promise<boolean | null> {
+  async function resolveMove(
+    artifact: LeanArtifact,
+    number: number,
+  ): Promise<LeanArtifact | null | undefined> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+    const current = await Artifact.findOne({ _id: artifact._id }).lean<LeanArtifact>();
+    if (!current || current.currentVersion === number) {
+      return current;
+    }
     const { artifactId } = artifact;
-    const current = await Artifact.findOne({ _id: artifact._id })
-      .select('currentVersion deletingAt')
-      .lean<Pick<IArtifact, 'currentVersion' | 'deletingAt'>>();
-    if (current?.currentVersion === number) {
-      return true;
+    const version = await ArtifactVersion.findOne({ artifactId, number })
+      .select('published')
+      .lean<Pick<IArtifactVersion, 'published'>>();
+    if (version?.published) {
+      return current;
     }
-    if (await ArtifactVersion.exists({ artifactId, number, published: true })) {
-      return true;
-    }
-    const undecided =
-      current && !current.deletingAt && current.currentVersion === artifact.currentVersion;
-    return undecided ? null : false;
+    const undecided = !version || current.currentVersion === artifact.currentVersion;
+    return undecided && !current.deletingAt ? undefined : null;
   }
 
-  /** Makes `number` the live version if the writer's base is still live. */
-  async function movePointer(draft: Draft, number: number): Promise<boolean> {
+  /** Makes `number` the live version if the writer's base is still live; `null` if it is not. */
+  async function movePointer(draft: Draft, number: number): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     const { artifact, title } = draft;
     try {
-      const moved = await Artifact.updateOne(unmoved(artifact), {
-        $set: { currentVersion: number, ...(title !== undefined && { title }) },
-        ...(title !== undefined && { $inc: { revision: 1 } }),
-      });
-      return moved.matchedCount === 1;
+      return await Artifact.findOneAndUpdate(
+        unmoved(artifact),
+        {
+          $set: { currentVersion: number, ...(title !== undefined && { title }) },
+          ...(title !== undefined && { $inc: { revision: 1 } }),
+        },
+        { returnDocument: 'after' },
+      ).lean<LeanArtifact>();
     } catch (error) {
       const outcome = await resolveMove(artifact, number);
-      if (outcome === null) {
+      if (outcome === undefined) {
         throw error;
       }
       return outcome;
     }
   }
 
-  async function commit(draft: Draft): Promise<ArtifactResult<ArtifactSnapshot>> {
-    const { artifact, manifest, user } = draft;
+  async function commit(
+    draft: Draft,
+    limits: ArtifactLimits,
+  ): Promise<ArtifactResult<ArtifactSnapshot>> {
+    const { artifact, manifest, user, label } = draft;
     const { artifactId, currentVersion: base } = artifact;
     const number = await reserveNumber(artifact);
     if (number === null) {
@@ -249,7 +289,7 @@ export function createExhibitPublishMethods(
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
     const files = [...manifest.kept, ...stored].sort((a, b) => (a.path < b.path ? -1 : 1));
     /** The reservation proved the base was live, so recording that is right even if this writer loses. */
-    await Promise.all([
+    const [version] = await Promise.all([
       ArtifactVersion.create({
         artifactId,
         number,
@@ -259,6 +299,7 @@ export function createExhibitPublishMethods(
         totalSize: manifest.totalSize,
         published: false,
         createdBy: { user },
+        ...(label !== undefined && { label }),
       }),
       base > 0 &&
         ArtifactVersion.updateOne(
@@ -267,18 +308,19 @@ export function createExhibitPublishMethods(
         ),
     ]);
 
-    if (!(await movePointer(draft, number))) {
+    const moved = await movePointer(draft, number);
+    if (!moved) {
       await dropVersions({ artifactId, number, published: false });
       return conflict(artifactId);
     }
 
-    const [snapshot] = await Promise.all([
-      reads.getArtifactSnapshot(artifactId, number),
-      dropDead(artifactId, number).catch((error) =>
-        logger.error('[exhibit] Version cleanup failed after publish', getSafeErrorFields(error)),
-      ),
-    ]);
-    return snapshot ? { ok: true, value: snapshot } : { ok: false, error: { code: 'not_found' } };
+    try {
+      await tidy(artifactId, number, limits.versions);
+    } catch (error) {
+      logger.error('[exhibit] Version cleanup failed after publish', getSafeErrorFields(error));
+    }
+    /** Not read back: a later publish may already have pruned this version. */
+    return { ok: true, value: { artifact: moved, version: version.toObject() } };
   }
 
   async function tombstoneArtifact(artifactId: string): Promise<LeanArtifact | null> {
@@ -318,11 +360,10 @@ export function createExhibitPublishMethods(
       ...(description.value && { description: description.value }),
     });
     try {
-      return await commit({
-        artifact: created.toObject(),
-        manifest: manifest.value,
-        user: author,
-      });
+      return await commit(
+        { artifact: created.toObject(), manifest: manifest.value, user: author },
+        limits,
+      );
     } catch (error) {
       await tombstoneArtifact(artifactId).catch((cleanupError) =>
         logger.error('[exhibit] Failed create left a row', getSafeErrorFields(cleanupError)),
@@ -340,10 +381,16 @@ export function createExhibitPublishMethods(
     if (title && !title.ok) {
       return title;
     }
+    const label = input.label === undefined ? undefined : parseLabel(input.label);
+    if (label && !label.ok) {
+      return label;
+    }
+
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
-    const [artifact, source] = await Promise.all([
+    const [artifact, source, labelled] = await Promise.all([
       reads.getArtifact(artifactId),
       ArtifactVersion.findOne({ artifactId, number: from }).lean<LeanArtifactVersion>(),
+      label ? countLabelled(mongoose, { artifactId, currentVersion: baseVersion }) : 0,
     ]);
     if (!artifact) {
       return { ok: false, error: { code: 'not_found' } };
@@ -354,17 +401,24 @@ export function createExhibitPublishMethods(
     if (!source || !(source.published || source.number === baseVersion)) {
       return { ok: false, error: { code: 'version_not_found' } };
     }
+    if (label && labelled >= limits.labelled) {
+      return { ok: false, error: { code: 'too_many_labels' } };
+    }
     const manifest = buildManifest({ kind: artifact.kind, source, files, remove, entry, limits });
     if (!manifest.ok) {
       return manifest;
     }
-    return commit({
-      user,
-      artifact,
-      manifest: manifest.value,
-      title: title?.value,
-      restoredFrom: from === baseVersion ? undefined : from,
-    });
+    return commit(
+      {
+        user,
+        artifact,
+        manifest: manifest.value,
+        label: label?.value,
+        title: title?.value,
+        restoredFrom: from === baseVersion ? undefined : from,
+      },
+      limits,
+    );
   }
 
   return { createArtifact, publishArtifact, tombstoneArtifact };
