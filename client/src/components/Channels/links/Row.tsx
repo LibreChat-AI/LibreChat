@@ -14,7 +14,7 @@ interface RowProps {
   scope?: string;
   confirming: boolean;
   busy: boolean;
-  /** Registers the Disconnect button, so the dialog can move focus to it after a revocation. */
+  /** Registers the Unlink button, so the dialog can move focus to it after a revocation. */
   register: (node: HTMLButtonElement | null) => void;
   onAsk: () => void;
   onCancel: () => void;
@@ -48,6 +48,12 @@ export default function Row({
     when = localize('com_ui_channel_links_expires', { 0: date(link.expiresAtMs) });
   return (
     <li className="flex flex-wrap items-center gap-2">
+      <span
+        aria-hidden="true"
+        className="bg-surface-tertiary text-text-secondary text-2xs flex size-6 shrink-0 items-center justify-center rounded-full font-medium uppercase"
+      >
+        {(link.actorHandle || label).replace(/^[@#]/, '').slice(0, 2)}
+      </span>
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
           {label}
@@ -66,7 +72,7 @@ export default function Row({
         )}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <Status kind={link.state} reason={link.reason} />
+        {link.state !== 'active' && <Status kind={link.state} reason={link.reason} />}
         {link.state !== 'revoked' && (
           <Button
             ref={(node) => {
@@ -74,7 +80,6 @@ export default function Row({
               register(node);
             }}
             variant="outline"
-            size="sm"
             disabled={busy}
             aria-label={localize('com_ui_channel_links_disconnect_named', { 0: name })}
             onClick={onAsk}
