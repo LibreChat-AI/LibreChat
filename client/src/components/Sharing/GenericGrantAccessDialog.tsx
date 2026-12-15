@@ -87,10 +87,10 @@ export default function GenericGrantAccessDialog({
   /** Agent admins keep every principal type whatever their role's sharing scopes say. */
   const canGrant = canEditAgentInsights ? undefined : scopes.canGrant;
   const typeFilter = canEditAgentInsights ? null : scopes.filter;
-  const canManagePrincipals = canEditAgentInsights || scopes.types.length > 0;
+  const canSearch = canEditAgentInsights || scopes.types.length > 0;
 
   /** Nothing grantable at all keeps the dialog closed, as before: it would have nothing to do. */
-  const canUseShareDialog = canManagePrincipals || canSharePublic;
+  const canUseShareDialog = canSearch || canSharePublic;
 
   const {
     config,
@@ -371,6 +371,7 @@ export default function GenericGrantAccessDialog({
     !(isPublic && publicRole === config?.defaultOwnerRoleId) &&
     !allShares.some((share) => !isSelf(share) && isOwner(share));
   const listed = allShares.filter((share) => !(isSelf(share) && isOwner(share) && soleOwner));
+  const showPrincipals = canSearch || listed.length > 0 || (hasChanges && !hasAtLeastOneOwner);
   /** An email shown as the name needs the wider step to stay readable. */
   const wide = listed.some((share) =>
     (share.name?.trim() || share.email?.trim() || '').includes('@'),
@@ -393,9 +394,7 @@ export default function GenericGrantAccessDialog({
         )}
         onOpenAutoFocus={(event) => {
           /** Without the search, start on the switch rather than the first focusable control. */
-          const toggle = canManagePrincipals
-            ? null
-            : document.getElementById('share-everyone-toggle');
+          const toggle = canSearch ? null : document.getElementById('share-everyone-toggle');
           if (toggle) {
             event.preventDefault();
             toggle.focus();
@@ -425,7 +424,7 @@ export default function GenericGrantAccessDialog({
           className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 pb-2"
           aria-busy={isLoadingPermissions}
         >
-          {canManagePrincipals &&
+          {showPrincipals &&
             (isLoadingPermissions ? (
               <div className="space-y-2" aria-live="polite">
                 <span className="sr-only">{localize('com_ui_loading')}</span>
@@ -434,13 +433,15 @@ export default function GenericGrantAccessDialog({
               </div>
             ) : (
               <>
-                <UnifiedPeopleSearch
-                  onAddPeople={handleAddFromSearch}
-                  label={searchPlaceholder}
-                  placeholder={searchPlaceholder}
-                  typeFilter={typeFilter}
-                  excludeIds={allShares.map((s) => s.idOnTheSource)}
-                />
+                {canSearch && (
+                  <UnifiedPeopleSearch
+                    onAddPeople={handleAddFromSearch}
+                    label={searchPlaceholder}
+                    placeholder={searchPlaceholder}
+                    typeFilter={typeFilter}
+                    excludeIds={allShares.map((s) => s.idOnTheSource)}
+                  />
+                )}
                 {!hasAtLeastOneOwner && hasChanges && (
                   <Alert id={ownerErrorId} variant="error">
                     {localize('com_ui_at_least_one_owner_required')}
@@ -473,7 +474,7 @@ export default function GenericGrantAccessDialog({
               onPublicRoleChange={handlePublicRoleChange}
               resourceType={resourceType}
               orgScope={scopes.scoped}
-              className={canManagePrincipals ? 'pt-2' : undefined}
+              className={showPrincipals ? 'pt-2' : undefined}
             />
           )}
         </div>

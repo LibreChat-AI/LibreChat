@@ -250,15 +250,24 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     expect(screen.queryByTestId('public-toggle')).not.toBeInTheDocument();
   });
 
-  it('offers only the everyone toggle, with no notice, when the admin turned people sharing off', () => {
+  it('keeps existing grants visible without search when only everyone sharing is enabled', () => {
     mockUseAuthContext.mockReturnValue({ user: { id: 'me', role: 'USER' } });
-    mockUseResourcePermissionState.mockReturnValue(baseState());
-    mockUseShareScopes.mockReturnValue({ ...allScopes(), types: [], filter: [] as never });
+    const grant = { type: 'group', id: 'group-1', name: 'Team', accessRoleId: 'viewer' };
+    mockUseResourcePermissionState.mockReturnValue(
+      baseState({
+        permissionsData: { principals: [grant], public: true },
+        currentShares: [grant],
+        isPublic: true,
+        currentIsPublic: true,
+      }),
+    );
+    mockUseShareScopes.mockReturnValue({ ...allScopes(), types: [], canGrant: () => false });
 
     renderDialog();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_share_var' }));
 
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.getByText('Team')).toBeInTheDocument();
     expect(screen.getByTestId('public-toggle')).toBeInTheDocument();
     expect(screen.queryByTestId('unified-people-search')).not.toBeInTheDocument();
   });
