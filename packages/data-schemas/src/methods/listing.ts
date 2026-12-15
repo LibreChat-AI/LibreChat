@@ -796,14 +796,12 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
   async function hasRemovedVersionHash(payloadHash: string): Promise<boolean> {
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
     const Listing = mongoose.models.Listing as Model<IListingDocument>;
-    const rows = await ListingVersion.find({ payloadHash }).select('listingId').limit(50).lean();
-    if (rows.length === 0) {
+    /** Every listing that carried the content, however many versions share it: one removed is enough. */
+    const listings = await ListingVersion.distinct('listingId', { payloadHash });
+    if (listings.length === 0) {
       return false;
     }
-    const removed = await Listing.exists({
-      _id: { $in: rows.map((row) => row.listingId) },
-      state: 'removed',
-    });
+    const removed = await Listing.exists({ _id: { $in: listings }, state: 'removed' });
     return removed != null;
   }
 

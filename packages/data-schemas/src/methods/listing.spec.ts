@@ -601,3 +601,24 @@ describe('account erasure', () => {
     });
   });
 });
+
+describe('hasRemovedVersionHash', () => {
+  it('finds a removed listing however many other versions carry the same content', async () => {
+    const live = new Types.ObjectId();
+    const removed = new Types.ObjectId();
+    await mongoose.models.Listing.collection.insertMany([
+      { _id: live, kind: 'prompt', state: 'published' },
+      { _id: removed, kind: 'prompt', state: 'removed' },
+    ]);
+    await mongoose.models.ListingVersion.collection.insertMany([
+      ...Array.from({ length: 60 }, (_, version) => ({
+        listingId: live,
+        version: version + 1,
+        payloadHash: 'shared-content',
+      })),
+      { listingId: removed, version: 1, payloadHash: 'shared-content' },
+    ]);
+
+    expect(await listings.hasRemovedVersionHash('shared-content')).toBe(true);
+  });
+});
