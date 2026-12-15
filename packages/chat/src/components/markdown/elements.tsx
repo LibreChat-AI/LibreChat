@@ -171,13 +171,21 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   // A linked image can render a consent button. Keep that button outside the link
   // so keyboard and assistive technology users get two independent actions.
   const images: React.ReactNode[] = [];
+  const imageLabels: string[] = [];
+  const imageOccurrences = new Map<string, number>();
   const extract = (child: React.ReactNode): React.ReactNode => {
-    if (!React.isValidElement<{ src?: string; children?: React.ReactNode }>(child)) return child;
+    if (!React.isValidElement<{ src?: string; alt?: string; children?: React.ReactNode }>(child))
+      return child;
     if (
       child.type === img &&
       resolveMarkdownImage(child.props.src, base, attachmentsByName).remote
     ) {
-      images.push(child);
+      const alt = child.props.alt?.trim();
+      if (alt) imageLabels.push(alt);
+      const source = JSON.stringify([child.props.src, child.props.alt]);
+      const occurrence = imageOccurrences.get(source) ?? 0;
+      imageOccurrences.set(source, occurrence + 1);
+      images.push(React.cloneElement(child, { key: `${source}:${occurrence}` }));
       return null;
     }
     if (child.props.children == null) return child;
@@ -195,7 +203,9 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   const separateImage = images.length > 0;
   let linkText = children;
   if (separateImage) {
-    linkText = text?.some(hasLabel) ? text : localize('com_ui_open_link');
+    linkText = text?.some(hasLabel)
+      ? text
+      : imageLabels.join(' · ') || localize('com_ui_open_link');
   }
   const wrapLink = (link: React.ReactNode) =>
     separateImage ? (
@@ -382,16 +392,21 @@ type TImageProps = {
   className?: string;
 };
 
-function remoteImageURL(source: string | undefined, base: string): string | undefined {
+function remoteImageURL(source: string | undefined, appMediaBase?: string): string | undefined {
   if (!source) {
     return;
   }
   try {
     const documentURL =
       typeof window === 'undefined' ? 'https://invalid.invalid/' : window.location.href;
-    const host = new URL(base || '/', documentURL);
+    const documentOrigin = new URL(documentURL).origin;
     const url = new URL(source, typeof document === 'undefined' ? documentURL : document.baseURI);
-    if ((url.protocol === 'https:' || url.protocol === 'http:') && url.origin !== host.origin) {
+    const appMediaOrigin = appMediaBase && new URL(appMediaBase, documentURL).origin;
+    if (
+      (url.protocol === 'https:' || url.protocol === 'http:') &&
+      url.origin !== documentOrigin &&
+      url.origin !== appMediaOrigin
+    ) {
       return url.href;
     }
   } catch {
@@ -411,7 +426,7 @@ function resolveMarkdownImage(
   return {
     resolved,
     attachment: attachment as (TFile & TAttachmentMetadata) | undefined,
-    remote: attachment ? undefined : remoteImageURL(resolved, base),
+    remote: attachment ? undefined : remoteImageURL(resolved, resolved !== path ? base : undefined),
   };
 }
 
@@ -439,6 +454,13 @@ export const img: React.ElementType = memo(function MarkdownImage({
     [src, baseURL, attachmentsByName],
   );
   const [allowed, setAllowed] = useState<string>();
+  const restoreFocus = useRef(false);
+  const focusAfterConsent = useCallback((element: HTMLElement | null) => {
+    if (element && restoreFocus.current) {
+      restoreFocus.current = false;
+      element.focus();
+    }
+  }, []);
   const blocked = remote != null && remote !== allowed;
   const image = useProtectedImage(blocked ? undefined : (remote ?? resolved));
   const fixedSrc = image.url;
@@ -492,6 +514,7 @@ export const img: React.ElementType = memo(function MarkdownImage({
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();
+          restoreFocus.current = event.currentTarget === document.activeElement;
           setAllowed(remote);
         }}
       >
@@ -511,6 +534,8 @@ export const img: React.ElementType = memo(function MarkdownImage({
         aria-label={ariaLabel}
         title={title ?? altLabel ?? unavailableText}
         data-testid="markdown-image-fallback"
+        tabIndex={remote ? -1 : undefined}
+        ref={focusAfterConsent}
         className={cn(
           'border-border-light bg-surface-secondary text-text-secondary my-2 inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-2 align-middle text-sm',
           className,
@@ -534,6 +559,8 @@ export const img: React.ElementType = memo(function MarkdownImage({
   return (
     <img
       src={fixedSrc}
+      tabIndex={remote ? -1 : undefined}
+      ref={focusAfterConsent}
       referrerPolicy={remote ? 'no-referrer' : undefined}
       alt={alt}
       title={title}

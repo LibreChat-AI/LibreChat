@@ -328,8 +328,17 @@ describe('markdown images, blocks and tables', () => {
       'href',
       'https://example.com',
     );
+    button.focus();
     fireEvent.click(button);
-    expect(screen.getByRole('img', { name: 'Badge' })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Badge' })).toHaveFocus();
+  });
+
+  it('uses the image description as the label for an image-only link', () => {
+    draw('[![Quarterly report](https://external.example/badge.png)](https://example.com)');
+    expect(screen.getByRole('link', { name: 'Quarterly report' })).toHaveAttribute(
+      'href',
+      'https://example.com',
+    );
   });
 
   it('prompts again when streaming changes the external URL', () => {
