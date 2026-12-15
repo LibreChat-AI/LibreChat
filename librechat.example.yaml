@@ -488,6 +488,9 @@ interface:
   #   mcpPreflightConcurrency: 3
   #   # Maximum wall-clock time for one MCP readiness admission (1000-600000 ms).
   #   mcpPreflightTimeoutMs: 300000
+  #   # Exact operator-owned OBO MCP server names whose owners may authorize a
+  #   # separate offline refresh grant for their schedules. Empty by default.
+  #   oboServers: []
   #   # Require every schedule to be filed under a chat project. Enforced on
   #   # create/update AND at each fire, so turning it on stops (auto-disables)
   #   # schedules that predate it rather than letting their runs land loose.

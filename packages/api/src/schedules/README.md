@@ -20,17 +20,18 @@ Supported authentication is determined by a successful unattended connection:
 - Static server credentials and anonymous servers.
 - Persisted custom user variables, including API keys.
 - Stored MCP OAuth credentials that can connect or refresh without user interaction.
+- A separately authorized offline OBO grant for this schedule and server, when an
+  administrator allows the server through `interface.schedules.oboServers`.
 
 Browser-only credentials, interactive OpenID bearer/OBO sources, missing user
 variables, and OAuth grants needing renewed consent cannot be assumed available.
-An OBO server without a host-owned renewable upstream-token provider reports
-`mcp_configuration_missing` with `detail: 'unattended_auth_required'` (a
-backward-compatible subtype); reconnecting in a browser cannot make it ready.
-The operator must configure a properly authorized unattended provider, or the
-owner must remove the server from the agent. Other servers with missing user
-credentials can be reconnected or configured in an interactive agent chat.
-A browser connection alone does not prove readiness; enabling always reruns
-the unattended check.
+An OBO server without a scheduled grant reports `mcp_configuration_missing` with
+`detail: 'unattended_auth_required'` (a backward-compatible subtype); reconnecting
+in a browser cannot make it ready. The owner can authorize offline OBO access on
+the schedule when an administrator has allowlisted the server, or remove the
+server from the agent. Other servers with missing user credentials can be
+reconnected or configured in an interactive agent chat. A browser connection
+alone does not prove readiness; enabling always reruns the unattended check.
 
 `mcp_reauth_required`, `mcp_configuration_missing`, and `mcp_permission_denied`
 stop a scheduled occurrence and disable the schedule immediately. The permission status tells the owner that an administrator must
@@ -83,6 +84,49 @@ stops the occurrence and suspends it.
 The schedule card shows failed servers and links to the selected agent for recovery.
 A pure pause remains available even when MCP validation fails. This change does not
 re-enable existing schedules automatically or repair credentials on the user's behalf.
+
+## Scheduled OBO grants
+
+`interface.schedules.oboServers` is an optional list of exact, operator-owned OBO
+MCP server names whose owners may authorize offline access. The default is empty,
+so no OBO server is enrollable until an operator lists it. The server must be
+selected by the schedule's root agent (including its reachable graph agents), be
+configured with `obo.scopes`, not be user-sourced, and still pass the OBO trust
+check.
+
+While signed in with a live OpenID session, the owner opens the schedule and
+chooses **Authorize offline** for one listed server. The server returns a redacted
+endpoint/scope preview and a keyed binding over the owner, schedule revision,
+agent, server, exact destination URL and scopes. The browser posts that scopes
+and binding back; the host rechecks them before exchanging the live OpenID
+assertion for a downstream OBO token with `offline_access`. Only the resulting
+downstream refresh grant is stored (encrypted, under the schedule's own Token
+type), never the browser login refresh token. A provider that does not issue a
+refresh token cannot be enrolled.
+
+`GET /api/schedules/:id/obo` lists the schedule's authorizable OBO servers and
+whether each is enrolled. `POST /api/schedules/:id/obo/:server` with
+`{ expectedScopes, expectedBinding }` enrolls it, and
+`DELETE /api/schedules/:id/obo/:server` revokes it. Creating a strict schedule
+whose only unready servers are waiting for this offline authorization creates the
+schedule paused so the owner can authorize it and then enable it; non-strict
+creation keeps its existing behavior and runs without servers that are not ready.
+Deleting a schedule purges its grants. A grant is bound to the current OpenID subject/issuer, tenant, client,
+issuer, token endpoint, exact resolved server URL and scopes; any drift or removal
+from the allowlist fails closed. Each scheduled preflight, execution and resume
+rechecks the owner, schedule, agent, role permissions, allowlist and trusted server
+configuration before using the grant. An expired access token is renewed with the
+provider's refresh-token grant under a cross-replica lease, rotating the stored
+refresh token when the provider returns a new one. A rejected refresh grant is
+deleted so the owner must authorize again; transient provider or store failures
+are retryable.
+
+The scheduled resolver is wired into both the scheduled MCP preflight and the
+agents initializer by default; explicit host-provided resolvers still override
+it. Existing tool consent or execution restrictions still apply to the run: an
+OBO credential grants credential access, not permission to call a tool the
+schedule's grant does not allow. Provider acceptance and live recurring runs
+across expiry still need deployment verification.
 
 ## Which tools an enrolled schedule may call
 

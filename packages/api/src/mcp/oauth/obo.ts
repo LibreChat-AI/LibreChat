@@ -40,15 +40,21 @@ export type OboTokenResolver = (
  *   - throws: refresh was attempted and the IdP rejected it. Caller wraps as
  *     `session_refresh_failed`.
  */
+/** Only the trusted scheduled-grant host can return a downstream token. It is
+ * already scoped to the MCP resource and must never be treated as a login assertion. */
+export type OboProviderTokens = OIDCTokens & { readonly scheduledObo?: true };
+
 export type UpstreamTokenProvider = (options?: {
   forceRefresh?: boolean;
   signal?: AbortSignal;
-}) => Promise<OIDCTokens | null>;
+}) => Promise<OboProviderTokens | null>;
 
 /** Target resolved from server configuration after the OBO trust check. Scopes are not an audience. */
 export interface UpstreamTokenTarget {
   readonly mcpServer: string;
   readonly scopes: string;
+  /** Exact destination used by this connection. Required by the scheduled-grant host. */
+  readonly url?: string;
 }
 
 /** Lazily supplies a renewable upstream-token provider when an OBO server actually needs one. */
@@ -298,7 +304,7 @@ export async function resolveOboToken(
   identityContext?: AuthIdentityContext,
   forceRefresh = false,
 ): Promise<MCPOAuthTokens> {
-  let liveTokens: OIDCTokens | null;
+  let liveTokens: OboProviderTokens | null;
   try {
     liveTokens = await upstreamTokenProvider();
   } catch (error) {
@@ -316,6 +322,25 @@ export async function resolveOboToken(
       retryable,
       error,
     );
+  }
+
+  if (liveTokens?.scheduledObo === true) {
+    const now = Date.now();
+    const expiresAt = liveTokens.expires_at != null ? liveTokens.expires_at * 1000 : 0;
+    const usableUntil = getSkewedTokenExpiresAtMs(expiresAt, now);
+    if (!liveTokens.access_token || usableUntil <= now) {
+      throw new OboTokenResolutionError(
+        'session_refresh_failed',
+        'The scheduled OBO grant did not provide a usable downstream token.',
+        true,
+      );
+    }
+    return {
+      access_token: liveTokens.access_token,
+      token_type: 'Bearer',
+      obtained_at: now,
+      expires_at: usableUntil,
+    };
   }
 
   const tokenInfo = buildUpstreamTokenInfo(user, liveTokens);

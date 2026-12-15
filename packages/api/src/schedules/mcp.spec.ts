@@ -96,6 +96,8 @@ function setup(tools = ['search_mcp_docs']) {
         signal?: AbortSignal;
         deadlineMs?: number;
         scheduleId?: string;
+        stage?: 'activation' | 'invoke' | 'resume';
+        manual?: boolean;
       },
     ) => preflight(agentId, user, { concurrency: 3, ...options }),
   };
@@ -182,6 +184,42 @@ it('reports missing unattended OBO credentials without offering a browser reconn
         invocationMode: 'delegated',
       },
       target: { mcpServer: 'docs', scopes: 'api://mcp/.default' },
+    },
+  );
+});
+
+it('forwards the exact destination, activation stage and trusted manual provenance', async () => {
+  const { check, deps } = setup();
+  deps.resolveUpstreamTokenProvider = jest.fn(async () =>
+    jest.fn(async () => ({ access_token: 'token' })),
+  );
+  const connect = deps.connect;
+  deps.connect = jest.fn(async (options) => {
+    await options.upstreamTokenProviderResolver?.({
+      target: { mcpServer: 'docs', scopes: 'api://mcp/.default', url: server.url },
+    });
+    return connect(options);
+  });
+
+  await check('agent', principal, {
+    scheduleId: 'schedule',
+    stage: 'activation',
+    manual: true,
+  });
+
+  expect(deps.resolveUpstreamTokenProvider).toHaveBeenCalledWith(
+    expect.objectContaining({ id: 'owner' }),
+    {
+      signal: undefined,
+      context: {
+        scheduleId: 'schedule',
+        ownerId: 'owner',
+        agentId: 'agent',
+        invocationMode: 'delegated',
+      },
+      target: { mcpServer: 'docs', scopes: 'api://mcp/.default', url: server.url },
+      stage: 'activation',
+      manual: true,
     },
   );
 });

@@ -87,7 +87,13 @@ const handlers = createSchedulesHandlers({
   // Quiesce-then-erase delete: stops new claims, settles provably job-less runs
   // synchronously, aborts live ones, and reports honestly (see ScheduleDeleteResult);
   // a delivered abort erases on the generation's own outcome write, in any topology.
-  deleteSchedule: deleteScheduleForOwner,
+  deleteSchedule: async (id, userId) => {
+    const result = await deleteScheduleForOwner(id, userId);
+    if (result !== 'not_found') {
+      await require('~/server/services/Schedules/obo').purgeSchedule(userId, id);
+    }
+    return result;
+  },
   // Durable account-deletion barrier. A one-shot disable scan cannot close the
   // create race, so every scheduling WRITE consults the user-level flag instead.
   isUserDeleting,
@@ -110,6 +116,12 @@ router.post('/mcp-consent/offer', checkSchedulesCreate, consentHost.handlers.dra
 router.get('/:id/mcp-consent', checkSchedulesAccess, consentHost.handlers.get);
 router.post('/:id/mcp-consent', checkSchedulesCreate, consentHost.handlers.confirm);
 router.delete('/:id/mcp-consent', checkSchedulesCreate, consentHost.handlers.revoke);
+const scheduledOboHandler = (method) => (req, res, next) => {
+  Promise.resolve(require('~/server/services/Schedules/obo')[method](req, res)).catch(next);
+};
+router.get('/:id/obo', checkSchedulesAccess, scheduledOboHandler('describeFromRequest'));
+router.post('/:id/obo/:server', checkSchedulesCreate, scheduledOboHandler('enrollFromRequest'));
+router.delete('/:id/obo/:server', checkSchedulesCreate, scheduledOboHandler('revokeFromRequest'));
 
 router.get('/', checkSchedulesAccess, handlers.listSchedules);
 router.get('/runs', checkSchedulesAccess, handlers.listRunHistory);

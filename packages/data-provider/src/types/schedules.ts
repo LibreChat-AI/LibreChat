@@ -271,6 +271,24 @@ export type TSchedulesResponse = {
   limits: TScheduleLimits;
 };
 
+/** A server the owner may authorize for unattended OBO access, with a keyed preview binding. */
+export type TScheduledOboTarget = {
+  server: string;
+  url: string;
+  scopes: string;
+  binding: string;
+  enrolled: boolean;
+};
+
+export type TScheduledOboTargetsResponse = {
+  targets: TScheduledOboTarget[];
+};
+
+export type TAuthorizeScheduledObo = {
+  expectedScopes: string;
+  expectedBinding: string;
+};
+
 export type TScheduleRunNowResponse = {
   scheduleId: string;
   conversationId: string;

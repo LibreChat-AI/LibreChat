@@ -23,13 +23,21 @@ export interface ScheduledTokenIdentity {
   readonly openidIssuer?: string;
 }
 
+export type ScheduledResolutionStage = 'activation' | 'invoke' | 'resume';
+
+export interface HostUpstreamTokenResolutionOptions {
+  signal?: AbortSignal;
+  context?: ScheduledTokenContext;
+  target?: UpstreamTokenTarget;
+  /** Trusted execution stage; activation may read a grant while the schedule is still paused. */
+  stage?: ScheduledResolutionStage;
+  /** Trusted host provenance for a manual run or resume, never a request-body field. */
+  manual?: boolean;
+}
+
 export type HostUpstreamTokenProviderResolver = (
   user: ScheduledTokenIdentity,
-  options: {
-    signal?: AbortSignal;
-    context?: ScheduledTokenContext;
-    target?: UpstreamTokenTarget;
-  },
+  options: HostUpstreamTokenResolutionOptions,
 ) => ReturnType<UpstreamTokenProviderResolver>;
 
 /** Bind a credential lookup to the trusted principal and owning run's cancellation. */
@@ -38,14 +46,16 @@ export function bindUpstreamTokenProviderResolver(
   resolve: HostUpstreamTokenProviderResolver | undefined,
   signal?: AbortSignal,
   context?: ScheduledTokenContext,
+  resolution?: { stage?: ScheduledResolutionStage; manual?: boolean },
 ): UpstreamTokenProviderResolver | undefined {
   if (!resolve) return undefined;
   const capturedContext = context && Object.freeze({ ...context });
+  const capturedResolution = resolution && Object.freeze({ ...resolution });
   const pending = new Map<string, Promise<UpstreamTokenProvider | undefined>>();
   return (options) => {
     signal?.throwIfAborted();
     const target = options?.target && Object.freeze({ ...options.target });
-    const key = JSON.stringify([target?.mcpServer, target?.scopes]);
+    const key = JSON.stringify([target?.mcpServer, target?.scopes, target?.url]);
     const cached = pending.get(key);
     if (cached) return cached;
     const lookup = Promise.resolve()
@@ -55,6 +65,10 @@ export function bindUpstreamTokenProviderResolver(
           signal,
           ...(capturedContext ? { context: capturedContext } : {}),
           ...(target ? { target } : {}),
+          ...(capturedResolution?.stage && capturedResolution.stage !== 'invoke'
+            ? { stage: capturedResolution.stage }
+            : {}),
+          ...(capturedResolution?.manual === true ? { manual: true } : {}),
         });
       })
       .then((provider) => {
@@ -77,11 +91,20 @@ export function createScheduleUpstreamTokenProviderResolver(
   executionContext?: ExecutionContext,
 ): UpstreamTokenProviderResolver | undefined {
   if (!isScheduleFireRequest(req)) return undefined;
+  const scheduledContext = toScheduledTokenContext(executionContext);
+  const triggerSource =
+    executionContext?.source.type === 'trigger' ? executionContext.source : undefined;
   return bindUpstreamTokenProviderResolver(
     req.user,
     resolve,
     signal,
-    toScheduledTokenContext(executionContext),
+    scheduledContext,
+    scheduledContext
+      ? {
+          stage: triggerSource?.resumed === true ? 'resume' : 'invoke',
+          manual: req._isManualScheduledFire === true || triggerSource?.manual === true,
+        }
+      : undefined,
   );
 }
 
@@ -96,7 +119,7 @@ interface ScheduleMCPDeps extends PreflightDeps {
  */
 export function createScheduleMCPPreflight(deps: ScheduleMCPDeps): ScheduleMCPPreflight {
   const preflight = createPreflight<ScheduledMCPIdentity>(deps, {
-    tokens: (user, identity, signal) =>
+    tokens: (user, identity, signal, stage, options) =>
       bindUpstreamTokenProviderResolver(
         user,
         deps.resolveUpstreamTokenProvider,
@@ -108,6 +131,7 @@ export function createScheduleMCPPreflight(deps: ScheduleMCPDeps): ScheduleMCPPr
           agentId: identity.agentId,
           invocationMode: identity.invocationMode,
         },
+        { stage, manual: options?.manual === true },
       ),
     attach: (context, identity, stage, signal, options) =>
       attachScheduledMCPBearer(context, identity, deps.scheduledBearerHost, stage, signal, options),

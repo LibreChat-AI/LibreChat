@@ -18,6 +18,7 @@ import useScheduleActions from './actions';
 import useScheduleView from './view';
 import useScheduleForm from './form';
 import { FORM_ID } from './values';
+import OfflineObo from './OfflineObo';
 import Overview from './Overview';
 import Timing from './Timing';
 import Fields from './Fields';
@@ -271,15 +272,18 @@ function ScheduleEditor({
                 <Timing f={f} />
                 <Tools f={f} />
                 {current != null && !isNew && (
-                  <Overview
-                    schedule={current}
-                    canWrite={canWrite}
-                    saving={f.isLoading}
-                    nextRun={view.nextRun}
-                    rowState={view.rowState}
-                    agentNames={agentNames}
-                    actions={actions}
-                  />
+                  <>
+                    <OfflineObo scheduleId={current.id} canWrite={canWrite} />
+                    <Overview
+                      schedule={current}
+                      canWrite={canWrite}
+                      saving={f.isLoading}
+                      nextRun={view.nextRun}
+                      rowState={view.rowState}
+                      agentNames={agentNames}
+                      actions={actions}
+                    />
+                  </>
                 )}
               </div>
             </div>

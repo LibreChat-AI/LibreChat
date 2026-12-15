@@ -17,6 +17,7 @@ export * from './reference';
 export * from './issuance';
 export * from './types';
 export * from './mcp';
+export * from './obo';
 
 export * from './authorization/host';
 

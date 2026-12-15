@@ -22,6 +22,7 @@ export interface TokenCreateData {
   token: string;
   expiresIn: number;
   metadata?: Record<string, unknown> | Map<string, unknown>;
+  tenantId?: string;
 }
 
 export interface TokenQuery {
