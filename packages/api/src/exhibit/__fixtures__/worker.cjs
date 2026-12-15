@@ -1,11 +1,12 @@
-const { parentPort } = require('node:worker_threads');
-
-parentPort.on('message', ({ files: [{ path }] }) => {
+process.on('message', ({ files: [{ path }] }) => {
   if (path === 'wait') return;
+  if (path === 'loop') for (;;);
   if (path === 'crash') throw new Error('PRIVATE-WORKER-DIAGNOSTIC');
   if (path === 'memory') {
+    /** Large pieces on purpose: on a thread they ended the whole server. */
     const held = [];
     for (;;) held.push(new Array(10_000).fill(path));
   }
-  parentPort.postMessage({ ok: true, files: [], unchecked: [] });
+  const unchecked = path === 'env' ? Object.keys(process.env) : [];
+  process.send({ ok: true, files: [], unchecked });
 });

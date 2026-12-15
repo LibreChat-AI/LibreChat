@@ -1,4 +1,3 @@
-import v8 from 'node:v8';
 import path from 'node:path';
 import type { DraftChecker } from './checker';
 import type { DraftJob } from './draft';
@@ -17,48 +16,53 @@ const file = (name: string, content = ''): DraftJob => job({ files: [{ path: nam
 const passed = { ok: true, files: [], unchecked: [] };
 const refused = (code: string): object => ({ ok: false, error: { code } });
 
-const heapFlag = '--max-old-space-size';
-/** The heap size this process was started with, or V8's value for none. */
-const heapSize =
-  [process.env.NODE_OPTIONS, ...process.execArgv]
-    .join(' ')
-    .match(/--max[-_]old[-_]space[-_]size=(\d+)/)?.[1] ?? '0';
+/** Longer than a test may take, so that only what the test is about can end a call. */
+const patient = { timeoutMs: 60_000 };
 
 describe('createDraftChecker', () => {
   let checker: DraftChecker;
   afterEach(() => checker.close());
 
   it('ends a call that takes too long, then serves the next one', async () => {
-    checker = createDraftChecker(fixture, { timeoutMs: 2000 });
-    await expect(checker.run(file('wait'))).resolves.toEqual(refused('check_timeout'));
+    checker = createDraftChecker(fixture, { timeoutMs: 4000 });
+    await expect(checker.run(file('loop'))).resolves.toEqual(refused('check_failed'));
     await expect(checker.run(file('go'))).resolves.toEqual(passed);
   });
 
   it('answers busy at the limit and frees the place afterwards', async () => {
-    checker = createDraftChecker(fixture, { timeoutMs: 2000, maxConcurrent: 1 });
-    const first = checker.run(file('wait'));
+    checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 1 });
+    const controller = new AbortController();
+    const first = checker.run(file('wait'), controller.signal);
     await expect(checker.run(file('go'))).resolves.toEqual(refused('busy'));
-    await first;
+    controller.abort();
+    await expect(first).rejects.toThrow('cancelled');
     await expect(checker.run(file('go'))).resolves.toEqual(passed);
   });
 
-  /**
-   * V8 lets the process's `--max-old-space-size` replace a worker's own heap limit. CI sets it to
-   * 6 GB, and filling that raced the time limit. Without the flag the checker's own limit applies.
-   */
-  describe('without a heap size set for the process', () => {
-    beforeEach(() => v8.setFlagsFromString(`${heapFlag}=0`));
-    afterEach(() => v8.setFlagsFromString(`${heapFlag}=${heapSize}`));
+  it('survives a call that runs out of memory', async () => {
+    checker = createDraftChecker(fixture, { ...patient, heapMb: 32 });
+    await expect(checker.run(file('memory'))).resolves.toEqual(refused('check_failed'));
+    await expect(checker.run(file('go'))).resolves.toEqual(passed);
+  });
 
-    it('reports running out of memory', async () => {
-      checker = createDraftChecker(fixture, { timeoutMs: 14_000 });
-      await expect(checker.run(file('memory'))).resolves.toEqual(refused('check_failed'));
-      await expect(checker.run(file('go'))).resolves.toEqual(passed);
+  it('hands over none of its environment', async () => {
+    process.env.CHECKER_SECRET = 'secret';
+    checker = createDraftChecker(fixture, patient);
+    const result = await checker.run(file('env'));
+    delete process.env.CHECKER_SECRET;
+    expect(result).toMatchObject({
+      ok: true,
+      unchecked: expect.not.arrayContaining(['CHECKER_SECRET']),
     });
   });
 
-  it('rejects when the thread crashes, without its message', async () => {
-    checker = createDraftChecker(fixture);
+  it('rejects when the worker cannot be started', async () => {
+    checker = createDraftChecker(path.join(__dirname, 'missing.cjs'), patient);
+    await expect(checker.run(file('go'))).rejects.toThrow('stopped unexpectedly');
+  });
+
+  it('rejects when the process crashes, without its message', async () => {
+    checker = createDraftChecker(fixture, patient);
     await expect(checker.run(file('crash'))).rejects.toThrow(
       /^The artifact check stopped unexpectedly$/,
     );
@@ -66,7 +70,7 @@ describe('createDraftChecker', () => {
   });
 
   it('stops when the run is cancelled', async () => {
-    checker = createDraftChecker(fixture, { maxConcurrent: 1 });
+    checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 1 });
     const controller = new AbortController();
     const running = checker.run(file('wait'), controller.signal);
     controller.abort();
@@ -83,7 +87,7 @@ describe('createDraftChecker', () => {
 
   describe('with the built worker', () => {
     beforeEach(() => {
-      checker = createDraftChecker(draftWorkerPath(), { timeoutMs: 10_000 });
+      checker = createDraftChecker(draftWorkerPath(), patient);
     });
 
     it('returns edited and new files together', async () => {
@@ -104,6 +108,21 @@ describe('createDraftChecker', () => {
         ok: false,
         error: { code: 'syntax_error', errors: [{ path: 'a.js', line: 1, column: 4 }] },
       });
+    });
+
+    /** Within every limit on size and number of edits, and more than the memory of one call. */
+    it('survives the largest edit it can be asked for', async () => {
+      const text = `${'x(1);\r\n'.repeat(299_000)}END`;
+      const sources = new Map(Array.from({ length: 10 }, (_, i) => [`${i}.txt`, text]));
+      const edits = Array.from(sources.keys(), (path) => ({
+        path,
+        old_text: 'END',
+        new_text: 'DONE',
+      }));
+      checker = createDraftChecker(draftWorkerPath(), { ...patient, heapMb: 48 });
+      await expect(checker.run(job({ edits, sources }))).resolves.toEqual(refused('check_failed'));
+      const small = { edits: edits.slice(0, 1), sources: new Map([['0.txt', 'END']]) };
+      await expect(checker.run(job(small))).resolves.toMatchObject({ ok: true });
     });
 
     it('keeps the main thread free while it works', async () => {
