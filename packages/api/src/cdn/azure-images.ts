@@ -8,6 +8,7 @@ import { stripAzureBlobURL } from './azure-url';
 type Container = {
   getBlobClient: (name: string) => {
     url: string;
+    getProperties: () => Promise<{ contentLength?: number }>;
     download: () => Promise<{ readableStreamBody?: NodeJS.ReadableStream }>;
   };
 };
@@ -91,16 +92,28 @@ export function createAzureImageHandler({ env, getContainer }: AzureImageDeps): 
       return next();
     }
     try {
-      const container = await getContainer();
-      const body = (await container?.getBlobClient(`images/${owner}/${file}`).download())
-        ?.readableStreamBody;
+      const blob = (await getContainer())?.getBlobClient(`images/${owner}/${file}`);
+      const setHeaders = () => {
+        res.setHeader('Content-Type', type);
+        res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('Vary', 'Cookie');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      };
+      /* A HEAD answer carries no body, so it asks for the blob's properties and reads none of it. */
+      if (blob && req.method === 'HEAD') {
+        const { contentLength } = await blob.getProperties();
+        setHeaders();
+        if (contentLength != null) {
+          res.setHeader('Content-Length', contentLength);
+        }
+        res.end();
+        return;
+      }
+      const body = (await blob?.download())?.readableStreamBody;
       if (!body) {
         return next();
       }
-      res.setHeader('Content-Type', type);
-      res.setHeader('Cache-Control', 'private, no-store');
-      res.setHeader('Vary', 'Cookie');
-      res.setHeader('X-Content-Type-Options', 'nosniff');
+      setHeaders();
       pipeline(body, res, (error) => {
         if (error && !res.writableFinished) {
           logger.warn('[azureImages] Image stream ended early', getSafeErrorMetadata(error));

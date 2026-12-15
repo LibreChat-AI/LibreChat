@@ -30,19 +30,27 @@ const root = mkdtempSync(join(tmpdir(), 'azure-images-'));
 mkdirSync(join(root, OWNER_ID));
 writeFileSync(join(root, OWNER_ID, LOCAL), LOCAL_BYTES);
 
-const download = jest.fn(async (name: string) => {
+function requireBlob(name: string) {
   if (name.endsWith('outage.png') || name.endsWith(LOCAL)) {
     throw Object.assign(new Error('ServiceUnavailable'), { statusCode: 503 });
   }
   if (!blobs.has(name)) {
     throw Object.assign(new Error('BlobNotFound'), { statusCode: 404 });
   }
+}
+const download = jest.fn(async (name: string) => {
+  requireBlob(name);
   return { readableStreamBody: Readable.from([BYTES]) };
+});
+const getProperties = jest.fn(async (name: string) => {
+  requireBlob(name);
+  return { contentLength: BYTES.length };
 });
 const getBlobClient = (name: string) => ({
   /** The SDK URL of a client built from a SAS connection string carries the account SAS. */
   url: `${BASE}/${name.split('/').map(encodeURIComponent).join('/')}?sv=1&sig=x`,
   download: () => download(name),
+  getProperties: () => getProperties(name),
 });
 
 function signUser(id: string): string {
@@ -114,6 +122,22 @@ describe('Azure private image reads', () => {
     expect(response.headers['cache-control']).toBe('private, no-store');
     expect(response.headers['x-content-type-options']).toBe('nosniff');
     expect(download).toHaveBeenCalledWith(`images/${OWNER_ID}/${IMAGE}`);
+  });
+
+  it('answers HEAD with the headers of the image and without downloading it', async () => {
+    const app = createApp(privateSas);
+    const cookie = `refreshToken=${signUser(OWNER_ID)}`;
+    const response = await request(app).head(path).set('Cookie', cookie).expect(200);
+
+    expect(response.headers['content-type']).toBe('image/webp');
+    expect(response.headers['content-length']).toBe(String(BYTES.length));
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(response.headers['vary']).toContain('Cookie');
+    expect(getProperties).toHaveBeenCalledWith(`images/${OWNER_ID}/${IMAGE}`);
+
+    await request(app).head(`/images/${OWNER_ID}/missing.png`).set('Cookie', cookie).expect(404);
+    await request(app).head(`/images/${OWNER_ID}/outage.png`).set('Cookie', cookie).expect(502);
+    expect(download).not.toHaveBeenCalled();
   });
 
   it('refuses another user and an anonymous request without reading the blob', async () => {
