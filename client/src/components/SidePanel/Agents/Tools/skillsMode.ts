@@ -4,7 +4,7 @@ import { SkillsScope, resolveAgentSkillsScope } from 'librechat-data-provider';
 import type { AgentForm } from '~/common';
 
 /**
- * The agent's skills mode and authoring flag, read and written as one setting.
+ * The agent's skills mode, read and written as one setting.
  *
  * Legacy agents persist no explicit scope; the shared resolver maps their enabled +
  * allowlist shape onto one of the three modes. Two shapes are reconciled with what is
@@ -63,10 +63,5 @@ export function useSkillsMode() {
     [mode, setValue],
   );
 
-  const setAuthoring = useCallback(
-    (on: boolean) => setValue('skill_authoring_enabled', on, { shouldDirty: true }),
-    [setValue],
-  );
-
-  return { mode, setMode, authoring, setAuthoring };
+  return { mode, setMode };
 }
