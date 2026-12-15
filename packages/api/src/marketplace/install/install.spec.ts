@@ -3562,6 +3562,71 @@ describe('marketplace agent install', () => {
     expect(row?.activatedBy).not.toContain(installed.body.targetId);
   });
 
+  it('gives back the skill claims of an update left waiting on a dependency', async () => {
+    const shared = await seedSkill('shared-skill');
+    const busy = await seedSkill('busy-skill');
+    const agent = (skills: string[]) => ({
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+      skills: skills.map((listingId) => ({ listingId, minVersion: 1 })),
+    });
+    const holder = await seedListing('agent', 'holder', agent([shared]), {
+      requires: [{ listingId: shared, minVersion: 1 }],
+    });
+    await post(`/listings/${holder}/install`, { idempotencyKey: 'k-holder' }).expect(200);
+    const id = await seedListing('agent', 'helper', agent([]));
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-helper' });
+    await nextVersion(id, agent([shared, busy]));
+    const key = installLockKey({ id: VIEWER.toString(), tenantId: TENANT }, busy);
+    const held = await lock.acquire(key, 60_000);
+
+    await post(`/listings/${id}/install/update`);
+    await lock.release(key, held!);
+
+    const row = await mongoose.models.Install.findOne({ listingId: shared }).lean<{
+      activatedBy?: string[];
+    }>();
+    expect(row?.activatedBy).not.toContain(installed.body.targetId);
+  });
+
+  it('releases a skill an interrupted install claimed once it finishes at a version without it', async () => {
+    const skill = await seedSkill();
+    const payload = (skills: string[]) => ({
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+      skills: skills.map((listingId) => ({ listingId, minVersion: 1 })),
+    });
+    const id = await seedListing('agent', 'helper', payload([skill]), {
+      requires: [{ listingId: skill, minVersion: 1 }],
+    });
+    /** The skill is switched on, then the install stops before its row turns active. */
+    const mark = methods.markInstallsDirty;
+    const spy = jest.spyOn(methods, 'markInstallsDirty').mockImplementation(async (listingId) => {
+      if (listingId.toString() === id) {
+        throw new Error('stopped');
+      }
+      return mark(listingId);
+    });
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-stop' });
+    spy.mockRestore();
+    await nextVersion(id, payload([]));
+
+    const finished = await post(`/listings/${id}/install`, { idempotencyKey: 'k-stop' });
+
+    expect(finished.body).toMatchObject({ installed: true, state: 'active' });
+    const row = await mongoose.models.Install.findOne({ listingId: skill }).lean<{
+      targetId: Types.ObjectId;
+      activatedBy?: string[];
+    }>();
+    expect(row?.activatedBy ?? []).not.toContain(finished.body.targetId);
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[row!.targetId.toString()]).toBe(false);
+  });
+
   it('an update unbinds the skills of a dependency the new version drops', async () => {
     const skill = await seedSkill();
     const base = {

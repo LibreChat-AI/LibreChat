@@ -663,14 +663,21 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
         await deps.deleteActions({ agentId: existing.id });
         const bare = { ...existing, actions: [], tools: (existing.tools ?? []).filter(notAction) };
         const outcome = await refresh(context, bare, payload.actions, resolved, true);
-        return outcome.ok && !(await activate(context, { ...resolved, skills: resolved.fresh }))
-          ? { ok: false, code: ListingErrorCodes.LIMIT_REACHED }
-          : outcome;
+        if (!outcome.ok) {
+          return outcome;
+        }
+        if (!(await activate(context, { ...resolved, skills: resolved.fresh }))) {
+          return { ok: false, code: ListingErrorCodes.LIMIT_REACHED };
+        }
+        /** An earlier attempt may have claimed skills a newer version dropped; they go now. */
+        await releaseOutside(context, resolved.skills);
+        return outcome;
       }
       await writeActions(context, copy, payload, user.id);
       if (!(await activate(context, { ...resolved, skills: resolved.fresh }))) {
         return { ok: false, code: ListingErrorCodes.LIMIT_REACHED };
       }
+      await releaseOutside(context, resolved.skills);
       return { ok: true, needsAuth: resolved.needsAuth || needsCredentials(payload) };
     },
     /**
@@ -771,7 +778,16 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       if (actionsBlocked(req, incoming)) {
         return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
       }
-      const resolved = await resolve(context);
+      let resolved: Resolved;
+      try {
+        resolved = await resolve(context);
+      } catch (error) {
+        /** An update left waiting on a dependency gives back what it claimed; the retry claims again. */
+        if (error instanceof InstallPendingError) {
+          await releaseOutside(context, copy.skills ?? []);
+        }
+        throw error;
+      }
       /** A dependency moved past what the user reviewed: they review again rather than get another version. */
       if (resolved.changed) {
         /** Claims this refused update made go back; the copy keeps what it already binds. */
