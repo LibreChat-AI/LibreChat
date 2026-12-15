@@ -6,20 +6,12 @@ const { isEnabled, keyvMongo, removePorts, getBanIp } = require('@librechat/api'
 const { getLogStores } = require('~/cache');
 const { isOAuthNavigation, redirectOAuthFailure } = require('./oauthNavigation');
 const denyRequest = require('./denyRequest');
-const { findUser } = require('~/models');
 
-const banCache = new Keyv({ store: keyvMongo, namespace: ViolationTypes.BAN, ttl: 0 });
+// Discard cache entries created before bans were bound to their own identities.
+const banCache = new Keyv({ store: keyvMongo, namespace: 'ban-cache-v2', ttl: 0 });
 const message = 'Your account has been temporarily banned due to violations of our service.';
 const AGENT_CHAT_PATH = '/api/agents/chat';
 const AGENT_CHAT_POST_CONTROL_ROUTES = new Set(['abort', 'steer']);
-
-/** @returns {string} Cache key for ban lookups, prefixed for Redis or raw for MongoDB */
-const getBanCacheKey = (prefix, value, useRedis) => {
-  if (!value) {
-    return '';
-  }
-  return useRedis ? `ban_cache:${prefix}:${value}` : value;
-};
 
 /** Returns whether this request starts or resumes an interactive agent chat turn. */
 const isInteractiveAgentChatRequest = (req) => {
@@ -89,20 +81,15 @@ const checkBan = async (req, res, next = () => {}) => {
 
     req.ip = removePorts(req);
     const banIp = getBanIp(req);
-    let userId = req.user?.id ?? req.user?._id?.toString() ?? null;
-
-    if (!userId && req?.body?.email) {
-      const user = await findUser({ email: req.body.email }, '_id');
-      userId = user?._id ? user._id.toString() : userId;
-    }
+    // Account bans are checked only after the request has established that identity.
+    const userId = req.user?.id ?? req.user?._id?.toString() ?? null;
 
     if (!userId && !banIp) {
       return next();
     }
 
-    const useRedis = isEnabled(process.env.USE_REDIS);
-    const ipKey = getBanCacheKey('ip', banIp, useRedis);
-    const userKey = getBanCacheKey('user', userId, useRedis);
+    const ipKey = banIp ? `ip:${banIp}` : null;
+    const userKey = userId ? `user:${userId}` : null;
 
     const [cachedIPBan, cachedUserBan] = await Promise.all([
       ipKey ? banCache.get(ipKey) : undefined,
@@ -126,38 +113,33 @@ const checkBan = async (req, res, next = () => {}) => {
       userId ? banLogs.get(userId) : undefined,
     ]);
 
-    const banData = ipBan || userBan;
-
-    if (!banData) {
-      return next();
-    }
-
-    const expiresAt = Number(banData.expiresAt);
-    if (!banData.expiresAt || isNaN(expiresAt)) {
-      req.banned = true;
-      return await banResponse(req, res);
-    }
-
-    const timeLeft = expiresAt - Date.now();
-
-    if (timeLeft <= 0) {
-      const cleanups = [];
-      if (ipBan) {
-        cleanups.push(banLogs.delete(banIp));
-      }
-      if (userBan) {
-        cleanups.push(banLogs.delete(userId));
-      }
-      await Promise.all(cleanups);
-      return next();
-    }
-
+    const now = Date.now();
     const cacheWrites = [];
-    if (ipKey) {
-      cacheWrites.push(banCache.set(ipKey, banData, timeLeft));
+    const expired = [];
+    let banned = false;
+    for (const [record, cacheKey, logKey] of [
+      [ipBan, ipKey, banIp],
+      [userBan, userKey, userId],
+    ]) {
+      if (!record) {
+        continue;
+      }
+      const expiresAt = Number(record.expiresAt);
+      if (!record.expiresAt || !Number.isFinite(expiresAt)) {
+        banned = true;
+        continue;
+      }
+      const remaining = expiresAt - now;
+      if (remaining <= 0) {
+        expired.push(banLogs.delete(logKey));
+        continue;
+      }
+      banned = true;
+      cacheWrites.push(banCache.set(cacheKey, record, remaining));
     }
-    if (userKey) {
-      cacheWrites.push(banCache.set(userKey, banData, timeLeft));
+    await Promise.all(expired);
+    if (!banned) {
+      return next();
     }
     await Promise.all(cacheWrites).catch((err) =>
       logger.warn('[checkBan] Failed to write ban cache:', err),

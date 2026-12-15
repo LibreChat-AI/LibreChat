@@ -176,6 +176,7 @@ router.post(
   middleware.validateEmailLogin,
   loginAuth,
   tenantContextMiddleware,
+  middleware.checkBan,
   requireAdminAccess,
   setBalanceConfig,
   loginController,

@@ -89,6 +89,7 @@ router.post(
   middleware.checkBan,
   middleware.validateEmailLogin,
   ldapAuth ? middleware.requireLdapAuth : middleware.requireLocalAuth,
+  middleware.checkBan,
   setBalanceConfig,
   loginController,
 );
@@ -224,6 +225,7 @@ router.post(
   middleware.passkeyLimiter,
   middleware.checkBan,
   authenticatePasskey,
+  middleware.checkBan,
   setBalanceConfig,
   loginController,
 );
