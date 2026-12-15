@@ -4,6 +4,7 @@ import { ErrorTypes, SystemRoles } from 'librechat-data-provider';
 import { getTenantId, tenantStorage, createMethods, createModels } from '@librechat/data-schemas';
 import type { IUser, AppConfig, UserRecord } from '@librechat/data-schemas';
 import type { LoginUserResolution } from './provision';
+import { createLocalRegistration } from './registration';
 import { withBootstrapRole } from './bootstrap';
 import { provisionSocialUser } from './social';
 import { createUserOnce } from './provision';
@@ -491,6 +492,61 @@ describe('provisionLdapUser', () => {
         role: SystemRoles.ADMIN,
       }),
     );
+  });
+});
+
+describe('createLocalRegistration', () => {
+  type Registration = Parameters<typeof createLocalRegistration>[0];
+
+  const register = (name: string, verifyEmail: Registration['verifyEmail']) =>
+    createLocalRegistration({
+      validate: () => ({
+        success: true,
+        data: { email: `${name}@example.com`, password: 'password', name, username: name },
+      }),
+      formatIssues: () => '',
+      tenant: getTenantId,
+      getPreAuthConfig: getAppConfig,
+      getRoleConfig: getAppConfig,
+      isAllowedDomain: () => true,
+      find: (email) => methods.findUser({ email }, 'email _id'),
+      count: methods.countUsersForBootstrap,
+      lock: methods.withUserBootstrapLock,
+      hash: async (secret) => secret,
+      disableTTL: () => false,
+      create: ({ avatar, ...user }) => User.create({ ...user, avatar: avatar ?? undefined }),
+      emailEnabled: () => true,
+      verifyEmail,
+      markVerified: async () => undefined,
+      remove: (id) => methods.deleteUserById(id.toString()),
+      logger: { error: jest.fn(), info: jest.fn(), warn: jest.fn() },
+      domainMessage: 'domain',
+      verificationMessage: 'verify',
+    })({});
+  const failMail = () => Promise.reject(new Error('smtp down'));
+  const accounts = () =>
+    User.find().sort({ email: 1 }).select('-_id email role emailVerified').lean();
+
+  it('keeps the first administrator when its mail fails after another user has joined', async () => {
+    const first = await register('admin', async () => {
+      await register('member', async () => undefined);
+      throw new Error('smtp down');
+    });
+
+    expect(first).toEqual({ status: 200, message: 'verify', userCreated: true });
+    expect(await accounts()).toEqual([
+      { email: 'admin@example.com', role: SystemRoles.ADMIN, emailVerified: false },
+      { email: 'member@example.com', role: SystemRoles.USER, emailVerified: false },
+    ]);
+  });
+
+  it('removes a later account whose verification mail fails', async () => {
+    await register('admin', async () => undefined);
+
+    const second = await register('member', failMail);
+
+    expect(second).toEqual({ status: 500, message: 'Something went wrong' });
+    expect(await accounts()).toEqual([expect.objectContaining({ email: 'admin@example.com' })]);
   });
 });
 
