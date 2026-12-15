@@ -9,8 +9,8 @@ import type {
   LeanArtifact,
   IArtifact,
 } from '~/types/exhibit';
+import type { ExhibitCollectMethods, ExhibitDeps } from './collect';
 import type { ExhibitPublishMethods } from './publish';
-import type { ExhibitCollectMethods } from './collect';
 import type { ExhibitReadMethods } from './read';
 import { countLabelled, createExhibitReadMethods, visibleArtifact } from './read';
 import { parseDescription, parseLabel, parseTitle } from './manifest';
@@ -30,7 +30,10 @@ export interface ExhibitMethods
   ) => Promise<ArtifactResult<LeanArtifactVersion>>;
 }
 
-export function createExhibitMethods(mongoose: typeof import('mongoose')): ExhibitMethods {
+export function createExhibitMethods(
+  mongoose: typeof import('mongoose'),
+  deps: ExhibitDeps,
+): ExhibitMethods {
   const reads = createExhibitReadMethods(mongoose);
 
   async function updateArtifact(input: UpdateArtifactInput): Promise<ArtifactResult<LeanArtifact>> {
@@ -112,7 +115,7 @@ export function createExhibitMethods(mongoose: typeof import('mongoose')): Exhib
   return {
     ...reads,
     ...createExhibitPublishMethods(mongoose, reads),
-    ...createExhibitCollectMethods(mongoose),
+    ...createExhibitCollectMethods(mongoose, deps),
     updateArtifact,
     setArtifactArchived,
     labelArtifactVersion,

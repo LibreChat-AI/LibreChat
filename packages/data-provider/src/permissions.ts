@@ -65,6 +65,11 @@ export enum PermissionTypes {
    */
   SKILLS = 'SKILLS',
   /**
+   * Type for Artifact Library Permissions: stored artifacts with their own versions and sharing.
+   * Artifacts written inside a chat message are not affected.
+   */
+  ARTIFACTS = 'ARTIFACTS',
+  /**
    * Type for Shared Link Permissions
    */
   SHARED_LINKS = 'SHARED_LINKS',
@@ -103,6 +108,7 @@ export const PERMISSION_TYPE_INTERFACE_FIELDS: Record<PermissionTypes, string> =
   [PermissionTypes.MCP_SERVERS]: 'mcpServers',
   [PermissionTypes.REMOTE_AGENTS]: 'remoteAgents',
   [PermissionTypes.SKILLS]: 'skills',
+  [PermissionTypes.ARTIFACTS]: 'artifacts',
   [PermissionTypes.SHARED_LINKS]: 'sharedLinks',
   [PermissionTypes.SCHEDULES]: 'schedules',
   [PermissionTypes.PROJECTS]: 'projects',
@@ -131,7 +137,7 @@ export const RUNTIME_CONFIG_INTERFACE_FIELDS = new Set<string>(['schedules']);
  *   'create'        → Permissions.CREATE    (agents, prompts, mcpServers, remoteAgents)
  *   'share'         → Permissions.SHARE     (agents, prompts, mcpServers, remoteAgents)
  *   'public'        → Permissions.SHARE_PUBLIC (agents, prompts, mcpServers, remoteAgents)
- *   'shareGroups'   → Permissions.SHARE_GROUPS (agents, prompts, mcpServers, remoteAgents, skills)
+ *   'shareGroups'   → Permissions.SHARE_GROUPS (agents, prompts, mcpServers, remoteAgents, skills, artifacts)
  *   'users'         → Permissions.VIEW_USERS   (peoplePicker only)
  *   'groups'        → Permissions.VIEW_GROUPS  (peoplePicker only)
  *   'roles'         → Permissions.VIEW_ROLES   (peoplePicker only)
@@ -281,6 +287,15 @@ export const skillPermissionsSchema = z.object({
 });
 export type TSkillPermissions = z.infer<typeof skillPermissionsSchema>;
 
+export const artifactPermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(true),
+  [Permissions.CREATE]: z.boolean().default(true),
+  [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
+  [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
+});
+export type TArtifactPermissions = z.infer<typeof artifactPermissionsSchema>;
+
 export const schedulesPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
@@ -339,6 +354,7 @@ export const permissionsSchema = z.object({
   [PermissionTypes.MCP_SERVERS]: mcpServersPermissionsSchema,
   [PermissionTypes.REMOTE_AGENTS]: remoteAgentsPermissionsSchema,
   [PermissionTypes.SKILLS]: skillPermissionsSchema,
+  [PermissionTypes.ARTIFACTS]: artifactPermissionsSchema,
   [PermissionTypes.SHARED_LINKS]: sharedLinksPermissionsSchema,
   [PermissionTypes.SCHEDULES]: schedulesPermissionsSchema,
   [PermissionTypes.PROJECTS]: projectsPermissionsSchema,

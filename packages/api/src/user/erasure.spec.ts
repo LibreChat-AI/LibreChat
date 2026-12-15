@@ -136,7 +136,26 @@ async function seedUser(userId: mongoose.Types.ObjectId) {
     oldRefreshTokenHash: `hash-${user}`,
     encryptedNewRefreshToken: 'encrypted',
   });
-  return { skillId, mcpServerId, legacyServerId };
+  const created = await methods.createArtifact(
+    {
+      author: userId,
+      title: 'Report',
+      kind: 'html',
+      files: [{ path: 'index.html', content: user }],
+    },
+    { fileSize: 1000, versionSize: 1000, files: 5, versions: 5, labelled: 5, uploads: 5 },
+  );
+  if (!created.ok) throw new Error(created.error.code);
+  const { _id: artifactId, artifactId: artifact } = created.value.artifact;
+  await methods.grantPermission(
+    PrincipalType.USER,
+    userId,
+    ResourceType.ARTIFACT,
+    artifactId,
+    OWNER_BITS,
+    userId,
+  );
+  return { skillId, mcpServerId, legacyServerId, artifact };
 }
 
 function createDeps() {
@@ -199,7 +218,7 @@ describe('eraseUserData', () => {
     const userId = new mongoose.Types.ObjectId();
     const otherId = new mongoose.Types.ObjectId();
     const user = userId.toString();
-    const { skillId } = await seedUser(userId);
+    const { skillId, artifact } = await seedUser(userId);
     const other = await seedUser(otherId);
     for (const owner of [userId, otherId]) {
       await model('Balance').insertOne({ user: owner, tokenCredits: 1 });
@@ -238,6 +257,8 @@ describe('eraseUserData', () => {
     expect(await methods.getSkillById(skillId)).toBeNull();
     expect(await count('Skill', { _id: skillId, deletionNeedsJournal: true })).toBe(1);
     expect(await count('SkillFile', { skillId })).toBe(1);
+    expect(await methods.getArtifact(artifact)).toBeNull();
+    expect(await count('ArtifactVersion', { artifactId: artifact })).toBe(0);
     expect(await count('MCPServer', { author: userId })).toBe(0);
     expect(deps.invalidateMCPServerTools).toHaveBeenCalledWith(`acl-${user}`);
     expect(deps.invalidateMCPServerTools).toHaveBeenCalledWith(`legacy-${user}`);
@@ -255,6 +276,7 @@ describe('eraseUserData', () => {
     expect(await count('AgentEventSubscription', { user: userId })).toBe(0);
 
     expect(await count('Skill', { _id: other.skillId })).toBe(1);
+    expect(await methods.getArtifactSnapshot(other.artifact)).not.toBeNull();
     expect(await count('MCPServer', { author: otherId })).toBe(2);
     expect(await count('SharedLink', { user: otherId.toString() })).toBe(1);
     expect(await count('File', { user: otherId })).toBe(2);
