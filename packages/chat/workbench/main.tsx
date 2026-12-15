@@ -1,12 +1,15 @@
 import { createRoot } from 'react-dom/client';
+import type { View } from './view.mts';
 import { installReplay } from './replay/wire';
-import { parseView } from './view';
+import { parseView } from './view.mts';
+import { catalog } from './scenarios';
 import { Gallery } from './Gallery';
 import { Host } from './Host';
 import '@librechat/chat/standalone.css';
 import './host.css';
 
-const view = parseView(location.search);
+const asked = parseView(location.search);
+const view: View = __LIVE__ ? asked : { ...asked, backend: 'replay' };
 document.body.dataset.mode = view.mode;
 
 /* The first statement to name two layers sorts them, so this stands for either load order. */
@@ -15,6 +18,15 @@ order.textContent = view.layer === 'before' ? '@layer host, librechat;' : '@laye
 document.head.prepend(order);
 
 if (view.backend === 'replay') installReplay();
+
+/* What `npm run measure -- --hang` asks for, to show that a page stuck for good ends its view. */
+if (new URLSearchParams(location.search).has('hang')) {
+  setTimeout(() => {
+    for (;;);
+  }, 300);
+}
+
+window.bench.start(catalog[view.scenario].messages.map(({ messageId }) => messageId));
 
 const root = document.getElementById('root');
 if (root) {

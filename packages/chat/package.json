@@ -80,8 +80,10 @@
     "prepack": "npm run clean && npm run build:locales && cross-env PACK_CHAT=true tsdown && npm run build:css",
     "b:build": "bun run b:clean && bun run tsdown",
     "build:watch": "tsdown --watch",
-    "typecheck": "node ../../scripts/typecheck.mts && node ../../scripts/typecheck.mts -p test/tsconfig.json",
+    "typecheck": "node ../../scripts/typecheck.mts && node ../../scripts/typecheck.mts -p test/tsconfig.json && node ../../scripts/typecheck.mts -p workbench/tsconfig.json",
     "workbench": "node workbench/dev.mts",
+    "measure": "node workbench/measure.mts",
+    "measure:test": "node --test workbench/measure.test.mts",
     "test": "jest",
     "test:ci": "jest --ci"
   },

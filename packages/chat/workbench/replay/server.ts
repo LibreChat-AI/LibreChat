@@ -1,6 +1,7 @@
 import type { ChatFrame, TMessage } from 'librechat-data-provider';
 import type { Scenario } from '../scenarios';
-import type { Speed } from '../view';
+import type { Phase } from '../report.mts';
+import type { Speed } from '../view.mts';
 import type { Beat } from './turn';
 import { partial, recordTurn, snapshot } from './turn';
 import { agent, converse } from './parts';
@@ -18,11 +19,14 @@ type Run = {
   beats: Beat[];
   /** How many beats have been played. */
   at: number;
+  /** How many of them a reader watched. */
+  played: number;
+  playing: boolean;
   attached: Set<Attachment>;
 };
 
-/** The gap between frames at `fast`: about one page frame, so most frames draw on their own. */
-const FAST_MS = 16;
+/** A reply counts as streaming from this beat: its row is up and its first words are drawn. */
+const STREAMING = 5;
 const api = '/api';
 const chat = `${api}/agents/chat`;
 
@@ -36,13 +40,14 @@ export class ReplayServer {
   private messages: TMessage[];
   private run?: Run;
   private turns = 0;
-  private timer?: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly scenario: Scenario,
     private readonly speed: Speed,
-    /** Told when a turn starts and when its last frame is written. */
-    private readonly onRun: (running: boolean) => void = () => undefined,
+    /** Told as a turn is taken, as its words arrive, and as it ends. */
+    private readonly onPhase: (phase: Phase) => void = () => undefined,
+    /** Told once a turn is over and its stream closed. */
+    private readonly onEnd: () => void = () => undefined,
   ) {
     this.messages = scenario.messages;
     if (scenario.joinAt == null) return;
@@ -66,6 +71,7 @@ export class ReplayServer {
       return json(this.run ? { ...this.generation(this.run), active: true } : { active: false });
     }
     if (route === `POST ${chat}/agents`) {
+      this.onPhase('send');
       const { text, parentMessageId } = await request.json();
       return json(this.generation(this.begin(text, parentMessageId)));
     }
@@ -92,7 +98,10 @@ export class ReplayServer {
         reader.write(snapshot(run.prompt, run.reply, run.beats.slice(0, run.at)));
       }
       run.attached.add(reader);
-      this.play(run);
+      if (run.attached.size === 1 && !run.playing) {
+        run.playing = true;
+        this.play(run);
+      }
     });
     return () => void run.attached.delete(reader);
   }
@@ -106,11 +115,12 @@ export class ReplayServer {
       reply: { ...answer, conversationId: id },
       beats: [],
       at: 0,
+      played: 0,
+      playing: false,
       attached: new Set(),
     };
     run.beats = recordTurn(run.prompt, run.reply);
     this.run = run;
-    this.onRun(true);
     return run;
   }
 
@@ -126,20 +136,25 @@ export class ReplayServer {
   }
 
   private play(run: Run): void {
-    if (this.timer != null || run !== this.run) return;
+    if (run !== this.run) return;
     const beat = run.beats[run.at];
     const step = () => {
-      this.timer = undefined;
       if (run !== this.run) return;
       run.at += 1;
+      run.played += 1;
       const last = run.at === run.beats.length;
+      if (last) this.onPhase('settle');
+      else if (run.played === STREAMING) this.onPhase('stream');
       if (last) this.settle([run.prompt, run.reply]);
       for (const reader of [...run.attached]) reader.write(beat.frame);
       if (last) this.end(run);
       else this.play(run);
     };
     if (this.speed === 'instant') step();
-    else this.timer = setTimeout(step, this.speed === 'fast' ? FAST_MS : beat.wait);
+    else if (this.speed === 'real') setTimeout(step, beat.wait);
+    /* One beat per page frame, written after that frame is painted. The panel draws what it was
+       sent once a frame, so every beat is drawn on its own however fast the machine is, and two
+       runs draw the same number of times. */ else requestAnimationFrame(() => setTimeout(step));
   }
 
   /** Saves what the turn left, before its last frame tells the reader to load it. */
@@ -150,14 +165,13 @@ export class ReplayServer {
 
   private end(run: Run): void {
     for (const reader of [...run.attached]) reader.end();
-    this.onRun(false);
+    this.onEnd();
   }
 
   private stop(): void {
     const { run } = this;
     if (!run) return;
-    clearTimeout(this.timer);
-    this.timer = undefined;
+    this.onPhase('settle');
     const { content } = partial(run.reply, run.beats.slice(0, run.at));
     const stopped: TMessage = { ...run.reply, content, unfinished: true };
     this.settle([run.prompt, stopped]);

@@ -1,11 +1,10 @@
 import { ChatPanel } from '@librechat/chat/host';
 import { useEffect, useRef, useState } from 'react';
-import type { View } from './view';
+import type { View } from './view.mts';
 import { fernleafTheme } from '../src/__fixtures__/theme';
 import { ReplayServer } from './replay/server';
 import { listen } from './replay/wire';
 import { catalog } from './scenarios';
-import { probe } from './probe';
 import { slots } from './slots';
 import { drive } from './drive';
 import { live } from './live';
@@ -26,14 +25,25 @@ export function Panel({ scenario, mode, theme, speed, backend }: Omit<View, 'bar
   const root = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<Error>();
   const [origin] = useState(() =>
-    listen(scenario, new ReplayServer(catalog[scenario], speed, probe.onRun)),
+    listen(
+      scenario,
+      new ReplayServer(
+        catalog[scenario],
+        speed,
+        (phase) => window.bench.enter(phase),
+        () => window.bench.finish(),
+      ),
+    ),
   );
   const replayed = backend === 'replay';
   useEffect(() => {
     if (!replayed || !root.current) return;
     const stop = new AbortController();
+    const { send, joinAt } = catalog[scenario];
     drive(root.current, catalog[scenario], stop.signal).then(
-      () => probe.onReady(),
+      () => {
+        if (!send && joinAt == null) window.bench.finish();
+      },
       (reason: Error) => {
         if (!stop.signal.aborted) setError(reason);
       },

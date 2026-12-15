@@ -1,5 +1,5 @@
-import type { View } from './view';
-import { backends, formatView, frames, layers, modes, scenarios, speeds, themes } from './view';
+import type { View } from './view.mts';
+import { backends, formatView, frames, layers, modes, scenarios, speeds, themes } from './view.mts';
 
 const choices = {
   scenario: scenarios,
@@ -8,7 +8,7 @@ const choices = {
   theme: themes,
   layer: layers,
   speed: speeds,
-  backend: backends,
+  ...(__LIVE__ && { backend: backends }),
 };
 
 /** The workbench's controls. Each one loads the view it names, so the address reproduces it. */

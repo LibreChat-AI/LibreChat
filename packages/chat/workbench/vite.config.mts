@@ -20,24 +20,25 @@ const { default: react } = await import(
   pathToFileURL(require.resolve('@vitejs/plugin-react')).href
 );
 
-const compile = (): Promise<void> =>
+const compile = (...options: string[]): Promise<void> =>
   new Promise((done, fail) => {
     execFile(
       process.execPath,
-      [join(ROOT, 'scripts/css-chat.mts'), '--out', STYLES],
+      [join(ROOT, 'scripts/css-chat.mts'), '--out', STYLES, ...options],
       (error, _out, message) => (error ? fail(new Error(message || error.message)) : done()),
     );
   });
 
 /**
  * `standalone.css` as the package publishes it, compiled from the sources by the same script and
- * again whenever a source changes, since a class no component used before is not in it yet.
+ * again whenever a source changes, since a class no component used before is not in it yet. The
+ * served page leaves out the script's check against the app's stylesheet, so a save shows sooner.
  */
-function styles(): Plugin {
+function styles(options: string[]): Plugin {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return {
     name: 'workbench-styles',
-    buildStart: () => compile(),
+    buildStart: () => compile(...options),
     configureServer(server) {
       const sources = [join(CHAT, 'src'), join(ROOT, 'packages/client/src')];
       server.watcher.add(sources[1]);
@@ -45,8 +46,8 @@ function styles(): Plugin {
         if (!sources.some((source) => join(file).startsWith(source))) return;
         clearTimeout(timer);
         timer = setTimeout(() => {
-          compile().catch((error: Error) => server.config.logger.error(error.message));
-        }, 100);
+          compile(...options).catch((error: Error) => server.config.logger.error(error.message));
+        }, 50);
       });
     },
   };
@@ -67,9 +68,9 @@ export default defineConfig(({ command }) => ({
   root: HERE,
   cacheDir: join(HERE, '.cache/vite'),
   clearScreen: false,
-  plugins: [react(), styles(), locales],
+  plugins: [react(), styles(command === 'serve' ? ['--draft'] : []), locales],
   /* As in the published build: math styles come with the stylesheet, not from the loader. */
-  define: { __PACKED_CHAT__: 'true' },
+  define: { __PACKED_CHAT__: 'true', __LIVE__: 'false' },
   resolve: {
     dedupe: ['react', 'react-dom', 'jotai'],
     alias: [

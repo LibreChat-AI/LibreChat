@@ -1,3 +1,8 @@
+declare global {
+  /** Whether the dev server was started with `--live`. */
+  const __LIVE__: boolean;
+}
+
 /** The path the dev server forwards to a running LibreChat when it was started with `--live`. */
 const PATH = '/live';
 

@@ -1,6 +1,6 @@
 import { ContentTypes } from 'librechat-data-provider';
 import type { StoredContentPart, TMessage } from 'librechat-data-provider';
-import type { ScenarioName } from './view';
+import type { ScenarioName } from './view.mts';
 import { converse, saved, text, think, tool } from './replay/parts';
 
 export type Scenario = {
@@ -13,6 +13,8 @@ export type Scenario = {
   reply: StoredContentPart[];
   /** Sends `prompt` as soon as the conversation is open. */
   send?: boolean;
+  /** Opens the card of this tool, so the body the host gives it is drawn. */
+  expand?: string;
   /** Opens the conversation with the reply this far along, from 0 to 1. */
   joinAt?: number;
 };
@@ -139,6 +141,7 @@ export const catalog: Record<ScenarioName, Scenario> = {
   short: {
     id: 'short',
     title: saved.title,
+    expand: 'run_select_query',
     messages: converse('short', [{ prompt: saved.prompt, reply: saved.reply }]),
     prompt: question,
     reply: answer,

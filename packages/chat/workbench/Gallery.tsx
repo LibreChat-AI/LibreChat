@@ -1,5 +1,5 @@
-import type { View } from './view';
-import { scenarios } from './view';
+import type { View } from './view.mts';
+import { scenarios } from './view.mts';
 import { Panel } from './Panel';
 import { Bar } from './Bar';
 
