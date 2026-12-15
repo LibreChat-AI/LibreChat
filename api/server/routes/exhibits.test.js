@@ -2,6 +2,7 @@ const express = require('express');
 const request = require('supertest');
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const { ErrorController } = require('@librechat/api');
 const { createModels } = require('@librechat/data-schemas');
 const {
   Permissions,
@@ -18,10 +19,17 @@ jest.mock('~/server/middleware/requireJwtAuth', () => (req, _res, next) => {
   req.user = { id: req.headers['x-user'], role: 'USER' };
   next();
 });
-jest.mock('~/server/middleware/config/app', () => (req, _res, next) => {
-  req.config = { exhibits: mockExhibits, fileStrategy: 'local' };
-  next();
-});
+let mockOverridesDown = false;
+jest.mock('~/server/services/Config', () => ({
+  ...jest.requireActual('~/server/services/Config'),
+  /** Like the real one: without its overrides it answers with the base config, unless told not to. */
+  getAppConfig: jest.fn(async ({ failClosed } = {}) => {
+    if (mockOverridesDown && failClosed) {
+      throw new Error('secret detail');
+    }
+    return { exhibits: mockExhibits, fileStrategy: 'local' };
+  }),
+}));
 
 const db = require('~/models');
 
@@ -54,6 +62,7 @@ describe('/api/artifacts', () => {
     app = express();
     app.use(express.json());
     app.use('/api/artifacts', require('./exhibits'));
+    app.use(ErrorController);
   });
 
   afterAll(async () => {
@@ -63,6 +72,7 @@ describe('/api/artifacts', () => {
 
   beforeEach(async () => {
     commands = [];
+    mockOverridesDown = false;
     user = new mongoose.Types.ObjectId().toString();
     mockExhibits = exhibitsConfigSchema.parse({ enabled: true });
     await allow({ [Permissions.USE]: true, [Permissions.CREATE]: true });
@@ -96,6 +106,16 @@ describe('/api/artifacts', () => {
       }
       expect(commands).toEqual([]);
     }
+  });
+
+  it('refuses a request when the overrides that could switch it off cannot be read', async () => {
+    mockOverridesDown = true;
+    for (const [method, body] of [['get'], ['post', page]]) {
+      const response = await call(method, '', body);
+      expect(response.status).toBe(500);
+      expect(response.text).not.toContain('secret detail');
+    }
+    expect(await mongoose.models.Artifact.countDocuments({ author: user })).toBe(0);
   });
 
   it('creates an artifact its creator owns and serves its file', async () => {

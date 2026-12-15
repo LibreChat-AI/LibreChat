@@ -3,8 +3,7 @@ const { generateCheckAccess } = require('@librechat/api');
 const { PermissionTypes, Permissions } = require('librechat-data-provider');
 const { createFileLimiters } = require('~/server/middleware/limiters/uploadLimiters');
 const { artifactHandlers: handlers } = require('~/server/services/Exhibits');
-const configMiddleware = require('~/server/middleware/config/app');
-const { requireJwtAuth } = require('~/server/middleware');
+const { requireJwtAuth, strictConfigMiddleware } = require('~/server/middleware');
 const { getRoleByName } = require('~/models');
 
 const router = express.Router();
@@ -23,7 +22,8 @@ const checkCreate = generateCheckAccess({
 });
 
 router.use(requireJwtAuth);
-router.use(configMiddleware);
+/** A failed lookup must not bring back the base config: an override may switch this off. */
+router.use(strictConfigMiddleware);
 router.use(handlers.requireEnabled);
 router.use(checkUse);
 
