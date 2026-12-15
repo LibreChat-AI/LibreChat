@@ -5,7 +5,7 @@ import {
   requiresEphemeralUserConnection,
   getMissingRuntimeBodyPlaceholderFields,
 } from '../utils';
-import { createAgentMCPTool, getAgentToolKeys } from '../agent';
+import { createAgentMCPTool, getMCPAgentTools } from '../agent';
 import { withMCPAgentContext } from '../request';
 import { processMCPEnv } from '~/utils/env';
 
@@ -18,23 +18,25 @@ const config: MCPOptions = {
 describe('MCP executing agent context', () => {
   it('takes keys from the saved agent and from the registry of its run', () => {
     expect(
-      getAgentToolKeys(
-        ['a_mcp_srv', { name: 'loaded' }],
-        new Map([
+      getMCPAgentTools({
+        tools: ['a_mcp_srv', { name: 'loaded' }],
+        registry: new Map([
           ['a_mcp_srv', 1],
           ['b_mcp_srv', 1],
         ]),
-      ),
-    ).toEqual(['a_mcp_srv', 'b_mcp_srv']);
-    expect(getAgentToolKeys(undefined, undefined)).toEqual([]);
+        serverNames: ['srv'],
+      }),
+    ).toEqual({ keys: ['a_mcp_srv', 'b_mcp_srv'], serverNames: ['srv'] });
+    expect(getMCPAgentTools({ serverNames: [] })).toEqual({ keys: [], serverNames: [] });
   });
 
   it.each(['agent_root', 'agent_child'])(
     'binds construction and invocation for %s in TypeScript',
     async (agentId) => {
+      const agentTools = { keys: ['select_mcp_analytics'], serverNames: ['analytics'] };
       const input = {
         agentId,
-        agentTools: ['select_mcp_analytics'],
+        agentTools,
         requestBody: { agentId: 'agent_spoofed', conversationId: 'conversation' },
       };
       const callTool = jest.fn().mockResolvedValue(['ok', null]);
@@ -57,7 +59,7 @@ describe('MCP executing agent context', () => {
       expect(callTool).toHaveBeenCalledWith(
         expect.objectContaining({
           requestBody: { agentId, messageId: 'runtime' },
-          agent: { id: agentId, tools: ['select_mcp_analytics'] },
+          agent: { id: agentId, tools: agentTools },
         }),
       );
       expect(input.requestBody.agentId).toBe('agent_spoofed');

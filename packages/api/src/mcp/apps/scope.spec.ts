@@ -13,11 +13,15 @@ const subject: MCPAppBindingSubject = {
 };
 const codec = createMCPAppBindingCodec('secret');
 
-function open(tools: string[], toolName = 'open', serverName = subject.serverName) {
+function open(
+  keys: string[],
+  serverName = subject.serverName,
+  serverNames: string[] = [serverName],
+) {
   const scope = createMCPAppScope({
-    agent: { id: 'agent_a____1', tools },
+    agent: { id: 'agent_a____1', tools: { keys, serverNames } },
     serverName,
-    toolName,
+    toolName: 'open',
     resourceUri: 'ui://app',
   });
   const binding = codec.create({ ...subject, serverName }, scope);
@@ -72,8 +76,21 @@ describe('MCP App scope', () => {
     expect(open(['search_mcp_Acme Tools']).check.hasTool('search')).toBe(true);
   });
 
+  it('leaves a key to the server with the longest name that fits it', () => {
+    const keys = ['delete_mcp_other_mcp_srv', 'get_mcp_version_mcp_srv'];
+    const names = ['srv', 'other_mcp_srv'];
+
+    const srv = open(keys, 'srv', names).check;
+    expect(srv.hasTool('delete_mcp_other')).toBe(false);
+    expect(srv.hasTool('get_mcp_version')).toBe(true);
+    expect(open(keys, 'other_mcp_srv', names).check.hasTool('delete')).toBe(true);
+    expect(open(['delete_mcp_other_mcp_srv'], 'other_mcp_srv', []).check.hasTool('delete')).toBe(
+      true,
+    );
+  });
+
   it('matches a tool whose key dropped the server name, unless that key is another tool', () => {
-    const { check } = open(['search_mcp_acme'], 'open', 'acme');
+    const { check } = open(['search_mcp_acme'], 'acme');
     const has = (toolName: string, catalog: string[]) =>
       isToolInAppScope({ scope: check, serverName: 'acme', toolName, catalog });
 

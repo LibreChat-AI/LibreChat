@@ -1,14 +1,21 @@
 import {
   Constants,
   normalizeServerName,
+  splitMCPToolKey,
   stripAgentIdSuffix,
   stripServerNamePrefixes,
 } from 'librechat-data-provider';
 
-/** The agent whose run opens an App, with the tool keys saved on it. */
+/** An agent's tool keys, with the server names that tell where a key's tool name ends. */
+export interface MCPAgentTools {
+  keys: readonly string[];
+  serverNames: readonly string[];
+}
+
+/** The agent whose run opens an App. */
 export interface MCPAppAgent {
   id: string;
-  tools: readonly string[];
+  tools: MCPAgentTools;
 }
 
 /** What an App opened through an agent may reach on its server. */
@@ -26,16 +33,16 @@ export interface MCPAppScopeCheck {
   hasTool(name: string): boolean;
 }
 
+/** One server's name can end another's, so a key belongs to the longest name that fits it. */
 function getAgentToolNames(
-  tools: readonly string[],
+  { keys, serverNames }: MCPAgentTools,
   serverName: string,
 ): readonly string[] | 'all' {
-  const suffixes = [...new Set([normalizeServerName(serverName), serverName])].map(
-    (name) => `${Constants.mcp_delimiter}${name}`,
-  );
-  const names = tools.flatMap((key) => {
-    const suffix = suffixes.find((candidate) => key.endsWith(candidate));
-    return suffix ? [key.slice(0, -suffix.length)] : [];
+  const own = [normalizeServerName(serverName), serverName];
+  const known = [...serverNames, ...own];
+  const names = keys.flatMap((key) => {
+    const [name, server] = splitMCPToolKey(key, known);
+    return server != null && own.includes(server) ? [name] : [];
   });
   return names.includes(Constants.mcp_all) ? 'all' : names;
 }

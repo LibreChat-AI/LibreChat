@@ -1,3 +1,4 @@
+import type { MCPAgentTools } from './apps/scope';
 import type { MCPManager } from './MCPManager';
 import type { RequestBody } from '~/types';
 import { withMCPAgentContext } from './request';
@@ -9,15 +10,20 @@ export type AgentMCPToolInvoker = (
 ) => ReturnType<MCPManager['callTool']>;
 
 /**
- * The tool keys an agent has in this run. A parallel agent reaches tool loading with its saved keys
+ * The tools an agent has in this run. A parallel agent reaches tool loading with its saved keys
  * already replaced by loaded tools, and only the run's registry still names them.
  */
-export function getAgentToolKeys(
-  tools: readonly unknown[] | undefined,
-  registry: Pick<Map<string, unknown>, 'keys'> | undefined,
-): string[] {
-  const saved = (tools ?? []).filter((key): key is string => typeof key === 'string');
-  return [...new Set([...saved, ...(registry?.keys() ?? [])])];
+export function getMCPAgentTools({
+  tools = [],
+  registry,
+  serverNames,
+}: {
+  tools?: readonly unknown[];
+  registry?: Pick<Map<string, unknown>, 'keys'>;
+  serverNames: readonly string[];
+}): MCPAgentTools {
+  const saved = tools.filter((key): key is string => typeof key === 'string');
+  return { keys: [...new Set([...saved, ...(registry?.keys() ?? [])])], serverNames };
 }
 
 /** Own the tool identity and request-scoped invocation options across construction and retries. */
@@ -25,7 +31,7 @@ export function createAgentMCPTool<
   T extends {
     agentId?: string;
     /** Every tool key saved on the agent, not just the one being built. */
-    agentTools?: readonly string[];
+    agentTools?: MCPAgentTools;
     requestBody?: RequestBody;
     imageInputMimeTypes?: readonly string[];
   },
@@ -39,7 +45,7 @@ export function createAgentMCPTool<
       manager.callTool({
         ...invocation,
         requestBody: withMCPAgentContext(invocation.requestBody, agentId),
-        ...(agentId && { agent: { id: agentId, tools: agentTools ?? [] } }),
+        ...(agentId && agentTools && { agent: { id: agentId, tools: agentTools } }),
         ...(imageInputMimeTypes !== undefined && invocation.imageInputMimeTypes === undefined
           ? { imageInputMimeTypes }
           : {}),

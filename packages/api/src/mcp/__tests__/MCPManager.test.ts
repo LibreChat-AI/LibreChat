@@ -6380,12 +6380,12 @@ describe('MCPManager', () => {
         }
         return { contents: [{ uri: appUri, mimeType: 'text/html;profile=mcp-app', text: '<p/>' }] };
       });
-      const agent = { id: 'agent_a', tools: ['open_app_mcp_srv', 'search_mcp_srv', 'web_search'] };
+      const agent = {
+        id: 'agent_a',
+        tools: { keys: ['open_app_mcp_srv', 'search_mcp_srv', 'web_search'], serverNames: ['srv'] },
+      };
 
-      const open = async (
-        config: t.ParsedServerConfig,
-        runner: { id: string; tools: string[] } | undefined = agent,
-      ) => {
+      const open = async (config: t.ParsedServerConfig, runner: typeof agent = agent) => {
         const manager = await MCPManager.createInstance(newMCPServersConfig(), {
           appBindingCodec: createMCPAppBindingCodec('secret'),
         });
@@ -6468,7 +6468,7 @@ describe('MCPManager', () => {
       it('allows every tool when the agent selected the whole server', async () => {
         const { manager, app } = await open(agentOnly, {
           id: 'agent_a',
-          tools: ['sys__all__sys_mcp_srv'],
+          tools: { keys: ['sys__all__sys_mcp_srv'], serverNames: ['srv'] },
         });
 
         await expect(

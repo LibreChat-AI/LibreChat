@@ -972,7 +972,7 @@ describe('Tool Handlers', () => {
            *  reconnection and invocation instead of re-parsing the ambiguous key. */
           serverName,
           /** All of the agent's keys, not only the ones loaded for this call. */
-          agentTools,
+          agentTools: { keys: agentTools, serverNames: expect.any(Array) },
         }),
       );
     });

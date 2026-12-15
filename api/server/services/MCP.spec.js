@@ -1555,7 +1555,7 @@ describe('User parameter passing tests', () => {
       getRoleByName.mockResolvedValue({
         permissions: { [PermissionTypes.MCP_SERVERS]: { [Permissions.USE]: true } },
       });
-      const agentTools = [`sys__all__sys${D}vision-server`];
+      const agentTools = { keys: [`sys__all__sys${D}vision-server`], serverNames: [] };
       mockGetMCPManager.mockReturnValue({ callTool });
       mockReinitMCPServer.mockResolvedValue({
         tools: [{ name: 'take-shot' }],
