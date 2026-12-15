@@ -164,6 +164,10 @@ describe('several resources in one marker', () => {
       'Open a',
     ]);
     expect(container.querySelectorAll('.group\\/carousel [data-message]')).toHaveLength(2);
+    /* A card is as tall as what the host drew, unlike one that holds an app's frame. */
+    expect(container.querySelector('[style*="width: 230px"]')).not.toHaveStyle({
+      minHeight: '360px',
+    });
   });
 
   it('is drawn in place when one is left, and not at all when none is', () => {
