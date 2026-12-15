@@ -380,6 +380,21 @@ describe('markdown images, blocks and tables', () => {
     await screen.findByTestId('markdown-image-fallback');
   });
 
+  it('requires consent for both spellings of cross-origin media without a loader', () => {
+    const backend = 'https://librechat.example';
+    const path = '/images/abcde0123456789abcde0123/chart.png';
+    const MarkdownImg = markdownElements.img;
+    render(
+      <MediaBaseContext.Provider value={backend}>
+        <MarkdownImg src={path} alt="Relative" />
+        <MarkdownImg src={`${backend}${path}`} alt="Absolute" />
+      </MediaBaseContext.Provider>,
+    );
+    expect(screen.getByRole('button', { name: /Relative/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Absolute/ })).toBeInTheDocument();
+    expect(screen.queryAllByRole('img')).toHaveLength(0);
+  });
+
   it('prompts again when streaming changes the external URL', () => {
     const MarkdownImg = markdownElements.img;
     const { rerender } = render(<MarkdownImg src="//example.test/a.png" alt="Chart" />);

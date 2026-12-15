@@ -409,7 +409,7 @@ type TImageProps = {
   className?: string;
 };
 
-function remoteImageURL(source: string | undefined, appMediaBase?: string): string | undefined {
+function remoteImageURL(source: string | undefined): string | undefined {
   if (!source) {
     return;
   }
@@ -418,12 +418,7 @@ function remoteImageURL(source: string | undefined, appMediaBase?: string): stri
       typeof window === 'undefined' ? 'https://invalid.invalid/' : window.location.href;
     const documentOrigin = new URL(documentURL).origin;
     const url = new URL(source, typeof document === 'undefined' ? documentURL : document.baseURI);
-    const appMediaOrigin = appMediaBase && new URL(appMediaBase, documentURL).origin;
-    if (
-      (url.protocol === 'https:' || url.protocol === 'http:') &&
-      url.origin !== documentOrigin &&
-      url.origin !== appMediaOrigin
-    ) {
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && url.origin !== documentOrigin) {
       return url.href;
     }
   } catch {
@@ -447,7 +442,7 @@ function resolveMarkdownImage(
     remote:
       attachment || (canLoadProtectedImage && getProtectedImagePath(resolved, base))
         ? undefined
-        : remoteImageURL(resolved, resolved !== path ? base : undefined),
+        : remoteImageURL(resolved),
   };
 }
 
