@@ -24,8 +24,11 @@ import { TargetContext } from '~/Providers/TargetContext';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
 import { startupConfigKey } from '~/data-provider';
+import { stubRequests } from 'test/requests';
 import ChatForm from '../ChatForm';
 import store from '~/store';
+
+stubRequests();
 
 const initialConversation = {
   conversationId: 'new',
