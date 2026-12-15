@@ -360,8 +360,15 @@ export default function GenericGrantAccessDialog({
     0: config?.getShareMessage(resourceName),
   });
 
-  /** An email standing in for a missing name needs the wider step to stay readable. */
-  const wide = allShares.some((share) => !share.name?.trim() && !!share.email?.trim());
+  /** The signed-in user's own grant stays in the draft but is not listed: "only you" is the
+   *  baseline the dialog describes, and the rows are the people it is shared with. */
+  const listed = allShares.filter(
+    (share) => !(share.type === PrincipalType.USER && user?.id != null && share.id === user.id),
+  );
+  /** An email shown as the name needs the wider step to stay readable. */
+  const wide = listed.some((share) =>
+    (share.name?.trim() || share.email?.trim() || '').includes('@'),
+  );
   let searchPlaceholder = localize('com_ui_search_people_or_groups');
   if (typeFilter?.length === 1 && typeFilter[0] === PrincipalType.USER) {
     searchPlaceholder = localize('com_ui_search_people');
@@ -433,7 +440,7 @@ export default function GenericGrantAccessDialog({
                     {localize('com_ui_at_least_one_owner_required')}
                   </Alert>
                 )}
-                {allShares.length === 0 ? (
+                {listed.length === 0 ? (
                   !isPublic && (
                     <p className="text-text-secondary py-4 text-center text-sm">
                       {localize('com_ui_share_only_you')}
@@ -441,7 +448,7 @@ export default function GenericGrantAccessDialog({
                   )
                 ) : (
                   <SelectedPrincipalsList
-                    principles={allShares}
+                    principles={listed}
                     onRemoveHandler={handleRemoveShare}
                     resourceType={resourceType}
                     onRoleChange={(id, newRole) => handleRoleChange(id, newRole)}

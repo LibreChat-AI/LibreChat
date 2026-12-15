@@ -58,7 +58,7 @@ export default function SelectedPrincipalsList({
   }
 
   return (
-    <ul className={cn('space-y-2', className)}>
+    <ul className={cn('space-y-2 max-sm:space-y-3', className)}>
       {principles.map((share) => {
         const name = share.name?.trim();
         const email = share.email?.trim() || undefined;

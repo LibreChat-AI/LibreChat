@@ -9,7 +9,7 @@ const mockShowToast = jest.fn();
 const mockLocalize = jest.fn((key: string) => key);
 const mockRefetchPermissions = jest.fn();
 const mockUseResourcePermissionState = jest.fn();
-const mockUseAuthContext = jest.fn(() => ({ user: { role: 'ADMIN' } }));
+const mockUseAuthContext = jest.fn(() => ({ user: { id: 'me', role: 'ADMIN' } }));
 const allScopes = () => ({
   scoped: true,
   types: ['user', 'group', 'role'],
@@ -68,7 +68,13 @@ jest.mock('../PublicSharingToggle', () => ({
 }));
 jest.mock('../PeoplePicker', () => ({
   __esModule: true,
-  SelectedPrincipalsList: () => <div data-testid="principals-list" />,
+  SelectedPrincipalsList: ({ principles }: { principles: Array<{ name?: string }> }) => (
+    <ul data-testid="principals-list">
+      {principles.map((principal) => (
+        <li key={principal.name}>{principal.name}</li>
+      ))}
+    </ul>
+  ),
 }));
 
 const renderDialog = (
@@ -89,7 +95,7 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     mockLocalize.mockReset().mockImplementation((key: string) => key);
     mockUseResourcePermissionState.mockReset();
     mockRefetchPermissions.mockReset();
-    mockUseAuthContext.mockReturnValue({ user: { role: 'ADMIN' } });
+    mockUseAuthContext.mockReturnValue({ user: { id: 'me', role: 'ADMIN' } });
     mockUseShareScopes.mockImplementation(allScopes);
   });
 
@@ -151,6 +157,39 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     expect(screen.getByTestId('public-toggle')).toBeInTheDocument();
   });
 
+  it('lists the people the agent is shared with but not the signed-in owner, who stays "only you"', () => {
+    const owner = { type: 'user', id: 'me', name: 'Me', accessRoleId: 'owner' };
+    const dustin = { type: 'user', id: 'u-2', name: 'Dustin Healy', accessRoleId: 'viewer' };
+    mockUseResourcePermissionState.mockReturnValue(
+      baseState({
+        permissionsData: { principals: [owner], public: false },
+        currentShares: [owner],
+      }),
+    );
+
+    const view = renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_share_var' }));
+    expect(screen.getByText('com_ui_share_only_you')).toBeInTheDocument();
+    expect(screen.queryByText('Me')).not.toBeInTheDocument();
+
+    mockUseResourcePermissionState.mockReturnValue(
+      baseState({
+        permissionsData: { principals: [owner, dustin], public: false },
+        currentShares: [owner, dustin],
+      }),
+    );
+    view.rerender(
+      <GenericGrantAccessDialog
+        resourceDbId="agent-db-1"
+        resourceId="agent-1"
+        resourceName="Test Agent"
+        resourceType={ResourceType.AGENT}
+      />,
+    );
+    expect(screen.getByText('Dustin Healy')).toBeInTheDocument();
+    expect(screen.queryByText('Me')).not.toBeInTheDocument();
+  });
+
   it('lets an admin manage agent principals without people picker or public sharing permissions', () => {
     mockUseResourcePermissionState.mockReturnValue(baseState());
     mockUseShareScopes.mockReturnValue({ ...allScopes(), types: [], everyone: false });
@@ -163,7 +202,7 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
   });
 
   it('offers only the everyone toggle, with no notice, when the admin turned people sharing off', () => {
-    mockUseAuthContext.mockReturnValue({ user: { role: 'USER' } });
+    mockUseAuthContext.mockReturnValue({ user: { id: 'me', role: 'USER' } });
     mockUseResourcePermissionState.mockReturnValue(baseState());
     mockUseShareScopes.mockReturnValue({ ...allScopes(), types: [], filter: [] as never });
 
