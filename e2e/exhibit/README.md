@@ -1,0 +1,35 @@
+# Standalone artifacts in a browser
+
+Serves made-up artifacts through the same request handler and the same two frames as LibreChat.
+There is no account, model or database. The code is read from source, so nothing has to be built;
+restart the server after a change.
+
+| Command                                | What it does                                                                                     |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `npm run e2e:exhibit:serve`            | Gallery on `http://localhost:4280`, artifacts on `http://artifacts.localhost:4280`               |
+| `npm run e2e:exhibit:capture [folder]` | One screenshot per case, light and dark, and `run.json`. Default folder: `e2e/exhibit/.captures` |
+| `npm run e2e:exhibit`                  | Isolation tests in Chromium, Firefox and WebKit                                                  |
+
+`EXHIBIT_PORT` changes the port. The tests need `npx playwright install chromium firefox webkit`.
+Add `-- --project=chromium` to run them in one browser.
+
+## Cases
+
+`?case=<name>&theme=<light|dark>` opens one case. They are in `versions.mts`: `dashboard`,
+`document`, `diagram`, `error`, `blank` and `expired`. A new entry there appears in the gallery and
+in the captures. Documents and diagrams are plain text until the reader page exists.
+
+The word at the top right is what the host page knows: `shown` once the artifact has answered,
+`no answer` after three seconds without one. A page whose script fails also says `shown`.
+
+## Captures always end
+
+A case has 15 seconds and the run two minutes. A case that hangs is recorded as `timeout`, its
+browser process is killed, the run goes on, and the exit code is 1. To try it:
+`EXHIBIT_CAPTURE_HANG=error npm run e2e:exhibit:capture`.
+
+## What the isolation tests prove
+
+For twelve ways of reaching another server, such as `fetch`, a form, a popup or a navigation, the
+test first opens the page without our policy and requires the request to arrive. It then opens the
+same page as an artifact and requires that nothing arrives.

@@ -11,6 +11,7 @@ import type {
   IArtifact,
 } from '~/types/exhibit';
 import { BLOB_LEASE_MS, BLOB_RECHECK_MS, WRITER_LIMIT_MS } from './publish';
+import { createAclEntryMethods } from '~/methods/aclEntry';
 import { tenantStorage } from '~/config/tenantContext';
 import { INLINE_CONTENT_MAX_BYTES } from './manifest';
 import { createExhibitMethods } from './index';
@@ -26,7 +27,7 @@ const limits: ArtifactLimits = {
   uploads: 5,
 };
 
-const methods = createExhibitMethods(mongoose);
+const methods = createExhibitMethods(mongoose, createAclEntryMethods(mongoose));
 const author = new mongoose.Types.ObjectId();
 const other = new mongoose.Types.ObjectId();
 const down = new Error('down');

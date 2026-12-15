@@ -39,6 +39,8 @@ export enum ResourceType {
   MCPSERVER = 'mcpServer',
   REMOTE_AGENT = 'remoteAgent',
   SKILL = 'skill',
+  /** An artifact of the library: hosted content with versions, stored apart from any message. */
+  ARTIFACT = 'artifact',
   SHARED_LINK = 'sharedLink',
   SLACK_BOT = 'slackBot',
   /** An agent events connection: a provider install or webhook source agents subscribe through. */
@@ -83,6 +85,9 @@ export enum AccessRoleIds {
   SKILL_VIEWER = 'skill_viewer',
   SKILL_EDITOR = 'skill_editor',
   SKILL_OWNER = 'skill_owner',
+  ARTIFACT_VIEWER = 'artifact_viewer',
+  ARTIFACT_EDITOR = 'artifact_editor',
+  ARTIFACT_OWNER = 'artifact_owner',
   SHARED_LINK_VIEWER = 'sharedLink_viewer',
   SHARED_LINK_OWNER = 'sharedLink_owner',
   EVENT_CONNECTION_VIEWER = 'eventConnection_viewer',

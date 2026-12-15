@@ -42,6 +42,7 @@ const adminNames: Partial<Record<ResourceType, TranslationKeys>> = {
   [ResourceType.PROMPTGROUP]: 'com_ui_share_admin_prompts',
   [ResourceType.MCPSERVER]: 'com_ui_share_admin_mcp',
   [ResourceType.SKILL]: 'com_ui_share_admin_skills',
+  [ResourceType.ARTIFACT]: 'com_ui_share_admin_artifacts',
 };
 
 export default function GenericGrantAccessDialog({

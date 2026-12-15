@@ -571,6 +571,15 @@ interface:
   # agentEvents:
   #   use: true
   #   create: true
+  # Artifact library: stored artifacts with their own versions and sharing. These settings do
+  # not affect artifacts written inside a chat message (the `artifacts` agent capability).
+  # Only an explicit setting changes a role that already exists.
+  # artifacts:
+  #   use: true
+  #   create: true
+  #   share: false
+  #   shareGroups: false
+  #   public: false
   # Remote Agents configuration
   # Controls user permissions for remote agents with external API support
   # remoteAgents:

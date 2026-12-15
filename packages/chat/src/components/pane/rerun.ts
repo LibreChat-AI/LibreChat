@@ -59,7 +59,8 @@ export function continuation(
   return rerun && { ...rerun, isEdited: true, isContinued: true };
 }
 
-const agentOf = (message: TMessage | undefined): string | undefined =>
+/** The agent that wrote a reply; nothing for a prompt, or a reply that names another endpoint. */
+export const agentOf = (message: TMessage | undefined): string | undefined =>
   message != null &&
   message.isCreatedByUser !== true &&
   message.endpoint === EModelEndpoint.agents &&
@@ -85,12 +86,20 @@ export function replyAgent(messages: TMessage[], messageId?: string): string | u
   return undefined;
 }
 
-/** The name the latest reply `agent` wrote was stored under, for its next one until that is
- *  stored too. */
-export function replySender(messages: TMessage[], agent: string): string | undefined {
+/** The name the latest reply by `author` was stored under, for its next one until that is stored
+ *  too. */
+export function replySender(
+  messages: TMessage[],
+  author: { endpoint: string; model: string },
+): string | undefined {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (agentOf(message) === agent && message.sender) {
+    if (
+      message.isCreatedByUser !== true &&
+      message.endpoint === author.endpoint &&
+      message.model === author.model &&
+      message.sender
+    ) {
       return message.sender;
     }
   }
