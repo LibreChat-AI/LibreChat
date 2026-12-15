@@ -1,0 +1,488 @@
+import { Constants } from 'librechat-data-provider';
+import type { ChatPanelEvent, Deliver } from './events';
+import type { ChatTarget } from './target';
+import { reportListenerError } from '../../core/listeners';
+import { sameTarget } from './target';
+
+/** What a chat panel shows, for a host drawing its own header or remembering the last chat. */
+export type ChatSnapshot = {
+  /** `null` until the server has started a new chat's first turn. */
+  conversationId: string | null;
+  /** `null` until the chat has a title of its own. */
+  title: string | null;
+  /** What the next turn runs against, even when it is unavailable. */
+  target: ChatTarget | null;
+  /**
+   * `none`: nothing is chosen and there is no default. `resolving`: the saved chat's target or the
+   * reader's access to an agent is still being read. `unavailable`: the agent is gone or no longer
+   * shared, and nothing is sent until another target is chosen.
+   */
+  targetStatus: 'none' | 'resolving' | 'ready' | 'unavailable';
+  /** `loading` covers opening a chat, and reading the saved messages again after a reply. */
+  status: 'loading' | 'ready' | 'running' | 'paused' | 'failed';
+  /** Why a chat failed to open. */
+  error: 'not_found' | 'unavailable' | null;
+};
+
+/**
+ * One panel's chat, held by the host and passed to `ChatPanel` as `chat`. It outlives the panel: a
+ * panel mounted again opens the chat the last one showed. Create one per signed-in session.
+ */
+export type ChatController = {
+  getSnapshot(): ChatSnapshot;
+  /** Calls `listener` after each change of the snapshot; returns the unsubscribe. */
+  subscribe(listener: () => void): () => void;
+  /** Opens a saved chat; `null` starts a fresh one, even from a fresh one. */
+  open(conversationId: string | null): void;
+  /** Chooses what the next turn runs against, here and in later new chats; `null` goes back to the
+   *  default target. */
+  select(target: ChatTarget | null): void;
+};
+
+export type ChatControllerOptions = {
+  /** The saved chat to open first. Absent: a new chat. */
+  conversationId?: string | null;
+  /** Where a new chat goes when nothing else is chosen, or the choice is unavailable. */
+  defaultTarget?: ChatTarget;
+  /** A remembered choice, used for new chats while it is available. */
+  target?: ChatTarget;
+};
+
+/** What a panel draws: the snapshot, and which transcript is mounted for it. */
+export type ChatView = {
+  snapshot: ChatSnapshot;
+  /**
+   * The transcript on screen. It keeps its `key` when a new chat is given an id, so a running reply
+   * is never remounted; `id` is the conversation it was opened on.
+   */
+  seat: { key: number; id: string | null };
+};
+
+/** What the transcript on screen is doing. */
+export type ChatPhase = Pick<ChatSnapshot, 'status' | 'error'>;
+
+/**
+ * One mounted panel's side of a controller. While a newer panel is attached to the same
+ * controller, this one keeps what it shows and its calls change nothing.
+ */
+export type ChatLink = {
+  /** Takes the controller over and delivers its events; returns the release. */
+  attach(deliver: Deliver): () => void;
+  getView(): ChatView;
+  subscribe(listener: () => void): () => void;
+  /** The reader opened a chat, or started a new one. */
+  open(conversationId: string | null): void;
+  /** The reader chose a target; `known` when it came from the list of agents they can use. */
+  select(target: ChatTarget, known: boolean): void;
+  /** The server started a new chat's first turn under this id. */
+  create(conversationId: string): void;
+  /** What the server stores for a saved chat. */
+  describe(
+    conversationId: string,
+    stored: { title?: string | null; target?: ChatTarget | null },
+  ): void;
+  /** Whether the reader can use an agent. */
+  judge(agentId: string, usable: boolean): void;
+  report(phase: ChatPhase): void;
+};
+
+type State = {
+  /** The account the state belongs to, once a panel has attached. */
+  session: string | undefined;
+  seat: ChatView['seat'];
+  conversationId: string | null;
+  title: string | null;
+  /** The choice made in this chat; `null` is the default target, `undefined` is none. */
+  pick: ChatTarget | null | undefined;
+  /** The choice a new chat starts on. */
+  choice: ChatTarget | null | undefined;
+  /** What the open chat last ran against: `null` when it names none, `undefined` until read. */
+  stored: ChatTarget | null | undefined;
+  usable: ReadonlyMap<string, boolean>;
+  phase: ChatPhase;
+};
+
+type Attachment = {
+  deliver: Deliver;
+  /** What this panel showed when a newer one took the controller over. */
+  held?: ChatView;
+  /** What this panel's transcript last reported, and for which seat. */
+  last?: { key: number; phase: ChatPhase };
+};
+
+type Driver = { link(session: string): ChatLink };
+
+const drivers = new WeakMap<ChatController, Driver>();
+const READY: ChatPhase = { status: 'ready', error: null };
+const LOADING: ChatPhase = { status: 'loading', error: null };
+/** How long two panels may overlap, as during a transition, before it is a mistake. */
+const OVERLAP_MS = 2000;
+
+/** An absent id in any of the ways a host may store one. */
+const normalize = (id: string | null | undefined): string | null =>
+  id && id !== Constants.NEW_CONVO ? id : null;
+
+const phaseOf = (id: string | null): ChatPhase => (id === null ? READY : LOADING);
+
+/**
+ * The target of the next turn. A new chat falls back to the default when its choice is gone, since
+ * that was only a preference; a saved chat never changes assistants without the reader.
+ */
+function resolve(
+  { conversationId, pick, choice, stored, usable }: State,
+  fallback: ChatTarget | undefined,
+): Pick<ChatSnapshot, 'target' | 'targetStatus'> & { fell: boolean } {
+  const gone = (target: ChatTarget) =>
+    target.agentId != null && usable.get(target.agentId) === false;
+  let wanted = fallback ?? null;
+  if (pick !== undefined) {
+    wanted = pick ?? wanted;
+  } else if (conversationId === null) {
+    wanted = choice ?? wanted;
+  } else if (stored === undefined) {
+    return { target: null, targetStatus: 'resolving', fell: false };
+  } else {
+    wanted = stored ?? wanted;
+  }
+  const fell =
+    conversationId === null &&
+    wanted !== null &&
+    gone(wanted) &&
+    fallback != null &&
+    !sameTarget(wanted, fallback);
+  const target = fell && fallback ? fallback : wanted;
+  if (target === null) {
+    return { target, targetStatus: 'none', fell };
+  }
+  if (gone(target)) {
+    return { target, targetStatus: 'unavailable', fell };
+  }
+  const checked = target.agentId == null || usable.has(target.agentId);
+  return { target, targetStatus: checked ? 'ready' : 'resolving', fell };
+}
+
+/**
+ * Creates the controller of one chat panel. It reads nothing and sends nothing until a panel
+ * attaches, so it is safe to call while rendering or on a server.
+ */
+export function createChatController({
+  conversationId,
+  defaultTarget,
+  target: remembered,
+}: ChatControllerOptions = {}): ChatController {
+  const first = normalize(conversationId);
+  const listeners = new Set<() => void>();
+  const attachments: Attachment[] = [];
+  const newest = (): Attachment | undefined => attachments[attachments.length - 1];
+  let queue: ChatPanelEvent[] = [];
+  let draining = false;
+  let overlap: ReturnType<typeof setTimeout> | undefined;
+  let warned = false;
+  let state: State = {
+    session: undefined,
+    seat: { key: 0, id: first },
+    conversationId: first,
+    title: null,
+    pick: undefined,
+    choice: remembered,
+    stored: undefined,
+    usable: new Map(),
+    phase: phaseOf(first),
+  };
+  if (first !== null) {
+    queue.push({
+      type: 'conversation',
+      reason: 'opened',
+      conversationId: first,
+      previousId: null,
+      origin: 'host',
+    });
+  }
+
+  const draw = (from: State, previous?: ChatView): ChatView => {
+    const { target, targetStatus } = resolve(from, defaultTarget);
+    const snapshot: ChatSnapshot = {
+      conversationId: from.conversationId,
+      title: from.title,
+      target,
+      targetStatus,
+      ...from.phase,
+    };
+    const held = previous?.snapshot;
+    const same =
+      held != null &&
+      held.conversationId === snapshot.conversationId &&
+      held.title === snapshot.title &&
+      sameTarget(held.target, snapshot.target) &&
+      held.targetStatus === snapshot.targetStatus &&
+      held.status === snapshot.status &&
+      held.error === snapshot.error;
+    if (same && previous?.seat === from.seat) {
+      return previous;
+    }
+    return { snapshot: same ? held : snapshot, seat: from.seat };
+  };
+  let view = draw(state);
+
+  const drain = () => {
+    if (draining) {
+      return;
+    }
+    draining = true;
+    for (let current = newest(); current && queue.length > 0; current = newest()) {
+      const event = queue.shift();
+      if (event) {
+        try {
+          current.deliver(event);
+        } catch (error) {
+          reportListenerError(error);
+        }
+      }
+    }
+    draining = false;
+  };
+  /** Events wait for a panel, and for the change they describe to be on screen. */
+  const deliverSoon = () => {
+    if (queue.length > 0 && attachments.length > 0) {
+      queueMicrotask(drain);
+    }
+  };
+
+  const commit = (next: Partial<State>, ...events: ChatPanelEvent[]) => {
+    state = { ...state, ...next };
+    queue.push(...events);
+    const previous = view;
+    view = draw(state, previous);
+    if (view !== previous) {
+      for (const listener of listeners) {
+        try {
+          listener();
+        } catch (error) {
+          reportListenerError(error);
+        }
+      }
+    }
+    deliverSoon();
+  };
+
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+
+  const open = (requested: string | null, origin: 'user' | 'host') => {
+    const id = normalize(requested);
+    const previousId = state.conversationId;
+    if (id !== null && id === previousId && state.phase.status !== 'failed') {
+      return;
+    }
+    commit(
+      {
+        seat: { key: state.seat.key + 1, id },
+        conversationId: id,
+        title: null,
+        pick: undefined,
+        stored: undefined,
+        phase: phaseOf(id),
+      },
+      {
+        type: 'conversation',
+        reason: id === null ? 'cleared' : 'opened',
+        conversationId: id,
+        previousId,
+        origin,
+      },
+    );
+  };
+
+  const select = (target: ChatTarget | null, origin: 'user' | 'host', known = false) => {
+    const usable = new Map(state.usable);
+    if (target?.agentId != null) {
+      /* A fresh choice is checked again: access may have come back. */
+      if (known) {
+        usable.set(target.agentId, true);
+      } else if (usable.get(target.agentId) === false) {
+        usable.delete(target.agentId);
+      }
+    }
+    const next = { pick: target, choice: target, usable };
+    const before = resolve(state, defaultTarget).target;
+    const after = resolve({ ...state, ...next }, defaultTarget).target;
+    const changed = !sameTarget(before, after) || !sameTarget(state.choice ?? null, target ?? null);
+    if (changed) {
+      commit(next, { type: 'target', target: after, reason: origin });
+    } else {
+      commit(next);
+    }
+  };
+
+  /**
+   * A transcript that learned its id while mounted cannot be mounted again on the empty chat it was
+   * opened on: whichever panel draws the chat next opens it from the server.
+   */
+  const reseat = (): Partial<State> =>
+    state.conversationId !== null && state.seat.id !== state.conversationId
+      ? { seat: { key: state.seat.key + 1, id: state.conversationId } }
+      : {};
+
+  /** Another account's chat and choices never reach this one; the default target is the host's. */
+  const blank = (session: string): State => ({
+    session,
+    seat: { key: state.seat.key + 1, id: null },
+    conversationId: null,
+    title: null,
+    pick: undefined,
+    choice: undefined,
+    stored: undefined,
+    usable: new Map(),
+    phase: READY,
+  });
+
+  const warn = () => {
+    warned = true;
+    console.warn(
+      'Two mounted ChatPanels share one chat controller. Only the newest one follows it; create a controller for each panel.',
+    );
+  };
+
+  const link = (session: string): ChatLink => {
+    let own: Attachment | undefined;
+    let foreign: ChatView | undefined;
+    const current = () => own !== undefined && newest() === own;
+    return {
+      subscribe,
+      attach(deliver) {
+        const attachment: Attachment = { deliver };
+        const above = newest();
+        if (above) {
+          above.held = view;
+          if (!warned) {
+            clearTimeout(overlap);
+            overlap = setTimeout(warn, OVERLAP_MS);
+          }
+        }
+        own = attachment;
+        attachments.push(attachment);
+        if (state.session !== undefined && state.session !== session) {
+          queue = [];
+          commit(blank(session));
+        } else {
+          commit({ session });
+        }
+        return () => {
+          const index = attachments.indexOf(attachment);
+          if (index < 0) {
+            return;
+          }
+          const drove = index === attachments.length - 1;
+          attachments.splice(index, 1);
+          if (attachments.length < 2) {
+            clearTimeout(overlap);
+          }
+          if (own === attachment) {
+            own = undefined;
+          }
+          if (!drove) {
+            return;
+          }
+          const heir = newest();
+          const moved = reseat();
+          const key = moved.seat?.key ?? state.seat.key;
+          const phase = heir?.last?.key === key ? heir.last.phase : phaseOf(state.conversationId);
+          if (heir) {
+            heir.held = undefined;
+          }
+          commit({ ...moved, phase });
+        };
+      },
+      getView() {
+        if (own) {
+          return own.held ?? view;
+        }
+        if (state.session === undefined || state.session === session) {
+          return view;
+        }
+        foreign ??= draw(blank(session));
+        return foreign;
+      },
+      open(id) {
+        if (current()) {
+          open(id, 'user');
+        }
+      },
+      select(target, known) {
+        if (current()) {
+          select(target, 'user', known);
+        }
+      },
+      create(id) {
+        if (!current() || state.conversationId !== null) {
+          return;
+        }
+        /* The turn already runs on this target, which the chat now keeps. A choice that fell back
+           was never this chat's. */
+        const { target, fell } = resolve(state, defaultTarget);
+        commit(
+          { conversationId: id, stored: target, ...(fell && { pick: undefined }) },
+          {
+            type: 'conversation',
+            reason: 'created',
+            conversationId: id,
+            previousId: null,
+            origin: 'user',
+          },
+        );
+      },
+      describe(id, { title, target }) {
+        if (!current() || state.conversationId !== id) {
+          return;
+        }
+        commit({
+          ...(title !== undefined && { title }),
+          ...(target !== undefined && state.stored === undefined && { stored: target }),
+        });
+      },
+      judge(agentId, usable) {
+        if (!current() || state.usable.get(agentId) === usable) {
+          return;
+        }
+        const next = { usable: new Map(state.usable).set(agentId, usable) };
+        const after = resolve({ ...state, ...next }, defaultTarget);
+        if (after.fell && !resolve(state, defaultTarget).fell) {
+          commit(next, { type: 'target', target: after.target, reason: 'fallback' });
+        } else {
+          commit(next);
+        }
+      },
+      report(phase) {
+        if (!own) {
+          return;
+        }
+        own.last = { key: own.held?.seat.key ?? state.seat.key, phase };
+        if (current()) {
+          commit({ phase });
+        }
+      },
+    };
+  };
+
+  const controller: ChatController = {
+    getSnapshot: () => view.snapshot,
+    subscribe,
+    open: (id) => open(id, 'host'),
+    select: (target) => select(target, 'host'),
+  };
+  drivers.set(controller, { link });
+  return controller;
+}
+
+/** Connects one panel, for one account, to the controller its host made. */
+export function linkChat(controller: ChatController, session: string): ChatLink {
+  const driver = drivers.get(controller);
+  if (!driver) {
+    throw new Error('`chat` must be a controller made by `createChatController`');
+  }
+  return driver.link(session);
+}
