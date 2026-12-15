@@ -1,18 +1,22 @@
 import { useCallback, useRef, useState } from 'react';
-import { OGDialog, OGDialogContent } from '@librechat/client';
+import { Button, OGDialog, OGDialogContent } from '@librechat/client';
 import type { AgentItem } from '../items/types';
 import { AgentPickerPortalContext } from '../../Advanced/AgentList';
 import ItemDialogHeader from './ItemDialogHeader';
 import ItemDialogBody from './ItemDialogBody';
+import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
 interface Props {
   item: AgentItem | null;
   agentId: string;
   onClose: () => void;
+  /** Takes the item off the agent. Given only where the dialog is the one place to do so. */
+  onRemove?: () => void;
 }
 
-export default function ItemDialog({ item, agentId, onClose }: Props) {
+export default function ItemDialog({ item, agentId, onClose, onRemove }: Props) {
+  const localize = useLocalize();
   const [portalElement, setPortalElement] = useState<HTMLDivElement | null>(null);
   const isOrchestration =
     item?.kind === 'builtin' &&
@@ -60,6 +64,13 @@ export default function ItemDialog({ item, agentId, onClose }: Props) {
                 <ItemDialogBody item={item} agentId={agentId} onClose={onClose} />
               </AgentPickerPortalContext.Provider>
             </div>
+            {onRemove != null && (
+              <div className="flex px-6 pb-5">
+                <Button type="button" variant="outline" onClick={onRemove}>
+                  {localize('com_ui_tools_remove')}
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </OGDialogContent>

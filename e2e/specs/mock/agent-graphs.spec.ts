@@ -77,7 +77,7 @@ test('authors and executes a graph team independently of ordinary subagents', as
     await expect(graphRow).toBeVisible();
     await expect(
       form.getByRole('listitem').filter({ has: page.getByText('Subagents', { exact: true }) }),
-    ).toHaveCount(0);
+    ).toContainText('Off');
     await Promise.all([
       page.waitForResponse(
         (response) =>
@@ -121,11 +121,14 @@ test('authors and executes a graph team independently of ordinary subagents', as
     await reopened.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: parent.name, exact: true }).click();
     await expect(reopened.getByLabel('Agent name')).toHaveValue(parent.name ?? '');
+    /** The graph teams row stays listed; the teams are turned off inside its dialog. */
     await reopened
       .getByRole('listitem')
       .filter({ has: page.getByText('Subagent Graphs', { exact: true }) })
-      .getByRole('button', { name: 'Remove from agent', exact: true })
+      .getByRole('button', { name: 'Manage', exact: true })
       .click();
+    await dialog.getByRole('switch', { name: 'Enable graph teams', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await Promise.all([
       page.waitForResponse(
         (response) =>
@@ -185,7 +188,7 @@ test('authors and executes a graph team independently of ordinary subagents', as
       reopened
         .getByRole('listitem')
         .filter({ has: page.getByText('Subagent Graphs', { exact: true }) }),
-    ).toHaveCount(0);
+    ).toContainText('Off');
   } finally {
     await cleanupAgent(page, parent?.id);
     await cleanupAgent(page, child.id);

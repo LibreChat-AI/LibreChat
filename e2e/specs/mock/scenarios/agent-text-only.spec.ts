@@ -2,7 +2,12 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import type { AgentDetail } from '../agents.helpers';
 import { MOCK_ENDPOINTS, NEW_CHAT_PATH, fetchJson, getAccessToken, requestJson } from '../helpers';
-import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
+import {
+  cleanupAgent,
+  openAgentBuilder,
+  uniqueAgentName,
+  openModelParameters,
+} from '../agents.helpers';
 
 type TextOnlyAgent = AgentDetail & { text_only?: boolean };
 
@@ -38,8 +43,7 @@ const openModelPanel = async (page: Page, name: string) => {
   await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
   await page.getByRole('option', { name, exact: true }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
-  await form.locator('label[for="provider"] + button').click();
-  await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
+  await openModelParameters(page);
   return form;
 };
 

@@ -130,7 +130,7 @@ test.describe('agent builder header', () => {
     }
   });
 
-  test('an MCP server row carries no tool count @scenario:mcp-tool-row-without-count', async ({
+  test('an MCP server row counts its enabled tools @scenario:mcp-tool-row-count', async ({
     page,
   }) => {
     await installCodeMocks(page, { environments: [singleMachine()], mcp: true });
@@ -140,7 +140,6 @@ test.describe('agent builder header', () => {
     await expect(row).toBeVisible();
     const container = form.getByRole('listitem').filter({ hasText: 'context7' }).first();
     await expect(container).toBeVisible();
-    await expect(container).not.toContainText('· 2');
-    await expect(container).not.toContainText('·');
+    await expect(container).toContainText('MCP server · 2 of 2 tools');
   });
 });

@@ -6,6 +6,7 @@ import type { ReactNode } from 'react';
 import type { AgentForm } from '~/common';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useLocalize } from '~/hooks';
+import Group from './Builder/Group';
 
 /** One starter, or the line a new one is typed on. A panel keeps the action beside the
  *  field; a page seats it inside, so the line reads as one control and an empty line
@@ -67,6 +68,7 @@ function StartersField({
         input={
           <Input
             id="conversation-starters"
+            aria-label={page ? undefined : localize('com_ui_conversation_starters')}
             value={draft}
             disabled={hasReachedMax}
             variant={inputVariant}
@@ -213,11 +215,11 @@ export default function Starters() {
   /** The draft is form state rather than component state: it survives switching to the
    *  Model or Advanced panel, and the reset that loads another agent clears it. */
   return (
-    <div className="mb-3 flex flex-col">
-      <Label variant="section" className="mb-1 block" htmlFor="conversation-starters">
-        {localize('com_ui_conversation_starters')}
-      </Label>
+    <Group
+      title={localize('com_agents_section_starters')}
+      info={localize('com_agents_starters_info')}
+    >
       {fields}
-    </div>
+    </Group>
   );
 }

@@ -5,9 +5,6 @@ import { expect, test, unroute } from '../fixtures';
 
 async function pickMockModel(page: Page) {
   const form = page.getByRole('form', { name: 'Agent configuration form' });
-  await form.locator('label[for="provider"] + button').click();
-  await expect(form.getByText('Model Parameters', { exact: true })).toBeVisible();
-
   await form.locator('#provider').click();
   await page.getByRole('option', { name: MOCK_ENDPOINTS[0].label }).click();
 
@@ -20,9 +17,6 @@ async function pickMockModel(page: Page) {
     .first();
   await modelOption.getByText(MOCK_ENDPOINTS[0].model, { exact: true }).click();
   await expect(form.locator('#provider')).toContainText(MOCK_ENDPOINTS[0].model);
-
-  await form.getByRole('button', { name: 'Back to builder' }).click();
-  await expect(form).toBeVisible();
 }
 
 /**

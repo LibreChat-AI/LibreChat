@@ -148,7 +148,7 @@ test.describe('agent builder MCP tools', () => {
       await form.getByLabel('Agent name').fill(agentName);
       await form.getByLabel('Agent description').fill(DESCRIPTION);
       await form.getByRole('textbox', { name: 'Instructions', exact: true }).fill(INSTRUCTIONS);
-      await selectMockModel(page, true);
+      await selectMockModel(page);
 
       await addMCPServerTools(page, form);
 

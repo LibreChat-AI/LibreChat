@@ -196,14 +196,11 @@ test.describe('tool library on a touch viewport', () => {
 
     const row = form.locator('li').filter({ hasText: 'Calculator' }).first();
     await expect(row).toBeVisible();
-    const details = row.getByRole('button', { name: 'Tool details', exact: true });
-    const remove = row.getByRole('button', { name: 'Remove from agent', exact: true });
-    /** The row hides the whole action cluster, so the wrapper is what the gate
-     *  applies to; a visible button inside a transparent parent is still invisible. */
-    const actionWrapper = details.locator('xpath=..');
-    await expect(details).toBeVisible();
-    await expect(remove).toBeVisible();
-    await expectOpacity(actionWrapper, '1');
+    /** Everything about an attached tool, removal included, is behind Manage, which a
+     *  touch screen has to reach without a hover. */
+    const manage = row.getByRole('button', { name: 'Manage', exact: true });
+    await expect(manage).toBeVisible();
+    await expectOpacity(manage, '1');
   });
 });
 

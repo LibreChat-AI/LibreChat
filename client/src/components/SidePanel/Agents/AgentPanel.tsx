@@ -1513,29 +1513,35 @@ export default function AgentPanel() {
         data-workspace-editor=""
       >
         <div className="flex-1">
-          <div className="flex w-full flex-wrap gap-2">
-            <div className="w-full">{agentSelect}</div>
+          <div className="flex w-full items-center gap-2">
+            <div className="min-w-0 flex-1">{agentSelect}</div>
             {agent_id && (
-              <div className="flex w-full gap-2">
+              <>
                 {/* The sidebar plays a short gesture on the icons of its controls. This button
                   appears in place as an agent is picked, so its plus stays still. */}
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-full justify-center"
-                  data-icon-motion="off"
-                  onClick={() => {
-                    reset(getDefaultAgentFormValues(defaultStatefulCodeEnvironment));
-                    setCurrentAgentId(undefined);
-                  }}
-                  disabled={agentQuery.isInitialLoading}
-                  aria-label={localize('com_ui_create_new_agent')}
-                >
-                  <Plus className="size-theme-icon me-1" aria-hidden="true" />
-                  {localize('com_ui_create_new_agent')}
-                </Button>
+                <TooltipAnchor
+                  description={localize('com_ui_create_new_agent')}
+                  render={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      className="shrink-0"
+                      data-icon-motion="off"
+                      onClick={() => {
+                        reset(getDefaultAgentFormValues(defaultStatefulCodeEnvironment));
+                        setCurrentAgentId(undefined);
+                      }}
+                      disabled={agentQuery.isInitialLoading}
+                      aria-label={localize('com_ui_create_new_agent')}
+                    >
+                      <Plus className="size-4" aria-hidden="true" />
+                    </Button>
+                  }
+                />
                 <Button
                   variant="submit"
+                  className="shrink-0"
                   disabled={
                     !selectionReady || isEphemeralAgent(agent_id) || agentQuery.isInitialLoading
                   }
@@ -1547,7 +1553,7 @@ export default function AgentPanel() {
                 >
                   {localize('com_ui_select')}
                 </Button>
-              </div>
+              </>
             )}
           </div>
           {showSkeleton && <AgentPanelSkeleton />}

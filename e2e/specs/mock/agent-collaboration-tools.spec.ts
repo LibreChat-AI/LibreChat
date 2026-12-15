@@ -63,7 +63,7 @@ test('subagents and handoffs have separate native tools, settings, and persisten
     await expect(handoffs).toBeVisible();
     await expect(form.getByText('Multi-agent orchestration', { exact: true })).toHaveCount(0);
 
-    await subagents.getByRole('button', { name: 'Configure', exact: true }).click();
+    await subagents.getByRole('button', { name: 'Manage', exact: true }).click();
     const dialog = page.getByTestId('item-dialog');
     await expect(dialog.getByRole('region', { name: 'Subagents', exact: true })).toBeVisible();
     await expect(dialog.getByRole('region', { name: 'Handoffs', exact: true })).toHaveCount(0);
@@ -73,7 +73,7 @@ test('subagents and handoffs have separate native tools, settings, and persisten
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(dialog).toBeHidden();
 
-    await handoffs.getByRole('button', { name: 'Configure', exact: true }).click();
+    await handoffs.getByRole('button', { name: 'Manage', exact: true }).click();
     await expect(dialog.getByRole('region', { name: 'Handoffs', exact: true })).toBeVisible();
     await expect(dialog.getByRole('region', { name: 'Subagents', exact: true })).toHaveCount(0);
     await dialog.getByRole('combobox', { name: 'Select agent', exact: true }).click();
@@ -85,8 +85,11 @@ test('subagents and handoffs have separate native tools, settings, and persisten
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(dialog).toBeHidden();
 
-    await subagents.getByRole('button', { name: 'Remove from agent', exact: true }).click();
-    await expect(subagents).toHaveCount(0);
+    /** Orchestration rows stay listed; each is turned off inside its own dialog. */
+    await subagents.getByRole('button', { name: 'Manage', exact: true }).click();
+    await dialog.getByRole('switch', { name: 'Enable subagents', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(subagents).toContainText('Off');
     await expect(handoffs).toBeVisible();
     await saveAgent(page, form, parent.id);
     let saved = await fetchJson<AgentDetail>(page, `/api/agents/${parent.id}/expanded`, token);
@@ -101,9 +104,13 @@ test('subagents and handoffs have separate native tools, settings, and persisten
       .click();
     await library.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(subagents).toBeVisible();
-    await handoffs.getByRole('button', { name: 'Remove from agent', exact: true }).click();
-    await expect(handoffs).toHaveCount(0);
-    await expect(subagents).toBeVisible();
+    await handoffs.getByRole('button', { name: 'Manage', exact: true }).click();
+    await dialog
+      .getByRole('button', { name: `Remove handoff to ${child.name}`, exact: true })
+      .click();
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(handoffs).toContainText('None');
+    await expect(subagents).not.toContainText('Off');
     await saveAgent(page, form, parent.id);
     saved = await fetchJson<AgentDetail>(page, `/api/agents/${parent.id}/expanded`, token);
     expect(saved.subagents).toEqual({ enabled: true, allowSelf: false, agent_ids: [child.id] });
@@ -114,7 +121,7 @@ test('subagents and handoffs have separate native tools, settings, and persisten
     await page.getByRole('option', { name: parent.name, exact: true }).click();
     await expect(reopened.getByLabel('Agent name')).toHaveValue(parent.name ?? '');
     await expect(toolRow(reopened, 'Subagents')).toBeVisible();
-    await expect(toolRow(reopened, 'Handoffs')).toHaveCount(0);
+    await expect(toolRow(reopened, 'Handoffs')).toContainText('None');
   } finally {
     await cleanupAgent(page, parent?.id);
     await cleanupAgent(page, child.id);
