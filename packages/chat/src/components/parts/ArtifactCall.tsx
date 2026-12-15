@@ -43,6 +43,16 @@ const REFUSALS: ReadonlyMap<string, RefusalLabel> = new Map([
 
 const PANE = 'max-h-[18.75rem] overflow-auto font-mono text-xs';
 
+/** A path that is gone from the new version. */
+function RemovedFile({ path }: { path: string }) {
+  const localize = useLocalize();
+  return (
+    <p className="border-border-light text-text-secondary rounded-lg border px-4 py-2 text-xs break-words">
+      {localize('com_ui_exhibit_file_removed', { 0: path })}
+    </p>
+  );
+}
+
 /** One file of the change: its text as far as it has arrived, or what is replaced in it. */
 function FileChange({
   path,
@@ -162,13 +172,23 @@ export default function ArtifactCall({
         <div className="min-h-0 overflow-hidden" ref={expandRef}>
           {showCode && (
             <div className={cn(toolPanelSpacingClassName, 'flex flex-col gap-2')}>
-              {changes.map((change, index) => (
-                <FileChange
-                  key={index}
-                  {...change}
-                  isLive={phase === 'running' && index === changes.length - 1}
-                />
-              ))}
+              {changes.map((change, index) =>
+                change.isRemoved ? (
+                  <RemovedFile key={index} path={change.path} />
+                ) : (
+                  <FileChange
+                    key={index}
+                    {...change}
+                    isLive={phase === 'running' && index === changes.length - 1}
+                  />
+                ),
+              )}
+              {/* A change of something else than files, such as the title alone. */}
+              {changes.length === 0 && phase !== 'running' && (
+                <pre dir="ltr" className={cn('break-words whitespace-pre-wrap', PANE)}>
+                  {typeof args === 'string' ? args : JSON.stringify(args, null, 2)}
+                </pre>
+              )}
               {phase === 'failed' && output && (
                 <pre
                   dir="ltr"

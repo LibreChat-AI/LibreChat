@@ -9,8 +9,6 @@ export const ExhibitSlotContext = createContext(false);
 /** The artifact in the panel. One that opened by itself is `quiet`: it does not take the focus. */
 export const exhibitAtom = atom<(LibraryArtifact & { quiet?: boolean }) | null>(null);
 
-export const exhibitIdAtom = atom((get) => get(exhibitAtom)?.artifactId ?? null);
-
 /** The last run that opened the panel by itself. It does so once, also if the reader closes it. */
 const openedByRun = atom<string | null>(null);
 

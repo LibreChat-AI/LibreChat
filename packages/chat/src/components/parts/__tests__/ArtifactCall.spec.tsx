@@ -40,7 +40,7 @@ const call = ({
   },
 });
 
-const withPanel = (current: string | null = null): Partial<MessagePartsHost> => {
+const withPanel = (current: ExhibitPanel['current'] = null): Partial<MessagePartsHost> => {
   const value: ExhibitPanel = { ...panel, current };
   return { useExhibitPanel: () => value };
 };
@@ -79,7 +79,7 @@ it('opens what a call published, and closes it again', () => {
   expect(panel.offer).not.toHaveBeenCalled();
   unmount();
 
-  draw([call({ output: saved() })], withPanel(artifact.artifactId));
+  draw([call({ output: saved() })], withPanel(artifact));
   expect(links()[0]).toHaveAttribute('aria-expanded', 'true');
   fireEvent.click(links()[0]);
   expect(panel.close).toHaveBeenCalledTimes(1);
@@ -96,6 +96,25 @@ it('keeps one row per artifact in view when the calls are folded', () => {
     expect.stringMatching(/Report.*Version 2/),
     expect.stringMatching(/Notes.*Version 1/),
   ]);
+});
+
+it('opens the version that its row names, also when another one is shown', () => {
+  const later = { ...artifact, version: 2 };
+  draw([call({ output: saved(1) })], withPanel(later));
+  expect(links()[0]).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(links()[0]);
+  expect(panel.open).toHaveBeenCalledWith(artifact);
+  expect(panel.close).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['a removed file', { remove: ['style.css'] }, 'Removed style.css'],
+  ['a change of the title alone', { title: 'Report' }, /"title":"Report"/],
+])('shows %s', (_case, change, text) => {
+  const args = { artifact_id: 'artifact_a', base_version: 1, ...change };
+  draw([call({ name: 'update_artifact', args, output: saved(2) })]);
+  fireEvent.click(screen.getByRole('button', { name: /Updated Report/ }));
+  expect(screen.getByText(text)).toBeInTheDocument();
 });
 
 it('offers an artifact once, while its reply is being written', () => {

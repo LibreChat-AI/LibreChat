@@ -2329,6 +2329,7 @@
   "com_ui_exhibit_expired_info": "Views of an artifact end after a while. Load it again to keep looking.",
   "com_ui_exhibit_failed": "This artifact cannot be displayed",
   "com_ui_exhibit_failed_info": "A file did not load, or its content could not be drawn.",
+  "com_ui_exhibit_file_removed": "Removed {{0}}",
   "com_ui_exhibit_gone": "This artifact is not available",
   "com_ui_exhibit_gone_info": "It was deleted, or you no longer have access to it.",
   "com_ui_exhibit_link_info": "The artifact asks to open a page outside LibreChat. Check the address first. It can pass on what the artifact contains.",

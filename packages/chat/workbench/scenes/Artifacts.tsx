@@ -83,11 +83,11 @@ const states: Record<string, State> = {
 /** The rows of the artifact tools, with a panel that only remembers what it was asked to show. */
 export function Artifacts() {
   const host = useMessagePartsHost();
-  const [current, setCurrent] = useState<string | null>(null);
+  const [current, setCurrent] = useState<ExhibitPanel['current']>(null);
   const [open, shared] = useMemo(() => {
     const panel: ExhibitPanel = {
       current,
-      open: ({ artifactId }) => setCurrent(artifactId),
+      open: setCurrent,
       close: () => setCurrent(null),
       offer: () => undefined,
     };

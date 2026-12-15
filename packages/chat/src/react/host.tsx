@@ -263,8 +263,8 @@ export type ErrorActionsProps = {
 
 /** The host's panel for artifacts of the library, as the rows that open it drive it. */
 export type ExhibitPanel = {
-  /** The artifact on display, if any. */
-  current: string | null;
+  /** What is on display, if anything: one version of one artifact. */
+  current: Pick<LibraryArtifact, 'artifactId' | 'version'> | null;
   /** Shows an artifact because the reader asked for it. */
   open: (artifact: LibraryArtifact) => void;
   close: () => void;

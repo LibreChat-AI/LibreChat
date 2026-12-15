@@ -10,11 +10,12 @@ export type LibraryArtifact = {
   title: string;
 };
 
-/** What a call does to one file: gives it whole, or replaces text in it. */
+/** What a call does to one file: gives it whole, replaces text in it, or removes it. */
 export type ArtifactFileChange = {
   path: string;
   content?: string;
   edits?: { oldText: string; newText: string }[];
+  isRemoved?: true;
 };
 
 export type ArtifactChangeArgs = string | Record<string, unknown> | undefined;
@@ -129,12 +130,14 @@ export function parseFileChanges(args: ArtifactChangeArgs): ArtifactFileChange[]
       edits.push({ oldText: textOf(old_text), newText: textOf(new_text) });
       edited.set(textOf(path), edits);
     }
+    const removed = Array.isArray(parsed.remove) ? parsed.remove.map(textOf).filter(Boolean) : [];
     return [
       ...records(parsed.files).map(({ path, content }) => ({
         path: textOf(path),
         content: textOf(content),
       })),
       ...Array.from(edited, ([path, edits]) => ({ path, edits })),
+      ...removed.map<ArtifactFileChange>((path) => ({ path, isRemoved: true })),
     ];
   }
   const paths = parseJsonFieldOccurrences(args, 'path');

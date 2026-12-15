@@ -44,7 +44,9 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
   const { useExhibitPanel = useNoPanel } = useMessagePartsHost();
   const panel = useExhibitPanel();
   const offer = panel?.offer;
-  const isShown = panel?.current === artifactId;
+  /** Rows of earlier replies name earlier versions, and each opens its own. */
+  const shown = panel?.current;
+  const isShown = shown?.artifactId === artifactId && shown.version === version;
   const { Icon, label } = KINDS[kind];
 
   useEffect(() => {

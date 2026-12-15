@@ -1,4 +1,5 @@
 import { createStore } from 'jotai';
+import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import { ContentTypes } from 'librechat-data-provider';
 import { ContentParts } from '@librechat/chat/components';
@@ -8,7 +9,9 @@ import { activeRunFamily, activeSubagentPanel } from '@librechat/chat/react';
 import type { StoredContentPart } from 'librechat-data-provider';
 import type { LibraryArtifact } from '@librechat/chat/react';
 import { ExhibitSlotContext, exhibitAtom, offerExhibitAtom } from '../state';
-import { AppStores, ChatSurfaceHarness } from 'test/harness';
+import { undockedArtifacts } from '~/components/Artifacts/state';
+import { ChatSurfaceHarness } from 'test/harness';
+import stores from '~/store';
 import '~/Providers/MessagePartsHostContext';
 
 const artifact: LibraryArtifact = {
@@ -95,15 +98,26 @@ describe('the row of an artifact in a reply', () => {
     },
   };
   let store: Store;
-  const draw = (hasSlot: boolean, isSubmitting = false) =>
+  /** `older` is the id of an artifact inside a message that is on display. */
+  const draw = (hasSlot: boolean, isSubmitting = false, older?: string, isUndocked = false) =>
     render(
       <MemoryRouter>
         <QueryClientProvider client={new QueryClient()}>
-          <AppStores>
+          <RecoilRoot
+            initializeState={({ set }) => {
+              if (older) {
+                set(stores.artifactsVisibility, true);
+                set(stores.currentArtifactId, older);
+              }
+            }}
+          >
             <ChatSurfaceHarness
               seed={(created) => {
                 store = created;
                 store.set(activeRunFamily(0), 'run-1');
+                if (isUndocked) {
+                  store.set(undockedArtifacts, { window, root: document.body });
+                }
               }}
             >
               <ExhibitSlotContext.Provider value={hasSlot}>
@@ -118,7 +132,7 @@ describe('the row of an artifact in a reply', () => {
                 />
               </ExhibitSlotContext.Provider>
             </ChatSurfaceHarness>
-          </AppStores>
+          </RecoilRoot>
         </QueryClientProvider>
       </MemoryRouter>,
     );
@@ -136,6 +150,17 @@ describe('the row of an artifact in a reply', () => {
 
   it('opens the panel by itself while the reply is written', () => {
     draw(true, true);
+    expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true });
+  });
+
+  it('does not take the place of an artifact inside a message, unless that has its own window', () => {
+    const { unmount } = draw(true, true, 'older');
+    expect(store.get(exhibitAtom)).toBeNull();
+    fireEvent.click(link());
+    expect(store.get(exhibitAtom)).toEqual(artifact);
+    unmount();
+
+    draw(true, true, 'older', true);
     expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true });
   });
 

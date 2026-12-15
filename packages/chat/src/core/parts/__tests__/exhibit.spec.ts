@@ -112,6 +112,12 @@ describe('parseFileChanges', () => {
     ]);
   });
 
+  it('lists the files that are removed', () => {
+    const remove = ['style.css', 'old.js'];
+    expect(parseFileChanges({ remove })).toEqual(remove.map((path) => ({ path, isRemoved: true })));
+    expect(parseFileChanges({ ...update, remove })).toHaveLength(5);
+  });
+
   it.each([undefined, '', '{', '[]', '{"files":"x","edits":[null,3]}'])('survives %j', (args) => {
     expect(parseFileChanges(args)).toEqual([]);
   });

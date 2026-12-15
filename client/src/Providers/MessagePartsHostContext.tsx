@@ -1,7 +1,7 @@
 import { useCallback, useContext, useMemo } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { dataService } from 'librechat-data-provider';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { AnimatedText } from '@librechat/chat/components';
 import { setDefaultMessagePartsHost, pendingSteersByConvoId } from '@librechat/chat/react';
 import { useRecoilCallback, useRecoilValue, useResetRecoilState, useSetRecoilState } from 'recoil';
@@ -11,6 +11,7 @@ import {
   escalatingSteerFamily,
 } from '@librechat/chat/react';
 import type { ExhibitPanel, LibraryArtifact, ToolCallChrome } from '@librechat/chat/react';
+import type { RecoilValue } from 'recoil';
 import type { TOptions } from 'i18next';
 import type {
   MessagePartArtifactPanel,
@@ -38,18 +39,13 @@ import {
   useOptionalMessagesOperations,
 } from '~/Providers';
 import {
-  exhibitAtom,
-  exhibitIdAtom,
-  offerExhibitAtom,
-  ExhibitSlotContext,
-} from '~/components/Exhibit/state';
-import {
   useAppErrorEnvironment,
   useAppAgentBuilderAccess,
 } from '~/components/Messages/Content/Error/host';
+import { exhibitAtom, offerExhibitAtom, ExhibitSlotContext } from '~/components/Exhibit/state';
 import { getToolCallAttachments } from '~/components/Chat/Messages/Content/toolCallAttachment';
+import { artifactsUndocked, useAppToolArtifactClaim } from '~/components/Artifacts/state';
 import { useToolCallPartQuery } from '~/data-provider/Messages/queries';
-import { useAppToolArtifactClaim } from '~/components/Artifacts/state';
 import useSmoothStreaming from '~/hooks/Messages/useSmoothStreaming';
 import { ptcTraceByToolCallId, ptcTraceKey } from '~/hooks/SSE/ptc';
 import useTranscriptAgent from '~/hooks/Agents/useTranscriptAgent';
@@ -142,15 +138,24 @@ function useAppArtifactPanel(artifactId: string): MessagePartArtifactPanel {
 /** Only a chat has a place for the panel. Elsewhere, such as on a share link, there is none. */
 function useAppExhibitPanel(): ExhibitPanel | null {
   const hasSlot = useContext(ExhibitSlotContext);
-  const current = useAtomValue(exhibitIdAtom);
-  const open = useSetAtom(exhibitAtom);
+  const [current, open] = useAtom(exhibitAtom);
   const take = useSetAtom(offerExhibitAtom);
   /** There the panel covers the chat, so it opens only when asked for. */
   const isSheet = useScaledMaxWidth(ARTIFACTS_SHEET_MAX_WIDTH);
   const close = useCallback(() => open(null), [open]);
-  const offer = useCallback(
-    (artifact: LibraryArtifact) => take(artifact, !isSheet),
-    [take, isSheet],
+  const isUndocked = useAtomValue(artifactsUndocked);
+  /** A snapshot read: the rows need not follow the artifacts of other messages. */
+  const offer = useRecoilCallback(
+    ({ snapshot }) =>
+      (artifact: LibraryArtifact) => {
+        const read = <T,>(state: RecoilValue<T>) => snapshot.getLoadable(state).valueMaybe();
+        const isTaken =
+          !isUndocked &&
+          read(store.artifactsVisibility) === true &&
+          read(store.currentArtifactId) != null;
+        take(artifact, !isSheet && !isTaken);
+      },
+    [take, isSheet, isUndocked],
   );
   return useMemo(
     () => (hasSlot ? { current, open, close, offer } : null),
