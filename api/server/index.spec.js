@@ -229,7 +229,7 @@ describe('Startup readiness wiring', () => {
   });
 
   it('configures generation streams before the server accepts requests', () => {
-    const streamConfigIndex = source.indexOf('configureGenerationStreams();');
+    const streamConfigIndex = source.indexOf('configureGenerationStreams(appConfig);');
     const listenIndex = source.indexOf('const server = app.listen');
     const postListenMcpIndex = source.indexOf('await initializeMCPs();');
 
