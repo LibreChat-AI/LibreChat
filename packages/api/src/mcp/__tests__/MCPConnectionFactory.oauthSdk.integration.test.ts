@@ -25,14 +25,22 @@ import {
   type OAuthTestServer,
   type OAuthTestServerOptions,
 } from './helpers/oauthTestServer';
+import {
+  mcpFailure,
+  endMCPLoad,
+  getMCPLoad,
+  noteMCPLoadFailure,
+} from '~/agents/authority/readiness';
+import { createOAuthCallback, getMCPOAuthLeaseId, shouldAwaitOAuthSignIn } from '~/mcp/oauth';
 import { resetHardenedOAuthFetchDispatchers } from '~/mcp/oauth/hardenedFetch';
+import { createTriggerExecutionContext } from '~/agents/authority/context';
+import { checkMCPLoad, resolveEventMCPStrict } from '~/agents/remote/mcp';
 import { persistMCPAuthorizationTransaction } from '~/mcp/authorization';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
-import { createOAuthCallback, getMCPOAuthLeaseId } from '~/mcp/oauth';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { MCPTokenStorage, MCPOAuthHandler } from '~/mcp/oauth';
 import { createScheduleMCPPreflight } from '~/schedules/mcp';
-import { mcpFailure } from '~/agents/authority/readiness';
+import { getMCPRequestContext } from '~/mcp/request';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
@@ -1683,6 +1691,80 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
         expect(reads).toBeGreaterThan(0);
         expect(error).toMatchObject(reauthRequired);
         expect(mcpFailure({ error })).toEqual({ status: 'mcp_reauth_required' });
+      });
+
+      describe('for a run started by an event an API key posted', () => {
+        const agentId = 'agent_a';
+
+        /** The tool load of such a run, opening the server as its trusted context says to. */
+        async function eventRun(
+          mcpStrict: boolean,
+          open: Awaited<ReturnType<typeof signInRequired>>['open'],
+        ) {
+          const req = {
+            user: { id: USER_ID },
+            _isAgentTrigger: true,
+            body: {
+              agent_id: agentId,
+              clientRequestId: 'trigger_abc',
+              agentTrigger: {
+                event: {
+                  id: 'event-1',
+                  type: 'review.submitted',
+                  occurredAt: 1_000,
+                  source: { type: 'remote_api_key', id: 'key-1' },
+                },
+              },
+            },
+          };
+          const run = createTriggerExecutionContext(req);
+          const deps = { getAgentApiKeyById: async () => ({ mcpStrict }) };
+          await resolveEventMCPStrict(req, null, deps, run);
+          const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+          const prompted = jest.fn();
+          const error = await open({ unattended: run?.unattended, oauthStart: prompted }).catch(
+            (reason: unknown) => reason,
+          );
+          noteMCPLoadFailure(context, SERVER_NAME, { error });
+          endMCPLoad(context, agentId, [{ server: SERVER_NAME, listed: false }]);
+          // The run has a generation stream, which is what an attended run is prompted on.
+          const waits = shouldAwaitOAuthSignIn({
+            streamId: 'stream-1',
+            unattended: run?.unattended,
+            pending: 1,
+          });
+          return { req, prompted, waits };
+        }
+
+        const needsSignIn = { server: SERVER_NAME, agentId, status: 'mcp_reauth_required' };
+
+        it.each([
+          ['no sign-in is open', false],
+          ["the owner's sign-in is open", true],
+        ])('goes on without the server, named on the run, when %s', async (_label, opened) => {
+          const { open, ownerPrompt } = await signInRequired();
+          if (opened) await ownerPrompt();
+
+          const { req, prompted, waits } = await eventRun(false, open);
+
+          expect(prompted).not.toHaveBeenCalled();
+          expect(waits).toBe(false);
+          expect(checkMCPLoad(req)).toEqual([{ ...needsSignIn, skipped: true }]);
+          expect(getMCPLoad(req)).toEqual([{ ...needsSignIn, skipped: true }]);
+        });
+
+        it('is refused before it starts when its key is strict', async () => {
+          const { open } = await signInRequired();
+
+          const { req, prompted, waits } = await eventRun(true, open);
+
+          expect(prompted).not.toHaveBeenCalled();
+          expect(waits).toBe(false);
+          expect(() => checkMCPLoad(req)).toThrow(
+            expect.objectContaining({ code: 'mcp_reauth_required', outcomes: [needsSignIn] }),
+          );
+          expect(getMCPLoad(req)).toEqual([needsSignIn]);
+        });
       });
     });
 
