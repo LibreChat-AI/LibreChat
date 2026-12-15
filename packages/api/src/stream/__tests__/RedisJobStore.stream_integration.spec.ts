@@ -2053,6 +2053,52 @@ describe('RedisJobStore Integration Tests', () => {
       }
     });
 
+    test('a zero-TTL terminal retry keeps its claim after a lost reply', async () => {
+      if (!ioredisClient) return;
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      const store = new RedisJobStore(ioredisClient, { completedTtl: 0 });
+      const streamId = `terminal-lost-reply-zero-ttl-${Date.now()}`;
+      const userId = 'lost-reply-user';
+      const evaluate = ioredisClient.eval.bind(ioredisClient);
+      const end = (createdAt: number) =>
+        store.transitionStatusAndDrainSteers(streamId, {
+          from: 'running',
+          to: 'error',
+          expectCreatedAt: createdAt,
+          patch: { completedAt: Date.now() },
+          redisRecovery: { timeoutMs: 1_000 },
+        });
+      try {
+        const job = await store.createJob(streamId, userId, streamId);
+        await store.enqueueSteer(streamId, {
+          steerId: 's1',
+          text: 'kept through the retry',
+          userId,
+          createdAt: Date.now(),
+        });
+        const spy = jest.spyOn(ioredisClient, 'eval').mockImplementationOnce(async (...args) => {
+          await evaluate(...args);
+          throw new Error('Connection is closed.');
+        });
+        await expect(end(job.createdAt)).resolves.toEqual([
+          expect.objectContaining({ steerId: 's1', text: 'kept through the retry' }),
+        ]);
+        spy.mockRestore();
+
+        await expect(ioredisClient.exists(`stream:{${streamId}}:job`)).resolves.toBe(0);
+        await expect(
+          ioredisClient.sismember(`stream:user:{${userId}}:jobs`, streamId),
+        ).resolves.toBe(0);
+        await expect(
+          ioredisClient.ttl(`stream:{${streamId}}:terminal-attempt`),
+        ).resolves.toBeGreaterThan(0);
+        // Another attempt on the ended job is not the one that won.
+        await expect(end(job.createdAt)).resolves.toBeNull();
+      } finally {
+        await store.destroy();
+      }
+    });
+
     test('terminal host acknowledgement deletes a zero-TTL job after settlement', async () => {
       if (!ioredisClient) {
         return;
