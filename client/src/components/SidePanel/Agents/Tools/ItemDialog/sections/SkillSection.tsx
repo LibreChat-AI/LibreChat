@@ -13,13 +13,15 @@ import Group from '../../../Builder/Group';
 
 interface Props {
   item: SkillItem;
+  /** Inside the skills picker, whose additions assume Selected, so the mode is not offered there. */
+  nested?: boolean;
 }
 
 const NO_KEYS = new Set<string>();
 
 /** Who wrote the skill and when, its instructions (the SKILL.md body, fetched on open since
  *  list rows carry only a summary), and in the panel the agent's skill settings. */
-export default function SkillSection({ item }: Props) {
+export default function SkillSection({ item, nested = false }: Props) {
   const localize = useLocalize();
   const workspace = useWorkspace();
   const { user } = useAuthContext();
@@ -74,7 +76,7 @@ export default function SkillSection({ item }: Props) {
         )}
       </Group>
       {/* The page sets the same thing in its own Skills row. */}
-      {!workspace && <AgentSkills />}
+      {!workspace && !nested && <AgentSkills />}
     </div>
   );
 }
