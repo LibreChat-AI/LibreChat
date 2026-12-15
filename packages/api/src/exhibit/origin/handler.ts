@@ -15,22 +15,22 @@ export interface ServedFile {
   sha256: string;
 }
 
-export interface ServedVersion {
+export interface ServedVersion<File extends ServedFile = ServedFile> {
   /** Documents and diagrams are shown by our reader page, everything else is a page itself. */
   kind: 'html' | 'react' | 'document' | 'diagram';
   entry: string;
-  files: readonly ServedFile[];
+  files: readonly File[];
 }
 
-export interface OriginHandlerDeps {
+export interface OriginHandlerDeps<File extends ServedFile = ServedFile> {
   origin: ArtifactOrigin;
   tokens: ViewTokens;
   /** Our own two scripts: one for the page around an artifact, one inside it. */
   scripts: { view: string; shim: string };
   reader: ReaderBundle;
   /** A published version of an artifact that still exists, in the tenant of the grant. */
-  loadVersion: (grant: ViewGrant) => Promise<ServedVersion | null>;
-  loadContent: (grant: ViewGrant, file: ServedFile) => Promise<string | Buffer | null>;
+  loadVersion: (grant: ViewGrant) => Promise<ServedVersion<File> | null>;
+  loadContent: (grant: ViewGrant, file: File) => Promise<string | Buffer | null>;
   /** Called without address or content: the address is a credential. */
   onError: (error: unknown) => void;
 }
@@ -101,11 +101,21 @@ function decodePath(value: string): string | undefined {
 }
 
 /**
+ * Keeps the artifact address closed when there is nothing to serve from it. Otherwise LibreChat
+ * itself would answer there.
+ */
+export function createClosedOrigin(origin: ArtifactOrigin): RequestHandler {
+  return (req, res, next) => (origin.owns(req.host) ? notFound(res) : next());
+}
+
+/**
  * Serves artifact content, and only that, on the artifact origin, and nothing of it anywhere
  * else. It belongs in front of cookies, sessions and body parsing: the signed address is the
  * only thing it looks at.
  */
-export function createOriginHandler(deps: OriginHandlerDeps): RequestHandler {
+export function createOriginHandler<File extends ServedFile = ServedFile>(
+  deps: OriginHandlerDeps<File>,
+): RequestHandler {
   const { origin, tokens, reader, loadVersion, loadContent, onError } = deps;
   const view = addressed('view', deps.scripts.view);
   const shim = addressed('shim', deps.scripts.shim);

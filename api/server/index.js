@@ -118,7 +118,7 @@ const { capabilityContextMiddleware } = require('./middleware/roles/capabilities
 const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
-const { startArtifactSweep } = require('./services/Exhibits');
+const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
 const {
   initializeAgentTriggerService,
   enqueueAgentTrigger,
@@ -308,6 +308,7 @@ const startServer = async () => {
       usePkce: isEnabled(process.env.OPENID_USE_PKCE),
     },
   );
+  await mountArtifactOrigin(app, appConfig);
   await mountProtectedSearch(
     app,
     appConfig,

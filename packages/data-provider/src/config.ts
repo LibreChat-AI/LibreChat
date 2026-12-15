@@ -217,6 +217,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   conversationList: 'operator',
   skillDeletion: 'startup',
   'exhibits.sweep': 'startup',
+  'exhibits.origin': 'startup',
   'exhibits.uploadConcurrency': 'operator',
   passwordHashing: 'startup',
   includedTools: 'operator',
@@ -6207,6 +6208,19 @@ export const exhibitsConfigSchema = z
     maxPerUser: z.number().int().min(0).default(1_000),
     /** Large files of one publish that are uploaded to file storage at the same time. */
     uploadConcurrency: z.number().int().min(1).max(100).default(5),
+    /**
+     * Where the content of artifacts is served. They are pages a model or another user wrote, so
+     * this must not be the address of LibreChat. Without it artifacts cannot be shown.
+     */
+    origin: z
+      .object({
+        /** `{artifact}` in place of the first label gives every artifact a host of its own. */
+        url: z.string().optional(),
+        /** Origins that may show artifacts in a frame. Default: `DOMAIN_CLIENT`. */
+        frameAncestors: z.array(z.string()).optional(),
+      })
+      .strict()
+      .optional(),
     /** Background removal of content that deleted artifacts and pruned versions left behind. */
     sweep: z
       .object({

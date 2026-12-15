@@ -11,16 +11,19 @@ import type {
 } from '~/types/exhibit';
 import type { ExhibitCollectMethods, ExhibitDeps } from './collect';
 import type { ExhibitPublishMethods } from './publish';
+import type { ExhibitServeMethods } from './serve';
 import type { ExhibitReadMethods } from './read';
 import { countLabelled, createExhibitReadMethods, visibleArtifact } from './read';
 import { parseDescription, parseLabel, parseTitle } from './manifest';
 import { createExhibitPublishMethods } from './publish';
 import { createExhibitCollectMethods } from './collect';
+import { createExhibitServeMethods } from './serve';
 
 export interface ExhibitMethods
   extends ExhibitReadMethods,
     ExhibitPublishMethods,
-    ExhibitCollectMethods {
+    ExhibitCollectMethods,
+    ExhibitServeMethods {
   updateArtifact: (input: UpdateArtifactInput) => Promise<ArtifactResult<LeanArtifact>>;
   /** Repeating a call changes nothing, so this needs no expected revision. */
   setArtifactArchived: (artifactId: string, archived: boolean) => Promise<LeanArtifact | null>;
@@ -116,6 +119,7 @@ export function createExhibitMethods(
     ...reads,
     ...createExhibitPublishMethods(mongoose, reads),
     ...createExhibitCollectMethods(mongoose, deps),
+    ...createExhibitServeMethods(reads),
     updateArtifact,
     setArtifactArchived,
     labelArtifactVersion,

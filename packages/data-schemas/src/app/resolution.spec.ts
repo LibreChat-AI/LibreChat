@@ -4572,7 +4572,13 @@ describe('artifact library overrides', () => {
     const merged = mergeConfigOverrides(base, [
       fakeConfig(
         {
-          exhibits: { enabled: true, maxFiles: 10, uploadConcurrency: 50, sweep: { batchSize: 1 } },
+          exhibits: {
+            enabled: true,
+            maxFiles: 10,
+            uploadConcurrency: 50,
+            sweep: { batchSize: 1 },
+            origin: { url: 'https://other.example.com' },
+          },
         },
         10,
       ),
