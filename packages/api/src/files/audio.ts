@@ -8,6 +8,7 @@ import type {
   FileObject,
 } from '~/types';
 import { getBlockedUninspectableFileField, UninspectableFileError } from '~/protection/files';
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getSafeErrorMetadata } from '~/utils';
 
 /**
@@ -37,10 +38,13 @@ export async function processAudioFile({
     text = await sttService.sttRequest(
       provider,
       sttSchema,
-      { audioBuffer, audioFile },
+      { audioBuffer, audioFile, user: req.user },
       allowedAddresses,
     );
   } catch (error) {
+    if (error instanceof OpenIDReauthRequiredError) {
+      throw error;
+    }
     logger.error('Error processing audio file with STT:', getSafeErrorMetadata(error));
     if (uninspectableField != null) {
       throw new UninspectableFileError(uninspectableField);

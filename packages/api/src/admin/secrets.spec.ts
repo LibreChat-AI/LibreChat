@@ -1978,3 +1978,37 @@ describe('remote SDK deployment credentials', () => {
     expect(JSON.stringify(redacted)).not.toContain('private-runtime-secret');
   });
 });
+
+describe('speech OpenAI headers secret map redaction', () => {
+  it('masks speech.tts.openai.headers and speech.stt.openai.headers values while keeping header names', () => {
+    const redacted = redactConfigSecrets({
+      speech: {
+        tts: {
+          openai: {
+            url: 'https://gateway.internal/v1/audio/speech',
+            headers: {
+              'x-gateway-key': 'secret-tts-key',
+              'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+            },
+          },
+        },
+        stt: {
+          openai: {
+            url: 'https://gateway.internal/v1/audio/transcriptions',
+            headers: { 'x-gateway-key': 'secret-stt-key' },
+          },
+        },
+      },
+    });
+
+    expect(redacted.speech.tts.openai.headers).toEqual({
+      'x-gateway-key': '***',
+      'x-end-user': '***',
+    });
+    expect(redacted.speech.stt.openai.headers).toEqual({
+      'x-gateway-key': '***',
+    });
+    expect(JSON.stringify(redacted)).not.toContain('secret-tts-key');
+    expect(JSON.stringify(redacted)).not.toContain('secret-stt-key');
+  });
+});

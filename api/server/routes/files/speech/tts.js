@@ -6,6 +6,7 @@ const {
   contentFilterBlockResponse,
   restoreTenantContextFromReq,
   rejectNonStringUploadFields,
+  handleStreamAudioRouteError,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { CacheKeys, hasActivePiiFields } = require('librechat-data-provider');
@@ -60,8 +61,7 @@ router.post('/', async (req, res) => {
     logDebugMessage(req, 'end stream audio');
     res.status(200).end();
   } catch (error) {
-    logger.error(`[streamAudio] user: ${req.user.id} | Failed to stream audio: ${error}`);
-    res.status(500).json({ error: 'Failed to stream audio' });
+    handleStreamAudioRouteError(error, res, req.user?.id);
   }
 });
 

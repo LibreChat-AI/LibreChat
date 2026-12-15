@@ -1,4 +1,4 @@
-import type { IMongoFile } from '@librechat/data-schemas';
+import type { IMongoFile, IUser } from '@librechat/data-schemas';
 import type { Readable } from 'stream';
 import type { FileStorageDeletionObserver } from '~/files/dispatch';
 import type { DownloadURLParams } from '~/storage/types';
@@ -9,7 +9,7 @@ export interface STTService {
   sttRequest(
     provider: string,
     schema: object,
-    params: { audioBuffer: Buffer; audioFile: AudioFileInfo },
+    params: { audioBuffer: Buffer; audioFile: AudioFileInfo; user?: Partial<IUser> },
     allowedAddresses?: string[],
   ): Promise<string>;
 }

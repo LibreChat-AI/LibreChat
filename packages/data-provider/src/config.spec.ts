@@ -4688,6 +4688,62 @@ describe('speech.stt.openai language and extraParams schema', () => {
   });
 });
 
+describe('speech openai headers schema', () => {
+  const baseTTS = {
+    apiKey: 'sk-test',
+    model: 'tts-1',
+    voices: ['alloy'],
+  };
+  const baseSTT = {
+    apiKey: 'sk-test',
+    model: 'whisper-1',
+  };
+
+  it('accepts optional string headers on speech.tts.openai and speech.stt.openai', () => {
+    const headers = { 'x-litellm-end-user-id': '{{LIBRECHAT_USER_EMAIL}}' };
+    const result = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        tts: { openai: { ...baseTTS, headers } },
+        stt: { openai: { ...baseSTT, headers } },
+      },
+    });
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.speech?.tts?.openai?.headers).toEqual(headers);
+      expect(result.data.speech?.stt?.openai?.headers).toEqual(headers);
+    }
+  });
+
+  it('leaves headers undefined when omitted and rejects non-string header values', () => {
+    const omitted = configSchema.safeParse({
+      version: '1.0',
+      speech: {
+        tts: { openai: baseTTS },
+        stt: { openai: baseSTT },
+      },
+    });
+    expect(omitted.success).toBe(true);
+    if (omitted.success) {
+      expect(omitted.data.speech?.tts?.openai?.headers).toBeUndefined();
+      expect(omitted.data.speech?.stt?.openai?.headers).toBeUndefined();
+    }
+
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: { tts: { openai: { ...baseTTS, headers: { 'x-num': 123 } } } },
+      }).success,
+    ).toBe(false);
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        speech: { stt: { openai: { ...baseSTT, headers: { 'x-num': 123 } } } },
+      }).success,
+    ).toBe(false);
+  });
+});
+
 it('requires an explicit opt-in for session sends', () => {
   expect(agentsEndpointSchema.parse({}).sessionSend).toBe(false);
   expect(agentsEndpointSchema.parse({ sessionSend: true }).sessionSend).toBe(true);
