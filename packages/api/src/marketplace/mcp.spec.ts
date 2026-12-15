@@ -367,6 +367,39 @@ describe('listing MCP servers', () => {
     expect(registry.removeServer).not.toHaveBeenCalled();
   });
 
+  it('does not write materializedId on read paths when resolving by listingId', async () => {
+    const setMaterialized = jest.fn(async () => undefined);
+    const readOnly = createListingMCP({
+      db: {
+        getListing: async () => ({
+          kind: 'mcpServer',
+          state: 'published',
+          ownerId: owner,
+        }),
+        findMCPServerByObjectId: async () => null,
+        findMCPServerByListingId: async () => ({
+          _id: serverId,
+          serverName: 'tracker',
+          config: payload,
+        }),
+        setListingMaterialized: setMaterialized,
+      } as unknown as ListingMCPDeps['db'],
+      getRegistry: () => ({}) as ListingMCPRegistry,
+      invalidateCachedTools: async () => undefined,
+      getMCPManager: () => null,
+      grantPermission: async () => undefined,
+      deleteAclEntries: async () => undefined,
+      revokePermission: async () => 0,
+    });
+    expect(await readOnly.serverFor(listingId)).toEqual({
+      id: serverId.toString(),
+      serverName: 'tracker',
+      requiresOAuth: false,
+      needsAuth: false,
+    });
+    expect(setMaterialized).not.toHaveBeenCalled();
+  });
+
   it('a takedown removes the server and drops every viewer and token holder', async () => {
     const { mcp, calls } = setup(serverId);
     await mcp.takedown({ jobId, listingId, disableCopies: false, save: async () => true });
@@ -465,6 +498,59 @@ describe('MCP installs', () => {
       installDependency: async () => ({ state: 'unavailable' }),
     });
     expect(outcome).toEqual({ ok: false, code: ListingErrorCodes.SERVER_UNAVAILABLE });
+  });
+
+  it('checks installed MCP listings in one bulk server lookup and one bounded ACL lookup', async () => {
+    const serverFor = jest.fn(async () => null);
+    const ids = Array.from({ length: 24 }, (_, i) => ({
+      listingId: new Types.ObjectId().toString(),
+      targetId: `target-${i}`,
+      serverId: new Types.ObjectId().toString(),
+    }));
+    const serverIdsFor = jest.fn(
+      async (listingIds: ReadonlyArray<string>) =>
+        new Map(
+          ids
+            .filter((entry) => listingIds.includes(entry.listingId))
+            .map((entry) => [entry.listingId, entry.serverId]),
+        ),
+    );
+    const allowed = new Set(ids.filter((_, i) => i % 2 === 0).map((entry) => entry.serverId));
+    const accessibleServers = jest.fn(async (_userId: string, serverIds: ReadonlyArray<string>) => {
+      return new Set(serverIds.filter((id) => allowed.has(id)));
+    });
+    const installer = createMCPServerInstaller({
+      listingMCP: {
+        serverFor,
+        serverIdsFor,
+        accessibleServers,
+        current: async () => null,
+        grant: async () => undefined,
+        revoke: async () => undefined,
+        needsAuth: async () => false,
+      },
+      checkPermission: async () => false,
+    });
+
+    const present = await installer.existing!(
+      ids.map((entry) => entry.targetId),
+      'u-1',
+      ids.map((entry) => entry.listingId),
+    );
+
+    expect(serverFor).not.toHaveBeenCalled();
+    expect(serverIdsFor).toHaveBeenCalledTimes(1);
+    expect(accessibleServers).toHaveBeenCalledTimes(1);
+    expect(accessibleServers).toHaveBeenCalledWith(
+      'u-1',
+      expect.arrayContaining(ids.map((entry) => entry.serverId)),
+    );
+    expect([...present].sort()).toEqual(
+      ids
+        .filter((_, i) => i % 2 === 0)
+        .map((entry) => entry.targetId)
+        .sort(),
+    );
   });
 
   it('asks for credentials when an update introduces them', async () => {

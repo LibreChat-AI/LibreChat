@@ -6,6 +6,7 @@ import type { BrowseListingsParams, ListingViewer } from './listingBrowse';
 import type { IListing } from '~/types';
 import { createListingModel, createListingVersionModel } from '~/models/listing';
 import { createListingBrowseMethods } from './listingBrowse';
+import { createMCPServerModel } from '~/models/mcpServer';
 import { createAclEntryModel } from '~/models/aclEntry';
 import { tenantStorage } from '~/config/tenantContext';
 import { listingSearchTokens } from '~/utils/search';
@@ -38,6 +39,7 @@ interface Seed {
   state?: IListing['state'];
   installs?: number;
   kind?: ListingKind;
+  category?: string;
   name?: string;
   tags?: string[];
   promoted?: boolean;
@@ -47,7 +49,7 @@ async function seed(entry: Seed): Promise<Types.ObjectId> {
   const card = {
     name: entry.name ?? entry.slug,
     summary: '',
-    category: 'writing',
+    category: entry.category ?? 'writing',
     tags: entry.tags ?? [],
   };
   const doc = await Listing.create({
@@ -106,6 +108,7 @@ beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri());
   createAclEntryModel(mongoose);
+  createMCPServerModel(mongoose);
   Listing = createListingModel(mongoose);
   Version = createListingVersionModel(mongoose);
   acl = createAclEntryMethods(mongoose);
@@ -299,6 +302,87 @@ describe('browseListings', () => {
         params({ q: 'Plan', limit: 5, maxSearchCandidates: 2 }),
       );
       expect(result.ok && result.value.items.map((item) => item.slug)).toContain('tagged');
+    });
+  });
+
+  it('filters by category with and without kind on newest and popular sorts', async () => {
+    await inTenant('t1', async () => {
+      await seed({ slug: 'common', day: 5, category: 'writing', installs: 100 });
+      await seed({ slug: 'rare-prompt', day: 2, category: 'rare', kind: 'prompt', installs: 10 });
+      await seed({ slug: 'rare-skill', day: 4, category: 'rare', kind: 'skill', installs: 50 });
+
+      expect(await walk({ category: 'rare', sort: 'newest' })).toEqual([
+        'rare-skill',
+        'rare-prompt',
+      ]);
+      expect(await walk({ category: 'rare', sort: 'popular' })).toEqual([
+        'rare-skill',
+        'rare-prompt',
+      ]);
+      expect(await walk({ category: 'rare', kind: 'prompt', sort: 'newest' })).toEqual([
+        'rare-prompt',
+      ]);
+      expect(await walk({ category: 'empty', sort: 'newest' })).toEqual([]);
+    });
+  });
+
+  it('resolves marketplace MCP server ids in bulk and bounds ACL checks to those servers', async () => {
+    await inTenant('t1', async () => {
+      const listingA = await seed({ slug: 'mcp-a', day: 1, kind: 'mcpServer' });
+      const listingB = await seed({ slug: 'mcp-b', day: 2, kind: 'mcpServer' });
+      const listingMissing = await seed({ slug: 'mcp-missing', day: 3, kind: 'mcpServer' });
+      const MCPServer = mongoose.models.MCPServer;
+      const serverA = await MCPServer.create({
+        serverName: 'srv-a',
+        normalizedServerName: 'srv-a',
+        config: { url: 'https://a.example.com/mcp' },
+        author: AUTHOR,
+        listingId: listingA,
+      });
+      const serverB = await MCPServer.create({
+        serverName: 'srv-b',
+        normalizedServerName: 'srv-b',
+        config: { url: 'https://b.example.com/mcp' },
+        author: AUTHOR,
+        listingId: listingB,
+      });
+      const unrelated = await MCPServer.create({
+        serverName: 'srv-other',
+        normalizedServerName: 'srv-other',
+        config: { url: 'https://other.example.com/mcp' },
+        author: AUTHOR,
+      });
+      await acl.grantPermission(
+        PrincipalType.USER,
+        VIEWER,
+        ResourceType.MCPSERVER,
+        serverA._id,
+        1,
+        AUTHOR,
+      );
+      await acl.grantPermission(
+        PrincipalType.USER,
+        VIEWER,
+        ResourceType.MCPSERVER,
+        unrelated._id,
+        1,
+        AUTHOR,
+      );
+
+      const map = await browse.findMCPServerIdsByListingIds([
+        listingA.toString(),
+        listingB.toString(),
+        listingMissing.toString(),
+      ]);
+      expect(map.get(listingA.toString())).toBe(serverA._id.toString());
+      expect(map.get(listingB.toString())).toBe(serverB._id.toString());
+      expect(map.has(listingMissing.toString())).toBe(false);
+
+      const accessible = await browse.filterAccessibleMCPServerIds(principals, [
+        serverA._id.toString(),
+        serverB._id.toString(),
+      ]);
+      expect([...accessible]).toEqual([serverA._id.toString()]);
     });
   });
 

@@ -85,9 +85,17 @@ async function presentIds(
   refs: InstalledRef[],
   userId: string,
 ): Promise<Set<string>> {
+  if (refs.length === 0) {
+    return new Set();
+  }
   const groups = new Map<string, InstalledRef[]>();
   for (const ref of refs) {
-    groups.set(ref.targetType, [...(groups.get(ref.targetType) ?? []), ref]);
+    const list = groups.get(ref.targetType);
+    if (list) {
+      list.push(ref);
+    } else {
+      groups.set(ref.targetType, [ref]);
+    }
   }
   const present = await Promise.all(
     [...groups].map(async ([type, group]): Promise<InstalledRef[]> => {
@@ -124,6 +132,9 @@ async function toSummaries(
   rows: ListingRow[],
   viewerId: string,
 ): Promise<TListingSummary[]> {
+  if (rows.length === 0) {
+    return [];
+  }
   const [authors, installed] = await Promise.all([
     deps.getListingAuthors(rows.map((row) => row.ownerId)),
     deps
