@@ -155,7 +155,11 @@ export function createRoleMethods(
   prepareRoleMembers: (token: string) => Promise<void>;
   prepareRoleRename: (token: string) => Promise<RoleRenameJournal>;
   confirmRoleProfile: (token: string) => Promise<void>;
-  settleRoleRename: (token: string, confirmed?: boolean, ttlMs?: number) => Promise<void>;
+  settleRoleRename: (
+    token: string,
+    confirmed?: boolean,
+    ttlMs?: number,
+  ) => Promise<void | 'cache-eviction-pending'>;
   findUserIdsByRole: (roleName: string) => Promise<string[]>;
   updateUsersRoleByIds: (
     userIds: string[],
@@ -1382,7 +1386,7 @@ export function createRoleMethods(
     confirmed = false,
     ttlMs?: number,
     expired?: Date,
-  ): Promise<void> {
+  ): Promise<void | 'cache-eviction-pending'> {
     const Role = mongoose.models.Role as Model<IRole>;
     const owner = new mongoose.Types.ObjectId().toString();
     const filter = { ...tenantPartitionFilter('settleRoleRename'), 'rename.token': token };
@@ -1514,9 +1518,9 @@ export function createRoleMethods(
     try {
       await invalidateRecovery(from, to, role.tenantId);
     } catch (error) {
-      if (expired) throw error;
+      if (expired || !confirmed || !forward) throw error;
       logger.warn('[Role Cache] Committed rename is awaiting cache eviction');
-      return;
+      return 'cache-eviction-pending';
     }
     await Role.updateOne(current, {
       $set: { names: [reservationKey(role.name)] },
