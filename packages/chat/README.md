@@ -530,7 +530,7 @@ npm run build:data-provider
 npm run build:client-package
 cd packages/chat
 npm pack
-npm publish ./librechat-chat-0.1.0-next.5.tgz --access public --tag next
+npm publish ./librechat-chat-0.1.0-next.6.tgz --access public --tag next
 ```
 
 After the first publish, add a GitHub Actions trusted publisher in the npm package settings:
@@ -578,6 +578,11 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 | `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                         |
 | `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                 |
 
+For a chat, use `ChatPanel` or its parts. `ChatPanelRoot` holds a `ChatRoot` of its own, so use
+`ChatRoot` only without a panel, such as around a `Markdown`. `ChatHistory`, `ChatTranscript` and
+`ChatComposer`, which `@librechat/chat/host` also exports, are what the parts are built on. They are
+not supported, and leave that entry in `0.2.0`.
+
 Other exports are internal to LibreChat, even when importable. Within a `0.x` minor line, patch
 and `next` updates keep this API compatible. Make breaking changes on a minor bump and include a
 migration note in [CHANGELOG.md](./CHANGELOG.md). CI typechecks the same public API before and
@@ -587,6 +592,7 @@ after installing the candidate over the previous published `next`, when one exis
 
 | Chat           | LibreChat server                                                 | React / React DOM          | TypeScript                                         |
 | -------------- | ---------------------------------------------------------------- | -------------------------- | -------------------------------------------------- |
+| `0.1.0-next.6` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 | `0.1.0-next.5` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 | `0.1.0-next.4` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 | `0.1.0-next.3` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
