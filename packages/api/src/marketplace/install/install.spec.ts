@@ -3562,6 +3562,54 @@ describe('marketplace agent install', () => {
     expect(row?.activatedBy).not.toContain(installed.body.targetId);
   });
 
+  it('records an agent update that stops part way and lets the repair sweep finish it', async () => {
+    const payload = (starters: string[]) => ({
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+      skills: [],
+      conversation_starters: starters,
+    });
+    const id = await seedListing('agent', 'helper', payload([]));
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-resume' });
+    await nextVersion(id, payload(['Plan my week']));
+    const stopped = jest.spyOn(methods, 'updateAgent').mockRejectedValueOnce(new Error('stopped'));
+    await post(`/listings/${id}/install/update`);
+    stopped.mockRestore();
+    const half = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+    expect(half.body).toMatchObject({ version: 1, updateIncomplete: true });
+
+    await runAsSystem(() =>
+      mongoose.models.Install.updateOne(
+        { listingId: id },
+        { $set: { updatedAt: new Date(Date.now() - 3_600_000) } },
+        { timestamps: false },
+      ),
+    );
+    await createInstallRepair({
+      db: methods,
+      installers: installers(),
+      lock,
+      checkPermission: async () => true,
+      getRoleByName: methods.getRoleByName,
+      buildRequest: async () =>
+        ({
+          user: { id: VIEWER.toString(), role: 'MARKET', tenantId: TENANT },
+          config: { config: { marketplace: { enabled: true } } },
+        }) as never,
+      isBanned: async () => false,
+      canInstall: async () => true,
+    }).runOnce();
+
+    const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      conversation_starters?: string[];
+    }>();
+    expect(copy?.conversation_starters).toEqual(['Plan my week']);
+    const done = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+    expect(done.body).toMatchObject({ version: 2 });
+    expect(done.body.updateIncomplete).toBeUndefined();
+  });
+
   it('does not bind a dependency installed at another version than the one the user reviewed', async () => {
     const skill = await seedSkill();
     const reviewed = await mongoose.models.Listing.findById(skill).lean<{

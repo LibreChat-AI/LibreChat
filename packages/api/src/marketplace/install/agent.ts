@@ -396,6 +396,11 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
     const bound = new Set(copy.skills ?? []);
     const bind = resolved.skills.filter((id) => !bound.has(id));
     const retained = { ...resolved, skills: resolved.skills.filter((id) => bound.has(id)) };
+    /**
+     * Recorded before the first write to the copy, so an update that stops part way is shown as
+     * incomplete and the repair sweep repeats it; a refused one above leaves no record.
+     */
+    await context.begin?.();
     const outcome = await refresh(context, copy, added, retained, false, waiting, matched, open);
     if (outcome.ok) {
       binds(retained.skills);
@@ -728,6 +733,8 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
   return {
     kind: 'agent',
     resourceType: ResourceType.AGENT,
+    /** An update repeats idempotently, so one that stopped part way is resumed by the repair sweep. */
+    resumable: true,
     async exists({ targetId }) {
       /** Decides whether a copy is rebuilt or removed: a lagging secondary must not hide a fresh one. */
       return (await deps.getAgent({ _id: targetId }, { versions: 0 }, { primary: true })) != null;

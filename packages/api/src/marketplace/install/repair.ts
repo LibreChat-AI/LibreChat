@@ -7,10 +7,10 @@ import {
   isMarketplaceEnabled,
   LISTING_KIND_PERMISSION,
 } from 'librechat-data-provider';
+import type { ListingKind, TMarketplaceConfigInput } from 'librechat-data-provider';
 import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
-import type { TMarketplaceConfigInput } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
-import type { InstallServiceDeps } from './service';
+import type { InstallServiceDeps, SettleContext } from './service';
 import type { DistributedLock } from '~/cache/lock';
 import type { RepairRow, RepairDb } from './db';
 import type { ListingReadDeps } from '../read';
@@ -74,6 +74,27 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
   let timer: NodeJS.Timeout | undefined;
   let running = false;
 
+  /** The user, principals and reviewed dependency versions a repair or a resumed update acts with. */
+  const settleBaseOf = (row: Row, req: ServerRequest, kind: ListingKind): SettleContext => ({
+    req,
+    kind,
+    listingId: row.listingId,
+    user: { id: row.userId, name: req.user?.name, tenantId: row.tenantId },
+    principals: deps.getUserPrincipals
+      ? principalsOf(deps.getUserPrincipals, {
+          id: row.userId,
+          role: req.user?.role,
+          idOnTheSource: (req.user as { idOnTheSource?: string } | undefined)?.idOnTheSource,
+        })
+      : undefined,
+    /** The dependency versions the user was shown, so a repair never installs a later one. */
+    ...(row.dependencies && {
+      dependencies: Object.fromEntries(
+        row.dependencies.map(({ listingId, versionId }) => [listingId, versionId]),
+      ),
+    }),
+  });
+
   async function repair(row: Row, held: () => boolean): Promise<void> {
     const [listing, version] = await Promise.all([
       deps.db.getListing(row.listingId),
@@ -124,25 +145,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
       return;
     }
     await service.settle(
-      {
-        req,
-        kind: listing.kind,
-        listingId: row.listingId,
-        user: { id: row.userId, name: req.user?.name, tenantId: row.tenantId },
-        principals: deps.getUserPrincipals
-          ? principalsOf(deps.getUserPrincipals, {
-              id: row.userId,
-              role: req.user?.role,
-              idOnTheSource: (req.user as { idOnTheSource?: string } | undefined)?.idOnTheSource,
-            })
-          : undefined,
-        /** The dependency versions the user was shown, so a repair never installs a later one. */
-        ...(row.dependencies && {
-          dependencies: Object.fromEntries(
-            row.dependencies.map(({ listingId, versionId }) => [listingId, versionId]),
-          ),
-        }),
-      },
+      settleBaseOf(row, req, listing.kind),
       row,
       {
         id: version._id.toString(),
@@ -197,12 +200,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
       return;
     }
     const outcome = await service.resume(
-      {
-        req,
-        kind: listing.kind,
-        listingId: row.listingId,
-        user: { id: row.userId, name: req.user?.name, tenantId: row.tenantId },
-      },
+      settleBaseOf(row, req, listing.kind),
       row,
       {
         id: version._id.toString(),
