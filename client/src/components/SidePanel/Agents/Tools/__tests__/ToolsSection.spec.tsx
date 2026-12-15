@@ -117,6 +117,16 @@ jest.mock('../ItemDialog/ItemDialog', () => ({
     ) : null,
 }));
 
+jest.mock('../../Files/Dialog', () => ({
+  __esModule: true,
+  default: ({ open, onRemove }: { open: boolean; onRemove?: () => void }) =>
+    open ? (
+      <div data-testid="files-dialog">
+        {onRemove && <button type="button" aria-label="files-remove" onClick={onRemove} />}
+      </div>
+    ) : null,
+}));
+
 jest.mock('@librechat/client', () => ({
   useToastContext: () => ({ showToast: jest.fn() }),
   Button: ({
