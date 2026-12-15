@@ -136,6 +136,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -210,6 +212,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -380,6 +384,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -454,6 +460,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -576,6 +584,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -647,6 +657,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -782,6 +794,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -853,6 +867,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -975,6 +991,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1046,6 +1064,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1173,6 +1193,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1232,6 +1254,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1376,6 +1400,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1439,6 +1465,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -3055,9 +3083,16 @@ describe('updateInterfacePermissions - permissions', () => {
   });
 
   describe('PROJECTS seeding', () => {
+    /** A role seeded by this version: it holds all four bits, so a run only writes what the
+     *  yaml names. */
     const stored = {
       permissions: {
-        [PermissionTypes.PROJECTS]: { [Permissions.USE]: true, [Permissions.CREATE]: true },
+        [PermissionTypes.PROJECTS]: {
+          [Permissions.USE]: true,
+          [Permissions.CREATE]: true,
+          [Permissions.SHARE]: false,
+          [Permissions.SHARE_PUBLIC]: false,
+        },
       },
     };
     const seed = async (projects?: boolean | { use?: boolean; create?: boolean }) => {
@@ -3099,13 +3134,43 @@ describe('updateInterfacePermissions - permissions', () => {
       expect(projects(SystemRoles.USER)).toEqual({
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      });
+      expect(projects(SystemRoles.ADMIN)).toEqual({
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+      });
+    });
+
+    it('backfills only the share bits for a role seeded before projects could be shared', async () => {
+      mockGetRoleByName.mockResolvedValue({
+        permissions: {
+          [PermissionTypes.PROJECTS]: { [Permissions.USE]: false, [Permissions.CREATE]: false },
+        },
+      });
+      const projects = await seed();
+      expect(projects(SystemRoles.USER)).toEqual({
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      });
+      expect(projects(SystemRoles.ADMIN)).toEqual({
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       });
     });
 
     it('keeps an admin-edited PROJECTS permission when yaml does not set projects', async () => {
       mockGetRoleByName.mockResolvedValue({
         permissions: {
-          [PermissionTypes.PROJECTS]: { [Permissions.USE]: false, [Permissions.CREATE]: false },
+          [PermissionTypes.PROJECTS]: {
+            [Permissions.USE]: false,
+            [Permissions.CREATE]: false,
+            [Permissions.SHARE]: false,
+            [Permissions.SHARE_PUBLIC]: false,
+          },
         },
       });
       const projects = await seed();
@@ -3151,6 +3216,41 @@ describe('updateInterfacePermissions - permissions', () => {
     expect(userCall[1][PermissionTypes.SHARED_LINKS]).toEqual({
       [Permissions.CREATE]: false,
       [Permissions.SHARE]: false,
+      [Permissions.SHARE_PUBLIC]: false,
+    });
+  });
+
+  it('seeds PROJECTS sharing from interface.projects, overriding existing values', async () => {
+    mockGetRoleByName.mockResolvedValue({
+      permissions: {
+        [PermissionTypes.PROJECTS]: {
+          [Permissions.SHARE]: false,
+          [Permissions.SHARE_PUBLIC]: false,
+        },
+        [PermissionTypes.SCHEDULES]: {
+          [Permissions.USE]: true,
+          [Permissions.CREATE]: true,
+        },
+      },
+    });
+
+    const config = { interface: { projects: { share: true, public: false } } };
+    const configDefaults = { interface: {} } as TConfigDefaults;
+    const interfaceConfig = await loadDefaultInterface({ config, configDefaults });
+    const appConfig = { config, interfaceConfig } as unknown as AppConfig;
+
+    await updateInterfacePermissions({
+      appConfig,
+      getRoleByName: mockGetRoleByName,
+      updateAccessPermissions: mockUpdateAccessPermissions,
+    });
+
+    const userCall = mockUpdateAccessPermissions.mock.calls.find(
+      (call) => call[0] === SystemRoles.USER,
+    );
+    expect(userCall[1][PermissionTypes.PROJECTS]).toEqual({
+      [Permissions.USE]: true,
+      [Permissions.SHARE]: true,
       [Permissions.SHARE_PUBLIC]: false,
     });
   });

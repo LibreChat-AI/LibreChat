@@ -77,6 +77,14 @@ describe('roleDefaults', () => {
       }
     });
 
+    it('should keep Chat Projects usable but not shareable for USER by default', () => {
+      const projects = userPerms[PermissionTypes.PROJECTS] as Record<string, boolean>;
+      expect(projects[Permissions.USE]).toBe(true);
+      expect(projects[Permissions.CREATE]).toBe(true);
+      expect(projects[Permissions.SHARE]).toBe(false);
+      expect(projects[Permissions.SHARE_PUBLIC]).toBe(false);
+    });
+
     it('should cover every permission type that has CREATE, SHARE, or SHARE_PUBLIC fields', () => {
       const schemaShape = permissionsSchema.shape;
       const restrictedSet = new Set<string>(RESOURCE_PERMISSION_TYPES);
@@ -211,11 +219,14 @@ describe('hasProjectsPermission', () => {
     );
   });
 
-  it('seeds both system roles with projects on', () => {
+  it('seeds both system roles with projects on, and sharing on for ADMIN only', () => {
     for (const role of [SystemRoles.USER, SystemRoles.ADMIN]) {
+      const canShare = role === SystemRoles.ADMIN;
       expect(roleDefaults[role].permissions[PermissionTypes.PROJECTS]).toEqual({
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: canShare,
+        [Permissions.SHARE_PUBLIC]: canShare,
       });
     }
   });

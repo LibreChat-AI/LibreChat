@@ -287,9 +287,15 @@ export const schedulesPermissionsSchema = z.object({
 });
 export type TSchedulesPermissions = z.infer<typeof schedulesPermissionsSchema>;
 
+/**
+ * `USE` and `CREATE` gate the feature itself. `SHARE` and `SHARE_PUBLIC` only gate sharing a
+ * project with other people or with everyone, and stay off until an operator turns them on.
+ */
 export const projectsPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
+  [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TProjectsPermissions = z.infer<typeof projectsPermissionsSchema>;
 

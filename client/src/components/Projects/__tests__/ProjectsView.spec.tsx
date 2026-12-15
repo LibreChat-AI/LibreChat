@@ -29,6 +29,7 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 
 jest.mock('~/hooks', () => ({
   useProjectsAccess: () => mockAccess.current,
+  useProjectPermissions: jest.requireActual('~/hooks/Projects/useProjectPermissions').default,
   useLocalize:
     () =>
     (key: string, options?: { count?: number | string; replace?: Record<string, string> }) => {

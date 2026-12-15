@@ -42,7 +42,13 @@ import {
 } from '~/data-provider';
 import { workspaceFocusEvent, workspaceNameInput } from '~/components/Projects/ProjectEditor';
 import { PROJECTS_PATH, projectIdFromPath, projectPath } from '~/components/Projects/links';
-import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/hooks';
+import {
+  useLocalize,
+  useLocalStorage,
+  useNewConvo,
+  useProjectsAccess,
+  useProjectPermissions,
+} from '~/hooks';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
@@ -293,6 +299,7 @@ const ProjectItem = memo(
     const run = useSetAtom(runPlaygroundAction);
     const conversationId = useRecoilValue(store.conversationIdByIndex(0));
     const menuId = useId();
+    const permissions = useProjectPermissions(project);
     const [expanded, setExpanded] = useState(defaultExpanded);
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const closeMenu = useCallback(() => setIsMenuOpen(false), []);
@@ -417,37 +424,56 @@ const ProjectItem = memo(
           icon: <ProjectIcon className="text-text-secondary size-4" aria-hidden="true" />,
           onClick: openProject,
         },
-        {
-          id: `${menuId}-rename`,
-          label: localize('com_ui_edit'),
-          icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
-          onClick: () => {
-            const input = workspaceNameInput(project._id);
-            if (!input) {
-              onEdit(project, editMenuRef, closeMenu);
-              return;
-            }
-            setIsMenuOpen(false);
-            toggleNav(() => {
-              // Let the drawer release focus and the menu finish closing.
-              setTimeout(() => input.dispatchEvent(new Event(workspaceFocusEvent)), 0);
-            });
-          },
-          hideOnClick: false,
-          ref: editMenuRef,
-          render: (props) => <button {...props} />,
-        },
-        {
-          id: `${menuId}-delete`,
-          label: localize('com_ui_delete'),
-          icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
-          onClick: () => onDelete(project, deleteMenuRef, closeMenu),
-          hideOnClick: false,
-          ref: deleteMenuRef,
-          render: (props) => <button {...props} />,
-        },
+        ...(permissions.canEdit
+          ? [
+              {
+                id: `${menuId}-rename`,
+                label: localize('com_ui_edit'),
+                icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
+                onClick: () => {
+                  const input = workspaceNameInput(project._id);
+                  if (!input) {
+                    onEdit(project, editMenuRef, closeMenu);
+                    return;
+                  }
+                  setIsMenuOpen(false);
+                  toggleNav(() => {
+                    // Let the drawer release focus and the menu finish closing.
+                    setTimeout(() => input.dispatchEvent(new Event(workspaceFocusEvent)), 0);
+                  });
+                },
+                hideOnClick: false,
+                ref: editMenuRef,
+                render: (props) => <button {...props} />,
+              },
+            ]
+          : []),
+        ...(permissions.canManage
+          ? [
+              {
+                id: `${menuId}-delete`,
+                label: localize('com_ui_delete'),
+                icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
+                onClick: () => onDelete(project, deleteMenuRef, closeMenu),
+                hideOnClick: false,
+                ref: deleteMenuRef,
+                render: (props) => <button {...props} />,
+              },
+            ]
+          : []),
       ],
-      [closeMenu, localize, menuId, onDelete, onEdit, openProject, project, toggleNav],
+      [
+        closeMenu,
+        localize,
+        menuId,
+        onDelete,
+        onEdit,
+        openProject,
+        permissions.canEdit,
+        permissions.canManage,
+        project,
+        toggleNav,
+      ],
     );
 
     return (
@@ -574,6 +600,8 @@ const ProjectItem = memo(
     prevProps.project._id === nextProps.project._id &&
     prevProps.project.name === nextProps.project.name &&
     prevProps.project.description === nextProps.project.description &&
+    prevProps.project.isShared === nextProps.project.isShared &&
+    prevProps.project.permissions === nextProps.project.permissions &&
     prevProps.project.conversationCount === nextProps.project.conversationCount &&
     prevProps.project.updatedAt === nextProps.project.updatedAt &&
     prevProps.defaultExpanded === nextProps.defaultExpanded &&

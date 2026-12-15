@@ -22,6 +22,7 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
+  useProjectPermissions: jest.requireActual('~/hooks/Projects/useProjectPermissions').default,
   useNewConvo: () => ({ newConversation: jest.fn() }),
   useNavigateToConvo: () => ({ navigateToConvo: jest.fn() }),
   useClockFormat: () => false,
@@ -43,6 +44,7 @@ jest.mock('../ProjectDeleteDialog', () => () => null);
 jest.mock('../ProjectInstructionsDialog', () => () => null);
 jest.mock('../ProjectResources', () => () => null);
 jest.mock('../ProjectEditor', () => () => null);
+jest.mock('../ShareProject', () => () => null);
 jest.mock('../ProjectChatOptions', () => () => null);
 jest.mock('~/components/Conversations/ConversationEndpointIcon', () => () => null);
 

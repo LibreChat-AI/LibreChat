@@ -19,12 +19,13 @@ const permissionTypes: Partial<Record<ResourceType, PermissionTypes>> = {
   [ResourceType.REMOTE_AGENT]: PermissionTypes.REMOTE_AGENTS,
   [ResourceType.SKILL]: PermissionTypes.SKILLS,
   [ResourceType.SHARED_LINK]: PermissionTypes.SHARED_LINKS,
+  [ResourceType.CHAT_PROJECT]: PermissionTypes.PROJECTS,
 };
 
 /**
  * What the signed-in user can actually grant on one resource type: a principal type is
  * grantable when its sharing scope is on and the directory lookup that finds it is allowed.
- * Resources outside the scope model (shared links, event connections) keep the lookup-only
+ * Resources outside the scope model (shared links, chat projects, event connections) keep the lookup-only
  * gating they had, and share with everyone through `SHARE_PUBLIC` or the caller's say.
  */
 export default function useShareScopes(resourceType: ResourceType) {

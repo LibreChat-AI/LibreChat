@@ -51,6 +51,7 @@ jest.mock('../dnd', () => ({
 const mockProjectsAccess = { current: { loaded: true, canUse: true, canCreate: true } };
 jest.mock('~/hooks', () => ({
   useProjectsAccess: () => mockProjectsAccess.current,
+  useProjectPermissions: jest.requireActual('~/hooks/Projects/useProjectPermissions').default,
   useLocalize: () => (key: string) => key,
   useLocalStorage: () => [true, () => undefined],
   useNewConvo: () => ({ newConversation: () => undefined }),

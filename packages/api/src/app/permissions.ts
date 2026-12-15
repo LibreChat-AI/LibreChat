@@ -475,6 +475,10 @@ export async function updateInterfacePermissions(
       typeof defaults.sharedLinks === 'object' ? defaults.sharedLinks?.share : undefined;
     const sharedLinksDefaultPublic =
       typeof defaults.sharedLinks === 'object' ? defaults.sharedLinks?.public : undefined;
+    const projectsDefaultShare =
+      typeof defaults.projects === 'object' ? defaults.projects?.share : undefined;
+    const projectsDefaultPublic =
+      typeof defaults.projects === 'object' ? defaults.projects?.public : undefined;
 
     const allPermissions: Partial<Record<PermissionTypes, Record<string, boolean | undefined>>> = {
       [PermissionTypes.PROMPTS]: {
@@ -524,6 +528,22 @@ export async function updateInterfacePermissions(
                 getConfigCreate(loadedInterface.projects),
                 defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.CREATE],
                 projectsDefaultCreate ?? true,
+              ),
+            }
+          : {}),
+        ...((typeof interfaceConfig?.projects === 'object' &&
+          ('share' in interfaceConfig.projects || 'public' in interfaceConfig.projects)) ||
+        !existingPermissions?.[PermissionTypes.PROJECTS]
+          ? {
+              [Permissions.SHARE]: getPermissionValue(
+                getConfigShare(loadedInterface.projects),
+                defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE],
+                projectsDefaultShare,
+              ),
+              [Permissions.SHARE_PUBLIC]: getPermissionValue(
+                getConfigPublic(loadedInterface.projects),
+                defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE_PUBLIC],
+                projectsDefaultPublic,
               ),
             }
           : {}),
@@ -963,6 +983,21 @@ export async function updateInterfacePermissions(
             getConfigPublic(loadedInterface.sharedLinks),
             defaultPerms[PermissionTypes.SHARED_LINKS]?.[Permissions.SHARE_PUBLIC],
             sharedLinksDefaultPublic,
+          ),
+        },
+      ],
+      [
+        PermissionTypes.PROJECTS,
+        {
+          [Permissions.SHARE]: getPermissionValue(
+            getConfigShare(loadedInterface.projects),
+            defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE],
+            projectsDefaultShare,
+          ),
+          [Permissions.SHARE_PUBLIC]: getPermissionValue(
+            getConfigPublic(loadedInterface.projects),
+            defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE_PUBLIC],
+            projectsDefaultPublic,
           ),
         },
       ],
