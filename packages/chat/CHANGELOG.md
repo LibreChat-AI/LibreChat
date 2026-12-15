@@ -6,6 +6,8 @@
 - `ChatPanel` follows a running reply with the same logic as LibreChat's chat view. Sending a message takes a reader who had scrolled up to the new turn, and scrolling up by any amount with the wheel stops the follow.
 - `ChatTranscript` tells its children whether a reply is `running`, beside `recovering`, which also covers reloading the saved messages.
 - `ChatPanel` names a reply as LibreChat's chat view does: by its agent's current name and avatar, from the agent list the panel already loads. A reply shows them from its first frame instead of a generic "Agent" until it is saved. Outside the loaded list, a reply goes by the name stored with that agent's earlier ones.
+- `ChatPanel` streams as smoothly as LibreChat's chat view: a reply draws at most once per frame however fast its words arrive, and the messages above it no longer re-render while it does.
+- `ChatTranscript` hands its children the same `send`, `regenerate`, `continue`, `update` and `stop` functions on every render, and the same object for a message that has not changed.
 
 ## 0.1.0-next.4
 

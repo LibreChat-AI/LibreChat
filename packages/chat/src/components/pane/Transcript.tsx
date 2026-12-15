@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Button, Spinner, useLocalize } from '@librechat/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Constants, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
@@ -55,6 +55,16 @@ export function ChatTranscript(props: ChatTranscriptProps): ReactElement {
 }
 
 const empty: TMessage[] = [];
+
+/** Writes a reply's streamed tokens once per frame, as LibreChat's chat view does. Where the page
+ *  has no frames, as in a host's tests, every token writes at once. */
+const onFrame =
+  typeof requestAnimationFrame === 'undefined'
+    ? undefined
+    : (flush: () => void) => {
+        const frame = requestAnimationFrame(flush);
+        return () => cancelAnimationFrame(frame);
+      };
 
 function Transcript({
   backend,
@@ -202,6 +212,7 @@ function Recovery({
       },
     };
     const applier = createEventApplier({
+      schedule: onFrame,
       onAttachment({ data, submission }) {
         if (disposed) return;
         const id = data.messageId ?? submission.initialResponse.messageId;
@@ -321,6 +332,9 @@ function Recovery({
         }
       },
       onFinish({ isSettled, isDisconnect, reconcileReason }) {
+        /* A run can end with no last frame. Words still waiting on a page frame are drawn now, so
+           they cannot land later on top of the saved reply. */
+        applier.flush();
         if (reconcileReason === 'generation_replaced') {
           setRetry(() => retryReplacement);
           if (!followedReplacement) {
@@ -349,49 +363,57 @@ function Recovery({
       applier.reset();
     };
   }, [backend, client, id, refetch, seed, sessionKey]);
-  /** A turn goes to the picked agent, or to the one the conversation's replies came from. */
-  const idle =
-    chat != null &&
-    !!(agentId || replyAgent(chat.messages)) &&
-    !refreshing &&
-    chat.connection === 'idle' &&
-    chat.status !== 'submitted' &&
-    !chat.pendingAction;
-  async function send(text: string, parentMessageId: string, source?: Carried): Promise<boolean> {
-    if (!chat || !idle) {
-      return false;
+  const reloading = useRef(refreshing);
+  reloading.current = refreshing;
+  /** The same functions for the life of the chat: every row reads them, so new ones would
+   *  re-render the whole thread. */
+  const controls = useMemo(() => {
+    if (!chat) {
+      return undefined;
     }
-    accepted.current = false;
-    carried.current = source;
-    await chat.sendMessage({ parts: [{ type: 'text', text }], metadata: { parentMessageId } });
-    return accepted.current;
-  }
-  async function regenerate(messageId: string): Promise<boolean> {
-    if (!chat || !idle) {
-      return false;
-    }
-    accepted.current = false;
-    await chat.regenerate({ messageId });
-    return accepted.current;
-  }
-  async function proceed(messageId: string): Promise<boolean> {
-    if (!chat || !idle) {
-      return false;
-    }
-    accepted.current = false;
-    await chat.continue({ messageId });
-    return accepted.current;
-  }
-  const update = chat
-    ? (messageId: string, fields: Partial<TMessage>) =>
+    /** A turn goes to the picked agent, or to the one the conversation's replies came from. */
+    const idle = () =>
+      !!(target.current || replyAgent(chat.messages)) &&
+      !reloading.current &&
+      chat.connection === 'idle' &&
+      chat.status !== 'submitted' &&
+      !chat.pendingAction;
+    return {
+      async send(text: string, parentMessageId: string, source?: Carried): Promise<boolean> {
+        if (!idle()) {
+          return false;
+        }
+        accepted.current = false;
+        carried.current = source;
+        await chat.sendMessage({ parts: [{ type: 'text', text }], metadata: { parentMessageId } });
+        return accepted.current;
+      },
+      async regenerate(messageId: string): Promise<boolean> {
+        if (!idle()) {
+          return false;
+        }
+        accepted.current = false;
+        await chat.regenerate({ messageId });
+        return accepted.current;
+      },
+      async proceed(messageId: string): Promise<boolean> {
+        if (!idle()) {
+          return false;
+        }
+        accepted.current = false;
+        await chat.continue({ messageId });
+        return accepted.current;
+      },
+      update: (messageId: string, fields: Partial<TMessage>) =>
         chat.setMessages((current) =>
           current.map((message) =>
             message.messageId === messageId ? { ...message, ...fields } : message,
           ),
-        )
-    : undefined;
-  const stop = chat && backend.abort ? () => void chat.stop().catch(() => undefined) : undefined;
-  return chat ? (
+        ),
+      stop: () => void chat.stop().catch(() => undefined),
+    };
+  }, [chat]);
+  return chat && controls ? (
     <Live
       chat={chat}
       attachments={attachments}
@@ -399,17 +421,46 @@ function Recovery({
       failed={failed}
       retry={retry}
       approvals={backend.resume != null}
-      send={backend.sendMessages ? send : undefined}
-      regenerate={backend.sendMessages ? regenerate : undefined}
-      proceed={backend.sendMessages ? proceed : undefined}
-      update={update}
-      stop={stop}
+      send={backend.sendMessages ? controls.send : undefined}
+      regenerate={backend.sendMessages ? controls.regenerate : undefined}
+      proceed={backend.sendMessages ? controls.proceed : undefined}
+      update={controls.update}
+      stop={backend.abort ? controls.stop : undefined}
     >
       {children}
     </Live>
   ) : (
     <>{children({ messages: initial, recovering: true, running: false })}</>
   );
+}
+
+/**
+ * The messages with the files their replies have streamed so far. A message keeps its copy until
+ * it or its files change, so a token re-renders the reply it belongs to and no other row.
+ */
+function useLiveMessages(
+  messages: TMessage[],
+  attachments: ReadonlyMap<string, TAttachment[]>,
+): TMessage[] {
+  const copies = useRef(new WeakMap<TMessage, { live: TAttachment[]; copy: TMessage }>());
+  return useMemo(() => {
+    if (attachments.size === 0) {
+      return messages;
+    }
+    return messages.map((message) => {
+      const live = attachments.get(message.messageId);
+      if (!live) {
+        return message;
+      }
+      const held = copies.current.get(message);
+      if (held?.live === live) {
+        return held.copy;
+      }
+      const copy = { ...message, attachments: mergeAttachments(message.attachments, live) };
+      copies.current.set(message, { live, copy });
+      return copy;
+    });
+  }, [messages, attachments]);
 }
 
 function Live({
@@ -453,15 +504,7 @@ function Live({
     chat.pendingAction != null;
   const running =
     chat.status === 'submitted' || chat.status === 'streaming' || chat.pendingAction != null;
-  const messages =
-    attachments.size === 0
-      ? chat.messages
-      : chat.messages.map((message) => {
-          const live = attachments.get(message.messageId);
-          return live
-            ? { ...message, attachments: mergeAttachments(message.attachments, live) }
-            : message;
-        });
+  const messages = useLiveMessages(chat.messages, attachments);
   const content = children({
     messages,
     recovering,
