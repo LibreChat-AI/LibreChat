@@ -32,8 +32,14 @@ export type ChatTranscriptState = {
    * Resolves `false` when the chat could not take a turn now.
    */
   send?: (text: string, parentMessageId: string, source?: Carried) => Promise<boolean>;
-  /** The same for the host, told what came of it and whether the server may have taken it. */
-  submit?: (text: string, parentMessageId: string) => Promise<ChatSubmitResult>;
+  /** The same, saying what came of it and whether the server may have taken it. It resolves when the
+   *  reply ends; `told` hears the result as soon as it is known. */
+  submit?: (
+    text: string,
+    parentMessageId: string,
+    source?: Carried,
+    told?: (result: ChatSubmitResult) => void,
+  ) => Promise<ChatSubmitResult>;
   /** Regenerates the reply `messageId` names, or the reply to the prompt it names, as a new
    *  branch beside it. Resolves `false` when the chat could not take a turn now. */
   regenerate?: (messageId: string) => Promise<boolean>;
@@ -266,6 +272,8 @@ function Recovery({
   }, [route, watcher]);
   /** What came of the turn sent last. */
   const outcome = useRef<ChatSubmitResult>(UNCONFIRMED);
+  /** Whoever sent the last turn and waits to hear what came of it. */
+  const asked = useRef<((result: ChatSubmitResult) => void) | undefined>(undefined);
   /** What the next turn carries over from the prompt it replaces, read when it is prepared. */
   const carried = useRef<Carried | undefined>(undefined);
   const [chat, setChat] = useState<Chat>();
@@ -282,12 +290,16 @@ function Recovery({
     const lifetime = new AbortController();
     /** Whether the server is past taking the turn sent last, and runs it. */
     let began = true;
+    function conclude(result: ChatSubmitResult) {
+      began = true;
+      outcome.current = result;
+      host.current.watcher?.settle(result);
+      asked.current?.(result);
+    }
     function begin() {
       identify();
       if (!began) {
-        began = true;
-        outcome.current = { accepted: true, conversationId: follow.conversationId };
-        host.current.watcher?.settle(outcome.current);
+        conclude({ accepted: true, conversationId: follow.conversationId });
       }
     }
     /** The server runs, or has saved, a turn of this chat. A new chat's id alone does not say so: the
@@ -495,9 +507,7 @@ function Recovery({
         } else if (event.type === 'error' && event.status == null) {
           /* Started, then refused before it ran: nothing is saved, so the composer keeps the text. */
           if (!began) {
-            began = true;
-            outcome.current = turn?.agentId && isAgentGone(event.data) ? GONE : REFUSED;
-            host.current.watcher?.settle(outcome.current);
+            conclude(turn?.agentId && isAgentGone(event.data) ? GONE : REFUSED);
           }
           receivedTerminal = true;
           mayBeUnsaved = true;
@@ -556,13 +566,21 @@ function Recovery({
       text: string,
       parentMessageId: string,
       source?: Carried,
+      told?: (result: ChatSubmitResult) => void,
     ): Promise<ChatSubmitResult> => {
       if (!idle()) {
-        return { accepted: false, code: 'busy' };
+        const busy: ChatSubmitResult = { accepted: false, code: 'busy' };
+        told?.(busy);
+        return busy;
       }
       outcome.current = UNCONFIRMED;
       carried.current = source;
+      asked.current = told;
       await chat.sendMessage({ parts: [{ type: 'text', text }], metadata: { parentMessageId } });
+      if (asked.current === told) {
+        asked.current = undefined;
+      }
+      told?.(outcome.current);
       return outcome.current;
     };
     return {

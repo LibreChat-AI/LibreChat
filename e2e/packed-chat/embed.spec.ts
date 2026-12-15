@@ -182,6 +182,39 @@ test('a suggestion fills the composer, and unsent text survives the frame and a 
   await expect(field).toHaveValue('');
 });
 
+test('an edited prompt the server refuses stays open and in view', async ({ page }) => {
+  const rows = Array.from({ length: 12 }, (_, index) => ({
+    messageId: `row-${index}`,
+    parentMessageId: index ? `row-${index - 1}` : '00000000-0000-0000-0000-000000000000',
+    conversationId: 'embed-analysis',
+    isCreatedByUser: index % 2 === 0,
+    sender: index % 2 ? 'Sales analyst' : 'User',
+    text: `Row ${index}. ${'The figures for the quarter by region. '.repeat(6)}`,
+    createdAt: new Date(Date.UTC(2026, 10, 24, 12, index)).toISOString(),
+  }));
+  await page.route('**/api/messages/embed-analysis', (route) => route.fulfill({ json: rows }));
+  await page.route(/\/api\/agents\/chat\/[^/]+$/, (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({ status: 400, json: { message: 'refused' } })
+      : route.fallback(),
+  );
+  await page.getByRole('button', { name: 'Open analysis' }).click();
+  await expect(page.getByText('Row 11.')).toBeInViewport();
+  const prompt = page.locator('#row-0');
+  await prompt.hover();
+  await prompt.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const editor = page.getByRole('region', { name: 'Modifier le message' });
+  const field = editor.getByRole('textbox');
+  await field.fill('Only the last quarter');
+  await field.press('Control+Enter');
+  await expect(editor.getByRole('alert')).toBeVisible();
+  /* Longer than the trip to the end that a send starts. */
+  await page.waitForTimeout(1000);
+  await expect(field).toBeInViewport();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('Only the last quarter');
+});
+
 test('rows of the host work from the keyboard in the menu and the history', async ({ page }) => {
   const picker = page.getByTestId('chat-agent-picker');
   await picker.focus();
