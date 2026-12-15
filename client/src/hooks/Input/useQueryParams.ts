@@ -731,7 +731,7 @@ export default function useQueryParams({
       }
       const hasSettings = Object.keys(validSettings).length > 0;
 
-      const autoSubmitAllowed = startupConfig.interface?.autoSubmitFromUrl !== false;
+      const autoSubmitAllowed = startupConfig.interface?.autoSubmitFromUrl === true;
       const willAutoSubmit = shouldAutoSubmit && autoSubmitAllowed;
 
       if (!willAutoSubmit) {

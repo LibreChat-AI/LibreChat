@@ -137,7 +137,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { interface: { autoSubmitFromUrl: true }, modelSpecs: { list: [] } };
         }
         if (k === 'endpoints') {
           return {};
@@ -202,7 +202,7 @@ describe('useQueryParams', () => {
     startupConfig: {
       modelSpecs?: Partial<NonNullable<TStartupConfig['modelSpecs']>>;
       interface?: Partial<NonNullable<TStartupConfig['interface']>>;
-    } | null = { modelSpecs: { list: [] } },
+    } | null = { interface: { autoSubmitFromUrl: true }, modelSpecs: { list: [] } },
     options: {
       conversation?: Partial<TConversation>;
       queryClient?: Record<string, unknown>;
@@ -346,7 +346,7 @@ describe('useQueryParams', () => {
     (useLocation as jest.Mock).mockReturnValue({ pathname: '/c/saved-chat', key: 'origin' });
     const hook = mountQuery(
       { endpoint: 'MyProvider', model: 'valid-model', q: 'recover this chat', submit: 'true' },
-      { modelSpecs: { list: [] } },
+      { interface: { autoSubmitFromUrl: true }, modelSpecs: { list: [] } },
       {
         conversation: {
           conversationId: 'saved-chat',
@@ -386,7 +386,7 @@ describe('useQueryParams', () => {
   it('stages a non-auto-submit prompt even when the selected target cannot load', () => {
     const hook = mountQuery(
       { q: 'keep this prompt' },
-      { modelSpecs: { list: [] } },
+      { interface: { autoSubmitFromUrl: true }, modelSpecs: { list: [] } },
       { targetReady: false },
     );
     expect(hook.textAreaRef.current.value).toBe('keep this prompt');
@@ -397,7 +397,7 @@ describe('useQueryParams', () => {
   it('does not apply URL settings until route hydration finishes', () => {
     const hook = mountQuery(
       { endpoint: 'MyProvider', model: 'valid-model', q: 'after hydration', submit: 'true' },
-      { modelSpecs: { list: [] } },
+      { interface: { autoSubmitFromUrl: true }, modelSpecs: { list: [] } },
       { routePending: true, targetReady: false },
     );
     expect(hook.mockNewConversation).not.toHaveBeenCalled();
@@ -470,6 +470,7 @@ describe('useQueryParams', () => {
     const hook = mountQuery(
       { spec: 'helper', q: 'hi', submit: 'true' },
       {
+        interface: { autoSubmitFromUrl: true },
         modelSpecs: {
           list: [
             {
@@ -505,25 +506,31 @@ describe('useQueryParams', () => {
     expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
   });
 
-  it('honors the server policy disabling auto-submit while still staging the prompt', () => {
-    const hook = mountQuery(
-      { agent_id: 'agent_test', q: 'hi', submit: 'true' },
-      { interface: { autoSubmitFromUrl: false } },
-    );
-    hook.updateConversation({ endpoint: EModelEndpoint.agents, agent_id: 'agent_test' });
-    hook.rerender();
-    expect(hook.mockSetValue).toHaveBeenCalledWith('text', 'hi', { shouldValidate: true });
-    expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
-    expect(hook.result.current).toEqual(
-      expect.objectContaining({ isPreparing: false, settingsError: false }),
-    );
-  });
+  it.each([{}, { autoSubmitFromUrl: false }])(
+    'stages a prompt without explicit auto-submit opt-in (%j)',
+    (policy) => {
+      const hook = mountQuery(
+        { agent_id: 'agent_test', q: 'hi', submit: 'true' },
+        { interface: policy },
+      );
+      hook.updateConversation({ endpoint: EModelEndpoint.agents, agent_id: 'agent_test' });
+      hook.rerender();
+      expect(hook.mockSetValue).toHaveBeenCalledWith('text', 'hi', { shouldValidate: true });
+      expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
+      expect(hook.result.current).toEqual(
+        expect.objectContaining({ isPreparing: false, settingsError: false }),
+      );
+    },
+  );
 
   it('matches nullable spec settings after the endpoint schema removes them', () => {
     const preset = { endpoint: EModelEndpoint.openAI, model: 'gpt-4o', temperature: null };
     const hook = mountQuery(
       { spec: 'helper', q: 'hi', submit: 'true' },
-      { modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] } },
+      {
+        interface: { autoSubmitFromUrl: true },
+        modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] },
+      },
     );
     const conversation = parseConvo({
       endpoint: EModelEndpoint.openAI,
@@ -543,7 +550,10 @@ describe('useQueryParams', () => {
     const preset = { endpoint, endpointType: null, model: 'gpt-4o' };
     const hook = mountQuery(
       { spec: 'helper', q: 'hi', submit: 'true' },
-      { modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] } },
+      {
+        interface: { autoSubmitFromUrl: true },
+        modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] },
+      },
     );
     const conversation = buildDefaultConvo({
       models: ['gpt-4o'],
@@ -564,7 +574,10 @@ describe('useQueryParams', () => {
       const preset = { endpoint: EModelEndpoint.openAI, model: 'gpt-4o', tools };
       const hook = mountQuery(
         { spec: 'helper', q: 'hi', submit: 'true' },
-        { modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] } },
+        {
+          interface: { autoSubmitFromUrl: true },
+          modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] },
+        },
       );
       const conversation = buildDefaultConvo({
         models: ['gpt-4o'],
@@ -584,6 +597,7 @@ describe('useQueryParams', () => {
     const hook = mountQuery(
       { spec: 'helper', temperature: '0.1', q: 'hi', submit: 'true' },
       {
+        interface: { autoSubmitFromUrl: true },
         modelSpecs: {
           list: [
             {
@@ -804,7 +818,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { interface: { autoSubmitFromUrl: true }, modelSpecs: { list: [] } };
         }
         return null;
       }),
@@ -859,7 +873,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { interface: { autoSubmitFromUrl: true }, modelSpecs: { list: [] } };
         }
         return null;
       }),
@@ -902,7 +916,7 @@ describe('useQueryParams', () => {
     const mockGetQueryData = jest.fn().mockImplementation((key) => {
       const k = Array.isArray(key) ? key[0] : key;
       if (k === 'startupConfig') {
-        return { modelSpecs: { list: [] } };
+        return { interface: { autoSubmitFromUrl: true }, modelSpecs: { list: [] } };
       }
       if (k === 'endpoints') {
         return {};
@@ -997,7 +1011,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { interface: { autoSubmitFromUrl: true }, modelSpecs: { list: [] } };
         }
         if (k === 'endpoints') {
           return {};
@@ -1055,7 +1069,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { interface: { autoSubmitFromUrl: true }, modelSpecs: { list: [] } };
         }
         return null;
       }),
@@ -1106,7 +1120,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { modelSpecs: { list: [] } };
+          return { interface: { autoSubmitFromUrl: true }, modelSpecs: { list: [] } };
         }
         return null;
       }),
