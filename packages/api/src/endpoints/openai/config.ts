@@ -295,7 +295,7 @@ export function getOpenAIConfig(
       : baseURL;
   const guardedAzureProxy =
     shouldProtectUserBaseURL && endpoint === EModelEndpoint.azureOpenAI
-      ? getProxyUrlForUrl(transportBaseURL)
+      ? getProxyUrlForUrl(transportBaseURL ?? undefined)
       : undefined;
   if (guardedAzureProxy) {
     mergeFetchOptions(configOptions, { redirect: 'error' });

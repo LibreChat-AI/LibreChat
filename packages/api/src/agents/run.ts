@@ -1211,10 +1211,12 @@ function resolveAzureSummarization(
     : undefined;
   const sourceURL = baseURL ? constructAzureURL({ baseURL, azureOptions }) : undefined;
   const sourceIsGuarded = sourceOptions?.configuration?.fetchOptions?.redirect === 'error';
+  const sourceModelGroup =
+    source?.model == null
+      ? undefined
+      : appConfig?.endpoints?.[EModelEndpoint.azureOpenAI]?.modelGroupMap[source.model];
   const sourceUsesUserCredentials =
-    source != null &&
-    isUserProvided(process.env.AZURE_API_KEY) &&
-    !appConfig?.endpoints?.[EModelEndpoint.azureOpenAI]?.modelGroupMap[source.model];
+    source != null && isUserProvided(process.env.AZURE_API_KEY) && !sourceModelGroup;
   const sameOrigin =
     sourceURL &&
     resolvedTransportURL &&
