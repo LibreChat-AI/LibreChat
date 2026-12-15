@@ -35,17 +35,17 @@ export type AttachmentHandler = (event: {
 /**
  * Collects attachments that arrive while a message streams, by message id, ahead of the saved
  * copy. `onAttachment` lets the host update its own caches (file lists, memories, previews) for
- * each event before it is merged.
+ * each event before it is merged, and tells it when the event is a replay.
  */
 export function useAttachmentHandler(
-  onAttachment?: (attachment: TAttachment) => void,
+  onAttachment?: (attachment: TAttachment, replayed?: boolean) => void,
 ): AttachmentHandler {
   const setAttachmentsMap = useSetAtom(messageAttachmentsMapAtom);
 
   return ({ data, replayed }) => {
     const { messageId } = data;
 
-    onAttachment?.(data);
+    onAttachment?.(data, replayed);
 
     setAttachmentsMap((prevMap) => {
       const messageAttachments =
