@@ -133,7 +133,9 @@ export function createRegionalRoleCache({
   async function mutate(key: string): Promise<boolean> {
     // Older replicas read unversioned keys from the same cache namespace.
     try {
-      await Promise.all([cache.delete(key), invalidate()]);
+      const results = await Promise.allSettled([cache.delete(key), invalidate()]);
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed) throw failed.reason;
       return true;
     } catch (error) {
       if (strictMutationErrors) throw error;

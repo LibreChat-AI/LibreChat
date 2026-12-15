@@ -1511,7 +1511,13 @@ export function createRoleMethods(
     }
     // Keep the rename journal and name reservation until cache eviction
     // succeeds, so a temporary backend failure leaves a retryable settlement.
-    await invalidateRecovery(from, to, role.tenantId);
+    try {
+      await invalidateRecovery(from, to, role.tenantId);
+    } catch (error) {
+      if (expired) throw error;
+      logger.warn('[Role Cache] Committed rename is awaiting cache eviction');
+      return;
+    }
     await Role.updateOne(current, {
       $set: { names: [reservationKey(role.name)] },
       $unset: { rename: 1 },
