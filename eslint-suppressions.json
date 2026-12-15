@@ -422,11 +422,6 @@
       "count": 1
     }
   },
-  "client/src/components/Sharing/PublicSharingToggle.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/SidePanel/Agents/ActionCallback.tsx": {
     "shadcn/no-restyle": {
       "count": 2
@@ -692,7 +687,7 @@
   },
   "client/src/components/ui/AdminSettingsDialog.tsx": {
     "shadcn/no-restyle": {
-      "count": 3
+      "count": 2
     },
     "shadcn/require-static-classes": {
       "count": 1

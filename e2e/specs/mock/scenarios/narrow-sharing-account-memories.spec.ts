@@ -380,7 +380,7 @@ test.describe('narrow sharing, account, and memories controls', () => {
     }
   });
 
-  test('sharing dialog keeps distinct principal emails, single-line Entra ID, clear narrow controls, and opaque footer @scenario:sharing-narrow-principals-and-footer', async ({
+  test('sharing dialog keeps distinct principal emails, single-line Entra ID and clear narrow controls @scenario:sharing-narrow-principals-and-footer', async ({
     page,
   }) => {
     await patchConfig(page, { insightsEnabled: true, interface: { agents: true } });
@@ -478,15 +478,11 @@ test.describe('narrow sharing, account, and memories controls', () => {
               )
             : 0;
 
-        const saveButton = node.querySelector('button[aria-label="Save"]');
-        const footer = saveButton?.parentElement?.parentElement;
-        const footerStyle = footer ? getComputedStyle(footer) : null;
-
         const entraHeights = Array.from(node.querySelectorAll('span'))
           .filter((span) => span.textContent?.trim() === 'Entra ID')
           .map((span) => span.getBoundingClientRect().height);
 
-        const cards = Array.from(node.querySelectorAll('[class*="rounded-xl"][class*="border"]'))
+        const cards = Array.from(node.querySelectorAll('li'))
           .filter(
             (card) =>
               card.textContent?.includes('Sam Lee') ||
@@ -522,8 +518,6 @@ test.describe('narrow sharing, account, and memories controls', () => {
         return {
           titleCloseOverlap,
           titleAttrs: node.querySelectorAll('[title]').length,
-          footerBg: footerStyle?.backgroundColor ?? '',
-          footerBorderTopWidth: footerStyle?.borderTopWidth ?? '',
           entraHeights,
           cards,
         };
@@ -531,8 +525,6 @@ test.describe('narrow sharing, account, and memories controls', () => {
 
       expect(metrics.titleCloseOverlap).toBe(0);
       expect(metrics.titleAttrs).toBe(0);
-      expect(metrics.footerBg).not.toBe('rgba(0, 0, 0, 0)');
-      expect(metrics.footerBorderTopWidth).not.toBe('0px');
       expect(metrics.entraHeights.length).toBeGreaterThan(0);
       for (const height of metrics.entraHeights) {
         expect(height).toBeLessThanOrEqual(24);
