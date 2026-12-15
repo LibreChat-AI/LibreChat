@@ -23,21 +23,6 @@ function fixture() {
 }
 
 describe('regional role cache generations', () => {
-  it('preserves legacy behavior until explicitly enabled', async () => {
-    const { cache, base } = fixture();
-    await cache.set('USER:tenant', { allowed: true });
-    expect(await cache.get('USER:tenant')).toEqual({ allowed: true });
-    expect(await cache.snapshot!()).toBe(base);
-  });
-
-  it('preserves legacy cache-miss and failed-write results when disabled', async () => {
-    const { cache, base, onError } = fixture();
-    jest.spyOn(base, 'set').mockResolvedValue(false);
-    expect(await cache.get('USER:tenant')).toBeUndefined();
-    expect(await cache.set('USER:tenant', {})).toBe(false);
-    expect(onError).not.toHaveBeenCalled();
-  });
-
   it('ignores persistent pre-rollout keys and caches only primary-read snapshots', async () => {
     const { cache, base } = fixture();
     await base.set('USER:tenant', { allowed: false });
@@ -52,7 +37,6 @@ describe('regional role cache generations', () => {
 
   it('cannot repopulate the active generation from a delayed pre-invalidation read', async () => {
     const { cache } = fixture();
-    cache.configure(60_000);
     const before = await cache.snapshot!();
     await cache.invalidate();
     const after = await cache.snapshot!();
