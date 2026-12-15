@@ -59,6 +59,8 @@ export type ChatView = {
   seat: { key: number; id: string | null };
   /** Whether the target is a choice made in this chat, which a rerun of any reply follows too. */
   picked: boolean;
+  /** What the chat last ran against, which a paused run continues on whatever is chosen since. */
+  stored: ChatTarget | null | undefined;
 };
 
 /** What the transcript on screen is doing. */
@@ -77,8 +79,9 @@ export type ChatLink = {
   open(conversationId: string | null): void;
   /** The reader chose a target; `known` when it came from the list of agents they can use. */
   select(target: ChatTarget, known: boolean): void;
-  /** The server started a new chat's first turn under this id. */
-  create(conversationId: string): void;
+  /** A turn of this conversation runs on the server. A new chat's first one gives it this id;
+   *  `target` is absent for a turn another client started. */
+  start(conversationId: string, target?: ChatTarget): void;
   /** What the server stores for a saved chat. */
   describe(
     conversationId: string,
@@ -224,10 +227,15 @@ export function createChatController({
       held.status === snapshot.status &&
       held.error === snapshot.error;
     const picked = from.pick !== undefined;
-    if (same && previous?.seat === from.seat && previous.picked === picked) {
+    if (
+      same &&
+      previous?.seat === from.seat &&
+      previous.picked === picked &&
+      previous.stored === from.stored
+    ) {
       return previous;
     }
-    return { snapshot: same ? held : snapshot, seat: from.seat, picked };
+    return { snapshot: same ? held : snapshot, seat: from.seat, picked, stored: from.stored };
   };
   let view = draw(state);
 
@@ -376,7 +384,9 @@ export function createChatController({
           queue = [];
           commit(blank(session));
         } else {
-          commit({ session });
+          /* The older panel keeps the transcript that learned the chat's id; this one opens it. */
+          const moved = above ? reseat() : {};
+          commit({ session, ...moved, ...(moved.seat && { phase: LOADING }) });
         }
         return () => {
           const index = attachments.indexOf(attachment);
@@ -424,15 +434,21 @@ export function createChatController({
           select(target, 'user', known);
         }
       },
-      create(id) {
-        if (!current() || state.conversationId !== null) {
+      start(id, ran) {
+        if (!current()) {
+          return;
+        }
+        if (state.conversationId !== null) {
+          if (state.conversationId === id && ran && !sameTarget(state.stored, ran)) {
+            commit({ stored: ran });
+          }
           return;
         }
         /* The turn already runs on this target, which the chat now keeps. A choice that fell back
            was never this chat's. */
         const { target, fell } = resolve(state, defaultTarget);
         commit(
-          { conversationId: id, stored: target, ...(fell && { pick: undefined }) },
+          { conversationId: id, stored: ran ?? target, ...(fell && { pick: undefined }) },
           {
             type: 'conversation',
             reason: 'created',

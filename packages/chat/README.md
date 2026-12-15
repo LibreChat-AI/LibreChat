@@ -742,8 +742,9 @@ function Workspace() {
 - Making one reads and sends nothing, so it is safe during rendering and on a server.
 
 **What a turn runs against.** A `ChatTarget` is a saved agent (`{ endpoint: 'agents', agentId }`), or
-an endpoint with its `model` and, for a model spec, the spec's name. A custom endpoint also needs
-`endpointType: 'custom'`. Name the spec's endpoint and model too: the server does not fill them in.
+an endpoint with its `model`. Either can also name the model `spec` it comes from; the server does
+not fill in what a spec implies, so name its endpoint and its model or agent too. A custom endpoint
+also needs `endpointType: 'custom'`.
 
 | Chat  | Target of the next turn                         | When that agent is gone                             |
 | ----- | ----------------------------------------------- | --------------------------------------------------- |

@@ -164,7 +164,7 @@ describe('the target of the next turn', () => {
   it('becomes unavailable when a new chat is saved and its agent then goes', () => {
     const { chat, link } = start({ defaultTarget: spec, target: agent('kept') });
     link.judge('kept', true);
-    link.create('created');
+    link.start('created');
     link.judge('kept', false);
     expect(chat.getSnapshot()).toMatchObject({
       target: agent('kept'),
@@ -172,10 +172,20 @@ describe('the target of the next turn', () => {
     });
   });
 
+  it('follows what a saved chat last ran against', () => {
+    const { chat, link } = start({ conversationId: 'saved' });
+    link.describe('saved', { target: agent('stored') });
+    link.start('saved', spec);
+    expect(link.getView().stored).toEqual(spec);
+    link.start('saved');
+    link.start('other', agent('elsewhere'));
+    expect(chat.getSnapshot()).toMatchObject({ target: spec, targetStatus: 'ready' });
+  });
+
   it('stays on the default a new chat fell back to once that chat is saved', () => {
     const { chat, link } = start({ defaultTarget: spec, target: agent('gone') });
     link.judge('gone', false);
-    link.create('created');
+    link.start('created');
     expect(chat.getSnapshot()).toMatchObject({ target: spec, targetStatus: 'ready' });
   });
 
@@ -183,7 +193,7 @@ describe('the target of the next turn', () => {
     const { chat, link } = start({ target: agent('gone'), defaultTarget: spec });
     chat.select(agent('gone'));
     link.judge('gone', false);
-    link.create('created');
+    link.start('created');
     expect(chat.getSnapshot()).toMatchObject({ target: spec, targetStatus: 'ready' });
   });
 });
@@ -231,8 +241,8 @@ describe('opening chats', () => {
   it('keeps the transcript on screen when a new chat is given its id', async () => {
     const { chat, link, events } = start({ defaultTarget: spec });
     const { seat } = link.getView();
-    link.create('created');
-    link.create('another');
+    link.start('created');
+    link.start('another');
     expect(link.getView().seat).toBe(seat);
     expect(chat.getSnapshot()).toMatchObject({ conversationId: 'created', target: spec });
     await settle();
@@ -329,7 +339,7 @@ describe('attaching panels', () => {
   it('opens the chat from the server in the next panel once it has an id', async () => {
     const chat = createChatController({ defaultTarget: spec });
     const first = mount(chat);
-    first.link.create('created');
+    first.link.start('created');
     first.link.report({ status: 'running', error: null });
     await settle();
     expect(first.events).toHaveLength(1);
@@ -382,6 +392,19 @@ describe('attaching panels', () => {
       expect(chat.getSnapshot().status).toBe('running');
       older.link.open('second');
       expect(chat.getSnapshot().conversationId).toBe('second');
+    });
+
+    it('opens a chat the older one started from the server in the newer one', () => {
+      newer.detach();
+      older.link.open(null);
+      older.link.start('created', spec);
+      const shown = older.link.getView();
+      newer = mount(chat);
+      expect(newer.link.getView().seat.id).toBe('created');
+      expect(chat.getSnapshot()).toMatchObject({ conversationId: 'created', status: 'loading' });
+      expect(older.link.getView().seat).toBe(shown.seat);
+      older.detach();
+      expect(newer.link.getView().seat.id).toBe('created');
     });
 
     it('ignores the older one going first', () => {

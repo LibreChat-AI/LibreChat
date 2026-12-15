@@ -246,11 +246,16 @@ function Panel({
   const { recheck } = useTargetCheck(reader);
   const name = useSpecLabel(backend, target?.spec);
   const route = useMemo(
-    (): Route => ({ target: routed(view), picked: view.picked, name: name ?? undefined }),
+    (): Route => ({
+      target: routed(view),
+      picked: view.picked,
+      stored: view.stored,
+      name: name ?? undefined,
+    }),
     [view, name],
   );
   const watcher = useMemo(
-    (): Watcher => ({ report: link.report, create: link.create, fail: recheck }),
+    (): Watcher => ({ report: link.report, start: link.start, fail: recheck }),
     [link, recheck],
   );
   /** Ratings need the backend's feedback route and the deployment's leave. */

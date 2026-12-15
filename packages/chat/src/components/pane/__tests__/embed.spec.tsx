@@ -285,6 +285,97 @@ describe('a saved chat', () => {
     expect(body).not.toHaveProperty('agent_id');
   });
 
+  it.each(['a new turn', 'a rerun'])(
+    'keeps the spec its agent was chosen through in %s',
+    async (kind) => {
+      const helper: ChatTarget = { ...analyst, spec: 'helper' };
+      routes[`GET /api/convos/${id}`] = {
+        body: {
+          conversationId: id,
+          title: 'Regions',
+          endpoint: 'agents',
+          agent_id: agent.id,
+          spec: 'helper',
+        },
+      };
+      const chat = createChatController({ conversationId: id });
+      render(panel({ chat }));
+      await ready(chat);
+      expect(chat.getSnapshot().target).toEqual(helper);
+      if (kind === 'a new turn') {
+        await send('And then?');
+      } else {
+        fireEvent.click(screen.getByRole('button', { name: 'com_ui_regenerate' }));
+        await waitFor(() => expect(sends()).toHaveLength(1));
+      }
+      expect(sends()[0].body).toMatchObject({ agent_id: agent.id, spec: 'helper' });
+    },
+  );
+
+  it('continues a paused run on what it ran on, not on a later pick', async () => {
+    routes[`GET /api/convos/${id}`] = {
+      body: { ...spec, conversationId: id, title: 'Regions', agent_id: 'Team models__large' },
+    };
+    routes[`GET /api/agents/chat/status/${id}`] = {
+      body: {
+        active: true,
+        streamId: id,
+        createdAt: 3000,
+        generationCreatedAt: 3000,
+        generationProtocolVersion: 2,
+      },
+    };
+    routes['POST /api/agents/chat/resume'] = { body: { status: 'resuming', streamId: id } };
+    const chat = createChatController({ conversationId: id });
+    render(panel({ chat }));
+    await frames(
+      {
+        created: true,
+        message: { ...prompt, messageId: 'next', parentMessageId: 'reply' },
+        turn: { responseMessageId: 'answer' },
+      },
+      {
+        event: 'on_run_step',
+        data: {
+          id: 'step',
+          runId: 'answer',
+          index: 0,
+          type: 'tool_calls',
+          stepDetails: {
+            type: 'tool_calls',
+            tool_calls: [{ id: 'ask', name: 'ask_user_question', args: '{}', type: 'tool_call' }],
+          },
+          usage: null,
+        },
+      },
+      {
+        event: 'on_pending_action',
+        data: {
+          actionId: 'pause',
+          streamId: id,
+          conversationId: id,
+          responseMessageId: 'answer',
+          createdAt: Date.now(),
+          payload: {
+            type: 'ask_user_question',
+            tool_call_id: 'ask',
+            question: {
+              question: 'Which quarter?',
+              options: [{ label: 'Last quarter', value: 'last' }],
+            },
+          },
+        },
+      },
+    );
+    await waitFor(() => expect(chat.getSnapshot().status).toBe('paused'));
+    act(() => chat.select(analyst));
+    fireEvent.click(await screen.findByRole('button', { name: /Last quarter/ }));
+    const resumed = () => calls.find(({ route }) => route === 'POST /api/agents/chat/resume');
+    await waitFor(() => expect(resumed()).toBeDefined());
+    expect(resumed()?.body).toMatchObject({ ...spec, actionId: 'pause', conversationId: id });
+    expect(resumed()?.body).not.toHaveProperty('agent_id');
+  });
+
   it('is sent nothing while its agent is gone, until another is chosen', async () => {
     routes[`GET /api/convos/${id}`] = {
       body: { conversationId: id, title: 'Regions', endpoint: 'agents', agent_id: 'agent_gone' },

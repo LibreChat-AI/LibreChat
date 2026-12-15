@@ -57,12 +57,14 @@ export type Route = {
   target: ChatTarget | null | undefined;
   /** The reader's own choice, which a rerun follows even for another agent's reply. */
   picked: boolean;
+  /** What the chat last ran against: a run found paused continues on it. */
+  stored?: ChatTarget | null;
   /** The name a reply from an endpoint is stored under, shown while it streams. */
   name?: string;
 };
 
 /** What the transcript tells the panel around it. */
-export type Watcher = Pick<ChatLink, 'report' | 'create'> & {
+export type Watcher = Pick<ChatLink, 'report' | 'start'> & {
   /** A turn sent to this agent failed, which the agent being gone may explain. */
   fail: (agentId: string) => void;
 };
@@ -192,7 +194,7 @@ function choose(
     messageId == null
       ? undefined
       : agentOf(messages.find((message) => message.messageId === messageId));
-  if (writer) {
+  if (writer && writer !== route?.target?.agentId) {
     return agentTarget(writer);
   }
   if (route?.target) {
@@ -237,11 +239,11 @@ function Recovery({
     let persisted = seed;
     let disposed = false;
     const lifetime = new AbortController();
-    /** The server has the new chat this transcript started. Its id alone does not say so: the
+    /** The server runs, or has saved, a turn of this chat. A new chat's id alone does not say so: the
      *  server also names one for a first turn it then refuses. */
     function identify() {
-      if (id === Constants.NEW_CONVO && follow.conversationId !== Constants.NEW_CONVO) {
-        host.current.watcher?.create(follow.conversationId);
+      if (follow.conversationId !== Constants.NEW_CONVO) {
+        host.current.watcher?.start(follow.conversationId, foreign ? undefined : turn);
       }
     }
     async function reconcile(probingReplacement = false) {
@@ -412,11 +414,13 @@ function Recovery({
       },
       resumeSelection() {
         const agentId = follow.pendingAction?.resumeAgentId;
-        const paused = turn ?? host.current.route?.target;
-        return {
-          ...(paused ? targetFields(paused) : { endpoint: EModelEndpoint.agents }),
-          agent_id: agentId ?? turn?.agentId,
-        };
+        const { route } = host.current;
+        const ran = (foreign ? undefined : turn) ?? route?.stored ?? route?.target;
+        if (agentId && !isEphemeralAgentId(agentId) && agentId !== ran?.agentId) {
+          return targetFields(agentTarget(agentId));
+        }
+        const fields = ran ? targetFields(ran) : { endpoint: EModelEndpoint.agents };
+        return agentId ? { ...fields, agent_id: agentId } : fields;
       },
       applyEvent: applier.applyEvent,
       onEvent(event) {

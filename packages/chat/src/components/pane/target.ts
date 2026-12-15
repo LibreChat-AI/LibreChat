@@ -1,9 +1,9 @@
 import { EModelEndpoint, isAgentsEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
 import type { TConversation, TPayload } from 'librechat-data-provider';
 
-/** What a turn runs against: a saved agent, or an endpoint with a model and, for a model spec, its
- *  name. Outside enforced specs the server does not fill in what a spec implies, so a spec target
- *  carries its `endpoint` and `model` too. */
+/** What a turn runs against: a saved agent, or an endpoint with a model; and the model spec it was
+ *  chosen through, if any. Outside enforced specs the server does not fill in what a spec implies, so a spec target
+ *  carries its `endpoint` and its `model` or `agentId` too. */
 export type ChatTarget = {
   endpoint: string;
   /** Required by the server when `endpoint` names a custom endpoint: `custom`. */
@@ -63,7 +63,9 @@ export function storedTarget(
     return null;
   }
   if (isAgentsEndpoint(endpoint)) {
-    return agentId && !isEphemeralAgentId(agentId) ? agentTarget(agentId) : null;
+    return agentId && !isEphemeralAgentId(agentId)
+      ? { ...agentTarget(agentId), spec: spec || undefined }
+      : null;
   }
   return {
     endpoint,
