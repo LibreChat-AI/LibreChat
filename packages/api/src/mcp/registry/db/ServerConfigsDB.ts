@@ -488,6 +488,9 @@ export class ServerConfigsDB implements IServerConfigsRepositoryInterface {
         return {
           ...(await this.mapDBServerToParsedConfig(server)),
           consumeOnly: true,
+          conveyedBy: candidates
+            .filter((agent) => eligible.has(agent._id.toString()))
+            .map((agent) => agent.id),
         };
       }
       return undefined;

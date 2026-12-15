@@ -206,6 +206,8 @@ export type ParsedServerConfig = MCPOptions & {
   source?: MCPServerSource;
   /** True if access is only via agent (not directly shared with user) */
   consumeOnly?: boolean;
+  /** Ids of the agents that give this user the server, set with `consumeOnly` on a single lookup. */
+  conveyedBy?: string[];
   /** True when inspection failed at startup; the server is known but not fully initialized */
   inspectionFailed?: boolean;
   /**
