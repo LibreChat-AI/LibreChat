@@ -28,7 +28,7 @@ test('a submit link on a slow-loading chat sends its prompt once @scenario:a-sub
       const response = await route.fetch();
       const config = await response.json();
       if (response.ok()) {
-        config.interface = { ...config.interface, autoSubmitFromUrl: true };
+        config.interface = { ...config.interface, autoSubmitFromUrlOptIn: true };
       }
       await route.fulfill({ response, json: config });
     },

@@ -4485,6 +4485,8 @@ export const interfaceSchema = z
     temporaryChatRetention: z.number().min(1).max(8760).optional(),
     generalChatRetention: z.number().min(1).max(8760).optional(),
     autoSubmitFromUrl: z.boolean().optional(),
+    /** Startup signal that distinguishes an explicit opt-in from older server defaults. */
+    autoSubmitFromUrlOptIn: z.boolean().optional(),
     /** Accept `?theme=dark|light|system` on an entry link as the user's colour mode, so another app can hand its mode over. */
     colorModeFromUrl: z.boolean().optional(),
     retentionMode: z.nativeEnum(RetentionMode).default(RetentionMode.TEMPORARY),

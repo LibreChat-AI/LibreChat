@@ -145,7 +145,7 @@ test('URL settings replace an unavailable saved agent before checking send readi
       const response = await route.fetch();
       const config = await response.json();
       if (response.ok()) {
-        config.interface = { ...config.interface, autoSubmitFromUrl: true };
+        config.interface = { ...config.interface, autoSubmitFromUrlOptIn: true };
       }
       await route.fulfill({ response, json: config });
     },

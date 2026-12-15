@@ -731,7 +731,10 @@ export default function useQueryParams({
       }
       const hasSettings = Object.keys(validSettings).length > 0;
 
-      const autoSubmitAllowed = startupConfig.interface?.autoSubmitFromUrl === true;
+      const queuedSend =
+        location.pathname === '/c/new' && location.state?.queuedPrompt === decodedPrompt;
+      const autoSubmitAllowed =
+        queuedSend || startupConfig.interface?.autoSubmitFromUrlOptIn === true;
       const willAutoSubmit = shouldAutoSubmit && autoSubmitAllowed;
 
       if (!willAutoSubmit) {
@@ -778,6 +781,8 @@ export default function useQueryParams({
     };
   }, [
     searchParams,
+    location.pathname,
+    location.state,
     routed,
     requestIdentity,
     methods,

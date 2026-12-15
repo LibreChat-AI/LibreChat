@@ -21,6 +21,7 @@ describe('loadDefaultInterface', () => {
     });
 
     expect(interfaceConfig?.autoSubmitFromUrl).toBe(false);
+    expect(interfaceConfig?.autoSubmitFromUrlOptIn).toBe(false);
   });
 
   it('uses the schema default for code highlight throttling when not configured', async () => {
@@ -182,6 +183,7 @@ describe('loadDefaultInterface', () => {
     });
 
     expect(interfaceConfig?.autoSubmitFromUrl).toBe(false);
+    expect(interfaceConfig?.autoSubmitFromUrlOptIn).toBe(false);
   });
 
   it('keeps the colour-mode URL handoff off unless configured', async () => {
@@ -433,6 +435,7 @@ describe('loadDefaultInterface', () => {
     });
 
     expect(interfaceConfig?.autoSubmitFromUrl).toBe(true);
+    expect(interfaceConfig?.autoSubmitFromUrlOptIn).toBe(true);
   });
 
   it('preserves the configured chat retention periods', async () => {

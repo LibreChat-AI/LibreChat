@@ -409,10 +409,12 @@ const ChatForm = memo(function ChatForm({
     [submitMessage],
   );
   const navigate = useNavigate();
-  /** A queued message becomes the first message of a fresh chat through the same
-   *  `prompt` + `submit` query contract that deep links already use. */
+  /** Keep the user's explicit send decision in navigation state, away from URL inputs. */
   const startQueuedInNewChat = useCallback(
-    (text: string) => navigate(`/c/new?${new URLSearchParams({ prompt: text, submit: 'true' })}`),
+    (text: string) =>
+      navigate(`/c/new?${new URLSearchParams({ prompt: text, submit: 'true' })}`, {
+        state: { queuedPrompt: text },
+      }),
     [navigate],
   );
   const { restoreReclaimedSteer, canRestoreToComposer } = useComposerRestore({

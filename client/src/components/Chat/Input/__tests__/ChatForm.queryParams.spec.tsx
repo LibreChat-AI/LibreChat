@@ -255,7 +255,10 @@ function mountComposer(
     },
   });
   queryClient.setQueryData([QueryKeys.files], []);
-  queryClient.setQueryData(startupConfigKey(true), { modelSpecs: { list: [] } });
+  queryClient.setQueryData(startupConfigKey(true), {
+    interface: { autoSubmitFromUrlOptIn: true },
+    modelSpecs: { list: [] },
+  });
   queryClient.setQueryData(startupConfigKey(false), { modelSpecs: { list: [] } });
   queryClient.setQueryData([QueryKeys.fileConfig], {});
   queryClient.setQueryData([QueryKeys.tokenConfig], {});

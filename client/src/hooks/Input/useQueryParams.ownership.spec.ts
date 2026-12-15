@@ -111,7 +111,7 @@ describe('consumed prompt URL ownership', () => {
         defaultOptions: { queries: { retry: false, cacheTime: Infinity } },
       });
       client.setQueryData(['startupConfig'], {
-        interface: { autoSubmitFromUrl: true },
+        interface: { autoSubmitFromUrlOptIn: true },
         modelSpecs: { list: [] },
       });
       const wrapper = ({ children }: { children: React.ReactNode }) =>
