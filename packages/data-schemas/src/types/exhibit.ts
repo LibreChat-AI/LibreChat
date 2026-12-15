@@ -83,7 +83,11 @@ export interface ArtifactSnapshot {
 }
 
 export interface ArtifactLimits {
-  /** Bytes in one file. */
+  /**
+   * Bytes in one added or replaced file. Files carried over from an earlier version
+   * are exempt: they store nothing new, and after the limit is lowered they would
+   * otherwise block every unrelated edit. The other limits cover the whole version.
+   */
   fileSize: number;
   /** Bytes across all files of one version. */
   versionSize: number;

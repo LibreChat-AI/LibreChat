@@ -509,6 +509,18 @@ describe('limits and input', () => {
     expect(result.ok ? null : result.error.code).toBe(code);
   });
 
+  it('lets a file outlive a lowered size limit until it is changed', async () => {
+    const { artifact } = await create('12345');
+    const id = artifact.artifactId;
+    const lowered = { fileSize: 4 };
+    const other = unwrap(await publish(id, 1, '', { files: [file('b.txt')] }, lowered));
+    expect((await contents(other))['index.html']).toBe('12345');
+    unwrap(await publish(id, 2, '', { from: 1, files: [] }, lowered));
+    expect(await publish(id, 3, '54321', {}, lowered)).toMatchObject({
+      error: { code: 'file_too_large', path: 'index.html' },
+    });
+  });
+
   it('refuses content too large to store inline', async () => {
     const { artifact } = await create();
     const largest = 'x'.repeat(INLINE_CONTENT_MAX_BYTES);
