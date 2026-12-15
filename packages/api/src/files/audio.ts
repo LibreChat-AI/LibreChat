@@ -37,7 +37,7 @@ export async function processAudioFile({
     text = await sttService.sttRequest(
       provider,
       sttSchema,
-      { audioBuffer, audioFile },
+      { audioBuffer, audioFile, user: req.user },
       allowedAddresses,
     );
   } catch (error) {

@@ -59,14 +59,15 @@ describe('processAudioFile transcript inspection coverage', () => {
       size: 5,
     };
 
+    const user = { id: 'user-1', email: 'user@example.com' } as ServerRequest['user'];
     const result = await processAudioFile({
-      req: {} as ServerRequest,
+      req: { user } as ServerRequest,
       file: allowedAddressFile,
       sttService,
     });
 
     expect(result.text).toBe('transcribed');
-    expect(sttRequest).toHaveBeenCalledWith('openai', schema, expect.any(Object), [
+    expect(sttRequest).toHaveBeenCalledWith('openai', schema, expect.objectContaining({ user }), [
       'stt.internal:8020',
     ]);
   });

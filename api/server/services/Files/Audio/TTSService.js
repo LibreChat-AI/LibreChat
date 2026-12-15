@@ -287,7 +287,7 @@ class TTSService {
     [data, headers].forEach(this.removeUndefined.bind(this));
 
     const options = {
-      headers: addConfiguredHeaders(headers, ttsSchema.headers, user),
+      headers: addConfiguredHeaders(headers, ttsSchema?.headers, user),
       responseType: stream ? 'stream' : 'arraybuffer',
       ...requestOptions,
     };
