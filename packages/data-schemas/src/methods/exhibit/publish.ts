@@ -90,6 +90,8 @@ export interface ExhibitPublishMethods {
     limits: ArtifactLimits,
     reserve?: ReserveArtifactObject,
   ) => Promise<ArtifactResult<ArtifactPublication>>;
+  /** Whether this user's call has made an artifact before, finished or not. */
+  hasCreatedArtifact: (author: string, callKey: string) => Promise<boolean>;
   /** Hides an artifact and blocks every publish in progress. Content is removed separately. */
   tombstoneArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
 }
@@ -516,6 +518,16 @@ export function createExhibitPublishMethods(
   const tombstoneArtifact = (artifactId: string): Promise<LeanArtifact | null> =>
     hideArtifact({ artifactId });
 
+  async function hasCreatedArtifact(author: string, callKey: string): Promise<boolean> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const created = await Artifact.exists({
+      artifactId: idOfCall(callKey),
+      author,
+      deletingAt: { $exists: false },
+    });
+    return created !== null;
+  }
+
   async function createArtifact(
     input: CreateArtifactInput,
     limits: ArtifactLimits,
@@ -702,5 +714,5 @@ export function createExhibitPublishMethods(
     return (await findReplay(input.artifactId, input.callKey)) ?? result;
   }
 
-  return { createArtifact, publishArtifact, tombstoneArtifact };
+  return { createArtifact, publishArtifact, tombstoneArtifact, hasCreatedArtifact };
 }

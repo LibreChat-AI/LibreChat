@@ -86,8 +86,12 @@ export interface UpdateInput {
 }
 
 export interface ListInput {
-  scope: 'mine' | 'shared';
+  scope: 'mine' | 'shared' | 'all';
   archived: boolean;
+  /** Part of the title. */
+  query?: string;
+  /** Only artifacts with a version made in this conversation. */
+  conversationId?: string;
   limit?: number;
   cursor?: string;
 }
