@@ -3850,7 +3850,6 @@
   "com_ui_skills_remove": "Remove {{name}}",
   "com_ui_skills_access": "Access",
   "com_ui_skills_for_agent": "Skills for this agent",
-  "com_ui_skills_write_new": "Write new skills",
   "com_ui_skip": "Skip",
   "com_ui_something_else": "Something else...",
   "com_ui_sort": "Sort",

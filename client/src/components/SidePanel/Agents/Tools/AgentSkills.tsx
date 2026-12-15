@@ -1,22 +1,17 @@
 import { useId, useMemo } from 'react';
-import { Radio, Switch } from '@librechat/client';
-import { PermissionTypes, Permissions, SkillsScope } from 'librechat-data-provider';
-import { useHasAccess, useLocalize } from '~/hooks';
+import { Radio } from '@librechat/client';
+import { SkillsScope } from 'librechat-data-provider';
 import { useSkillsMode } from './skillsMode';
 import { Field } from '../Builder/Row';
+import { useLocalize } from '~/hooks';
 import Group from '../Builder/Group';
 
-/** Which skills the agent may load and whether it may write new ones: one setting for the
- *  whole agent, shown in every skill's dialog. */
+/** Which skills the agent may load: one setting for the whole agent, shown in every skill's
+ *  dialog. */
 export default function AgentSkills({ bare = false }: { bare?: boolean }) {
   const localize = useLocalize();
   const accessId = useId();
-  const authoringId = useId();
-  const { mode, setMode, authoring, setAuthoring } = useSkillsMode();
-  const canCreate = useHasAccess({
-    permissionType: PermissionTypes.SKILLS,
-    permission: Permissions.CREATE,
-  });
+  const { mode, setMode } = useSkillsMode();
   /** Most to least exposure. */
   const options = useMemo(
     () => [
@@ -28,30 +23,16 @@ export default function AgentSkills({ bare = false }: { bare?: boolean }) {
   );
 
   const fields = (
-    <>
-      <Field label={localize('com_ui_skills_access')} id={accessId}>
-        <Radio
-          options={options}
-          value={mode}
-          onChange={setMode}
-          size="sm"
-          className="ms-auto"
-          aria-labelledby={accessId}
-        />
-      </Field>
-      {canCreate && (
-        <Field label={localize('com_ui_skills_write_new')} htmlFor={authoringId}>
-          <Switch
-            id={authoringId}
-            aria-label={localize('com_ui_skills_write_new')}
-            className="ms-auto"
-            checked={authoring}
-            disabled={mode === SkillsScope.none}
-            onCheckedChange={setAuthoring}
-          />
-        </Field>
-      )}
-    </>
+    <Field label={localize('com_ui_skills_access')} id={accessId}>
+      <Radio
+        options={options}
+        value={mode}
+        onChange={setMode}
+        size="sm"
+        className="ms-auto"
+        aria-labelledby={accessId}
+      />
+    </Field>
   );
   /** Bare where the dialog's own title already names the group. */
   if (bare) {
