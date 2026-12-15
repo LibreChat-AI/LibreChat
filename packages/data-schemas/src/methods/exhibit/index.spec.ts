@@ -455,6 +455,37 @@ describe('restoring and pruning', () => {
     expect(await numbers(artifactId)).toEqual([3]);
   });
 
+  it('reads the new live version when the old one is pruned between two reads', async () => {
+    const artifactId = await chain(1);
+    intercept(
+      (query) => query.op === 'findOne' && query.getFilter().number === 1,
+      async (run) => {
+        unwrap(await publish(artifactId, 1, 'v2', {}, { versions: 1 }));
+        return run();
+      },
+    );
+    expect(await read(artifactId)).toMatchObject({
+      artifact: { currentVersion: 2 },
+      version: { number: 2 },
+    });
+  });
+
+  it('reads a version that is replaced while it is being read', async () => {
+    const artifactId = await chain(1);
+    intercept(
+      (query) => query.op === 'findOne' && query.getFilter().currentVersion !== undefined,
+      async (run) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        unwrap(await publish(artifactId, 1, 'v2'));
+        return run();
+      },
+    );
+    expect(await read(artifactId, 1)).toMatchObject({
+      artifact: { currentVersion: 2 },
+      version: { number: 1 },
+    });
+  });
+
   it('leaves a version whose label is cleared during cleanup to the next one', async () => {
     const artifactId = await chain(2);
     unwrap(await methods.labelArtifactVersion({ artifactId, number: 1, label: 'kept' }, limits));

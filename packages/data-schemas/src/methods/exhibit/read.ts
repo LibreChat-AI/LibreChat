@@ -16,6 +16,7 @@ import { isValidObjectIdString } from '~/utils/objectId';
 
 const DEFAULT_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 100;
+const SNAPSHOT_ATTEMPTS = 3;
 
 /** Rows a reader may see: the first version is live and deletion has not started. */
 export const visibleArtifact: QueryFilter<IArtifact> = {
@@ -104,22 +105,42 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
     return version && isVersionPublished(version, artifact) ? version : null;
   }
 
+  /**
+   * The row names its live version, but a publish between the two reads can replace that
+   * version and prune it. The row read next then names a newer one.
+   */
+  async function liveSnapshot(artifactId: string): Promise<ArtifactSnapshot | null> {
+    for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS; attempt++) {
+      const artifact = await getArtifact(artifactId);
+      if (!artifact) {
+        return null;
+      }
+      const version = await findVersion(artifactId, artifact.currentVersion);
+      if (version) {
+        return { artifact, version };
+      }
+    }
+    throw new Error('[exhibit] The live version of an artifact could not be read');
+  }
+
   async function getArtifactSnapshot(
     artifactId: string,
     number?: number,
   ): Promise<ArtifactSnapshot | null> {
     if (number === undefined) {
-      const artifact = await getArtifact(artifactId);
-      const version = artifact && (await findVersion(artifactId, artifact.currentVersion));
-      return artifact && version ? { artifact, version } : null;
+      return liveSnapshot(artifactId);
     }
-    const [artifact, version] = await Promise.all([
+    const [artifact, found] = await Promise.all([
       getArtifact(artifactId),
       findVersion(artifactId, number),
     ]);
-    return artifact && version && isVersionPublished(version, artifact)
-      ? { artifact, version }
-      : null;
+    if (!artifact || !found) {
+      return null;
+    }
+    /** The version may have been read just before it was flagged and the artifact just after. */
+    const overtaken = !found.published && number < artifact.currentVersion;
+    const version = overtaken ? await findVersion(artifactId, number) : found;
+    return version && isVersionPublished(version, artifact) ? { artifact, version } : null;
   }
 
   async function getArtifactBlob(
