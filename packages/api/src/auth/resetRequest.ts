@@ -21,6 +21,7 @@ interface ResetTokenQuery {
 }
 
 export interface PasswordResetRequestDeps {
+  accountIsBanned?: (id: UserDocumentId) => Promise<boolean>;
   deleteTokens: (query: ResetTokenQuery) => Promise<{ deletedCount?: number }>;
   createToken: (data: {
     userId: UserDocumentId;
@@ -52,6 +53,15 @@ export async function issuePasswordReset(
   { user, emailEnabled, clientUrl, appName }: PasswordResetRequestInput,
 ): Promise<{ message: string }> {
   if (!emailEnabled || !user) {
+    return { message: PASSWORD_RESET_REQUEST_MESSAGE };
+  }
+
+  try {
+    if (await deps.accountIsBanned?.(user._id)) {
+      return { message: PASSWORD_RESET_REQUEST_MESSAGE };
+    }
+  } catch (error) {
+    logger.error('[requestPasswordReset] Failed to check account ban', getSafeErrorMetadata(error));
     return { message: PASSWORD_RESET_REQUEST_MESSAGE };
   }
 
