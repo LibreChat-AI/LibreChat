@@ -318,7 +318,7 @@ function EventPanelBody({
   const registerGuard = useCallback((go: () => void, onCancel?: () => void) => {
     setPendingLeave({ go: () => go(), cancel: onCancel });
   }, []);
-  const guardId = useRegisterLeaveGuard(unsaved, registerGuard);
+  const guardId = useRegisterLeaveGuard(unsaved, registerGuard, { panel: true });
   const askOtherLeaveGuards = useAskOtherLeaveGuards(guardId);
 
   let saveState: SaveState = 'saved';

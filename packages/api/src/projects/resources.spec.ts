@@ -360,6 +360,7 @@ describe('ChatProject resource hydration', () => {
         filename: 'ready.txt',
         type: 'text/plain',
         bytes: 12,
+        createdAt: expect.any(String),
         availability: 'ready',
       },
       {
@@ -367,6 +368,7 @@ describe('ChatProject resource hydration', () => {
         filename: 'expired.txt',
         type: 'text/plain',
         bytes: 12,
+        createdAt: expect.any(String),
         availability: 'unavailable',
       },
       {

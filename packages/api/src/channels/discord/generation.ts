@@ -97,9 +97,31 @@ function output(message: Message) {
   );
   return { text: text.trim(), artifact };
 }
+/** The reply a finished response message gives, or undefined while it says nothing yet. */
+function reply(
+  message: Message,
+  conversationId: string,
+  link: URL,
+  attachmentLimit?: number,
+): ReturnType<typeof discordAskAnswer> | undefined {
+  if (message.isUserSubmitted || message.userSubmittedPaths?.length)
+    return { content: copy.emptyAnswer };
+  if (
+    message.conversationId === conversationId &&
+    !message.isCreatedByUser &&
+    !message.unfinished &&
+    !message.error
+  ) {
+    const { text, artifact } = output(message);
+    if (artifact || text)
+      return discordAskAnswer(text, link, artifact ? 'artifact' : false, attachmentLimit);
+  }
+  if (message.error) return { content: copy.stoppedAnswer };
+}
 export function createDiscordAskGeneration(deps: {
   dispatch: (
     envelope: ReturnType<typeof createAgentTriggerEnvelope>,
+    options?: { signal?: AbortSignal },
   ) => Promise<AgentTriggerExecutionResult>;
   resume: (
     streamId: string,
@@ -107,6 +129,12 @@ export function createDiscordAskGeneration(deps: {
   ) => Promise<{ pendingOAuthPrompts?: readonly unknown[] } | null>;
   job: (id: string) => Promise<Job | undefined>;
   message: (params: { user: string; messageId: string }) => Promise<Message | null>;
+  /** The first response of a conversation, for a turn that finished before its receipt. */
+  messages?: (
+    filter: { user: string; conversationId: string; isCreatedByUser: false },
+    select: undefined,
+    options: { sort: { createdAt: 1 }; limit: 1 },
+  ) => Promise<Message[]>;
   stop: (streamId: string, options: { expectedCreatedAt: number }) => Promise<unknown>;
 }) {
   async function current(receipt: Receipt, owner: string): Promise<Job | undefined> {
@@ -120,7 +148,12 @@ export function createDiscordAskGeneration(deps: {
       return job;
   }
   return {
-    async start(event: AdmittedInteraction, agentId: string, key: Buffer): Promise<Receipt> {
+    async start(
+      event: AdmittedInteraction,
+      agentId: string,
+      key: Buffer,
+      signal?: AbortSignal,
+    ): Promise<Receipt> {
       if (!event.sender || !event.ask) throw new Error('Missing authorized Discord turn');
       const turn = discordAskTurn(key, event, event.ask.prompt);
       const id = turn.clientRequestId;
@@ -146,6 +179,7 @@ export function createDiscordAskGeneration(deps: {
           target: { agentId },
           run: { conversationId },
         }),
+        { signal },
       );
       if (result.mode !== 'fire' || result.conversationId !== conversationId)
         throw new Error('Unexpected Discord generation identity');
@@ -177,7 +211,22 @@ export function createDiscordAskGeneration(deps: {
     ): Promise<ReturnType<typeof discordAskAnswer> | null> {
       const link = new URL(webBase);
       link.pathname = link.pathname.replace(/\/$/, '') + '/c/' + receipt.conversationId;
-      if (receipt.replaced || receipt.settled) return discordAskAnswer('', link, true);
+      if (receipt.settled) {
+        // A retried dispatch finds the turn already done: answer from its stored response. The
+        // turn opened this conversation, so its answer is the first one; the owner may have
+        // continued the conversation on the web since.
+        const [message] =
+          (await deps.messages?.(
+            { user: owner, conversationId: receipt.conversationId, isCreatedByUser: false },
+            undefined,
+            { sort: { createdAt: 1 }, limit: 1 },
+          )) ?? [];
+        return (
+          (message && reply(message, receipt.conversationId, link, attachmentLimit)) ??
+          discordAskAnswer('', link, true)
+        );
+      }
+      if (receipt.replaced) return discordAskAnswer('', link, true);
       const job = await current(receipt, owner);
       if (job?.status === 'error' || job?.status === 'aborted')
         return { content: copy.stoppedAnswer };
@@ -189,21 +238,8 @@ export function createDiscordAskGeneration(deps: {
       }
       const messageId = receipt.responseMessageId ?? job?.metadata.responseMessageId;
       const message = messageId && (await deps.message({ user: owner, messageId }));
-      if (message && (message.isUserSubmitted || message.userSubmittedPaths?.length))
-        return { content: copy.emptyAnswer };
-      if (
-        message &&
-        message.conversationId === receipt.conversationId &&
-        !message.isCreatedByUser &&
-        !message.isUserSubmitted &&
-        !message.unfinished &&
-        !message.error
-      ) {
-        const { text, artifact } = output(message);
-        if (artifact || text)
-          return discordAskAnswer(text, link, artifact ? 'artifact' : false, attachmentLimit);
-      }
-      if (message && message.error) return { content: copy.stoppedAnswer };
+      const found = message && reply(message, receipt.conversationId, link, attachmentLimit);
+      if (found) return found;
       if ((job?.status === 'complete' && message && !message.unfinished) || (!job && !messageId))
         return { content: copy.emptyAnswer };
       return cutoff ? discordAskAnswer('', link, true) : null;

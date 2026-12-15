@@ -51,12 +51,20 @@ describe('ChatComposer while its own turn runs', () => {
     expect(field).toHaveValue('');
   });
 
-  it('puts the draft back when the turn is rejected', async () => {
-    render(<ChatComposer ready onSend={async () => false} />);
+  const thrown = () => {
+    throw new Error('not sent');
+  };
+  it.each<[string, () => Promise<boolean>]>([
+    ['is rejected', async () => false],
+    ['fails', () => Promise.reject(new Error('not sent'))],
+    ['cannot even be made', thrown],
+  ])('puts the draft back when the turn %s', async (_how, onSend) => {
+    render(<ChatComposer ready onSend={onSend} />);
     const field = screen.getByRole('textbox');
     fireEvent.change(field, { target: { value: 'Keep me' } });
     await act(async () => fireEvent.click(screen.getByTestId('composer-send-button')));
     expect(field).toHaveValue('Keep me');
+    expect(field).not.toHaveAttribute('readonly');
     expect(screen.getByRole('alert')).toBeInTheDocument();
   });
 });

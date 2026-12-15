@@ -21,7 +21,7 @@ router.get(
   loginLimiter,
   handlers.callback,
 );
-router.get('/agents/:agentId/bindings', requireJwtAuth, handlers.agentBindings);
+router.get('/agents/:agentId/bindings', requireJwtAuth, limits.reads, handlers.agentBindings);
 router.get('/agents/:agentId/binding', requireJwtAuth, limits.inspect, handlers.binding);
 router.put(
   '/agents/:agentId/binding',
@@ -45,8 +45,8 @@ router.post(
   limits.writes,
   handlers.commands,
 );
-router.get('/apps', requireJwtAuth, handlers.applications);
-router.get('/guilds', requireJwtAuth, handlers.guilds);
+router.get('/apps', requireJwtAuth, limits.reads, handlers.applications);
+router.get('/guilds', requireJwtAuth, limits.reads, handlers.guilds);
 router.delete(
   '/guilds/:installationId',
   requireJwtAuth,
@@ -55,6 +55,13 @@ router.delete(
   handlers.disconnect,
 );
 router.put('/apps', requireJwtAuth, requireSameOrigin, limits.writes, handlers.configure);
+router.delete(
+  '/apps/:applicationId',
+  requireJwtAuth,
+  requireSameOrigin,
+  limits.writes,
+  handlers.remove,
+);
 router.post(
   '/connect',
   requireJwtAuth,

@@ -2,7 +2,7 @@ import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import Settings from './Settings';
 
 jest.mock('librechat-data-provider', () => {
@@ -18,6 +18,8 @@ jest.mock('librechat-data-provider', () => {
       getDiscordApplications: jest.fn(),
       configureDiscordApplication: jest.fn(),
       connectDiscordGuild: jest.fn(),
+      cancelDiscordConnect: jest.fn(),
+      removeDiscordApplication: jest.fn(),
     },
   };
 });
@@ -534,14 +536,71 @@ it("names a bot's missing step on its dot and connects servers from its view", a
     .mockResolvedValue({ url, flowId: 'flow', expiresInSeconds: 60 });
   await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_connect_server' }));
   const dialog = await screen.findByRole('dialog', { name: 'com_ui_discord_connect_server' });
-  expect(await within(dialog).findByLabelText('com_ui_discord_invite_link')).toHaveValue(url);
   expect(
-    within(dialog).getByRole('link', { name: 'com_ui_discord_open_in_discord' }),
+    await within(dialog).findByRole('link', { name: 'com_ui_discord_open_in_discord' }),
   ).toHaveAttribute('href', url);
   expect(dataService.connectDiscordGuild).toHaveBeenCalledWith({ applicationId: '123' });
+  jest.mocked(dataService.cancelDiscordConnect).mockResolvedValue(undefined);
   await userEvent.keyboard('{Escape}');
   expect(screen.queryByRole('dialog', { name: 'com_ui_discord_connect_server' })).toBeNull();
   expect(screen.getByRole('dialog', { name: 'Support' })).toBeVisible();
+  // A link never opened is cancelled on close; one opened in Discord is left to finish there.
+  expect(dataService.cancelDiscordConnect).toHaveBeenCalledWith('flow');
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_connect_server' }));
+  const again = await screen.findByRole('dialog', { name: 'com_ui_discord_connect_server' });
+  const link = await within(again).findByRole('link', { name: 'com_ui_discord_open_in_discord' });
+  link.addEventListener('click', (event) => event.preventDefault());
+  await userEvent.click(link);
+  await userEvent.keyboard('{Escape}');
+  expect(dataService.cancelDiscordConnect).toHaveBeenCalledTimes(1);
+  // A request still on its way when the dialog closes is cancelled once it answers.
+  let answer: (value: { url: string; flowId: string; expiresInSeconds: number }) => void = () =>
+    undefined;
+  jest.mocked(dataService.connectDiscordGuild).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_connect_server' }));
+  await screen.findByRole('dialog', { name: 'com_ui_discord_connect_server' });
+  await userEvent.keyboard('{Escape}');
+  await act(async () => answer({ url, flowId: 'late', expiresInSeconds: 60 }));
+  await waitFor(() => expect(dataService.cancelDiscordConnect).toHaveBeenCalledWith('late'));
+  // So is one still on its way when the page goes away with the dialog open.
+  jest.mocked(dataService.connectDiscordGuild).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+  );
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_connect_server' }));
+  await screen.findByRole('dialog', { name: 'com_ui_discord_connect_server' });
+  cleanup();
+  await act(async () => answer({ url, flowId: 'gone', expiresInSeconds: 60 }));
+  await waitFor(() => expect(dataService.cancelDiscordConnect).toHaveBeenCalledWith('gone'));
+});
+
+it('removes an app from its own view only after its confirmation', async () => {
+  jest.mocked(dataService.removeDiscordApplication).mockResolvedValue({ applicationId: '123' });
+  await page();
+  await openApp();
+  await userEvent.click(
+    await screen.findByRole('button', { name: 'com_ui_discord_remove_named Support' }),
+  );
+  expect(dataService.removeDiscordApplication).not.toHaveBeenCalled();
+  const confirm = await screen.findByRole('dialog', {
+    name: 'com_ui_discord_remove_named Support',
+  });
+  jest.mocked(dataService.getDiscordApplications).mockResolvedValue({
+    applications: [],
+    setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+  });
+  await userEvent.click(within(confirm).getByRole('button', { name: 'com_ui_confirm' }));
+  expect(dataService.removeDiscordApplication).toHaveBeenCalledWith('123', 'old');
+  expect(await screen.findByText('com_ui_discord_empty')).toBeVisible();
+  expect(screen.queryByRole('dialog', { name: 'Support' })).toBeNull();
+  expect(screen.queryByText('com_ui_discord_review_current')).toBeNull();
 });
 
 it('disconnects a server only after its confirmation, without carrying a failure to the next', async () => {

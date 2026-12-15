@@ -74,6 +74,9 @@
     "e2e:headed": "npm run e2e:prepare && playwright test --config=e2e/playwright.config.local.ts --headed",
     "e2e:a11y": "npm run e2e:prepare && playwright test --config=e2e/playwright.config.a11y.ts --headed",
     "e2e:ci": "npm run e2e:prepare && playwright test --config=e2e/playwright.config.ts",
+    "e2e:exhibit": "playwright test --config=e2e/playwright.config.exhibit.ts",
+    "e2e:exhibit:serve": "node e2e/exhibit/serve.mts",
+    "e2e:exhibit:capture": "node e2e/exhibit/capture.mts",
     "e2e:mock": "npm run e2e:prepare && playwright test --config=e2e/playwright.config.mock.ts",
     "e2e:email-change": "npm run e2e:prepare && playwright test --config=e2e/playwright.config.email.ts",
     "e2e:email-change:disabled": "npm run e2e:prepare && cross-env E2E_ALLOW_EMAIL_CHANGE=false playwright test --config=e2e/playwright.config.email.ts",
@@ -323,7 +326,7 @@
     "ws": "^8.23.0",
     "@opentelemetry/core": "^2.9.0",
     "@opentelemetry/propagator-jaeger": "^2.10.0",
-    "protobufjs": "^7.6.5",
+    "protobufjs": "^7.6.6",
     "@grpc/grpc-js": "^1.14.5",
     "gaxios": {
       "uuid": "^11.1.1"

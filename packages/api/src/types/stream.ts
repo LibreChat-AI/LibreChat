@@ -3,8 +3,12 @@ import type {
   AgentQueuedTurnEphemeralRun,
   ICompactionSemanticIndexProjection,
 } from '@librechat/data-schemas';
+import type {
+  Agents,
+  CodeApprovalMode,
+  UserSubmittedMessageFieldPath,
+} from 'librechat-data-provider';
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
-import type { Agents, UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { EventEmitter } from 'events';
 import type {
   AgentEventDetachedTerminalEvidence,
@@ -56,6 +60,9 @@ export interface GenerationJobMetadata {
   /** A model-only run's settings and tool toggles, which a turn queued or
    * promoted behind it replays. */
   ephemeralRun?: AgentQueuedTurnEphemeralRun;
+  /** The code approval mode the run was started or last resumed under, reported to a client
+   * that attaches to it. Absent on jobs an older replica started. */
+  codeApprovalMode?: CodeApprovalMode;
   /** Authorized first insert for a subscription delivery, absent on legacy jobs. */
   eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */

@@ -269,6 +269,44 @@ describe('GenerationJobManager Integration Tests', () => {
   });
 
   describeRedis('Redis Mode', () => {
+    test('cleans up orphaned transport state when a Redis job loses its epoch', async () => {
+      const manager = createRedisManager();
+      const store = manager.getJobStore();
+      const streamId = 'corrupt-confirmation';
+      const key = `stream:{${streamId}}:job`;
+      const redis = ioredisClient!;
+      try {
+        await redis.hset(key, {
+          streamId,
+          userId: 'user-1',
+          status: 'complete',
+          createdAt: '1000',
+        });
+        await expect(store.hasJob(streamId)).resolves.toBe(true);
+        const get = store.getJob.bind(store);
+        jest.spyOn(store, 'getJob').mockImplementationOnce(async (id) => {
+          const job = await get(id);
+          await redis.del(key);
+          await redis.hset(key, 'finalEvent', '{}');
+          return job;
+        });
+
+        await expect(manager.getJob(streamId)).resolves.toBeUndefined();
+        expect(manager.getRuntimeStats()).toMatchObject({
+          runtimeStateSize: 0,
+          eventTransportStreams: 1,
+        });
+        await expect(store.hasJob(streamId)).resolves.toBe(false);
+
+        await manager['cleanup']();
+
+        expect(manager.getRuntimeStats().eventTransportStreams).toBe(0);
+        await expect(redis.hgetall(key)).resolves.toEqual({ finalEvent: '{}' });
+      } finally {
+        await manager.destroy();
+      }
+    });
+
     test('reconstructs acknowledged OAuth prompts and their retirement on another Redis replica', async () => {
       const manager = createRedisManager();
       const peer = createRedisManager();

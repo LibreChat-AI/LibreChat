@@ -2568,6 +2568,30 @@ describe('RedisEventTransport', () => {
     transport.destroy();
   });
 
+  it('drops a frame published before the start sequence that arrives after subscribing', () => {
+    const mockSubscriber = createMockSubscriber();
+    const transport = new RedisEventTransport(
+      createMockPublisher() as unknown as Redis,
+      mockSubscriber as unknown as Redis,
+    );
+    const streamId = 'redis-start-sequence';
+    const received: unknown[] = [];
+    transport.subscribe(
+      streamId,
+      { onChunk: (event) => received.push(event) },
+      { startSequence: 2 },
+    );
+    const messageHandler = getMessageHandler(mockSubscriber);
+    const channel = `stream:{${streamId}}:events`;
+
+    for (const seq of [0, 1, 2, 3]) {
+      messageHandler(channel, JSON.stringify({ type: 'chunk', seq, data: { seq } }));
+    }
+
+    expect(received).toEqual([{ seq: 2 }, { seq: 3 }]);
+    transport.destroy();
+  });
+
   it('ignores an emission an older or foreign publisher shaped differently', () => {
     const mockSubscriber = createMockSubscriber();
     const transport = new RedisEventTransport(

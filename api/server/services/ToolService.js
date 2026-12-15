@@ -1283,7 +1283,7 @@ async function loadAgentTools({
         !agent.tools?.some(isExpectedMCPTool)
       ) {
         // A strict run stopped at a server's credential is refused with the servers' state.
-        throw asMCPLoadError(req, error);
+        throw asMCPLoadError(req, error, agent.id);
       }
       throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name, error));
     }

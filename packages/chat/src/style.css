@@ -271,7 +271,7 @@
 }
 
 /** Note: ensure KaTeX can spread across visible space */
-.message-content pre:has(> span.katex) {
+.message-content pre:has(> span.katex):not(:where([class~='not-prose'] *)) {
   overflow: visible !important;
   height: auto !important;
   max-height: none !important;
@@ -282,7 +282,7 @@
  * Only unrendered remark-math display blocks strip their <code> child (or keep an unrendered
  * `code.math-display`), so fenced/indented code blocks and rendered KaTeX output stay unaffected.
  */
-.markdown pre:not([class]):not(:has(*)) {
+.markdown pre:not([class]):not(:has(*)):not(:where([class~='not-prose'] *)) {
   box-sizing: border-box;
   direction: ltr;
   min-height: 4.5em;
@@ -291,7 +291,7 @@
   font-family: var(--theme-font-family, Inter, sans-serif);
 }
 
-.markdown pre > code.math-display:not(:has(*)) {
+.markdown pre > code.math-display:not(:has(*)):not(:where([class~='not-prose'] *)) {
   display: block;
   box-sizing: border-box;
   direction: ltr;
@@ -379,11 +379,11 @@
 
 /* A reply's code blocks and display math follow the reader's message font size, with code a step
    smaller. */
-.message-content pre code {
+.message-content pre code:not(:where([class~='not-prose'] *)) {
   font-size: calc(0.9 * var(--markdown-font-size, var(--font-size-base, 1rem)));
 }
 
-.message-content pre {
+.message-content pre:not(:where([class~='not-prose'] *)) {
   font-size: var(--markdown-font-size, var(--font-size-base, 1rem));
 }
 

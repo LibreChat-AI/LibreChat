@@ -1299,14 +1299,14 @@ describe('the context of a delivery a subscription matched', () => {
     });
   });
 
-  it('leaves every other triggered run attended as before', () => {
+  it('shares that with a run an API key posted, not with one the server made for itself', () => {
     const key = delivery('key_1');
     Object.assign((key.body?.agentTrigger as { event: { source: object } }).event.source, {
       type: 'remote_api_key',
     });
     expect(createTriggerExecutionContext(key)).toMatchObject({
       source: { subject: { kind: 'key', id: 'key_1' } },
-      unattended: false,
+      unattended: true,
     });
     const own = delivery('queued');
     Object.assign((own.body?.agentTrigger as { event: { source: object } }).event.source, {

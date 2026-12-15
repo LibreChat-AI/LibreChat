@@ -205,6 +205,38 @@ test('disconnect requires confirmation and refreshes the org workspace state', a
   ).not.toBeInTheDocument();
 });
 
+test('a finished disconnect closes both dialogs and returns focus before the list is read again', async () => {
+  const user = userEvent.setup();
+  await page();
+  await user.click(await workspaceAction('com_ui_slack_workspaces_disconnect'));
+  let answer = () => {};
+  list.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        answer = () => resolve(response);
+      }),
+  );
+  await user.click(
+    within(screen.getByRole('dialog', { name: 'com_ui_slack_workspaces_disconnect' })).getByRole(
+      'button',
+      { name: 'com_ui_slack_workspaces_disconnect' },
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'com_ui_slack_workspaces_disconnect' }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.queryByRole('dialog', { name: 'Engineering' })).not.toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_slack_manage_named' })).toHaveFocus(),
+  );
+  await act(async () => answer());
+  expect(
+    await screen.findByRole('img', { name: 'com_ui_slack_workspaces_disconnected' }),
+  ).toBeInTheDocument();
+});
+
 test('only admins can confirm removal of a disconnected workspace', async () => {
   const user = userEvent.setup();
   response.workspaces = [{ ...workspace, status: 'disconnected' }];

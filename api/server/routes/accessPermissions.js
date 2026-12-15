@@ -32,7 +32,7 @@ const {
 } = require('~/server/middleware');
 const { checkPeoplePickerAccess } = require('~/server/middleware/checkPeoplePickerAccess');
 const db = require('~/models');
-const { findMCPServerByObjectId, getSkillById } = db;
+const { findMCPServerByObjectId, getSkillById, getArtifactByObjectId } = db;
 
 const router = express.Router();
 
@@ -69,6 +69,7 @@ const dispatchResourceAccess = createResourcePermissionAccess({
   idResolvers: {
     [ResourceType.MCPSERVER]: findMCPServerByObjectId,
     [ResourceType.SKILL]: getSkillById,
+    [ResourceType.ARTIFACT]: getArtifactByObjectId,
   },
 });
 

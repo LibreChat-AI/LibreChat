@@ -282,6 +282,11 @@ export async function deleteFileFromCloudFront(
   }
 }
 
+/** The region whose bucket this server reads, writes and deletes in. */
+export function getLocalStorageRegion(): string | undefined {
+  return getCloudFrontConfig()?.storageRegion ?? s3Config.AWS_REGION;
+}
+
 /** Get a file stream from its owning regional origin. */
 export async function getCloudFrontFileStream(
   req: ServerRequest,
@@ -290,9 +295,8 @@ export async function getCloudFrontFileStream(
 ): Promise<Readable> {
   const key = extractKeyFromS3Url(filePath);
   const storageRegion = parseS3Key(key)?.storageRegion;
-  const localStorageRegion = getCloudFrontConfig()?.storageRegion ?? s3Config.AWS_REGION;
 
-  if (!storageRegion || storageRegion === localStorageRegion) {
+  if (!storageRegion || storageRegion === getLocalStorageRegion()) {
     return getS3FileStream(req, key, options);
   }
 

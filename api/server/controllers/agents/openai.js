@@ -14,6 +14,7 @@ const { getLogStores } = require('~/cache');
 const {
   writeSSE,
   createRun,
+  setupStreamingResponse,
   isGranted,
   createRemoteExecutionContext,
   getRemoteRunKeyId,
@@ -835,11 +836,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       const aggregator = isStreaming ? null : createOpenAIContentAggregator();
       // Set up response for streaming
       if (isStreaming) {
-        res.setHeader('Content-Type', 'text/event-stream');
-        res.setHeader('Cache-Control', 'no-cache');
-        res.setHeader('Connection', 'keep-alive');
-        res.setHeader('X-Accel-Buffering', 'no');
-        res.flushHeaders();
+        setupStreamingResponse(res);
 
         // Send initial chunk with role, and the MCP servers the run goes without
         writeSSE(res, createFirstChunk(context));

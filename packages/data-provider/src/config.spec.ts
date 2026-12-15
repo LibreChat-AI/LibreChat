@@ -46,6 +46,30 @@ import {
   isSafeLinkUrl,
 } from './config';
 
+describe('stream runtime reconciliation', () => {
+  it('accepts a startup-only override and defaults the stream block to eight attempts', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['server.streams']).toBe('startup');
+    expect(
+      configSchema.parse({ version: '1.3.18', server: { streams: {} } }).server.streams,
+    ).toEqual({ maxRuntimeReconcileAttempts: 8 });
+    expect(
+      configSchema.parse({
+        version: '1.3.18',
+        server: { streams: { maxRuntimeReconcileAttempts: 2 } },
+      }).server.streams,
+    ).toEqual({ maxRuntimeReconcileAttempts: 2 });
+  });
+
+  it.each([0, 1.5, 33, Infinity, '2'])('rejects an invalid attempt limit %p', (value) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.3.18',
+        server: { streams: { maxRuntimeReconcileAttempts: value } },
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe('local configuration cache limits', () => {
   it('defaults an explicit block and keeps the policy deployment-only', () => {
     expect(configSchema.parse({ version: '1.3.18' }).configCache).toBeUndefined();

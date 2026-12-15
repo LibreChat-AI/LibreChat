@@ -40,13 +40,12 @@ import {
   useActiveJobs,
   useConversationsInfiniteQuery,
 } from '~/data-provider';
-import { workspaceFocusEvent, workspaceNameInput } from '~/components/Projects/ProjectEditor';
 import { PROJECTS_PATH, projectIdFromPath, projectPath } from '~/components/Projects/links';
 import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/hooks';
+import ProjectSettingsDialog from '~/components/Projects/ProjectSettingsDialog';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
-import ProjectEditDialog from '~/components/Projects/ProjectEditDialog';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { getProjectErrorStatus } from '~/components/Projects/format';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
@@ -74,6 +73,7 @@ type SidebarProjectDialog = {
   project: TChatProject;
   open: boolean;
   triggerRef: RefObject<HTMLButtonElement>;
+  menuTriggerRef?: RefObject<HTMLButtonElement>;
   closeMenu: () => void;
 };
 
@@ -266,11 +266,13 @@ type ProjectItemProps = {
     project: TChatProject,
     triggerRef: RefObject<HTMLButtonElement>,
     closeMenu: () => void,
+    menuTriggerRef?: RefObject<HTMLButtonElement>,
   ) => void;
   onDelete: (
     project: TChatProject,
     triggerRef: RefObject<HTMLButtonElement>,
     closeMenu: () => void,
+    menuTriggerRef?: RefObject<HTMLButtonElement>,
   ) => void;
 };
 
@@ -421,18 +423,7 @@ const ProjectItem = memo(
           id: `${menuId}-rename`,
           label: localize('com_ui_edit'),
           icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
-          onClick: () => {
-            const input = workspaceNameInput(project._id);
-            if (!input) {
-              onEdit(project, editMenuRef, closeMenu);
-              return;
-            }
-            setIsMenuOpen(false);
-            toggleNav(() => {
-              // Let the drawer release focus and the menu finish closing.
-              setTimeout(() => input.dispatchEvent(new Event(workspaceFocusEvent)), 0);
-            });
-          },
+          onClick: () => onEdit(project, editMenuRef, closeMenu, trigger),
           hideOnClick: false,
           ref: editMenuRef,
           render: (props) => <button {...props} />,
@@ -441,13 +432,13 @@ const ProjectItem = memo(
           id: `${menuId}-delete`,
           label: localize('com_ui_delete'),
           icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
-          onClick: () => onDelete(project, deleteMenuRef, closeMenu),
+          onClick: () => onDelete(project, deleteMenuRef, closeMenu, trigger),
           hideOnClick: false,
           ref: deleteMenuRef,
           render: (props) => <button {...props} />,
         },
       ],
-      [closeMenu, localize, menuId, onDelete, onEdit, openProject, project, toggleNav],
+      [closeMenu, localize, menuId, onDelete, onEdit, openProject, project],
     );
 
     return (
@@ -678,15 +669,25 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   }, [askBeforeLeaving, navigate, toggleNav]);
 
   const openEditDialog = useCallback(
-    (project: TChatProject, triggerRef: RefObject<HTMLButtonElement>, closeMenu: () => void) => {
-      setDialog({ kind: 'edit', project, open: true, triggerRef, closeMenu });
+    (
+      project: TChatProject,
+      triggerRef: RefObject<HTMLButtonElement>,
+      closeMenu: () => void,
+      menuTriggerRef?: RefObject<HTMLButtonElement>,
+    ) => {
+      setDialog({ kind: 'edit', project, open: true, triggerRef, menuTriggerRef, closeMenu });
     },
     [],
   );
 
   const openDeleteDialog = useCallback(
-    (project: TChatProject, triggerRef: RefObject<HTMLButtonElement>, closeMenu: () => void) => {
-      setDialog({ kind: 'delete', project, open: true, triggerRef, closeMenu });
+    (
+      project: TChatProject,
+      triggerRef: RefObject<HTMLButtonElement>,
+      closeMenu: () => void,
+      menuTriggerRef?: RefObject<HTMLButtonElement>,
+    ) => {
+      setDialog({ kind: 'delete', project, open: true, triggerRef, menuTriggerRef, closeMenu });
     },
     [],
   );
@@ -698,13 +699,6 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
     const current = dialogRef.current;
     setDialog((prev) => (prev ? { ...prev, open: false } : null));
     current?.closeMenu();
-    if (current?.kind === 'delete') {
-      requestAnimationFrame(() => {
-        if (document.activeElement === document.body) {
-          sectionToggleRef.current?.focus();
-        }
-      });
-    }
   }, []);
 
   const activeDialogProject = useMemo(
@@ -872,11 +866,13 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
       </Collapse>
 
       {dialog?.kind === 'edit' && activeDialogProject != null && (
-        <ProjectEditDialog
+        <ProjectSettingsDialog
           open={dialog.open}
           onOpenChange={handleDialogOpenChange}
           project={activeDialogProject}
           triggerRef={dialog.triggerRef}
+          fallbackTriggerRef={dialog.menuTriggerRef}
+          deletedFallbackRef={sectionToggleRef}
         />
       )}
 
@@ -886,6 +882,8 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           onOpenChange={handleDialogOpenChange}
           project={activeDialogProject}
           triggerRef={dialog.triggerRef}
+          fallbackTriggerRef={dialog.menuTriggerRef}
+          deletedFallbackRef={sectionToggleRef}
         />
       )}
 

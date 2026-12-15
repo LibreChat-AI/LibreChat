@@ -1374,7 +1374,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       principal: { userId: USER_ID, tenantId: TENANT_ID },
       agentId: AGENT_ID,
       source: { type: 'trigger', ...trigger, manual: false, resumed: true },
-      unattended: false,
+      unattended: true,
     });
     expect(capturedInit.isScheduledFire).not.toBe(true);
     expect(mockClaimScheduleResume).not.toHaveBeenCalled();
@@ -1391,8 +1391,12 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     };
 
     /** Rebuilds an attached code target that permits the owner's choice. */
-    const resumeWithChoice = async (job, body = approveBody()) => {
-      requestStateOverrides.requestedResumeCodeApprovalMode = 'fullAccess';
+    const resumeWithChoice = async (
+      job,
+      body = approveBody(),
+      { requested, permissions: allowed = permissions } = { requested: 'fullAccess' },
+    ) => {
+      requestStateOverrides.requestedResumeCodeApprovalMode = requested;
       mockGenerationJobManager.getJob.mockResolvedValue(job);
       const resumedClient = makeClient({
         options: {
@@ -1400,7 +1404,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
             id: AGENT_ID,
             codeExecutionContext: {
               environmentType: 'attached',
-              codeEnvironmentConfigSchema: { permissions },
+              codeEnvironmentConfigSchema: { permissions: allowed },
             },
           },
         },
@@ -1424,6 +1428,30 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
     it('takes and saves the choice on an ordinary interactive run', async () => {
       await expect(resumeWithChoice(makeToolApprovalJob())).resolves.toBe('fullAccess');
       expect(mockSetConvoCodeApprovalMode).toHaveBeenCalledWith(USER_ID, CONVO_ID, 'fullAccess');
+      expect(mockGenerationJobManager.updateMetadata).toHaveBeenCalledWith(
+        CONVO_ID,
+        { codeApprovalMode: 'fullAccess' },
+        expect.any(Number),
+      );
+    });
+
+    it('keeps the paused mode when the approval names none', async () => {
+      await expect(resumeWithChoice(makeToolApprovalJob(), approveBody(), {})).resolves.toBe('ask');
+      expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
+    });
+
+    it('does not widen on a machine that refuses the choice', async () => {
+      const restricted = {
+        ...permissions,
+        commandExecution: { allowed: ['ask', 'deny'], default: 'ask' },
+      };
+      await expect(
+        resumeWithChoice(makeToolApprovalJob(), approveBody(), {
+          requested: 'fullAccess',
+          permissions: restricted,
+        }),
+      ).resolves.toBe('ask');
+      expect(mockSetConvoCodeApprovalMode).not.toHaveBeenCalled();
     });
 
     it('keeps the pinned mode on a subscription run that has no schedule', async () => {

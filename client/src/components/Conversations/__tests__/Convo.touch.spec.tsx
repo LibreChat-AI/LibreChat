@@ -400,9 +400,10 @@ describe('Conversation row activation', () => {
     try {
       renderRow();
       fireEvent.click(screen.getByText(conversation.title!));
-      mockToggleNav.mock.calls[0][0]();
-      expect(mockNavigate).not.toHaveBeenCalled();
+      expect(asked).toHaveLength(1);
+      expect(mockToggleNav).not.toHaveBeenCalled();
       asked[0]();
+      mockToggleNav.mock.calls[0][0]();
       expect(mockNavigate).toHaveBeenCalledWith(conversation, { currentConvoId: 'other-convo' });
     } finally {
       getDefaultStore().set(leaveGuardAtom, null);

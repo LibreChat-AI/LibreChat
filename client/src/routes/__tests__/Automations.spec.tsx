@@ -140,7 +140,7 @@ describe('Automations route and redirects', () => {
     resolve(legacy);
     expect(await screen.findByTestId('activity-view')).toBeInTheDocument();
     await waitFor(() => expect(store.get(settingsOpenAtom)).toBe(true));
-    expect(store.get(eventConnectionsDialogAtom)).toMatchObject({ nonce: expect.any(Number) });
+    expect(store.get(eventConnectionsDialogAtom)).toBeNull();
     expect(screen.getByTestId('location').textContent).toBe('/workspace/automations/activity');
   });
 
@@ -204,12 +204,12 @@ describe('Automations route and redirects', () => {
     expect(screen.getByTestId('activity-view')).toBeInTheDocument();
   });
 
-  it('opens Settings event connections and strips ?tab=connections for legacy links', async () => {
-    const first = renderRoute('/workspace/automations/activity?tab=connections');
+  it('opens Settings > Integrations and strips ?tab=connections for legacy links', async () => {
+    const first = renderRoute('/workspace/automations/activity?tab=connections&provider=github');
     await waitFor(() => expect(first.store.get(settingsOpenAtom)).toBe(true));
     expect(first.store.get(eventConnectionsDialogAtom)).toMatchObject({
       nonce: expect.any(Number),
-      provider: undefined,
+      provider: 'github',
     });
     expect(screen.getByTestId('location')).toHaveTextContent('/workspace/automations/activity');
     expect(screen.getByTestId('activity-view')).toBeInTheDocument();
@@ -217,10 +217,7 @@ describe('Automations route and redirects', () => {
 
     const second = renderRoute('/events?tab=connections');
     await waitFor(() => expect(second.store.get(settingsOpenAtom)).toBe(true));
-    expect(second.store.get(eventConnectionsDialogAtom)).toMatchObject({
-      nonce: expect.any(Number),
-      provider: undefined,
-    });
+    expect(second.store.get(eventConnectionsDialogAtom)).toBeNull();
     expect(screen.getByTestId('location')).toHaveTextContent('/workspace/automations/activity');
     expect(screen.getByTestId('activity-view')).toBeInTheDocument();
   });

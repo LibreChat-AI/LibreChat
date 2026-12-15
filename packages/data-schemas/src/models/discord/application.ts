@@ -21,6 +21,10 @@ export interface ApplicationRecord {
   credentialEpoch: number;
   revision: string;
   pendingUntil?: Date;
+  /** Set while a removal runs; configuration is refused until the row is gone. */
+  removing?: Date;
+  /** The generation a transfer left; set until its servers, channels and links have moved. */
+  movedFrom?: string;
   botUserId?: string;
   publicKey?: string;
   name?: string;
@@ -50,6 +54,8 @@ export function createApplicationModel(db: typeof import('mongoose')): Model<App
     generation: { type: String, immutable: true, required: true },
     revision: { type: String, required: true },
     pendingUntil: Date,
+    removing: Date,
+    movedFrom: String,
     botUserId: String,
     publicKey: String,
     name: String,

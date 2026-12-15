@@ -2208,15 +2208,21 @@ describe('createUsageCollector', () => {
     ]);
   });
 
-  it('counts the cache inside the input total for a raw Anthropic fallback', async () => {
-    const { collected, handleLLMEnd } = createUsageCollector('anthropic');
-    handleLLMEnd(
-      output({
-        response_metadata: {
-          usage: { input_tokens: 100, output_tokens: 7, cache_read_input_tokens: 1000 },
-        },
-      }),
-    );
+  const separate = { input_tokens: 100, output_tokens: 7, cache_read_input_tokens: 1000 };
+  const inside = {
+    prompt_tokens: 1100,
+    completion_tokens: 7,
+    prompt_tokens_details: { cached_tokens: 1000 },
+  };
+  it.each([
+    ['anthropic', 'separate', separate],
+    ['bedrock', 'separate', separate],
+    ['openAI', 'inside', inside],
+    ['bedrock', 'inside', inside],
+    [undefined, 'separate', separate],
+  ])('bills cached input once for %s when raw usage reports it %s', async (provider, _, usage) => {
+    const { collected, handleLLMEnd } = createUsageCollector(provider);
+    handleLLMEnd(output({ response_metadata: { usage } }));
     const deps = {
       spendTokens: jest.fn().mockResolvedValue(undefined),
       spendStructuredTokens: jest.fn().mockResolvedValue(undefined),

@@ -12,6 +12,7 @@ test('configures the first Discord app, registers commands, rotates credentials 
   let connected = true;
   let conflict = true;
   let registered = false;
+  const cancelled: string[] = [];
   await page.route('**/api/endpoints', async (route) => {
     await route.fulfill({
       json: {
@@ -62,6 +63,10 @@ test('configures the first Discord app, registers commands, rotates credentials 
         },
       });
     }
+    if (req.method() === 'DELETE' && path.includes('/attempts/')) {
+      cancelled.push(decodeURIComponent(path.split('/').pop() ?? ''));
+      return route.fulfill({ status: 204 });
+    }
     if (path.endsWith('/connect')) {
       expect(req.postDataJSON()).toEqual({ applicationId: id, installationId });
       return route.fulfill({
@@ -91,10 +96,9 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await page.goto('/settings/connections');
   const settings = page
     .getByRole('dialog')
-    .filter({ has: page.getByRole('tab', { name: 'Account', exact: true }) });
+    .filter({ has: page.getByRole('tab', { name: 'Integrations', exact: true }) });
   await expect(page).toHaveURL(/\/c\/new$/);
-  await expect(settings.getByRole('tab', { name: 'Account', selected: true })).toBeVisible();
-  await expect(settings.getByRole('heading', { name: 'Connected accounts' })).toBeInViewport();
+  await expect(settings.getByRole('tab', { name: 'Integrations', selected: true })).toBeVisible();
   await settings.getByRole('button', { name: 'Manage Discord applications' }).click();
   const directory = page.getByRole('dialog', { name: 'Discord', exact: true });
   await expect(directory.getByText('No Discord apps yet')).toBeVisible();
@@ -161,14 +165,15 @@ test('configures the first Discord app, registers commands, rotates credentials 
   await action.click();
   await app.getByRole('button', { name: 'Reconnect Engineering' }).click();
   const invite = page.getByRole('dialog', { name: 'Reconnect', exact: true });
-  await expect(invite.getByLabel('Invite link', { exact: true })).toHaveValue(
+  const open = invite.getByRole('link', { name: 'Open in Discord' });
+  await expect(open).toHaveAttribute(
+    'href',
     'https://discord.com/oauth2/authorize?client_id=' + id,
   );
-  await expect(invite.getByRole('link', { name: 'Open in Discord' })).toHaveAttribute(
-    'target',
-    '_blank',
-  );
+  await expect(open).toHaveAttribute('target', '_blank');
   await page.keyboard.press('Escape');
   await expect(invite).toBeHidden();
+  // The link was never opened, so closing the dialog ends its attempt.
+  await expect.poll(() => cancelled).toEqual(['flow']);
   await expect(app).toBeVisible();
 });

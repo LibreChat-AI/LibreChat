@@ -68,10 +68,13 @@ export function constructAzureURL({
 
   // Replace INSTANCE_NAME and DEPLOYMENT_NAME placeholders with actual values if available
   if (azureOptions) {
-    finalURL = finalURL.replace('${INSTANCE_NAME}', azureOptions.azureOpenAIApiInstanceName ?? '');
-    finalURL = finalURL.replace(
+    finalURL = finalURL.replaceAll(
+      '${INSTANCE_NAME}',
+      () => azureOptions.azureOpenAIApiInstanceName ?? '',
+    );
+    finalURL = finalURL.replaceAll(
       '${DEPLOYMENT_NAME}',
-      azureOptions.azureOpenAIApiDeploymentName ?? '',
+      () => azureOptions.azureOpenAIApiDeploymentName ?? '',
     );
   }
 

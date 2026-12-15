@@ -76,6 +76,17 @@ export const RESOURCE_CONFIGS: Partial<Record<ResourceType, ResourceConfig>> = {
       `Manage permissions for ${name && name !== '' ? name : 'skill'}`,
     getCopyUrlMessage: () => 'Skill URL copied',
   },
+  [ResourceType.ARTIFACT]: {
+    resourceType: ResourceType.ARTIFACT,
+    defaultViewerRoleId: AccessRoleIds.ARTIFACT_VIEWER,
+    defaultEditorRoleId: AccessRoleIds.ARTIFACT_EDITOR,
+    defaultOwnerRoleId: AccessRoleIds.ARTIFACT_OWNER,
+    getResourceName: (name?: string) => (name && name !== '' ? name : 'library artifact'),
+    getShareMessage: (name?: string) => (name && name !== '' ? name : 'library artifact'),
+    getManageMessage: (name?: string) =>
+      `Manage permissions for ${name && name !== '' ? name : 'library artifact'}`,
+    getCopyUrlMessage: () => 'Artifact URL copied',
+  },
   [ResourceType.EVENT_CONNECTION]: {
     resourceType: ResourceType.EVENT_CONNECTION,
     defaultViewerRoleId: AccessRoleIds.EVENT_CONNECTION_VIEWER,

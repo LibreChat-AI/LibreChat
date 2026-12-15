@@ -1,0 +1,45 @@
+import { useLocalize } from '@librechat/client';
+import { Constants } from 'librechat-data-provider';
+import type { ReactElement } from 'react';
+import { ChatComposer } from '../composer/ChatComposer';
+import { usePanel, useThread } from './context';
+import { PaneBand } from '../pane/ChatPane';
+
+export type ChatPanelComposerProps = {
+  /** Enter sends and Shift+Enter breaks the line. On by default. */
+  enterToSend?: boolean;
+};
+
+/** Where the reader writes: it sends under the end of the visible branch, and stops a reply. */
+export function ChatPanelComposer({ enterToSend }: ChatPanelComposerProps): ReactElement {
+  const localize = useLocalize();
+  const { link, view, refresh } = usePanel('ChatPanelComposer');
+  const { landing, tail, send, stop, recovering } = useThread('ChatPanelComposer');
+  const { targetStatus } = view.snapshot;
+  return (
+    <PaneBand isLanding={landing}>
+      <div className="mx-auto w-full px-3 pb-4 sm:max-w-[min(48rem,100cqw_-_2rem)] sm:px-2 xl:max-w-[min(56rem,100cqw_-_2rem)]">
+        {targetStatus === 'unavailable' && (
+          <p role="status" className="text-text-secondary px-3 pb-2 text-sm">
+            {localize('com_ui_trace_agent_unavailable')}
+          </p>
+        )}
+        <ChatComposer
+          draft={link.draft}
+          /* The thread draws this once more when its chat is there, and the focus would be lost. */
+          focus={view.focus && send != null}
+          onFocused={link.focused}
+          enterToSend={enterToSend}
+          ready={send != null && targetStatus === 'ready' && !recovering}
+          onStop={recovering ? stop : undefined}
+          onSend={async (text) => {
+            if (!send) return false;
+            const accepted = await send(text, tail ?? Constants.NO_PARENT);
+            if (accepted) refresh();
+            return accepted;
+          }}
+        />
+      </div>
+    </PaneBand>
+  );
+}

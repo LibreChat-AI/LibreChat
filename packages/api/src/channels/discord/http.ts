@@ -19,9 +19,9 @@ import {
   REFRESH_TOKEN_COOKIE,
   OAUTH_CSRF_COOKIE,
 } from '~/oauth/csrf';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 import { slackPublicURL } from '../workspaces';
+import { diagnose } from './diagnostics';
 import { digest } from './service';
 
 export const DISCORD_MANAGEMENT_PATH = '/api/channels/discord';
@@ -99,6 +99,7 @@ export interface DiscordManagementHandlers {
   bind: RequestHandler;
   unbind: RequestHandler;
   disconnect: RequestHandler;
+  remove: RequestHandler;
   configure: RequestHandler;
   commands: RequestHandler;
   connect: RequestHandler;
@@ -195,7 +196,7 @@ export function createDiscordManagementHandlers(deps: {
       try {
         await action(req, res, principal);
       } catch (error) {
-        deps.logError(getSafeErrorMetadata(error));
+        deps.logError(diagnose(error));
         res.status(503).json({ ok: false, error: { code: 'unavailable' } });
       }
     };
@@ -289,6 +290,12 @@ export function createDiscordManagementHandlers(deps: {
       const input = z.strictObject({ revision: z.uuid() }).safeParse(write ? req.body : req.query);
       if (!input.success || !app.success) return void res.sendStatus(400);
       send(res, await deps.service.commands(principal, app.data, input.data.revision, write));
+    }),
+    remove: browser(async (req, res, principal) => {
+      const app = channelSnowflakeSchema.safeParse(req.params.applicationId);
+      const body = z.strictObject({ revision: z.uuid() }).safeParse(req.body);
+      if (!app.success || !body.success) return void res.sendStatus(400);
+      send(res, await deps.service.remove(principal, app.data, body.data.revision));
     }),
     configure: browser(async (req, res, principal) => {
       const input = configureDiscordApplicationSchema.safeParse(req.body);
@@ -494,7 +501,7 @@ export function createDiscordManagementHandlers(deps: {
         }
         res.redirect(landing(true, undefined, result.value.installationId));
       } catch (error) {
-        deps.logError(getSafeErrorMetadata(error));
+        deps.logError(diagnose(error));
         fail('unavailable');
       }
     }) as RequestHandler,

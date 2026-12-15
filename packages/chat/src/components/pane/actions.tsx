@@ -1,8 +1,10 @@
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { atom, useAtom } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 import { Alert, Button, useLocalize } from '@librechat/client';
 import type { TConversation, TFeedback, TMessage } from 'librechat-data-provider';
 import type { KeyboardEvent, Provider, ReactElement } from 'react';
+import type { PrimitiveAtom } from 'jotai';
 import type { MessageBodySlotProps } from '../../react/messages/host';
 import type { ToolbarAction } from '../messages/HoverButtons';
 import type { Carried } from './rerun';
@@ -11,7 +13,7 @@ import { EditorSurface } from '../messages/Editor';
 import Container from '../parts/Container';
 
 /** A per-message action of the panel's rows. */
-export type MessageAction = 'copy' | 'edit' | 'regenerate' | 'feedback' | 'siblings';
+export type MessageAction = 'copy' | 'edit' | 'regenerate' | 'continue' | 'feedback' | 'siblings';
 
 /**
  * The per-message actions the panel's rows offer. Absent or `true`: every action LibreChat's chat
@@ -20,7 +22,14 @@ export type MessageAction = 'copy' | 'edit' | 'regenerate' | 'feedback' | 'sibli
  */
 export type MessageActions = boolean | Partial<Record<MessageAction, boolean>>;
 
-const every: readonly MessageAction[] = ['copy', 'edit', 'regenerate', 'feedback', 'siblings'];
+const every: readonly MessageAction[] = [
+  'copy',
+  'edit',
+  'regenerate',
+  'continue',
+  'feedback',
+  'siblings',
+];
 
 /** The actions a `messageActions` value turns on. */
 export function resolveMessageActions(actions: MessageActions = true): ReadonlySet<MessageAction> {
@@ -33,17 +42,26 @@ export function resolveMessageActions(actions: MessageActions = true): ReadonlyS
   return new Set(every.filter((action) => actions[action] !== false));
 }
 
-/** The toolbar controls a row leaves out, for the actions turned off and those the panel lacks. */
+/** The toolbar controls a row leaves out, for the actions turned off and those it cannot run. */
 export function withheldControls(
   offered: ReadonlySet<MessageAction>,
   editable: boolean,
 ): ReadonlySet<ToolbarAction> {
-  const withheld = new Set<ToolbarAction>(['continue']);
+  const withheld = new Set<ToolbarAction>();
   if (!offered.has('copy')) withheld.add('copy');
   if (!offered.has('regenerate')) withheld.add('regenerate');
+  if (!offered.has('continue')) withheld.add('continue');
   if (!offered.has('edit') || !editable) withheld.add('edit');
   return withheld;
 }
+
+/** An edited prompt the server did not run. */
+export type Unsent = { messageId: string; text: string };
+
+/** Holds that edit for its editor, which has left the page by the time the server answers. */
+export const createUnsent = (): PrimitiveAtom<Unsent | null> => atom<Unsent | null>(null);
+
+const noUnsent = createUnsent();
 
 /** What a row of the panel acts through. */
 export type RowActions = {
@@ -59,8 +77,12 @@ export type RowActions = {
   /** Every message the transcript holds, read when an action needs them. */
   getMessages: () => TMessage[];
   regenerate?: (messageId: string) => void;
-  /** Sends `text` as a new prompt under `parentMessageId`, carrying what `source` held. */
-  rerun?: (text: string, parentMessageId: string, source: Carried) => void;
+  /** Continues a reply that ended before it was finished. */
+  continue?: (messageId: string) => void;
+  /** Sends `text` as a new prompt under `parentMessageId`, carrying what `source` held. Resolves once
+   *  the server runs it, or `false` when it does not. */
+  rerun?: (text: string, parentMessageId: string, source: Carried) => Promise<boolean>;
+  unsent: PrimitiveAtom<Unsent | null>;
   /** Saves new text for a prompt; rejects when the server refused it. */
   save?: (message: TMessage, text: string) => Promise<void>;
   /** Rates a reply, or clears its rating. Absent where the deployment turned ratings off. */
@@ -96,7 +118,10 @@ export function PromptEditor({ text, message, enterEdit }: MessageBodySlotProps)
   const field = useRef<HTMLTextAreaElement | null>(null);
   const saveRef = useRef<HTMLButtonElement | null>(null);
   const rerunRef = useRef<HTMLButtonElement | null>(null);
-  const [draft, setDraft] = useState(text);
+  const { messageId } = message;
+  const [unsent, setUnsent] = useAtom(actions?.unsent ?? noUnsent);
+  const own = unsent?.messageId === messageId ? unsent : undefined;
+  const [draft, setDraft] = useState(own?.text ?? text);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
 
@@ -111,13 +136,18 @@ export function PromptEditor({ text, message, enterEdit }: MessageBodySlotProps)
   const busy = actions?.busy === true;
   const dirty = draft !== text;
   const sendable = draft.trim().length > 0 || (message.files?.length ?? 0) > 0;
-  const close = () => enterEdit(true);
+  const forget = () => setUnsent((held) => (held?.messageId === messageId ? null : held));
+  const close = () => {
+    forget();
+    enterEdit(true);
+  };
 
   const save = async () => {
     if (!actions?.save || !dirty || !sendable || saving) {
       return;
     }
     setFailed(false);
+    forget();
     setSaving(true);
     try {
       await actions.save(message, draft);
@@ -128,13 +158,19 @@ export function PromptEditor({ text, message, enterEdit }: MessageBodySlotProps)
     }
   };
 
-  /** Started at once, as LibreChat's editor does: the new branch streams into the thread. */
-  const rerun = () => {
+  /** Started at once, as LibreChat's editor does: the new branch streams into the thread. The editor
+   *  opens again on the edit if the server does not run it. */
+  const rerun = async () => {
     if (!actions?.rerun || busy || saving || (dirty && !sendable)) {
       return;
     }
-    actions.rerun(draft, message.parentMessageId ?? Constants.NO_PARENT, message);
+    const parent = message.parentMessageId ?? Constants.NO_PARENT;
+    const answer = actions.rerun(draft, parent, message);
     close();
+    if (!(await answer)) {
+      setUnsent({ messageId, text: draft });
+      enterEdit(false);
+    }
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -159,7 +195,13 @@ export function PromptEditor({ text, message, enterEdit }: MessageBodySlotProps)
       <EditorSurface
         label={localize('com_ui_edit_message')}
         localize={localize}
-        header={failed && <Alert variant="error">{localize('com_ui_save_message_error')}</Alert>}
+        header={
+          (failed || own) && (
+            <Alert variant="error">
+              {localize(failed ? 'com_ui_save_message_error' : 'com_ui_composer_send_failed')}
+            </Alert>
+          )
+        }
         status={dirty ? localize('com_ui_unsaved_changes') : ''}
         fieldRef={field}
         saveButtonRef={saveRef}
@@ -188,7 +230,7 @@ export function PromptEditor({ text, message, enterEdit }: MessageBodySlotProps)
               size="sm"
               variant="submit"
               disabled={busy || saving || (dirty && !sendable)}
-              onClick={rerun}
+              onClick={() => void rerun()}
             >
               {dirty ? localize('com_ui_update_rerun') : localize('com_ui_rerun')}
             </Button>

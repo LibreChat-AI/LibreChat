@@ -156,13 +156,26 @@ integration(
       expect(onError).not.toHaveBeenCalled();
     });
 
-    it('a delayed stale fill stays unreachable after an invalidation', async () => {
-      const old = await caches[1].snapshot!();
-      await caches[1].invalidate();
-      const current = await caches[1].snapshot!();
-      await current.set('race', { CREATE: false });
-      await old.set('race', { CREATE: true });
-      expect(await caches[1].get('race')).toEqual({ CREATE: false });
+    it('keeps a delayed default-cache fill unreachable after a different replica mutates', async () => {
+      const adapter = new KeyvRedis(urls[1]);
+      const peer = new KeyvRedis(urls[1]);
+      const create = (store: typeof adapter) =>
+        createRegionalRoleCache({
+          cache: new Keyv({ store, namespace: 'default-role-race' }),
+          onError,
+        });
+      const reader = create(adapter);
+      const writer = create(peer);
+      try {
+        const stale = await reader.snapshot!();
+        await writer.set('race', null);
+        const current = await writer.snapshot!();
+        await current.set('race', { CREATE: false });
+        await stale.set('race', { CREATE: true });
+        expect(await reader.get('race')).toEqual({ CREATE: false });
+      } finally {
+        await Promise.all([adapter.disconnect(), peer.disconnect()]);
+      }
     });
 
     it('keeps identical role names isolated by tenant and pins cold reads to primary', async () => {
@@ -198,7 +211,7 @@ integration(
       expect(onError).not.toHaveBeenCalled();
     });
 
-    it('propagates a real Redis write rejection only after enabling regional caching', async () => {
+    it('reports a real Redis write rejection without interrupting default mutations', async () => {
       const adapter = new KeyvRedis(urls[0]);
       const base = new Keyv({ store: adapter, namespace: 'role-adapter-errors' });
       // Production attaches an error listener; rejection must not depend on an unhandled event.
@@ -207,11 +220,8 @@ integration(
       await base.get('connect');
       await adapter.client.configSet('maxmemory', '1');
       try {
-        expect(await cache.set('legacy', {})).toBe(true);
-        expect(await base.get('legacy')).toBeUndefined();
-        cache.configure(config.ttlMs);
         await expect(cache.invalidate()).rejects.toThrow();
-        await expect(cache.set('USER', {})).rejects.toThrow();
+        await expect(cache.set('USER', {})).resolves.toBe(false);
         const read = await cache.snapshot!();
         expect(read.primaryReads).toBe(true);
         expect(await read.get('USER')).toBeUndefined();

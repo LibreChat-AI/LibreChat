@@ -2,10 +2,14 @@ import { useStore } from 'jotai';
 import * as Ariakit from '@ariakit/react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
-import { submissionByIndex } from '@librechat/chat/react';
 import { TooltipAnchor, useMenuEscape, useToastContext } from '@librechat/client';
 import { hasConcreteConversationId, isInitialNewConversation } from '@librechat/chat';
 import { Check, ChevronDown, FilePen, FileQuestionMark, FileTerminal } from 'lucide-react';
+import {
+  submissionByIndex,
+  runApprovalFamily,
+  settleApprovalPickAtom,
+} from '@librechat/chat/react';
 import type { TConversation, CodeApprovalMode, CodeEnvironmentMode } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { SetterOrUpdater } from 'recoil';
@@ -78,6 +82,7 @@ export default function CodeApprovalMenu({
       if ((error as { response?: { status?: number } })?.response?.status === 404) return;
       showToast({ message: localize('com_ui_code_approval_mode_save_error'), status: 'error' });
     },
+    onSettled: (_data, _error, pick) => jotai.set(settleApprovalPickAtom, pick),
   });
   const menuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
   const isOpen = menuStore.useState('open');
@@ -112,12 +117,14 @@ export default function CodeApprovalMenu({
       return;
     }
     if (record == null || id == null) return;
+    const pick = { conversationId: id, mode };
+    jotai.set(runApprovalFamily(id), { pick });
     recordSavedApproval(queryClient, id, mode);
     queryClient.setQueryData<TConversation>([QueryKeys.conversation, id], (cached) => ({
       ...(cached ?? record),
       codeApprovalMode: mode,
     }));
-    saveMode({ conversationId: id, mode });
+    saveMode(pick);
   };
 
   const SelectedIcon = modeOptions[selected].icon;

@@ -155,12 +155,13 @@ function Feedback({ isLast = false, handleFeedback, feedback: initialFeedback }:
       if (fb?.tag?.key === 'other') setOpenDialog(true);
       else {
         setOpenDialog(false);
+        if (fb == null) previousRating.current = feedback?.rating;
         /** The pick closes its panel and the row becomes the rated one: focus follows it. */
         requestAnimationFrame(() => triggerRef.current?.focus());
       }
       propagateMinimal(fb);
     },
-    [propagateMinimal],
+    [feedback?.rating, propagateMinimal],
   );
 
   const handleOtherOpen = useCallback(() => setOpenDialog(true), []);

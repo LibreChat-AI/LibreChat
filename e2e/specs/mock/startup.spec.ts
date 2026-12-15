@@ -139,6 +139,18 @@ test('a selected agent loads by id independently of the agent catalog', async ({
 test('URL settings replace an unavailable saved agent before checking send readiness', async ({
   page,
 }) => {
+  await page.route(
+    (url) => url.pathname === '/api/config',
+    async (route) => {
+      const response = await route.fetch();
+      const config = await response.json();
+      if (response.ok()) {
+        config.autoSubmitFromUrlOptIn = true;
+      }
+      await route.fulfill({ response, json: config });
+    },
+  );
+
   const conversationId = '17692000-0000-4000-8000-000000000009';
   await withMongo(async (db) => {
     const user = await db.collection('users').findOne({ email: getPrimaryE2EUser().email });

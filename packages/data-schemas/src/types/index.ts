@@ -37,6 +37,8 @@ export * from './skill';
 export * from './skillSync';
 export * from './skillDeletion';
 export * from './skillRevision';
+/* Artifacts */
+export * from './exhibit';
 export * from './triggerDelivery';
 export * from './queuedTurn';
 export * from './schedule';

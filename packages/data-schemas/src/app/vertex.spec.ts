@@ -21,6 +21,14 @@ describe('defaultVertexModels', () => {
     );
   });
 
+  /** https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/partner-models/claude/fable-5-2 */
+  it('includes the Fable family without making it the initial selection', () => {
+    expect(defaultVertexModels).toEqual(
+      expect.arrayContaining(['claude-fable-5-2', 'claude-fable-5-1', 'claude-fable-5']),
+    );
+    expect(defaultVertexModels[0]).toBe('claude-opus-5');
+  });
+
   it('keeps the modern Sonnet models', () => {
     expect(defaultVertexModels).toEqual(
       expect.arrayContaining(['claude-sonnet-5', 'claude-sonnet-4-6']),
@@ -48,6 +56,9 @@ describe('validateVertexConfig region gating', () => {
    * the modern defaults there would advertise models that 404 on first use.
    */
   const modern = [
+    'claude-fable-5-2',
+    'claude-fable-5-1',
+    'claude-fable-5',
     'claude-opus-5-5',
     'claude-opus-5',
     'claude-opus-4-8',

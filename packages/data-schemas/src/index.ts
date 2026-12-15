@@ -12,6 +12,7 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export { isArtifactCursor } from './methods/exhibit/read';
 export {
   createSearchSourceStorage,
   createSearchOwnerReader,
@@ -47,6 +48,7 @@ export {
   createDiscordApplicationStorage,
   createDiscordApplicationLookup,
   createDiscordPublicKeys,
+  ownsDiscordApplication,
 } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';

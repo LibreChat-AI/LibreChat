@@ -127,6 +127,12 @@ export enum QueryKeys {
   skillRevision = 'skillRevision',
   skillSuggestions = 'skillSuggestions',
   skillSuggestion = 'skillSuggestion',
+  /* Artifact library */
+  artifacts = 'artifacts',
+  artifact = 'artifact',
+  artifactVersions = 'artifactVersions',
+  artifactVersion = 'artifactVersion',
+  artifactFile = 'artifactFile',
   /* Skill tree (phase 2 — filesystem-style node view) */
   skillTree = 'skillTree',
   skillNodeContent = 'skillNodeContent',
@@ -195,6 +201,7 @@ export enum MutationKeys {
   discordGuildDisconnect = 'discordGuildDisconnect',
   discordRegister = 'discordRegister',
   discordConfigure = 'discordConfigure',
+  discordRemove = 'discordRemove',
   discordGuildInstall = 'discordGuildInstall',
   trashFile = 'trashFile',
   restoreFile = 'restoreFile',
@@ -294,6 +301,13 @@ export enum MutationKeys {
   assignConversationToProject = 'assignConversationToProject',
   addProjectFile = 'addProjectFile',
   removeProjectFile = 'removeProjectFile',
+  /* Artifact library */
+  createArtifact = 'createArtifact',
+  publishArtifact = 'publishArtifact',
+  updateArtifact = 'updateArtifact',
+  archiveArtifact = 'archiveArtifact',
+  deleteArtifact = 'deleteArtifact',
+  labelArtifactVersion = 'labelArtifactVersion',
   /* Skill mutations from the original UI PR — tree/node operations are
    * phase 2 and currently stubbed in the data-service layer. */
   createSkillNode = 'createSkillNode',

@@ -1,4 +1,5 @@
 import { Constants } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
 import {
   CODE_APPROVAL_MODES,
   CodeApprovalModeError,
@@ -23,6 +24,7 @@ import {
   isCodeSessionToolName,
 } from '~/agents/tools';
 import { isWorktreeLifecycleTool, WORKTREE_LIFECYCLE_TOOLS } from '~/code/worktree-tools';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { isSkillFilePath } from '~/agents/skills';
 
 const BYOM_FILE_WRITE_TOOLS = new Set<string>([
@@ -434,6 +436,14 @@ export function createConversationCodeApprovalModeSource({
   return { since, read: () => read(userId, conversationId) };
 }
 
+/** The mode its owner chose since the run started, else undefined: the run's own mode stands. */
+function getModeChosenSince(
+  stored: StoredCodeApprovalModeChange,
+  since: number,
+): CodeApprovalMode | undefined {
+  return stored.changedAt != null && stored.changedAt >= since ? stored.mode : undefined;
+}
+
 /** Reads the mode a gated call runs under, each time one is gated. */
 export type CurrentCodeApprovalMode = () => Promise<CodeApprovalMode | undefined>;
 
@@ -466,11 +476,12 @@ export function createLiveCodeApprovalMode({
       onReadError?.(error);
       return 'ask';
     }
-    if (stored.mode == null || stored.changedAt == null || stored.changedAt < source.since) {
+    const chosen = getModeChosenSince(stored, source.since);
+    if (chosen == null) {
       return initial;
     }
     try {
-      return resolveAttachedCodeApprovalMode(stored.mode, policies, approvalsEnabled) ?? 'ask';
+      return resolveAttachedCodeApprovalMode(chosen, policies, approvalsEnabled) ?? 'ask';
     } catch (error) {
       if (!(error instanceof CodeApprovalModeError)) throw error;
       return 'ask';
@@ -551,6 +562,64 @@ export function isUnattendedRun(run?: ResumedRunProvenance | null): boolean {
 }
 
 /**
+ * The mode a run's job records when it starts, so a client that attaches to the run can show it.
+ * A request that names no mode records `ask`; `getUnrequestedCodeApprovalMode` corrects that once
+ * the run's machines are known.
+ */
+export function getStartedCodeApprovalMode(requested: unknown): CodeApprovalMode {
+  return isCodeApprovalMode(requested) ? requested : 'ask';
+}
+
+/**
+ * What a run whose request named no mode does on its attached machines, when that is more than
+ * `ask`: no mode leaves each machine's own configured permissions in force, and those may allow
+ * writes or commands. The widest machine decides, so the reported mode never promises a question
+ * that will not come. Undefined when the request named a mode or every machine asks.
+ */
+export function getUnrequestedCodeApprovalMode(
+  requested: unknown,
+  agents: readonly (CodeEnvironmentPolicyAgent | null | undefined)[],
+): CodeApprovalMode | undefined {
+  if (requested != null) return undefined;
+  const policies = collectAttachedCodeApprovalPolicies(agents);
+  const allows = (category: PermissionCategory): boolean =>
+    policies.some((policy) => permissionDecision(policy, category) === 'allow');
+  if (allows('commandExecution')) return 'fullAccess';
+  return allows('fileWrite') ? 'acceptEdits' : undefined;
+}
+
+/**
+ * The mode a live run's next gated call is decided under, for a client attaching to the run: the
+ * one its job records, or a later choice by its owner when the run follows them. Undefined for a
+ * run that is not live, and for a job an older replica started, which records none.
+ */
+export async function getRunningCodeApprovalMode({
+  job,
+  active,
+  read,
+}: {
+  job: {
+    createdAt: number;
+    metadata: ResumedRunProvenance &
+      Pick<GenerationJobMetadata, 'userId' | 'conversationId' | 'codeApprovalMode'>;
+  };
+  active: boolean;
+  read: (userId: string, conversationId: string) => Promise<StoredCodeApprovalModeChange>;
+}): Promise<CodeApprovalMode | undefined> {
+  if (!active) return undefined;
+  const { userId, conversationId, codeApprovalMode: started } = job.metadata;
+  if (started == null || !userId || !conversationId || isUnattendedRun(job.metadata)) {
+    return started;
+  }
+  try {
+    return getModeChosenSince(await read(userId, conversationId), job.createdAt) ?? started;
+  } catch (error) {
+    logger.warn('[hitl] Could not read the code approval mode', getSafeErrorMetadata(error));
+    return started;
+  }
+}
+
+/**
  * Apply the owner's explicit choice after the paused graph, tool and generation have
  * been verified. The resumed decision still governs the already-reviewed tool. An unattended
  * run keeps the mode it started with; see {@link isUnattendedRun}.
@@ -569,6 +638,8 @@ export async function applyInteractiveResumeCodeApproval(
   },
   deps: {
     setConvoCodeApprovalMode: (userId: string, id: string, mode: CodeApprovalMode) => Promise<void>;
+    /** Records the applied mode on the run's job, which clients attaching to the run read. */
+    recordRunCodeApprovalMode: (mode: CodeApprovalMode) => Promise<void>;
     onPersistenceError: (error: unknown) => void;
   },
 ): Promise<void> {
@@ -580,11 +651,13 @@ export async function applyInteractiveResumeCodeApproval(
   });
   if (mode == null) return;
   input.body.codeApprovalMode = mode;
-  if (input.persist) {
-    await deps
-      .setConvoCodeApprovalMode(input.userId, input.conversationId, mode)
-      .catch(deps.onPersistenceError);
-  }
+  await Promise.all([
+    deps.recordRunCodeApprovalMode(mode).catch(deps.onPersistenceError),
+    input.persist &&
+      deps
+        .setConvoCodeApprovalMode(input.userId, input.conversationId, mode)
+        .catch(deps.onPersistenceError),
+  ]);
 }
 
 /**

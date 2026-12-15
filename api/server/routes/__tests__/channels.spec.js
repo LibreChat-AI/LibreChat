@@ -8,6 +8,7 @@ const mockAccess = jest.fn(() => (req, res, next) => {
 });
 jest.mock('~/server/middleware', () => ({
   canAccessAgentResource: (...args) => mockAccess(...args),
+  checkBan: (_req, _res, next) => next(),
   requireJwtAuth: (req, res, next) => {
     if (req.headers['x-test-owner'] !== 'yes') return res.sendStatus(401);
     next();
@@ -94,6 +95,7 @@ jest.mock('~/server/services/DiscordManagement', () =>
       'guilds',
       'disconnect',
       'configure',
+      'remove',
       'connect',
       'cancel',
     ].map((name) => [name, (_req, res) => res.json({ handler: `discord.${name}` })]),
@@ -175,11 +177,11 @@ it('requires feature policy and Agent SHARE for management routes', async () => 
 });
 
 it.each([
-  ['/channels/discord/agents/agent/bindings', 'discord.agentBindings', []],
+  ['/channels/discord/agents/agent/bindings', 'discord.agentBindings', ['reads']],
   ['/channels/discord/agents/agent/binding?inspect=true', 'discord.binding', ['inspect']],
   ['/channels/discord/apps/1/commands?revision=r', 'discord.commands', ['reads']],
-  ['/channels/discord/apps', 'discord.applications', []],
-  ['/channels/discord/guilds', 'discord.guilds', []],
+  ['/channels/discord/apps', 'discord.applications', ['reads']],
+  ['/channels/discord/guilds', 'discord.guilds', ['reads']],
   ['/channels/links', 'identity.list', ['reads']],
   ['/channels/links/summary', 'links.summary', ['reads']],
   ['/channels/links/discord', 'links.page', ['page']],

@@ -1,4 +1,4 @@
-import { randomUUID } from 'crypto';
+import { randomUUID, randomBytes } from 'crypto';
 import {
   logger,
   getTenantId,
@@ -17,6 +17,7 @@ import {
   parseTextParts,
   isFailedToolOutput,
   reconcileContextUsageFromEvent,
+  streamRuntimeReconcileAttemptsSchema,
 } from 'librechat-data-provider';
 import type {
   TMessageContentParts,
@@ -33,6 +34,7 @@ import type {
   SerializableJobData,
   GenerationSettlementState,
   CreatedJobData,
+  ChunkFrontier,
   IEventTransport,
   UsageMetadata,
   AbortResult,
@@ -575,13 +577,41 @@ function isCoalescableDeltaEvent(eventType: string | undefined): boolean {
   );
 }
 
+type StepEvent = { event: string; data?: unknown };
+
+/** The aggregator folds argument text only from a call that carries its name. */
+const isFoldedCall = ({ name, args }: Agents.ToolCallChunk): boolean =>
+  !!name && typeof args === 'string' && args !== '';
+
+/** A delta that streams tool calls; OAuth, action and approval prompts are emitted unfolded. */
+function readToolCallDelta({ event, data }: StepEvent): Agents.RunStepDeltaEvent | undefined {
+  if (event !== 'on_run_step_delta') {
+    return undefined;
+  }
+  const step = data as Agents.RunStepDeltaEvent | undefined;
+  return step?.delta?.auth == null && step?.delta?.approval == null ? step : undefined;
+}
+
 /**
- * Deltas a client appends to text it already holds, and that every emitter folds into the
- * run's content before emitting. Run-step deltas are left out: OAuth and action prompts emit
- * them without folding, so a content snapshot cannot be assumed to hold one.
+ * Whether a delta appends to text or tool arguments a client already holds, so that a content
+ * snapshot covering it holds that part and delivering it as well would double it.
  */
-function isAppendedTextDelta(eventType: string | undefined): boolean {
-  return eventType === 'on_message_delta' || eventType === 'on_reasoning_delta';
+function isAppendedDelta(event: StepEvent): boolean {
+  return (
+    event.event === 'on_message_delta' ||
+    event.event === 'on_reasoning_delta' ||
+    readToolCallDelta(event)?.delta?.tool_calls?.some(isFoldedCall) === true
+  );
+}
+
+/** What a covered delta still has to deliver: the calls no snapshot holds, if it carries any. */
+function omitFoldedCalls<T extends StepEvent>(event: T): T | undefined {
+  const step = readToolCallDelta(event);
+  const rest = step?.delta.tool_calls?.filter((call) => !isFoldedCall(call));
+  if (step == null || !rest?.length) {
+    return undefined;
+  }
+  return { ...event, data: { ...step, delta: { ...step.delta, tool_calls: rest } } };
 }
 
 function getReplayStepId(event: t.ServerSentEvent): unknown {
@@ -967,6 +997,8 @@ interface PreparedSubscription {
   deferDeliveryUntilActivated: boolean;
   /** Only suppress created when the resume snapshot included its authoritative metadata. */
   createdEventCovered?: boolean;
+  /** Transport sequence read before the subscription; a resume needs nothing below it. */
+  startSequence?: number;
 }
 
 type DeferredDelivery =
@@ -1019,11 +1051,12 @@ class GenerationJobManagerClass {
   private ownedJobs = new Map<string, number>();
 
   /**
-   * This manager's identity on published chunks, with a count of everything it has emitted.
-   * A resume on the replica that hosts a run copies the run's content at a known count, and
-   * the pair lets it recognise its own deltas up to that count when Pub/Sub hands them back.
+   * This manager's identity on emitted chunks, with a count of everything it has emitted.
+   * A resume knows the count its content snapshot reaches, from the hosting manager or from
+   * the durable log, and the pair lets it recognise deltas up to that count when Pub/Sub
+   * delivers them as well. Short because every logged delta carries it.
    */
-  private readonly emitterId = randomUUID();
+  private readonly emitterId = randomBytes(6).toString('base64url');
   private emissionOrdinal = 0;
 
   /** Serializes replay-event read/modify/write updates per stream. */
@@ -1109,6 +1142,7 @@ class GenerationJobManagerClass {
 
   /** Whether to cleanup event transport immediately on job completion */
   private _cleanupOnComplete = true;
+  private maxRuntimeReconcileAttempts = streamRuntimeReconcileAttemptsSchema.parse(undefined);
 
   /** Optional host hook; the generic stream runtime does not know what external
    * durable work (scheduled chats, webhooks, etc.) a generation represents. */
@@ -1212,11 +1246,15 @@ class GenerationJobManagerClass {
     eventTransport: IEventTransport;
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
+    maxRuntimeReconcileAttempts?: number;
     generationFence?: Pick<GenerationFenceStorage, 'advance'>;
     conversationClaims?: ConversationClaims;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
   }): void {
+    const attempts = streamRuntimeReconcileAttemptsSchema.parse(
+      services.maxRuntimeReconcileAttempts,
+    );
     assertJobStoreV2(services.jobStore);
     this.cancelFencedRuntimeRetirements();
     const previousStore = this.storeLabel;
@@ -1290,6 +1328,7 @@ class GenerationJobManagerClass {
       typeof services.eventTransport.flushPendingChunks === 'function' &&
       typeof services.jobStore.flushPendingAppends === 'function';
     this._cleanupOnComplete = services.cleanupOnComplete ?? true;
+    this.maxRuntimeReconcileAttempts = attempts;
     this.shuttingDown = false;
     this.syncRunningJobMetrics();
 
@@ -3530,6 +3569,7 @@ class GenerationJobManagerClass {
         mcpRequestBody: jobData.mcpRequestBody,
         eventProject: jobData.eventProject,
         ephemeralRun: jobData.ephemeralRun,
+        codeApprovalMode: jobData.codeApprovalMode,
         userSubmittedPaths: jobData.userSubmittedPaths,
         userSubmittedMessageFieldPaths: jobData.userSubmittedMessageFieldPaths,
         sender: jobData.sender,
@@ -3626,10 +3666,15 @@ class GenerationJobManagerClass {
   private async getOrCreateRuntimeState(
     streamId: string,
     knownJobData?: SerializableJobData | null,
+    attempt = 0,
   ): Promise<RuntimeJobState | null> {
     const jobData =
       knownJobData === undefined ? await this.jobStore.getJob(streamId) : knownJobData;
     if (!jobData) {
+      return null;
+    }
+    if (!Number.isSafeInteger(jobData.createdAt) || jobData.createdAt < 0) {
+      logger.warn(`[GenerationJobManager] Ignoring job with invalid createdAt for ${streamId}`);
       return null;
     }
 
@@ -3738,7 +3783,21 @@ class GenerationJobManagerClass {
       return null;
     }
     if (confirmedJobData.createdAt !== runtime.createdAt) {
-      return this.getOrCreateRuntimeState(streamId, confirmedJobData);
+      if (
+        !Number.isSafeInteger(confirmedJobData.createdAt) ||
+        confirmedJobData.createdAt < 0 ||
+        attempt + 1 >= this.maxRuntimeReconcileAttempts
+      ) {
+        logger.warn(
+          `[GenerationJobManager] Aborting runtime state reconciliation for ${streamId} after ${attempt + 1} attempt(s)`,
+        );
+        this.releaseAbortSubscription(runtime);
+        runtime.abortController.abort();
+        this.stopSubscriberLease(runtime);
+        this.runtimeState.delete(streamId);
+        return null;
+      }
+      return this.getOrCreateRuntimeState(streamId, confirmedJobData, attempt + 1);
     }
     this.reconcileInactiveGeneration(
       streamId,
@@ -6092,6 +6151,7 @@ class GenerationJobManagerClass {
         // sync establish the exact frontier, otherwise the new subscriber sees it twice.
         deferSequenceDelivery,
         captureSequenceFrontier: needsDurableInitialReplay,
+        ...(prepared?.startSequence != null && { startSequence: prepared.startSequence }),
       },
     );
     const synchronizeReorderBuffer = (replayedNextSeq?: number): void | Promise<void> =>
@@ -7036,8 +7096,9 @@ class GenerationJobManagerClass {
       sequence: number;
     }> = [];
     let snapshotFrontier = 0;
-    /** This manager's emission count when a hosted run's content was copied for a Redis client. */
-    let localFrontier: number | undefined;
+    /** The appended deltas the snapshot a Redis client receives already holds. */
+    let deltaFrontier: ChunkFrontier | undefined;
+    let startSequence: number | undefined;
     let snapshotClassified = this._isRedis;
     const classifyEmission = (event: t.ServerSentEvent, sequence: number): void => {
       if (sequence <= snapshotFrontier) {
@@ -7161,7 +7222,8 @@ class GenerationJobManagerClass {
           break;
         }
       } else {
-        [resumeState, jobData] = await Promise.all([
+        [startSequence, resumeState, jobData] = await Promise.all([
+          this.readStartSequence(streamId),
           this.getResumeState(streamId, options?.expectedCreatedAt, {
             durableOnly: pendingOverflow != null,
             onCreatedSnapshot: recordCreatedSnapshot,
@@ -7295,9 +7357,13 @@ class GenerationJobManagerClass {
         if (capturedEventSet.has(event) || snapshotCoveredEventSet.has(event)) {
           return;
         }
-        if (localFrontier != null && isAppendedTextDelta((event as { event?: string }).event)) {
+        if (deltaFrontier != null && 'event' in event && isAppendedDelta(event)) {
           const emission = readChunkEmission(event);
-          if (emission?.[0] === this.emitterId && emission[1] <= localFrontier) {
+          if (emission != null && emission[1] <= (deltaFrontier.get(emission[0]) ?? 0)) {
+            const rest = omitFoldedCalls(event);
+            if (rest != null) {
+              onChunk(rest);
+            }
             return;
           }
         }
@@ -7318,6 +7384,7 @@ class GenerationJobManagerClass {
           jobData,
           deferDeliveryUntilActivated: true,
           createdEventCovered,
+          startSequence,
         },
       );
       if (pendingEvents.length > 0) {
@@ -7394,7 +7461,7 @@ class GenerationJobManagerClass {
         const frontier = this.emissionOrdinal;
         const content = this.jobStore.copyHostContent?.(streamId, runtime.createdAt);
         if (content != null) {
-          localFrontier = frontier;
+          deltaFrontier = new Map([[this.emitterId, frontier]]);
           resumeState.aggregatedContent = attachAskUserQuestionAnswers(
             content,
             liveJob.resolvedAskUserQuestions ?? [],
@@ -7437,15 +7504,12 @@ class GenerationJobManagerClass {
        *  needs the fresh content view first pays for it, the other reuses it.
        *  Both reconcile the same snapshot→subscribe window, so re-reading per
        *  feature would bill two round trips for one question. */
-      let freshContent: t.ServerSentEvent[] | undefined;
-      let freshContentRead = false;
+      let freshContent: Awaited<ReturnType<IJobStore['getContentParts']>> | undefined;
       const readFreshContent = async (): Promise<unknown[] | undefined> => {
-        if (!freshContentRead) {
-          freshContentRead = true;
-          const contentResult = await this.jobStore.getContentParts(streamId, liveJob?.createdAt);
-          freshContent = contentResult?.content as t.ServerSentEvent[] | undefined;
+        if (freshContent === undefined) {
+          freshContent = await this.jobStore.getContentParts(streamId, liveJob?.createdAt);
         }
-        return freshContent as unknown[] | undefined;
+        return freshContent?.content;
       };
       if (resumeState != null && jobActive) {
         const snapshotSteers = resumeState.pendingSteers ?? [];
@@ -7470,9 +7534,34 @@ class GenerationJobManagerClass {
         // be accepted+applied wholly between the initial XRANGE and queue
         // reads, leaving both snapshots empty while its pub/sub event also
         // predates the subscription.
-        const content = await readFreshContent();
+        const [content, freshRunSteps] = await Promise.all([
+          readFreshContent(),
+          this._isRedis && deltaFrontier == null
+            ? this.jobStore.getRunSteps(streamId, liveJob.createdAt)
+            : undefined,
+        ]);
         if (options?.signal?.aborted || this.detachSubscriptionDuringShutdown(subscription)) {
           return cancelResumeSubscription();
+        }
+        /**
+         * On any other replica the first snapshot was read from the durable log before the
+         * subscription existed, so a delta in between is in neither, and one whose frame is
+         * still crossing the cluster bus is in both. This read follows the subscription and
+         * says which deltas it holds: send it instead, and skip only those on delivery. A log
+         * without stamps, from an owner that predates them, keeps the first snapshot.
+         */
+        if (freshRunSteps != null && freshContent?.frontier != null) {
+          deltaFrontier = freshContent.frontier;
+          resumeState.aggregatedContent = attachAskUserQuestionAnswers(
+            freshContent.content,
+            liveJob.resolvedAskUserQuestions ?? [],
+          );
+          resumeState.runSteps = this.withBufferedRunSteps(
+            streamId,
+            runtime.createdAt,
+            freshRunSteps,
+            freshContent.content,
+          );
         }
         const freshUnresolved = omitAlreadyAppliedSteers(
           liveUnresolved,
@@ -7922,9 +8011,15 @@ class GenerationJobManagerClass {
       if (eventType && eventData !== undefined) {
         runtime.durableEventSequence += 1;
         // Store in format expected by aggregateContent: { event, data }
+        const logged = { event: eventType, data: eventData };
+        /** Lets a resume on any replica tell which deltas its log snapshot holds. */
+        const emission = isAppendedDelta(logged) ? readChunkEmission(event) : undefined;
+        if (emission != null) {
+          stampChunkEmission(logged, emission);
+        }
         const appendPromise = this.jobStore.appendChunk(
           streamId,
-          { event: eventType, data: eventData },
+          logged,
           runtime.createdAt,
           options?.deliveredSteer,
           coalescableDelta ? { coalesce: true } : undefined,
@@ -10098,6 +10193,16 @@ class GenerationJobManagerClass {
       runStepsById.set(runStep.id, runStep);
     }
     return normalizeResumeRunStepIndices([...runStepsById.values()], content);
+  }
+
+  /** Optional precision for a resume: without it the subscription orders from zero as before. */
+  private async readStartSequence(streamId: string): Promise<number | undefined> {
+    try {
+      return await this.eventTransport.readSequence?.(streamId);
+    } catch (error) {
+      logger.warn(`[GenerationJobManager] Failed to read start sequence for ${streamId}:`, error);
+      return undefined;
+    }
   }
 
   /**

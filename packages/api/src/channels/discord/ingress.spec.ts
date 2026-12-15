@@ -204,7 +204,13 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         return fast(interaction, fence);
       },
       now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now() + fastDelay),
-      readSettings: async () => discordChannelConfigSchema.parse({ enabled, linking: { mode } }),
+      readSettings: async () =>
+        discordChannelConfigSchema.parse({
+          enabled,
+          linking: { mode },
+          // One member sends every command here and no worker drains them.
+          inbox: { maxPendingPerActor: 20 },
+        }),
       serviceToken: () => discord,
       slackToken: () => slack,
       security: createDiscordApplicationLookup(db),

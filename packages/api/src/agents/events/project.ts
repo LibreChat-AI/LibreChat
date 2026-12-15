@@ -13,6 +13,7 @@ import {
 } from '~/projects/context';
 import { shouldPersistCodeWorkspaceInitializationError } from '~/code/errors';
 import { canUseProjects, projectsAccessFor } from '~/projects/access';
+import { getUnrequestedCodeApprovalMode } from '~/agents/hitl/byom';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { assertChatProjectInstructions } from '~/projects/turn';
 
@@ -87,11 +88,20 @@ export function getInitializedAgentJobMetadata(
   req: EventProjectRequest,
   previous: GenerationJobMetadata['mcpRequestBody'],
   current: NonNullable<GenerationJobMetadata['mcpRequestBody']>,
-): Pick<GenerationJobMetadata, 'mcpRequestBody' | 'eventProject'> | undefined {
+  /** The run's agents once initialized, whose machines decide what an omitted approval mode means. */
+  agents: Parameters<typeof getUnrequestedCodeApprovalMode>[1] = [],
+): Pick<GenerationJobMetadata, 'mcpRequestBody' | 'eventProject' | 'codeApprovalMode'> | undefined {
   const project = req._eventChatProject;
-  if (project == null && JSON.stringify(current) === JSON.stringify(previous)) return;
+  const codeApprovalMode = getUnrequestedCodeApprovalMode(req.body?.codeApprovalMode, agents);
+  if (
+    project == null &&
+    codeApprovalMode == null &&
+    JSON.stringify(current) === JSON.stringify(previous)
+  )
+    return;
   return {
     mcpRequestBody: current,
+    ...(codeApprovalMode != null && { codeApprovalMode }),
     ...(project != null && {
       eventProject: {
         id: project.id,

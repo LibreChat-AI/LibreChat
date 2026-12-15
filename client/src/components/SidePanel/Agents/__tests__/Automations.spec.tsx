@@ -215,10 +215,7 @@ describe('the agent builder Automations section', () => {
 
     await userEvent.click(controls()[0]);
     expect(store.get(settingsOpenAtom)).toBe(true);
-    expect(store.get(eventConnectionsDialogAtom)).toMatchObject({
-      nonce: expect.any(Number),
-      provider: undefined,
-    });
+    expect(store.get(eventConnectionsDialogAtom)).toBeNull();
 
     rerenderWith({ agentId: undefined });
     expect(controls()).toHaveLength(1);

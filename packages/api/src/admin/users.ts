@@ -74,6 +74,8 @@ export interface AdminUsersDeps {
     options?: { limit?: number; offset?: number; sort?: Record<string, 1 | -1> },
   ) => Promise<IUser[]>;
   countUsers: (filter?: QueryFilter<IUser>) => Promise<number>;
+  /** Whether the user owns a published Discord application, which must be transferred first. */
+  ownsDiscordApplication?: (userId: string, tenantId?: string | null) => Promise<boolean>;
   beginAgentTriggerUserDeletion: (
     userId: string,
     startedAt: Date,
@@ -143,6 +145,7 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
   const {
     findUsers,
     countUsers,
+    ownsDiscordApplication,
     beginAgentTriggerUserDeletion,
     isAgentTriggerUserDeletionOwner,
     cancelAgentTriggerUserDeletion,
@@ -267,6 +270,13 @@ export function createAdminUsersHandlers(deps: AdminUsersDeps): {
         if (adminCount <= 1) {
           return res.status(400).json({ error: 'Cannot delete the last admin user' });
         }
+      }
+      if (targetUser && (await ownsDiscordApplication?.(id, targetUser.tenantId))) {
+        return res.status(409).json({
+          error:
+            'This user owns a Discord application. Another manager must take it over, or it must be removed, first.',
+          code: 'discord_application_owner',
+        });
       }
 
       triggerDeletionFence = new Date();

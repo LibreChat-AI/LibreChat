@@ -5,6 +5,8 @@ import type { KeyRunRequest } from '~/agents/keyRuns';
 import {
   readMCPLoad,
   keepMCPLoad,
+  stopMCPLoad,
+  MCPRefusal,
   skipUnready,
   PreflightError,
 } from '~/agents/authority/readiness';
@@ -110,16 +112,38 @@ export function checkMCPLoad(req: object): ScheduleMCPOutcome[] | undefined {
  * A tool load's failure, as the refusal it amounts to for a strict run. A strict run whose
  * every MCP tool failed to load, or whose load stopped at a server's credential (which ends
  * any run), answers as `checkMCPLoad` would have: with the code of the servers' state, rather
- * than as a run whose tools went missing or as the credential's own error.
+ * than as a run whose tools went missing or as the credential's own error. A run that is not
+ * strict, refused because none of its expected MCP tools loaded, keeps its 503 and names the
+ * servers it went without, which its run record keeps as well. A credential stops the load before
+ * it records what `agentId` went without, so the server that threw `error` is recorded here.
  */
-export function asMCPLoadError(req: object, error: unknown): unknown {
-  if (!strictRuns.has(req) || error instanceof PreflightError) return error;
+export function asMCPLoadError(req: object, error: unknown, agentId?: string): unknown {
+  if (error instanceof MCPRefusal) return error;
   const code =
     error != null && typeof error === 'object' && 'code' in error ? error.code : undefined;
-  if (code !== AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE && !isMCPInitializationError(error))
-    return error;
-  const outcomes = readMCPLoad(findMCPRequestContext(req));
+  const missing = code === AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE;
+  const strict = strictRuns.has(req);
+  if (!missing && !(strict && isMCPInitializationError(error))) return error;
+  const context = findMCPRequestContext(req);
+  if (!missing) stopMCPLoad(context, agentId, error);
+  const outcomes = readMCPLoad(context);
   if (outcomes.length === 0) return error;
   keepMCPLoad(req, outcomes);
-  return new PreflightError(outcomes);
+  if (strict) return new PreflightError(outcomes);
+  return error instanceof Error ? new MCPToolsUnavailableError(error, outcomes) : error;
+}
+
+/**
+ * A run that is not strict, whose agent got none of the MCP tools it expects: refused as it
+ * always was, with the same code, status and message, and naming the servers it went without.
+ */
+class MCPToolsUnavailableError extends MCPRefusal {
+  readonly code = AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE;
+  readonly status = 503;
+  readonly statusCode = 503;
+
+  constructor(error: Error, outcomes: ScheduleMCPOutcome[]) {
+    super(error.message, outcomes, { cause: error.cause });
+    this.name = error.name;
+  }
 }
