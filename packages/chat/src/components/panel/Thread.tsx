@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useLayoutEffect, useMemo } from 'react';
 import { useLocalize } from '@librechat/client';
 import { Constants } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
@@ -36,6 +36,8 @@ export function ChatPanelThread({ children }: { children: ReactNode }): ReactEle
   const id = view.seat.id ?? Constants.NEW_CONVO;
   const spec = view.snapshot.target?.spec;
   const name = useSpecLabel(backend, spec);
+  /* A chat started here is known to its transcript alone until the server has it. */
+  useLayoutEffect(() => link.leave, [link]);
   const route = useMemo(
     (): Route => ({
       target: routed(view),

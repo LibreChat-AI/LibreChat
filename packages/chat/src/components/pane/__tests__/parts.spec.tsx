@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { Profiler } from 'react';
+import { Profiler, StrictMode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
@@ -46,6 +46,16 @@ const connection = {
   headers: () => ({ Authorization: 'Bearer token' }),
 };
 
+const started = {
+  body: {
+    streamId: 'saved-chat',
+    conversationId: 'saved-chat',
+    generationCreatedAt: 3000,
+    generationProtocolVersion: 2,
+    status: 'started',
+  },
+};
+
 let server: ReturnType<typeof serve>;
 beforeEach(() => {
   server = serve({
@@ -67,15 +77,8 @@ beforeEach(() => {
     'GET /api/agents': { body: { data: [agent], has_more: false } },
     'GET /api/messages/saved-chat': { body: [prompt, reply] },
     'GET /api/agents/chat/status/saved-chat': { body: { active: false } },
-    'POST /api/agents/chat/agents': {
-      body: {
-        streamId: 'saved-chat',
-        conversationId: 'saved-chat',
-        generationCreatedAt: 3000,
-        generationProtocolVersion: 2,
-        status: 'started',
-      },
-    },
+    'POST /api/agents/chat/agents': started,
+    'POST /api/agents/chat/openAI': started,
   });
 });
 afterEach(() => server.close());
@@ -145,6 +148,38 @@ describe('the panel', () => {
     const stock = await draws((chat) => <ChatPanel {...connection} chat={chat} />);
     cleanup();
     expect(await draws(composed)).toEqual(stock);
+  });
+
+  it('opens a chat started in a thread that left and came back', async () => {
+    const chat = createChatController({ defaultTarget: spec });
+    const view = (thread: boolean) => (
+      <ChatPanelRoot {...connection} chat={chat}>
+        {thread && (
+          <ChatPanelThread>
+            <ChatPanelMessages />
+            <ChatPanelComposer />
+          </ChatPanelThread>
+        )}
+      </ChatPanelRoot>
+    );
+    const { rerender } = render(<StrictMode>{view(true)}</StrictMode>);
+    await ready(chat);
+    send('Which region led?');
+    await waitFor(() => expect(Stream.opened).toHaveLength(1));
+    await act(async () =>
+      Stream.opened[0].write({
+        created: true,
+        message: prompt,
+        turn: { responseMessageId: reply.messageId },
+      }),
+    );
+    await waitFor(() => expect(chat.getSnapshot().conversationId).toBe('saved-chat'));
+    expect(screen.queryByText('North led.')).toBeNull();
+    rerender(<StrictMode>{view(false)}</StrictMode>);
+    expect(chat.getSnapshot().status).toBe('loading');
+    rerender(<StrictMode>{view(true)}</StrictMode>);
+    await screen.findByText('North led.');
+    await ready(chat);
   });
 
   it('does not draw its composer again for each token', async () => {

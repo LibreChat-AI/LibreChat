@@ -105,6 +105,8 @@ export type ChatLink = {
   judge(agentId: string, usable: boolean): void;
   /** What the transcript mounted for the seat `key` is doing. */
   report(phase: ChatPhase, key: number): void;
+  /** The transcript is gone while its panel stays: the next one opens the chat from the server. */
+  leave(): void;
 };
 
 type State = {
@@ -527,6 +529,11 @@ export function createChatController({
         /* The transcript of the last chat can still speak before the next one takes its place. */
         if (current() && key === state.seat.key) {
           commit({ phase });
+        }
+      },
+      leave() {
+        if (current()) {
+          commit({ ...reseat(), phase: phaseOf(state.conversationId) });
         }
       },
     };
