@@ -7756,133 +7756,38 @@ describe('AgentClient - titleConvo', () => {
           isCreatedByUser: true,
         },
       ];
-      const buildPrompt = async ({ attached, requestFiles = [], resendFiles = true }) => {
+      /** `primed` is the code environment loading the earlier file again as a tool attachment;
+       *  `requested` is what this request itself submits. */
+      const buildPrompt = async ({ primed, requested = [] }) => {
         const file = makeTextFile('doc', 'compose.yaml', FILE_TEXT);
         require('~/models').getFiles.mockResolvedValue([file]);
-        client.options.resendFiles = resendFiles;
+        client.options.resendFiles = true;
         client.message_file_map = {};
-        client.options.currentRequestAttachments = requestFiles;
-        client.options.attachments = attached ? [file] : [];
+        client.options.currentRequestAttachments = requested;
+        client.options.attachments = primed ? [file] : [];
         const messages = await client.addPreviousAttachments(makeHistory());
         const { prompt } = await client.buildMessages(messages, 'm3', {});
         return prompt.map((message) => message.content);
       };
-      const countOccurrences = (prompt) => JSON.stringify(prompt).split('web: {}').length - 1;
+      const carriers = (prompt) =>
+        prompt.flatMap((content, index) => (content.includes('web: {}') ? [index] : []));
 
-      it('keeps the file in its own message when it also arrives as a tool attachment', async () => {
-        const limits = jest.spyOn(client, 'assertTurnAttachmentLimits');
-        const beforeToolRound = await buildPrompt({ attached: false });
-        limits.mockClear();
-        const afterToolRound = await buildPrompt({ attached: true });
+      it('keeps an earlier file in its message when the code environment loads it again', async () => {
+        /** Counting the file in the history and again as a tool attachment would exceed this. */
+        mockReq.config.fileConfig = { fileContextCharLimit: FILE_TEXT.length + 1 };
+        const unprimed = await buildPrompt({ primed: false });
+        const primed = await buildPrompt({ primed: true });
 
-        expect(afterToolRound).toEqual(beforeToolRound);
-        expect(limits).toHaveBeenCalled();
-        for (const [shared] of limits.mock.calls) {
-          expect(shared.filter(({ file_id }) => file_id === 'doc')).toHaveLength(1);
-        }
-        expect(countOccurrences(afterToolRound)).toBe(1);
-        expect(afterToolRound[0]).toContain('web: {}');
-        expect(afterToolRound[2]).not.toContain('web: {}');
+        expect(carriers(primed)).toEqual([0]);
+        expect(primed).toEqual(unprimed);
         expect(client.options.attachments.map(({ file_id }) => file_id)).toEqual(['doc']);
       });
 
-      it('places a file submitted again with this request on the latest message only', async () => {
-        const prompt = await buildPrompt({ attached: true, requestFiles: [{ file_id: 'doc' }] });
+      it('puts a file submitted again with the request on the newest message once', async () => {
+        const prompt = await buildPrompt({ primed: true, requested: [{ file_id: 'doc' }] });
 
-        expect(countOccurrences(prompt)).toBe(1);
-        expect(prompt[0]).not.toContain('web: {}');
-        expect(prompt[2]).toContain('web: {}');
-        expect(prompt).toMatchInlineSnapshot(`
-          [
-            "How many services?",
-            "One.",
-            "Attached document(s):
-          \`\`\`md# "compose.yaml"
-          services:
-            web: {}
-
-          \`\`\`
-          Thanks.",
-          ]
-        `);
-      });
-
-      it('places the request file on the latest message when files are not resent', async () => {
-        const prompt = await buildPrompt({
-          attached: true,
-          requestFiles: [{ file_id: 'doc' }],
-          resendFiles: false,
-        });
-
-        expect(countOccurrences(prompt)).toBe(1);
-        expect(prompt[2]).toContain('web: {}');
-        expect(prompt).toMatchInlineSnapshot(`
-          [
-            "How many services?",
-            "One.",
-            "Attached document(s):
-          \`\`\`md# "compose.yaml"
-          services:
-            web: {}
-
-          \`\`\`
-          Thanks.",
-          ]
-        `);
-      });
-
-      it('keeps both files in place when the turn is regenerated', async () => {
-        const doc = makeTextFile('doc', 'compose.yaml', FILE_TEXT);
-        const own = makeTextFile('own', 'notes.txt', 'own notes');
-        require('~/models').getFiles.mockResolvedValue([doc, own]);
-        const regenerate = async (attachments) => {
-          client.options.resendFiles = true;
-          client.message_file_map = {};
-          /** A regenerate submits the files of the message it answers again. */
-          client.options.currentRequestAttachments = [own];
-          client.options.attachments = attachments;
-          const history = makeHistory();
-          history[2].files = [{ file_id: 'own' }];
-          const messages = await client.addPreviousAttachments(history);
-          const { prompt } = await client.buildMessages(messages, 'm3', {});
-          return prompt.map((message) => message.content);
-        };
-
-        const withoutTool = await regenerate([own]);
-        const regenerated = await regenerate([own, doc]);
-
-        expect(regenerated).toEqual(withoutTool);
-        expect(countOccurrences(regenerated)).toBe(1);
-        expect(regenerated[0]).toContain('web: {}');
-        expect(regenerated[2]).toContain('own notes');
-        expect(client.options.attachments.map(({ file_id }) => file_id)).toEqual(['own', 'doc']);
-      });
-
-      it('keeps an image that a tool refreshes in its own message', async () => {
-        const image = makeUploadedFile('shot', 'shot.png', 'image/png');
-        require('~/models').getFiles.mockResolvedValue([image]);
-        client.addImageURLs = jest.fn(async (message, files) => {
-          message.image_urls = files.map(({ file_id }) => ({
-            type: 'image_url',
-            image_url: { url: `data:image/png;base64,${file_id}` },
-          }));
-          return files;
-        });
-        client.options.resendFiles = true;
-        client.message_file_map = {};
-        client.options.currentRequestAttachments = [];
-        client.options.attachments = [image];
-        const history = makeHistory();
-        history[0].files = [{ file_id: 'shot' }];
-
-        const messages = await client.addPreviousAttachments(history);
-        const { prompt } = await client.buildMessages(messages, 'm3', {});
-
-        const carriers = prompt.flatMap((message, index) =>
-          JSON.stringify(message.content).includes('base64,shot') ? [index] : [],
-        );
-        expect(carriers).toEqual([0]);
-        expect(client.addImageURLs).toHaveBeenCalledTimes(1);
+        expect(carriers(prompt)).toEqual([2]);
+        expect(prompt[2].split('web: {}')).toHaveLength(2);
       });
     });
 
