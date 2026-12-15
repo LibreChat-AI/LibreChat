@@ -228,6 +228,8 @@ function Body({ detail }: { detail: TListingDetail }) {
                 name={listing.card.name}
                 slug={listing.slug}
                 state={listing.state}
+                kind={listing.kind}
+                unlistedByModerator={detail.unlistedByModerator === true}
                 versionId={version?.id}
                 promoted={listing.promoted}
                 visibility={listing.visibility}

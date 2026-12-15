@@ -4,7 +4,7 @@ import { dataService } from 'librechat-data-provider';
 import { render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TReviewQueueItem } from 'librechat-data-provider';
-import { JobStatus } from '../Actions';
+import ModerationActions, { JobStatus } from '../Actions';
 import Reported from '../Reported';
 import Item from '../Item';
 
@@ -105,6 +105,27 @@ describe('Moderation screens', () => {
     await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_review_item' }));
     expect(await screen.findByText('It deletes files')).toBeInTheDocument();
     expect(screen.getByText('com_marketplace_reason_malicious')).toBeInTheDocument();
+  });
+
+  it('offers Restore for a removed listing but not for a removed MCP server listing', () => {
+    const removed = (kind: 'skill' | 'mcpServer') => (
+      <ModerationActions
+        id="l1"
+        name="Tracker"
+        slug="tracker"
+        state="removed"
+        kind={kind}
+        part="buttons"
+      />
+    );
+    const skill = renderWithClient(removed('skill'));
+    expect(screen.getByRole('button', { name: 'com_marketplace_restore' })).toBeInTheDocument();
+    skill.unmount();
+
+    renderWithClient(removed('mcpServer'));
+    expect(
+      screen.queryByRole('button', { name: 'com_marketplace_restore' }),
+    ).not.toBeInTheDocument();
   });
 
   it('offers a retry when the takedown status cannot be loaded', async () => {

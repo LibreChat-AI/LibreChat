@@ -46,6 +46,7 @@ export interface ListingDetailView {
     | null;
   versions: ListingDetailRecord['versions'];
   removal?: ListingDetailRecord['removal'];
+  unlistedByModerator?: boolean;
 }
 
 export interface ListingReadDeps {
@@ -155,9 +156,10 @@ async function toSummaries(
 }
 
 function toDetail(record: ListingDetailView, listing: TListingSummary): TListingDetail {
-  const { version, versions, removal } = record;
+  const { version, versions, removal, unlistedByModerator } = record;
   return {
     listing,
+    ...(unlistedByModerator === true && { unlistedByModerator }),
     /** A removed listing is readable only by its owner and moderators, who may both know why. */
     ...(removal && {
       removal: {
