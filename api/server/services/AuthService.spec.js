@@ -26,6 +26,7 @@ jest.mock(
   () => {
     const shouldUseSecureCookie = jest.fn(() => false);
     return {
+      isActiveBan: jest.requireActual('@librechat/api').isActiveBan,
       isEnabled: jest.fn((val) => val === 'true' || val === true),
       /** Real bcrypt on the test thread; the worker pool has its own spec in packages/api. */
       hashSecret: jest.fn((plain) => require('bcryptjs').hash(plain, 4)),

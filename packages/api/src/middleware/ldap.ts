@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { ErrorTypes } from 'librechat-data-provider';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { AuthMethod } from '@librechat/data-schemas';
 
@@ -62,7 +63,7 @@ export function createRequireLdapAuth({ authenticate }: CreateRequireLdapAuthDep
         }
         if (!user) {
           logger.warn('(requireLdapAuth) Error: No user');
-          res.status(404).send(info);
+          res.status(info?.message === ErrorTypes.AUTH_BANNED ? 403 : 404).send(info);
           return;
         }
         req.user = user;

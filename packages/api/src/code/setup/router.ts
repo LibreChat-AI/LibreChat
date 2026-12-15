@@ -31,6 +31,7 @@ import { readCodeBridgeSecret, revokeCodeBridgeWorker } from '../bridge';
 import { createSetupBridge, SetupBridgeError } from './bridge';
 import { createSetupService, SetupError } from './service';
 import { isEnabled } from '~/utils/common';
+import { isActiveBan } from '~/auth/ban';
 
 interface SetupRouterDependencies {
   backend: BrowserSetupBackend;
@@ -130,14 +131,7 @@ export function createCodeSetupRouter(deps: SetupRouterDependencies): Router {
       getUser: deps.backend.getUser,
       userIsBanned: async (id) => {
         if (!isEnabled(process.env.BAN_VIOLATIONS)) return false;
-        const value = await deps.banStore.get(id);
-        return (
-          value != null &&
-          (!record(value) ||
-            value.expiresAt == null ||
-            !Number.isFinite(Number(value.expiresAt)) ||
-            Number(value.expiresAt) > Date.now())
-        );
+        return isActiveBan(await deps.banStore.get(id));
       },
     });
     const service = createSetupService({

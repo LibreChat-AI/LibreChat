@@ -61,7 +61,7 @@ const {
   deleteUserById,
   generateRefreshToken,
 } = require('~/models');
-const { getLogStores } = require('~/cache');
+const accountIsBanned = require('~/cache/accountBan');
 const { registerSchema } = require('~/strategies/validators');
 const { getAppConfig } = require('~/server/services/Config');
 const { sendEmail } = require('~/server/utils');
@@ -411,17 +411,8 @@ const requestPasswordReset = async (req) => {
   }
 
   const user = await findUser({ email }, 'email _id role tenantId');
-  if (user && isEnabled(process.env.BAN_VIOLATIONS)) {
-    const store = getLogStores(ViolationTypes.BAN);
-    const ban = store.opts.ttl > 0 ? await store.get(user._id.toString()) : null;
-    if (
-      ban &&
-      (!ban.expiresAt ||
-        !Number.isFinite(Number(ban.expiresAt)) ||
-        Number(ban.expiresAt) > Date.now())
-    ) {
-      return { message: genericResetMessage };
-    }
+  if (user && (await accountIsBanned(user._id))) {
+    return { message: genericResetMessage };
   }
   let appConfig = baseConfig;
   if (user) {
