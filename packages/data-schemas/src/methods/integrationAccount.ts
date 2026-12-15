@@ -104,7 +104,8 @@ export interface IntegrationAccounts {
     exp?: string | null,
   ): Promise<WriteIntegrationTokenResult>;
   readToken(user: string, id: string, now?: Date): Promise<ReadIntegrationToken | null>;
-  deleteToken(user: string, id: string): Promise<boolean>;
+  /** With `expectedRaw`, deletes only while the row still holds that ciphertext. */
+  deleteToken(user: string, id: string, expectedRaw?: string): Promise<boolean>;
   deleteForUser(user: string, tenantId?: string): Promise<{ deletedCount?: number }>;
 }
 export interface IntegrationAccountMethods {
@@ -156,7 +157,8 @@ function normCred(c: IntegrationCredentialRef): IntegrationCredentialRef {
     throw new Error(`Invalid token type "${c.type}"`);
   const [scope, identifier] = [c.scope.trim(), c.identifier.trim()];
   if (!scope || !identifier) throw new Error('Credential scope and identifier are required');
-  return { type: c.type, scope, identifier };
+  const lineage = c.lineage?.trim();
+  return { type: c.type, scope, identifier, ...(lineage ? { lineage } : {}) };
 }
 
 function buildUpdateDoc(patch: IntegrationAccountPatch, fullAccount?: IntegrationProviderAccount) {
@@ -471,11 +473,12 @@ export function createIntegrationAccounts(
       return { token, raw: row.token, expiresAt };
     },
 
-    async deleteToken(user, id) {
+    async deleteToken(user, id, expectedRaw) {
       assertMutable('Deleting an integration token');
       const t = await tokenTarget(user, id);
       if (t == null) return false;
-      return ((await TokenModel.deleteMany(t.base)).deletedCount ?? 0) > 0;
+      const filter = expectedRaw == null ? t.base : { ...t.base, token: expectedRaw };
+      return ((await TokenModel.deleteMany(filter)).deletedCount ?? 0) > 0;
     },
 
     async deleteForUser(user, tenantId) {

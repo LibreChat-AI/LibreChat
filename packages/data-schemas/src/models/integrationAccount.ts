@@ -74,6 +74,7 @@ export function createIntegrationAccountModel(
             type: { type: String, enum: integrationTokenTypes, required: true },
             scope: { type: String, required: true },
             identifier: { type: String, required: true },
+            lineage: String,
           },
           { _id: false },
         ),
