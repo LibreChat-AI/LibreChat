@@ -4,6 +4,7 @@ import type { AgentItem } from '../items/types';
 import { AgentPickerPortalContext } from '../../Advanced/AgentList';
 import ItemDialogHeader from './ItemDialogHeader';
 import ItemDialogBody from './ItemDialogBody';
+import { FooterSlotContext } from './slot';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -18,6 +19,7 @@ interface Props {
 export default function ItemDialog({ item, agentId, onClose, onRemove }: Props) {
   const localize = useLocalize();
   const [portalElement, setPortalElement] = useState<HTMLDivElement | null>(null);
+  const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
   const isOrchestration =
     item?.kind === 'builtin' &&
     (item.id === 'subagents' || item.id === 'subagent_graphs' || item.id === 'handoffs');
@@ -63,11 +65,14 @@ export default function ItemDialog({ item, agentId, onClose, onRemove }: Props) 
               )}
             >
               <AgentPickerPortalContext.Provider value={portalElement}>
-                <ItemDialogBody item={item} agentId={agentId} onClose={onClose} />
+                <FooterSlotContext.Provider value={footerSlot}>
+                  <ItemDialogBody item={item} agentId={agentId} onClose={onClose} />
+                </FooterSlotContext.Provider>
               </AgentPickerPortalContext.Provider>
             </div>
             {(!ownFooter || onRemove != null) && (
               <div className="flex items-center gap-2 px-6 pb-6">
+                <div ref={setFooterSlot} className="contents" />
                 {onRemove != null && (
                   <Button type="button" variant="outline" onClick={onRemove}>
                     {localize('com_ui_tools_remove')}
