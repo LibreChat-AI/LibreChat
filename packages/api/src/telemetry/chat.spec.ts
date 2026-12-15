@@ -55,7 +55,7 @@ interface LogPayload {
 }
 
 type Config = AppConfig | Error | undefined;
-type ChatRequest = Request & { config?: AppConfig; user?: { id: string; tenantId: string } };
+type ChatRequest = Request & { config?: AppConfig; user?: { id?: string; tenantId?: string } };
 
 const ordinary: AppConfig = { config: {}, fileStrategy: FileSources.local, imageOutputType: 'png' };
 const configs: Record<string, Config> = {
