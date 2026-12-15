@@ -1225,9 +1225,14 @@ function resolveAzureSummarization(
     URL.canParse(resolvedTransportURL) &&
     new URL(sourceURL).origin === new URL(resolvedTransportURL).origin;
   const modelSelectsDeployment = isEnabled(process.env.AZURE_USE_MODEL_AS_DEPLOYMENT_NAME);
+  const deploymentFromCallerURL =
+    sourceIsGuarded &&
+    !sourceModelGroup &&
+    isUserProvided(process.env.AZURE_OPENAI_BASEURL) &&
+    !process.env.AZURE_OPENAI_API_DEPLOYMENT_NAME?.trim();
   const deploymentIsCallerSelected = modelSelectsDeployment
     ? summaryModelFromCaller
-    : sourceUsesUserCredentials;
+    : sourceUsesUserCredentials || deploymentFromCallerURL;
   const originTemplate = overrides.baseURL
     ?.replaceAll(
       '${INSTANCE_NAME}',
