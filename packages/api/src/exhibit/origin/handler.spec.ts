@@ -1,7 +1,9 @@
 import express from 'express';
 import request from 'supertest';
+import { gzipSync } from 'node:zlib';
 import type { Express } from 'express';
 import type { ServedVersion, OriginHandlerDeps } from './handler';
+import type { ReaderBundle } from './reader';
 import type { ViewGrant } from './token';
 import { resolveArtifactOrigin } from './address';
 import { createOriginHandler } from './handler';
@@ -16,8 +18,19 @@ const files: Record<string, string> = {
   'run.bin': 'x',
 };
 const version: ServedVersion = {
+  kind: 'html',
   entry: 'index.html',
   files: Object.keys(files).map((path, i) => ({ path, sha256: `hash${i}` })),
+};
+
+const bundle = new Map([
+  ['main-1.js', Buffer.from('plain')],
+  ['main-1.js.gz', gzipSync('packed')],
+]);
+const reader: ReaderBundle = {
+  entry: 'main-1.js',
+  styles: ['main-2.css'],
+  read: async (name) => bundle.get(name),
 };
 
 function setup(
@@ -31,6 +44,7 @@ function setup(
   }
   const deps: OriginHandlerDeps = {
     tokens,
+    reader,
     origin: origin.value,
     scripts: { view: 'view();', shim: 'shim();' },
     /** Stands in for the query: one version of one artifact in one tenant exists. */
@@ -204,5 +218,67 @@ describe('createOriginHandler', () => {
     expect(response.headers['cache-control']).toBe('no-store');
     expect(response.headers.etag ?? '').not.toContain('hash');
     expect(deps.onError).toHaveBeenCalledWith(error);
+  });
+
+  describe('documents and diagrams', () => {
+    const served = (kind: ServedVersion['kind']) =>
+      setup({
+        loadVersion: async () => ({
+          kind,
+          entry: 'a "b".md',
+          files: [{ path: 'a "b".md', sha256: 'hash' }],
+        }),
+      });
+
+    it.each(['document', 'diagram'] as const)('shows a %s in the reader', async (kind) => {
+      const { app, path } = served(kind);
+      const base = `https://${HOST}`;
+      const view = await get(app, path('view'));
+      expect(view.text).toContain(`data-src="${base}${path('reader')}"`);
+      /** The whole address, so the frame cannot be led to a file of the artifact either. */
+      expect(view.headers['content-security-policy']).toContain(
+        `frame-src ${base}${path('reader')};`,
+      );
+
+      const page = await get(app, path('reader'));
+      expect(page.status).toBe(200);
+      expect(page.text).toContain(`data-kind="${kind}"`);
+      expect(page.text).toContain(`data-src="${base}${path('files/a%20%22b%22.md')}"`);
+      expect(page.text).toContain(`href="${base}/exhibit/reader/main-2.css"`);
+      const policy = page.headers['content-security-policy'];
+      const scripts = /script-src ([^;]+);/.exec(policy)?.[1] ?? '';
+      expect(scripts.split(' ')).toEqual([
+        `${base}/exhibit/reader/`,
+        expect.stringMatching(/\/exhibit\/shim-[a-f0-9]{16}\.js$/),
+      ]);
+      expect(policy).toContain("default-src 'none'");
+      expect(policy).toContain('sandbox allow-scripts allow-forms;');
+      expect(policy).toContain(`connect-src ${base}${path('files/')};`);
+    });
+
+    it('has no reader for a page, and none in a tab', async () => {
+      const html = setup();
+      expect((await get(html.app, html.path('reader'))).status).toBe(404);
+      const { app, path } = served('document');
+      const tab = await get(app, path('reader')).set('Sec-Fetch-Dest', 'document');
+      expect(tab.status).toBe(404);
+    });
+
+    it('serves the bundle, packed for a browser that takes it', async () => {
+      const { app } = setup();
+      const plain = await get(app, '/exhibit/reader/main-1.js').set('Accept-Encoding', 'identity');
+      expect(plain.text).toBe('plain');
+      expect(plain.headers).not.toHaveProperty('content-encoding');
+      expect(plain.headers).toMatchObject({
+        vary: 'Sec-Fetch-Dest, Accept-Encoding',
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'public, max-age=31536000, immutable',
+      });
+      const packed = await get(app, '/exhibit/reader/main-1.js').set('Accept-Encoding', 'gzip');
+      expect(packed.headers['content-encoding']).toBe('gzip');
+      expect(packed.text).toBe('packed');
+      expect((await get(app, '/exhibit/reader/missing.js')).status).toBe(404);
+      expect((await get(app, '/exhibit/reader/main-1.js', APP_HOST)).status).toBe(404);
+    });
   });
 });

@@ -68,7 +68,7 @@
         border: 0;
       }
       .single iframe {
-        height: 560px;
+        height: calc(100vh - 140px);
       }
     </style>
   </head>
@@ -106,9 +106,7 @@
           state.textContent = text;
           section.dataset.state = text;
         };
-        /** Only pages carry our script. Documents and diagrams are plain text for now. */
-        const silent = kind === 'html' ? 'no answer' : 'plain text';
-        const late = setTimeout(() => setState(silent), 3000);
+        const late = setTimeout(() => setState('no answer'), 3000);
         addEventListener('message', (event) => {
           if (event.source !== frame.contentWindow || event.data?.method !== 'exhibit/hello') {
             return;

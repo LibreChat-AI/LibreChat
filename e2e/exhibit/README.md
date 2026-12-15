@@ -1,8 +1,8 @@
 # Standalone artifacts in a browser
 
 Serves made-up artifacts through the same request handler and the same two frames as LibreChat.
-There is no account, model or database. The code is read from source, so nothing has to be built;
-restart the server after a change.
+There is no account, model or database. The server code is read from source and the reader page is
+built at each start, which takes a few seconds; restart the server after a change.
 
 | Command                                | What it does                                                                                     |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -16,8 +16,8 @@ Add `-- --project=chromium` to run them in one browser.
 ## Cases
 
 `?case=<name>&theme=<light|dark>` opens one case. They are in `versions.mts`: `dashboard`,
-`document`, `diagram`, `error`, `blank` and `expired`. A new entry there appears in the gallery and
-in the captures. Documents and diagrams are plain text until the reader page exists.
+`document`, `diagram`, `broken`, `error`, `blank` and `expired`. A new entry there appears in the gallery and
+in the captures.
 
 The word at the top right is what the host page knows: `shown` once the artifact has answered,
 `no answer` after three seconds without one. A page whose script fails also says `shown`.
@@ -33,3 +33,7 @@ browser process is killed, the run goes on, and the exit code is 1. To try it:
 For twelve ways of reaching another server, such as `fetch`, a form, a popup or a navigation, the
 test first opens the page without our policy and requires the request to arrive. It then opens the
 same page as an artifact and requires that nothing arrives.
+
+Documents and diagrams are shown by our own reader page (`client/src/exhibit/reader`). One test gives
+it a document and a diagram that try to run scripts and to load from another server, and requires
+that nothing runs and nothing arrives.

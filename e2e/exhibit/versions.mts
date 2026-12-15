@@ -65,10 +65,10 @@ const data = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'].map((month, i) => ({
 
 const report = `# Moving the seed catalogue
 
-We have three ways to move the catalogue, and one is clearly cheaper.
+We have three ways to move the catalogue, and one is **clearly cheaper**. The [supplier](https://example.com/seeds) confirmed the dates.
 
 | Option | Days | Risk |
-|---|---|---|
+|---|---:|---|
 | Export and import | 2 | Low |
 | Write to both | 6 | Medium |
 | Start again | 15 | High |
@@ -82,7 +82,26 @@ We have three ways to move the catalogue, and one is clearly cheaper.
 \`\`\`js
 const moved = rows.filter((row) => row.ok).length;
 \`\`\`
+
+## Order of work
+
+\`\`\`mermaid
+flowchart LR
+  Freeze --> Export --> Import --> Check
+\`\`\`
+
+## What it saves
+
+$$
+\\text{saved} = \\sum_{i=1}^{n} (d_i - 2)
+$$
+
+![Bars by option](bars.svg)
+
+![Photo of the store](https://example.com/store.png)
 `;
+
+const bars = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 80" width="300" height="80"><rect width="40" height="20" fill="#3b6ef5"/><rect y="28" width="120" height="20" fill="#3b6ef5"/><rect y="56" width="300" height="20" fill="#3b6ef5"/></svg>`;
 
 const flow = `flowchart LR
   A[Order placed] --> B{In stock?}
@@ -110,9 +129,15 @@ export const fixtures: Record<string, Fixture> = {
     title: 'Document',
     kind: 'document',
     entry: 'report.md',
-    files: { 'report.md': report },
+    files: { 'report.md': report, 'bars.svg': bars },
   },
   diagram: { title: 'Diagram', kind: 'diagram', entry: 'flow.mmd', files: { 'flow.mmd': flow } },
+  broken: {
+    title: 'Diagram that cannot be drawn',
+    kind: 'diagram',
+    entry: 'flow.mmd',
+    files: { 'flow.mmd': 'flowchart LR\n  A[Order placed --> B\n' },
+  },
   error: {
     title: 'Page whose script fails',
     kind: 'html',

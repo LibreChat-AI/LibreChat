@@ -5,6 +5,8 @@ on:
     paths:
       - 'packages/api/src/exhibit/origin/**'
       - 'client/public/exhibit/**'
+      - 'client/src/exhibit/**'
+      - 'client/vite.exhibit.config.ts'
       - 'e2e/exhibit/**'
       - 'e2e/playwright.config.exhibit.ts'
       - '.github/workflows/exhibit.yml'
