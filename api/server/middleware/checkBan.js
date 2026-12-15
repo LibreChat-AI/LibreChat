@@ -2,7 +2,7 @@ const { Keyv } = require('keyv');
 const uap = require('ua-parser-js');
 const { logger } = require('@librechat/data-schemas');
 const { ErrorTypes, ViolationTypes } = require('librechat-data-provider');
-const { isEnabled, keyvMongo, removePorts, getBanIp, getBanDeadline } = require('@librechat/api');
+const { isEnabled, keyvMongo, removePorts, getBanIp, reconcileBans } = require('@librechat/api');
 const { getLogStores } = require('~/cache');
 const { isOAuthNavigation, redirectOAuthFailure } = require('./oauthNavigation');
 const denyRequest = require('./denyRequest');
@@ -113,36 +113,17 @@ const checkBan = async (req, res, next = () => {}) => {
       userId ? banLogs.get(userId) : undefined,
     ]);
 
-    const now = Date.now();
-    const cacheWrites = [];
-    const expired = [];
-    let banned = false;
-    for (const [record, cacheKey, logKey] of [
-      [ipBan, ipKey, banIp],
-      [userBan, userKey, userId],
-    ]) {
-      const expiresAt = getBanDeadline(record);
-      if (expiresAt == null) {
-        continue;
-      }
-      if (expiresAt === Infinity) {
-        banned = true;
-        continue;
-      }
-      const remaining = expiresAt - now;
-      if (remaining <= 0) {
-        expired.push(banLogs.delete(logKey));
-        continue;
-      }
-      banned = true;
-      cacheWrites.push(banCache.set(cacheKey, record, remaining));
-    }
-    await Promise.all([
-      Promise.all(expired),
-      Promise.all(cacheWrites).catch((err) =>
-        logger.warn('[checkBan] Failed to write ban cache:', err),
-      ),
-    ]);
+    const banned = await reconcileBans(
+      [
+        { key: ipKey, id: banIp, record: ipBan },
+        { key: userKey, id: userId, record: userBan },
+      ],
+      {
+        expire: (key) => banLogs.delete(key),
+        cache: (key, record, ttl) => banCache.set(key, record, ttl),
+        onCacheError: (err) => logger.warn('[checkBan] Failed to write ban cache:', err),
+      },
+    );
     if (!banned) {
       return next();
     }

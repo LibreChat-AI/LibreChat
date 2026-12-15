@@ -48,6 +48,7 @@ const namespaces = {
   [ViolationTypes.BAN]: new Keyv({
     store: keyvMongo,
     namespace: CacheKeys.BANS,
+    throwOnErrors: true,
     ttl: cacheConfig.BAN_DURATION,
   }),
 

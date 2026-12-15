@@ -16,3 +16,42 @@ export async function checkStoredAccountBan(
 ): Promise<boolean> {
   return enabled && isActiveBan(await getBan(id));
 }
+
+export type BanSubject = {
+  key: string | null;
+  id: string | null;
+  record: unknown;
+};
+
+/** Persist only subject-local cache entries. Await cleanup and writes before returning. */
+export async function reconcileBans(
+  subjects: readonly BanSubject[],
+  {
+    expire,
+    cache,
+    onCacheError,
+  }: {
+    expire: (id: string) => Promise<unknown>;
+    cache: (key: string, record: unknown, ttl: number) => Promise<unknown>;
+    onCacheError: (error: unknown) => void;
+  },
+): Promise<boolean> {
+  const now = Date.now();
+  const writes: Promise<unknown>[] = [];
+  let banned = false;
+  for (const { key, id, record } of subjects) {
+    if (key == null || id == null) continue;
+    const expiresAt = getBanDeadline(record);
+    if (expiresAt == null) continue;
+    if (expiresAt <= now) {
+      writes.push(expire(id));
+      continue;
+    }
+    banned = true;
+    if (expiresAt !== Infinity) {
+      writes.push(cache(key, record, expiresAt - now).catch(onCacheError));
+    }
+  }
+  await Promise.all(writes);
+  return banned;
+}
