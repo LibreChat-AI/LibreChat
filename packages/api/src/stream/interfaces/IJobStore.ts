@@ -212,6 +212,8 @@ export interface SerializableJobData {
   /** A model-only run's settings and tool toggles, which a turn queued or
    * promoted behind it replays. */
   ephemeralRun?: AgentQueuedTurnEphemeralRun;
+  /** The code approval mode the run was started or last resumed under. */
+  codeApprovalMode?: CodeApprovalMode;
   eventProject?: EventProjectBinding;
   /** Exact assistant-message fields authored by the user during this running job. */
   userSubmittedPaths?: string[];
@@ -572,6 +574,7 @@ export type JobMetadataPatch = Partial<
     | 'compact'
     | 'mcpRequestBody'
     | 'ephemeralRun'
+    | 'codeApprovalMode'
     | 'eventProject'
     | 'userSubmittedPaths'
     | 'userSubmittedMessageFieldPaths'

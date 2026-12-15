@@ -3,6 +3,7 @@ import { logger } from '@librechat/data-schemas';
 import { createContentAggregator } from '@librechat/agents';
 import {
   ContentTypes,
+  CODE_APPROVAL_MODES,
   scheduleMCPOutcomeSchema,
   isScheduleMCPAuthorizationFailure,
   StepEvents,
@@ -6193,6 +6194,7 @@ export class RedisJobStore implements IJobStoreV2 {
       mcpRequestBody: data.mcpRequestBody ? JSON.parse(data.mcpRequestBody) : undefined,
       eventProject: data.eventProject ? JSON.parse(data.eventProject) : undefined,
       ephemeralRun: data.ephemeralRun ? JSON.parse(data.ephemeralRun) : undefined,
+      codeApprovalMode: CODE_APPROVAL_MODES.find((mode) => mode === data.codeApprovalMode),
       userSubmittedPaths: data.userSubmittedPaths ? JSON.parse(data.userSubmittedPaths) : undefined,
       userSubmittedMessageFieldPaths: data.userSubmittedMessageFieldPaths
         ? JSON.parse(data.userSubmittedMessageFieldPaths)

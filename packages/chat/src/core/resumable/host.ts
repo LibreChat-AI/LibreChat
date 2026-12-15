@@ -7,6 +7,7 @@ import type {
   TPromotedSteer,
   TAttachment,
   ChatTransport,
+  CodeApprovalMode,
   ChatTransportRequest,
   ChatTitleFrame,
   ChatFinalFrame,
@@ -61,6 +62,9 @@ export interface StreamStatusResponse {
    *  can rebuild a clock-local elapsed baseline free of cross-machine skew. */
   elapsedMs?: number;
   resumeState?: Agents.ResumeState;
+  /** The code approval mode the active run's next gated call is decided under, which the
+   *  conversation's stored mode does not say. Absent from an older server. */
+  codeApprovalMode?: CodeApprovalMode;
   /** The run's temporary state as the server recorded it at admission, so a rebuilt
    *  submission keeps a hidden chat out of history and titling after a reload. */
   isTemporary?: boolean;

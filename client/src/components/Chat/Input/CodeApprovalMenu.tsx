@@ -2,7 +2,7 @@ import { useStore } from 'jotai';
 import * as Ariakit from '@ariakit/react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
-import { submissionByIndex } from '@librechat/chat/react';
+import { submissionByIndex, runApprovalFamily } from '@librechat/chat/react';
 import { TooltipAnchor, useMenuEscape, useToastContext } from '@librechat/client';
 import { hasConcreteConversationId, isInitialNewConversation } from '@librechat/chat';
 import { Check, ChevronDown, FilePen, FileQuestionMark, FileTerminal } from 'lucide-react';
@@ -112,6 +112,7 @@ export default function CodeApprovalMenu({
       return;
     }
     if (record == null || id == null) return;
+    jotai.set(runApprovalFamily(id), { pickedAt: Date.now() });
     recordSavedApproval(queryClient, id, mode);
     queryClient.setQueryData<TConversation>([QueryKeys.conversation, id], (cached) => ({
       ...(cached ?? record),

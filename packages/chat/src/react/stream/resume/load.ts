@@ -15,8 +15,8 @@ import {
   getBranchSiblingIndexesForTarget,
 } from '../../../core';
 import { useSubmission, useIsSubmitting, submissionByIndex } from '../../submission';
+import { attachRunApprovalAtom, pendingApprovalActionFamily } from '../../approval';
 import { activeGenerationCreatedAtByConvoId } from '../../steer/atoms';
-import { pendingApprovalActionFamily } from '../../approval';
 import { siblingIdxFamily, siblingKey } from '../../thread';
 import { detachedRunByConvoId } from '../../steer/queue';
 import { submissionStartFamily } from '../../generation';
@@ -333,6 +333,12 @@ export function useResumeOnLoad(
       consumedHandoffGenerationRef.current = handoffGenerationKey;
     }
     if (streamStatus.createdAt != null) {
+      jotaiStore.set(attachRunApprovalAtom, {
+        conversationId,
+        createdAt: streamStatus.createdAt,
+        mode: streamStatus.codeApprovalMode,
+        readAt: streamStatusUpdatedAt,
+      });
       updateActiveGenerationCreatedAt(
         conversationId,
         streamStatus.createdAt,

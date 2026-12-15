@@ -126,6 +126,7 @@ jest.mock('@librechat/api', () => ({
   ensureEventTurnConversation: jest.requireActual('@librechat/api').ensureEventTurnConversation,
   getInitializedAgentJobMetadata:
     jest.requireActual('@librechat/api').getInitializedAgentJobMetadata,
+  getStartedCodeApprovalMode: jest.requireActual('@librechat/api').getStartedCodeApprovalMode,
   persistEventTurnSnapshot: jest.requireActual('@librechat/api').persistEventTurnSnapshot,
   shouldPersistEventInitializationError:
     jest.requireActual('@librechat/api').shouldPersistEventInitializationError,

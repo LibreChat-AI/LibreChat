@@ -3,8 +3,10 @@ import { atomFamily } from 'jotai/utils';
 import { atom, useAtomValue } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 import type { Agents, CodeApprovalMode, TEphemeralAgent, TMessage } from 'librechat-data-provider';
+import type { Atom, WritableAtom } from 'jotai';
 import type { ReactNode } from 'react';
 import type { Family } from './steer/family';
+import { activeGenerationCreatedAtByConvoId } from './steer/atoms';
 
 /**
  * The server-owned pending action for one conversation.
@@ -21,6 +23,44 @@ export const pendingApprovalActionFamily: Family<Agents.PendingAction | null> = 
 export const approvalPanelOpenFamily: Family<boolean> = atomFamily((_conversationId: string) =>
   atom(false),
 );
+
+/** What this view knows about the mode of a run it attached to, or its reader's own pick since. */
+export type RunApproval = { createdAt: number; mode: CodeApprovalMode } | { pickedAt: number };
+
+/**
+ * The code approval mode of the run a view attached to, per conversation. Only an attached run
+ * needs one: a turn this view sends runs under the mode it already shows. A pick replaces the
+ * entry, so the conversation's own mode is shown again.
+ */
+export const runApprovalFamily: Family<RunApproval | null> = atomFamily((_conversationId: string) =>
+  atom<RunApproval | null>(null),
+);
+
+/** The mode the attached live run is deciding its gated calls under, while that run is live. */
+export const liveApprovalModeFamily: Family<
+  CodeApprovalMode | undefined,
+  Atom<CodeApprovalMode | undefined>
+> = atomFamily((conversationId: string) =>
+  atom((get) => {
+    const run = get(runApprovalFamily(conversationId));
+    if (run == null || 'pickedAt' in run) return undefined;
+    return run.createdAt === get(activeGenerationCreatedAtByConvoId(conversationId))
+      ? run.mode
+      : undefined;
+  }),
+);
+
+/** Records what the status read at `readAt` said about a run, unless the reader picked since. */
+export const attachRunApprovalAtom: WritableAtom<
+  null,
+  [{ conversationId: string; createdAt: number; mode?: CodeApprovalMode; readAt: number }],
+  void
+> = atom(null, (get, set, { conversationId, createdAt, mode, readAt }) => {
+  const entry = runApprovalFamily(conversationId);
+  const current = get(entry);
+  if (current != null && 'pickedAt' in current && current.pickedAt >= readAt) return;
+  set(entry, mode == null ? null : { createdAt, mode });
+});
 
 /**
  * True while the composer's review panel is open on this tool-approval action.

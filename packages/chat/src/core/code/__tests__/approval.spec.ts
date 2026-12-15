@@ -88,6 +88,16 @@ describe('resolveCodeApprovalModes', () => {
     ).toBe('ask');
   });
 
+  it('shows the mode of an attached run over the one the conversation carries', () => {
+    expect(resolveCodeApprovalModes(inputs({ running: 'ask' })).selected).toBe('ask');
+    const fresh = { ...conversation, codeApprovalMode: undefined };
+    expect(
+      resolveCodeApprovalModes(
+        inputs({ conversation: fresh, running: 'ask', preferred: 'acceptEdits' }),
+      ).selected,
+    ).toBe('ask');
+  });
+
   it('selects nothing when approvals are not supported', () => {
     const result = resolveCodeApprovalModes(
       inputs({ statefulCodeSessions: { ...statefulCodeSessions, approvalsEnabled: false } }),

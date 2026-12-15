@@ -41,6 +41,9 @@ export interface CodeApprovalModeInputs {
   codeEnvironmentMode?: CodeEnvironmentMode;
   statefulCodeSessions?: CodeSessionsConfig;
   reachable: ReachableAgents;
+  /** The mode a run this view attached to is deciding its gated calls under, while it is live. It
+   *  wins over the conversation's own, which a turn sent without a mode does not follow. */
+  running?: CodeApprovalMode;
   /** The reader's last pick in this browser, used when the conversation carries no mode. */
   preferred?: CodeApprovalMode;
 }
@@ -162,6 +165,7 @@ export function resolveCodeApprovalModes({
   codeEnvironmentMode,
   statefulCodeSessions,
   reachable,
+  running,
   preferred,
 }: CodeApprovalModeInputs): CodeApprovalModes {
   const environments = resolveCodeApprovalEnvironments({
@@ -184,7 +188,7 @@ export function resolveCodeApprovalModes({
   });
   /** A conversation that carries no mode of its own opens on the reader's last
    *  pick in this browser. The remembered value is a preference, not a grant. */
-  const requested = conversation?.codeApprovalMode ?? preferred ?? 'ask';
+  const requested = running ?? conversation?.codeApprovalMode ?? preferred ?? 'ask';
   const selected = selectCodeApprovalMode({ ...availability, modes, requested });
   return { available: availability.available, modes, selected };
 }

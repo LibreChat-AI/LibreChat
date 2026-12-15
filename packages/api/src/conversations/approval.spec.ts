@@ -9,6 +9,8 @@ import type { AttachedCodeEnvironmentPolicySettings } from '~/agents/hitl/byom';
 import type { TurnConversationRequest } from './save';
 import type { ServerRequest } from '~/types';
 import {
+  getStartedCodeApprovalMode,
+  getRunningCodeApprovalMode,
   createLiveCodeApprovalMode,
   resolveAttachedCodeApprovalMode,
   createAttachedCodeEnvironmentPolicyHook,
@@ -236,6 +238,45 @@ describe('a run its owner follows', () => {
     await pick(intruder, conversationId, 'fullAccess');
 
     await expect(hook(bash, signal)).resolves.toMatchObject({ decision: 'ask' });
+  });
+});
+
+describe('the mode a client attaching to a run is told', () => {
+  const runOf = (userId: string, conversationId: string, createdAt: number) => ({
+    createdAt,
+    metadata: {
+      userId,
+      conversationId,
+      codeApprovalMode: getStartedCodeApprovalMode(undefined),
+    },
+  });
+  const running = (run: ReturnType<typeof runOf>) =>
+    getRunningCodeApprovalMode(run, {
+      read: store.getConvoCodeApprovalMode,
+      onReadError: (error) => {
+        throw error;
+      },
+    });
+
+  it('is ask for a turn sent without a mode, whatever the conversation stored before it', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = await createConversation(userId, 'ask');
+    await pick(userId, conversationId, 'fullAccess');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    await expect(running(runOf(userId, conversationId, Date.now()))).resolves.toBe('ask');
+  });
+
+  it('is the mode the run follows once its owner picks one', async () => {
+    const userId = new mongoose.Types.ObjectId().toString();
+    const conversationId = await createConversation(userId, 'ask');
+    const run = runOf(userId, conversationId, Date.now());
+    const hook = followingHook(userId, conversationId, 'ask');
+
+    await pick(userId, conversationId, 'fullAccess');
+
+    await expect(running(run)).resolves.toBe('fullAccess');
+    await expect(hook(bash, signal)).resolves.toEqual({ decision: 'allow' });
   });
 });
 
