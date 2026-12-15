@@ -185,6 +185,7 @@ const AgentHandoffs: React.FC<AgentHandoffsProps> = ({ field, currentAgentId }) 
             <Field label={localize('com_ui_agent_handoff_pass')} htmlFor={`${id}-pass`}>
               <Switch
                 id={`${id}-pass`}
+                aria-label={localize('com_ui_agent_handoff_pass')}
                 className="ms-auto"
                 checked={passes}
                 onCheckedChange={(on) => setPassingAt(idx, on)}
