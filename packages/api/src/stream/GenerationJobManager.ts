@@ -3636,9 +3636,7 @@ class GenerationJobManagerClass {
       return null;
     }
     if (!Number.isSafeInteger(jobData.createdAt) || jobData.createdAt < 0) {
-      logger.warn(
-        `[GenerationJobManager] Ignoring job with invalid createdAt for ${streamId}: ${String(jobData.createdAt)}`,
-      );
+      logger.warn(`[GenerationJobManager] Ignoring job with invalid createdAt for ${streamId}`);
       return null;
     }
 
@@ -3753,7 +3751,7 @@ class GenerationJobManagerClass {
         attempt + 1 >= MAX_RUNTIME_RECONCILE_ATTEMPTS
       ) {
         logger.warn(
-          `[GenerationJobManager] Aborting runtime state reconciliation for ${streamId} after ${attempt + 1} attempt(s) (createdAt=${String(confirmedJobData.createdAt)})`,
+          `[GenerationJobManager] Aborting runtime state reconciliation for ${streamId} after ${attempt + 1} attempt(s)`,
         );
         this.releaseAbortSubscription(runtime);
         runtime.abortController.abort();

@@ -88,6 +88,14 @@ import { reconnectOnReadonly } from '~/cache/recovery';
 import { evalScript } from '~/cache/redisScript';
 
 const CLIENT_REQUEST_ID_PATTERN = /^[A-Za-z0-9:_-]{1,128}$/;
+const JOB_EPOCH_PATTERN = /^(?:0|[1-9]\d*)$/;
+
+/** Redis generation fences compare the canonical decimal string. */
+function parseJobEpoch(value: string | null | undefined): number | null {
+  if (value == null || !JOB_EPOCH_PATTERN.test(value)) return null;
+  const epoch = Number(value);
+  return Number.isSafeInteger(epoch) ? epoch : null;
+}
 
 /** Each retention re-arm requires new publication, even at the same generation epoch. */
 const SCHEDULE_MEMBERSHIP_INVALIDATE_LUA =
@@ -3811,8 +3819,8 @@ export class RedisJobStore implements IJobStoreV2 {
   }
 
   async hasJob(streamId: string): Promise<boolean> {
-    const exists = await this.redis.exists(KEYS.job(streamId));
-    return exists === 1;
+    // A partial hash must not keep orphaned runtime or transport state alive.
+    return parseJobEpoch(await this.redis.hget(KEYS.job(streamId), 'createdAt')) != null;
   }
 
   async getRunningJobs(): Promise<SerializableJobData[]> {
@@ -6166,17 +6174,11 @@ export class RedisJobStore implements IJobStoreV2 {
    */
   private deserializeJob(
     data: Record<string, string>,
-    streamId?: string,
+    streamId: string,
   ): SerializableJobData | null {
-    const rawCreatedAt = data.createdAt;
-    const createdAt =
-      typeof rawCreatedAt === 'string' && /^\d+$/.test(rawCreatedAt)
-        ? Number(rawCreatedAt)
-        : Number.NaN;
-    if (!Number.isSafeInteger(createdAt)) {
-      logger.warn(
-        `[RedisJobStore] Ignoring corrupt job hash with invalid createdAt: ${streamId ?? data.streamId ?? 'unknown'}`,
-      );
+    const createdAt = parseJobEpoch(data.createdAt);
+    if (createdAt == null) {
+      logger.warn(`[RedisJobStore] Ignoring corrupt job hash with invalid createdAt: ${streamId}`);
       return null;
     }
     const detachedAgentEventTerminalStatus =

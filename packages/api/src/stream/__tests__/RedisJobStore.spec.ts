@@ -1665,6 +1665,8 @@ describe('corrupt job hashes and bounded runtime reconciliation (#20191)', () =>
     ['empty createdAt', { streamId: 'corrupt', createdAt: '' }],
     ['NaN createdAt', { streamId: 'corrupt', createdAt: 'NaN' }],
     ['trailing non-digits in createdAt', { streamId: 'corrupt', createdAt: '123abc' }],
+    ['leading zero in createdAt', { streamId: 'corrupt', createdAt: '0123' }],
+    ['exponent in createdAt', { streamId: 'corrupt', createdAt: '1e3' }],
     ['negative createdAt', { streamId: 'corrupt', createdAt: '-1' }],
     ['unsafe integer createdAt', { streamId: 'corrupt', createdAt: '99999999999999999999' }],
   ])('RedisJobStore.getJob returns null and logs warning for %s', async (_label, rawHash) => {
