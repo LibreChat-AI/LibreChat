@@ -161,7 +161,13 @@ const creating =
     );
 
 const publishing =
-  (artifactId: string, baseVersion: number, content: string, callKey?: string): Call =>
+  (
+    artifactId: string,
+    baseVersion: number,
+    content: string,
+    callKey?: string,
+    versions = limits.versions,
+  ): Call =>
   () =>
     methods.publishArtifact(
       {
@@ -172,7 +178,7 @@ const publishing =
         files: [{ path: 'a.md', content }],
         callKey,
       },
-      limits,
+      { ...limits, versions },
     );
 
 const prepareCreate = async (): Promise<Call> => creating('call');
@@ -348,6 +354,19 @@ describe('a repeated publish', () => {
     });
   });
 
+  it('changes nothing when its version has been pruned', async () => {
+    const call = await prepareUpdate();
+    await call();
+    const artifactId = (await Artifact.findOne().lean())?.artifactId ?? '';
+    await publishing(artifactId, 2, 'three', undefined, 1)();
+    expect(await ArtifactVersion.exists({ 'call.key': 'call' })).toBeNull();
+    expect(await call()).toMatchObject({
+      ok: false,
+      error: { code: 'version_conflict', current: { version: { number: 3 } } },
+    });
+    expect((await Artifact.findOne().lean())?.currentVersion).toBe(3);
+  });
+
   it('keeps calls of different keys apart', async () => {
     const created = await creating('call')();
     if (!created.ok) {
@@ -367,6 +386,22 @@ describe('a repeated publish', () => {
 });
 
 describe('a repeated create', () => {
+  it('returns the live version when its own has been pruned, and changes nothing', async () => {
+    const created = await creating('call')();
+    if (!created.ok) {
+      throw new Error('Expected success');
+    }
+    const { artifactId } = created.value.artifact;
+    await publishing(artifactId, 1, 'two', undefined, 1)();
+    expect(await ArtifactVersion.exists({ 'call.key': 'call' })).toBeNull();
+    expect(await creating('call')()).toMatchObject({
+      ok: true,
+      value: { replayed: true, version: { number: 2 }, artifact: { title: 'two' } },
+    });
+    expect((await Artifact.findOne().lean())?.currentVersion).toBe(2);
+    expect(await ArtifactVersion.countDocuments()).toBe(1);
+  });
+
   it('does not bring back an artifact that was deleted', async () => {
     const created = await creating('call')();
     if (!created.ok) {

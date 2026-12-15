@@ -577,7 +577,12 @@ export function createExhibitPublishMethods(
     }
     let result: ArtifactResult<ArtifactPublication>;
     try {
-      result = await (version ? replay({ artifact }, version, limits) : write(artifact));
+      if (version) {
+        result = await replay({ artifact }, version, limits);
+      } else {
+        /** Live without this call's version: that one has been pruned, and later work is live. */
+        result = await (artifact.currentVersion > 0 ? conflict(artifactId) : write(artifact));
+      }
     } catch (error) {
       /** Not once something is live: that is the work of the same call on another server. */
       const hidden = await hideArtifact({ artifactId, currentVersion: 0 }).catch((cleanupError) => {
