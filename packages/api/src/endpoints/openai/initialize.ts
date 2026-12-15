@@ -14,6 +14,7 @@ import {
   checkUserKeyExpiry,
   getAzureCredentials,
   sanitizeModelName,
+  isCanonicalAzureURL,
 } from '~/utils';
 import { resolveModelTransportTimeouts } from '~/agents/config';
 import { getOpenAIEndpointParameters } from './parameters';
@@ -212,7 +213,15 @@ export async function initializeOpenAI(
               : options.azureOpenAIApiDeploymentName || modelName,
           },
         });
-        clientOptions.baseURLIsUserProvided = true;
+        const resolved = new URL(clientOptions.reverseProxyUrl);
+        const canonicalTemplate =
+          !userProvidesURL &&
+          resolved.protocol === 'https:' &&
+          resolved.port === '' &&
+          resolved.username === '' &&
+          resolved.password === '' &&
+          isCanonicalAzureURL(resolved.href);
+        clientOptions.baseURLIsUserProvided = !canonicalTemplate;
       }
     }
     // A caller-owned Azure instance must not receive operator headers.
