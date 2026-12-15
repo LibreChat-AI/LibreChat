@@ -51,7 +51,6 @@ jest.mock('~/components/Conversations/Convo', () => ({
 }));
 
 jest.mock('~/utils', () => ({
-  groupConversations: jest.requireActual('~/utils/convos').groupConversations,
   cn: (...args) => args.filter(Boolean).join(' '),
 }));
 
@@ -104,16 +103,14 @@ describe('workspace chat list', () => {
 
   afterEach(() => height.mockRestore());
 
-  it('lists chats as tiles under a date heading', () => {
+  it('lists chats as one flat list with no date headings', () => {
     renderList();
     expect(screen.getByRole('list', { name: 'com_ui_chats' })).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { name: 'com_a11y_chats_date_section' }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole('heading')).not.toBeInTheDocument();
     expect(screen.getAllByTestId('convo')).toHaveLength(12);
   });
 
-  it('numbers chats without counting the headings', () => {
+  it('numbers each chat within the whole list', () => {
     renderList({ conversations: [convo('a', 'Alpha'), convo('b', 'Beta')] });
     const chats = screen
       .getAllByRole('listitem')
@@ -121,16 +118,6 @@ describe('workspace chat list', () => {
     expect(chats).toHaveLength(2);
     expect(chats[1]).toHaveAttribute('aria-posinset', '2');
     expect(chats[1]).toHaveAttribute('aria-setsize', '2');
-  });
-
-  it('groups an alphabetical sort under its initial', () => {
-    renderList({
-      conversations: [convo('alpha', 'Alpha')],
-      sort: { field: 'title', direction: 'asc' },
-    });
-    expect(screen.getByRole('heading', { name: 'com_a11y_chats_alpha_section' })).toHaveTextContent(
-      'A',
-    );
   });
 
   it('marks a running chat', () => {
@@ -183,10 +170,14 @@ describe('workspace chat list', () => {
     expect(later.props.onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('shows an empty list without a fetch', () => {
-    const { props: p } = renderList({ conversations: [], hasNextPage: false });
-    expect(screen.getByText('com_ui_workspace_no_chats')).toBeInTheDocument();
+  it('shows an empty list without a fetch, in the words of its tab', () => {
+    const { props: p, unmount } = renderList({ conversations: [], hasNextPage: false });
+    expect(screen.getByText('com_ui_no_chats')).toBeInTheDocument();
     expect(p.onLoadMore).not.toHaveBeenCalled();
+    unmount();
+
+    renderList({ conversations: [], hasNextPage: false, tab: 'pinned' });
+    expect(screen.getByText('com_ui_no_pinned_chats')).toBeInTheDocument();
   });
 
   it('says nothing matched a search and clears it', () => {

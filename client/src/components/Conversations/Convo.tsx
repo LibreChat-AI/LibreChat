@@ -13,20 +13,11 @@ import {
 import type { TConversation } from 'librechat-data-provider';
 import type { ConversationDragItem } from './dnd';
 import {
-  cn,
-  logger,
-  setDocumentTitle,
-  isConversationUnseen,
-  hasRealTitle,
-  rowActionCellClasses,
-  rowActionBesideClasses,
-  rowActionBesideReserve,
-} from '~/utils';
-import {
   useGetStartupConfig,
   usePinConversationMutation,
   useUpdateConversationMutation,
 } from '~/data-provider';
+import { cn, logger, setDocumentTitle, isConversationUnseen, hasRealTitle } from '~/utils';
 import { useNavigateToConvo, useLocalize, useShiftKey, useProjectsAccess } from '~/hooks';
 import { isCodeConversation } from '~/components/Chat/PullRequest/code';
 import PullRequestRowMark from '~/components/Chat/PullRequest/RowMark';
@@ -62,6 +53,8 @@ interface ConversationProps {
   keyShortcuts?: string;
   /** Names the chat's project on rows listed outside that project. */
   showProjectBadge?: boolean;
+  /** The date a workspace page row shows at its end, already formatted by the list. */
+  date?: { raw: string; label: string };
 }
 
 function Conversation({
@@ -73,6 +66,7 @@ function Conversation({
   onRenamingChange,
   keyShortcuts,
   showProjectBadge = false,
+  date,
 }: ConversationProps) {
   const params = useParams();
   const workspace = useWorkspace();
@@ -89,7 +83,8 @@ function Conversation({
      serving them, so the row must not advertise one that no longer resolves. */
   const { data: startupConfig } = useGetStartupConfig();
   const sharedLinksEnabled = startupConfig?.sharedLinksEnabled === true;
-  const showIcon = startupConfig?.interface?.conversationIcons !== false;
+  /* A workspace page row is one line of text, so it leaves the endpoint mark out. */
+  const showIcon = !workspace && startupConfig?.interface?.conversationIcons !== false;
   const isSharedBadgeVisible = conversation.isShared === true && sharedLinksEnabled;
   const projectLabelId = useId();
   const pullRequestLabelId = useId();
@@ -387,7 +382,6 @@ function Conversation({
         <ProjectBadge projectId={projectBadgeProjectId} labelId={projectLabelId} />
       )}
       {workspace && pullRequest}
-      {workspace && sharedBadge}
     </span>
   );
 
@@ -406,7 +400,7 @@ function Conversation({
       data-conversation-id={conversationId}
       className={cn(
         'group focus-visible:ring-text-primary relative flex h-12 w-full items-center rounded-lg outline-hidden focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset md:h-9',
-        workspace && 'border-border-light h-auto rounded-2xl border md:h-auto',
+        workspace && 'h-11 md:h-11',
         workspace &&
           (isActiveConvo || isPopoverActive ? 'bg-surface-hover' : 'hover:bg-surface-hover'),
         !workspace &&
@@ -466,16 +460,6 @@ function Conversation({
           isUnseen={isUnseen}
           isGenerating={isGenerating}
           title={title}
-          meta={
-            workspace ? (
-              <time dateTime={conversation.updatedAt}>
-                {new Date(conversation.updatedAt).toLocaleDateString(undefined, {
-                  month: 'short',
-                  day: 'numeric',
-                })}
-              </time>
-            ) : undefined
-          }
           tile={workspace}
           onRename={handleRename}
           isSmallScreen={isSmallScreen}
@@ -494,14 +478,7 @@ function Conversation({
               and menu. The ring is 2.125rem around the 1.25rem icon: offset by half the
               difference. Both are rem so the ring follows the icon box at any UI scale. */}
           {(showIcon || isGenerating || isUnseen) && (
-            <span
-              className={cn(
-                'relative flex shrink-0 items-center justify-center',
-                workspace && showIcon
-                  ? 'bg-surface-tertiary text-text-secondary size-10 rounded-xl'
-                  : 'size-5',
-              )}
-            >
+            <span className={cn('relative flex shrink-0 items-center justify-center', 'size-5')}>
               {showIcon && (
                 <ConversationEndpointIcon
                   conversation={conversation}
@@ -518,8 +495,7 @@ function Conversation({
                     'pointer-events-none absolute',
                     !showIcon && 'inset-0 m-auto size-4',
                     showIcon && 'size-[2.125rem]',
-                    showIcon &&
-                      (workspace ? 'inset-0 m-auto' : '-inset-s-[0.4375rem] -top-[0.4375rem]'),
+                    showIcon && '-inset-s-[0.4375rem] -top-[0.4375rem]',
                   )}
                 />
               )}
@@ -548,22 +524,40 @@ function Conversation({
         <UnpinButton {...unpinProps} className="me-1" />
       )}
       {!workspace && <span className="flex shrink-0 items-center">{pullRequest}</span>}
-      <div
-        className={cn(
-          workspace
-            ? cn(rowActionCellClasses, conversation.pinned === true && rowActionBesideReserve)
-            : cn('me-1 flex shrink-0 items-center justify-center', actionWidthClassName),
-          actionVisibilityClassName,
-        )}
-      >
-        {workspace && conversation.pinned === true && (
-          <span className={rowActionBesideClasses}>
-            <UnpinButton {...unpinProps} />
-          </span>
-        )}
-        {/* Only render ConvoOptions when user interacts (hover/focus) or for active conversation */}
-        {actionContent}
-      </div>
+      {workspace ? (
+        /* The date and the row's menu share the end of the row. Where a pointer can hover, the
+           menu takes the date's place while the row is hovered or focused, so neither moves the
+           title; on touch both stay, side by side. */
+        <div className="no-touch:grid me-1.5 flex shrink-0 items-center justify-items-end gap-1 *:[grid-area:1/1]">
+          {date != null && (
+            <time
+              dateTime={date.raw}
+              className={cn(
+                'text-text-secondary no-touch:pe-1.5 text-xs whitespace-nowrap tabular-nums',
+                'no-touch:transition-opacity no-touch:duration-150 motion-reduce:transition-none',
+                'no-touch:group-focus-within:opacity-0 no-touch:group-hover:opacity-0',
+                alwaysVisibleAction && 'no-touch:opacity-0',
+              )}
+            >
+              {date.label}
+            </time>
+          )}
+          <div className={cn('flex items-center justify-center', actionVisibilityClassName)}>
+            {actionContent}
+          </div>
+        </div>
+      ) : (
+        <div
+          className={cn(
+            'me-1 flex shrink-0 items-center justify-center',
+            actionWidthClassName,
+            actionVisibilityClassName,
+          )}
+        >
+          {/* Only render ConvoOptions when user interacts (hover/focus) or for active conversation */}
+          {actionContent}
+        </div>
+      )}
     </div>
   );
 }
