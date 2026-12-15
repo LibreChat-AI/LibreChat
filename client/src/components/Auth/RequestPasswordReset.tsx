@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useCallback } from 'react';
 import { Mail } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { useOutletContext } from 'react-router-dom';
@@ -22,6 +22,9 @@ function RequestPasswordReset() {
    *  account, so a failure reads as sent too. */
   const [sent, setSent] = useState<string | null>(null);
   const { startupConfig } = useOutletContext<TLoginLayoutContext>();
+
+  /** The submit button leaves with the form, so the result's heading takes focus and is read out. */
+  const focusResult = useCallback((node: HTMLHeadingElement | null) => node?.focus(), []);
 
   const requestPasswordReset = useRequestPasswordResetMutation();
   const { isLoading } = requestPasswordReset;
@@ -54,6 +57,8 @@ function RequestPasswordReset() {
     return (
       <AuthStatus
         icon={Mail}
+        live
+        titleRef={focusResult}
         title={localize('com_auth_check_email')}
         description={localize('com_auth_reset_link_sent', { 0: sent })}
       >
