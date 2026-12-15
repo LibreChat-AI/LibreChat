@@ -25,6 +25,7 @@ import {
 import PageError, { usePageRetry } from '../PageError';
 import { ContentBody, Disclosure } from './Content';
 import { KINDS, REASON_LABELS } from '../meta';
+import { CardMeta } from '../Publish/Steps';
 import { MUTED, Title } from '../Listings';
 import ModerationActions from './Actions';
 import { useLocalize } from '~/hooks';
@@ -155,7 +156,12 @@ function Row({ item }: { item: TReportedListing }) {
             description={`${kind} · ${count}`}
             showCloseButton
             showCancelButton={false}
-            main={<Reports id={item.id} />}
+            main={
+              <div className="flex flex-col gap-4">
+                <CardMeta category={item.card.category} tags={item.card.tags} />
+                <Reports id={item.id} />
+              </div>
+            }
             leftButtons={
               <ModerationActions
                 id={item.id}

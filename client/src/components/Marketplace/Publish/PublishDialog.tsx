@@ -61,6 +61,8 @@ function Wizard({
   });
   const [changelog, setChangelog] = useState('');
   const [listingId, setListingId] = useState<string>();
+  /** A new version's stored category and tags, prefilled once so they can be kept, edited or cleared. */
+  const [stored, setStored] = useState<{ category: string; tags: string }>();
   const latest = useRef(0);
   const previewed = useRef('');
   const running = useRef(false);
@@ -76,7 +78,7 @@ function Wizard({
   const [visibility, setVisibility] = useState<Visibility>('private');
   const [result, setResult] = useState<TPublishListingResponse>();
   const [failure, setFailure] = useState<{ key: TranslationKeys; findings: Finding[] }>();
-  const [shared, setShared] = useState<'applied' | 'failed'>();
+  const [shared, setShared] = useState<'pending' | 'applied' | 'failed'>();
   const [sharing, setSharing] = useState(false);
 
   const queryClient = useQueryClient();
@@ -101,12 +103,24 @@ function Wizard({
       /** On a new version a changed prefilled field is sent as is, so clearing it sends '' and clears it. */
       return value === initial ? undefined : value.trim();
     };
+    /** On a new version an untouched stored field is left out; a changed one is sent, so '' and [] clear it. */
+    const known = existing != null ? stored : undefined;
+    const category = draft.category.trim();
+    const tagsChanged = known != null && parsed.tags.join(', ') !== known.tags;
+    let tags: string[] | undefined = parsed.tags.length > 0 ? parsed.tags : undefined;
+    if (known != null) {
+      tags = tagsChanged ? parsed.tags : undefined;
+    }
+    let cardCategory: string | undefined = category || undefined;
+    if (known != null) {
+      cardCategory = category === known.category ? undefined : category;
+    }
     const card = {
       name: keep(draft.name, prefill.name),
       /* Left out when empty, the server keeps the stored (or derived) value instead of blanking it. */
       summary: keep(draft.summary, prefill.summary),
-      category: draft.category.trim() || undefined,
-      tags: parsed.tags.length > 0 ? parsed.tags : undefined,
+      category: cardCategory,
+      tags,
     };
     return {
       card,
@@ -135,6 +149,18 @@ function Wizard({
           if (token === latest.current) {
             running.current = false;
             setPreview(data);
+          }
+          if (existing != null && stored == null && data?.card != null) {
+            const held = {
+              category: data.card.category ?? '',
+              tags: (data.card.tags ?? []).join(', '),
+            };
+            setStored(held);
+            setDraft((current) => ({
+              ...current,
+              category: current.category || held.category,
+              tags: current.tags || held.tags,
+            }));
           }
         },
         onError: (error) => {
@@ -182,6 +208,28 @@ function Wizard({
     return () => clearTimeout(timer);
   }, [changelog, step]);
 
+  /** Shares a published listing with everyone; the dialog is not done until this settles. */
+  const share = async (id: string) => {
+    setShared('pending');
+    try {
+      await permissions.mutateAsync({
+        resourceType: ResourceType.LISTING,
+        resourceId: id,
+        data: {
+          updated: [],
+          removed: [],
+          public: true,
+          publicAccessRoleId: AccessRoleIds.LISTING_VIEWER,
+        },
+      });
+      setShared('applied');
+    } catch {
+      setShared('failed');
+    } finally {
+      void invalidateListings(queryClient);
+    }
+  };
+
   const submit = () => {
     setFailure(undefined);
     const body = { ...buildBody(listingId), previewDigest: preview?.digest };
@@ -192,23 +240,7 @@ function Wizard({
         if (versionMode || visibility !== 'tenant' || data.listingState !== 'published') {
           return;
         }
-        try {
-          await permissions.mutateAsync({
-            resourceType: ResourceType.LISTING,
-            resourceId: data.listingId,
-            data: {
-              updated: [],
-              removed: [],
-              public: true,
-              publicAccessRoleId: AccessRoleIds.LISTING_VIEWER,
-            },
-          });
-          setShared('applied');
-        } catch {
-          setShared('failed');
-        } finally {
-          void invalidateListings(queryClient);
-        }
+        await share(data.listingId);
       },
       onError: (error: unknown) => {
         const { code, findings: found = [], listingId: existing } = readFailure(error);
@@ -374,10 +406,26 @@ function Wizard({
     </Alert>
   );
 
+  /** A failed share keeps the dialog open on a retry of the share alone; Done waits for it. */
+  const doneAction =
+    shared === 'failed' && result ? (
+      <Button type="button" disabled={pending} onClick={() => void share(result.listingId)}>
+        {pending && <Spinner className="size-4" />}
+        {localize('com_marketplace_share_retry')}
+      </Button>
+    ) : (
+      <OGDialogClose asChild>
+        <Button type="button" disabled={shared === 'pending'}>
+          {shared === 'pending' && <Spinner className="size-4" />}
+          {localize('com_ui_done')}
+        </Button>
+      </OGDialogClose>
+    );
+
   return (
     <Dialog
       title={title}
-      showCancelButton={step !== 'done'}
+      showCancelButton={step !== 'done' || shared === 'failed'}
       cancelDisabled={pending}
       main={
         <>
@@ -394,9 +442,7 @@ function Wizard({
       }
       selection={
         step === 'done' ? (
-          <OGDialogClose asChild>
-            <Button type="button">{localize('com_ui_done')}</Button>
-          </OGDialogClose>
+          doneAction
         ) : (
           <Button
             type="button"
