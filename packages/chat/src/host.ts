@@ -43,3 +43,5 @@ export { ChatPanelMessages } from './components/panel/Messages';
 export type { ChatPanelMessagesProps } from './components/panel/Messages';
 export { ChatPanelComposer } from './components/panel/Composer';
 export type { ChatPanelComposerProps } from './components/panel/Composer';
+export type { ResourceSlotProps } from './react/parts/resources';
+export type { UIResource } from 'librechat-data-provider';

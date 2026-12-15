@@ -1,9 +1,10 @@
 import { ContentTypes } from 'librechat-data-provider';
-import type { StoredContentPart, TMessage } from 'librechat-data-provider';
+import type { StoredContentPart, TAttachment, TMessage } from 'librechat-data-provider';
 import type { ComponentType } from 'react';
 import type { Phase } from './report.mts';
 import type { Speed } from './view.mts';
 import { converse, saved, text, think, tool } from './replay/parts';
+import { beside, placed } from './replay/resources';
 import { Cards } from './scenes/Cards';
 
 /** A conversation, opened in the stock panel. */
@@ -15,6 +16,8 @@ export type Chat = {
   /** The turn a send replays, whatever was typed. */
   prompt: string;
   reply: StoredContentPart[];
+  /** What the reply's tools returned beside their output, by the call that returned it. */
+  attachments?: TAttachment[];
   /** Sends `prompt` as soon as the conversation is open. */
   send?: boolean;
   /** Opens the card of this tool, so the body the host gives it is drawn. */
@@ -205,6 +208,15 @@ export const catalog: Record<string, Scenario> = {
     messages: failed,
     prompt: 'Try once more',
     reply: answer,
+  },
+  resources: {
+    id: 'resources',
+    title: 'Renewals report',
+    looks: true,
+    messages: converse('resources', [{ prompt: 'Report on growth and renewals', ...placed }]),
+    prompt: 'Where did the late renewals come from?',
+    ...beside,
+    send: true,
   },
   cards: { draw: Cards, looks: true },
 };

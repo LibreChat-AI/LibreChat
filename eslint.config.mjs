@@ -372,6 +372,7 @@ export default [
             'markdown-table-wrapper',
             'prose',
             'prose-sm',
+            'not-prose',
             'message-content',
             'message-editor-text',
             'submitting',

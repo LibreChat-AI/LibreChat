@@ -1,11 +1,14 @@
-import React, { memo, useMemo, useRef, useEffect } from 'react';
+import React, { memo, useMemo, useRef, useEffect, useContext } from 'react';
 import type { NamedExoticComponent } from 'react';
+import { remarkResources, withoutUnfinishedMarker } from '../../core/markdown/resources';
+import { ResourceContext } from '../../react/parts/resources';
 import { useRehypeModules } from '../../react/parts/rehype';
 import { useMessagePartsHost } from '../../react/host';
 import { rehypeList, replyRemark } from './plugins';
 import { FADE_HYDRATION_THRESHOLD } from '../fade';
 import MarkdownErrorBoundary from './Boundary';
 import { markdownElements } from './elements';
+import { resourceElements } from './Resource';
 import MarkdownBlocks from './Blocks';
 
 export interface MarkdownProps {
@@ -20,7 +23,7 @@ export interface MarkdownProps {
  * plugins have loaded, and whatever syntax the host adds through `markdownExtensions`.
  */
 const Markdown: NamedExoticComponent<MarkdownProps> = memo(function Markdown({
-  content = '',
+  content: written = '',
   isLatestMessage,
 }: MarkdownProps) {
   const { useMessage, useLaTeXParsing, useSmoothStreaming, markdownExtensions } =
@@ -28,20 +31,31 @@ const Markdown: NamedExoticComponent<MarkdownProps> = memo(function Markdown({
   const { isSubmitting = false } = useMessage();
   const smoothStreaming = useSmoothStreaming();
   const LaTeXParsing = useLaTeXParsing();
+  const streaming = isLatestMessage && isSubmitting;
+  /** Markers are read only where something draws them; elsewhere they stay text. */
+  const resources = useContext(ResourceContext) != null;
+  const content = resources && streaming ? withoutUnfinishedMarker(written) : written;
   const rehypeModules = useRehypeModules(content);
   const isInitializing = content === '';
   const extensions = markdownExtensions?.();
   const remarkPlugins = useMemo(
-    () => replyRemark(LaTeXParsing, extensions?.remarkPlugins),
-    [LaTeXParsing, extensions],
+    () =>
+      replyRemark(
+        LaTeXParsing,
+        resources
+          ? [...(extensions?.remarkPlugins ?? []), remarkResources]
+          : extensions?.remarkPlugins,
+      ),
+    [LaTeXParsing, extensions, resources],
   );
   const components = useMemo(
     () =>
-      extensions?.elements ? { ...markdownElements, ...extensions.elements } : markdownElements,
-    [extensions],
+      extensions?.elements || resources
+        ? { ...markdownElements, ...(resources && resourceElements), ...extensions?.elements }
+        : markdownElements,
+    [extensions, resources],
   );
 
-  const streaming = isLatestMessage && isSubmitting;
   const animate = smoothStreaming && streaming;
 
   // Hydration signal for the fade: substantial content already present at the

@@ -356,6 +356,7 @@ same for the life of the tree (two of its members are hooks):
 | `renderers`                  | The host's part table, from `extendPartRenderers`                  | The package's cards                         |
 | `renderApp`                  | One MCP App as a row after the part whose call returned it         | No App rows                                 |
 | `useAppsEnabled`             | A hook: whether the reader may run MCP Apps                        | `renderApp` alone decides                   |
+| `renderResource`             | One UI resource where the text names it, as `\ui{id}`              | The marker stays text                       |
 | `renderAppViews`             | The MCP Apps among the files of a tool group or a phase            | Those files draw as files only              |
 | `renderWorkspaceChanges`     | The files an agent changed in a stateful workspace, once a message | They stay beside the calls that wrote them  |
 | `renderEdit`                 | The message in edit mode                                           | A message asked to edit draws read-only     |
@@ -374,6 +375,42 @@ import { contentPartsRenderer } from '@librechat/chat/components';
 
 const host = createMessagePartsHost({ renderContentParts: contentPartsRenderer(slots) });
 ```
+
+### Resources in a reply
+
+An MCP tool can return `ui://` resources, and a reply places one by writing `\ui{id}` in its text.
+`renderResource` draws it there. The host decides what each MIME type becomes and which ones to
+trust, because a resource is whatever the tool's server sent:
+
+```tsx
+import { ChatPanel } from '@librechat/chat/host';
+import type { ResourceSlotProps } from '@librechat/chat/host';
+
+const renderResource = ({ resource }: ResourceSlotProps) =>
+  resource.mimeType === 'application/vnd.example.chart+json' ? (
+    <Chart spec={resource.text} />
+  ) : null;
+
+/* Built once, outside render: `slots` must stay the same object. */
+const slots = { renderResource };
+
+<ChatPanel baseUrl={url} headers={headers} sessionKey={account} slots={slots} />;
+```
+
+- `\ui{id1,id2}` draws its resources side by side in a carousel, without those that come back
+  `null`. One that is left is drawn in place.
+- A resource may come from the same reply or from any other message of the conversation, saved or
+  still streaming. `messageId` is the message that names it. An id nobody returned draws nothing,
+  and fills in if its resource arrives later.
+- The slot is a function called while rendering, not a component. Return an element, like `Chart`
+  above, for anything that holds state. It is not called again as later text streams in.
+- The element stands in a block that takes the column's width, or in a carousel card as tall as it is.
+  It inherits the reply's font and color, and none of the reply's rules for tables, headings, lists
+  or links.
+- Copying a reply leaves its markers out. A marker inside code is text, on screen and in a copy.
+
+`ContentParts` finds another message's resource through `ConversationFilesProvider`, which
+`ChatPanel` already wraps around its messages.
 
 ### A message with no content parts
 
@@ -575,6 +612,7 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 | `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition`                                                                                                                                                                                                                                                                                                                              |
 | `@librechat/chat/host`           | `ChatPanel`, `ChatPanelProps`, and its parts: `ChatPanelRoot`, `ChatPanelHistory`, `ChatPanelMain`, `ChatPanelHeader`, `ChatPanelNew`, `ChatPanelPicker`, `ChatPanelLink`, `ChatPanelThread`, `ChatPanelLanding`, `ChatPanelMessages`, `ChatPanelComposer`, with `ChatPanelRootProps`, `ChatPanelPickerProps`, `ChatPanelLinkProps`, `ChatPanelMessagesProps`, `ChatPanelComposerProps` |
 | `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelEvent`                                                                                                                                                                                        |
+| `@librechat/chat/host`           | `ResourceSlotProps`, `UIResource`                                                                                                                                                                                                                                                                                                                                                       |
 | `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                             |
 | `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                                     |
 
@@ -696,7 +734,7 @@ scrolls inside it.
 | `sessionKey`       | A non-secret account or tenant identity; change it on account switches                 | Required                                |
 | `extendPayload`    | Adds JSON fields to a send; chat-owned fields win                                      | The package's payload alone             |
 | `theme`, `mode`    | The host's colors and light or dark mode, as above                                     | The deployment theme, following OS      |
-| `slots`            | The host's own part bodies, such as `toolInfo`; keep the same object                   | The package's cards                     |
+| `slots`            | The host's own drawing, such as `toolInfo` or `renderResource`; keep the same object   | The package's cards                     |
 | `enterToSend`      | Enter sends and Shift+Enter breaks the line                                            | On                                      |
 | `messageActions`   | Which actions each message offers: `true`, `false`, or one flag per action below       | Every action LibreChat's view shows     |
 | `chat`             | The panel's chat, from `createChatController`, as below                                | The panel's own, starting on a new chat |
