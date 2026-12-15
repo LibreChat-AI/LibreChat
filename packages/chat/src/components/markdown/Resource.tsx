@@ -36,7 +36,7 @@ function Resources({ node }: { node?: Element }): ReactNode {
       return entries;
     }
     const { render, resources, messageId, conversationId } = scope;
-    for (const id of ids.split(',')) {
+    for (const id of new Set(ids.split(','))) {
       const resource = resources.get(id) ?? conversation.get(id);
       const content = resource && render({ resource, messageId, conversationId });
       if (resource && content != null && typeof content !== 'boolean') {

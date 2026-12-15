@@ -174,6 +174,11 @@ describe('several resources in one marker', () => {
     expect(screen.queryByRole('button')).toBeNull();
   });
 
+  it('is drawn once when the marker repeats an id', () => {
+    render(reply('\\ui{a,a}', { attachments }));
+    expect(screen.getAllByRole('button')).toHaveLength(1);
+  });
+
   it('moves through the carousel with its own controls, not the host’s', () => {
     render(reply('\\ui{a,b}', { attachments }));
     fireEvent.click(screen.getByRole('button', { name: 'Open a' }));
