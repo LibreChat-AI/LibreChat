@@ -1,4 +1,5 @@
 import { Readable } from 'stream';
+import { isAxiosError } from 'axios';
 import { Constants } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import {
@@ -12,6 +13,15 @@ import type { Types } from 'mongoose';
 import type { SkillInstructionLocation } from './skills';
 import type { ServerRequest } from '~/types';
 import {
+  createCodeApiRateLimitBudget,
+  getCodeApiUploadOptions,
+  getSafeErrorMetadata,
+  isAbortError,
+  isCodeApiRateLimitError,
+  type CodeApiRateLimitBudget,
+  withCodeApiUploadRecovery,
+} from '~/utils';
+import {
   extractFileContent,
   extractSkillContent,
   hasActiveFileFieldPolicy,
@@ -20,28 +30,23 @@ import {
   UninspectableFileError,
 } from '~/protection';
 import {
-  createCodeApiRateLimitBudget,
-  getCodeApiUploadOptions,
-  getSafeErrorMetadata,
-  isAbortError,
-  type CodeApiRateLimitBudget,
-  withCodeApiUploadRecovery,
-} from '~/utils';
-import {
   formatSkillInstructions,
+  copiesSkillFilesOnRequest,
   resolveSkillInstructionLocation,
   SKILL_FILE_PREFIX,
 } from './skills';
 import { seedCodeFilesIntoSessions, type CodeExecutionProfileRoute } from './codeFilesSession';
 import { ContentFilterError, isContentFilterError } from '~/middleware/contentFilter';
+import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { getCodeExecutionRouteKey, type CodeExecutionContext } from './execution';
 import { assertSkillFileContentAllowed } from '~/skills/protection';
-import { getCodeFileLocation } from '~/files/code/priming';
+import { isCodeApiStoredNoneError } from '~/files/code/errors';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { extractInvokedSkillsFromPayload } from './run';
 import { resolveDownloadPath } from '~/storage/path';
 import { mapWithConcurrency } from '~/utils/promise';
+import { isSafeSkillFilePath } from '~/skills/path';
 
 const MAX_INSPECTABLE_SKILL_FILE_BYTES = 10 * 1024 * 1024;
 /** Bounds buffered bytes in flight: at most this many files of up to the cap above. */
@@ -153,7 +158,182 @@ export interface PrimeSkillFilesResult {
   }>;
 }
 
-const inflightPrimes = new Map<string, Promise<PrimeSkillFilesResult | null>>();
+/** Why {@link primeSkillFilesOutcome} could not copy skill files into the code environment. */
+export interface SkillFileUploadError {
+  /**
+   * `rate_limited`: the Code API kept answering 429 past the wait budget. `incomplete`: its
+   * answer listed fewer files than the request carried. `stored_none`: it answered, but with no
+   * stored file the upload could use. `too_large`: the request body passed the size limit, so
+   * the request was never delivered. `failed`: the request failed otherwise; `status` is the
+   * Code API's answer, when it answered, and `transient` says whether a retry can pass.
+   */
+  code: 'rate_limited' | 'incomplete' | 'stored_none' | 'too_large' | 'failed';
+  /** HTTP status the Code API answered with, when it answered. */
+  status?: number;
+  transient?: boolean;
+  /** For `incomplete`: bundled files the Code API stored, and those the request carried. */
+  stored?: number;
+  sent?: number;
+}
+
+export type SkillFilePrime =
+  | { ok: true; value: PrimeSkillFilesResult }
+  | { ok: false; error: SkillFileUploadError };
+
+/**
+ * The HTTP client abandoning a request whose body passed its `maxBodyLength`, so the Code API
+ * never received it whole. axios raises it under the generic `ERR_BAD_REQUEST`, so its fixed
+ * message is what tells it apart, and its redirect transport under a code of its own.
+ */
+function isRequestBodyTooLarge(error: unknown): boolean {
+  return (
+    isAxiosError(error) &&
+    error.response == null &&
+    (error.code === 'ERR_FR_MAX_BODY_LENGTH_EXCEEDED' ||
+      (error.code === 'ERR_BAD_REQUEST' &&
+        error.message === 'Request body larger than maxBodyLength limit'))
+  );
+}
+
+/** Classifies a failed upload by what it means for a retry. */
+function describeUploadFailure(error: unknown): SkillFileUploadError {
+  if (isCodeApiRateLimitError(error)) {
+    return { code: 'rate_limited', status: 429 };
+  }
+  if (isCodeApiStoredNoneError(error)) {
+    return { code: 'stored_none' };
+  }
+  if (isRequestBodyTooLarge(error)) {
+    return { code: 'too_large' };
+  }
+  const status = isAxiosError(error) ? error.response?.status : undefined;
+  if (status == null) {
+    /* A request the Code API never answered (connection, timeout) can pass on a retry. */
+    return { code: 'failed', transient: isAxiosError(error) };
+  }
+  return { code: 'failed', status, transient: status === 408 || status === 429 || status >= 500 };
+}
+
+export interface SkillFileSelection<T> {
+  /** The files the paths name, in listing order, each once. */
+  files: T[];
+  /** Requested paths that name no bundled file or folder, as given. */
+  missing: string[];
+}
+
+/**
+ * The skill-relative paths a requested path may stand for: the path as given, then the path
+ * without a prefix that names this skill and that a model copies from tool output: the skill's
+ * directory in the code environment (`/mnt/data/skills/<skill>/`), the `skills/<skill>/`
+ * namespace of `read_file`, or `<skill>/`.
+ */
+function skillRelativeForms(requested: string, skillName: string): string[] {
+  const path = requested.startsWith('./') ? requested.slice(2) : requested;
+  const prefixes = [
+    ...Object.values(CODE_FILE_CONTEXT_ROOTS).map(
+      (root) => `${root}/${SKILL_FILE_PREFIX}${skillName}/`,
+    ),
+    `${SKILL_FILE_PREFIX}${skillName}/`,
+    `${skillName}/`,
+  ];
+  return [
+    path,
+    ...prefixes
+      .filter((prefix) => path.startsWith(prefix))
+      .map((prefix) => path.slice(prefix.length)),
+  ];
+}
+
+/**
+ * Resolves the paths an agent asked to copy against a skill's bundled files. A path names a
+ * file, or a folder whose files it selects at any depth; a trailing `/` and a leading `./` are
+ * ignored. A prefix naming the skill itself ({@link skillRelativeForms}) is dropped only when the
+ * path as given names nothing, so a skill folder that shares the skill's name still resolves.
+ * Every form must pass the check stored skill paths do, so none can leave the skill.
+ */
+export function selectSkillFiles<T extends { relativePath: string }>(
+  files: readonly T[],
+  paths: readonly string[],
+  skillName: string,
+): SkillFileSelection<T> {
+  const selected = new Set<T>();
+  const missing: string[] = [];
+  for (const requested of paths) {
+    let matches: T[] = [];
+    for (const form of skillRelativeForms(requested, skillName)) {
+      const path = form.endsWith('/') ? form.slice(0, -1) : form;
+      matches = isSafeSkillFilePath(path)
+        ? files.filter(
+            (file) => file.relativePath === path || file.relativePath.startsWith(`${path}/`),
+          )
+        : [];
+      if (matches.length > 0) {
+        break;
+      }
+    }
+    if (matches.length === 0) {
+      missing.push(requested);
+    }
+    for (const file of matches) {
+      selected.add(file);
+    }
+  }
+  return { files: files.filter((file) => selected.has(file)), missing };
+}
+
+/** File names a bundled-file summary lists before it only counts them. */
+const MAX_DESCRIBED_SKILL_FILES = 20;
+/** A folder's file names are listed only when it holds at most this many files. */
+const MAX_DESCRIBED_FOLDER_FILES = 10;
+
+/**
+ * One line naming what a skill bundles, so an agent can choose the files to copy without the
+ * whole listing in its context: every top-level folder with its file count, plus the names of
+ * top-level files and of the files in small folders other than `references/`. The names reach
+ * the model, so they pass the same file-name check a copy applies first.
+ */
+export function describeSkillFiles(files: readonly SkillFileRecord[], req: ServerRequest): string {
+  if (shouldInspectStoredSkillFileMetadata(req)) {
+    for (const file of files) {
+      assertStoredSkillFileNameAllowed(file, req);
+    }
+  }
+  const folders = new Map<string, string[]>();
+  const topLevel: string[] = [];
+  for (const { relativePath } of files) {
+    const slash = relativePath.indexOf('/');
+    if (slash < 0) {
+      topLevel.push(relativePath);
+      continue;
+    }
+    const folder = relativePath.slice(0, slash);
+    const names = folders.get(folder) ?? [];
+    names.push(relativePath.slice(slash + 1));
+    folders.set(folder, names);
+  }
+  let budget = MAX_DESCRIBED_SKILL_FILES;
+  const entries: string[] = [];
+  for (const [folder, names] of folders) {
+    const listed =
+      folder !== 'references' &&
+      names.length <= MAX_DESCRIBED_FOLDER_FILES &&
+      names.length <= budget;
+    if (listed) {
+      budget -= names.length;
+      entries.push(`${folder}/ (${names.length}: ${names.join(', ')})`);
+    } else {
+      entries.push(`${folder}/ (${names.length} ${names.length === 1 ? 'file' : 'files'})`);
+    }
+  }
+  const named = topLevel.slice(0, Math.max(budget, 0));
+  entries.push(...named);
+  if (topLevel.length > named.length) {
+    entries.push(`${topLevel.length - named.length} more top-level files`);
+  }
+  return entries.join(', ');
+}
+
+const inflightPrimes = new Map<string, Promise<SkillFilePrime>>();
 const signalIds = new WeakMap<AbortSignal, number>();
 let nextSignalId = 1;
 
@@ -396,6 +576,12 @@ async function bufferSkillFileStream(
 export async function primeSkillFiles(
   params: PrimeSkillFilesParams,
 ): Promise<PrimeSkillFilesResult | null> {
+  const prime = await primeSkillFilesOutcome(params);
+  return prime.ok ? prime.value : null;
+}
+
+/** {@link primeSkillFiles}, saying why the files could not be uploaded instead of `null`. */
+export function primeSkillFilesOutcome(params: PrimeSkillFilesParams): Promise<SkillFilePrime> {
   /* Single-flight per (skill, version): concurrent primes of the same cold
    * skill join the in-flight upload instead of double-spending the upload
    * rate budget. Skill _ids are tenant-scoped and the resulting session is
@@ -406,8 +592,18 @@ export async function primeSkillFiles(
     ? getCodeExecutionRouteKey(params.codeExecutionContext)
     : 'default';
   /* A flight may share cancellation only with callers from the same run.
-   * Cross-run sharing would let one user's Stop abort another live request. */
-  const flightKey = `${executionRouteKey}:${params.skill._id}:v:${params.skill.version}:run:${getSignalScope(params.signal)}`;
+   * Cross-run sharing would let one user's Stop abort another live request.
+   * Callers that copy different files of one skill (`copy_skill_files`)
+   * must not share a flight either, so the key names the file set. The
+   * outcome is the flight's own value, and the flight leaves the map before
+   * that outcome is delivered, so a call made once it arrived primes anew. */
+  const fileSet = createSkillContentDigest(
+    params.skillFiles
+      .map((file) => file.relativePath)
+      .sort()
+      .join('\0'),
+  );
+  const flightKey = `${executionRouteKey}:${params.skill._id}:v:${params.skill.version}:files:${fileSet}:run:${getSignalScope(params.signal)}`;
   const inflight = inflightPrimes.get(flightKey);
   if (inflight) {
     return inflight;
@@ -419,9 +615,7 @@ export async function primeSkillFiles(
   return flight;
 }
 
-async function executePrimeSkillFiles(
-  params: PrimeSkillFilesParams,
-): Promise<PrimeSkillFilesResult | null> {
+async function executePrimeSkillFiles(params: PrimeSkillFilesParams): Promise<SkillFilePrime> {
   const {
     skill,
     skillFiles,
@@ -551,7 +745,7 @@ async function executePrimeSkillFiles(
             logger.debug(
               `[primeSkillFiles] All ${refsBySession.size} session(s) active for skill "${skill.name}", reusing ${files.length} files`,
             );
-            return { storage_session_id: files[0].storage_session_id, files };
+            return { ok: true, value: { storage_session_id: files[0].storage_session_id, files } };
           }
         }
       } catch (error) {
@@ -609,7 +803,7 @@ async function executePrimeSkillFiles(
       },
     });
     if (uploaded == null) {
-      return null;
+      return { ok: false, error: { code: 'failed', transient: false } };
     }
     const { filesToUpload, result } = uploaded;
     // Exclude SKILL.md from the returned files array — it is uploaded to disk
@@ -637,7 +831,10 @@ async function executePrimeSkillFiles(
         expectedCount,
         uploadedCount: files.length,
       });
-      return null;
+      return {
+        ok: false,
+        error: { code: 'incomplete', stored: files.length, sent: expectedCount },
+      };
     }
 
     /**
@@ -692,13 +889,13 @@ async function executePrimeSkillFiles(
       }
     }
 
-    return { storage_session_id: result.storage_session_id, files };
+    return { ok: true, value: { storage_session_id: result.storage_session_id, files } };
   } catch (error) {
     if (isAbortError(error)) {
       throw error;
     }
     logger.error('[primeSkillFiles] Batch upload failed', getSafeErrorMetadata(error));
-    return null;
+    return { ok: false, error: describeUploadFailure(error) };
   }
 }
 
@@ -760,7 +957,9 @@ export interface PrimeInvokedSkillsForProfilesDeps
 
 /**
  * Extracts previously invoked skills from message history, resolves their
- * bodies from DB, and re-primes their files to the code env.
+ * bodies from DB, and re-primes their files to the code env. When skills copy
+ * their files on request ({@link copiesSkillFilesOnRequest}), only the bodies
+ * are restored: no file reaches the code environment until the agent asks.
  *
  * Returns:
  * - initialSessions: seeds Graph.sessions so ToolNode injects session_id into bash/code tools
@@ -801,10 +1000,18 @@ export async function primeInvokedSkills(
   }> = [];
   const instructionLocation =
     deps.skillInstructionLocation ?? getCodeFileLocation(deps.codeExecutionContext);
+  const copyOnRequest = copiesSkillFilesOnRequest(deps.req.config);
   for (const r of resolveResults) {
     if (r.status === 'fulfilled' && r.value) {
       assertStoredSkillBodyAllowed(r.value, deps.req);
-      skills.set(r.value.name, formatSkillInstructions(r.value, instructionLocation));
+      skills.set(
+        r.value.name,
+        formatSkillInstructions(
+          r.value,
+          instructionLocation,
+          copyOnRequest && deps.codeEnvAvailable,
+        ),
+      );
       resolvedSkills.push(r.value);
     } else if (r.status === 'rejected') {
       logger.warn('[primeInvokedSkills] Skill resolution failed:', getSafeErrorMetadata(r.reason));
@@ -817,11 +1024,12 @@ export async function primeInvokedSkills(
     contentDigest: createSkillContentDigest(skill.body),
   }));
 
-  // Phase 2: Single batch upload for ALL skills' files (shared session)
+  // Phase 2: Single batch upload for ALL skills' files (shared session).
+  // Skipped when files are copied on request: the agent copies what it needs.
   let sessions: ToolSessionMap | undefined;
   const skillsWithFiles = resolvedSkills.filter((s) => s.fileCount > 0);
 
-  if (deps.codeEnvAvailable && skillsWithFiles.length > 0) {
+  if (deps.codeEnvAvailable && !copyOnRequest && skillsWithFiles.length > 0) {
     const inspectStoredMetadata = shouldInspectStoredSkillFileMetadata(deps.req);
     const inspectStoredSkillFileContent = shouldInspectStoredSkillFileContent(deps.req);
     // Parallel file list lookups (R2 fix)

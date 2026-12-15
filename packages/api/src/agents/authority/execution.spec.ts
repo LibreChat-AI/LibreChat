@@ -784,6 +784,26 @@ describe('the tools a run loads under a grant', () => {
     expect(await decide(['skills'], 'execute_code')).toMatchObject({ decision: 'deny' });
   });
 
+  it('lets a run copy skill files into the code environment only under both skills and code execution', async () => {
+    const decide = async (allowTools: string[]) => {
+      const fixture = await executionFixture('invoke', readTool, undefined, {
+        tools: ['skills', 'execute_code', 'web_search'],
+        allowTools,
+      });
+      return createRunPolicy(fixture.execution, [{ id: 'root' }]).hook(
+        { toolName: 'copy_skill_files', toolInput: {}, executingAgentId: 'root' } as Parameters<
+          HookCallback<'PreToolUse'>
+        >[0],
+        new AbortController().signal,
+      );
+    };
+    // The catalog registers the copy only for an agent that has code execution as well.
+    expect(await decide(['skills', 'execute_code'])).toEqual({});
+    // It reads a skill's files and writes the code environment: neither item alone allows it.
+    expect(await decide(['skills'])).toMatchObject({ decision: 'deny' });
+    expect(await decide(['execute_code'])).toMatchObject({ decision: 'deny' });
+  });
+
   it('loads and calls a tool on a server the operator did not declare, once the owner listed it', async () => {
     const notes = { type: 'stdio' as const, command: 'notes', args: [] };
     const offered = ['lookup_mcp_notes', 'purge_mcp_notes', 'web_search'];

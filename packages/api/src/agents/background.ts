@@ -77,6 +77,13 @@ import {
   type PendingBackgroundCompletionControls,
 } from './backgroundCompletion';
 import {
+  CREATE_FILE_TOOL_NAME,
+  EDIT_FILE_TOOL_NAME,
+  SEARCH_WORKSPACE_TOOL_NAME,
+  COPY_SKILL_FILES_TOOL_NAME,
+  LIST_WORKSPACE_FILES_TOOL_NAME,
+} from './tools';
+import {
   SUBAGENT_POLL_GUIDANCE,
   SUBAGENT_WAKEUP_GUIDANCE,
   SUBAGENT_POLL_WAKEUP_GUIDANCE,
@@ -90,12 +97,6 @@ import {
   renderSummaryDigest,
   snapshotActivitySummary,
 } from './digest';
-import {
-  CREATE_FILE_TOOL_NAME,
-  EDIT_FILE_TOOL_NAME,
-  SEARCH_WORKSPACE_TOOL_NAME,
-  LIST_WORKSPACE_FILES_TOOL_NAME,
-} from './tools';
 import {
   resolveToolOption,
   getSelectionNames,
@@ -148,6 +149,7 @@ export const CHECK_BACKGROUND_TASK_NAME: string = Constants.CHECK_BACKGROUND_TAS
 const EXCLUDED_BACKGROUND_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   AgentConstants.READ_FILE,
   AgentConstants.SKILL_TOOL,
+  COPY_SKILL_FILES_TOOL_NAME,
   AgentConstants.TOOL_SEARCH,
   AgentConstants.PROGRAMMATIC_TOOL_CALLING,
   AgentConstants.BASH_PROGRAMMATIC_TOOL_CALLING,

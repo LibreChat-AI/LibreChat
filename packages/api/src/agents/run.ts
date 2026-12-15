@@ -162,6 +162,11 @@ import {
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
 import {
+  CREATE_FILE_TOOL_NAME,
+  EDIT_FILE_TOOL_NAME,
+  COPY_SKILL_FILES_TOOL_NAME,
+} from '~/agents/tools';
+import {
   createRunFileTools,
   eventOnlyRunFileTools,
   isRunFileSharingSupported,
@@ -180,7 +185,6 @@ import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm
 import { formatRunDateContext, splitConversationContext } from './contextUpdates';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
-import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { getOpenAIEndpointParameters } from '~/endpoints/openai/parameters';
 import { SEND_MESSAGE, sessionSendApprovalAsks } from './sessions/contract';
 import { buildAgentInitialToolSessions } from '~/agents/codeFilesSession';
@@ -4158,11 +4162,14 @@ export async function createRun({
     // into the shared code session, keeping same-run continuity for later
     // foreground code calls. Poll results carry an artifact only for code
     // tasks, so non-code polls never touch the session.
+    // `copy_skill_files` participates so the skill files it copies fold into
+    // the shared code session, the way a `skill` call's primed files do.
     codeSessionToolNames: [
       CREATE_FILE_TOOL_NAME,
       EDIT_FILE_TOOL_NAME,
       Constants.READ_FILE,
       CHECK_BACKGROUND_TASK_NAME,
+      COPY_SKILL_FILES_TOOL_NAME,
     ],
     // Derive the Langfuse trace id deterministically from runId so message
     // feedback can be scored against the trace without a lookup (see the

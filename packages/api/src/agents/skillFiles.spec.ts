@@ -12,15 +12,27 @@ jest.mock('./run', () => ({
   extractInvokedSkillsFromPayload: (...args: unknown[]) => mockExtract(...args),
 }));
 
+import FormData from 'form-data';
 import { Readable } from 'stream';
 import { Types } from 'mongoose';
+import axios, { AxiosError } from 'axios';
+import { createServer } from 'node:http';
 import { logger } from '@librechat/data-schemas';
+import type { AddressInfo } from 'node:net';
 import type {
   PrimeInvokedSkillsDeps,
   PrimeInvokedSkillsForProfilesDeps,
   PrimeSkillFilesParams,
 } from './skillFiles';
-import { primeInvokedSkills, primeInvokedSkillsForProfiles, primeSkillFiles } from './skillFiles';
+import {
+  primeSkillFiles,
+  selectSkillFiles,
+  describeSkillFiles,
+  primeInvokedSkills,
+  primeSkillFilesOutcome,
+  primeInvokedSkillsForProfiles,
+} from './skillFiles';
+import { createCodeApiStoredNoneError } from '~/files/code/errors';
 import { createSkillContentDigest } from './compatibility';
 import { buildSkillPrimeMessage } from './skills';
 import { createCodeApiUploadRegistry } from '~/utils';
@@ -2070,5 +2082,392 @@ describe('primeSkillFiles — upload rate-limit resilience', () => {
     }
     const results = await Promise.all(primes);
     expect(results.every((r) => r !== null)).toBe(true);
+  });
+});
+
+describe('skill files copied on request', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockExtract.mockReturnValue(new Set(['brand-guidelines']));
+  });
+
+  function fileRecord(relativePath: string) {
+    return {
+      relativePath,
+      filename: relativePath.slice(relativePath.lastIndexOf('/') + 1),
+      filepath: `/storage/brand-guidelines/${relativePath}`,
+      source: 's3',
+      bytes: 16,
+    };
+  }
+
+  const onRequest = { endpoints: { agents: { skills: { codeEnvFiles: 'onRequest' } } } } as never;
+  const plainReq = { user: { id: 'user-1' } } as unknown as PrimeSkillFilesParams['req'];
+  const references = Array.from({ length: 210 }, (_, i) => `references/kb/page-${i}.md`);
+
+  it('selects a file, or every file under a folder at any depth, and reports what names nothing', () => {
+    const files = [
+      'assets/fonts/inter.ttf',
+      'assets/logo.png',
+      'references/guide.md',
+      'scripts/build.py',
+      'scripts/lib/util.py',
+      'scriptsx/run.py',
+      'README.md',
+    ].map(fileRecord);
+    const select = (paths: string[]) => {
+      const selection = selectSkillFiles(files, paths, 'brand-guidelines');
+      return {
+        paths: selection.files.map((file) => file.relativePath),
+        missing: selection.missing,
+      };
+    };
+
+    expect(select(['scripts/build.py'])).toEqual({ paths: ['scripts/build.py'], missing: [] });
+    expect(select(['scripts'])).toEqual({
+      paths: ['scripts/build.py', 'scripts/lib/util.py'],
+      missing: [],
+    });
+    expect(select(['scripts/', './assets/fonts', 'scripts/build.py'])).toEqual({
+      paths: ['assets/fonts/inter.ttf', 'scripts/build.py', 'scripts/lib/util.py'],
+      missing: [],
+    });
+    expect(select(['README.md', 'scripts/missing.py'])).toEqual({
+      paths: ['README.md'],
+      missing: ['scripts/missing.py'],
+    });
+    const outside = [
+      '../brand/secret.md',
+      '/etc/passwd',
+      'scripts/../references',
+      '',
+      '.',
+      'script',
+    ];
+    expect(select(outside)).toEqual({ paths: [], missing: outside });
+  });
+
+  it('accepts a path prefixed with the skill itself, but only when the path as given names nothing', () => {
+    const files = ['brand-guidelines/intro.md', 'scripts/build.py', 'assets/logo.png'].map(
+      fileRecord,
+    );
+    const select = (paths: string[]) => {
+      const selection = selectSkillFiles(files, paths, 'brand-guidelines');
+      return {
+        paths: selection.files.map((file) => file.relativePath),
+        missing: selection.missing,
+      };
+    };
+
+    expect(
+      select([
+        '/mnt/data/skills/brand-guidelines/scripts/build.py',
+        'skills/brand-guidelines/assets/',
+        '$LIBRECHAT_CODE_DATA_DIR/skills/brand-guidelines/assets/logo.png',
+        'brand-guidelines/scripts',
+      ]),
+    ).toEqual({ paths: ['scripts/build.py', 'assets/logo.png'], missing: [] });
+    /* The skill's own folder of that name still resolves as written. */
+    expect(select(['brand-guidelines/intro.md'])).toEqual({
+      paths: ['brand-guidelines/intro.md'],
+      missing: [],
+    });
+    const otherSkill = ['/mnt/data/skills/other/scripts/build.py', 'skills/other/assets/'];
+    expect(select(otherSkill)).toEqual({ paths: [], missing: otherSkill });
+  });
+
+  it('says why an upload failed, while primeSkillFiles still returns null', async () => {
+    const http = (status: number) =>
+      Object.assign(new Error('Request failed'), {
+        isAxiosError: true,
+        response: { status, headers: {} },
+      });
+    const outcome = (batchUploadCodeEnvFiles: jest.Mock) =>
+      primeSkillFilesOutcome(
+        makeSkillFilesDeps({
+          skillFiles: [fileRecord('scripts/build.py')],
+          batchUploadCodeEnvFiles,
+        }),
+      );
+
+    expect(await outcome(jest.fn().mockRejectedValue(http(429)))).toEqual({
+      ok: false,
+      error: { code: 'rate_limited', status: 429 },
+    });
+    expect(await outcome(jest.fn().mockRejectedValue(http(503)))).toEqual({
+      ok: false,
+      error: { code: 'failed', status: 503, transient: true },
+    });
+    expect(await outcome(jest.fn().mockRejectedValue(http(413)))).toEqual({
+      ok: false,
+      error: { code: 'failed', status: 413, transient: false },
+    });
+    expect(
+      await outcome(jest.fn().mockResolvedValue({ storage_session_id: 'session-x', files: [] })),
+    ).toEqual({ ok: false, error: { code: 'incomplete', stored: 0, sent: 1 } });
+    expect(
+      await outcome(
+        jest
+          .fn()
+          .mockRejectedValue(createCodeApiStoredNoneError('All files in batch upload failed')),
+      ),
+    ).toEqual({ ok: false, error: { code: 'stored_none' } });
+    /* Only the error's identity says the request was answered, never its text. */
+    expect(
+      await outcome(jest.fn().mockRejectedValue(new Error('All files in batch upload failed'))),
+    ).toEqual({ ok: false, error: { code: 'failed', transient: false } });
+    expect(
+      await outcome(
+        jest
+          .fn()
+          .mockRejectedValue(
+            new AxiosError('Request body larger than maxBodyLength limit', 'ERR_BAD_REQUEST'),
+          ),
+      ),
+    ).toEqual({ ok: false, error: { code: 'too_large' } });
+    expect(
+      await outcome(
+        jest
+          .fn()
+          .mockRejectedValue(
+            new AxiosError(
+              'Request body larger than maxBodyLength limit',
+              'ERR_FR_MAX_BODY_LENGTH_EXCEEDED',
+            ),
+          ),
+      ),
+    ).toEqual({ ok: false, error: { code: 'too_large' } });
+    expect(
+      await primeSkillFiles(
+        makeSkillFilesDeps({
+          skillFiles: [fileRecord('scripts/build.py')],
+          batchUploadCodeEnvFiles: jest.fn().mockRejectedValue(http(503)),
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it('reads axios refusing an oversized request body as too large, not as a call to retry', async () => {
+    const server = createServer((request, response) => {
+      request.resume();
+      request.on('end', () => response.writeHead(200).end('{}'));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/upload/batch`;
+    const request = axios.create({ proxy: false });
+    try {
+      const prime = await primeSkillFilesOutcome(
+        makeSkillFilesDeps({
+          skillFiles: [fileRecord('scripts/build.py')],
+          getStrategyFunctions: jest.fn().mockReturnValue({
+            getDownloadStream: jest.fn(async () => Readable.from(Buffer.alloc(4096, 'x'))),
+          }),
+          batchUploadCodeEnvFiles: jest.fn(async ({ files }) => {
+            const form = new FormData();
+            for (const file of files) {
+              form.append('file', file.stream, { filename: file.filename });
+            }
+            await request.post(url, form, { headers: form.getHeaders(), maxBodyLength: 1024 });
+            return { storage_session_id: 'session-x', files: [] };
+          }),
+        }),
+      );
+
+      expect(prime).toEqual({ ok: false, error: { code: 'too_large' } });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('lets identical copies in flight share one upload, but never a finished outcome', async () => {
+    let failUpload!: (error: unknown) => void;
+    const batchUploadCodeEnvFiles = jest
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            failUpload = reject;
+          }),
+      )
+      .mockResolvedValue({
+        storage_session_id: 'session-retried',
+        files: [{ fileId: 'file-retried', filename: 'skills/brand-guidelines/scripts/build.py' }],
+      });
+    const copy = () =>
+      primeSkillFilesOutcome(
+        makeSkillFilesDeps({
+          skillFiles: [fileRecord('scripts/build.py')],
+          getStrategyFunctions: jest.fn().mockReturnValue({
+            getDownloadStream: jest.fn(async () => Readable.from(Buffer.from('print(1)'))),
+          }),
+          batchUploadCodeEnvFiles,
+        }),
+      );
+
+    const first = copy();
+    const second = copy();
+    for (let tick = 0; tick < 100 && batchUploadCodeEnvFiles.mock.calls.length === 0; tick++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    failUpload(
+      Object.assign(new Error('Request failed'), {
+        isAxiosError: true,
+        response: { status: 503, headers: {} },
+      }),
+    );
+    const failure = { ok: false, error: { code: 'failed', status: 503, transient: true } };
+
+    expect(await first).toEqual(failure);
+    expect(await second).toEqual(failure);
+    expect(batchUploadCodeEnvFiles).toHaveBeenCalledTimes(1);
+
+    const third = await copy();
+
+    expect(batchUploadCodeEnvFiles).toHaveBeenCalledTimes(2);
+    expect(third).toEqual({
+      ok: true,
+      value: {
+        storage_session_id: 'session-retried',
+        files: [expect.objectContaining({ id: 'file-retried' })],
+      },
+    });
+  });
+
+  it('summarizes a bundle in one line: folders with counts, names outside references/', () => {
+    const files = [
+      ...references,
+      ...Array.from({ length: 81 }, (_, i) => `canvas-fonts/font-${i}.ttf`),
+      'scripts/extract.py',
+      'scripts/lib/util.py',
+      'assets/logo.png',
+      'FORMS.md',
+      'REFERENCE.md',
+    ].map(fileRecord);
+
+    expect(describeSkillFiles(files, plainReq)).toBe(
+      'references/ (210 files), canvas-fonts/ (81 files), scripts/ (2: extract.py, lib/util.py), assets/ (1: logo.png), FORMS.md, REFERENCE.md',
+    );
+    const notes = Array.from({ length: 25 }, (_, i) => `note-${i}.md`);
+    expect(describeSkillFiles(notes.map(fileRecord), plainReq)).toBe(
+      `${notes.slice(0, 20).join(', ')}, 5 more top-level files`,
+    );
+  });
+
+  it('applies the file-name policy before a summary names a file', () => {
+    const req = {
+      user: { id: 'user-1' },
+      config: {
+        filters: { files: { pii: { fields: ['name'], starterPatterns: ['sk_prefix'] } } },
+      },
+    } as unknown as PrimeSkillFilesParams['req'];
+
+    expect(() => describeSkillFiles([fileRecord('references/sk-private-name.md')], req)).toThrow(
+      expect.objectContaining({ code: 'content_filter_block' }),
+    );
+  });
+
+  it('restores skill bodies from history without listing or uploading any file', async () => {
+    const listSkillFiles = jest.fn().mockResolvedValue(references.map(fileRecord));
+    const batchUploadCodeEnvFiles = jest.fn();
+    const deps = makeDeps({
+      listSkillFiles,
+      batchUploadCodeEnvFiles,
+      getSkillByName: jest.fn().mockResolvedValue({
+        _id: SKILL_ID,
+        name: 'brand-guidelines',
+        body: 'skill body',
+        version: SKILL_VERSION,
+        fileCount: references.length,
+      }),
+    });
+    deps.req.config = onRequest;
+
+    const result = await primeInvokedSkills(deps);
+
+    expect(listSkillFiles).not.toHaveBeenCalled();
+    expect(batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+    expect(result.initialSessions).toBeUndefined();
+    expect(result.skills?.get('brand-guidelines')).toBe(
+      buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }, 'sandbox', true)
+        .content,
+    );
+    expect(result.skills?.get('brand-guidelines')).toContain('copy it with copy_skill_files');
+  });
+
+  it('uploads nothing on any Code API deployment when history re-primes a large reference-only skill', async () => {
+    const batchUploadCodeEnvFiles = jest.fn();
+    const {
+      codeEnvAvailable: _codeEnvAvailable,
+      codeExecutionContext: _codeExecutionContext,
+      ...baseDeps
+    } = makeDeps({
+      listSkillFiles: jest.fn().mockResolvedValue(references.map(fileRecord)),
+      batchUploadCodeEnvFiles,
+    });
+    baseDeps.req.config = onRequest;
+
+    const result = await primeInvokedSkillsForProfiles({
+      ...baseDeps,
+      executionProfiles: [
+        {
+          codeExecutionContext: {
+            baseUrl: 'https://code.example.com/v1',
+            codeSessionKey: 'execute_code',
+            executionProfile: 'default',
+            statefulSessions: false,
+          },
+          codeSessionKeys: ['execute_code'],
+        },
+      ],
+    });
+
+    expect(batchUploadCodeEnvFiles).not.toHaveBeenCalled();
+    expect(result.initialSessions).toBeUndefined();
+    expect(result.skills?.get('brand-guidelines')).toContain('copy it with copy_skill_files');
+  });
+
+  it('keeps the standard skill instructions when the agent has no code execution', async () => {
+    const deps = makeDeps({ codeEnvAvailable: false });
+    deps.req.config = onRequest;
+
+    const result = await primeInvokedSkills(deps);
+
+    expect(result.skills?.get('brand-guidelines')).toBe(
+      buildSkillPrimeMessage({ name: 'brand-guidelines', body: 'skill body' }).content,
+    );
+  });
+
+  it('uploads concurrent copies of different files of one skill separately', async () => {
+    const batchUploadCodeEnvFiles = jest.fn(
+      async ({ files }: { files: Array<{ filename: string }> }) => ({
+        storage_session_id: `session-${files.length}`,
+        files: files.map((file, index) => ({ fileId: `file-${index}`, filename: file.filename })),
+      }),
+    );
+    /* Calls of one run share its signal, which is what lets primes share a flight. */
+    const runSignal = new AbortController().signal;
+    const copyFiles = (paths: string[]) =>
+      primeSkillFiles(
+        makeSkillFilesDeps({
+          skillFiles: paths.map(fileRecord),
+          batchUploadCodeEnvFiles,
+          signal: runSignal,
+        }),
+      );
+
+    const [scripts, assets] = await Promise.all([
+      copyFiles(['scripts/build.py']),
+      copyFiles(['assets/logo.png', 'assets/template.docx']),
+    ]);
+
+    expect(batchUploadCodeEnvFiles).toHaveBeenCalledTimes(2);
+    expect(scripts?.files.map((file) => file.name)).toEqual([
+      'skills/brand-guidelines/scripts/build.py',
+    ]);
+    expect(assets?.files.map((file) => file.name)).toEqual([
+      'skills/brand-guidelines/assets/logo.png',
+      'skills/brand-guidelines/assets/template.docx',
+    ]);
   });
 });

@@ -3345,6 +3345,12 @@ export const agentsEndpointSchema = baseEndpointSchema
       skills: z
         .object({
           maxCatalogSkills: z.number().int().min(1).max(100).optional(),
+          /** When a skill's bundled files reach the code environment. `all` (the default)
+           *  copies every bundled file whenever the skill loads, and again on later turns.
+           *  `onRequest` copies none when a skill loads: the agent copies the files its code
+           *  needs with the `copy_skill_files` tool, which returns their paths. `read_file`
+           *  reads every bundled file from skill storage either way. */
+          codeEnvFiles: z.enum(['all', 'onRequest']).optional(),
         })
         .optional(),
       managementApi: managementApiSchema.optional(),
@@ -7555,6 +7561,9 @@ export enum Constants {
   SUBAGENT = 'subagent',
   /** Poll tool for retrieving the status/result of a backgrounded tool call. */
   CHECK_BACKGROUND_TASK = 'check_background_task',
+  /** Host tool that copies chosen bundled skill files into the code environment, offered
+   *  when `endpoints.agents.skills.codeEnvFiles` is `onRequest`. */
+  COPY_SKILL_FILES = 'copy_skill_files',
   /**
    * `finish_reason` stamped on an assistant message whose turn ended because the
    * agent exhausted its per-turn graph step budget (`recursionLimit`) rather than

@@ -4168,6 +4168,58 @@ describe('initializeAgent — execute_code capability expansion', () => {
     jest.clearAllMocks();
   });
 
+  it.each([
+    ['onRequest', true],
+    ['all', false],
+    [undefined, false],
+  ] as const)(
+    'registers copy_skill_files for a skills agent with code execution only when codeEnvFiles is %s → %s',
+    async (codeEnvFiles, registered) => {
+      const { agent, req, res, loadTools, db } = createMocks();
+      agent.tools = ['execute_code'];
+      req.config = {
+        endpoints: { agents: { skills: { codeEnvFiles } } },
+      } as NonNullable<typeof req.config>;
+      const { Types } = await import('mongoose');
+      const skillId = new Types.ObjectId();
+      const author = {
+        toString: () => req.user?.id,
+      } as unknown as import('mongoose').Types.ObjectId;
+
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+          codeEnvAvailable: true,
+          accessibleSkillIds: [skillId],
+        },
+        {
+          ...db,
+          listSkillsByAccess: jest.fn().mockResolvedValue({
+            skills: [{ _id: skillId, name: 'pdf', description: 'Fill PDF forms.', author }],
+            has_more: false,
+            after: null,
+          }),
+        },
+      );
+
+      const names = (result.toolDefinitions ?? []).map((d) => d.name);
+      expect(names).toEqual(expect.arrayContaining(['skill', 'read_file', 'bash_tool']));
+      expect(names.includes('copy_skill_files')).toBe(registered);
+      expect(result.skillFilesOnRequest === true).toBe(registered);
+      expect(
+        result.toolDefinitions
+          ?.find((d) => d.name === 'read_file')
+          ?.description?.includes('until copy_skill_files copies them'),
+      ).toBe(registered);
+    },
+  );
+
   it('expands execute_code into bash_tool + read_file when codeEnvAvailable=true', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.tools = ['execute_code'];

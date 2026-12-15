@@ -31,6 +31,7 @@ import {
   buildAttachedWorkspaceBashDescription,
 } from '~/code/command';
 import { TOOL_SELECTION_WILDCARD, resolveToolOption } from './selection';
+import { CODE_UPLOAD_BATCH_MAX_FILES } from '~/files/code/batch';
 import { isWorktreeLifecycleTool } from '~/code/worktree-tools';
 import { toolkitExpansion } from '~/tools/toolkits/mapping';
 import { normalizeAgentToolKeys } from '~/mcp/utils';
@@ -41,6 +42,8 @@ import { isDeferrableToolName } from './deferral';
 
 export const CREATE_FILE_TOOL_NAME = 'create_file';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
+/** Copies chosen bundled skill files into the code environment when skills copy on request. */
+export const COPY_SKILL_FILES_TOOL_NAME: string = Constants.COPY_SKILL_FILES;
 export const SEARCH_WORKSPACE_TOOL_NAME = 'search_workspace';
 export const LIST_WORKSPACE_FILES_TOOL_NAME = 'list_workspace_files';
 export function workspaceFileOperation(name: string): CodeWorkspaceOperation | undefined {
@@ -178,6 +181,8 @@ export interface BuildHistoricalToolNamesConfig {
   skillsAvailable?: boolean;
   skillFileAccessAvailable?: boolean;
   skillAuthoringAvailable?: boolean;
+  /** Skills copy bundled files on request, so `copy_skill_files` is offered. */
+  skillFileCopyAvailable?: boolean;
   deferredToolsAvailable?: boolean;
   programmaticToolsAvailable?: boolean;
   backgroundToolsAvailable?: boolean;
@@ -202,6 +207,31 @@ export interface SkillToolAvailabilityConfig {
  */
 export function isSkillToolAvailable(config: SkillToolAvailabilityConfig): boolean {
   return config.modelInvocableSkillsAvailable === true || config.skillAuthoringAvailable === true;
+}
+
+export interface SkillFileCopyAvailabilityConfig {
+  /** True when skills copy their bundled files on request (`codeEnvFiles: onRequest`). */
+  skillFilesOnRequest?: boolean;
+  /** True when the agent has code execution. */
+  codeExecutionAvailable?: boolean;
+  /** True when at least one active skill resolved for the run. */
+  activeSkillsAvailable?: boolean;
+  /** True when the model may create or edit skill files during the run. */
+  skillAuthoringAvailable?: boolean;
+}
+
+/**
+ * Single rule for whether `copy_skill_files` reaches the model, shared by live registration
+ * (`injectSkillCatalog`), the lazy-history prediction below and the tool's handler, so none of
+ * them can disagree about which runs have it: files copied on request, code execution, and a
+ * skill catalog that registers its tools (an active skill, or skill authoring).
+ */
+export function isSkillFileCopyAvailable(config: SkillFileCopyAvailabilityConfig): boolean {
+  return (
+    config.skillFilesOnRequest === true &&
+    config.codeExecutionAvailable === true &&
+    (config.activeSkillsAvailable === true || config.skillAuthoringAvailable === true)
+  );
 }
 
 /** Configured entries that expand into other definitions and are never bound themselves. */
@@ -275,6 +305,9 @@ export function buildHistoricalToolNames(config: BuildHistoricalToolNamesConfig)
   }
   if (config.skillAuthoringAvailable === true) {
     register(AgentCapabilities.skills, ['read_file', CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME]);
+  }
+  if (config.skillFileCopyAvailable === true) {
+    register(AgentCapabilities.skills, [COPY_SKILL_FILES_TOOL_NAME]);
   }
 
   const options = normalizedOptions;
@@ -522,6 +555,11 @@ export interface RegisterCodeExecutionToolsParams {
    */
   includeSkillFileInstructions?: boolean;
   /**
+   * When `true` with skill-file instructions, `read_file` adds that bundled
+   * skill files reach the code environment only through `copy_skill_files`.
+   */
+  skillFilesOnRequest?: boolean;
+  /**
    * When `true`, `read_file` advertises the explicit `workspace/` namespace
    * backed by the selected attached worker, including bounded line pagination.
    */
@@ -733,6 +771,58 @@ const ATTACHED_SKILL_COMMAND_READ_FILE_DEF = createAttachedWorkspaceReadFileDef(
 const ATTACHED_SKILL_ONLY_READ_FILE_DEF: LCTool = Object.freeze({
   ...READ_FILE_DEF,
   description: `${SKILL_READ_FILE_DESCRIPTION}\n\n${ATTACHED_WORKSPACE_SKILL_FILE_INSTRUCTIONS}`,
+}) as LCTool;
+
+/** Added to a skill-aware `read_file` when bundled files reach the code environment on request. */
+const SKILL_FILES_ON_REQUEST_INSTRUCTIONS = `Bundled skill files stay in skill storage and are not in the code environment until ${COPY_SKILL_FILES_TOOL_NAME} copies them. Read them here; copy only the ones bash or code must open.`;
+
+function withSkillFilesOnRequest(def: LCTool): LCTool {
+  return Object.freeze({
+    ...def,
+    description: `${def.description}\n\n${SKILL_FILES_ON_REQUEST_INSTRUCTIONS}`,
+  }) as LCTool;
+}
+
+/** Most paths one `copy_skill_files` call may name; a folder path covers every file under it. */
+export const MAX_SKILL_FILE_COPY_PATHS = 100;
+
+/**
+ * Most files one `copy_skill_files` call may copy. A copy is one `/upload/batch` request carrying
+ * the files and the skill's `SKILL.md`, so it stays within the batch size LibreChat plans every
+ * Code API upload around ({@link CODE_UPLOAD_BATCH_MAX_FILES}, half the API's own per-request cap).
+ */
+export const MAX_SKILL_FILES_PER_COPY: number = CODE_UPLOAD_BATCH_MAX_FILES - 1;
+
+const COPY_SKILL_FILES_DESCRIPTION = `Copy bundled files of a skill from skill storage into the code environment, so bash and code can open them. Returns the absolute path of each copied file.
+
+- Paths are relative to the skill, as SKILL.md names them (for example "scripts/build.py"). A folder path, such as "assets/", copies every file under it.
+- One call copies at most ${MAX_SKILL_FILES_PER_COPY} files; when a folder holds more, name the files code needs.
+- Copy only the files bash or code will open. Read files you only need to read with read_file.
+- In a later turn, copy files again before code uses them.`;
+
+/** Registered beside the skill tool when bundled files reach the code environment on request. */
+export const COPY_SKILL_FILES_TOOL_DEFINITION: LCTool = Object.freeze({
+  name: COPY_SKILL_FILES_TOOL_NAME,
+  toolType: 'builtin',
+  description: COPY_SKILL_FILES_DESCRIPTION,
+  parameters: Object.freeze({
+    type: 'object',
+    properties: {
+      skillName: {
+        type: 'string',
+        description: 'Name of the skill whose bundled files to copy.',
+      },
+      paths: {
+        type: 'array',
+        maxItems: MAX_SKILL_FILE_COPY_PATHS,
+        items: { type: 'string' },
+        description:
+          'Files or folders inside the skill, relative to it, such as "scripts/build.py" or "assets/".',
+      },
+    },
+    required: ['skillName', 'paths'],
+  }) as LCTool['parameters'],
+  responseFormat: 'content_and_artifact' as LCTool['responseFormat'],
 }) as LCTool;
 
 /**
@@ -1154,6 +1244,7 @@ const FILE_TOOL_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
     ATTACHED_SKILL_EDIT_FILE_DEF,
     SEARCH_WORKSPACE_TOOL_DEF,
     LIST_WORKSPACE_FILES_TOOL_DEF,
+    COPY_SKILL_FILES_TOOL_DEFINITION,
   ].reduce((names, def) => {
     const keys = names.get(def.name) ?? new Set<string>(['workspace']);
     Object.keys(def.parameters?.properties ?? {}).forEach((key) => keys.add(key));
@@ -1355,6 +1446,7 @@ export function registerCodeExecutionTools(
     toolDefinitions,
     includeBash,
     includeSkillFileInstructions = true,
+    skillFilesOnRequest = false,
     workspaceTools = false,
     workspaceOperations,
     workspaceCommandTimeoutMaxMs,
@@ -1373,17 +1465,23 @@ export function registerCodeExecutionTools(
   const candidates: LCTool[] = [];
   const bashAvailable = includeBash && supportsWorkspaceOperation('execute_command');
   const attachedCommands = workspaceTools && bashAvailable;
+  let readFileDef: LCTool | undefined;
   if (!workspaceTools || supportsWorkspaceOperation('read_file')) {
-    candidates.push(
-      buildReadFileDef(
-        includeSkillFileInstructions,
-        workspaceTools,
-        workspaceReadFileDefaultLines,
-        attachedCommands,
-      ),
+    readFileDef = buildReadFileDef(
+      includeSkillFileInstructions,
+      workspaceTools,
+      workspaceReadFileDefaultLines,
+      attachedCommands,
     );
   } else if (includeSkillFileInstructions) {
-    candidates.push(attachedCommands ? ATTACHED_SKILL_ONLY_READ_FILE_DEF : READ_FILE_DEF);
+    readFileDef = attachedCommands ? ATTACHED_SKILL_ONLY_READ_FILE_DEF : READ_FILE_DEF;
+  }
+  if (readFileDef != null) {
+    candidates.push(
+      skillFilesOnRequest && includeSkillFileInstructions
+        ? withSkillFilesOnRequest(readFileDef)
+        : readFileDef,
+    );
   }
   if (bashAvailable) {
     candidates.push(

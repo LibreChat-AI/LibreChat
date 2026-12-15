@@ -279,6 +279,7 @@ describe('isDeferrableToolName', () => {
   it('excludes the tools that find, orchestrate, or are invoked from instructions', () => {
     expect(isDeferrableToolName(ToolSearchToolDefinition.name)).toBe(false);
     expect(isDeferrableToolName(SkillToolDefinition.name)).toBe(false);
+    expect(isDeferrableToolName('copy_skill_files')).toBe(false);
     expect(isDeferrableToolName(CHECK_BACKGROUND_TASK_NAME)).toBe(false);
     expect(isDeferrableToolName('web_search')).toBe(true);
   });

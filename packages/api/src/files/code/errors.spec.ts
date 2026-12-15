@@ -1,4 +1,21 @@
-import { isMissingSandboxPathError } from './errors';
+import {
+  isCodeApiStoredNoneError,
+  isMissingSandboxPathError,
+  createCodeApiStoredNoneError,
+} from './errors';
+
+describe('createCodeApiStoredNoneError', () => {
+  it('marks an answered upload that stored nothing, and nothing else', () => {
+    const error = createCodeApiStoredNoneError('All files in batch upload failed');
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.message).toBe('All files in batch upload failed');
+    expect(isCodeApiStoredNoneError(error)).toBe(true);
+    expect(isCodeApiStoredNoneError(new Error('All files in batch upload failed'))).toBe(false);
+    expect(isCodeApiStoredNoneError({ code: 'CODE_API_RATE_LIMITED' })).toBe(false);
+    expect(isCodeApiStoredNoneError(undefined)).toBe(false);
+  });
+});
 
 describe('isMissingSandboxPathError', () => {
   it('recognizes the shell and runtime spellings of an absent path', () => {

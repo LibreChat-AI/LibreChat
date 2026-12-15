@@ -40,14 +40,15 @@ const DEFERRAL_SELECTION_LABEL = '[deferral] Model spec deferLoading';
  * Tools that must stay bound. `tool_search` is how deferred tools are found;
  * the programmatic bash tool and the background poll tool orchestrate other
  * calls; the skill catalog in the instructions tells the model to call `skill`
- * directly; `ask_user_question` runs as an in-graph instance, never as a
- * definition.
+ * directly, and skill instructions tell it to call `copy_skill_files`;
+ * `ask_user_question` runs as an in-graph instance, never as a definition.
  */
 const NON_DEFERRABLE_TOOL_NAMES: ReadonlySet<string> = new Set([
   ToolSearchToolDefinition.name,
   BashProgrammaticToolCallingDefinition.name,
   `${Constants.CHECK_BACKGROUND_TASK}`,
   SkillToolDefinition.name,
+  `${Constants.COPY_SKILL_FILES}`,
   /** The tool shares the capability's name; importing the tool module here would cycle. */
   AgentCapabilities.ask_user_question,
 ]);

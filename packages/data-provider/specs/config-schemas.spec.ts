@@ -617,6 +617,14 @@ describe('agentsEndpointSchema', () => {
     expect(agentsEndpointSchema.safeParse({ codeApiMaxRetryWaitMs: 300_001 }).success).toBe(false);
   });
 
+  it('parses when skill files reach the code environment, unset by default', () => {
+    const parse = (skills: unknown) => agentsEndpointSchema.safeParse({ skills });
+    expect(parse({}).data?.skills?.codeEnvFiles).toBeUndefined();
+    expect(parse({ codeEnvFiles: 'all' }).data?.skills?.codeEnvFiles).toBe('all');
+    expect(parse({ codeEnvFiles: 'onRequest' }).data?.skills?.codeEnvFiles).toBe('onRequest');
+    expect(parse({ codeEnvFiles: 'never' }).success).toBe(false);
+  });
+
   describe('avatarRefresh', () => {
     const parse = (avatarRefresh: unknown) => agentsEndpointSchema.safeParse({ avatarRefresh });
 
