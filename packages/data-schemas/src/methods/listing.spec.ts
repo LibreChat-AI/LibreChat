@@ -133,6 +133,29 @@ describe('syncListingVisibility', () => {
     });
   });
 
+  it('keeps a listing below tenant while a revocation is under way, even if it stops part way', async () => {
+    await inTenant('t1', async () => {
+      const id = await createListing('fenced');
+      await grant(id, PrincipalType.PUBLIC);
+      expect(await listings.syncListingVisibility(id)).toBe('tenant');
+
+      /** The revocation narrows first; a recompute that still reads the PUBLIC row runs meanwhile. */
+      await listings.lowerListingVisibility(id);
+      expect(await listings.syncListingVisibility(id)).toBe('shared');
+      /** The grant goes, and the revocation stops before its own recompute. */
+      await acl.deleteAclEntries({
+        resourceType: ResourceType.LISTING,
+        resourceId: id,
+        principalType: PrincipalType.PUBLIC,
+      });
+      expect((await Listing.findById(id).lean())?.visibility).toBe('shared');
+
+      /** The next recompute finds no PUBLIC row and lifts the fence. */
+      expect(await listings.syncListingVisibility(id)).toBe('private');
+      expect((await Listing.findById(id).lean())?.visibilityFencedAt).toBeUndefined();
+    });
+  });
+
   it('never counts an expiring PUBLIC row as visible to the whole tenant', async () => {
     await inTenant('t1', async () => {
       const id = await createListing('expiring');

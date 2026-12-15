@@ -46,6 +46,12 @@ export function deriveListingVisibility(
 
 /** Default for `marketplace.visibilitySyncAttempts`: recomputes racing one listing before giving up. */
 export const VISIBILITY_SYNC_ATTEMPTS = 5;
+/**
+ * How long a revocation's fence holds a listing below `tenant`. It only has to outlast one
+ * permission update (the ACL write and its recompute); after a stop part way it lapses, and by
+ * then the revoked grant is gone, so the next recompute reads the truth.
+ */
+const VISIBILITY_FENCE_MS = 60_000;
 
 /** Default for `marketplace.publish.versionAttempts`: number allocations racing one listing before giving up. */
 export const VERSION_ATTEMPTS = 5;
@@ -270,9 +276,9 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     for (let attempt = 0; attempt < Math.max(1, attempts); attempt++) {
       /** Both reads come from the primary: a lagging secondary would hand back the rows a just
        *  committed grant change replaced, under a revision that has not moved yet. */
-      const current = await Listing.findById(listingId, { visibilityRev: 1 })
+      const current = await Listing.findById(listingId, { visibilityRev: 1, visibilityFencedAt: 1 })
         .read('primary')
-        .lean<{ visibilityRev?: number }>();
+        .lean<{ visibilityRev?: number; visibilityFencedAt?: Date }>();
       if (!current) {
         return null;
       }
@@ -287,11 +293,23 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       )
         .read('primary')
         .lean<Array<Pick<IAclEntry, 'principalType' | 'expiredAt'>>>();
-      const visibility = deriveListingVisibility(rows);
+      const derived = deriveListingVisibility(rows);
+      /**
+       * A revocation under way holds the listing below `tenant`: rows read before its PUBLIC grant
+       * goes must not reopen it. Rows without the grant lift the fence; that is the revocation's
+       * own recompute once the grant is gone.
+       */
+      const fenced =
+        current.visibilityFencedAt != null &&
+        Date.now() - current.visibilityFencedAt.getTime() < VISIBILITY_FENCE_MS;
+      const visibility = derived === 'tenant' && fenced ? 'shared' : derived;
       const revFilter = rev === 0 ? { $in: [0, null] } : rev;
       const result = await Listing.updateOne(
         { _id: listingId, visibilityRev: revFilter },
-        { $set: { visibility, visibilityRev: rev + 1 } },
+        {
+          $set: { visibility, visibilityRev: rev + 1 },
+          ...(derived !== 'tenant' && { $unset: { visibilityFencedAt: 1 } }),
+        },
       );
       if (result.matchedCount > 0) {
         return visibility;
@@ -310,9 +328,14 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       return;
     }
     const Listing = mongoose.models.Listing as Model<IListing>;
+    /** The fence is set whatever the visibility now, so a recompute already in flight cannot widen it. */
+    await Listing.updateOne(
+      { _id: new Types.ObjectId(id.toString()) },
+      { $set: { visibilityFencedAt: new Date() }, $inc: { visibilityRev: 1 } },
+    );
     await Listing.updateOne(
       { _id: new Types.ObjectId(id.toString()), visibility: 'tenant' },
-      { $set: { visibility: 'shared' }, $inc: { visibilityRev: 1 } },
+      { $set: { visibility: 'shared' } },
     );
   }
 

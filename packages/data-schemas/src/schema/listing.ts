@@ -44,6 +44,8 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
     visibility: { type: String, enum: LISTING_VISIBILITIES, default: 'private', required: true },
     /** Bumped by every visibility write, so a recompute that read older ACL rows cannot land. */
     visibilityRev: { type: Number, default: 0 },
+    /** Set while a write that may revoke the PUBLIC grant is under way; see `lowerListingVisibility`. */
+    visibilityFencedAt: { type: Date },
     latestVersionId: { type: Schema.Types.ObjectId, ref: 'ListingVersion' },
     latestVersion: { type: Number, min: 1 },
     landingFence: { type: [Schema.Types.ObjectId], default: undefined },

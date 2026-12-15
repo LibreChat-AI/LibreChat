@@ -32,6 +32,8 @@ export interface IListing {
   /** Derived from the listing's ACL rows by `syncListingVisibility`; never written directly. */
   visibility: ListingVisibility;
   visibilityRev?: number;
+  /** While a write that may revoke the PUBLIC grant is under way, a recompute does not widen to `tenant`. */
+  visibilityFencedAt?: Date;
   latestVersionId?: Types.ObjectId;
   latestVersion?: number;
   /** Versions whose interrupted approvals were rejected: no approval write may land them. */
