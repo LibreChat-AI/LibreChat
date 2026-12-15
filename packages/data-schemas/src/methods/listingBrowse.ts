@@ -162,6 +162,8 @@ export type ListingDetailRecord = {
   versions: Array<Pick<IListingVersion, 'version' | 'createdAt' | 'changelog'>>;
   /** When and why a removed listing was taken down; the caller decides who may be told. */
   removal?: { at?: Date; reason?: string };
+  /** An unlisted listing a moderator unlisted: only a moderator can relist it. */
+  unlistedByModerator?: boolean;
 };
 
 export type ListingDetailResult =
@@ -608,10 +610,21 @@ export function createListingBrowseMethods(
     const listing = await Listing()
       .findOne(
         { slug },
-        { ...BROWSE_PROJECTION, latestVersionId: 1, removedAt: 1, removedReason: 1 },
+        {
+          ...BROWSE_PROJECTION,
+          latestVersionId: 1,
+          removedAt: 1,
+          removedReason: 1,
+          unlistedByModerator: 1,
+        },
       )
       .lean<
-        RawRow & { latestVersionId?: Types.ObjectId; removedAt?: Date; removedReason?: string }
+        RawRow & {
+          latestVersionId?: Types.ObjectId;
+          removedAt?: Date;
+          removedReason?: string;
+          unlistedByModerator?: boolean;
+        }
       >()
       .then((row) => (row ? plain(row) : null));
     if (!listing) {
@@ -670,13 +683,20 @@ export function createListingBrowseMethods(
     if (!allowed) {
       return notFound;
     }
-    const { latestVersionId: _latest, removedAt, removedReason, ...row } = listing;
+    const {
+      latestVersionId: _latest,
+      removedAt,
+      removedReason,
+      unlistedByModerator,
+      ...row
+    } = listing;
     const latest = shown ?? null;
     return {
       ok: true,
       value: {
         listing: row,
         ...(row.state === 'removed' && { removal: { at: removedAt, reason: removedReason } }),
+        ...(row.state === 'unlisted' && unlistedByModerator === true && { unlistedByModerator }),
         version: latest,
         versions: versions.map(({ version, createdAt, changelog }) => ({
           version,

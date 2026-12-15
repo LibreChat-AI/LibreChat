@@ -12,7 +12,12 @@ import {
   InfoHoverCard,
   useToastContext,
 } from '@librechat/client';
-import type { ListingState, TListingJob, ListingVisibility } from 'librechat-data-provider';
+import type {
+  ListingKind,
+  ListingState,
+  TListingJob,
+  ListingVisibility,
+} from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common/menus';
 import type { TranslationKeys } from '~/hooks';
 import {
@@ -62,6 +67,7 @@ function Takedown({
   id,
   name,
   removed,
+  server,
   onClose,
   onDone,
 }: {
@@ -69,6 +75,8 @@ function Takedown({
   name: string;
   /** An already removed listing can only be escalated to disabling the installed copies. */
   removed: boolean;
+  /** An MCP server listing has no copies: its server is removed, so the takedown cannot be undone. */
+  server: boolean;
   onClose: () => void;
   onDone: () => void;
 }) {
@@ -113,24 +121,28 @@ function Takedown({
               onChange={(e) => setReason(e.target.value)}
             />
           </div>
-          <div className="flex items-center gap-2">
-            <Checkbox
-              id={`${field}-copies`}
-              checked={disableCopies}
-              disabled={removed}
-              onCheckedChange={(value) => setChoice(value === true)}
-              aria-labelledby={`${field}-copies-label`}
-            />
-            <Label
-              id={`${field}-copies-label`}
-              htmlFor={`${field}-copies`}
-              variant="option"
-              className="w-fit"
-            >
-              {localize('com_marketplace_takedown_copies')}
-            </Label>
-            <InfoHoverCard icon="info" text={localize('com_marketplace_takedown_desc')} />
-          </div>
+          {server ? (
+            <Alert variant="warning">{localize('com_marketplace_takedown_server_desc')}</Alert>
+          ) : (
+            <div className="flex items-center gap-2">
+              <Checkbox
+                id={`${field}-copies`}
+                checked={disableCopies}
+                disabled={removed}
+                onCheckedChange={(value) => setChoice(value === true)}
+                aria-labelledby={`${field}-copies-label`}
+              />
+              <Label
+                id={`${field}-copies-label`}
+                htmlFor={`${field}-copies`}
+                variant="option"
+                className="w-fit"
+              >
+                {localize('com_marketplace_takedown_copies')}
+              </Label>
+              <InfoHoverCard icon="info" text={localize('com_marketplace_takedown_desc')} />
+            </div>
+          )}
         </div>
       }
       selection={
@@ -139,7 +151,12 @@ function Takedown({
           variant="destructive"
           disabled={reason.trim() === '' || mutation.isLoading}
           onClick={() =>
-            mutation.mutate({ id, action: 'takedown', reason: reason.trim(), disableCopies })
+            mutation.mutate({
+              id,
+              action: 'takedown',
+              reason: reason.trim(),
+              disableCopies: !server && disableCopies,
+            })
           }
         >
           {mutation.isLoading && <Spinner className="size-4" />}
@@ -276,9 +293,11 @@ export default function ModerationActions({
   name,
   slug,
   state,
+  kind,
   versionId,
   promoted = false,
   visibility,
+  unlistedByModerator = false,
   moderator = true,
   dismissible = false,
   part = 'all',
@@ -287,6 +306,10 @@ export default function ModerationActions({
   name: string;
   slug: string;
   state: ListingState;
+  /** An MCP server listing's takedown removes its server, so it is never offered Restore. */
+  kind?: ListingKind;
+  /** Set when a moderator unlisted the listing: only a moderator can relist it then. */
+  unlistedByModerator?: boolean;
   /** Live approved version currently shown; Promote is offered only when bound to it. */
   versionId?: string;
   /** Whether the listing is on the promoted rail, which picks Promote or Remove promotion. */
@@ -356,7 +379,7 @@ export default function ModerationActions({
       id: 'relist',
       label: localize('com_marketplace_relist'),
       icon: <Eye className="text-text-secondary size-4" aria-hidden="true" />,
-      show: state === 'unlisted',
+      show: state === 'unlisted' && (moderator || !unlistedByModerator),
       disabled: busy,
       onClick: () => mutation.mutate({ id, action: 'relist' }),
     },
@@ -373,7 +396,7 @@ export default function ModerationActions({
       id: 'restore',
       label: localize('com_marketplace_restore'),
       icon: <Undo2 className="text-text-secondary size-4" aria-hidden="true" />,
-      show: moderator && state === 'removed',
+      show: moderator && state === 'removed' && kind !== 'mcpServer',
       hideOnClick: false,
       ref: confirmRef,
       onClick: () => setConfirm('restore'),
@@ -382,7 +405,8 @@ export default function ModerationActions({
       id: 'takedown',
       label: localize('com_marketplace_takedown'),
       icon: <Ban className="text-text-destructive size-4" aria-hidden="true" />,
-      show: moderator,
+      /** A removed MCP listing has no copies left to disable, so there is nothing further to take down. */
+      show: moderator && !(kind === 'mcpServer' && state === 'removed'),
       hideOnClick: false,
       ref: takedownRef,
       onClick: () => setOpen(true),
@@ -436,6 +460,7 @@ export default function ModerationActions({
           id={id}
           name={name}
           removed={state === 'removed'}
+          server={kind === 'mcpServer'}
           onClose={() => setOpen(false)}
           onDone={() => navigate(listingPath(slug))}
         />

@@ -156,6 +156,7 @@ function Panel({
               name={card.name}
               slug={listing.slug}
               state={listing.state}
+              kind={listing.kind}
               visibility={listing.visibility}
               promoted={listing.promoted}
               part="removal"
@@ -165,6 +166,7 @@ function Panel({
               name={card.name}
               slug={listing.slug}
               state={listing.state}
+              kind={listing.kind}
               visibility={listing.visibility}
               promoted={listing.promoted}
               part="menu"

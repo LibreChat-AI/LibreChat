@@ -3058,6 +3058,7 @@
   "com_marketplace_tags_placeholder": "writing, research",
   "com_marketplace_takedown": "Take down",
   "com_marketplace_takedown_copies": "Disable installed copies",
+  "com_marketplace_takedown_server_desc": "The MCP server is removed for everyone who installed it, and their connections stop. An MCP server takedown cannot be undone.",
   "com_marketplace_takedown_desc": "The listing disappears from the marketplace now. Installed copies keep working unless you disable them.",
   "com_marketplace_takedown_done": "Listing taken down",
   "com_marketplace_takedown_title": "Take down {{0}}",

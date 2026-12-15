@@ -72,6 +72,8 @@ export interface TListingDetail {
   versions: TListingVersionSummary[];
   /** Why and when a removed listing was taken down; only its owner and moderators receive it. */
   removal?: { at?: string; reason?: string };
+  /** Set on an unlisted listing a moderator unlisted: only a moderator can relist it. */
+  unlistedByModerator?: boolean;
 }
 
 export interface TPromotedListings {

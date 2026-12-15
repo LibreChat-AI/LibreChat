@@ -168,6 +168,7 @@ function Row({ item }: { item: TReportedListing }) {
                 name={item.card.name}
                 slug={item.slug}
                 state={item.state}
+                kind={item.kind}
                 visibility={item.visibility}
                 promoted={item.promoted}
                 part="removal"
@@ -179,6 +180,7 @@ function Row({ item }: { item: TReportedListing }) {
                 name={item.card.name}
                 slug={item.slug}
                 state={item.state}
+                kind={item.kind}
                 visibility={item.visibility}
                 promoted={item.promoted}
                 dismissible
