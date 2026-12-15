@@ -8,6 +8,9 @@ const workerPath = path.join(
   'agents/files/edit-worker.cjs',
 );
 const edit: TextEdit = { old_text: 'a', new_text: 'b', replace_all: true };
+/** Whether the memory or the time limit ends a job first depends on the machine. */
+const stopped = /^File edit processing (failed|timed out)\. Nothing was written\.$/;
+const patient = { timeoutMs: 10_000 };
 const amplification = (): TextEdit[] => [
   ...Array.from({ length: 23 }, () => ({ old_text: 'a', new_text: 'aa', replace_all: true })),
   ...Array.from({ length: 30 }, (_, i) => ({
@@ -100,6 +103,14 @@ describe('bounded host edit workers', () => {
     ).rejects.toThrow('byte limit');
   });
 
+  it('refuses a file whose lines need more memory than one job may use', async () => {
+    const content = '\n'.repeat(10 * 1024 * 1024);
+    await expect(
+      processor.apply(content, [{ old_text: 'no such\ntext', new_text: 'b' }], patient),
+    ).rejects.toThrow(stopped);
+    await expect(processor.apply('a', [edit])).resolves.toMatchObject({ content: 'b' });
+  });
+
   it('retains ordered edits, exact-match strategy, and UTF-16 offsets', async () => {
     await expect(
       processor.apply('😀 a\r\na', [edit, { old_text: 'b', new_text: 'c', replace_all: true }]),
@@ -133,13 +144,10 @@ describe('bounded host edit workers', () => {
 describe('worker lifecycle', () => {
   const fixture = path.join(__dirname, '__fixtures__', 'edit-worker.cjs');
 
-  it('sanitizes synchronous thread creation failures without consuming admission', async () => {
+  it('sanitizes synchronous process creation failures without consuming admission', async () => {
     const processor = createHostEditProcessor(fixture);
     const startup = jest
-      .spyOn(
-        jest.requireActual<typeof import('node:worker_threads')>('node:worker_threads'),
-        'Worker',
-      )
+      .spyOn(jest.requireActual<typeof import('node:child_process')>('node:child_process'), 'fork')
       .mockImplementationOnce(() => {
         throw new Error('PRIVATE-STARTUP /operator/absolute/edit-worker.cjs');
       });
@@ -161,8 +169,8 @@ describe('worker lifecycle', () => {
   it('rejects oversized clone input before acquiring a worker', async () => {
     const processor = createHostEditProcessor(fixture);
     const startup = jest.spyOn(
-      jest.requireActual<typeof import('node:worker_threads')>('node:worker_threads'),
-      'Worker',
+      jest.requireActual<typeof import('node:child_process')>('node:child_process'),
+      'fork',
     );
     try {
       await expect(
@@ -283,6 +291,55 @@ describe('worker lifecycle', () => {
       clock.mockRestore();
       await processor.close();
     }
+  });
+
+  it('stops a job that takes more memory than its limit and recovers capacity', async () => {
+    const processor = createHostEditProcessor(fixture);
+    try {
+      await expect(processor.apply('memory', [edit], patient)).rejects.toThrow(stopped);
+      await expect(processor.apply('ready', [edit])).resolves.toMatchObject({ content: 'ready' });
+    } finally {
+      await processor.close();
+    }
+  });
+
+  it('reports a worker that cannot start', async () => {
+    const processor = createHostEditProcessor(path.join(__dirname, 'missing.cjs'));
+    try {
+      await expect(processor.apply('ready', [edit], patient)).rejects.toThrow(
+        /^File edit processing failed\. Nothing was written\.$/,
+      );
+    } finally {
+      await processor.close();
+    }
+  });
+
+  it('hands over none of the environment of the server', async () => {
+    process.env.EDIT_WORKER_SECRET = 'secret';
+    const processor = createHostEditProcessor(fixture);
+    try {
+      const { strategies } = await processor.apply('env', [edit], patient);
+      expect(strategies).not.toContain('EDIT_WORKER_SECRET');
+    } finally {
+      delete process.env.EDIT_WORKER_SECRET;
+      await processor.close();
+    }
+  });
+
+  it('ends a running job when the server exits', async () => {
+    const others = process.listeners('exit');
+    const processor = createHostEditProcessor(fixture);
+    const added = process.listeners('exit').filter((listener) => !others.includes(listener));
+    try {
+      const pending = processor.apply('wait', [edit], patient);
+      added.forEach((listener) => listener.call(process, 0));
+      await expect(pending).rejects.toThrow(
+        /^File edit processing failed\. Nothing was written\.$/,
+      );
+    } finally {
+      await processor.close();
+    }
+    expect(process.listeners('exit')).toEqual(others);
   });
 
   it('sanitizes worker crashes and recovers capacity', async () => {
