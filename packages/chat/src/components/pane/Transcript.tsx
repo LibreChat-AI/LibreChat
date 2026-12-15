@@ -7,7 +7,7 @@ import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatState } from '../../core/chat';
 import type { Carried } from './rerun';
-import { regeneration, continuation, replyAgent, carry } from './rerun';
+import { regeneration, continuation, replyAgent, replySender, carry } from './rerun';
 import { mergeAttachments } from '../../core/attachments';
 import { createEventApplier } from '../../core/apply';
 import { Approvals } from './Approvals';
@@ -212,6 +212,16 @@ function Recovery({
           return next;
         });
       },
+      /** Every turn here runs an agent: the one the stream names, else the one this turn was sent
+       *  to. Its earlier replies carry the name the server will store with this one. */
+      author(named) {
+        const model = named ?? (foreign ? undefined : turnAgent);
+        return {
+          endpoint: EModelEndpoint.agents,
+          model,
+          sender: model ? replySender(messages, model) : undefined,
+        };
+      },
     });
     let refreshedWithoutStream = false;
     let mayBeUnsaved = false;
@@ -220,6 +230,7 @@ function Recovery({
     async function followReplacement() {
       // A successor can end before it saves a first turn. Probe even if its history is absent.
       if (!(await reconcile(true)) || disposed) return;
+      foreign = true;
       await follow.resumeStream();
     }
     function retryReplacement() {
@@ -227,6 +238,8 @@ function Recovery({
       void followReplacement();
     }
     let turnAgent: string | undefined;
+    /** Whether the generation followed is one another client started, which `turnAgent` is not. */
+    let foreign = false;
     const follow: Chat = new Chat({
       id,
       state,
@@ -250,6 +263,9 @@ function Recovery({
           refreshedWithoutStream = false;
           const result = await backend.sendMessages(request);
           if (!disposed) accepted.current = result.status !== 'replaced';
+          foreign =
+            result.status === 'replaced' ||
+            (result.status === 'stream' && result.stream.resumed === true);
           return result;
         },
         abort(request) {
@@ -262,6 +278,7 @@ function Recovery({
         const agent = target.current || replyAgent(messages, messageId);
         if (!agent) throw new Error('No agent selected');
         turnAgent = agent;
+        foreign = false;
         const turn: TPayload = {
           endpoint: EModelEndpoint.agents,
           agent_id: turnAgent,

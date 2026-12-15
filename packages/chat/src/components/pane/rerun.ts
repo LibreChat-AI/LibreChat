@@ -84,3 +84,15 @@ export function replyAgent(messages: TMessage[], messageId?: string): string | u
   }
   return undefined;
 }
+
+/** The name the latest reply `agent` wrote was stored under, for its next one until that is
+ *  stored too. */
+export function replySender(messages: TMessage[], agent: string): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (agentOf(message) === agent && message.sender) {
+      return message.sender;
+    }
+  }
+  return undefined;
+}

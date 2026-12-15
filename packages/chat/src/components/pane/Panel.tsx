@@ -41,6 +41,7 @@ import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutt
 import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard';
 import { MessagePartsHostProvider, useMessagePartsHost } from '../../react/host';
 import useMessageScrolling from '../../react/messages/useMessageScrolling';
+import { AgentPicker, AgentsProvider, useListedAgent } from './Agents';
 import { createChatBackend } from '../../core/transport/backend';
 import useClipboardCopy from '../../react/messages/clipboard';
 import { MessageToolbar } from '../messages/HoverButtons';
@@ -59,7 +60,6 @@ import { ChatHistory } from './ChatHistory';
 import { useChatInterface } from './config';
 import { getChatPaneView } from './view';
 import { Downloads } from './Downloads';
-import { AgentPicker } from './Agents';
 import { backendId } from './backend';
 import { ChatRoot } from './Root';
 import ChatPane from './ChatPane';
@@ -240,27 +240,29 @@ function Panel({
             {header}
             {/* The rest of the panel's height, so the pane's full-height column ends at the bottom. */}
             <div className="relative flex min-h-0 flex-1 flex-col">
-              <ChatTranscript
-                key={revision}
-                backend={backend}
-                sessionKey={sessionKey}
-                conversationId={id}
-                agentId={agent}
-              >
-                {(state) => (
-                  <Conversation
-                    state={state}
-                    backend={backend}
-                    conversationId={id}
-                    agentId={agent}
-                    offered={offered}
-                    rates={rates}
-                    enterToSend={enterToSend}
-                    showScrollButton={showScrollButton}
-                    onSent={refreshHistory}
-                  />
-                )}
-              </ChatTranscript>
+              <AgentsProvider backend={backend} sessionKey={sessionKey}>
+                <ChatTranscript
+                  key={revision}
+                  backend={backend}
+                  sessionKey={sessionKey}
+                  conversationId={id}
+                  agentId={agent}
+                >
+                  {(state) => (
+                    <Conversation
+                      state={state}
+                      backend={backend}
+                      conversationId={id}
+                      agentId={agent}
+                      offered={offered}
+                      rates={rates}
+                      enterToSend={enterToSend}
+                      showScrollButton={showScrollButton}
+                      onSent={refreshHistory}
+                    />
+                  )}
+                </ChatTranscript>
+              </AgentsProvider>
             </div>
           </MessagesHostProvider>
         </MessagePartsHostProvider>
@@ -622,9 +624,11 @@ function Row({
     [rate, message],
   );
 
+  /* As LibreChat's view names a reply: by its agent's record, else by the name stored with it. */
+  const agent = useListedAgent(message.isCreatedByUser ? undefined : message.model);
   const label = message.isCreatedByUser
     ? localize('com_user_message')
-    : message.sender || localize('com_ui_agent');
+    : agent?.name || message.sender || localize('com_ui_agent');
   const prompt = message.isCreatedByUser === true && message.content == null;
   const toolbar =
     actions == null || offered.size === 0 ? null : (
@@ -654,6 +658,7 @@ function Row({
       index={0}
       label={label}
       iconData={iconData}
+      agent={agent}
       hasConfiguredSender={false}
       isLast={isLast}
       isLatestMessage={isLast}
