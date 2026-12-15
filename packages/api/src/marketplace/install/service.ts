@@ -491,7 +491,13 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       });
       return owned != null ? { ...outcome, fresh: true } : outcome;
     };
+    /** The version the user was shown for this dependency; without one, the latest applies. */
+    const reviewed = parent.dependencies?.[listingId];
     if (live && !old) {
+      /** Installed since the user reviewed another version (by another request): they review again. */
+      if (reviewed !== undefined && before.install?.versionId.toString() !== reviewed) {
+        return { state: 'changed' };
+      }
       return claim(outcomeOf(toInstall(before.install as Row, before.version)));
     }
     const usable =
@@ -500,8 +506,6 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     if (!usable || (old && found.value.listing.kind !== 'mcpServer')) {
       return { state: 'unavailable' };
     }
-    /** The version the user was shown for this dependency; without one, the latest applies. */
-    const reviewed = parent.dependencies?.[listingId];
     const result = old
       ? await service.update(caller, listingId, reviewed)
       : await service.install(caller, listingId, key, reviewed);

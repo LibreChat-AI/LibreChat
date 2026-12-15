@@ -1,5 +1,6 @@
 import { nanoid } from 'nanoid';
 import { Types } from 'mongoose';
+import { logger } from '@librechat/data-schemas';
 import {
   ErrorTypes,
   ResourceType,
@@ -31,6 +32,7 @@ import { createConcurrencyLimiter } from '~/utils/promise';
 import { InstallPendingError, assertHeld } from './types';
 import { MAX_SKILL_STATES } from '~/skills/skillStates';
 import { retainAgentMCPGrants } from '~/agents/grants';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAgentContent } from '~/agents/content';
 
 /** The stored copy fields the installer reads. */
@@ -289,6 +291,129 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
         await deps.invalidateUserDoc(context.user.id);
       }
     }
+  }
+
+  /** Applies a version to an existing copy; `binds` learns the skills the copy binds once it is written. */
+  async function updateCopy(
+    context: InstallContext,
+    copy: StoredCopy,
+    binds: (skills: string[]) => void,
+  ): Promise<InstallOutcome> {
+    const { req, version } = context;
+    const payload = version.payload as AgentPayload;
+    /**
+     * An action document written before its reference reached the agent (a run that died between
+     * the two) is no action of the copy's: drop it so the version's action is added again.
+     */
+    const referenced = new Set((copy.actions ?? []).map((ref) => ref.split(actionDelimiter).pop()));
+    const stored = await deps.getActions({ agentId: copy.id }, true);
+    const kept: StoredAction[] = [];
+    for (const action of stored) {
+      if (action.action_id && !referenced.has(action.action_id)) {
+        assertHeld(context);
+        await dropAction(deps, action.action_id, copy.id);
+      } else {
+        kept.push(action);
+      }
+    }
+    /**
+     * An action is the copy's own by its domain: one whose spec changed is updated in place, so
+     * the user's credentials stay and no second action appears beside it. Only an action with
+     * no counterpart is added, and one the version dropped is removed.
+     */
+    const open = [...kept];
+    const added: AgentActionPayload[] = [];
+    const matched: Matched[] = [];
+    let waiting = false;
+    const claim = (action: AgentActionPayload, at: number) => {
+      const [match] = open.splice(at, 1);
+      matched.push({ action, stored: match });
+      /** A credential the user has not supplied still blocks the copy, however the action got here. */
+      waiting ||=
+        action.auth.type !== 'none' &&
+        (rebound(match.metadata, action) ||
+          rescoped(match.metadata, action) ||
+          !hasCredentials(match, action.auth.type));
+    };
+    /** Unchanged actions are claimed first, so they never make a changed sibling look ambiguous. */
+    const rest: AgentActionPayload[] = [];
+    for (const action of payload.actions) {
+      const at = open.findIndex(
+        ({ metadata }) =>
+          metadata?.domain === action.domain && metadata?.raw_spec === action.raw_spec,
+      );
+      if (at < 0) {
+        rest.push(action);
+      } else {
+        claim(action, at);
+      }
+    }
+    /** Without an exact spec, a lone unclaimed action on the domain is the counterpart; several are ambiguous. */
+    for (const action of rest) {
+      const hosts = open.filter(({ metadata }) => metadata?.domain === action.domain);
+      if (hosts.length === 1) {
+        claim(action, open.indexOf(hosts[0]));
+      } else {
+        added.push(action);
+      }
+    }
+    /** An unchanged OAuth action still waits for the user's sign-in when no token is stored. */
+    for (const { action, stored } of matched) {
+      if (waiting) {
+        break;
+      }
+      if (action.auth.type === 'oauth' && stored.action_id) {
+        waiting = !(await signedIn(context.user.id, stored.action_id));
+      }
+    }
+    /** Held to the policy again: a new spec, changed auth, or an operation the copy does not yet enable. */
+    const held = new Set(copy.tools ?? []);
+    const incoming = [...added];
+    for (const { action, stored } of matched) {
+      const changed =
+        stored.metadata?.raw_spec !== action.raw_spec ||
+        !sameAuth(stored.metadata?.auth, action.auth);
+      if (changed || (await operationsOf(action)).tools.some((tool) => !held.has(tool))) {
+        incoming.push(action);
+      }
+    }
+    const refused = await checkActions(incoming, actionPolicyOf(req));
+    if (refused) {
+      return { ok: false, code: refused.code };
+    }
+    if (actionsBlocked(req, incoming)) {
+      return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
+    }
+    const resolved = await resolve(context);
+    /** A dependency moved past what the user reviewed: they review again rather than get another version. */
+    if (resolved.changed) {
+      return { ok: false, code: ListingErrorCodes.VERSION_CHANGED };
+    }
+    /**
+     * Only skills this update installed start on; a newly bound skill the user already had keeps
+     * its own state. They are bound only after activation.
+     */
+    const bound = new Set(copy.skills ?? []);
+    const bind = resolved.skills.filter((id) => !bound.has(id));
+    const retained = { ...resolved, skills: resolved.skills.filter((id) => bound.has(id)) };
+    const outcome = await refresh(context, copy, added, retained, false, waiting, matched, open);
+    if (outcome.ok) {
+      binds(retained.skills);
+    }
+    if (!outcome.ok || bind.length === 0) {
+      return outcome;
+    }
+    if (!(await activate(context, { ...resolved, skills: resolved.fresh }))) {
+      return { ok: false, code: ListingErrorCodes.LIMIT_REACHED };
+    }
+    assertHeld(context);
+    await deps.updateAgent(
+      { id: copy.id },
+      { skills: resolved.skills, skills_enabled: true, skills_scope: 'selected' },
+      { updatingUserId: context.user.id },
+    );
+    binds(resolved.skills);
+    return outcome;
   }
 
   async function resolve(context: InstallContext): Promise<Resolved> {
@@ -690,137 +815,37 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
      * keys are reconciled with the version on every update, so an interrupted one is repaired.
      */
     async update(context) {
-      const { req, targetId, version } = context;
-      const payload = version.payload as AgentPayload;
-      const copy = await deps.getAgent({ _id: targetId });
+      const copy = await deps.getAgent({ _id: context.targetId });
       if (!copy) {
         return { ok: false, code: ListingErrorCodes.NOT_FOUND };
       }
       /**
-       * An action document written before its reference reached the agent (a run that died between
-       * the two) is no action of the copy's: drop it so the version's action is added again.
+       * Whatever the update comes to (applied, refused, waiting on a dependency, failed), the
+       * copy keeps activations only for the skills it binds afterwards: claims made for skills it
+       * did not end up binding go, and so do those of skills it dropped.
        */
-      const referenced = new Set(
-        (copy.actions ?? []).map((ref) => ref.split(actionDelimiter).pop()),
-      );
-      const stored = await deps.getActions({ agentId: copy.id }, true);
-      const kept: StoredAction[] = [];
-      for (const action of stored) {
-        if (action.action_id && !referenced.has(action.action_id)) {
-          assertHeld(context);
-          await dropAction(deps, action.action_id, copy.id);
-        } else {
-          kept.push(action);
+      let bound = copy.skills ?? [];
+      const settle = async () => {
+        if (context.held?.() !== false) {
+          await releaseOutside(context, bound);
         }
-      }
-      /**
-       * An action is the copy's own by its domain: one whose spec changed is updated in place, so
-       * the user's credentials stay and no second action appears beside it. Only an action with
-       * no counterpart is added, and one the version dropped is removed.
-       */
-      const open = [...kept];
-      const added: AgentActionPayload[] = [];
-      const matched: Matched[] = [];
-      let waiting = false;
-      const claim = (action: AgentActionPayload, at: number) => {
-        const [match] = open.splice(at, 1);
-        matched.push({ action, stored: match });
-        /** A credential the user has not supplied still blocks the copy, however the action got here. */
-        waiting ||=
-          action.auth.type !== 'none' &&
-          (rebound(match.metadata, action) ||
-            rescoped(match.metadata, action) ||
-            !hasCredentials(match, action.auth.type));
       };
-      /** Unchanged actions are claimed first, so they never make a changed sibling look ambiguous. */
-      const rest: AgentActionPayload[] = [];
-      for (const action of payload.actions) {
-        const at = open.findIndex(
-          ({ metadata }) =>
-            metadata?.domain === action.domain && metadata?.raw_spec === action.raw_spec,
-        );
-        if (at < 0) {
-          rest.push(action);
-        } else {
-          claim(action, at);
-        }
-      }
-      /** Without an exact spec, a lone unclaimed action on the domain is the counterpart; several are ambiguous. */
-      for (const action of rest) {
-        const hosts = open.filter(({ metadata }) => metadata?.domain === action.domain);
-        if (hosts.length === 1) {
-          claim(action, open.indexOf(hosts[0]));
-        } else {
-          added.push(action);
-        }
-      }
-      /** An unchanged OAuth action still waits for the user's sign-in when no token is stored. */
-      for (const { action, stored } of matched) {
-        if (waiting) {
-          break;
-        }
-        if (action.auth.type === 'oauth' && stored.action_id) {
-          waiting = !(await signedIn(context.user.id, stored.action_id));
-        }
-      }
-      /** Held to the policy again: a new spec, changed auth, or an operation the copy does not yet enable. */
-      const held = new Set(copy.tools ?? []);
-      const incoming = [...added];
-      for (const { action, stored } of matched) {
-        const changed =
-          stored.metadata?.raw_spec !== action.raw_spec ||
-          !sameAuth(stored.metadata?.auth, action.auth);
-        if (changed || (await operationsOf(action)).tools.some((tool) => !held.has(tool))) {
-          incoming.push(action);
-        }
-      }
-      const refused = await checkActions(incoming, actionPolicyOf(req));
-      if (refused) {
-        return { ok: false, code: refused.code };
-      }
-      if (actionsBlocked(req, incoming)) {
-        return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
-      }
-      let resolved: Resolved;
+      let outcome: Awaited<ReturnType<typeof updateCopy>>;
       try {
-        resolved = await resolve(context);
+        outcome = await updateCopy(context, copy, (skills) => {
+          bound = skills;
+        });
       } catch (error) {
-        /** An update left waiting on a dependency gives back what it claimed; the retry claims again. */
-        if (error instanceof InstallPendingError) {
-          await releaseOutside(context, copy.skills ?? []);
-        }
+        /** The update's own failure is what the caller sees; a release that fails here is retried by the next update. */
+        await settle().catch((release) =>
+          logger.warn(
+            '[marketplace] skill release after a failed update',
+            getSafeErrorMetadata(release),
+          ),
+        );
         throw error;
       }
-      /** A dependency moved past what the user reviewed: they review again rather than get another version. */
-      if (resolved.changed) {
-        /** Claims this refused update made go back; the copy keeps what it already binds. */
-        await releaseOutside(context, copy.skills ?? []);
-        return { ok: false, code: ListingErrorCodes.VERSION_CHANGED };
-      }
-      /**
-       * Only skills this update installed start on; a newly bound skill the user already had keeps
-       * its own state. They are bound only after activation.
-       */
-      const bound = new Set(copy.skills ?? []);
-      const bind = resolved.skills.filter((id) => !bound.has(id));
-      const retained = { ...resolved, skills: resolved.skills.filter((id) => bound.has(id)) };
-      const outcome = await refresh(context, copy, added, retained, false, waiting, matched, open);
-      /** Skills the new version no longer binds lose this copy's activation. */
-      if (outcome.ok) {
-        await releaseOutside(context, resolved.skills);
-      }
-      if (!outcome.ok || bind.length === 0) {
-        return outcome;
-      }
-      if (!(await activate(context, { ...resolved, skills: resolved.fresh }))) {
-        return { ok: false, code: ListingErrorCodes.LIMIT_REACHED };
-      }
-      assertHeld(context);
-      await deps.updateAgent(
-        { id: copy.id },
-        { skills: resolved.skills, skills_enabled: true, skills_scope: 'selected' },
-        { updatingUserId: context.user.id },
-      );
+      await settle();
       return outcome;
     },
     async needsAuth({ targetId, userId }) {

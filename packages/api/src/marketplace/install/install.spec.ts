@@ -3562,6 +3562,38 @@ describe('marketplace agent install', () => {
     expect(row?.activatedBy).not.toContain(installed.body.targetId);
   });
 
+  it('does not bind a dependency installed at another version than the one the user reviewed', async () => {
+    const skill = await seedSkill();
+    const reviewed = await mongoose.models.Listing.findById(skill).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+    /** Another request installs the skill at a newer version after the user reviewed the agent. */
+    await nextVersion(skill, skillPayload);
+    await post(`/listings/${skill}/install`, { idempotencyKey: 'k-newer' }).expect(200);
+
+    const res = await post(`/listings/${id}/install`, {
+      idempotencyKey: 'k-reviewed',
+      dependencies: { [skill]: reviewed!.latestVersionId.toString() },
+    });
+
+    expect(res.body).toMatchObject({
+      state: 'failed',
+      error: { code: ListingErrorCodes.VERSION_CHANGED },
+    });
+    expect(await count('Agent')).toBe(0);
+  });
+
   it('gives back the skill claims of an update left waiting on a dependency', async () => {
     const shared = await seedSkill('shared-skill');
     const busy = await seedSkill('busy-skill');
