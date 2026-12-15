@@ -13,6 +13,8 @@ const agent = {
   name: 'Sales analyst',
   avatar: { filepath: 'https://chat.example/images/analyst.png', source: 'local' },
 };
+/** An avatar the LibreChat server stores itself, which it lists by its path there. */
+const uploaded = '/images/0123456789abcdef01234567/agent-agent_analyst-avatar-1.png';
 const prompt: TMessage = {
   messageId: 'prompt',
   conversationId: id,
@@ -63,6 +65,7 @@ function serve() {
     [`GET /api/messages/${id}`]: () => stored,
     [`GET /api/agents/chat/status/${id}`]: () => running,
     'POST /api/agents/chat/agents': () => started,
+    [`GET ${uploaded}`]: () => undefined,
   };
   const fetch = async (input: string, init?: RequestInit) => {
     const route = `${init?.method ?? 'GET'} ${new URL(input).pathname}`;
@@ -73,6 +76,7 @@ function serve() {
       status: body ? 200 : 404,
       headers: new Headers(),
       json: async () => body?.() ?? {},
+      blob: async () => new Blob(['avatar'], { type: 'image/png' }),
     };
   };
   Object.defineProperty(globalThis, 'fetch', { value: fetch, configurable: true });
@@ -213,6 +217,24 @@ describe('the author of a reply in ChatPanel', () => {
       'GET /api/agents',
       `GET /api/agents/chat/status/${id}`,
     ]);
+  });
+
+  it('reads an avatar stored on the server through the backend, once for every reply', async () => {
+    listed = [{ ...agent, avatar: { filepath: uploaded, source: 'local' } }];
+    mount();
+    await open();
+    const drawn = { name: agent.name, icon: `data:image/png;base64,${btoa('avatar')}` };
+    await waitFor(() => expect(author()).toEqual(drawn));
+
+    const write = await send(next.text);
+    await write(created(next, answer.messageId));
+    await screen.findByText(next.text);
+    expect(author()).toEqual(drawn);
+    stored = [prompt, reply, next, answer];
+    await write(final(next, answer));
+    await shows('West came second.');
+    expect(author()).toEqual(drawn);
+    expect(calls.filter((call) => call === `GET ${uploaded}`)).toHaveLength(1);
   });
 
   it('names the first reply of a new chat, which has no earlier one to go by', async () => {

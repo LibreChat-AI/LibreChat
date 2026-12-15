@@ -2,13 +2,15 @@ import { createContext, useContext, useId, useMemo, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { ChevronDown } from 'lucide-react';
 import { QueryKeys } from 'librechat-data-provider';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { DropdownPopup, TooltipAnchor, useLocalize } from '@librechat/client';
 import type { Agent, AgentListResponse } from 'librechat-data-provider';
 import type { UseInfiniteQueryResult } from '@tanstack/react-query';
 import type { Context, ReactElement, ReactNode } from 'react';
 import type { MenuItemProps } from '@librechat/client';
 import type { ChatBackend } from '../../core/transport/backend';
+import { ProtectedImageContext, useMediaBase } from '../../react/parts/media';
+import { isLocalImagePath, toAbsoluteFilePath } from '../../core/media';
 import { backendId } from './backend';
 
 export type AgentPickerProps = {
@@ -55,10 +57,47 @@ export function AgentsProvider({
   return <AgentsContext.Provider value={agents}>{children}</AgentsContext.Provider>;
 }
 
-/** The listed agent `id` names; nothing for one the reader's loaded list does not hold. */
+const toDataURL = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+
+/**
+ * Where an agent's avatar can be drawn from on the host's page. One stored on the LibreChat server
+ * is a path there, which may need the reader's sign-in, so it is read through the backend, once
+ * for every row that draws it. Nothing until it has loaded.
+ */
+function useAvatar(filepath: string | undefined): string | undefined {
+  const base = useMediaBase();
+  const load = useContext(ProtectedImageContext);
+  const url = filepath ? toAbsoluteFilePath(filepath, base) : undefined;
+  const path = url?.startsWith(`${base}/`) ? url.slice(base.length) : undefined;
+  const stored = load != null && path != null && isLocalImagePath(path);
+  const { data } = useQuery({
+    queryKey: [QueryKeys.agents, 'avatar', base, path],
+    /* Not tied to a row: the rows remount as a conversation opens, and the read outlives that. */
+    queryFn: async () => (stored ? toDataURL(await load(path)) : undefined),
+    enabled: stored,
+    staleTime: Infinity,
+    cacheTime: Infinity,
+  });
+  return stored ? data : url;
+}
+
+/** The listed agent `id` names, with an avatar the host's page can draw; nothing for one the
+ *  reader's loaded list does not hold. */
 export function useListedAgent(id: string | null | undefined): Agent | undefined {
   const agents = useContext(AgentsContext);
-  return id ? agents.get(id) : undefined;
+  const agent = id ? agents.get(id) : undefined;
+  const filepath = useAvatar(agent?.avatar?.filepath);
+  return useMemo(
+    () =>
+      agent && { ...agent, avatar: agent.avatar && { ...agent.avatar, filepath: filepath ?? '' } },
+    [agent, filepath],
+  );
 }
 
 /**
