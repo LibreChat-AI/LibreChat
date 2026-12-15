@@ -1508,10 +1508,15 @@ export function createRoleMethods(
     if (role.rename.pending) {
       return;
     }
-    await Role.updateOne(current, {
+    const settled = await Role.updateOne(current, {
       $set: { names: [reservationKey(role.name)] },
       $unset: { rename: 1 },
     });
+    if (settled.matchedCount) {
+      await invalidateRecovery(from, to, role.tenantId).catch(() =>
+        logger.warn('[Role Cache] Invalidation failed after settling a role rename'),
+      );
+    }
   }
 
   /** Moves only assignments observed before the role identity check. A rollback supplies the
