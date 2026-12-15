@@ -1,0 +1,553 @@
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import type {
+  ReserveArtifactObject,
+  PublishArtifactInput,
+  LeanArtifactBlob,
+  ArtifactSnapshot,
+  IArtifactVersion,
+  ArtifactLimits,
+  ArtifactResult,
+  IArtifactBlob,
+  LeanArtifact,
+  IArtifact,
+} from '~/types/exhibit';
+import { BLOB_CLAIM_MS, BLOB_RETRY_MS, PURGE_DELAY_MS } from './collect';
+import { runAsSystem, tenantStorage } from '~/config/tenantContext';
+import { INLINE_CONTENT_MAX_BYTES } from './manifest';
+import { createExhibitMethods } from './index';
+import { BLOB_LEASE_MS } from './publish';
+import { createModels } from '~/models';
+import logger from '~/config/winston';
+
+const limits: ArtifactLimits = {
+  fileSize: 2 * 1024 * 1024,
+  versionSize: 20 * 1024 * 1024,
+  files: 200,
+  versions: 200,
+  labelled: 100,
+};
+const large = (fill: string): string => fill.repeat(INLINE_CONTENT_MAX_BYTES + 1);
+
+const methods = createExhibitMethods(mongoose);
+const author = new mongoose.Types.ObjectId();
+
+let server: MongoMemoryServer;
+let Artifact: mongoose.Model<IArtifact>;
+let ArtifactVersion: mongoose.Model<IArtifactVersion>;
+let ArtifactBlob: mongoose.Model<IArtifactBlob>;
+
+/** An object store that records what it holds. */
+const objects = new Map<string, string>();
+const reserve: ReserveArtifactObject = async (name) => ({
+  storage: { source: 'local', filepath: `/uploads/${name}`, userId: author.toString() },
+  write: async (content) => {
+    objects.set(`/uploads/${name}`, content);
+  },
+});
+
+beforeAll(async () => {
+  logger.silent = true;
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  ({ Artifact, ArtifactVersion, ArtifactBlob } = createModels(mongoose));
+  await Promise.all([Artifact.init(), ArtifactVersion.init(), ArtifactBlob.init()]);
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+afterEach(async () => {
+  jest.restoreAllMocks();
+  objects.clear();
+  await Promise.all([
+    Artifact.deleteMany({}),
+    ArtifactVersion.deleteMany({}),
+    ArtifactBlob.deleteMany({}),
+  ]);
+});
+
+function unwrap<T>(result: ArtifactResult<T>): T {
+  if (!result.ok) {
+    throw new Error(`Expected success, got ${result.error.code}`);
+  }
+  return result.value;
+}
+
+const create = async (content: string, store = reserve): Promise<ArtifactSnapshot> =>
+  unwrap(
+    await methods.createArtifact(
+      { author, title: 'Report', kind: 'html', files: [{ path: 'index.html', content }] },
+      limits,
+      store,
+    ),
+  );
+
+const publish = async (
+  artifactId: string,
+  baseVersion: number,
+  content: string,
+  extra: Partial<PublishArtifactInput> = {},
+  versions = limits.versions,
+): Promise<ArtifactSnapshot> =>
+  unwrap(
+    await methods.publishArtifact(
+      {
+        artifactId,
+        baseVersion,
+        user: author,
+        files: [{ path: 'index.html', content }],
+        ...extra,
+      },
+      { ...limits, versions },
+      reserve,
+    ),
+  );
+
+/** Moves the clock of every lease and schedule back, as if `ms` had passed. */
+async function elapse(ms: number): Promise<void> {
+  const [blobs, artifacts] = await Promise.all([
+    ArtifactBlob.find({ checkAt: { $exists: true } }).lean<LeanArtifactBlob[]>(),
+    Artifact.find({ deletingAt: { $exists: true } }).lean<LeanArtifact[]>(),
+  ]);
+  const earlier = (date?: Date) => new Date((date?.getTime() ?? 0) - ms);
+  await Promise.all([
+    ...blobs.map(({ _id, checkAt }) =>
+      ArtifactBlob.updateOne({ _id }, { $set: { checkAt: earlier(checkAt) } }),
+    ),
+    ...artifacts.map(({ _id, deletingAt }) =>
+      Artifact.updateOne({ _id }, { $set: { deletingAt: earlier(deletingAt) } }),
+    ),
+  ]);
+}
+
+/** One full collector pass; returns how many blobs it removed. */
+async function collect(): Promise<number> {
+  let removed = 0;
+  for (const due of await methods.listDueArtifactBlobs(100)) {
+    const blob = await methods.condemnArtifactBlob(due);
+    if (blob) {
+      objects.delete(blob.storage?.filepath ?? '');
+      await methods.removeArtifactBlob(blob);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
+const blobOf = async ({ version }: ArtifactSnapshot): Promise<LeanArtifactBlob> => {
+  const blob = await ArtifactBlob.findById(version.files[0].blobId).lean<LeanArtifactBlob>();
+  if (!blob) {
+    throw new Error('Content of a version is missing');
+  }
+  return blob;
+};
+
+/** Version 1 pruned by version 2, with its content due for examination. */
+async function orphan(): Promise<{ live: ArtifactSnapshot; due: LeanArtifactBlob }> {
+  const first = await create(large('a'));
+  const live = await publish(first.artifact.artifactId, 1, large('b'), {}, 1);
+  await elapse(BLOB_LEASE_MS);
+  return { live, due: await blobOf(first) };
+}
+
+describe('large content', () => {
+  it('goes to the object store, small content stays in the row', async () => {
+    const small = await create('small');
+    expect(await blobOf(small)).toMatchObject({ content: 'small', state: 'ready' });
+    expect(objects.size).toBe(0);
+
+    const blob = await blobOf(await create(large('a')));
+    expect(blob).toMatchObject({ state: 'ready', size: INLINE_CONTENT_MAX_BYTES + 1 });
+    expect(blob.content).toBeUndefined();
+    expect(objects.get(blob.storage?.filepath ?? '')).toBe(large('a'));
+  });
+
+  it('records the location before the upload starts', async () => {
+    let during: IArtifactBlob | null = null;
+    await create(large('a'), async (name) => {
+      const { storage } = await reserve(name);
+      return {
+        storage,
+        write: async () => {
+          during = await ArtifactBlob.findOne({ 'storage.filepath': storage.filepath }).lean();
+        },
+      };
+    });
+    expect(during).toMatchObject({ state: 'pending' });
+  });
+
+  it('is stored once when a later version repeats it', async () => {
+    const { artifact } = await create(large('a'));
+    const files = [{ path: 'copy.html', content: large('a') }];
+    await publish(artifact.artifactId, 1, '', { files });
+    expect(objects.size).toBe(1);
+  });
+
+  it('is not used, and is cleaned up, when its upload fails', async () => {
+    const { artifact } = await create('small');
+    const failing: ReserveArtifactObject = async (name) => {
+      const { storage, write } = await reserve(name);
+      return {
+        storage,
+        write: async (content) => {
+          await write(content);
+          throw new Error('provider answered too late');
+        },
+      };
+    };
+    await expect(
+      methods.publishArtifact(
+        {
+          artifactId: artifact.artifactId,
+          baseVersion: 1,
+          user: author,
+          files: [{ path: 'b.html', content: large('b') }],
+        },
+        limits,
+        failing,
+      ),
+    ).rejects.toThrow('provider answered too late');
+    expect((await methods.getArtifact(artifact.artifactId))?.currentVersion).toBe(1);
+
+    expect(await collect()).toBe(0);
+    expect(objects.size).toBe(1);
+    await elapse(BLOB_LEASE_MS);
+    expect(await collect()).toBe(1);
+    expect(objects.size).toBe(0);
+    expect(await ArtifactBlob.countDocuments()).toBe(1);
+  });
+
+  it('loses nothing live when a publish cannot learn its outcome', async () => {
+    const { artifact } = await create('small');
+    const { artifactId } = artifact;
+    const exec = mongoose.Query.prototype.exec;
+    let lost = false;
+    jest.spyOn(mongoose.Query.prototype, 'exec').mockImplementation(async function (
+      this: mongoose.Query<unknown, unknown> & { op?: string },
+    ) {
+      const moves = this.op === 'findOneAndUpdate' && this.get('currentVersion') !== undefined;
+      const answer = await exec.call(this);
+      if (lost || !moves) {
+        return answer;
+      }
+      /** Version 2 is live, but before its writer hears of it, version 3 replaces and prunes it. */
+      lost = true;
+      await publish(artifactId, 2, large('c'), {}, 1);
+      throw new Error('answer lost');
+    });
+    await expect(publish(artifactId, 1, large('b'))).rejects.toThrow('answer lost');
+    expect([...objects.values()].sort()).toEqual([large('b'), large('c')]);
+
+    await elapse(BLOB_LEASE_MS);
+    await collect();
+    expect([...objects.values()]).toEqual([large('c')]);
+    expect(await methods.getArtifactSnapshot(artifactId)).toMatchObject({ version: { number: 3 } });
+  });
+
+  it('is not used when it was collected during an endless upload', async () => {
+    const slow: ReserveArtifactObject = async (name) => ({
+      storage: (await reserve(name)).storage,
+      write: async () => {
+        await elapse(BLOB_LEASE_MS);
+        await collect();
+      },
+    });
+    await expect(create(large('a'), slow)).rejects.toThrow('collected before it could be used');
+    expect(await ArtifactVersion.countDocuments()).toBe(0);
+  });
+});
+
+describe('collecting', () => {
+  it('removes content only a pruned version used and keeps everything else', async () => {
+    const { live } = await orphan();
+    expect(await collect()).toBe(1);
+    expect([...objects.values()]).toEqual([large('b')]);
+    const kept = await blobOf(live);
+    expect(kept.state).toBe('ready');
+    expect(kept.checkAt).toBeUndefined();
+    expect(await methods.listDueArtifactBlobs(100)).toHaveLength(0);
+  });
+
+  it('leaves content alone once a writer has leased it', async () => {
+    const { live, due } = await orphan();
+    await publish(live.artifact.artifactId, 2, large('a'), {}, 1);
+    expect(await methods.condemnArtifactBlob(due)).toBeNull();
+    expect(await ArtifactBlob.findById(due._id)).toMatchObject({ state: 'ready' });
+    await elapse(BLOB_LEASE_MS);
+    expect(await collect()).toBe(1);
+    expect([...objects.values()]).toEqual([large('a')]);
+  });
+
+  it('cannot take content a writer has leased but not yet referred to', async () => {
+    const { live, due } = await orphan();
+    let taken: LeanArtifactBlob | null | undefined;
+    /** Places for new content are reserved after the lease and before the version row. */
+    const midway: ReserveArtifactObject = async (name) => {
+      taken = await methods.condemnArtifactBlob(due);
+      return reserve(name);
+    };
+    const restored = unwrap(
+      await methods.publishArtifact(
+        {
+          artifactId: live.artifact.artifactId,
+          baseVersion: 2,
+          user: author,
+          files: [
+            { path: 'index.html', content: large('a') },
+            { path: 'new.html', content: large('c') },
+          ],
+        },
+        limits,
+        midway,
+      ),
+    );
+    expect(taken).toBeNull();
+    expect(restored.version.files[0].blobId).toEqual(due._id);
+    expect(await blobOf(restored)).toMatchObject({ state: 'ready' });
+  });
+
+  it('gives a blob to only one collector', async () => {
+    const { due } = await orphan();
+    const results = await Promise.all([
+      methods.condemnArtifactBlob(due),
+      methods.condemnArtifactBlob(due),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+  });
+
+  it('takes over from a collector that died, and ignores one that merely stalled', async () => {
+    const { live } = await orphan();
+    const id = live.version.files[0].blobId;
+    const [due] = await ArtifactBlob.find({ _id: id }).lean<LeanArtifactBlob[]>();
+    const exists = ArtifactVersion.exists.bind(ArtifactVersion);
+    /** The first collector pauses before its reference check. The version goes away and is replaced. */
+    jest.spyOn(ArtifactVersion, 'exists').mockImplementationOnce((filter) => {
+      const query = exists({ ...filter, number: -1 });
+      const run = query.exec.bind(query);
+      query.exec = async () => {
+        await elapse(BLOB_CLAIM_MS);
+        expect(await collect()).toBe(1);
+        expect((await blobOf(live)).state).toBe('ready');
+        return run();
+      };
+      return query;
+    });
+    expect(await methods.condemnArtifactBlob(due)).toBeNull();
+    expect(await blobOf(live)).toMatchObject({ state: 'ready' });
+    expect([...objects.values()]).toEqual([large('b')]);
+  });
+
+  it('keeps the new date when a version is dropped during the reference check', async () => {
+    const first = await create(large('a'));
+    await elapse(BLOB_LEASE_MS);
+    const [due] = await methods.listDueArtifactBlobs(1);
+    const exists = ArtifactVersion.exists.bind(ArtifactVersion);
+    jest.spyOn(ArtifactVersion, 'exists').mockImplementationOnce((filter) => {
+      const query = exists(filter);
+      const run = query.exec.bind(query);
+      query.exec = async () => {
+        const found = await run();
+        await publish(first.artifact.artifactId, 1, large('b'), {}, 1);
+        return found;
+      };
+      return query;
+    });
+    expect(await methods.condemnArtifactBlob(due)).toBeNull();
+    expect(await ArtifactBlob.findById(due._id)).toMatchObject({
+      state: 'ready',
+      checkAt: expect.any(Date),
+    });
+    await elapse(BLOB_LEASE_MS);
+    await collect();
+    expect([...objects.values()]).toEqual([large('b')]);
+  });
+
+  it('finishes a deletion that stopped halfway and retries a refused one later', async () => {
+    const { due } = await orphan();
+    const doomed = await methods.condemnArtifactBlob(due);
+    expect(doomed).toMatchObject({ state: 'doomed', storage: due.storage });
+    expect(await methods.listDueArtifactBlobs(100)).not.toContainEqual(
+      expect.objectContaining({ _id: due._id }),
+    );
+    await elapse(BLOB_CLAIM_MS);
+    const [again] = (await methods.listDueArtifactBlobs(100)).filter((blob) =>
+      blob._id.equals(due._id),
+    );
+    const retaken = await methods.condemnArtifactBlob(again);
+    expect(retaken?.state).toBe('doomed');
+    if (retaken) {
+      await methods.deferArtifactBlob(retaken);
+    }
+    const deferred = await ArtifactBlob.findById(due._id);
+    expect(deferred?.checkAt?.getTime()).toBeGreaterThan(Date.now() + BLOB_RETRY_MS - 60_000);
+  });
+
+  it('never removes content that was not condemned first', async () => {
+    const blob = await blobOf(await create('one'));
+    await methods.removeArtifactBlob(blob);
+    expect(await ArtifactBlob.countDocuments()).toBe(1);
+  });
+});
+
+describe('deleting an artifact', () => {
+  const tombstone = async (artifactId: string): Promise<LeanArtifact> => {
+    const artifact = await methods.tombstoneArtifact(artifactId);
+    if (!artifact) {
+      throw new Error('Nothing to delete');
+    }
+    return artifact;
+  };
+
+  it('removes versions and content, then the tombstone, and leaves other artifacts alone', async () => {
+    const { artifact } = await create(large('a'));
+    await publish(artifact.artifactId, 1, 'small');
+    const other = await create(large('a'));
+    await methods.purgeArtifact(await tombstone(artifact.artifactId));
+    expect(await ArtifactVersion.countDocuments({ artifactId: artifact.artifactId })).toBe(0);
+    expect(await methods.listDeletedArtifacts(100)).toHaveLength(0);
+    expect(await collect()).toBe(2);
+
+    await elapse(PURGE_DELAY_MS);
+    const [pending] = await methods.listDeletedArtifacts(100);
+    expect(await methods.finishArtifactDeletion(pending)).toBe(true);
+    expect(await Artifact.find().distinct('artifactId')).toEqual([other.artifact.artifactId]);
+    expect(await blobOf(other)).toMatchObject({ state: 'ready' });
+    expect(objects.size).toBe(1);
+  });
+
+  it('finishes from the tombstone alone and catches a writer that was mid-publish', async () => {
+    const { artifact } = await create(large('a'));
+    const deleted = await tombstone(artifact.artifactId);
+    await ArtifactVersion.updateOne({ artifactId: artifact.artifactId }, { $set: { number: 9 } });
+
+    await elapse(PURGE_DELAY_MS);
+    const [pending] = await methods.listDeletedArtifacts(100);
+    expect(await methods.finishArtifactDeletion(pending)).toBe(false);
+    expect(await methods.listDeletedArtifacts(100)).toHaveLength(0);
+    expect(await collect()).toBe(1);
+    await elapse(PURGE_DELAY_MS);
+    const [last] = await methods.listDeletedArtifacts(100);
+    expect(last._id).toEqual(deleted._id);
+    expect(await methods.finishArtifactDeletion(last)).toBe(true);
+    const counts = [Artifact, ArtifactVersion, ArtifactBlob].map((model) =>
+      mongoose.connection.collection(model.collection.name).countDocuments(),
+    );
+    expect(await Promise.all(counts)).toEqual([0, 0, 0]);
+    expect(objects.size).toBe(0);
+  });
+
+  it('waits for an upload that may still be running', async () => {
+    const { artifact } = await create('small');
+    let finish = (): void => undefined;
+    const started = new Promise<void>((resolve) => {
+      const held: ReserveArtifactObject = async (name) => {
+        const { storage, write } = await reserve(name);
+        return {
+          storage,
+          write: async (content) => {
+            resolve();
+            await new Promise<void>((done) => (finish = done));
+            await write(content);
+          },
+        };
+      };
+      void methods
+        .publishArtifact(
+          {
+            artifactId: artifact.artifactId,
+            baseVersion: 1,
+            user: author,
+            files: [{ path: 'b.html', content: large('b') }],
+          },
+          limits,
+          held,
+        )
+        .then((result) => (outcome = result));
+    });
+    let outcome: ArtifactResult<ArtifactSnapshot> | undefined;
+    await started;
+    await methods.purgeArtifact(await tombstone(artifact.artifactId));
+    expect(await collect()).toBe(1);
+    finish();
+    while (!outcome) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(outcome).toEqual({ ok: false, error: { code: 'not_found' } });
+    expect(objects.size).toBe(1);
+    await elapse(BLOB_LEASE_MS);
+    expect(await collect()).toBe(1);
+    expect(objects.size).toBe(0);
+  });
+
+  it('refuses to purge an artifact that is not being deleted', async () => {
+    const { artifact } = await create('one');
+    await expect(methods.purgeArtifact(artifact)).rejects.toThrow('tombstoned');
+    expect(await ArtifactVersion.countDocuments()).toBe(1);
+  });
+
+  it('works across tenants from a system context', async () => {
+    const inTenant = <T>(tenantId: string, run: () => Promise<T>) =>
+      tenantStorage.run({ tenantId }, run);
+    const ids = await Promise.all(
+      ['a', 'b'].map((tenant) =>
+        inTenant(tenant, async () => {
+          const { artifact } = await create(large(tenant));
+          await tombstone(artifact.artifactId);
+          return artifact.artifactId;
+        }),
+      ),
+    );
+    await runAsSystem(async () => {
+      await elapse(PURGE_DELAY_MS);
+      const deleted = await methods.listDeletedArtifacts(100);
+      expect(deleted.map((row) => row.artifactId).sort()).toEqual([...ids].sort());
+      await Promise.all(deleted.map(methods.finishArtifactDeletion));
+      expect((await methods.listDueArtifactBlobs(100)).map((blob) => blob.tenantId).sort()).toEqual(
+        ['a', 'b'],
+      );
+      expect(await collect()).toBe(2);
+    });
+    expect(objects.size).toBe(0);
+  });
+});
+
+describe('cost of an idle pass', () => {
+  const cost = async (query: { explain: (mode: 'executionStats') => unknown }) => {
+    const plan = JSON.stringify(await query.explain('executionStats'));
+    const read = (name: string) => Number(new RegExp(`"${name}":(\\d+)`).exec(plan)?.[1]);
+    return {
+      documents: read('totalDocsExamined'),
+      keys: read('totalKeysExamined'),
+      index: /"indexName":"(\w+)"/.exec(plan)?.[1],
+    };
+  };
+  /** The queries the two list methods send, captured so the test cannot drift from them. */
+  async function passes() {
+    const explained: Promise<Awaited<ReturnType<typeof cost>>>[] = [];
+    const exec = mongoose.Query.prototype.exec;
+    for (const list of ['listDueArtifactBlobs', 'listDeletedArtifacts'] as const) {
+      jest.spyOn(mongoose.Query.prototype, 'exec').mockImplementationOnce(function (
+        this: InstanceType<typeof mongoose.Query>,
+      ) {
+        explained.push(cost(this.clone()));
+        return exec.call(this);
+      });
+      expect(await methods[list](100)).toHaveLength(0);
+    }
+    return Promise.all(explained);
+  }
+
+  it('reads no documents without artifacts, nor with artifacts that need no work', async () => {
+    const idle = [
+      { documents: 0, keys: 0, index: 'checkAt_1' },
+      { documents: 0, keys: 0, index: 'deletingAt_1' },
+    ];
+    expect(await passes()).toEqual(idle);
+    await Promise.all(Array.from({ length: 10 }, () => create('one')));
+    await ArtifactBlob.updateMany({}, { $unset: { checkAt: 1 } });
+    expect(await passes()).toEqual(idle);
+  });
+});

@@ -118,6 +118,7 @@ const { capabilityContextMiddleware } = require('./middleware/roles/capabilities
 const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
+const { startArtifactSweep } = require('./services/Exhibits');
 const {
   initializeAgentTriggerService,
   enqueueAgentTrigger,
@@ -380,6 +381,7 @@ const startServer = async () => {
   });
   initializeGitHubSkillSync(appConfig);
   startSkillDeletionSweep(appConfig.skillDeletion);
+  startArtifactSweep(appConfig);
   startExpiredFileSweep({ appConfig, loadAppConfig: getAppConfig });
   // Register any programmatic tool-approval policy hooks declared in
   // `endpoints.agents.toolApproval.hooks`. Honor the `enabled` kill switch: when tool

@@ -1,5 +1,11 @@
 import { Schema } from 'mongoose';
-import type { IArtifact, IArtifactBlob, IArtifactFile, IArtifactVersion } from '~/types/exhibit';
+import type {
+  IArtifactVersion,
+  ArtifactStorage,
+  IArtifactBlob,
+  IArtifactFile,
+  IArtifact,
+} from '~/types/exhibit';
 
 export const ARTIFACT_TITLE_MAX_LENGTH = 200;
 export const ARTIFACT_DESCRIPTION_MAX_LENGTH = 2000;
@@ -61,17 +67,31 @@ artifactVersionSchema.index({ artifactId: 1, published: 1, number: 1, tenantId: 
 /** The collector's reference check. */
 artifactVersionSchema.index({ 'files.blobId': 1 });
 
+const artifactStorageSchema: Schema<ArtifactStorage> = new Schema<ArtifactStorage>(
+  {
+    source: { type: String, required: true },
+    filepath: { type: String, required: true },
+    storageKey: { type: String },
+    storageRegion: { type: String },
+    userId: { type: String, required: true },
+  },
+  { _id: false },
+);
+
 export const artifactBlobSchema: Schema<IArtifactBlob> = new Schema<IArtifactBlob>(
   {
     artifactId: { type: String, required: true },
     sha256: { type: String, required: true },
     size: { type: Number, required: true },
     content: { type: String },
+    storage: { type: artifactStorageSchema },
     state: {
       type: String,
       enum: ['pending', 'ready', 'condemned', 'doomed'],
       required: true,
     },
+    claim: { type: String },
+    prior: { type: String, enum: ['pending', 'ready'] },
     checkAt: { type: Date },
     tenantId: { type: String },
   },
