@@ -1,9 +1,10 @@
 import { useId, useRef, useState } from 'react';
 import { Button, Chip } from '@librechat/client';
 import type { ChannelProviderSummary, ChannelLinkProvider } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import type { useLinksSummary } from './queries';
 import type { TranslationKeys } from '~/hooks';
 import { ErrorCard } from '~/components/ui';
-import { useLinksSummary } from './queries';
 import ProviderIcon from './ProviderIcon';
 import { useLocalize } from '~/hooks';
 import Loading from '../Loading';
@@ -30,9 +31,11 @@ const copy: Record<
 
 function Provider({
   summary,
+  children,
   principalKey,
 }: {
   summary: ChannelProviderSummary;
+  children?: ReactNode;
   principalKey: string;
 }) {
   const localize = useLocalize();
@@ -68,16 +71,28 @@ function Provider({
         open={open}
         onOpenChange={setOpen}
         triggerRef={manageRef}
-      />
+      >
+        {children}
+      </Manage>
     </li>
   );
 }
 
 /** One summary row per provider with links; the section is hidden when there are none. */
-export default function Providers({ principalKey }: { principalKey: string }) {
+export default function Providers({
+  principalKey,
+  summary,
+  slack,
+  discord,
+}: {
+  principalKey: string;
+  summary: ReturnType<typeof useLinksSummary>;
+  slack?: ReactNode;
+  discord?: ReactNode;
+}) {
   const localize = useLocalize();
   const id = useId();
-  const summary = useLinksSummary(principalKey);
+
   const providers = order.flatMap(
     (provider) => summary.data?.providers.find((row) => row.provider === provider) ?? [],
   );
@@ -88,7 +103,7 @@ export default function Providers({ principalKey }: { principalKey: string }) {
       aria-labelledby={`${id}-title`}
       data-testid="channel-provider-links"
     >
-      <h2 id={`${id}-title`} className="text-text-primary text-sm font-semibold">
+      <h2 id={`${id}-title`} className="sr-only">
         {localize('com_ui_channel_link_personal')}
       </h2>
       {summary.isLoading && <Loading label="com_ui_channel_link_loading" />}
@@ -101,7 +116,9 @@ export default function Providers({ principalKey }: { principalKey: string }) {
       {providers.length > 0 && (
         <ul className="flex flex-col">
           {providers.map((row) => (
-            <Provider key={row.provider} summary={row} principalKey={principalKey} />
+            <Provider key={row.provider} summary={row} principalKey={principalKey}>
+              {row.provider === 'slack' ? slack : discord}
+            </Provider>
           ))}
         </ul>
       )}

@@ -1,7 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
 import { Webhook } from 'lucide-react';
-import { Alert, Button, Chip, GithubIcon } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  Chip,
+  GithubIcon,
+  OGDialog,
+  OGDialogContent,
+  OGDialogHeader,
+  OGDialogTitle,
+} from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { IntegrationDialog } from '~/components/Events/state';
 import {
@@ -10,22 +19,37 @@ import {
   useEventSetupAccess,
   useEventSetupConnections,
 } from '~/data-provider/Events';
+import {
+  useGetLangfuseConnectionQuery,
+  useGetStartupConfig,
+  usePullRequestConnectionQuery,
+} from '~/data-provider';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
 import { useAuthContext, useClockFormat, useGetAgentsConfig, useLocalize } from '~/hooks';
-import { useGetStartupConfig, usePullRequestConnectionQuery } from '~/data-provider';
 import { useDiscordApplications } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
+import { useLinksSummary } from '~/components/Channels/links/queries';
 import DiscordSettings from '~/components/Channels/discord/Settings';
+import Providers from '~/components/Channels/links/Providers';
 import { ProviderIcon } from '~/components/Events/Provider';
 import Workspaces from '~/components/Channels/Workspaces';
+import LangfuseConnection from './LangfuseConnection';
 import Letters from '~/components/Events/Letters';
 import { setups } from './setups';
 import Webhooks from './Webhooks';
 import Detail from './Detail';
 import { cn } from '~/utils';
 
-type Key = IntegrationDialog | 'gitlab' | 'bitbucket' | 'slack' | 'discord' | 'account';
+type Key =
+  | IntegrationDialog
+  | 'gitlab'
+  | 'bitbucket'
+  | 'slack'
+  | 'discord'
+  | 'account'
+  | 'langfuse'
+  | 'links';
 
 interface Entry {
   key: Key;
@@ -37,6 +61,12 @@ interface Entry {
   attention?: string;
   /** A row that brings its own markup and dialog. */
   row?: ReactNode;
+}
+
+function LangfuseIcon() {
+  return (
+    <span aria-hidden="true" className="langfuse-mark inline-block size-5 shrink-0 bg-current" />
+  );
 }
 
 const markClass = 'size-5';
@@ -56,6 +86,10 @@ export default function Integrations() {
   const { user } = useAuthContext();
   const { data: startupConfig } = useGetStartupConfig();
   const { agentsConfig, endpointsConfig } = useGetAgentsConfig();
+  const showLangfuse =
+    startupConfig?.langfuseConnectionAccess === true ||
+    startupConfig?.langfusePromptSyncAccess === true;
+  const { data: langfuse } = useGetLangfuseConnectionQuery(showLangfuse);
   const eventsOn =
     startupConfig?.agentEventsEnabled === true &&
     startupConfig.automationsUnavailable !== 'clustered';
@@ -73,6 +107,7 @@ export default function Integrations() {
   const letters = useEventDeadLetters({ limit: 10, offset: 0 }, access.data?.read === true);
   const pull = usePullRequestConnectionQuery();
   const principalKey = user ? JSON.stringify([user.tenantId ?? '_', user.id]) : '';
+  const links = useLinksSummary(principalKey);
   const slack = useSlackWorkspaces(principalKey, user != null);
   const discord = useDiscordApplications();
   const [request, setRequest] = useAtom(eventConnectionsDialogAtom);
@@ -152,7 +187,11 @@ export default function Integrations() {
   const slackFirst = slack.data?.pages[0];
   const workspaces = slack.data?.pages.flatMap((page) => page.workspaces) ?? [];
   /** A failed read stays listed: the Slack row shows the error and its own Retry. */
-  if (user != null && (slack.isError || slackFirst?.configured === true || workspaces.length > 0)) {
+  const showSlack =
+    user != null && (slack.isError || slackFirst?.configured === true || workspaces.length > 0);
+  const hasSlackLinks = links.data?.providers.some((row) => row.provider === 'slack');
+  const hasDiscordLinks = links.data?.providers.some((row) => row.provider === 'discord');
+  if (showSlack && !links.isInitialLoading && !hasSlackLinks) {
     entries.push({
       key: 'slack',
       name: localize('com_ui_slack_workspaces_title'),
@@ -161,10 +200,46 @@ export default function Integrations() {
       row: <Workspaces />,
     });
   }
+  if (showLangfuse) {
+    entries.push({
+      key: 'langfuse',
+      name: localize('com_ui_settings_section_langfuse'),
+      icon: <LangfuseIcon />,
+      detail:
+        startupConfig?.langfuseConnectionAccess && langfuse?.configured
+          ? localize(
+              langfuse.enabled ? 'com_ui_langfuse_tracing_on' : 'com_ui_langfuse_tracing_off',
+              { 0: langfuse.destination ?? '' },
+            )
+          : undefined,
+      connected:
+        (startupConfig?.langfuseConnectionAccess === true && langfuse?.configured === true) ||
+        langfuse?.promptSync?.enabled === true,
+    });
+  }
   const discordEnabled =
     agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
   /** A failed read stays listed too: the Discord row shows the error and its own Retry. */
-  if (discord.available && (discordEnabled || discord.mayHaveApplications)) {
+  const showDiscord = discord.available && (discordEnabled || discord.mayHaveApplications);
+  const accounts = user != null && (
+    <Providers
+      key={principalKey}
+      principalKey={principalKey}
+      summary={links}
+      slack={showSlack && <Workspaces showLink={false} />}
+      discord={showDiscord && <DiscordSettings showLink={false} />}
+    />
+  );
+  if (hasSlackLinks || hasDiscordLinks) {
+    entries.push({
+      key: 'links',
+      name: localize('com_ui_channel_link_personal'),
+      icon: null,
+      connected: true,
+      row: accounts,
+    });
+  }
+  if (showDiscord && !links.isInitialLoading && !hasDiscordLinks) {
     entries.push({
       key: 'discord',
       name: localize('com_ui_discord_name'),
@@ -188,6 +263,7 @@ export default function Integrations() {
   }
 
   const loading =
+    (user != null && links.isLoading) ||
     startupConfig == null ||
     endpointsConfig == null ||
     access.isInitialLoading ||
@@ -284,6 +360,7 @@ export default function Integrations() {
   };
 
   /** A failed read hides what it would list, so it says so and offers to read again. */
+  const linkStatus = !hasSlackLinks && !hasDiscordLinks && accounts;
   const failed = (access.isError || (canList && list.isError)) && (
     <div className="flex flex-col items-start gap-2">
       <Alert variant="error">{localize('com_ui_events_connections_error')}</Alert>
@@ -317,6 +394,7 @@ export default function Integrations() {
   if (entries.length === 0) {
     return (
       <div className="flex flex-col gap-4">
+        {linkStatus}
         {failed || (
           <p className="text-text-secondary py-8 text-center text-sm">
             {localize(loading ? 'com_ui_loading' : 'com_ui_integrations_empty')}
@@ -329,6 +407,7 @@ export default function Integrations() {
 
   return (
     <div className="flex flex-col gap-4">
+      {linkStatus}
       {failed}
       {[
         ...group('connected', localize('com_ui_integrations_connected'), connected),
@@ -352,6 +431,19 @@ export default function Integrations() {
             triggerRef={triggerRef}
           />
         ) : null,
+      )}
+      {showLangfuse && (
+        <OGDialog open={open === 'langfuse'} onOpenChange={close} triggerRef={triggerRef}>
+          <OGDialogContent className="w-11/12 max-w-lg" aria-describedby={undefined}>
+            <OGDialogHeader className="flex-row items-center gap-3 pe-10">
+              <LangfuseIcon />
+              <OGDialogTitle>{localize('com_ui_settings_section_langfuse')}</OGDialogTitle>
+            </OGDialogHeader>
+            <div className="max-h-[65vh] overflow-y-auto">
+              <LangfuseConnection />
+            </div>
+          </OGDialogContent>
+        </OGDialog>
       )}
       {canList && access.data != null && (
         <Webhooks

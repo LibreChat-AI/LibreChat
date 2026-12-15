@@ -201,18 +201,20 @@ export async function routeLinks(page: Page, rows: Stored[]) {
   return calls;
 }
 
-/** Settings > Account. Below the drawer breakpoint the panel opens on its tab list. */
-export async function openAccount(page: Page): Promise<Locator> {
+/** Settings > Integrations. Below the drawer breakpoint the panel opens on its tab list. */
+export async function openIntegrations(page: Page): Promise<Locator> {
   await page.goto('/c/new');
   await (await accountButton(page)).click();
   await visible(page, 'nav-settings').click();
   const settings = page.getByRole('dialog', { name: /Settings/ });
-  await settings.getByRole('tab', { name: 'Account', exact: true }).click();
+  await settings.getByRole('tab', { name: 'Integrations', exact: true }).click();
   await expect(
     settings
-      .getByRole('tab', { name: 'Account', exact: true, selected: true })
+      .getByRole('tab', { name: 'Integrations', exact: true, selected: true })
       .or(
-        settings.getByRole('button', { name: 'Back', exact: true }).filter({ hasText: 'Account' }),
+        settings
+          .getByRole('button', { name: 'Back', exact: true })
+          .filter({ hasText: 'Integrations' }),
       ),
   ).toBeVisible();
   return settings;

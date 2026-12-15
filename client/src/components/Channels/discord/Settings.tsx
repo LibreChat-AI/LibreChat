@@ -31,6 +31,7 @@ import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
 import ProviderIcon from '../links/ProviderIcon';
 import Refresh, { useRefresh } from './Refresh';
+import LinkAccount from '../links/LinkAccount';
 import Application from './Application';
 import Commands from './Commands';
 import Loading from '../Loading';
@@ -39,14 +40,20 @@ import Reveal from './Reveal';
 
 type Registration = { data?: DiscordRegistrationStatus; isLoading: boolean; isError: boolean };
 
-export default function DiscordSettings() {
+export default function DiscordSettings({ showLink = true }: { showLink?: boolean }) {
   const { agentsConfig } = useGetAgentsConfig();
   const discordEnabled =
     agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
   const { query, principal, available, mayHaveApplications } = useDiscordApplications();
   if (!available || (!discordEnabled && !mayHaveApplications)) return null;
   return (
-    <Management key={principal} query={query} principal={principal} enabled={discordEnabled} />
+    <Management
+      showLink={showLink}
+      key={principal}
+      query={query}
+      principal={principal}
+      enabled={discordEnabled}
+    />
   );
 }
 
@@ -148,10 +155,12 @@ type Opened<T> = { value: T; open: boolean };
 const shut = <T,>(item: Opened<T> | null) => (item ? { ...item, open: false } : null);
 
 function Management({
+  showLink,
   query,
   principal,
   enabled,
 }: {
+  showLink: boolean;
   query: ReturnType<typeof useDiscordApplications>['query'];
   principal: string;
   enabled: boolean;
@@ -836,6 +845,7 @@ function Management({
           }}
           main={
             <>
+              {showLink && top === 'list' && enabled && <LinkAccount provider="discord" />}
               {top === 'list' && failure}
               {content}
               {botDialog}
