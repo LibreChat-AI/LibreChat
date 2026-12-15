@@ -371,6 +371,12 @@ export function createIntegrationService({
       { limit: gh.maxAccounts },
     );
     if (!result.ok) return 'limit';
+    /** A disconnect during the profile read deleted the grant: do not bring its account back. */
+    const still = await legacyGrant(userId, gh);
+    if (still?.record.lineage !== record.lineage) {
+      if (same == null) await accounts.remove(userId, result.value.id);
+      return 'limit';
+    }
     await ensureDefaults(userId, result.value, ['pulls']);
     return 'linked';
   }
