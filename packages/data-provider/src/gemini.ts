@@ -23,6 +23,12 @@ export function isGeminiNeon(model?: string | null): boolean {
   return id === 'gemini-4-neon' || id.startsWith('gemini-4-neon-');
 }
 
+/** Match native and provider-prefixed IDs, including versioned Argon aliases. */
+export function isGeminiArgon(model?: string | null): boolean {
+  const id = model?.toLowerCase().split('/').pop() ?? '';
+  return id === 'gemini-4-argon' || id.startsWith('gemini-4-argon-');
+}
+
 /** Match native and provider-prefixed IDs, including versioned Carbon aliases. */
 export function isGeminiCarbon(model?: string | null): boolean {
   const id = model?.toLowerCase().split('/').pop() ?? '';

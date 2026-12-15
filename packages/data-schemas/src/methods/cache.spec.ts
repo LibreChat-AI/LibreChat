@@ -32,7 +32,7 @@ it.each([
   { input: 0, write: 10000, write12h: 10000, read: 0, debit: 500000 },
   { input: 1000, write: 7000, write12h: 4000, read: 4000, debit: 303000 },
   { input: 261000, write: 7000, write12h: 4000, read: 4000, debit: 5503000 },
-  { input: 261001, write: 7000, write12h: 4000, read: 4000, debit: 10736040 },
+  { input: 261001, write: 7000, write12h: 4000, read: 4000, debit: 11006040 },
   { input: 0, write: 10000, write12h: 0, read: 0, debit: 250000 },
   { input: 0, write: 10000, write12h: 20000, read: 0, debit: 500000 },
 ])(

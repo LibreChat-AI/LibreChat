@@ -40,10 +40,11 @@ describe('resolveTokenConfigMap', () => {
       const model = 'gemini-4-hydrogen';
       const neon = 'gemini-4-neon';
       const carbon = 'gemini-4-carbon';
+      const argon = 'gemini-4-argon';
       const map = await resolveTokenConfigMap(
         {
           appConfig: appConfigWith([]),
-          modelsConfig: { google: [model, neon, carbon] },
+          modelsConfig: { google: [model, neon, carbon, argon] },
           userId: 'user-1',
           googleUsesVertex,
           googleLocation: 'eu',
@@ -55,6 +56,7 @@ describe('resolveTokenConfigMap', () => {
         completion: googleUsesVertex ? 22 : 20,
         cacheRead: googleUsesVertex ? 0.22 : 0.2,
       });
+      expect(map.google[argon]).toEqual(map.google[carbon]);
       expect(map.google[neon]).toMatchObject({
         prompt: googleUsesVertex ? 3.3 : 3,
         completion: googleUsesVertex ? 16.5 : 15,

@@ -1,5 +1,6 @@
 import {
   isGeminiNeon,
+  isGeminiArgon,
   isGeminiCarbon,
   isGeminiHydrogen,
   getGeminiHydrogenRates,
@@ -23,7 +24,8 @@ export function getGoogleTokenConfig(
     return { ...rates, read: rates.cacheRead };
   }
   const regional = location != null && location !== '' && location !== 'global';
-  if (isGeminiCarbon(model)) {
+  /** Google routes Argon to Carbon at Carbon rates. */
+  if (isGeminiCarbon(model) || isGeminiArgon(model)) {
     const read = regional ? 0.22 : 0.2;
     return { prompt: regional ? 4.4 : 4, completion: regional ? 22 : 20, read, cacheRead: read };
   }

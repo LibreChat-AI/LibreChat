@@ -576,6 +576,12 @@ describe('GPT-6 Cyber', () => {
   it('resolves the published context window for configured models', () => {
     expect(getModelMaxTokens('gpt-6-cyber', EModelEndpoint.openAI)).toBe(1050000);
   });
+
+  /** https://developers.openai.com/api/docs/models/gpt-5.6-cyber */
+  it('resolves the smaller GPT-5.6 Cyber context window', () => {
+    expect(getModelMaxTokens('gpt-5.6-cyber', EModelEndpoint.openAI)).toBe(400000);
+    expect(getModelMaxTokens('gpt-5.6-sol', EModelEndpoint.openAI)).toBe(1050000);
+  });
 });
 
 describe('GPT-6 and Gemini 4 context defaults', () => {
