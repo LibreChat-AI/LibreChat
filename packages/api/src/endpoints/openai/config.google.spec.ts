@@ -312,6 +312,24 @@ describe('getOpenAIConfig - Google Compatibility', () => {
           maxOutputTokens: 32768,
         });
       });
+
+      it('should cap Gemini 4 long-decode maxOutputTokens at the eight-segment limit on a Google custom endpoint', () => {
+        const apiKey = JSON.stringify({ GOOGLE_API_KEY: 'test-google-key' });
+        const result = getOpenAIConfig(
+          apiKey,
+          {
+            modelOptions: { model: 'gemini-4-neon' },
+            customParams: { defaultParamsEndpoint: 'google' },
+            addParams: { maxOutputTokens: 600000 },
+            reverseProxyUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+          },
+          'Gemini (Custom)',
+        );
+
+        expect(result.llmConfig.modelKwargs).toMatchObject({
+          maxOutputTokens: 524288,
+        });
+      });
     });
 
     describe('URL Context Support via addParams', () => {
