@@ -3078,6 +3078,7 @@
   "com_ui_on": "On",
   "com_ui_one_file_changed": "1 file changed",
   "com_ui_one_action_cancelled": "1 cancelled",
+  "com_ui_open_link": "Open link",
   "com_ui_open": "Open",
   "com_ui_open_archived_chat_new_tab_title": "{{title}} (opens in new tab)",
   "com_ui_open_as_artifact": "Open as artifact",

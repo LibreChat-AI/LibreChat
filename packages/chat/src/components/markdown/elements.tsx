@@ -130,9 +130,14 @@ const useNoDownload = (): (() => Promise<undefined>) => noDownload;
 type TAnchorProps = {
   href: string;
   children: React.ReactNode;
+  node?: Element;
 };
 
-export const a: React.ElementType = memo(function MarkdownAnchor({ href, children }: TAnchorProps) {
+export const a: React.ElementType = memo(function MarkdownAnchor({
+  href,
+  children,
+  node,
+}: TAnchorProps) {
   const {
     useUser,
     useToast,
@@ -167,6 +172,23 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   }, [user?.id, href]);
 
   const downloadFile = useFileDownload(file_id);
+  // A linked image can render a consent button. Keep that button outside the link
+  // so keyboard and assistive technology users get two independent actions.
+  const hasExternalImage = (element: Element): boolean =>
+    (element.tagName === 'img' &&
+      typeof element.properties.src === 'string' &&
+      Boolean(remoteImageURL(toAbsoluteFilePath(element.properties.src, base), base))) ||
+    element.children.some((child) => child.type === 'element' && hasExternalImage(child));
+  const separateImage = node != null && hasExternalImage(node);
+  const linkText = separateImage ? localize('com_ui_open_link') : children;
+  const wrapLink = (link: React.ReactNode) =>
+    separateImage ? (
+      <>
+        {children} {link}
+      </>
+    ) : (
+      link
+    );
   const props: { target?: string; onClick?: React.MouseEventHandler } = { target: '_blank' };
 
   /** `/mnt/data/...` exists only inside the sandbox, so the browser would request
@@ -185,22 +207,22 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
       user: file.user,
       source: file.source,
     };
-    const customLink = renderFileLink?.({ ...link, children });
+    const customLink = renderFileLink?.({ ...link, children: linkText });
     if (customLink != null) {
-      return <>{customLink}</>;
+      return wrapLink(customLink);
     }
-    return (
+    return wrapLink(
       <a href={toAbsoluteFilePath(link.href, base)} rel="noopener noreferrer" {...props}>
-        {children}
-      </a>
+        {linkText}
+      </a>,
     );
   }
 
   if (!file_id || !filename || useFileDownload === useNoDownload) {
-    return (
+    return wrapLink(
       <a href={href} {...props}>
-        {children}
-      </a>
+        {linkText}
+      </a>,
     );
   }
 
@@ -227,7 +249,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
 
   const domainServerBaseUrl = `${base}/api`;
 
-  return (
+  return wrapLink(
     <a
       href={
         filepath?.startsWith('files/')
@@ -236,8 +258,8 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
       }
       {...props}
     >
-      {children}
-    </a>
+      {linkText}
+    </a>,
   );
 });
 a.displayName = 'MarkdownAnchor';
@@ -352,7 +374,7 @@ function remoteImageURL(source: string | undefined, base: string): string | unde
     const documentURL =
       typeof window === 'undefined' ? 'https://invalid.invalid/' : window.location.href;
     const host = new URL(base || '/', documentURL);
-    const url = new URL(source, documentURL);
+    const url = new URL(source, typeof document === 'undefined' ? documentURL : document.baseURI);
     if ((url.protocol === 'https:' || url.protocol === 'http:') && url.origin !== host.origin) {
       return url.href;
     }
@@ -444,7 +466,7 @@ export const img: React.ElementType = memo(function MarkdownImage({
       <Button
         type="button"
         variant="outline"
-        className={className}
+        className={cn('h-auto max-w-full break-all whitespace-normal', className)}
         onClick={(event) => {
           event.preventDefault();
           event.stopPropagation();

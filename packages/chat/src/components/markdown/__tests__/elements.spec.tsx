@@ -303,6 +303,32 @@ describe('markdown images, blocks and tables', () => {
     expect(cachedBadge).toHaveAttribute('height', '48');
   });
 
+  it('requires consent for a relative image resolved against a cross-origin document base', () => {
+    const base = document.createElement('base');
+    base.href = 'https://external.example/';
+    document.head.append(base);
+    try {
+      draw('![Logo](logo.png)');
+      expect(screen.queryByRole('img', { name: 'Logo' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Logo/ }));
+      expect(screen.getByRole('img', { name: 'Logo' })).toHaveAttribute(
+        'src',
+        'https://external.example/logo.png',
+      );
+    } finally {
+      base.remove();
+    }
+  });
+
+  it('renders linked-image consent as a separate button', () => {
+    draw('[![Badge](https://external.example/badge.png)](https://example.com)');
+    const button = screen.getByRole('button', { name: /Badge/ });
+    expect(button.closest('a')).toBeNull();
+    expect(screen.getByRole('link')).toHaveAttribute('href', 'https://example.com');
+    fireEvent.click(button);
+    expect(screen.getByRole('img', { name: 'Badge' })).toBeInTheDocument();
+  });
+
   it('prompts again when streaming changes the external URL', () => {
     const MarkdownImg = markdownElements.img;
     const { rerender } = render(<MarkdownImg src="//example.test/a.png" alt="Chart" />);
