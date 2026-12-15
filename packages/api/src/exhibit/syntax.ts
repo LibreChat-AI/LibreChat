@@ -7,9 +7,17 @@ import type { Position } from './position';
 import { createLocator } from './position';
 import { findJsonFault } from './json';
 
-/** Script text checked per file and per call. A bundled library can be larger and is left alone. */
-export const MAX_FILE_SCRIPT: number = 512 * 1024;
-export const MAX_TOTAL_SCRIPT: number = 1024 * 1024;
+/** Characters of script that are checked. A bundled library can be larger and is left alone. */
+export interface ScriptLimits {
+  fileScript: number;
+  /** In all files of one call together. */
+  totalScript: number;
+}
+
+export const SCRIPT_LIMITS: Readonly<ScriptLimits> = {
+  fileScript: 512 * 1024,
+  totalScript: 1024 * 1024,
+};
 const MAX_ERRORS = 10;
 const MAX_MESSAGE = 200;
 
@@ -92,7 +100,14 @@ function checkScriptFile(source: string): Verdict {
     return undefined;
   }
   const asClassic = checkScript(source, 'script');
-  if (typeof asModule !== 'object' || typeof asClassic !== 'object') {
+  if (asClassic === undefined) {
+    return undefined;
+  }
+  /** One reading that could not be finished may have been the right one. */
+  if (typeof asModule === 'string') {
+    return asModule;
+  }
+  if (typeof asClassic === 'string') {
     return asClassic;
   }
   return asModule.offset > asClassic.offset ? asModule : asClassic;
@@ -269,10 +284,12 @@ function readPage(source: string): { scripts: Script[]; faults: Fault[] } {
 class ScriptBudget {
   private total = 0;
 
+  constructor(private readonly limits: ScriptLimits) {}
+
   forFile(): (size: number) => boolean {
     let used = 0;
     return (size) => {
-      if (used + size > MAX_FILE_SCRIPT || this.total + size > MAX_TOTAL_SCRIPT) {
+      if (used + size > this.limits.fileScript || this.total + size > this.limits.totalScript) {
         return false;
       }
       used += size;
@@ -329,10 +346,13 @@ function checkFile({ path, content }: DraftFile, budget: ScriptBudget): Verdict[
  * Parses scripts, JSON and SVG without running anything. Markdown, CSS and Mermaid are not
  * looked at: the first two cannot fail, and Mermaid needs a browser to be read.
  */
-export function checkSyntax(files: readonly DraftFile[]): SyntaxReport {
+export function checkSyntax(
+  files: readonly DraftFile[],
+  limits?: Partial<ScriptLimits>,
+): SyntaxReport {
   const errors: SyntaxFault[] = [];
   const unchecked: UncheckedFile[] = [];
-  const budget = new ScriptBudget();
+  const budget = new ScriptBudget({ ...SCRIPT_LIMITS, ...limits });
   for (const { path, content } of files) {
     /** Positions then match what an editor shows, whatever the line endings. */
     const source = content.replace(BOM, '').replace(/\r\n/g, '\n');

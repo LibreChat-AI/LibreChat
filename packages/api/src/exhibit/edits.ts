@@ -1,8 +1,14 @@
 import type { Position } from './position';
 import { createLocator } from './position';
 
-export const MAX_EDITS = 64;
-export const MAX_OLD_TEXT_BYTES: number = 64 * 1024;
+export interface EditLimits {
+  /** Edits in one call. */
+  edits: number;
+  /** Bytes of `old_text` in one call. */
+  oldTextBytes: number;
+}
+
+export const EDIT_LIMITS: Readonly<EditLimits> = { edits: 64, oldTextBytes: 64 * 1024 };
 const MAX_LOCATIONS = 5;
 const MAX_EXCERPT = 160;
 /** Characters shown before a match when its line is too long to show whole. */
@@ -43,6 +49,7 @@ export interface EditInput {
   edits: readonly ArtifactEdit[];
   /** Bytes one edited file may have. */
   fileSize: number;
+  limits?: Partial<EditLimits>;
 }
 
 export type EditResult =
@@ -58,6 +65,15 @@ const unifyLines = (text: string): string => text.replace(/\r\n/g, '\n');
 
 /** Windows line endings come back only if the file used nothing else. */
 const usesCrlf = (text: string): boolean => text.includes('\r\n') && !/(?:^|[^\r])\n/.test(text);
+
+/** Bytes the text has once its line endings are restored. */
+function storedSize(text: string, crlf: boolean): number {
+  let size = Buffer.byteLength(text, 'utf8');
+  for (let at = crlf ? text.indexOf('\n') : -1; at !== -1; at = text.indexOf('\n', at + 1)) {
+    size++;
+  }
+  return size;
+}
 
 const restoreLines = ({ text, crlf }: Draft): string => (crlf ? text.replace(/\n/g, '\r\n') : text);
 
@@ -137,7 +153,7 @@ type EditOutcome =
   | { reason: 'ambiguous'; matches: number; locations: EditLocation[] }
   | { reason: 'file_too_large'; size: number; limit: number };
 
-function applyEdit(text: string, edit: ArtifactEdit, limit: number): EditOutcome {
+function applyEdit({ text, crlf }: Draft, edit: ArtifactEdit, limit: number): EditOutcome {
   const before = unifyLines(edit.old_text);
   const after = unifyLines(edit.new_text);
   if (before === after) {
@@ -172,8 +188,7 @@ function applyEdit(text: string, edit: ArtifactEdit, limit: number): EditOutcome
   const targets = edit.replace_all === true ? starts : first;
   /** Known before any text is built: a short match with a long replacement can ask for gigabytes. */
   const size =
-    Buffer.byteLength(text, 'utf8') +
-    targets.length * (Buffer.byteLength(after, 'utf8') - Buffer.byteLength(before, 'utf8'));
+    storedSize(text, crlf) + targets.length * (storedSize(after, crlf) - storedSize(before, crlf));
   if (size > limit) {
     return { reason: 'file_too_large', size, limit };
   }
@@ -187,15 +202,17 @@ function applyEdit(text: string, edit: ArtifactEdit, limit: number): EditOutcome
  * a single answer names everything that has to be corrected. Matching ignores the difference
  * between Windows and Unix line endings and nothing else.
  */
-export function applyEdits({ sources, binary, edits, fileSize }: EditInput): EditResult {
-  if (edits.length > MAX_EDITS) {
-    return { ok: false, error: { code: 'too_many_edits', limit: MAX_EDITS } };
+export function applyEdits(input: EditInput): EditResult {
+  const { sources, binary, edits, fileSize } = input;
+  const limits = { ...EDIT_LIMITS, ...input.limits };
+  if (edits.length > limits.edits) {
+    return { ok: false, error: { code: 'too_many_edits', limit: limits.edits } };
   }
   let oldBytes = 0;
   for (const edit of edits) {
     oldBytes += Buffer.byteLength(edit.old_text, 'utf8');
-    if (oldBytes > MAX_OLD_TEXT_BYTES) {
-      return { ok: false, error: { code: 'old_text_too_large', limit: MAX_OLD_TEXT_BYTES } };
+    if (oldBytes > limits.oldTextBytes) {
+      return { ok: false, error: { code: 'old_text_too_large', limit: limits.oldTextBytes } };
     }
   }
   const empty = edits.flatMap(({ path, old_text }, edit): EditFailure[] =>
@@ -216,7 +233,7 @@ export function applyEdits({ sources, binary, edits, fileSize }: EditInput): Edi
     }
     const draft = drafts.get(path) ?? { text: unifyLines(source), crlf: usesCrlf(source) };
     drafts.set(path, draft);
-    const outcome = applyEdit(draft.text, change, fileSize);
+    const outcome = applyEdit(draft, change, fileSize);
     if ('reason' in outcome) {
       failed.push({ edit, path, ...outcome });
       return;

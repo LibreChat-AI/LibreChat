@@ -1,5 +1,5 @@
 import type { ArtifactEdit, EditInput, EditResult } from './edits';
-import { MAX_OLD_TEXT_BYTES, applyEdits, MAX_EDITS } from './edits';
+import { EDIT_LIMITS, applyEdits } from './edits';
 
 const LIMIT = 2 * 1024 * 1024;
 
@@ -170,6 +170,14 @@ describe('applyEdits', () => {
       );
     });
 
+    it('counts the bytes of restored line endings', () => {
+      const edit = { old_text: 'a', new_text: 'xx\nyy' };
+      expect(run('a\r\n', [edit], { fileSize: 8 })).toEqual(saved('xx\r\nyy\r\n'));
+      expect(run('a\r\n', [edit], { fileSize: 7 })).toEqual(
+        failed({ edit: 0, path: 'index.html', reason: 'file_too_large', size: 8, limit: 7 }),
+      );
+    });
+
     it('calls an edit that only changes them no change', () => {
       expect(run('a\r\nb', [{ old_text: 'a\r\nb', new_text: 'a\nb' }])).toEqual(
         failed({ edit: 0, path: 'index.html', reason: 'no_change' }),
@@ -192,17 +200,35 @@ describe('applyEdits', () => {
   });
 
   it('limits the number of edits and the text they search for', () => {
-    const edits = Array.from({ length: MAX_EDITS + 1 }, () => ({ old_text: 'a', new_text: 'b' }));
+    const edits = Array.from({ length: EDIT_LIMITS.edits + 1 }, () => ({
+      old_text: 'a',
+      new_text: 'b',
+    }));
     expect(run('a', edits)).toEqual({ ok: false, error: { code: 'too_many_edits', limit: 64 } });
-    const long = 'é'.repeat(MAX_OLD_TEXT_BYTES / 2 + 1);
+    const long = 'é'.repeat(EDIT_LIMITS.oldTextBytes / 2 + 1);
     expect(run('a', [{ old_text: long, new_text: 'b' }])).toEqual({
       ok: false,
       error: { code: 'old_text_too_large', limit: 65536 },
     });
   });
 
+  it('takes other limits from the caller', () => {
+    const edits = [
+      { old_text: 'a', new_text: 'b' },
+      { old_text: 'b', new_text: 'c' },
+    ];
+    expect(run('a', edits, { limits: { edits: 1 } })).toEqual({
+      ok: false,
+      error: { code: 'too_many_edits', limit: 1 },
+    });
+    expect(run('a', edits, { limits: { oldTextBytes: 1 } })).toEqual({
+      ok: false,
+      error: { code: 'old_text_too_large', limit: 1 },
+    });
+  });
+
   it('searches repetitive text in linear time', () => {
-    const pattern = 'a'.repeat(MAX_OLD_TEXT_BYTES - 1) + 'b';
+    const pattern = 'a'.repeat(EDIT_LIMITS.oldTextBytes - 1) + 'b';
     const started = performance.now();
     const result = run('a'.repeat(LIMIT), [{ old_text: pattern, new_text: 'x' }]);
     const elapsed = performance.now() - started;

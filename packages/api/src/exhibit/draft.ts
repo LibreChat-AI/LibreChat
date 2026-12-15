@@ -1,5 +1,5 @@
-import type { SyntaxFault, UncheckedFile, DraftFile } from './syntax';
-import type { ArtifactEdit, EditError } from './edits';
+import type { UncheckedFile, ScriptLimits, SyntaxFault, DraftFile } from './syntax';
+import type { ArtifactEdit, EditLimits, EditError } from './edits';
 import { checkSyntax } from './syntax';
 import { applyEdits } from './edits';
 
@@ -14,6 +14,7 @@ export interface DraftJob {
   binary?: ReadonlySet<string>;
   /** Bytes one edited file may have. */
   fileSize: number;
+  limits?: Partial<EditLimits & ScriptLimits>;
 }
 
 export type DraftError = EditError | { code: 'syntax_error'; errors: SyntaxFault[] };
@@ -32,7 +33,7 @@ export function prepareDraft({ files, edits, ...input }: DraftJob): DraftResult 
     ...files,
     ...Array.from(edited.files, ([path, content]): DraftFile => ({ path, content })),
   ];
-  const { errors, unchecked } = checkSyntax(written);
+  const { errors, unchecked } = checkSyntax(written, input.limits);
   return errors.length > 0
     ? { ok: false, error: { code: 'syntax_error', errors } }
     : { ok: true, files: written, unchecked };

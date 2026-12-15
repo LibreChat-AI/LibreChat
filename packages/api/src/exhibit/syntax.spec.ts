@@ -1,5 +1,5 @@
 import type { SyntaxReport } from './syntax';
-import { MAX_TOTAL_SCRIPT, MAX_FILE_SCRIPT, checkSyntax } from './syntax';
+import { SCRIPT_LIMITS, checkSyntax } from './syntax';
 
 const check = (path: string, content: string): SyntaxReport => checkSyntax([{ path, content }]);
 const clean: SyntaxReport = { errors: [], unchecked: [] };
@@ -29,21 +29,41 @@ describe('checkSyntax', () => {
     });
 
     it('accepts a script over the limit without checking it', () => {
-      expect(check('vendor.js', '('.repeat(MAX_FILE_SCRIPT + 1))).toEqual({
+      expect(check('vendor.js', '('.repeat(SCRIPT_LIMITS.fileScript + 1))).toEqual({
         errors: [],
         unchecked: [{ path: 'vendor.js', reason: 'too_large' }],
       });
     });
 
     it('stops checking when the call as a whole is over the limit', () => {
-      const content = `"${'x'.repeat(MAX_FILE_SCRIPT - 2)}"`;
-      expect(content.length * 2).toBe(MAX_TOTAL_SCRIPT);
+      const content = `"${'x'.repeat(SCRIPT_LIMITS.fileScript - 2)}"`;
+      expect(content.length * 2).toBe(SCRIPT_LIMITS.totalScript);
       const files = ['a.js', 'b.js', 'c.js'].map((path) => ({ path, content }));
       expect(checkSyntax(files)).toEqual({
         errors: [],
         unchecked: [{ path: 'c.js', reason: 'too_large' }],
       });
     });
+
+    it('takes other limits from the caller', () => {
+      const files = [{ path: 'a.js', content: 'let a = ;' }];
+      expect(checkSyntax(files, { fileScript: 4 }).unchecked).toHaveLength(1);
+      expect(checkSyntax(files, { totalScript: 4 }).unchecked).toHaveLength(1);
+      expect(checkSyntax(files, { fileScript: 100 }).errors).toHaveLength(1);
+    });
+
+    /** A classic script may not import, so that reading fails early and must not decide. */
+    it.each(['.js', '.mjs'])(
+      'accepts a deeply nested module with the extension %s',
+      (extension) => {
+        const path = `deep${extension}`;
+        const nested = `${'['.repeat(100_000)}${']'.repeat(100_000)}`;
+        expect(check(path, `import './x.js';\nconst a = ${nested};`)).toEqual({
+          errors: [],
+          unchecked: [{ path, reason: 'too_deep' }],
+        });
+      },
+    );
 
     it('accepts nesting the parser cannot follow', () => {
       expect(check('deep.js', '['.repeat(200_000))).toEqual({
@@ -200,7 +220,7 @@ describe('checkSyntax', () => {
     it('checks the other scripts of a page with one that is too large', () => {
       const { errors, unchecked } = check(
         'a.html',
-        script('', 'x'.repeat(MAX_FILE_SCRIPT + 1)) + script('', 'let a = ;'),
+        script('', 'x'.repeat(SCRIPT_LIMITS.fileScript + 1)) + script('', 'let a = ;'),
       );
       expect(errors).toHaveLength(1);
       expect(unchecked).toEqual([{ path: 'a.html', reason: 'too_large' }]);
