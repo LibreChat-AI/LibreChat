@@ -153,11 +153,10 @@ const AgentHandoffs: React.FC<AgentHandoffsProps> = ({ field, currentAgentId }) 
                 onCheckedChange={(value) => setMarkedAt(idx, value === true)}
                 aria-label={localize('com_ui_agent_handoff_remove', { 0: targetName })}
               />
-              <Label
-                htmlFor={`${id}-mark`}
-                className="text-text-secondary text-2xs truncate font-medium tracking-wide uppercase"
-              >
-                {targetName}
+              <Label htmlFor={`${id}-mark`} className="min-w-0">
+                <span className="text-text-secondary text-2xs block truncate font-medium tracking-wide uppercase">
+                  {targetName}
+                </span>
               </Label>
             </div>
             <Field label={localize('com_ui_agent')} id={`${id}-agent`}>
