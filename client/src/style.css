@@ -586,11 +586,6 @@ html {
   }
 }
 
-/* Use the surrounding text color for the monochrome brand asset in every theme. */
-@utility langfuse-mark {
-  mask: url('/assets/langfuse-icon-monochrome.svg') center / contain no-repeat;
-}
-
 /* Auto-height reveals over a grid (rows 0fr to 1fr) share the resize tween with
  * `Collapse`, `McpOAuthDialog`, `MCPToolItem` and `McpSection`; pair with
  * `motion-reduce:transition-none`. */
