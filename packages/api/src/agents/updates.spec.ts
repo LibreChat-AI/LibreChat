@@ -213,7 +213,6 @@ describe('legacy MCP grants', () => {
           agent: snapshot,
           versionTools: snapshot.versions?.[0].tools,
           authorizeTools: filter,
-          listAgentIdsForServer: methods.getAgentIdsByMCPServerName,
           getPermissions: (type, ids) =>
             methods.getEffectivePermissionsForResources(principals, type, ids.map(String)),
         });
@@ -299,7 +298,6 @@ describe('legacy MCP grants', () => {
                 canUseServers: async () => true,
               },
             ),
-          listAgentIdsForServer: async () => [],
           getPermissions: async () => new Map(),
         });
         await methods.revertAgentVersion({ id }, 0, plan);
