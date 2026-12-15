@@ -56,7 +56,14 @@ function isBuiltinSelected(
     case 'memory':
       return form.memory;
     case 'artifacts':
-      return Boolean(form.artifacts);
+      /** An agent saved with both uses the library wherever that is available. */
+      return (
+        Boolean(form.artifacts) &&
+        !(
+          capabilities?.includes(AgentCapabilities.artifact_tools) &&
+          form.tools.includes(AgentCapabilities.artifact_tools)
+        )
+      );
     case 'context':
       return form.context_files.length > 0;
     case 'subagent_graphs':
@@ -73,6 +80,8 @@ function isBuiltinSelected(
       return form.tools.includes('ask_user_question');
     case 'agent_builder':
       return form.tools.includes(AgentCapabilities.agent_builder);
+    case 'artifact_tools':
+      return form.tools.includes(AgentCapabilities.artifact_tools);
     default:
       return false;
   }

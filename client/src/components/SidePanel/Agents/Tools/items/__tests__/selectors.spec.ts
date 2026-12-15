@@ -346,3 +346,25 @@ describe('selection — agent_builder builtin rides agent.tools', () => {
     expect(none.map((i) => i.id)).not.toContain('agent_builder');
   });
 });
+
+describe('selection — artifacts and the artifact library', () => {
+  const builtin = (id: 'artifacts' | 'artifact_tools'): AgentItem => ({
+    kind: 'builtin',
+    id,
+    name: id,
+    description: id,
+    iconKey: id,
+  });
+  const catalog = [builtin('artifacts'), builtin('artifact_tools')];
+  const form = { ...emptyFormState, artifacts: 'default', tools: ['artifact_tools'] };
+
+  test('an agent saved with both shows the library where it is available', () => {
+    const selected = deriveSelectedItems(form, catalog, [], ['artifacts', 'artifact_tools']);
+    expect(selected.map((i) => i.id)).toEqual(['artifact_tools']);
+  });
+
+  test('and artifacts where it is not, because those are what runs', () => {
+    const selected = deriveSelectedItems(form, catalog.slice(0, 1), [], ['artifacts']);
+    expect(selected.map((i) => i.id)).toEqual(['artifacts']);
+  });
+});
