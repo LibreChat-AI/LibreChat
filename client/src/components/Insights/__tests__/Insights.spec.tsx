@@ -530,33 +530,34 @@ describe('Agent statistics', () => {
     expect(activity.getByRole('cell', { name: '$10.49' })).toBeInTheDocument();
   });
 
-  it('keeps the activity of a previous period with more buckets than this one', () => {
-    show({
-      timeline: [point('2026-12-07', 1), point('2026-12-08', 1)],
-      previousTimeline: [point('2026-11-30', 0), point('2026-12-01', 0), point('2026-12-02', 4)],
-    });
-
-    const rows = card('com_insights_activity')
-      .getAllByRole('rowheader')
-      .map((header) => header.closest('tr') as HTMLElement);
-    expect(rows).toHaveLength(2);
-    expect(within(rows[1]).getAllByRole('cell')[0]).toHaveTextContent('4');
-  });
-
-  it('counts no person twice when it joins the extra buckets of a previous period', async () => {
+  it('gives the extra bucket of a previous period a column of its own', async () => {
     const user = userEvent.setup();
     show({
       timeline: [point('2026-12-07', 1), point('2026-12-08', 1)],
-      previousTimeline: [point('2026-11-30', 1), point('2026-12-01', 1), point('2026-12-02', 1)],
+      previousTimeline: [
+        point('2026-11-30', 0),
+        { ...point('2026-12-01', 3), users: 2 },
+        point('2026-12-02', 4),
+      ],
     });
 
     const activity = card('com_insights_activity');
+    const columns = () =>
+      activity.getAllByRole('rowheader').map((header) => {
+        const cells = within(header.closest('tr') as HTMLElement).getAllByRole('cell');
+        return [header.textContent, ...cells.map((cell) => cell.textContent)];
+      });
+    expect(columns()).toEqual([
+      ['Mon, Dec 7', '0', '1'],
+      ['Tue, Dec 8', '3', '1'],
+      ['Wed, Dec 2', '4', '0'],
+    ]);
+    expect(activity.getByText('Dec 8')).toBeInTheDocument();
+    expect(activity.queryByText('Dec 2')).not.toBeInTheDocument();
+
     const group = activity.getByRole('radiogroup', { name: 'com_insights_metric_label' });
     await user.click(within(group).getByRole('radio', { name: 'com_insights_people_short' }));
-    const rows = activity
-      .getAllByRole('rowheader')
-      .map((header) => header.closest('tr') as HTMLElement);
-    expect(within(rows[1]).getAllByRole('cell')[0]).toHaveTextContent('1');
+    expect(columns().map(([, previous]) => previous)).toEqual(['1', '2', '1']);
   });
 
   it('keeps the spend axis lines below a cent apart', async () => {
@@ -584,7 +585,10 @@ describe('Agent statistics', () => {
     expect(screen.getByRole('region', { name: 'com_insights_cost' })).toHaveTextContent('$0.002');
   });
 
-  it('shows a model cost below a cent', () => {
+  it.each([
+    ['below a cent', 0.002, '$0.002'],
+    ['above ten dollars', 10.49, '$10.49'],
+  ])('shows the exact cost of a model %s', (_kind, cost, shown) => {
     show({
       scope: 'agents',
       models: [
@@ -594,12 +598,12 @@ describe('Agent statistics', () => {
           promptTokens: 10,
           completionTokens: 10,
           totalTokens: 20,
-          cost: 0.002,
+          cost,
         },
       ],
     });
 
-    expect(card('com_insights_models').getAllByRole('cell').at(-1)).toHaveTextContent('$0.002');
+    expect(card('com_insights_models').getAllByRole('cell').at(-1)).toHaveTextContent(shown);
   });
 
   it('shows the versions saved in a period without activity', () => {
@@ -729,11 +733,11 @@ describe('Agent statistics', () => {
     const localNoon = (day: number) => new Date(2026, 11, day, 12).toISOString();
     const versions: Partial<TInsightsResponse> = {
       scope: 'agents',
-      timeline: [point('2026-12-06', 1), point('2026-12-07', 4), point('2026-12-08', 5)],
+      timeline: [point('2026-12-05', 1), point('2026-12-06', 4), point('2026-12-07', 5)],
       agentVersions: [
-        { agentId: 'agent-a', version: 1, savedAt: localNoon(6), active: false },
-        { agentId: 'agent-a', version: 2, savedAt: localNoon(7), active: false },
-        { agentId: 'agent-a', version: 3, savedAt: localNoon(8), active: true },
+        { agentId: 'agent-a', version: 1, savedAt: localNoon(5), active: false },
+        { agentId: 'agent-a', version: 2, savedAt: localNoon(6), active: false },
+        { agentId: 'agent-a', version: 3, savedAt: localNoon(7), active: true },
       ],
     };
     show(versions);

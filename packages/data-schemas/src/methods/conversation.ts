@@ -4840,6 +4840,7 @@ export function createConversationMethods(
       let pending = conversations;
       let acknowledged = true;
       let deletedCount = 0;
+      const failures: unknown[] = [];
       const reconcileDeletedWave = async (
         wave: DeletionConversation[],
         waveDeletedCount: number,
@@ -4938,8 +4939,7 @@ export function createConversationMethods(
             }
             removed += (await Conversation.deleteMany({ user, conversationId })).deletedCount;
           } catch (error) {
-            if (removed === 0) throw error;
-            logger.error('[deleteConvos] Conversation left for a later deletion', error);
+            failures.push(error);
             failed.add(conversationId);
           }
         }
@@ -5051,6 +5051,8 @@ export function createConversationMethods(
       } catch {
         logger.warn('[deleteConvos] Remembered approval cleanup failed.');
       }
+
+      if (failures.length > 0) throw failures[0];
 
       // conversationIds lets callers run sibling cleanup that lives in higher layers
       // (e.g. pruning the conversations' durable agent checkpoints) without re-querying

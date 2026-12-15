@@ -4,7 +4,11 @@ import type { AnyBulkWriteOperation, Collection, Document, IndexSpecification } 
 import type { Model, Schema } from 'mongoose';
 import type { InsightsRecordIdentity } from '~/methods/insightsAttribution';
 import type { InsightsExclusion } from '~/models/insightsExclusion';
-import { resolveInsightsAttributions, insightsIdentityKey } from '~/methods/insightsAttribution';
+import {
+  resolveInsightsAttributions,
+  insightsIdentityKey,
+  legacyRootOf,
+} from '~/methods/insightsAttribution';
 import { createInsightsExclusionModel } from '~/models/insightsExclusion';
 import { createResourceLockMethods } from '~/methods/resourceLock';
 import { createResourceLockModel } from '~/models/resourceLock';
@@ -24,7 +28,7 @@ type IndexedRecord = InsightsRecordIdentity & {
 type BatchResult = { processed: number; updated: number; nextAfter?: string };
 
 type InsightsBackfillOptions = {
-  /** Run `conversations` first: it gives legacy agent conversations a fixed root agent, which
+  /** Run `conversations` first: it gives legacy conversations a fixed root agent, or none, which
    *  the message and transaction passes then copy onto their records. */
   collection: 'conversations' | 'messages' | 'transactions';
   after?: string;
@@ -195,7 +199,7 @@ export async function backfillInsightsAttribution(
   const operations: AnyBulkWriteOperation<IndexedRecord>[] = [];
   for (const record of records) {
     const hint = attributions.get(insightsIdentityKey(record));
-    if (hint === undefined || hint === record.insightsAgentId) continue;
+    if (hint == null || record.insightsAgentId != null) continue;
     operations.push({
       updateOne: {
         filter: {
@@ -203,7 +207,7 @@ export async function backfillInsightsAttribution(
           conversationId: record.conversationId ?? { $exists: false },
           user: record.user ?? { $exists: false },
           tenantId: record.tenantId ?? { $exists: false },
-          insightsAgentId: record.insightsAgentId ?? null,
+          insightsAgentId: null,
         },
         update: { $set: { insightsAgentId: hint } },
       },
@@ -214,7 +218,7 @@ export async function backfillInsightsAttribution(
 
 type LegacyConversation = { _id: Types.ObjectId; agent_id?: unknown; initial_agent_id?: unknown };
 
-/** Legacy agent conversations predate `initial_agent_id`; their root is their current agent. */
+/** Legacy conversations predate `initial_agent_id`; their root is their current agent, if any. */
 async function backfillLegacyRootAgents(
   db: NonNullable<(typeof import('mongoose'))['connection']['db']>,
   options: InsightsBackfillOptions,
@@ -231,17 +235,14 @@ async function backfillLegacyRootAgents(
     .sort({ _id: 1 })
     .limit(options.batchSize)
     .toArray();
-  const operations: AnyBulkWriteOperation<LegacyConversation>[] = [];
-  for (const conversation of conversations) {
-    const agentId = conversation.agent_id;
-    if (typeof agentId !== 'string' || agentId.trim() === '') continue;
-    operations.push({
+  const operations = conversations.map(
+    ({ _id, agent_id }): AnyBulkWriteOperation<LegacyConversation> => ({
       updateOne: {
-        filter: { _id: conversation._id, initial_agent_id: { $exists: false }, agent_id: agentId },
-        update: { $set: { initial_agent_id: agentId } },
+        filter: { _id, initial_agent_id: { $exists: false } },
+        update: { $set: { initial_agent_id: legacyRootOf(agent_id) } },
       },
-    });
-  }
+    }),
+  );
   return finishBatch(collection, conversations, operations, options);
 }
 

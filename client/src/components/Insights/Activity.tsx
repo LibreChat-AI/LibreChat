@@ -101,19 +101,16 @@ function Timeline({
       locale,
       hourly ? { hour: 'numeric' } : { month: 'short', day: 'numeric' },
     );
+    const extra = data.previousTimeline.slice(data.timeline.length);
     return {
-      categories: data.timeline.map((point) => bucketLabel(point.date, full)),
-      ticks: data.timeline.map((point) => bucketLabel(point.date, short)),
+      categories: [...data.timeline, ...extra].map((point) => bucketLabel(point.date, full)),
+      ticks: [
+        ...data.timeline.map((point) => bucketLabel(point.date, short)),
+        ...extra.map(() => ''),
+      ],
     };
-  }, [data.timeline, hourly, locale]);
-  const last = data.timeline.length - 1;
-  const join = metric === 'users' ? Math.max : (total: number, value: number) => total + value;
-  const pick = (line: TInsightsPoint[]) =>
-    data.timeline.map((_, index) =>
-      line
-        .slice(index, index === last ? line.length : index + 1)
-        .reduce((total, point) => join(total, point[metric] ?? 0), 0),
-    );
+  }, [data.timeline, data.previousTimeline, hourly, locale]);
+  const pick = (line: TInsightsPoint[]) => categories.map((_, index) => line[index]?.[metric] ?? 0);
   const series = [
     {
       id: 'previous',

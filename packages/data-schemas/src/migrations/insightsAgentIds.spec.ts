@@ -289,18 +289,6 @@ it('backfills in resumable batches, fixes legacy roots and is idempotent', async
       })
     ).updated,
   ).toBe(0);
-  await mongoose.models.Message.collection.updateOne(
-    { messageId: 'c' },
-    { $set: { insightsAgentId: 'stale-agent' } },
-  );
-  await backfillInsightsAttribution(mongoose, {
-    collection: 'messages',
-    batchSize: 10,
-    apply: true,
-  });
-  expect(
-    (await mongoose.models.Message.collection.findOne({ messageId: 'c' }))?.insightsAgentId,
-  ).toBe('agent-a');
 
   await mongoose.models.Conversation.updateOne(
     { conversationId: 'legacy' },
@@ -315,7 +303,6 @@ it('backfills in resumable batches, fixes legacy roots and is idempotent', async
 it.each([
   ['without an agent', {}],
   ['with an empty agent', { insightsAgentId: null }],
-  ['with an outdated agent', { insightsAgentId: 'stale-agent' }],
 ])(
   'leaves a charge %s cleared when its chat becomes temporary during the backfill',
   async (_kind, stored) => {
@@ -384,6 +371,65 @@ it('fills in an agent stored as null', async () => {
   expect((await Message.collection.findOne({ messageId: 'reply' }))?.insightsAgentId).toBe(
     'agent-a',
   );
+});
+
+it('keeps earlier messages out of the agent a legacy chat without one picks later', async () => {
+  const { Conversation, Message } = mongoose.models;
+  const chat = { conversationId, user: owner.toString() };
+  await Conversation.collection.insertOne({ ...chat, createdAt: new Date() });
+  await Message.collection.insertOne({ ...chat, messageId: 'early', createdAt: new Date() });
+  const run = async (apply: boolean) => {
+    const updated: number[] = [];
+    for (const collection of ['conversations', 'messages'] as const) {
+      const result = await backfillInsightsAttribution(mongoose, {
+        collection,
+        batchSize: 10,
+        apply,
+      });
+      updated.push(result.updated);
+    }
+    return updated;
+  };
+  expect(await run(false)).toEqual([1, 1]);
+  expect(await run(true)).toEqual([1, 1]);
+
+  await Conversation.collection.updateOne(chat, { $set: { agent_id: 'agent-a' } });
+  await Message.collection.insertOne({ ...chat, messageId: 'late', createdAt: new Date() });
+  expect(await run(true)).toEqual([0, 1]);
+
+  expect((await Conversation.collection.findOne(chat))?.initial_agent_id).toBeNull();
+  expect(await Message.collection.distinct('insightsAgentId')).toEqual(['']);
+});
+
+it.each([
+  ['another agent', { initial_agent_id: 'agent-b' }],
+  ['no agent', { initial_agent_id: null }],
+])('keeps the spend of a deleted chat whose id a chat with %s reuses', async (_kind, fields) => {
+  const { Conversation, Transaction } = mongoose.models;
+  const charge = { user: owner, conversationId, tokenType: 'completion', tokenValue: -8 };
+  await Transaction.collection.insertMany([
+    { ...charge, messageId: 'deleted', createdAt: new Date(), insightsAgentId: 'agent-a' },
+    { ...charge, messageId: 'reused', createdAt: new Date() },
+  ]);
+  await Conversation.collection.insertOne({
+    conversationId,
+    user: owner.toString(),
+    createdAt: new Date(),
+    ...fields,
+  });
+
+  const { updated } = await backfillInsightsAttribution(mongoose, {
+    collection: 'transactions',
+    batchSize: 10,
+    apply: true,
+  });
+
+  expect(updated).toBe(1);
+  const stored = await Transaction.collection.find().sort({ messageId: 1 }).toArray();
+  expect(stored.map(({ insightsAgentId }) => insightsAgentId)).toEqual([
+    'agent-a',
+    fields.initial_agent_id ?? '',
+  ]);
 });
 
 it('keeps the spend of a deleted conversation when the backfill runs again', async () => {

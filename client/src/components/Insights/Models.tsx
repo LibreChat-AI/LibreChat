@@ -1,7 +1,7 @@
 import { Table, TableRow, TableBody, TableCell, TableHead, TableHeader } from '@librechat/client';
 import type { TInsightsModel, TInsightsReplies, TInsightsResponse } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
-import { currency, currencyDigits, exact } from './format';
+import { exact, preciseCurrency } from './format';
 import { useLocalize } from '~/hooks';
 import Card, { Quiet } from './Card';
 import Truncated from './Truncated';
@@ -37,9 +37,7 @@ function Row({ model, locale }: { model: TInsightsModel; locale: string }) {
         <Figure key={field}>{exact(model.replies?.[field] ?? 0, locale)}</Figure>
       ))}
       <Figure>{exact(model.totalTokens, locale)}</Figure>
-      <Figure>
-        {model.cost == null ? '–' : currency(model.cost, locale, currencyDigits(model.cost))}
-      </Figure>
+      <Figure>{model.cost == null ? '–' : preciseCurrency(model.cost, locale)}</Figure>
     </TableRow>
   );
 }

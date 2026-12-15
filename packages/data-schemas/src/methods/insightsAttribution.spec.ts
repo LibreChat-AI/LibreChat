@@ -6,6 +6,7 @@ import type { InsightsOptions } from './insights';
 import {
   includeInInsights,
   excludeFromInsights,
+  confirmExclusion,
   insightsIdentityKey,
   lookupInsightsAttributions,
   resolveInsightsAttributions,
@@ -1301,12 +1302,16 @@ describe('within a turn', () => {
     expect(await storedHints('Transaction')).toEqual(['agent-a']);
   });
 
-  it('keeps the spend of a chat deleted after a report read its unfinished exclusion', async () => {
+  it.each([
+    ['unfinished', false],
+    ['confirmed', true],
+  ])('keeps the spend of a chat deleted after a report read its %s exclusion', async (_, done) => {
     await runTurn(async () => {
       await reply('reply');
       await bill('reply');
     });
     await excludeFromInsights(mongoose, { conversationId, user: userId });
+    if (done) await confirmExclusion(mongoose, { conversationId, user: userId });
     const Exclusion = exclusions();
     const find = Exclusion.find.bind(Exclusion);
     let paused = false;
@@ -1335,12 +1340,16 @@ describe('within a turn', () => {
     expect(await storedHints('Transaction')).toEqual(['agent-a']);
   });
 
-  it('keeps the spend of a chat deleted after a new charge read its unfinished exclusion', async () => {
+  it.each([
+    ['unfinished', false],
+    ['confirmed', true],
+  ])('keeps the spend of a chat deleted after a charge read its %s exclusion', async (_, done) => {
     await runTurn(async () => {
       await reply('reply');
       await bill('reply');
     });
     await excludeFromInsights(mongoose, { conversationId, user: userId });
+    if (done) await confirmExclusion(mongoose, { conversationId, user: userId });
     const Exclusion = exclusions();
     const find = Exclusion.find.bind(Exclusion);
     let paused = false;
@@ -1456,7 +1465,7 @@ describe('within a turn', () => {
     expect(await storedHints('Transaction')).toEqual(['agent-a']);
   });
 
-  it('cleans up the chats it deleted when deleting another one fails', async () => {
+  it('cleans up the chats it deleted and reports another one it could not delete', async () => {
     await addSecond();
     await runTurn(async () => {
       await reply('reply');
@@ -1474,14 +1483,16 @@ describe('within a turn', () => {
     }) as never);
     const logged = jest.spyOn(logger, 'error').mockImplementation(() => logger);
 
-    const { conversationIds } = await conversations.deleteConvos(userId, both);
+    await expect(conversations.deleteConvos(userId, both)).rejects.toThrow('unavailable');
     deletes.mockRestore();
     logged.mockRestore();
 
-    expect(conversationIds).toEqual([conversationId]);
     expect(await Conversation.distinct('conversationId')).toEqual([second]);
     expect(await mongoose.models.Message.countDocuments({ conversationId })).toBe(0);
     expect(await exclusions().countDocuments({})).toBe(0);
+
+    const { conversationIds } = await conversations.deleteConvos(userId, both);
+    expect(conversationIds).toEqual([second]);
   });
 
   it('stamps the agent on a reply a system job saves to a chat without a tenant', async () => {
