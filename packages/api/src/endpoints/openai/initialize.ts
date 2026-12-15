@@ -73,6 +73,10 @@ export function getBuiltInBaseURL(endpoint?: string | null): string | undefined 
 export function isTrustedAzureEnvURL(baseURL: string | undefined): boolean {
   if (isUserProvided(baseURL)) return false;
   if (!isUserProvided(process.env.AZURE_API_KEY)) return true;
+  return hasFixedAzureOrigin(baseURL);
+}
+
+export function hasFixedAzureOrigin(baseURL: string | undefined): boolean {
   if (!baseURL) return false;
   const slots = /\$\{(?:INSTANCE_NAME|DEPLOYMENT_NAME)\}/g;
   try {

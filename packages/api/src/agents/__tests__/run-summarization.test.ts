@@ -2382,6 +2382,45 @@ describe('Azure deployment alias', () => {
   });
 
   it.each([
+    'https://user-instance.openai.azure.com/summary-path',
+    'https://${INSTANCE_NAME}.openai.azure.com/summary-path',
+  ])('retains Azure summary DNS and redirect protection for %s', async (baseURL) => {
+    const model = 'gpt-4.1';
+    const { llmConfig, configOptions } = getOpenAIConfig(
+      'resolved-user-key',
+      {
+        azure: {
+          azureOpenAIApiKey: 'resolved-user-key',
+          azureOpenAIApiInstanceName: 'user-instance',
+          azureOpenAIApiDeploymentName: 'user-deployment',
+          azureOpenAIApiVersion: '2024-10-21',
+        },
+        reverseProxyUrl: 'https://user-instance.openai.azure.com',
+        baseURLIsUserProvided: true,
+        modelOptions: { model },
+      },
+      EModelEndpoint.azureOpenAI,
+    );
+    const agents = await callAndCapture({
+      agents: [
+        makeReasoningAgent({
+          endpoint: EModelEndpoint.azureOpenAI,
+          provider: Providers.AZURE,
+          model,
+          model_parameters: { ...llmConfig, configuration: configOptions },
+        }),
+      ],
+      appConfig: makeAppConfig([]),
+      summarizeOnly: true,
+      summarizationConfig: { model, parameters: { baseURL } },
+    });
+    const summary = agents[0].summarizationConfig as AgentInputs['summarizationConfig'];
+    expect(summary?.parameters?.configuration).toMatchObject({
+      fetchOptions: expect.objectContaining({ redirect: 'error' }),
+    });
+  });
+
+  it.each([
     { model: 'gpt-6-astra', initialResponses: true, useResponsesApi: true },
     { model: 'gpt-4.1', initialResponses: false, useResponsesApi: false },
     { model: 'gpt-6-astra', initialResponses: true, useResponsesApi: false },
