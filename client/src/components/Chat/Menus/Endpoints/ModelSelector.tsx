@@ -236,7 +236,12 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
   } = useModelSelectorChatContext();
   const { selectedValues, mappedEndpoints, modelSpecs, agentsMap } = useModelSelectorContext();
   const rolesFetching = useIsFetching({ queryKey: [QueryKeys.roles] }) > 0;
-  const modelsFetching = useIsFetching({ queryKey: [QueryKeys.models] }) > 0;
+  /** A refetch of a loaded catalog has nothing left to settle, and neither has another endpoint's. */
+  const modelsFetching =
+    useIsFetching({
+      queryKey: [QueryKeys.models, ...(selectedValues.endpoint ? [selectedValues.endpoint] : [])],
+      predicate: (query) => query.state.data === undefined,
+    }) > 0;
   const isConcreteRoute =
     routeConversationId != null &&
     routeConversationId !== '' &&
