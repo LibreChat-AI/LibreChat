@@ -541,4 +541,63 @@ describe('account erasure', () => {
       });
     });
   });
+
+  it('clears version payloads and files on erasure while keeping hashes and letting orphaned blobs sweep', async () => {
+    const sha256 = '7'.repeat(64);
+    await inTenant('t-erase-content', async () => {
+      const owner = new Types.ObjectId();
+      const card = { name: 'Private helper', summary: '', category: '', tags: [] };
+      const created = await listings.createListing({
+        kind: 'skill',
+        slug: 'private-helper',
+        ownerId: owner,
+        source: { type: ResourceType.SKILL, id: new Types.ObjectId() },
+        card,
+      });
+      if (!created.ok) {
+        throw new Error('listing not created');
+      }
+      await listings.saveListingBlobs([{ sha256, content: 'authored script' }]);
+      const version = await listings.createListingVersion({
+        listingId: created.listing._id,
+        kind: 'skill',
+        payload: { body: 'authored instructions' },
+        payloadHash: 'erased-payload-hash',
+        files: [{ path: 'run.sh', size: 15, sha256, storageKey: sha256 }],
+        requires: [],
+        capabilities: ['executableFiles'],
+        card,
+        scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      });
+
+      await listings.eraseOwnerListings(owner);
+
+      const stored = await mongoose.models.ListingVersion.findById(version._id).lean<{
+        payload?: unknown;
+        files?: unknown;
+        payloadHash?: string;
+        capabilities?: string[];
+        review?: { state: string };
+      }>();
+      expect(stored?.payload).toBeUndefined();
+      expect(stored?.files).toBeUndefined();
+      expect(stored?.payloadHash).toBe('erased-payload-hash');
+      expect(stored?.capabilities).toEqual(['executableFiles']);
+      expect(stored?.review?.state).toBe('pending');
+      expect(await listings.hasRemovedVersionHash('erased-payload-hash')).toBe(true);
+
+      const old = new Date(Date.now() - 2 * 3_600_000);
+      await mongoose.models.ListingBlob.collection.updateMany(
+        {},
+        { $set: { createdAt: old, updatedAt: old } },
+      );
+      expect(
+        await listings.sweepUnreferencedListingBlobs({
+          olderThan: new Date(Date.now() - 3_600_000),
+          limit: 10,
+        }),
+      ).toEqual({ deleted: 1 });
+      expect(await listings.getListingBlob(sha256)).toBeNull();
+    });
+  });
 });
