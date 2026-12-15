@@ -1,5 +1,9 @@
 import type { Model, QueryFilter, Types } from 'mongoose';
 import type {
+  ListArtifactVersionsResult,
+  ArtifactVersionSummary,
+  ListArtifactsParams,
+  ListArtifactsResult,
   LeanArtifactVersion,
   ArtifactSnapshot,
   IArtifactVersion,
@@ -8,6 +12,10 @@ import type {
   LeanArtifact,
   IArtifact,
 } from '~/types/exhibit';
+import { isValidObjectIdString } from '~/utils/objectId';
+
+const DEFAULT_PAGE_SIZE = 25;
+const MAX_PAGE_SIZE = 100;
 
 /** Rows a reader may see: the first version is live and deletion has not started. */
 export const visibleArtifact: QueryFilter<IArtifact> = {
@@ -27,6 +35,22 @@ export function isVersionPublished(
   return version.published || version.number === artifact.currentVersion;
 }
 
+const pageSize = (limit: number | undefined): number =>
+  Math.min(Math.max(1, Math.trunc(limit ?? DEFAULT_PAGE_SIZE) || DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE);
+
+function encodeCursor({ updatedAt, _id }: LeanArtifact): string {
+  return Buffer.from(`${updatedAt.getTime()}.${_id.toString()}`).toString('base64url');
+}
+
+function decodeCursor(cursor: string): { updatedAt: Date; id: string } | null {
+  const [time, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('.');
+  const updatedAt = new Date(Number(time));
+  if (!time || Number.isNaN(updatedAt.getTime()) || !isValidObjectIdString(id ?? '')) {
+    return null;
+  }
+  return { updatedAt, id };
+}
+
 export interface ExhibitReadMethods {
   getArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
   /** One published version of an artifact that is already loaded. */
@@ -37,6 +61,12 @@ export interface ExhibitReadMethods {
   /** An artifact with its live version, or with version `number`, which costs one round trip less. */
   getArtifactSnapshot: (artifactId: string, number?: number) => Promise<ArtifactSnapshot | null>;
   getArtifactBlob: (artifactId: string, blobId: Types.ObjectId) => Promise<LeanArtifactBlob | null>;
+  listArtifacts: (params: ListArtifactsParams) => Promise<ListArtifactsResult>;
+  /** Newest first. `before` is the number after which to continue. */
+  listArtifactVersions: (
+    artifact: Pick<IArtifact, 'artifactId' | 'currentVersion'>,
+    options?: { limit?: number; before?: number },
+  ) => Promise<ListArtifactVersionsResult>;
 }
 
 export function createExhibitReadMethods(mongoose: typeof import('mongoose')): ExhibitReadMethods {
@@ -87,10 +117,66 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
     return ArtifactBlob.findOne({ _id: blobId, artifactId }).lean<LeanArtifactBlob>();
   }
 
+  async function listArtifacts(params: ListArtifactsParams): Promise<ListArtifactsResult> {
+    const { accessibleIds, author, excludeAuthor, archived = false } = params;
+    if (accessibleIds.length === 0) {
+      return { artifacts: [], nextCursor: null };
+    }
+    const limit = pageSize(params.limit);
+    const filter: QueryFilter<IArtifact> = {
+      ...visibleArtifact,
+      _id: { $in: accessibleIds },
+      archivedAt: { $exists: archived },
+      ...(author && { author }),
+      ...(excludeAuthor && { author: { $ne: excludeAuthor } }),
+    };
+    const cursor = params.cursor ? decodeCursor(params.cursor) : null;
+    if (cursor) {
+      filter.$or = [
+        { updatedAt: { $lt: cursor.updatedAt } },
+        {
+          updatedAt: cursor.updatedAt,
+          _id: { $in: accessibleIds, $lt: new mongoose.Types.ObjectId(cursor.id) },
+        },
+      ];
+    }
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const rows = await Artifact.find(filter)
+      .sort({ updatedAt: -1, _id: -1 })
+      .limit(limit + 1)
+      .lean<LeanArtifact[]>();
+    const artifacts = rows.slice(0, limit);
+    return {
+      artifacts,
+      nextCursor: rows.length > limit ? encodeCursor(artifacts[limit - 1]) : null,
+    };
+  }
+
+  async function listArtifactVersions(
+    artifact: Pick<IArtifact, 'artifactId' | 'currentVersion'>,
+    options: { limit?: number; before?: number } = {},
+  ): Promise<ListArtifactVersionsResult> {
+    const limit = pageSize(options.limit);
+    const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+    const rows = await ArtifactVersion.find({
+      artifactId: artifact.artifactId,
+      $or: [{ published: true }, { number: artifact.currentVersion }],
+      ...(options.before !== undefined && { number: { $lt: options.before } }),
+    })
+      .sort({ number: -1 })
+      .limit(limit + 1)
+      .select('-files')
+      .lean<ArtifactVersionSummary[]>();
+    const versions = rows.slice(0, limit);
+    return { versions, nextBefore: rows.length > limit ? versions[limit - 1].number : null };
+  }
+
   return {
     getArtifact,
+    listArtifacts,
     getArtifactBlob,
     getArtifactVersion,
     getArtifactSnapshot,
+    listArtifactVersions,
   };
 }

@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type {
   PublishArtifactInput,
+  ListArtifactsParams,
   ArtifactSnapshot,
   IArtifactVersion,
   ArtifactLimits,
@@ -20,10 +21,13 @@ const limits: ArtifactLimits = {
   fileSize: 2 * 1024 * 1024,
   versionSize: 20 * 1024 * 1024,
   files: 200,
+  versions: 200,
+  labelled: 100,
 };
 
 const methods = createExhibitMethods(mongoose);
 const author = new mongoose.Types.ObjectId();
+const other = new mongoose.Types.ObjectId();
 const down = new Error('down');
 
 let server: MongoMemoryServer;
@@ -224,7 +228,7 @@ describe('publishArtifact', () => {
       mongoose.set('debug', false);
     }
     /** Other models may still be building indexes in the background. */
-    expect(commands.filter((method) => method !== 'createIndex')).toHaveLength(11);
+    expect(commands.filter((method) => method !== 'createIndex')).toHaveLength(12);
   });
 
   it('does not reuse content across artifacts', async () => {
@@ -273,6 +277,14 @@ describe('publishArtifact', () => {
     expect(Object.keys(final)).toHaveLength(2 + 15);
   });
 
+  it('does not treat a rename as a conflict', async () => {
+    const { artifact } = await create();
+    const { artifactId } = artifact;
+    unwrap(await methods.updateArtifact({ artifactId, expectedRevision: 1, title: 'Other' }));
+    const result = unwrap(await publish(artifactId, 1, 'two'));
+    expect(result.artifact).toMatchObject({ title: 'Other', currentVersion: 2 });
+  });
+
   it.each<[string, () => void]>([
     [
       'reserving a number',
@@ -305,6 +317,7 @@ describe('publishArtifact', () => {
     const current = await read(artifact.artifactId);
     expect(await methods.getArtifactVersion(current.artifact, 2)).toBeNull();
     expect(await methods.getArtifactSnapshot(artifact.artifactId, 2)).toBeNull();
+    expect((await methods.listArtifactVersions(current.artifact)).versions).toHaveLength(1);
     expect(await publish(artifact.artifactId, 1, 'x', { from: 2 })).toEqual({
       ok: false,
       error: { code: 'version_not_found' },
@@ -376,11 +389,11 @@ describe('publishArtifact', () => {
   });
 });
 
-describe('restoring', () => {
-  const chain = async (count: number): Promise<string> => {
+describe('restoring and pruning', () => {
+  const chain = async (count: number, keep = 200): Promise<string> => {
     const { artifact } = await create('v1');
     for (let n = 1; n < count; n++) {
-      unwrap(await publish(artifact.artifactId, n, `v${n + 1}`));
+      unwrap(await publish(artifact.artifactId, n, `v${n + 1}`, {}, { versions: keep }));
     }
     return artifact.artifactId;
   };
@@ -392,14 +405,30 @@ describe('restoring', () => {
     expect((await contents(restored))['index.html']).toBe('v1');
   });
 
-  it('makes content left by a dead writer due for examination after the delay', async () => {
+  it('keeps the newest versions and every labelled one', async () => {
+    const artifactId = await chain(2);
+    unwrap(await methods.labelArtifactVersion({ artifactId, number: 1, label: 'first' }, limits));
+    for (let n = 2; n < 6; n++) {
+      unwrap(await publish(artifactId, n, `v${n + 1}`, {}, { versions: 3 }));
+    }
+    expect(await numbers(artifactId)).toEqual([1, 5, 6]);
+    for (const number of [1, 5, 6]) {
+      expect((await contents(await read(artifactId, number)))['index.html']).toBe(`v${number}`);
+    }
+  });
+
+  it('never prunes the live version, whatever the limit', async () => {
+    const artifactId = await chain(3, 1);
+    expect(await numbers(artifactId)).toEqual([3]);
+    expect((await contents(await read(artifactId)))['index.html']).toBe('v3');
+  });
+
+  it('makes the content of a dropped version due for examination after the delay', async () => {
     const artifactId = await chain(1);
-    jest.spyOn(Artifact, 'updateOne').mockImplementationOnce(fails);
-    await expect(publish(artifactId, 1, 'lost')).rejects.toThrow('down');
     await ArtifactBlob.updateMany({}, { $unset: { checkAt: 1 } });
     const before = Date.now();
-    unwrap(await publish(artifactId, 1, 'v2'));
-    const dropped = await ArtifactBlob.findOne({ content: 'lost' }).lean();
+    unwrap(await publish(artifactId, 1, 'v2', {}, { versions: 1 }));
+    const dropped = await ArtifactBlob.findOne({ content: 'v1' }).lean();
     expect(dropped?.checkAt?.getTime()).toBeGreaterThanOrEqual(before + BLOB_RECHECK_MS);
   });
 
@@ -446,7 +475,7 @@ describe('restoring', () => {
     expect((await contents(restored))['index.html']).toBe('v1');
   });
 
-  it('can answer the check after each publish from the index alone', async () => {
+  it('can answer the checks after each publish from the index alone', async () => {
     const artifactId = await chain(4);
     const plan = await ArtifactVersion.collection
       .find(
@@ -560,6 +589,104 @@ describe('limits and input', () => {
     );
     expect(ambiguous).toEqual({ ok: false, error: { code: 'entry_required' } });
   });
+
+  it('caps labelled versions on publish and on label', async () => {
+    const { artifact } = await create();
+    const { artifactId } = artifact;
+    const one = { labelled: 1 };
+    const full = { ok: false, error: { code: 'too_many_labels' } };
+    unwrap(await publish(artifactId, 1, 'two', { label: 'kept' }, one));
+    expect(await publish(artifactId, 2, 'three', { label: 'more' }, one)).toEqual(full);
+    const label = (number: number, text: string | null) =>
+      methods.labelArtifactVersion({ artifactId, number, label: text }, one);
+    expect(await label(1, 'more')).toEqual(full);
+    expect(unwrap(await label(2, 'renamed')).label).toBe('renamed');
+    expect(unwrap(await label(2, null)).label).toBeUndefined();
+    expect(unwrap(await label(1, 'more')).label).toBe('more');
+    expect(await label(1, ' ')).toEqual({ ok: false, error: { code: 'invalid_label' } });
+    expect(await label(7, 'x')).toEqual({ ok: false, error: { code: 'version_not_found' } });
+  });
+});
+
+describe('metadata', () => {
+  it('edits under the expected revision and reports a stale edit', async () => {
+    const { artifact } = await create();
+    const { artifactId } = artifact;
+    const edited = unwrap(
+      await methods.updateArtifact({ artifactId, expectedRevision: 1, description: ' Notes ' }),
+    );
+    expect(edited).toMatchObject({ description: 'Notes', title: 'Report', revision: 2 });
+    expect(
+      await methods.updateArtifact({ artifactId, expectedRevision: 1, title: 'Stale' }),
+    ).toMatchObject({ error: { code: 'revision_conflict', current: { revision: 2 } } });
+    const cleared = unwrap(
+      await methods.updateArtifact({ artifactId, expectedRevision: 2, description: '' }),
+    );
+    expect(cleared.description).toBeUndefined();
+  });
+
+  it('archives and unarchives, and repeating either changes nothing', async () => {
+    const { artifact } = await create();
+    const archived = await methods.setArtifactArchived(artifact.artifactId, true);
+    expect(archived?.archivedAt).toBeInstanceOf(Date);
+    expect(await methods.setArtifactArchived(artifact.artifactId, true)).toEqual(archived);
+    const restored = await methods.setArtifactArchived(artifact.artifactId, false);
+    expect(restored?.archivedAt).toBeUndefined();
+    expect(await methods.setArtifactArchived('artifact_missing', true)).toBeNull();
+  });
+});
+
+describe('lists', () => {
+  it('pages through accessible artifacts, newest first, without gaps or repeats', async () => {
+    const created = [];
+    for (let i = 0; i < 5; i++) {
+      created.push((await create(`${i}`, `Artifact ${i}`)).artifact);
+    }
+    /** Equal timestamps force the id to break the tie. */
+    await Artifact.collection.updateMany({}, { $set: { updatedAt: new Date(1_700_000_000_000) } });
+    const accessibleIds = created.slice(0, 4).map((row) => row._id);
+    const seen: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await methods.listArtifacts({ accessibleIds, limit: 3, cursor });
+      seen.push(...page.artifacts.map((row) => row.title));
+      cursor = page.nextCursor;
+    } while (cursor);
+    expect(seen).toEqual(['Artifact 3', 'Artifact 2', 'Artifact 1', 'Artifact 0']);
+  });
+
+  it('filters by author and archive state, and hides deleted and unfinished rows', async () => {
+    const mine = (await create('a', 'mine')).artifact;
+    const archived = (await create('b', 'archived')).artifact;
+    const deleted = (await create('c', 'deleted')).artifact;
+    const unfinished = (await create('d', 'unfinished')).artifact;
+    await methods.setArtifactArchived(archived.artifactId, true);
+    await methods.tombstoneArtifact(deleted.artifactId);
+    await Artifact.updateOne({ _id: unfinished._id }, { $set: { currentVersion: 0 } });
+    const accessibleIds = [mine, archived, deleted, unfinished].map((row) => row._id);
+    const titles = async (params: Partial<ListArtifactsParams>) =>
+      (await methods.listArtifacts({ accessibleIds, ...params })).artifacts.map((row) => row.title);
+    expect(await titles({})).toEqual(['mine']);
+    expect(await titles({ archived: true })).toEqual(['archived']);
+    expect(await titles({ author })).toEqual(['mine']);
+    expect(await titles({ author: other })).toEqual([]);
+    expect(await titles({ excludeAuthor: author })).toEqual([]);
+    expect(await titles({ accessibleIds: [] })).toEqual([]);
+  });
+
+  it('pages through versions without their file lists', async () => {
+    const { artifact } = await create();
+    for (let n = 1; n < 4; n++) {
+      unwrap(await publish(artifact.artifactId, n, `v${n + 1}`));
+    }
+    const current = (await read(artifact.artifactId)).artifact;
+    const first = await methods.listArtifactVersions(current, { limit: 3 });
+    expect(first.versions.map((row) => row.number)).toEqual([4, 3, 2]);
+    expect(first.versions[0]).not.toHaveProperty('files');
+    expect(first.nextBefore).toBe(2);
+    const rest = await methods.listArtifactVersions(current, { limit: 3, before: 2 });
+    expect(rest).toMatchObject({ versions: [{ number: 1 }], nextBefore: null });
+  });
 });
 
 describe('tenant isolation', () => {
@@ -582,7 +709,17 @@ describe('tenant isolation', () => {
       expect(await methods.getArtifactSnapshot(artifactId, 1)).toBeNull();
       expect(await methods.getArtifactVersion(artifact, 1)).toBeNull();
       expect(await methods.getArtifactBlob(artifactId, version.files[0].blobId)).toBeNull();
+      expect((await methods.listArtifactVersions(artifact)).versions).toEqual([]);
+      const listed = await methods.listArtifacts({ accessibleIds: [artifact._id] });
+      expect(listed.artifacts).toEqual([]);
       expect(await publish(artifactId, 1, 'x')).toEqual(gone);
+      expect(await methods.updateArtifact({ artifactId, expectedRevision: 1, title: 'x' })).toEqual(
+        gone,
+      );
+      expect(
+        await methods.labelArtifactVersion({ artifactId, number: 1, label: 'x' }, limits),
+      ).toEqual({ ok: false, error: { code: 'version_not_found' } });
+      expect(await methods.setArtifactArchived(artifactId, true)).toBeNull();
       expect(await methods.tombstoneArtifact(artifactId)).toBeNull();
     });
     expect(await as('a', () => read(artifactId))).toMatchObject({

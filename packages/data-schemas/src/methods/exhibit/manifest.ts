@@ -8,7 +8,11 @@ import type {
   IArtifactFile,
   ArtifactKind,
 } from '~/types/exhibit';
-import { ARTIFACT_TITLE_MAX_LENGTH, ARTIFACT_DESCRIPTION_MAX_LENGTH } from '~/schema/exhibit';
+import {
+  ARTIFACT_LABEL_MAX_LENGTH,
+  ARTIFACT_TITLE_MAX_LENGTH,
+  ARTIFACT_DESCRIPTION_MAX_LENGTH,
+} from '~/schema/exhibit';
 
 const PATH_MAX_LENGTH = 500;
 
@@ -53,6 +57,14 @@ export function parseDescription(description: string): InputResult<string> {
   return value.length > ARTIFACT_DESCRIPTION_MAX_LENGTH
     ? fail('invalid_description')
     : { ok: true, value };
+}
+
+export function parseLabel(label: string): InputResult<string> {
+  const value = label.trim();
+  if (value.length === 0 || value.length > ARTIFACT_LABEL_MAX_LENGTH) {
+    return fail('invalid_label');
+  }
+  return { ok: true, value };
 }
 
 /** Paths that differ only by case or Unicode form would collide once written to some disks. */

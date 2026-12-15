@@ -16,7 +16,7 @@ import type {
 } from '~/types/exhibit';
 import type { AddedFile, Manifest } from './manifest';
 import type { ExhibitReadMethods } from './read';
-import { buildManifest, parseDescription, parseTitle } from './manifest';
+import { buildManifest, parseDescription, parseLabel, parseTitle } from './manifest';
 import { getSafeErrorFields } from '~/utils/errors';
 import logger from '~/config/winston';
 
@@ -37,6 +37,7 @@ interface Draft {
   artifact: LeanArtifact;
   manifest: Manifest;
   user: Types.ObjectId;
+  label?: string;
   title?: string;
   /** Set when files are carried over from a version other than the live one. */
   restoredFrom?: number;
@@ -175,15 +176,32 @@ export function createExhibitPublishMethods(
   }
 
   /**
-   * Removes rows below `number` that never became live. `currentVersion` only
-   * increases, so an unpublished row below a number that has been live belongs to
-   * a writer that can no longer win.
+   * Removes rows below `number` that never became live, then the oldest unlabelled
+   * versions past the limit. `currentVersion` only increases, so an unpublished row
+   * below a number that has been live belongs to a writer that can no longer win.
    */
-  async function dropDead(artifactId: string, number: number): Promise<void> {
+  async function tidy(artifactId: string, number: number, keep: number): Promise<void> {
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
-    const dead = { artifactId, published: false, number: { $lt: number } };
-    if (await ArtifactVersion.exists(dead)) {
-      await dropVersions(dead);
+    const superseded = { artifactId, published: true, number: { $lt: number } };
+    const [dead, kept] = await Promise.all([
+      ArtifactVersion.exists({ artifactId, published: false, number: { $lt: number } }),
+      ArtifactVersion.countDocuments(superseded),
+    ]);
+    if (dead) {
+      await dropVersions({ artifactId, published: false, number: { $lt: number } });
+    }
+    const excess = kept + 1 - keep;
+    if (excess <= 0) {
+      return;
+    }
+    const unlabelled = { ...superseded, label: { $exists: false } };
+    const oldest = await ArtifactVersion.find(unlabelled)
+      .sort({ number: 1 })
+      .limit(excess)
+      .select('number')
+      .lean<Pick<IArtifactVersion, 'number'>[]>();
+    if (oldest.length > 0) {
+      await dropVersions({ ...unlabelled, number: { $in: oldest.map((row) => row.number) } });
     }
   }
 
@@ -228,8 +246,11 @@ export function createExhibitPublishMethods(
     }
   }
 
-  async function commit(draft: Draft): Promise<ArtifactResult<ArtifactSnapshot>> {
-    const { artifact, manifest, user } = draft;
+  async function commit(
+    draft: Draft,
+    limits: ArtifactLimits,
+  ): Promise<ArtifactResult<ArtifactSnapshot>> {
+    const { artifact, manifest, user, label } = draft;
     const { artifactId, currentVersion: base } = artifact;
     const number = await reserveNumber(artifact);
     if (number === null) {
@@ -259,6 +280,7 @@ export function createExhibitPublishMethods(
         totalSize: manifest.totalSize,
         published: false,
         createdBy: { user },
+        ...(label !== undefined && { label }),
       }),
       base > 0 &&
         ArtifactVersion.updateOne(
@@ -274,7 +296,7 @@ export function createExhibitPublishMethods(
 
     const [snapshot] = await Promise.all([
       reads.getArtifactSnapshot(artifactId, number),
-      dropDead(artifactId, number).catch((error) =>
+      tidy(artifactId, number, limits.versions).catch((error) =>
         logger.error('[exhibit] Version cleanup failed after publish', getSafeErrorFields(error)),
       ),
     ]);
@@ -318,11 +340,10 @@ export function createExhibitPublishMethods(
       ...(description.value && { description: description.value }),
     });
     try {
-      return await commit({
-        artifact: created.toObject(),
-        manifest: manifest.value,
-        user: author,
-      });
+      return await commit(
+        { artifact: created.toObject(), manifest: manifest.value, user: author },
+        limits,
+      );
     } catch (error) {
       await tombstoneArtifact(artifactId).catch((cleanupError) =>
         logger.error('[exhibit] Failed create left a row', getSafeErrorFields(cleanupError)),
@@ -340,10 +361,16 @@ export function createExhibitPublishMethods(
     if (title && !title.ok) {
       return title;
     }
+    const label = input.label === undefined ? undefined : parseLabel(input.label);
+    if (label && !label.ok) {
+      return label;
+    }
+
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
-    const [artifact, source] = await Promise.all([
+    const [artifact, source, labelled] = await Promise.all([
       reads.getArtifact(artifactId),
       ArtifactVersion.findOne({ artifactId, number: from }).lean<LeanArtifactVersion>(),
+      label ? ArtifactVersion.countDocuments({ artifactId, label: { $exists: true } }) : 0,
     ]);
     if (!artifact) {
       return { ok: false, error: { code: 'not_found' } };
@@ -354,17 +381,24 @@ export function createExhibitPublishMethods(
     if (!source || !(source.published || source.number === baseVersion)) {
       return { ok: false, error: { code: 'version_not_found' } };
     }
+    if (labelled >= limits.labelled) {
+      return { ok: false, error: { code: 'too_many_labels' } };
+    }
     const manifest = buildManifest({ kind: artifact.kind, source, files, remove, entry, limits });
     if (!manifest.ok) {
       return manifest;
     }
-    return commit({
-      user,
-      artifact,
-      manifest: manifest.value,
-      title: title?.value,
-      restoredFrom: from === baseVersion ? undefined : from,
-    });
+    return commit(
+      {
+        user,
+        artifact,
+        manifest: manifest.value,
+        label: label?.value,
+        title: title?.value,
+        restoredFrom: from === baseVersion ? undefined : from,
+      },
+      limits,
+    );
   }
 
   return { createArtifact, publishArtifact, tombstoneArtifact };
