@@ -56,21 +56,18 @@ const columns: Record<ChatPaneColumn, (props: ChatPaneProps) => ReactNode> = {
   messages: ({ messages }) => <Suspense fallback={<LoadingSpinner />}>{messages}</Suspense>,
 };
 
-/** The pane's heading and header, above the column that holds its messages and composer. */
-export function PaneFrame({
-  index = 0,
-  isLanding,
-  heading,
-  header,
-  badge,
-  footer,
-  children,
-}: Pick<ChatPaneProps, 'index' | 'heading' | 'header' | 'badge' | 'footer'> & {
+type PaneFrameProps = Pick<ChatPaneProps, 'index' | 'heading' | 'header' | 'badge' | 'footer'> & {
   isLanding: boolean;
   children: ReactNode;
-}): ReactElement {
-  /** Room an open composer popover needs below the composer; see the atom. */
-  const composerLift = useAtomValue(composerLiftFamily(index));
+};
+
+/** Draws the pane's heading and header, above the column that holds its messages and composer.
+ *  `ChatPane` renders on every frame of a reply, so it calls this and `drawBand` rather than mount
+ *  a component for each. */
+function drawFrame(
+  { index = 0, isLanding, heading, header, badge, footer, children }: PaneFrameProps,
+  composerLift: number,
+): ReactElement {
   return (
     <>
       <h1 className="sr-only">{heading}</h1>
@@ -109,9 +106,20 @@ export function PaneFrame({
   );
 }
 
+/** The frame as a component, for a pane whose messages and composer are parts of their own. */
+export function PaneFrame(props: PaneFrameProps): ReactElement {
+  return drawFrame(props, useAtomValue(composerLiftFamily(props.index ?? 0)));
+}
+
+type PaneBandProps = {
+  isLanding: boolean;
+  bandRef?: RefObject<HTMLDivElement>;
+  children: ReactNode;
+};
+
 /**
- * The band the composer sits in. The named, opaque band belongs to a conversation: the name is what
- * the ask_user_question popover and chat-card morph into, and the background keeps the
+ * Draws the band the composer sits in. The named, opaque band belongs to a conversation: the name
+ * is what the ask_user_question popover and chat-card morph into, and the background keeps the
  * travelling card from showing through below the composer. The named surface is a
  * stacking context; keep it above positioned tool glyphs so they cannot paint through
  * the approval preview. The welcome screen has neither interaction, and leaving the
@@ -119,15 +127,7 @@ export function PaneFrame({
  * through the transition. So it takes neither, and whatever sits behind the column,
  * a welcome backdrop or the plain page surface, shows through.
  */
-export function PaneBand({
-  isLanding,
-  bandRef,
-  children,
-}: {
-  isLanding: boolean;
-  bandRef?: RefObject<HTMLDivElement>;
-  children: ReactNode;
-}): ReactElement {
+function drawBand({ isLanding, bandRef, children }: PaneBandProps): ReactElement {
   return (
     <div
       ref={bandRef}
@@ -145,6 +145,11 @@ export function PaneBand({
   );
 }
 
+/** The band as a component, as `PaneFrame` is. */
+export function PaneBand(props: PaneBandProps): ReactElement {
+  return drawBand(props);
+}
+
 /**
  * A chat pane's layout: the hidden page heading, the header, and a column holding the
  * messages (or the welcome screen) above the composer band. Every surface arrives as a slot,
@@ -152,7 +157,7 @@ export function PaneBand({
  */
 export default function ChatPane(props: ChatPaneProps): ReactElement {
   const {
-    index,
+    index = 0,
     view,
     heading,
     header,
@@ -168,19 +173,14 @@ export default function ChatPane(props: ChatPaneProps): ReactElement {
   } = props;
   const { isLanding } = view;
   const bandRef = useRef<HTMLDivElement>(null);
+  /** Room an open composer popover needs below the composer; see the atom. */
+  const composerLift = useAtomValue(composerLiftFamily(index));
   const column = columns[view.column](props);
-
-  return (
-    <PaneFrame
-      index={index}
-      isLanding={isLanding}
-      heading={heading}
-      header={header}
-      badge={badge}
-      footer={footer}
-    >
-      {renderColumn ? renderColumn(column, { isLanding }) : column}
-      <PaneBand isLanding={isLanding} bandRef={bandRef}>
+  const band = drawBand({
+    isLanding,
+    bandRef,
+    children: (
+      <>
         {isLanding && starters}
         {readOnlyNote != null ? (
           <div
@@ -194,8 +194,15 @@ export default function ChatPane(props: ChatPaneProps): ReactElement {
         )}
         {composerFooter}
         {bandFooter}
-      </PaneBand>
+      </>
+    ),
+  });
+  const children = (
+    <>
+      {renderColumn ? renderColumn(column, { isLanding }) : column}
+      {band}
       {renderMascot?.(bandRef)}
-    </PaneFrame>
+    </>
   );
+  return drawFrame({ index, isLanding, heading, header, badge, footer, children }, composerLift);
 }
