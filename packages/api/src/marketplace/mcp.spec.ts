@@ -39,6 +39,8 @@ function setup(
     inspected?: Record<string, unknown>;
     /** The tool set an earlier approval of the version recorded. */
     approvedTools?: string[];
+    /** A credential reset an earlier attempt left unfinished. */
+    resetPending?: boolean;
   } = {},
 ) {
   const calls: string[] = [];
@@ -89,6 +91,7 @@ function setup(
         latestVersionId,
         latestVersion: 2,
         materializedVersion,
+        ...(extra.resetPending && { credentialResetPending: true }),
       }),
       orphanListingInstalls: async () => {
         calls.push('orphaned');
@@ -111,6 +114,9 @@ function setup(
       },
       setListingMaterializedVersion: async (_id: string, version: number) => {
         calls.push(`materialized-version:${version}`);
+      },
+      setListingCredentialReset: async (_id: string, pending: boolean) => {
+        calls.push(`reset-pending:${pending}`);
       },
       enqueueListingMaterialize: async () => {
         calls.push('enqueued');
@@ -203,6 +209,21 @@ describe('listing MCP servers', () => {
     )?.();
     const none = (empty.registry.commitDBServerUpdate as jest.Mock).mock.calls[0][1];
     expect(formatMCPServerTools('tracker', advertised, none.toolFilter)).toEqual({});
+  });
+
+  it('finishes a credential reset an earlier attempt left owed once the server already moved', async () => {
+    const { mcp, calls } = setup(serverId, versionId, 1, async () => undefined, {
+      viewers: ['viewer-1'],
+      resetPending: true,
+    });
+    await (
+      await mcp.materialize({ listingId, versionId, kind: 'mcpServer' })
+    )?.();
+
+    expect(calls).toContain('auth-reset:viewer-1:mcp_tracker');
+    expect(calls.indexOf('reset-pending:false')).toBeGreaterThan(
+      calls.lastIndexOf('auth-reset:viewer-1:mcp_tracker'),
+    );
   });
 
   it('keeps a recorded approval at the storage ceiling instead of approving newly advertised tools', async () => {

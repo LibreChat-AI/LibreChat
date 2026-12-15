@@ -45,6 +45,8 @@ export interface ListingMCPRow {
   materializedVersion?: number | null;
   latestVersion?: number | null;
   latestVersionId?: Ref | null;
+  /** A binding change whose credential reset has not finished. */
+  credentialResetPending?: boolean;
 }
 
 /** The marketplace-owned server fields the MCP flow reads. */
@@ -70,6 +72,8 @@ export interface ListingMCPDb {
   } | null>;
   setListingMaterialized: (listingId: string, serverId: string) => Promise<void>;
   setListingMaterializedVersion: (listingId: string, version: number) => Promise<void>;
+  /** Marks (or clears) a credential reset a binding change still owes its installers. */
+  setListingCredentialReset: (listingId: string, pending: boolean) => Promise<void>;
   setListingVersionTools: (versionId: string, tools: string[]) => Promise<void>;
   /** Adds capability strings to a version, keeping the ones it has. */
   addListingVersionCapabilities: (versionId: string, capabilities: string[]) => Promise<void>;
@@ -733,12 +737,19 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         const reset = () =>
           audience((ids) => resetCredentials(target.serverName, ids, previous, held));
         const next = pinned as unknown as MCPOptions;
-        /** A change of where a key or token is sent invalidates what installers stored for the old destination. */
+        /**
+         * A change of where a key or token is sent invalidates what installers stored for the old
+         * destination. A reset an earlier attempt left unfinished (its server already moved, so the
+         * stored config no longer differs) still runs, against the config now stored.
+         */
         const rebound =
-          previous != null &&
-          (diffApiKeyBinding(previous, next).length > 0 ||
-            getChangedOAuthSecretBindingFields(previous, next).length > 0);
+          current?.credentialResetPending === true ||
+          (previous != null &&
+            (diffApiKeyBinding(previous, next).length > 0 ||
+              getChangedOAuthSecretBindingFields(previous, next).length > 0));
         if (rebound) {
+          /** Recorded before anything moves, so a stop at any point leaves the reset owed. */
+          await deps.db.setListingCredentialReset(listingId, true);
           await reset();
         }
         /**
@@ -762,6 +773,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
           if (rebound) {
             /** A credential saved while the config moved is dropped too. */
             await reset();
+            await deps.db.setListingCredentialReset(listingId, false);
           }
           /** Installers reconnect to the new config: their tool caches and live connections go. */
           /** A failed fence fails the commit: the version is not recorded, so the next use repairs and fences again. */

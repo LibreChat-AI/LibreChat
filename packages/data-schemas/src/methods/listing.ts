@@ -208,6 +208,8 @@ export interface ListingMethods {
   setListingMaterialized: (listingId: Id, serverId: Id) => Promise<void>;
   /** Records the version the marketplace server now runs; only moves forward. */
   setListingMaterializedVersion: (listingId: Id, version: number) => Promise<void>;
+  /** Marks (or clears) a credential reset an MCP binding change still owes its installers. */
+  setListingCredentialReset: (listingId: Id, pending: boolean) => Promise<void>;
   /** Records the tool names inspection saw on an approved MCP version. */
   setListingVersionTools: (versionId: Id, tools: string[]) => Promise<void>;
   /** Adds capability strings an inspection found to a version; existing ones are kept. */
@@ -403,6 +405,17 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     await Listing.updateOne(
       { _id: listingId, kind: 'mcpServer' },
       { $max: { materializedVersion: version } },
+    );
+  }
+
+  async function setListingCredentialReset(listingId: Id, pending: boolean): Promise<void> {
+    const Listing = mongoose.models.Listing as Model<IListingDocument>;
+    await Listing.updateOne(
+      { _id: listingId, kind: 'mcpServer' },
+      pending
+        ? { $set: { credentialResetPending: true } }
+        : { $unset: { credentialResetPending: 1 } },
+      { timestamps: false },
     );
   }
 
@@ -1033,6 +1046,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     detachListingSource,
     setListingMaterialized,
     setListingMaterializedVersion,
+    setListingCredentialReset,
     setListingVersionTools,
     addListingVersionCapabilities,
     detachListingSources,

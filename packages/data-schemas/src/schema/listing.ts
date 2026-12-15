@@ -61,6 +61,8 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
     materializedId: { type: Schema.Types.ObjectId },
     /** mcpServer only: the version whose config the server runs; behind `latestVersion` after a failed commit. */
     materializedVersion: { type: Number },
+    /** mcpServer only: a binding change whose credential reset has not finished; a retry runs it again. */
+    credentialResetPending: { type: Boolean },
     publishedAt: { type: Date },
     removedAt: { type: Date },
     removedReason: { type: String, maxlength: 1024 },

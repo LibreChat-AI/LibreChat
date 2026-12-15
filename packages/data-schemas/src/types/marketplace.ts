@@ -45,6 +45,8 @@ export interface IListing {
   /** mcpServer only: the marketplace-owned server installs are granted on. */
   materializedId?: Types.ObjectId;
   materializedVersion?: number;
+  /** mcpServer only: a binding change whose credential reset has not finished. */
+  credentialResetPending?: boolean;
   publishedAt?: Date;
   removedAt?: Date;
   removedReason?: string;
