@@ -275,6 +275,8 @@ describe('markdown images, blocks and tables', () => {
     expect(exactImg).toHaveAttribute('width', '800');
     expect(exactImg).toHaveAttribute('height', '450');
 
+    expect(screen.queryByRole('img', { name: 'Badge' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Badge/ }));
     const badgeImg = screen.getByRole('img', { name: 'Badge' });
     expect(badgeImg).not.toHaveAttribute('width');
     expect(badgeImg).not.toHaveAttribute('height');
@@ -295,9 +297,24 @@ describe('markdown images, blocks and tables', () => {
         </MediaContext.Provider>
       </MessagePartsHostProvider>,
     );
+    fireEvent.click(screen.getByRole('button', { name: /Badge/ }));
     const cachedBadge = screen.getByRole('img', { name: 'Badge' });
     expect(cachedBadge).toHaveAttribute('width', '160');
     expect(cachedBadge).toHaveAttribute('height', '48');
+  });
+
+  it('prompts again when streaming changes the external URL', () => {
+    const MarkdownImg = markdownElements.img;
+    const { rerender } = render(<MarkdownImg src="//example.test/a.png" alt="Chart" />);
+    expect(screen.queryByRole('img', { name: 'Chart' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Chart/ }));
+    expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(
+      'src',
+      'http://example.test/a.png',
+    );
+
+    rerender(<MarkdownImg src="https://example.test/b.png" alt="Chart" />);
+    expect(screen.queryByRole('img', { name: 'Chart' })).not.toBeInTheDocument();
   });
 
   it('rejects corrupted attachment dimensions and preserves explicit props and lazy loading', () => {
@@ -375,8 +392,10 @@ describe('markdown images, blocks and tables', () => {
     );
   });
 
-  it('leaves an image source no attachment answers to as written', () => {
+  it('does not fetch an unmatched external image until the reader requests it', () => {
     draw('![Logo](https://example.test/logo.png)');
+    expect(screen.queryByRole('img', { name: 'Logo' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Logo/ }));
     expect(screen.getByRole('img', { name: 'Logo' })).toHaveAttribute(
       'src',
       'https://example.test/logo.png',

@@ -1,6 +1,6 @@
 import React, { memo, useMemo, useRef, useState, useEffect, useContext, useCallback } from 'react';
 import { ImageOff } from 'lucide-react';
-import { cn, useLocalize } from '@librechat/client';
+import { Button, cn, useLocalize } from '@librechat/client';
 import type { TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import type { Element, ElementContent } from 'hast';
 import {
@@ -344,6 +344,23 @@ type TImageProps = {
   className?: string;
 };
 
+function remoteImageURL(source: string | undefined, base: string): string | undefined {
+  if (!source) {
+    return;
+  }
+  try {
+    const documentURL =
+      typeof window === 'undefined' ? 'https://invalid.invalid/' : window.location.href;
+    const host = new URL(base || '/', documentURL);
+    const url = new URL(source, documentURL);
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && url.origin !== host.origin) {
+      return url.href;
+    }
+  } catch {
+    return;
+  }
+}
+
 export const img: React.ElementType = memo(function MarkdownImage({
   src,
   alt,
@@ -376,7 +393,10 @@ export const img: React.ElementType = memo(function MarkdownImage({
       attachment: matchedAttachment as (TFile & TAttachmentMetadata) | undefined,
     };
   }, [src, baseURL, attachmentsByName]);
-  const image = useProtectedImage(resolved);
+  const remote = attachment ? undefined : remoteImageURL(resolved, baseURL);
+  const [allowed, setAllowed] = useState<string>();
+  const blocked = remote != null && remote !== allowed;
+  const image = useProtectedImage(blocked ? undefined : (remote ?? resolved));
   const fixedSrc = image.url;
 
   const dims = useMemo(() => {
@@ -418,6 +438,24 @@ export const img: React.ElementType = memo(function MarkdownImage({
     }
   }, [fixedSrc]);
 
+  if (blocked) {
+    const label = localize('com_ui_image_load_external');
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        className={className}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          setAllowed(remote);
+        }}
+      >
+        {alt?.trim() ? `${label} · ${alt.trim()}` : label}
+      </Button>
+    );
+  }
+
   const hasError = image.failed || Boolean(fixedSrc && failedSrc === fixedSrc);
   if (hasError) {
     const altLabel = alt?.trim();
@@ -452,6 +490,7 @@ export const img: React.ElementType = memo(function MarkdownImage({
   return (
     <img
       src={fixedSrc}
+      referrerPolicy={remote ? 'no-referrer' : undefined}
       alt={alt}
       title={title}
       width={dims?.width}
