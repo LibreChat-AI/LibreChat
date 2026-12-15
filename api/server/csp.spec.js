@@ -26,6 +26,7 @@ jest.mock('~/server/services/Config', () => ({
   mergeAppTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
   getAppConfig: jest.fn().mockResolvedValue({
+    config: {},
     paths: {
       uploads: '/tmp',
       dist: '/tmp/dist-csp',
