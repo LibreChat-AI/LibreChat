@@ -113,7 +113,7 @@ describe('Suggestions', () => {
     });
   });
 
-  it("names a suggestion by its edit's title, and one without a title by its date", async () => {
+  it("names a suggestion by its edit's title, and one without a title as a suggested edit", async () => {
     mockList.mockResolvedValue({
       suggestions: [
         { ...suggestion, _id: 's2', title: 'Emoji only on section titles' },
@@ -123,11 +123,11 @@ describe('Suggestions', () => {
     mount();
     await userEvent.click(await screen.findByRole('button', { name: /com_ui_skill_suggestions/ }));
 
-    const [titled, dated] = await screen.findAllByRole('listitem');
+    const [titled, untitled] = await screen.findAllByRole('listitem');
     expect(titled).toHaveTextContent(/^Emoji only on section titles/);
     expect(titled.querySelector('time')).toHaveAttribute('dateTime', suggestion.createdAt);
-    expect(dated.querySelector('time')?.textContent).toMatch(/2026/);
-    expect(dated).not.toHaveTextContent('Emoji only on section titles');
+    expect(untitled).toHaveTextContent(/^com_ui_skill_suggestion_untitled/);
+    expect(untitled.querySelector('time')?.textContent).toMatch(/2026/);
   });
 
   it('says a stale suggestion was discarded and reloads the list', async () => {

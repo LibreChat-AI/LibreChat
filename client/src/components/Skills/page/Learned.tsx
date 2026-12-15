@@ -14,7 +14,7 @@ export default function Learned({ skill }: { skill: Pick<TSkill, '_id' | 'author
     return null;
   }
   return (
-    <p className="bg-surface-secondary text-text-secondary mb-3 rounded-lg px-3 py-2 text-xs">
+    <p className="text-text-secondary mb-3 px-1 text-xs">
       {localize('com_ui_skill_learned_notice')}
     </p>
   );

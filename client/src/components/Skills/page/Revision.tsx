@@ -99,7 +99,7 @@ export default function Revision({
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
       <li className="rounded-theme-surface overflow-hidden">
-        <div className="group flex items-center gap-2 py-2 ps-1 pe-3">
+        <div className="group flex items-center gap-2 py-2 pe-2">
           <CollapsibleTrigger asChild>
             <Button type="button" variant="row-content" className="min-w-0 flex-1">
               <span className="bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-sm">
@@ -110,6 +110,7 @@ export default function Revision({
                 when={when}
                 at={revision.createdAt}
                 detail={localize(ACTORS[revision.actor])}
+                fallback={localize(ACTORS[revision.actor])}
               />
               <ChevronRight
                 className={cn(
@@ -124,12 +125,13 @@ export default function Revision({
             {undoable ? (
               <Button
                 type="button"
-                variant="outline-tray"
+                variant="outline"
                 size="compact"
+                aria-label={localize('com_ui_skill_revision_undo')}
                 disabled={busy}
                 onClick={() => onRestore(revision, true)}
               >
-                {localize('com_ui_skill_revision_undo')}
+                {localize('com_ui_undo')}
               </Button>
             ) : (
               <TooltipAnchor

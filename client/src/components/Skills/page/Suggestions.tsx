@@ -99,7 +99,7 @@ export default function Suggestions({ skill, hour12 }: { skill: TSkill; hour12: 
 
   return (
     <Disclosure title={localize('com_ui_skill_suggestions')} summary={String(suggestions.length)}>
-      <ul className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-1 p-2">
+      <ul className="-mx-2 flex flex-col gap-1 [contain:inline-size]">
         {suggestions.map((suggestion) => (
           <Suggestion
             key={suggestion._id}
@@ -171,7 +171,7 @@ function Suggestion({
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
       <li className="rounded-theme-surface overflow-hidden">
-        <div className="flex items-center gap-2 py-2 ps-1 pe-3">
+        <div className="flex items-center gap-2 py-2 pe-2">
           <CollapsibleTrigger asChild>
             <Button type="button" variant="row-content" className="min-w-0 flex-1">
               <span
@@ -180,7 +180,12 @@ function Suggestion({
               >
                 <ToolIcon type="skill" />
               </span>
-              <Stamp title={suggestion.title} when={when} at={suggestion.createdAt} />
+              <Stamp
+                title={suggestion.title}
+                when={when}
+                at={suggestion.createdAt}
+                fallback={localize('com_ui_skill_suggestion_untitled')}
+              />
               <ChevronRight
                 className={cn(
                   'text-text-tertiary size-3.5 shrink-0 rtl:rotate-180',
@@ -216,7 +221,7 @@ function Suggestion({
             <div className="flex items-center justify-end gap-1.5 p-3">
               <Button
                 type="button"
-                variant="outline-tray"
+                variant="outline"
                 size="compact"
                 disabled={busy}
                 onClick={() => onDismiss(suggestion)}
