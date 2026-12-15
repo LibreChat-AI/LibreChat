@@ -146,7 +146,7 @@ for (const theme of ['light', 'dark'] as const) {
     await page.getByTestId('nav-user').filter({ visible: true }).first().click();
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('dialog');
-    await settings.getByRole('tab', { name: 'Account', exact: true }).click();
+    await settings.getByRole('tab', { name: 'Integrations', exact: true }).click();
     const slackSection = settings.getByRole('region', { name: 'Slack', exact: true });
     await slackSection.getByRole('button', { name: 'Set up', exact: true }).click();
     const workspacesPanel = page.getByRole('dialog', { name: 'Manage Slack', exact: true });
