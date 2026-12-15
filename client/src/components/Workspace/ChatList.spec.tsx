@@ -43,9 +43,10 @@ jest.mock('~/data-provider', () => ({
 
 jest.mock('~/components/Conversations/Convo', () => ({
   __esModule: true,
-  default: ({ conversation, isGenerating }) => (
+  default: ({ conversation, isGenerating, date }) => (
     <div data-testid="convo" data-generating={String(isGenerating === true)}>
       {conversation.title}
+      {date != null && <time dateTime={date.raw}>{date.label}</time>}
     </div>
   ),
 }));
@@ -118,6 +119,33 @@ describe('workspace chat list', () => {
     expect(chats).toHaveLength(2);
     expect(chats[1]).toHaveAttribute('aria-posinset', '2');
     expect(chats[1]).toHaveAttribute('aria-setsize', '2');
+  });
+
+  it('lists a chat once when a later page returns it again', () => {
+    renderList({ conversations: [convo('a', 'Alpha'), convo('b', 'Beta'), convo('a', 'Alpha')] });
+    expect(screen.getAllByTestId('convo').map((row) => row.textContent)).toEqual([
+      expect.stringContaining('Alpha'),
+      expect.stringContaining('Beta'),
+    ]);
+  });
+
+  it('dates archived rows by when they were archived when sorted that way', () => {
+    const archivedAt = new Date().toISOString();
+    const archived = {
+      ...convo('a', 'Archived'),
+      updatedAt: '2025-01-02T00:00:00.000Z',
+      createdAt: '2025-01-01T00:00:00.000Z',
+      archivedAt,
+    } as TConversation;
+    const legacy = { ...convo('b', 'Legacy'), createdAt: '2025-01-01T00:00:00.000Z' };
+    const { container } = renderList({
+      conversations: [archived, legacy],
+      sort: { field: 'archivedAt', direction: 'desc' },
+    });
+    const times = [...container.querySelectorAll('time')].map((time) =>
+      time.getAttribute('datetime'),
+    );
+    expect(times).toEqual([archivedAt, '2025-01-01T00:00:00.000Z']);
   });
 
   it('marks a running chat', () => {

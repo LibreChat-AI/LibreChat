@@ -72,7 +72,7 @@ const placeAtom = atom<Place>({ key: '', top: 0, rows: [] });
 const FRESH = { top: 0, rows: [] as GridMeasurements };
 
 function ChatList({
-  conversations,
+  conversations: loaded,
   sort,
   tab = 'all',
   isLoading,
@@ -101,6 +101,22 @@ function ChatList({
   /** The scroller reports 0 while it mounts, before the saved place is applied.
    *  Recording that 0 would replace the place saved for this same listing. */
   const restoredKeyRef = useRef<string | null>(null);
+  /** Pages are cut against live sort values, so a chat that moves past the cursor while
+   *  the list is open comes back on a later page; list it once, where it first arrived. */
+  const conversations = useMemo(() => {
+    const seen = new Set<string>();
+    return loaded.filter((convo) => {
+      const id = convo.conversationId;
+      if (id == null) {
+        return true;
+      }
+      if (seen.has(id)) {
+        return false;
+      }
+      seen.add(id);
+      return true;
+    });
+  }, [loaded]);
   const hasRows = conversations.length > 0;
 
   /** Where the reader left the listing `key`, or a fresh list's top. */
@@ -151,14 +167,19 @@ function ChatList({
     [retainView],
   );
 
-  /** Each row shows the instant the list is ordered by; a title order shows the last activity. */
+  /** Each row shows the instant the list is ordered by; a title order shows the last activity.
+   *  A chat archived before `archivedAt` was recorded is ordered by `createdAt` on the server. */
   const timestamps = useMemo(
     () =>
-      conversations.map((convo) =>
-        sort.field === 'createdAt'
-          ? resolveProjectTimestamp(convo.createdAt, convo.updatedAt)
-          : resolveProjectTimestamp(convo.updatedAt, convo.createdAt),
-      ),
+      conversations.map((convo) => {
+        if (sort.field === 'archivedAt') {
+          return resolveProjectTimestamp(convo.archivedAt, convo.createdAt);
+        }
+        if (sort.field === 'createdAt') {
+          return resolveProjectTimestamp(convo.createdAt, convo.updatedAt);
+        }
+        return resolveProjectTimestamp(convo.updatedAt, convo.createdAt);
+      }),
     [conversations, sort.field],
   );
   const now = useRelativeClock(timestamps);
