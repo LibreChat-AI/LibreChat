@@ -46,6 +46,7 @@ import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { RecoveredSteerPayload } from '~/stream/SteerRecovery';
 import type { ProviderLease } from '../internal/providerLease';
+import type { StreamEvent } from '~/types/events';
 import {
   JobCreationSupersededError,
   JobStatusTransitionDeadlineError,
@@ -80,6 +81,7 @@ import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuati
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
 import { RecoveredSteerPayloadMismatchError } from '~/stream/SteerRecovery';
 import { recordPayload, isMemoryTelemetryActive } from '~/telemetry/memory';
+import { readLoggedAttachment } from '~/stream/internal/attachments';
 import { SCHEDULE_MCP_FAILURE_PATCH_LUA } from '../scheduleFailure';
 import { parseTerminalPersistenceOwner } from '~/stream/metadata';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
@@ -4882,6 +4884,7 @@ export class RedisJobStore implements IJobStoreV2 {
     reconstructedEventCount?: number;
     durableEventCount?: number;
     frontier?: ChunkFrontier;
+    attachments?: StreamEvent[];
   } | null> {
     // 1. Prefer the HOST content array (same-instance fast path): it already
     // contains host-authored steer parts the SDK graph never sees.
@@ -4959,9 +4962,16 @@ export class RedisJobStore implements IJobStoreV2 {
       'on_agent_update',
     ]);
 
+    const attachments: StreamEvent[] = [];
     for (const chunk of chunks) {
       const event = chunk as { event?: string; data?: unknown };
       if (!event.event || !event.data) {
+        continue;
+      }
+
+      const attachment = readLoggedAttachment(event);
+      if (attachment != null) {
+        attachments.push(attachment);
         continue;
       }
 
@@ -5179,6 +5189,7 @@ export class RedisJobStore implements IJobStoreV2 {
     const frontier = readChunkFrontier(chunks);
     return {
       content: filtered,
+      attachments,
       ...(frontier != null && { frontier }),
       ...(options?.durableOnly === true && {
         reconstructedEventCount: chunks.length,
