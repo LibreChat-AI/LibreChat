@@ -307,20 +307,20 @@ function Conversation({
     /** The navigation rides `afterSlide`: run synchronously it flushes the
      * conversation-switch commit in the tap's task, stalling the drawer's
      * first frame — the exact delay the animated toggle exists to avoid. */
-    toggleNav(() => {
-      const go = () => {
+    const go = () =>
+      toggleNav(() => {
         setDocumentTitle(title);
         navigateToConvo(conversation, {
           currentConvoId,
         });
-      };
-      /* A page with unsaved edits, such as a schedule beside this list, asks before it is left. */
-      if (guard) {
-        guard(go);
-      } else {
-        go();
-      }
-    });
+      });
+    /* A page with unsaved edits, such as a schedule beside this list, asks before it is left,
+     * and before the drawer closes, so that staying leaves the drawer open. */
+    if (guard) {
+      guard(go);
+    } else {
+      go();
+    }
   };
 
   const convoOptionsProps = {
