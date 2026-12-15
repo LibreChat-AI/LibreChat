@@ -329,9 +329,11 @@ interface:
   # historyCacheRecent: 1
   # Your own logo wherever LibreChat shows its logo: sign-in and registration, OAuth and channel
   # link pages (default: the bundled logo). Each value is an http(s) URL or a path served by the
-  # app, such as /assets/logo.svg after mounting the file into client/dist/assets. The bundled
-  # logo returns if an image fails to load. Each field also reads an environment variable when
-  # the yaml leaves it unset: APP_LOGO_URL, APP_LOGO_DARK_URL and APP_ICON_URL.
+  # app, such as assets/logo.svg after mounting the file into client/dist/assets. A path without a
+  # leading slash starts where the app is served, also under a subdirectory such as /chat; a
+  # leading slash starts at the root of the host. The bundled logo returns if an image fails to
+  # load. Each field also reads an environment variable when the yaml leaves it unset:
+  # APP_LOGO_URL, APP_LOGO_DARK_URL and APP_ICON_URL.
   # logo:
   #   url: https://example.com/logo.svg
   #   # Shown instead of url in dark mode.

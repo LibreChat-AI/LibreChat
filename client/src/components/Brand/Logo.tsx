@@ -1,4 +1,7 @@
+import { useQueryClient } from '@tanstack/react-query';
+import type { TStartupConfig } from 'librechat-data-provider';
 import type { AuthImageState } from '~/components/Auth/image';
+import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import { useAuthImage } from '~/components/Auth/image';
 import { useGetStartupConfig } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -22,7 +25,14 @@ type LogoProps = {
  */
 export default function Logo({ className, alt, titleFallback = false }: LogoProps) {
   const localize = useLocalize();
-  const { data: config } = useGetStartupConfig();
+  const client = useQueryClient();
+  const { data: current } = useGetStartupConfig();
+  /* Signing in or out loads the config again under another key. The logo shown until it arrives
+     is the one from before, which a tenant may have set over the one the shell carries. */
+  const config =
+    current ??
+    client.getQueryData<TStartupConfig>(startupConfigKey(true)) ??
+    client.getQueryData<TStartupConfig>(startupConfigKey(false));
   const boot = typeof window === 'undefined' ? undefined : window.__LIBRECHAT_CONFIG__;
   /* Until `/api/config` answers, the shell's own answer keeps the bundled logo from flashing. */
   const logo =
