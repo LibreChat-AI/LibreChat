@@ -393,10 +393,15 @@ const aggregatePromptTokensFromUsage = (event: TTokenUsageEvent): number => {
     : Math.min(Number.MAX_SAFE_INTEGER, input + cacheRead + cacheCreation);
 };
 
+const finitePositiveInteger = (value: unknown): number | undefined => {
+  const normalized = finiteNonNegativeInteger(value);
+  return normalized != null && normalized > 0 ? normalized : undefined;
+};
+
 /** Exact conversation context for one completed call. A continued response
  * re-prefills every segment, so its initial prompt overrides aggregate usage. */
 export const promptTokensFromUsage = (event: TTokenUsageEvent): number =>
-  finiteNonNegativeInteger(event.context_input_tokens) ?? aggregatePromptTokensFromUsage(event);
+  finitePositiveInteger(event.context_input_tokens) ?? aggregatePromptTokensFromUsage(event);
 
 /**
  * Scales per-tool result-message counts while bounding both malformed input and

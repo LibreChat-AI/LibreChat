@@ -126,7 +126,11 @@ function getOneHourCacheWrites(usage?: RawProviderUsage | null): number {
  * Aggregate usage remains untouched for billing and output reconciliation. */
 export function getModelEndContextInputTokens(output?: ModelEndOutput | null): number | undefined {
   const input = output?.response_metadata?.initial_prompt_token_count;
-  return typeof input === 'number' && Number.isFinite(input) && input >= 0 ? input : undefined;
+  if (typeof input !== 'number' || !Number.isFinite(input)) {
+    return undefined;
+  }
+  const normalized = Math.min(Number.MAX_SAFE_INTEGER, Math.floor(input));
+  return normalized > 0 ? normalized : undefined;
 }
 
 /**

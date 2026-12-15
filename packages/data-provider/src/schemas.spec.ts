@@ -557,6 +557,11 @@ describe('googleSettings', () => {
       expect(set(524289, 'gemini-4-hydrogen')).toBe(524288);
     });
 
+    it('keeps non-text Gemini 4 modalities out of the long-decode budget', () => {
+      expect(set(100000, 'gemini-4-flash-image')).toBe(32768);
+      expect(set(100000, 'gemini-4-pro-tts')).toBe(65535);
+    });
+
     it('allows values within the current 64K limit', () => {
       expect(set(32000, 'gemini-2.5-flash')).toBe(32000);
       expect(set(65535, 'gemini-3.5-flash')).toBe(65535);
