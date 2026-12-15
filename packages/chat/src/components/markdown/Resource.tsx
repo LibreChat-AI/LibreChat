@@ -55,6 +55,7 @@ function Resources({ node }: { node?: Element }): ReactNode {
         drawn[0].content
       ) : (
         <ResourceCarousel
+          fitted
           resources={drawn.map(({ resource }) => resource)}
           renderResource={(resource) => drawn.find((entry) => entry.resource === resource)?.content}
         />
