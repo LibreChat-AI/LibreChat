@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.7
 
 - A controller can `send` a turn, also into another chat or before a panel is mounted. The promise settles once the server runs the turn and tells a refused turn from one that may have been delivered. `setDraft` and `focus` reach the composer.
 - The composer's unsent text outlives the panel, and `drafts` keeps each chat's in a storage such as `sessionStorage`. A turn the server starts and then refuses, such as one to a deleted agent, now puts its text back in the composer.
