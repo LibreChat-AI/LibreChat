@@ -38,6 +38,7 @@ jest.mock('librechat-data-provider', () => {
 jest.mock('~/hooks', () => ({
   useDebounce: (value: unknown) => value,
   useDocumentTitle: jest.fn(),
+  useHasAccess: () => true,
   useAuthContext: () => ({ user: { id: 'me' } }),
   useResourcePermissions: () => ({ hasPermission: () => mockCanShare }),
   useLocalize: () => {
@@ -168,7 +169,7 @@ describe('Marketplace browse', () => {
         truncated: false,
       })
       .mockRejectedValueOnce({
-        response: { status: 409, data: { error: 'cursor_ordering_mismatch' } },
+        response: { status: 409, data: { code: 'cursor_ordering_mismatch' } },
       })
       .mockResolvedValueOnce({
         items: [listing('fresh', 'skill')],

@@ -2,12 +2,12 @@ import { Alert, Skeleton } from '@librechat/client';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import MarketplaceV1, { MarketplaceHostProvider } from './Marketplace';
+import { useGetStartupConfig, useGetRole } from '~/data-provider';
 import { MARKETPLACE_PATH } from '~/components/Workspace/paths';
 import Marketplace from '~/components/Marketplace/Marketplace';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { SidePanelGroup } from '~/components/SidePanel';
-import { useGetStartupConfig } from '~/data-provider';
 import Review from '~/components/Marketplace/Review';
 import Detail from '~/components/Marketplace/Detail';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -53,6 +53,8 @@ export default function MarketplaceRoute() {
   const { data: config, isLoading, isError, isFetching, refetch } = useGetStartupConfig();
   const { user, roles } = useAuthContext();
   const roleLoaded = user?.role != null && roles?.[user.role] != null;
+  /** The same query the auth context runs, read here for its failure so the page can offer a retry. */
+  const role = useGetRole(user?.role ?? '', { enabled: false });
   const allowed = useHasAccess({
     permissionType: PermissionTypes.MARKETPLACE,
     permission: Permissions.USE,
@@ -66,6 +68,23 @@ export default function MarketplaceRoute() {
           <Alert variant="error">
             <span>{localize('com_marketplace_error_load')}</span>
             <Retry className="ms-3" working={isFetching} onClick={() => refetch()} />
+          </Alert>
+        </div>
+      </Shell>
+    );
+  }
+  /** With v2 off the role does not matter: v1 is chosen as soon as the flag is known. */
+  if (config != null && config.marketplaceV2 !== true) {
+    return slug ? <Navigate to={MARKETPLACE_PATH} replace /> : <MarketplaceV1 />;
+  }
+  /** v2 needs the role to decide access; a failed role load offers a retry, not a skeleton forever. */
+  if (config != null && !roleLoaded && role.isError) {
+    return (
+      <Shell>
+        <div className="p-4">
+          <Alert variant="error">
+            <span>{localize('com_marketplace_error_load')}</span>
+            <Retry className="ms-3" working={role.isFetching} onClick={() => role.refetch()} />
           </Alert>
         </div>
       </Shell>
