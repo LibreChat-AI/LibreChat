@@ -3,11 +3,11 @@ import { chromium } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import type { BrowserServer, Browser, Page } from '@playwright/test';
 import { startExhibitServer } from './server.mts';
-import { states } from './panel/states.mts';
+import { opened, states } from './panel/states.mts';
 import { fixtures } from './versions.mts';
 
 const CASE_MS = 15_000;
-const RUN_MS = 180_000;
+const RUN_MS = 300_000;
 const CLOSE_MS = 3_000;
 /** Starts the names of captures of the panel, as opposed to the artifact alone. */
 const PANEL = 'panel-';
@@ -101,7 +101,10 @@ async function capture(id: string, theme: string, file: string, shot: Shot): Pro
 }
 
 const shots: Shot[] = [];
-const ids = [...Object.keys(fixtures), ...Object.keys(states).map((name) => PANEL + name)];
+const ids = [
+  ...Object.keys(fixtures),
+  ...Object.keys({ ...states, ...opened }).map((name) => PANEL + name),
+];
 for (const id of ids) {
   for (const theme of ['light', 'dark']) {
     const shot: Shot = { name: `${id}-${theme}`, status: 'skipped', ms: 0 };

@@ -8,6 +8,7 @@ import { setTimeout } from 'node:timers/promises';
 import type * as OriginModule from '../../packages/api/src/exhibit/origin/index.ts';
 import type { Fixture } from './versions.mts';
 import { fixtures } from './versions.mts';
+import { createLibrary } from './library.mts';
 
 /** A key for this page only. It signs addresses of made-up artifacts on this machine. */
 const KEY = '5e'.repeat(32);
@@ -74,6 +75,15 @@ export async function startExhibitServer({
     readFile(root('e2e/exhibit/gallery.html'), 'utf8'),
   ]);
 
+  const sign = (artifactId: string, version: number, at = Date.now()) => {
+    const { token, expiresAt } = tokens.sign({ artifactId, version }, at);
+    const url = `${origin.value.of(artifactId)}/exhibit/${token}/view`;
+    return { url, expiresAt: expiresAt.getTime() };
+  };
+  const library = createLibrary(sign);
+  const find = (id: string, number: number): Fixture | undefined =>
+    library.find(id, number) ?? versions[id];
+
   const app = express();
   app.use(
     module.createOriginHandler({
@@ -81,8 +91,8 @@ export async function startExhibitServer({
       origin: origin.value,
       reader,
       scripts: { view, shim },
-      loadVersion: async ({ artifactId }) => {
-        const version = versions[artifactId];
+      loadVersion: async ({ artifactId, version: number }) => {
+        const version = find(artifactId, number);
         return version
           ? {
               kind: version.kind,
@@ -94,8 +104,8 @@ export async function startExhibitServer({
             }
           : null;
       },
-      loadContent: async ({ artifactId }, { path }) => {
-        const version = versions[artifactId];
+      loadContent: async ({ artifactId, version: number }, { path }) => {
+        const version = find(artifactId, number);
         if (version?.delay) {
           await setTimeout(version.delay);
         }
@@ -107,17 +117,13 @@ export async function startExhibitServer({
   app.get('/cases', (_req, res) => {
     res.json(
       Object.entries(versions).map(([id, { title, kind, expired }]) => {
-        const sign = (at: number) => {
-          const { token, expiresAt } = tokens.sign({ artifactId: id, version: 1 }, at);
-          const url = `${origin.value.of(id)}/exhibit/${token}/view`;
-          return { url, expiresAt: expiresAt.getTime() };
-        };
-        const old = sign(Date.now() - 3 * HOURS);
-        const address = expired ? old : sign(Date.now());
+        const old = sign(id, 1, Date.now() - 3 * HOURS);
+        const address = expired ? old : sign(id, 1);
         return { id, title, kind, url: address.url, address, old };
       }),
     );
   });
+  app.use('/api/artifacts', library.router);
   app.use('/panel', express.static(root('e2e/exhibit/.panel')));
   app.get('/', (_req, res) => {
     res.type('html').send(gallery);

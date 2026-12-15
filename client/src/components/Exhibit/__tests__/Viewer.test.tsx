@@ -53,6 +53,8 @@ function Host({ first, then = [] }: { first: ArtifactAddress; then?: ArtifactAdd
         if (next) {
           setAddress(next);
         }
+        const answer = next ?? address;
+        return answer.status === 'ready' ? answer.url : undefined;
       }}
     />
   );

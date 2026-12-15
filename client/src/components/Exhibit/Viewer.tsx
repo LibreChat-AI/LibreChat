@@ -2,6 +2,7 @@ import { useEffect, useId, useRef } from 'react';
 import { X } from 'lucide-react';
 import { Button, Spinner } from '@librechat/client';
 import type { TArtifactKind } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import useLocalize from '~/hooks/useLocalize';
 import Notice from './Notice';
@@ -19,6 +20,8 @@ export type ArtifactAddress =
   | { status: 'loading' }
   | { status: 'ready'; url: string; expiresAt: number }
   | { status: 'gone' }
+  /** The artifact is there, this version no longer is. */
+  | { status: 'pruned' }
   | { status: 'error' };
 
 export interface ViewerProps {
@@ -27,9 +30,13 @@ export interface ViewerProps {
   title: string;
   kind: TArtifactKind;
   address: ArtifactAddress;
-  /** Asks for the address again. Resolves once `address` holds the answer. */
-  onRenew: () => Promise<unknown>;
+  /** Asks for the address again and answers with it, or after `pruned` for another version. */
+  onRenew: () => Promise<string | undefined>;
   onClose: () => void;
+  /** Between the title and the close button. */
+  actions?: ReactNode;
+  /** Between the header and the artifact. */
+  notice?: ReactNode;
 }
 
 /** The panel that shows one version of a standalone artifact, read-only. */
@@ -41,6 +48,8 @@ export default function Viewer({
   address,
   onRenew,
   onClose,
+  actions,
+  notice,
 }: ViewerProps) {
   const localize = useLocalize();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -60,7 +69,9 @@ export default function Viewer({
     <section
       aria-labelledby={headingId}
       onKeyDown={(event) => {
-        if (event.key === 'Escape' && !event.defaultPrevented) {
+        /** Keys pressed in a menu or dialog of the panel arrive here too, from outside of it. */
+        const isInside = event.target instanceof Node && event.currentTarget.contains(event.target);
+        if (event.key === 'Escape' && isInside && !event.defaultPrevented) {
           onClose();
         }
       }}
@@ -76,16 +87,20 @@ export default function Viewer({
           {title}
         </h2>
         <span className="text-text-secondary shrink-0 text-xs">{localize(KINDS[kind])}</span>
-        <Button
-          size="icon"
-          variant="ghost"
-          onClick={onClose}
-          className="ms-auto size-9 shrink-0"
-          aria-label={localize('com_ui_artifact_close')}
-        >
-          <X className="size-4" aria-hidden="true" />
-        </Button>
+        <div className="ms-auto flex shrink-0 items-center gap-1">
+          {actions}
+          <Button
+            size="icon"
+            variant="ghost"
+            onClick={onClose}
+            className="size-9"
+            aria-label={localize('com_ui_artifact_close')}
+          >
+            <X className="size-4" aria-hidden="true" />
+          </Button>
+        </div>
       </header>
+      {notice}
       {address.status === 'ready' ? (
         <Frame
           key={`${artifactId}:${version}`}
@@ -106,7 +121,9 @@ export default function Viewer({
             </div>
           )}
           {address.status === 'gone' && <Notice reason="gone" />}
-          {address.status === 'error' && <Notice reason="error" onRetry={() => void onRenew()} />}
+          {(address.status === 'error' || address.status === 'pruned') && (
+            <Notice reason={address.status} onRetry={() => void onRenew().catch(() => undefined)} />
+          )}
         </div>
       )}
     </section>

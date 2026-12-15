@@ -1,0 +1,243 @@
+import { useState } from 'react';
+import { AxiosError, AxiosHeaders } from 'axios';
+import userEvent from '@testing-library/user-event';
+import { PermissionBits, dataService } from 'librechat-data-provider';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { TArtifact, TArtifactErrorCode, TArtifactVersion } from 'librechat-data-provider';
+import type { AxiosResponse } from 'axios';
+import Panel from '../Panel';
+
+/** Only the requests are replaced; the module's exports cannot be spied on. */
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  const replaced = {
+    getArtifact: jest.fn(),
+    publishArtifact: jest.fn(),
+    getArtifactAddress: jest.fn(),
+    listArtifactVersions: jest.fn(),
+  };
+  return { ...actual, dataService: { ...actual.dataService, ...replaced } };
+});
+/** The address is loaded by a frame, which `Viewer.test.tsx` covers. */
+jest.mock('../Frame', () => ({
+  __esModule: true,
+  default: ({ url }: { url: string }) => <div data-testid="frame">{url}</div>,
+}));
+jest.mock('~/components/Sharing', () => ({
+  GenericGrantAccessDialog: ({ resourceDbId }: { resourceDbId: string }) => (
+    <button type="button">{`Share ${resourceDbId}`}</button>
+  ),
+}));
+const mockToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
+
+const ALL = PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.SHARE;
+let permissions: number;
+let newest: number;
+
+const artifact = (): TArtifact => ({
+  permissions,
+  _id: 'db-id',
+  kind: 'html',
+  revision: 1,
+  author: 'someone',
+  artifactId: 'one',
+  title: 'Garden report',
+  currentVersion: newest,
+  createdAt: '2026-12-01T09:00:00.000Z',
+  updatedAt: '2026-12-01T09:00:00.000Z',
+});
+const version = (number: number): TArtifactVersion => ({
+  number,
+  files: [],
+  fileCount: 1,
+  totalSize: 10,
+  entry: 'index.html',
+  createdBy: { user: 'someone' },
+  createdAt: '2026-12-01T09:00:00.000Z',
+  ...(number === 2 && { label: 'Sent to Ana' }),
+});
+function failure(status: number, code?: TArtifactErrorCode): AxiosError {
+  const config = { headers: new AxiosHeaders() };
+  const data = code ? { error: { code } } : '<html>';
+  const response: AxiosResponse = { status, data, config, headers: {}, statusText: '' };
+  return new AxiosError('failed', undefined, config, undefined, response);
+}
+
+const view = jest.mocked(dataService.getArtifactAddress);
+const list = jest.mocked(dataService.listArtifactVersions);
+const publish = jest.mocked(dataService.publishArtifact);
+const get = jest.mocked(dataService.getArtifact);
+const onClose = jest.fn();
+
+function Host({ first }: { first: number }) {
+  const [shown, setShown] = useState(first);
+  return (
+    <Panel
+      kind="html"
+      artifactId="one"
+      version={shown}
+      title="From the card"
+      onShow={setShown}
+      onClose={onClose}
+    />
+  );
+}
+const open = (first: number) =>
+  render(
+    <QueryClientProvider
+      client={new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } })}
+    >
+      <Host first={first} />
+    </QueryClientProvider>,
+  );
+const frame = (number: number) => screen.findByText(`https://view.example/${number}`);
+const button = (name: string | RegExp) => screen.queryByRole('button', { name });
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  permissions = ALL;
+  newest = 3;
+  view.mockImplementation(async (_id, number) => ({
+    artifact: artifact(),
+    version: version(number),
+    url: `https://view.example/${number}`,
+    expiresAt: '2026-12-01T11:00:00.000Z',
+  }));
+  list.mockImplementation(async (_id, params) =>
+    params?.before
+      ? { data: [version(1)], nextBefore: null }
+      : { data: [version(3), version(2)], nextBefore: 2 },
+  );
+  publish.mockImplementation(async () => {
+    newest += 1;
+    return { artifact: artifact(), version: version(newest) };
+  });
+});
+
+it('shows the title it was given, then the artifact with its own title', async () => {
+  open(3);
+  expect(screen.getByRole('heading')).toHaveTextContent('From the card');
+  await frame(3);
+  expect(screen.getByRole('heading')).toHaveTextContent('Garden report');
+  expect(button('Show the newest version')).toBeNull();
+  expect(list).not.toHaveBeenCalled();
+});
+
+it('lists the versions on request, page by page, and opens another one', async () => {
+  open(3);
+  await frame(3);
+  await userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
+  const shown = await screen.findByRole('menuitemradio', { name: /^Version 3/ });
+  expect(shown).toBeChecked();
+  expect(screen.queryByRole('menuitemradio', { name: /^Version 1/ })).toBeNull();
+  await userEvent.click(screen.getByRole('menuitem', { name: 'Show older versions' }));
+  await screen.findByRole('menuitemradio', { name: /^Version 1/ });
+  await userEvent.click(screen.getByRole('menuitemradio', { name: /^Version 2 · Sent to Ana/ }));
+
+  await frame(2);
+  expect(screen.getByText('This is version 2. The newest is version 3.')).toBeVisible();
+  await userEvent.click(screen.getByRole('button', { name: 'Show the newest version' }));
+  await frame(3);
+  expect(view).toHaveBeenCalledTimes(3);
+});
+
+it('closes the menu with Escape, not the panel', async () => {
+  open(3);
+  await frame(3);
+  await userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
+  await screen.findByRole('menuitemradio', { name: /^Version 3/ });
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it('offers the list of versions again when it could not be loaded', async () => {
+  list.mockRejectedValueOnce(failure(500));
+  open(3);
+  await frame(3);
+  await userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: /could not be loaded/ }));
+  expect(await screen.findByRole('menuitemradio', { name: /^Version 3/ })).toBeChecked();
+});
+
+const restore = async () => {
+  await userEvent.click(screen.getByRole('button', { name: 'Restore this version' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Restore version 2?' });
+  expect(publish).not.toHaveBeenCalled();
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Restore this version' }));
+};
+
+it('restores a version after asking, and shows the new one', async () => {
+  open(2);
+  await frame(2);
+  await restore();
+  await frame(4);
+  expect(publish).toHaveBeenCalledWith('one', { baseVersion: 3, from: 2 });
+  expect(mockToast).toHaveBeenCalledWith({
+    status: 'success',
+    message: 'Version 2 was restored as version 4.',
+  });
+});
+
+it('does not restore over a change that someone else made', async () => {
+  publish.mockImplementationOnce(async () => {
+    newest = 5;
+    throw failure(409, 'version_conflict');
+  });
+  open(2);
+  await frame(2);
+  await restore();
+  await screen.findByText('This is version 2. The newest is version 5.');
+  expect(mockToast).toHaveBeenCalledWith({
+    status: 'error',
+    message: expect.stringContaining('Someone else'),
+  });
+});
+
+it('offers only what the person may do', async () => {
+  permissions = PermissionBits.VIEW;
+  const { unmount } = open(2);
+  await frame(2);
+  expect(button('Restore this version')).toBeNull();
+  expect(button(/^Share/)).toBeNull();
+  expect(button('Show the newest version')).toBeInTheDocument();
+  unmount();
+
+  permissions = ALL;
+  open(2);
+  await frame(2);
+  expect(button('Restore this version')).toBeInTheDocument();
+  expect(button('Share db-id')).toBeInTheDocument();
+});
+
+it.each<[string, AxiosError, string, string | null]>([
+  ['deleted', failure(404, 'not_found'), 'This artifact is not available', null],
+  ['not allowed', failure(403, 'forbidden'), 'This artifact is not available', null],
+  ['not configured', failure(503, 'view_unavailable'), 'could not be opened', 'Retry'],
+  ['answered by a proxy', failure(404), 'could not be opened', 'Retry'],
+])('says why there is nothing to see: %s', async (_name, error, message, action) => {
+  view.mockRejectedValueOnce(error);
+  open(3);
+  await screen.findByText(new RegExp(message));
+  if (action === null) {
+    expect(button('Retry')).toBeNull();
+    return;
+  }
+  await userEvent.click(screen.getByRole('button', { name: action }));
+  await frame(3);
+});
+
+it('leads from a version that is no longer kept to the newest one', async () => {
+  view.mockRejectedValueOnce(failure(404, 'version_not_found'));
+  get.mockImplementation(async () => ({ artifact: artifact(), version: version(newest) }));
+  open(1);
+  await screen.findByText('This version is no longer kept');
+  await userEvent.click(screen.getByRole('button', { name: 'Show the newest version' }));
+  await frame(3);
+  expect(get).toHaveBeenCalledTimes(1);
+});
