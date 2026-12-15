@@ -41,12 +41,14 @@ import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutt
 import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard';
 import useMessageScrolling from '../../react/messages/useMessageScrolling';
 import { DisclosureReportContext } from '../../react/parts/disclosure';
+import { partAgentId, partToolCallId } from '../../core/parts/owners';
 import { ConversationFilesProvider } from '../../react/parts/media';
 import useClipboardCopy from '../../react/messages/clipboard';
 import { MessageToolbar } from '../messages/HoverButtons';
 import useAttachments from '../messages/useAttachments';
 import { useMessagePartsHost } from '../../react/host';
 import { siblingIdxFamily } from '../../react/thread';
+import { getPartKeyIndex } from '../../core/content';
 import ScrollButton from '../messages/ScrollButton';
 import { hasParallelLanes } from '../../core/lanes';
 import { useChatInterface } from '../pane/config';
@@ -110,9 +112,15 @@ function toolOf({ content }: TMessage, disclosure: Disclosure): string | undefin
     const names = toolNames(disclosure.parts);
     return names.length === 1 ? names[0] : undefined;
   }
-  const [, id]: (string | undefined)[] = JSON.parse(disclosure.key ?? '[]');
+  /* The call's agent, its id and its place in the reply: an id alone can name two calls. */
   const call = content?.find(
-    (part) => id && part?.type === ContentTypes.TOOL_CALL && part.tool_call?.id === id,
+    (part, index) =>
+      part?.type === ContentTypes.TOOL_CALL &&
+      JSON.stringify([
+        partAgentId(part) ?? '',
+        partToolCallId(part),
+        getPartKeyIndex(part, index),
+      ]) === disclosure.key,
   );
   return toolNames([call])[0];
 }

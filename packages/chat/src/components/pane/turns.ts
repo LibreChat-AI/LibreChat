@@ -5,7 +5,7 @@ import {
   ViolationTypes,
   endedWithoutSummary,
 } from 'librechat-data-provider';
-import type { StoredContentPart, TMessage } from 'librechat-data-provider';
+import type { StoredContentPart } from 'librechat-data-provider';
 import type { ChatFinishResult } from '../../core/chat';
 import type { ChatStream } from '../../core/types';
 import type { ChatTurnEnding } from './events';

@@ -49,9 +49,9 @@ const reply: TMessage = {
 };
 const other: TMessage = { ...reply, messageId: 'other', text: 'West led.' };
 const failed: TMessage = { ...reply, messageId: 'failed', text: 'It broke.', error: true };
-const ran = (tool: string, call: string) => ({
+const ran = (tool: string, call: string, output = SECRET) => ({
   type: 'tool_call',
-  tool_call: { id: call, name: tool, args: SECRET, output: SECRET, progress: 1, type: 'tool_call' },
+  tool_call: { id: call, name: tool, args: SECRET, output, progress: 1, type: 'tool_call' },
 });
 
 let routes: Record<string, Answer | undefined>;
@@ -399,7 +399,8 @@ describe('what the host is told', () => {
             ran('lookup', 'two'),
             { type: 'text', text: 'And then.' },
             ran('search', 'three'),
-            ran('fetch', 'four'),
+            /* A provider can give two calls of one reply the same id. */
+            ran('fetch', 'one'),
             { type: 'text', text: 'North led.' },
           ],
         },
@@ -427,6 +428,37 @@ describe('what the host is told', () => {
       { ...at, kind: 'tool', open: false, tool: 'fetch' },
     ]);
     expect(JSON.stringify(events)).not.toContain(SECRET);
+  });
+
+  it('tells a group that its failures open, once', async () => {
+    const failure = 'Error processing tool: unavailable';
+    routes[`GET /api/messages/${id}`] = {
+      body: [
+        prompt,
+        {
+          ...reply,
+          content: [
+            ran('search', 'one'),
+            ran('fetch', 'two', failure),
+            { type: 'text', text: 'North led.' },
+          ],
+        },
+      ],
+    };
+    await mount();
+    const pill = rowOf('North led.').getByTestId('failed-reveal-pill');
+    const group = { type: 'disclosure', kind: 'group', messageId: 'reply', conversationId: id };
+    const groups = () =>
+      events.filter((event) => event.type === 'disclosure' && event.kind === 'group');
+    fireEvent.click(pill);
+    await waitFor(() => expect(groups()).toEqual([{ ...group, open: true }]));
+    fireEvent.click(rowOf('North led.').getAllByRole('button', { expanded: true })[0]);
+    await waitFor(() =>
+      expect(groups()).toEqual([
+        { ...group, open: true },
+        { ...group, open: false },
+      ]),
+    );
   });
 });
 

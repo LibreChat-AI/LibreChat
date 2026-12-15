@@ -19,12 +19,12 @@ import {
   revealFoldHeader,
   FoldHeaderContext,
 } from './rail';
+import { DisclosureReportContext, GeneratedToolLabelContext } from '../../react/parts/disclosure';
 import { NAV_CLEARANCE, FOLD_RAIL_CLASSES, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
 import { scheduleMessageContentLayoutReconcile } from '../../react/messages/messageLayout';
 import { FailedRevealContext, FailedRevealPill, useFailedRevealTrigger } from './reveal';
 import { getOutcomeStatus, isSpanFailed, summarizeSpan } from '../../core/parts/outcome';
 import useExpandCollapse, { EXPAND_TRANSITION } from './useExpandCollapse';
-import { DisclosureReportContext, GeneratedToolLabelContext } from '../../react/parts/disclosure';
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { getActivityLabelText } from '../../core/parts/activityLabels';
 import { MessageSurfaceContext } from '../../react/messages/surface';
