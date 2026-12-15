@@ -83,7 +83,11 @@ test.describe('message menu side panels', () => {
     await expect(panel).toBeVisible();
     await panel.getByRole('radio', { name: 'Up to here' }).focus();
     await page.keyboard.press('Tab');
-    await expect(panel.getByRole('button', { name: 'More options' })).toBeFocused();
+    await expect(
+      panel.getByRole('radiogroup', { name: 'Include' }).getByRole('radio', { checked: true }),
+    ).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(panel.getByRole('switch', { name: 'Leave out files' })).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(panel.getByRole('checkbox', { name: "Don't ask again" })).toBeFocused();
     await page.keyboard.press('Tab');
@@ -160,15 +164,10 @@ test.describe('message menu side panels', () => {
       });
 
     const mainMetrics = await measure(main);
-    const forkCollapsed = await measure(fork);
-    expect(forkCollapsed.scrollHeight).toBeLessThanOrEqual(forkCollapsed.clientHeight);
-    expect(forkCollapsed.radius).toBe(mainMetrics.radius);
-    expect(forkCollapsed.padding).toBe(mainMetrics.padding);
-
-    await fork.getByRole('button', { name: 'More options' }).click();
-    await page.waitForTimeout(350);
-    const forkExpanded = await measure(fork);
-    expect(forkExpanded.scrollHeight).toBeLessThanOrEqual(forkExpanded.clientHeight);
+    const forkMetrics = await measure(fork);
+    expect(forkMetrics.scrollHeight).toBeLessThanOrEqual(forkMetrics.clientHeight);
+    expect(forkMetrics.radius).toBe(mainMetrics.radius);
+    expect(forkMetrics.padding).toBe(mainMetrics.padding);
 
     await page.getByRole('menuitem', { name: 'Needs improvement', exact: true }).click();
     const feedback = page.getByRole('menu', { name: 'Needs improvement', exact: true });
