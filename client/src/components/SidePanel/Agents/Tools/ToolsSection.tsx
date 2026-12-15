@@ -14,18 +14,19 @@ import type { AgentItem } from './items/types';
 import type { AgentForm } from '~/common';
 import { useAgentFileEntries, useAgentItems, useResolvedSkills } from './hooks';
 import { useSkillsInfiniteQuery, useDeleteAgentAction } from '~/data-provider';
+import { useAgentCapabilities, useLocalize, useHasAccess } from '~/hooks';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { requiresFileManagerRemoval } from './items/capabilities';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
 import { computeToggleAction } from './items/mutations';
-import { useLocalize, useHasAccess } from '~/hooks';
 import { useAgentPanelContext } from '~/Providers';
 import ItemDialog from './ItemDialog/ItemDialog';
 import { mcpAllToken } from './items/selectors';
 import { isEphemeralAgent } from '~/common';
 import SkillsSection from './SkillsSection';
+import FilesDialog from '../Files/Dialog';
 import { useApplyToggle } from './toggle';
 import SkillsDialog from './SkillsDialog';
 import Groups from '../Builder/Groups';
@@ -228,6 +229,23 @@ export default function ToolsSection({ agentId }: Props) {
     (dialogItem.kind !== 'builtin' ||
       (dialogItem.id === AgentCapabilities.file_search && !opensFileManagerOnRemove(dialogItem)));
 
+  /** In the panel both file rows open one Files dialog; the page keeps one dialog per item. */
+  const { contextEnabled } = useAgentCapabilities(agentsConfig?.capabilities);
+  const filesOpen =
+    !workspace &&
+    dialogItem?.kind === 'builtin' &&
+    (dialogItem.id === AgentCapabilities.file_search || dialogItem.id === 'context');
+  const fileSearchOffered = catalog.some(
+    (item) => item.kind === 'builtin' && item.id === AgentCapabilities.file_search,
+  );
+  const removeFromAgent =
+    !workspace && removable
+      ? () => {
+          setDialogItem(null);
+          handleQuickRemove(dialogItem);
+        }
+      : undefined;
+
   const dialogs = (
     <>
       {open && <ToolsMarketplaceDialog open={open} onOpenChange={setOpen} agentId={agentId} />}
@@ -235,18 +253,21 @@ export default function ToolsSection({ agentId }: Props) {
         <SkillsDialog open={skillsOpen} onOpenChange={setSkillsOpen} agentId={agentId} />
       )}
       <ItemDialog
-        item={dialogItem}
+        item={filesOpen ? null : dialogItem}
         agentId={agentId}
         onClose={() => setDialogItem(null)}
-        onRemove={
-          !workspace && removable
-            ? () => {
-                setDialogItem(null);
-                handleQuickRemove(dialogItem);
-              }
-            : undefined
-        }
+        onRemove={removeFromAgent}
       />
+      {!workspace && (
+        <FilesDialog
+          open={filesOpen}
+          agentId={agentId}
+          search={fileSearchOffered ? knowledgeFiles : undefined}
+          context={contextEnabled ? contextFiles : undefined}
+          onClose={() => setDialogItem(null)}
+          onRemove={filesOpen ? removeFromAgent : undefined}
+        />
+      )}
       <OGDialog
         open={pendingActionRemoval != null}
         onOpenChange={(value) => {
