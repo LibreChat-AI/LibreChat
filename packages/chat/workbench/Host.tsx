@@ -1,10 +1,10 @@
 import type { View } from './view.mts';
-import { Panel } from './Panel';
+import { Stage } from './Stage';
 import { Bar } from './Bar';
 
 /** A third-party page around the panel, in the frame the view names. */
 export function Host({ view }: { view: View }) {
-  const { bar, ...panel } = view;
+  const { bar, ...stage } = view;
   return (
     <div className="host-page">
       {bar && <Bar view={view} />}
@@ -34,7 +34,7 @@ export function Host({ view }: { view: View }) {
           </main>
         )}
         <aside className="host-frame" data-frame={view.frame}>
-          <Panel {...panel} />
+          <Stage {...stage} />
         </aside>
       </div>
     </div>

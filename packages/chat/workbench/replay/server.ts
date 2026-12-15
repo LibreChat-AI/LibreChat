@@ -1,5 +1,5 @@
 import type { ChatFrame, TMessage } from 'librechat-data-provider';
-import type { Scenario } from '../scenarios';
+import type { Chat } from '../scenarios';
 import type { Phase } from '../report.mts';
 import type { Speed } from '../view.mts';
 import type { Beat } from './turn';
@@ -42,7 +42,7 @@ export class ReplayServer {
   private turns = 0;
 
   constructor(
-    private readonly scenario: Scenario,
+    private readonly scenario: Chat,
     private readonly speed: Speed,
     /** Told as a turn is taken, as its words arrive, and as it ends. */
     private readonly onPhase: (phase: Phase) => void = () => undefined,

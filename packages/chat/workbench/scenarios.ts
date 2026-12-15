@@ -1,9 +1,13 @@
 import { ContentTypes } from 'librechat-data-provider';
 import type { StoredContentPart, TMessage } from 'librechat-data-provider';
-import type { ScenarioName } from './view.mts';
+import type { ComponentType } from 'react';
+import type { Phase } from './report.mts';
+import type { Speed } from './view.mts';
 import { converse, saved, text, think, tool } from './replay/parts';
+import { Cards } from './scenes/Cards';
 
-export type Scenario = {
+/** A conversation, opened in the stock panel. */
+export type Chat = {
   id: string;
   title: string;
   /** What the conversation holds when the page opens it; none for a new chat. */
@@ -18,6 +22,24 @@ export type Scenario = {
   /** Opens the conversation with the reply this far along, from 0 to 1. */
   joinAt?: number;
 };
+
+export type SceneProps = {
+  speed: Speed;
+  /** Moves the counts to the next phase, for a scene that plays something. */
+  enter: (phase: Phase) => void;
+  /** Ends a scene that has `plays` set. */
+  done: () => void;
+};
+
+/** Anything else the package draws, such as one card in each of its states, inside `ChatRoot`. */
+export type Scene = {
+  draw: ComponentType<SceneProps>;
+  /** Is over when it calls `done`, not once it is drawn. */
+  plays?: boolean;
+};
+
+/** `looks` also measures it dark, in the reference theme and under the host's styles. */
+export type Scenario = (Chat | Scene) & { looks?: boolean };
 
 const revenue = [
   { region: 'North', growth: 12.4 },
@@ -136,12 +158,22 @@ const failed: TMessage[] = converse('failed', [
   },
 ]);
 
-export const catalog: Record<ScenarioName, Scenario> = {
+/** Every scenario. The controls, the gallery and the measure command read their list from here. */
+export const catalog: Record<string, Scenario> = {
+  streaming: {
+    id: 'streaming',
+    title: 'Regional growth',
+    messages: history('streaming', 12),
+    prompt: question,
+    reply: answer,
+    send: true,
+  },
   empty: { id: 'empty', title: 'Empty', messages: [], prompt: question, reply: answer },
   short: {
     id: 'short',
     title: saved.title,
     expand: 'run_select_query',
+    looks: true,
     messages: converse('short', [{ prompt: saved.prompt, reply: saved.reply }]),
     prompt: question,
     reply: answer,
@@ -152,14 +184,6 @@ export const catalog: Record<ScenarioName, Scenario> = {
     messages: history('long', 200),
     prompt: question,
     reply: answer,
-  },
-  streaming: {
-    id: 'streaming',
-    title: 'Regional growth',
-    messages: history('streaming', 12),
-    prompt: question,
-    reply: answer,
-    send: true,
   },
   reopened: {
     id: 'reopened',
@@ -176,4 +200,5 @@ export const catalog: Record<ScenarioName, Scenario> = {
     prompt: 'Try once more',
     reply: answer,
   },
+  cards: { draw: Cards, looks: true },
 };

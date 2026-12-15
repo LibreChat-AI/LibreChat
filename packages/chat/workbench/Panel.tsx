@@ -1,10 +1,10 @@
 import { ChatPanel } from '@librechat/chat/host';
 import { useEffect, useRef, useState } from 'react';
+import type { Chat } from './scenarios';
 import type { View } from './view.mts';
-import { fernleafTheme } from '../src/__fixtures__/theme';
 import { ReplayServer } from './replay/server';
 import { listen } from './replay/wire';
-import { catalog } from './scenarios';
+import { themeOf } from './themes';
 import { slots } from './slots';
 import { drive } from './drive';
 import { live } from './live';
@@ -21,14 +21,14 @@ function Failure({ error }: { error: Error }) {
 }
 
 /** The stock panel on one scenario, with the host's renderers, in the box its parent sizes. */
-export function Panel({ scenario, mode, theme, speed, backend }: Omit<View, 'bar'>) {
+export function Panel({ chat, mode, theme, speed, backend }: Omit<View, 'bar'> & { chat: Chat }) {
   const root = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<Error>();
   const [origin] = useState(() =>
     listen(
-      scenario,
+      chat.id,
       new ReplayServer(
-        catalog[scenario],
+        chat,
         speed,
         (phase) => window.bench.enter(phase),
         () => window.bench.finish(),
@@ -39,17 +39,16 @@ export function Panel({ scenario, mode, theme, speed, backend }: Omit<View, 'bar
   useEffect(() => {
     if (!replayed || !root.current) return;
     const stop = new AbortController();
-    const { send, joinAt } = catalog[scenario];
-    drive(root.current, catalog[scenario], stop.signal).then(
+    drive(root.current, chat, stop.signal).then(
       () => {
-        if (!send && joinAt == null) window.bench.finish();
+        if (!chat.send && chat.joinAt == null) window.bench.finish();
       },
       (reason: Error) => {
         if (!stop.signal.aborted) setError(reason);
       },
     );
     return () => stop.abort();
-  }, [replayed, scenario]);
+  }, [replayed, chat]);
   return (
     <div ref={root} style={{ height: '100%' }}>
       {error && <Failure error={error} />}
@@ -58,7 +57,7 @@ export function Panel({ scenario, mode, theme, speed, backend }: Omit<View, 'bar
         headers={replayed ? replayHeaders : live.headers}
         sessionKey={backend}
         mode={mode}
-        theme={theme === 'reference' ? fernleafTheme : undefined}
+        theme={themeOf[theme]}
         slots={slots}
       />
     </div>

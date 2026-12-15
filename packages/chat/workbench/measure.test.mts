@@ -86,6 +86,7 @@ const run = (view: Partial<Extract<ViewReport, { status: 'ok' }>> = {}): RunRepo
       url: '?',
       ms: 1,
       status: 'ok',
+      saved: 1,
       firstContentMs: 100,
       phases: { open: phase(), send: phase(), stream: phase(), settle: phase() },
       gaps: { frames: 100, p95: 17, worst: 20, over50: 0 },

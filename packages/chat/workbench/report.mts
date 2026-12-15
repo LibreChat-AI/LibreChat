@@ -39,6 +39,8 @@ export type Gaps = {
 };
 
 export type PageReport = {
+  /** Messages the conversation held when the page opened it. */
+  saved: number;
   /** From the first render to the first message, or to the composer of a new chat. */
   firstContentMs: number | null;
   phases: Partial<Record<Phase, PhaseReport>>;

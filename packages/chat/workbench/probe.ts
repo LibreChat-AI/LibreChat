@@ -1,4 +1,5 @@
 import type { Gaps, PageReport, Part, Phase, PhaseReport } from './report.mts';
+import type { Entry } from './view.mts';
 import { parts } from './report.mts';
 
 /**
@@ -95,12 +96,23 @@ function rowOf(fiber: Fiber): HTMLElement | undefined {
 
 const round = (value: number): number => Math.round(value * 10) / 10;
 
+type Start = {
+  /** The messages the conversation already holds. */
+  saved: string[];
+  /** The element whose arrival counts as the first content. */
+  content: string;
+  /** The page's scenarios, for the measure command. */
+  entries: Entry[];
+};
+
 export class Probe {
+  entries: Entry[] = [];
   private phase: Phase = 'open';
   private readonly counts = new Map<Phase, PhaseReport>();
   private readonly frames: number[] = [];
   private readonly tasks: number[] = [];
   private saved: ReadonlySet<string> = new Set();
+  private content = '';
   private started = 0;
   private firstContent: number | null = null;
   private lastCommit = 0;
@@ -124,9 +136,11 @@ export class Probe {
     }).observe({ type: 'longtask', buffered: true });
   }
 
-  /** The page is about to render; `saved` names the messages the conversation already holds. */
-  start(saved: string[]): void {
+  /** The page is about to render. */
+  start({ saved, content, entries }: Start): void {
     this.saved = new Set(saved);
+    this.content = content;
+    this.entries = entries;
     this.started = performance.now();
   }
 
@@ -151,6 +165,7 @@ export class Probe {
 
   report(): PageReport {
     return {
+      saved: this.saved.size,
       firstContentMs: this.firstContent,
       phases: Object.fromEntries(
         [...this.counts].map(([phase, count]) => [phase, this.rounded(count)]),
@@ -211,8 +226,7 @@ export class Probe {
   }
 
   private seekContent(): void {
-    const selector = this.saved.size > 0 ? '.message-render' : 'textarea';
-    if (!document.querySelector(selector)) return;
+    if (!document.querySelector(this.content)) return;
     this.firstContent = round(performance.now() - this.started);
   }
 

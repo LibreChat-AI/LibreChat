@@ -27,8 +27,8 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 
 import type { Browser, BrowserServer } from '@playwright/test';
 import type { PageReport, RunReport, ViewReport } from './report.mts';
-import type { View } from './view.mts';
-import { formatView, frames, scenarios } from './view.mts';
+import type { Entry, View } from './view.mts';
+import { formatView, frames } from './view.mts';
 import { compareRuns, printMoves } from './compare.mts';
 import { prepare } from './prepare.mts';
 
@@ -53,18 +53,26 @@ const { values: options } = parseArgs({
 
 const base: Partial<View> = { speed: 'fast', bar: false };
 
-/** Every scenario in every frame, then the looks a host can give one of them. */
-const views: Record<string, Partial<View>> = {
-  ...Object.fromEntries(
-    scenarios.flatMap((scenario) =>
-      frames.map((frame) => [`${scenario}-${frame}`, { ...base, scenario, frame }]),
-    ),
-  ),
-  'short-panel-dark': { ...base, scenario: 'short', mode: 'dark' },
-  'short-panel-reference': { ...base, scenario: 'short', theme: 'reference' },
-  'short-panel-reference-dark': { ...base, scenario: 'short', theme: 'reference', mode: 'dark' },
-  'short-panel-host-after': { ...base, scenario: 'short', layer: 'after' },
+const looks: Record<string, Partial<View>> = {
+  dark: { mode: 'dark' },
+  reference: { theme: 'reference' },
+  'reference-dark': { theme: 'reference', mode: 'dark' },
+  'host-after': { layer: 'after' },
 };
+
+/** Every scenario in every frame, then the looks a host can give those that ask for them. */
+function viewsOf(entries: Entry[]): Record<string, Partial<View>> {
+  const views: Record<string, Partial<View>> = {};
+  for (const { name: scenario } of entries) {
+    for (const frame of frames) views[`${scenario}-${frame}`] = { ...base, scenario, frame };
+  }
+  for (const { name: scenario } of entries.filter((entry) => entry.looks)) {
+    for (const [look, over] of Object.entries(looks)) {
+      views[`${scenario}-panel-${look}`] = { ...base, scenario, ...over };
+    }
+  }
+  return views;
+}
 
 const out = resolve(options.out);
 const started = Date.now();
@@ -135,16 +143,22 @@ async function measure(
 }
 
 /** A scenario that saved messages and drew no row would count no re-render either. */
-function refuse(name: string, held: PageReport): string | undefined {
-  const { open } = held.phases;
-  if (!open) return 'React reported no commit, so nothing was counted';
-  if (name.startsWith('empty')) return undefined;
-  return open.parts.settled.mounts > 0 ? undefined : 'No saved message was counted as a row';
+function refuse({ saved, phases }: PageReport): string | undefined {
+  if (!phases.open) return 'React reported no commit, so nothing was counted';
+  if (saved === 0 || phases.open.parts.settled.mounts > 0) return undefined;
+  return 'No saved message was counted as a row';
+}
+
+/** The scenarios, read from the page: what they hold needs its bundler to load. */
+async function list({ browser }: Chrome): Promise<Entry[]> {
+  const page = await browser.newPage();
+  await page.goto(`http://127.0.0.1:${PORT}/${formatView(base)}`);
+  const entries = await page.evaluate(() => window.bench.entries);
+  await page.close();
+  return entries;
 }
 
 async function main(): Promise<number> {
-  const names = Object.keys(views).filter((name) => name.startsWith(options.only ?? ''));
-  if (names.length === 0) throw new Error(`No view starts with ${options.only}`);
   const deadline = Number(options.deadline);
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
@@ -155,7 +169,10 @@ async function main(): Promise<number> {
   await build({ configFile, logLevel: 'error' });
   await preview({ configFile, logLevel: 'error', preview: { port: PORT } });
 
-  let chrome: Chrome | undefined;
+  let chrome: Chrome | undefined = await within(launch(), deadline);
+  const views = viewsOf(await within(list(chrome), deadline));
+  const names = Object.keys(views).filter((name) => name.startsWith(options.only ?? ''));
+  if (names.length === 0) throw new Error(`No view starts with ${options.only}`);
   for (const name of names) {
     const query = formatView(views[name]) + (options.hang === name ? '&hang=on' : '');
     const screenshot = `${name}.png`;
@@ -167,7 +184,7 @@ async function main(): Promise<number> {
         measure(chrome, `http://127.0.0.1:${PORT}/${query}`, join(out, screenshot)),
         deadline,
       );
-      const reason = refuse(name, held);
+      const reason = refuse(held);
       outcome = {
         url: query,
         screenshot,

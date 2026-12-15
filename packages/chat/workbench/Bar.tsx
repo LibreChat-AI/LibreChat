@@ -1,8 +1,9 @@
 import type { View } from './view.mts';
-import { backends, formatView, frames, layers, modes, scenarios, speeds, themes } from './view.mts';
+import { backends, formatView, frames, layers, modes, speeds, themes } from './view.mts';
+import { catalog } from './scenarios';
 
 const choices = {
-  scenario: scenarios,
+  scenario: Object.keys(catalog),
   frame: frames,
   mode: modes,
   theme: themes,

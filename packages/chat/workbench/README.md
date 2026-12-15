@@ -19,7 +19,7 @@ The address names the view, so a link reproduces it. `/` shows one scenario in a
 
 | Parameter  | Values                                                      |
 | ---------- | ----------------------------------------------------------- |
-| `scenario` | `streaming`, `empty`, `short`, `long`, `reopened`, `failed` |
+| `scenario` | a name in the list below |
 | `frame`    | `panel` (420 px), `wide`, `page`                            |
 | `mode`     | `light`, `dark`                                             |
 | `theme`    | `default`, `reference`                                      |
@@ -28,11 +28,13 @@ The address names the view, so a link reproduces it. `/` shows one scenario in a
 | `backend`  | `replay`; `live` too when started with `--live`             |
 | `bar`      | `off` hides the controls                                    |
 
+- `empty` is a new chat, and `short` a saved one with the host's table open.
 - `streaming` sends a turn with reasoning, text, a tool whose body the host draws, and a chart the
   host draws whole.
 - `long` is a chat of 200 turns.
 - `reopened` joins a reply half way.
 - `failed` holds a stopped, a cancelled and a failed turn.
+- `cards` is not a chat: it draws tool, reasoning and error cards in each state they can end in.
 
 The panel runs its real backend. Its requests are answered in the page, so nothing reaches a
 network. To draw a running LibreChat instead:
@@ -48,9 +50,33 @@ each request and the page never sees it.
 
 ### Adding a scenario
 
-Name it in `scenarios` in `view.mts` and describe it in `catalog` in `scenarios.ts`: the messages
-the chat holds, and the reply a send replays. The controls, the gallery and the measure command
-pick it up. Store a new baseline afterwards. Use invented content only; the repository is public.
+A scenario is a fixture and one entry in `catalog` in `scenarios.ts`. The controls, the gallery and
+the measure command read their list from there. An entry is one of two kinds:
+
+```ts
+export const catalog = {
+  /* A conversation in the stock panel: what it holds, and the reply a send replays. */
+  renewals: { id: 'renewals', title: 'Renewals', messages, prompt, reply, send: true },
+  /* Anything else the package draws, from a component in `scenes/`. */
+  cards: { draw: Cards, looks: true },
+};
+```
+
+A scene is drawn inside `ChatRoot` and is over once it is drawn. One that plays something, such as
+a preview that fills in, sets `plays: true` and calls the `done` prop when it ends; its `enter` prop
+moves the counts to the `stream` phase. `looks: true` also measures a scenario dark, in the
+reference theme and under the host's styles.
+
+Store a new baseline afterwards. Use invented content only; the repository is public.
+
+### Workarounds
+
+Two things stand in for exports the package does not have yet, and go once it does:
+
+- `drive.ts` opens a chat and sends a turn by clicking the history row, the agent picker and Send,
+  because the panel has no controller to call.
+- `replay/wire.ts` answers the page's `fetch` and `XMLHttpRequest` for an address that does not
+  exist, because `ChatPanel` takes a server address and not a backend object.
 
 ## The measure command
 

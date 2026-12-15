@@ -1,4 +1,4 @@
-import type { Scenario } from './scenarios';
+import type { Chat } from './scenarios';
 
 const LIMIT_MS = 15_000;
 const STILL_MS = 150;
@@ -66,10 +66,11 @@ function type(field: HTMLTextAreaElement, value: string): void {
 /**
  * Takes a panel to its scenario through its own controls, since it has no prop that opens a
  * conversation: the chat is picked from the history list and the turn is sent from the composer.
+ * Once the package exports a controller, this becomes calls to it.
  */
 export async function drive(
   root: HTMLElement,
-  { title, messages, prompt, send, joinAt, expand }: Scenario,
+  { title, messages, prompt, send, joinAt, expand }: Chat,
   signal: AbortSignal,
 ): Promise<void> {
   if (messages.length > 0) {

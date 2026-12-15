@@ -2,7 +2,6 @@
  * What a workbench URL selects. The page reads it and the measure command writes it, so this
  * module has no dependency and runs in both.
  */
-export const scenarios = ['streaming', 'empty', 'short', 'long', 'reopened', 'failed'] as const;
 export const frames = ['panel', 'wide', 'page'] as const;
 export const modes = ['light', 'dark'] as const;
 export const themes = ['default', 'reference'] as const;
@@ -11,12 +10,12 @@ export const layers = ['before', 'after'] as const;
 export const speeds = ['real', 'fast', 'instant'] as const;
 export const backends = ['replay', 'live'] as const;
 
-export type ScenarioName = (typeof scenarios)[number];
 export type FrameName = (typeof frames)[number];
 export type Speed = (typeof speeds)[number];
 
 export type View = {
-  scenario: ScenarioName;
+  /** A name in the page's registry of scenarios, `catalog`. */
+  scenario: string;
   frame: FrameName;
   mode: (typeof modes)[number];
   theme: (typeof themes)[number];
@@ -27,11 +26,14 @@ export type View = {
   bar: boolean;
 };
 
+/** One scenario of the page's registry, as the measure command reads it from the page. */
+export type Entry = { name: string; looks: boolean };
+
 const pick = <T extends string>(values: readonly T[], value: string | null): T =>
   values.find((known) => known === value) ?? values[0];
 
 /** Reads a query string. An unknown value falls back to the first of its list. */
-export function parseView(search: string): View {
+export function parseView(search: string, scenarios: readonly string[]): View {
   const query = new URLSearchParams(search);
   return {
     scenario: pick(scenarios, query.get('scenario')),

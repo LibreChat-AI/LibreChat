@@ -8,7 +8,7 @@ import { Host } from './Host';
 import '@librechat/chat/standalone.css';
 import './host.css';
 
-const asked = parseView(location.search);
+const asked = parseView(location.search, Object.keys(catalog));
 const view: View = __LIVE__ ? asked : { ...asked, backend: 'replay' };
 document.body.dataset.mode = view.mode;
 
@@ -26,7 +26,15 @@ if (new URLSearchParams(location.search).has('hang')) {
   }, 300);
 }
 
-window.bench.start(catalog[view.scenario].messages.map(({ messageId }) => messageId));
+const entries = Object.entries(catalog).map(([name, { looks = false }]) => ({ name, looks }));
+const scenario = catalog[view.scenario];
+if ('draw' in scenario) {
+  window.bench.start({ entries, saved: [], content: '[data-bench-scene] > *' });
+} else {
+  const saved = scenario.messages.map(({ messageId }) => messageId);
+  const content = saved.length > 0 ? '.message-render' : 'textarea';
+  window.bench.start({ entries, saved, content });
+}
 
 const root = document.getElementById('root');
 if (root) {
