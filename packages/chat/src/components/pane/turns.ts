@@ -5,7 +5,7 @@ import {
   ViolationTypes,
   endedWithoutSummary,
 } from 'librechat-data-provider';
-import type { TMessage } from 'librechat-data-provider';
+import type { StoredContentPart } from 'librechat-data-provider';
 import type { ChatFinishResult } from '../../core/chat';
 import type { ChatStream } from '../../core/types';
 import type { ChatTurnEnding } from './events';
@@ -50,7 +50,9 @@ export function failureCode(failure: unknown): string | undefined {
 }
 
 /** The name of each tool call in a reply, in order. */
-function toolNames({ content }: Pick<TMessage, 'content'>): string[] {
+export function toolNames(
+  content: readonly (StoredContentPart | null | undefined)[] | undefined,
+): string[] {
   const names: string[] = [];
   for (const part of content ?? []) {
     if (part?.type !== ContentTypes.TOOL_CALL || !part.tool_call) {
@@ -75,7 +77,7 @@ function endingOf(
 ): Ending {
   const read = message && {
     responseId: message.messageId,
-    tools: toolNames(message),
+    tools: toolNames(message.content),
   };
   if (reconcileReason === 'generation_replaced') {
     return { phase: 'stopped', code: 'replaced' };

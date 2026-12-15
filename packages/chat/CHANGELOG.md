@@ -3,6 +3,9 @@
 ## Unreleased
 
 - `onEvent` tells what came of each turn: `accepted`, `refused` or `unconfirmed`, and then `finished`, `failed` or `stopped`, also for a reply the reader left for another chat. Every `turn` event and `conversation` `created` carry the same `turnId`. None holds any text. A listener that reads fields without checking `type` first no longer compiles.
+- `ChatPanelMessages` takes children for each message's toolbar. `ChatPanelAction` is a button of the host's own, after LibreChat's, for the messages `when` picks. `ChatPanelFork` lets the reader branch a chat into a new one from any message; it is off unless a host renders it. `ChatBackend` gains the optional `forkConversation`.
+- `ChatPanelPicker` takes `describe`, which puts a line of text and an icon beside an agent's name. The host's own choices take a `description` too.
+- `onEvent` tells of `action`: a copy, an edit saved in place, a rating and a step between branches, with the message and the chat. `disclosure` is told when the reader opens or closes a reply's reasoning, a tool's card or a group of steps. A fork is a `conversation` with the new reason `forked`.
 - A message the server refused is reported beside the composer alone, no longer together with "Could not load this chat". A reply whose connection dropped and a refused Regenerate or Continue have messages of their own, and Retry asks for that reply again.
 - When the connection drops before a turn began, its text is kept until it is known whether the server ran it. If it did not, Retry puts the text back in the composer or the editor. A turn the reader stops before it runs gives its text back too, and `send` answers it with the new code `stopped`.
 - A reply made only of resources the host draws no longer offers a Copy that copies nothing.

@@ -2,7 +2,9 @@
  *  that are stored as they are started. A started reply is held until the test finishes it. */
 const api = '/deployment/embed/api';
 const root = '00000000-0000-0000-0000-000000000000';
-const agents = [{ id: 'agent_analyst', name: 'Sales analyst' }];
+const agents = [
+  { id: 'agent_analyst', name: 'Sales analyst', description: 'Knows the sales figures' },
+];
 const specs = [{ name: 'general', label: 'General help' }];
 
 const row = (conversationId, messageId, parentMessageId, fields) => ({
@@ -176,6 +178,19 @@ export async function handleWorkspace(req, res, url) {
       if (id === 'reset') reset();
       else finish();
       json(res, 200, {});
+    } else if (area === 'convos' && id === 'fork') {
+      const source = chats.get(payload.conversationId);
+      const conversation = {
+        ...source.conversation,
+        conversationId: `${payload.conversationId}-fork`,
+        title: `${source.conversation.title}, forked`,
+      };
+      const messages = source.messages.map((message) => ({
+        ...message,
+        conversationId: conversation.conversationId,
+      }));
+      chats.set(conversation.conversationId, { conversation, messages });
+      json(res, 200, { conversation, messages });
     } else if (area === 'agents' && rest[0] === 'chat') {
       const agent = payload.endpoint === 'agents';
       const usable = agent

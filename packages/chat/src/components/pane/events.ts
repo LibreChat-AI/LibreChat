@@ -55,6 +55,34 @@ export type ChatTurnEnding = {
 };
 
 /**
+ * The reader used a message's toolbar, and it worked. `edit` is an edit saved in place. What sends a
+ * turn is told as a `turn` with its `trigger`, and a fork as a `conversation`.
+ */
+export type ChatAction = {
+  type: 'action';
+  action: 'copy' | 'edit' | 'feedback' | 'siblings';
+  /** On `siblings`, the message the reader switched away from. */
+  messageId: string;
+  /** `null` in a new chat whose first turn does not run yet. */
+  conversationId: string | null;
+  /** On `feedback`, the rating that is now stored; `null` once it is cleared. */
+  rating?: 'thumbsUp' | 'thumbsDown' | null;
+};
+
+/** The reader opened or closed a part of a reply: its `reasoning`, the card of one `tool`, or the
+ *  header over a `group` of steps. */
+export type ChatDisclosure = {
+  type: 'disclosure';
+  kind: 'reasoning' | 'tool' | 'group';
+  open: boolean;
+  /** The name of the tool. A group has one when it holds a single call. */
+  tool?: string;
+  messageId: string;
+  /** `null` in a new chat whose first turn does not run yet. */
+  conversationId: string | null;
+};
+
+/**
  * Something that happened in a `ChatPanel`, for a host's own storage or analytics. Events arrive
  * one at a time, in the order things happened, after the change is on screen and in the
  * controller's snapshot. None carries what anyone wrote. A later release may add types, so a
@@ -65,9 +93,10 @@ export type ChatPanelEvent =
       type: 'conversation';
       /**
        * `opened`: a saved chat was opened. `created`: the server created a new chat for its first
-       * turn. `cleared`: a fresh chat was started.
+       * turn. `forked`: the reader branched a chat into a new one. `cleared`: a fresh chat was
+       * started.
        */
-      reason: 'opened' | 'created' | 'cleared';
+      reason: 'opened' | 'created' | 'forked' | 'cleared';
       conversationId: string | null;
       previousId: string | null;
       /** Whether the reader did it in the panel, or the host through the controller. */
@@ -83,6 +112,8 @@ export type ChatPanelEvent =
       reason: 'user' | 'host' | 'fallback';
     }
   | ChatTurnStart
-  | ChatTurnEnding;
+  | ChatTurnEnding
+  | ChatAction
+  | ChatDisclosure;
 
 export type Deliver = (event: ChatPanelEvent) => void;

@@ -108,7 +108,7 @@ test('a chat whose agent is gone waits for another choice, which is remembered',
   const button = page.getByRole('button', { name: 'Envoyer un message' });
   await expect(button).toBeDisabled();
   await page.getByTestId('chat-agent-picker').click();
-  await expect(page.getByRole('menuitemradio')).toHaveText(['General help', 'Sales analyst']);
+  await expect(page.getByRole('menuitemradio')).toHaveText([/General help/, /Sales analyst/]);
   await page.getByRole('menuitemradio', { name: 'Sales analyst' }).click();
   await button.click();
   await expect(page.getByText('Answer 1 from Sales analyst')).toBeVisible();
@@ -248,4 +248,54 @@ test('rows of the host work from the keyboard in the menu and the history', asyn
 test('the host filters the history it replaced', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Quarterly analysis' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Archived report' })).toHaveCount(0);
+});
+
+test("the toolbar takes a button of the host's, and forks the chat into a new one", async ({
+  page,
+}) => {
+  await page.getByRole('button', { name: 'Open analysis' }).click();
+  const reply = page.locator('.message-render').last();
+  await expect(reply).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open in report' })).toHaveCount(1);
+  await reply.hover();
+  /* The toolbar's buttons are laid out differently on a wide and a narrow page. */
+  const own = reply.getByRole('button', { name: 'Open in report' });
+  const copy = reply.getByRole('button', { name: 'Copier dans le presse-papiers' });
+  for (const width of [1280, 900]) {
+    await page.setViewportSize({ width, height: 720 });
+    const size = await copy.boundingBox();
+    expect(size).not.toBeNull();
+    await expect.poll(async () => (await own.boundingBox())?.height).toBe(size?.height);
+    expect((await own.boundingBox())?.width).toBe(size?.width);
+  }
+  await copy.click();
+  await reply.getByRole('button', { name: 'Open in report' }).click();
+  await expect(page.getByTestId('done')).toHaveText(
+    'copy embed-analysis-2, report embed-analysis embed-analysis-2',
+  );
+
+  await reply.getByRole('button', { name: 'Plus d’options' }).press('Enter');
+  await page.getByRole('menuitem', { name: 'Créer une branche' }).press('Enter');
+  await page
+    .getByRole('menu', { name: 'Créer une branche' })
+    .getByRole('button', { name: 'Créer une branche', exact: true })
+    .click();
+  await expect(page.getByTestId('chat-id')).toHaveText('embed-analysis-fork');
+  await expect(page.getByRole('status').getByText(/créée avec succès/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Quarterly analysis, forked' })).toHaveAttribute(
+    'aria-current',
+    'true',
+  );
+  await expect(page.getByRole('textbox', { name: 'Saisie du message' })).toBeFocused();
+  await expect(page.getByTestId('events')).toHaveText(/conversation:forked$/);
+  /* The notice leaves by itself, and never covers the host's page. */
+  await expect(page.getByText(/créée avec succès/)).toHaveCount(0);
+});
+
+test("an agent in the picker carries the host's line about it", async ({ page }) => {
+  await page.getByTestId('chat-agent-picker').click();
+  const row = page.getByRole('menuitemradio', { name: 'Sales analyst' });
+  await expect(row).toContainText('Knows the sales figures');
+  await row.click();
+  await expect(page.getByTestId('chat-agent-picker')).toHaveText(/^Sales analyst$/);
 });

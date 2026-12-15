@@ -16,8 +16,10 @@ import { useStoredChat, useTargetCheck, useChatLink } from '../pane/chat';
 import { PromptEditor, useRowMessages } from '../pane/actions';
 import { contentPartsRenderer } from '../contentRenderer';
 import { createChatController } from '../pane/controller';
+import { useFork, useForkChoices } from './Fork';
 import { Downloads } from '../pane/Downloads';
 import { backendId } from '../pane/backend';
+import { NoticeProvider } from './Notices';
 import { PanelContext } from './context';
 import { ChatRoot } from '../pane/Root';
 import { StoredFiles } from './Files';
@@ -109,11 +111,14 @@ export function ChatPanelRoot({
 const noSlots: ContentPartsSlots = {};
 
 /** A stored prompt's files, which download through the panel's authenticated backend; the
- *  thread the toolbar checks a rerun against; and the editor a prompt opens in. */
+ *  thread the toolbar checks a rerun against; the editor a prompt opens in; and forking, where a
+ *  `ChatPanelFork` offers it. */
 const messagesHost = createMessagesHost({
   renderFiles: (message) => <StoredFiles files={message.files} />,
   useGetMessages: useRowMessages,
   renderMessageEditor: (props) => <PromptEditor {...props} />,
+  useForkConversation: useFork,
+  useForkPreferences: useForkChoices,
 });
 
 function Shared({
@@ -154,7 +159,7 @@ function Shared({
       <MessagePartsHostProvider host={parts}>
         <MessagesHostProvider host={messagesHost}>
           <div className="bg-surface-canvas text-text-primary flex h-full min-h-0 w-full flex-col">
-            {children}
+            <NoticeProvider>{children}</NoticeProvider>
           </div>
         </MessagesHostProvider>
       </MessagePartsHostProvider>
