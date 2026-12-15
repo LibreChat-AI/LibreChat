@@ -53,6 +53,8 @@ export interface IntegrationState {
   privateRepos: boolean;
   nonce: string;
   flowId: string;
+  /** The account a re-consent flow was started for. */
+  accountId?: string;
 }
 
 export interface ConnectOptions {
@@ -316,7 +318,9 @@ export function createIntegrationService({
     if (grant.leaseUntil != null) return;
     if (grant.refreshToken == null && grant.accessExpiresAt != null) return;
     const left = row.expiresAt.getTime() - now();
-    if (left > retentionMs(gh) - Math.min(DAY_MS, retentionMs(gh) / 2)) return;
+    const keep = retentionMs(gh);
+    /** Rewritten near the deadline, and at once when the configured retention got shorter. */
+    if (left <= keep && left > keep - Math.min(DAY_MS, keep / 2)) return;
     const { v: _v, ...same } = grant;
     await write(userId, id, same, gh, row.raw);
   }
@@ -429,6 +433,7 @@ export function createIntegrationService({
           f: features,
           pv: options.privateRepos === true,
           n: nonce,
+          ...(target != null ? { a: target.id } : {}),
           ...(user.tenantId ? { t: user.tenantId } : {}),
         },
         secret,
@@ -474,7 +479,8 @@ export function createIntegrationService({
         (claims.k !== 'oauth_app' && claims.k !== 'github_app') ||
         !Array.isArray(claims.f) ||
         !claims.f.every((f) => (integrationFeatures as readonly unknown[]).includes(f)) ||
-        (claims.t !== undefined && typeof claims.t !== 'string')
+        (claims.t !== undefined && typeof claims.t !== 'string') ||
+        (claims.a !== undefined && typeof claims.a !== 'string')
       ) {
         return null;
       }
@@ -486,6 +492,7 @@ export function createIntegrationService({
         privateRepos: claims.pv === true,
         nonce: claims.n,
         flowId: flowIdOf(claims.sub, claims.n),
+        ...(typeof claims.a === 'string' ? { accountId: claims.a } : {}),
         ...(typeof claims.t === 'string' ? { tenantId: claims.t } : {}),
       };
     },
@@ -515,6 +522,10 @@ export function createIntegrationService({
         host: gh.host,
         accountId: profile.account.id,
       });
+      /** A re-consent whose account was disconnected meanwhile must not bring it back. */
+      if (state.accountId != null && existing?.id !== state.accountId) {
+        throw new Error('The account to re-consent is no longer connected');
+      }
       const prior = existing ? await accounts.credential(userId, existing.id) : null;
       const features = state.features.filter((f) => gh.features[f]);
       const result = await accounts.upsert(
@@ -613,8 +624,22 @@ export function createIntegrationService({
       }
       const credentials = new Map(held.map((h) => [h.account.id, h.credential]));
       const rows = linked ? await accounts.list(userId) : all;
+      /** A token past its retention is gone even though the account still reads active. */
+      const at = new Date(now());
+      const gone = new Set(
+        await Promise.all(
+          held
+            .filter((h) => h.credential.type !== PULL_REQUEST_OAUTH_TYPE)
+            .map(async ({ account }) =>
+              (await accounts.readToken(userId, account.id, at)) == null ? account.id : null,
+            ),
+        ),
+      );
       return rows.map((account) => {
         const cred = credentials.get(account.id);
+        if (gone.has(account.id)) {
+          return viewAccount(account, gh, { status: 'expired', reason: 'revoked' });
+        }
         if (legacy === undefined || cred?.type !== PULL_REQUEST_OAUTH_TYPE) {
           return viewAccount(account, gh);
         }
