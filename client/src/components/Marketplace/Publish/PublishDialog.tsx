@@ -111,12 +111,11 @@ function Wizard({
     const known = existing != null ? stored : undefined;
     const category = draft.category.trim();
     let tags: string[] | undefined = parsed.tags.length > 0 ? parsed.tags : undefined;
-    if (known != null && known.tags !== null) {
-      tags = parsed.tags.join(', ') === known.tags ? undefined : parsed.tags;
-    }
     let cardCategory: string | undefined = category || undefined;
-    if (known != null && known.category !== null) {
-      cardCategory = category === known.category ? undefined : category;
+    /** A field whose stored value is unknown is sent as typed, so emptying it still clears it. */
+    if (known != null) {
+      tags = known.tags !== null && parsed.tags.join(', ') === known.tags ? undefined : parsed.tags;
+      cardCategory = known.category !== null && category === known.category ? undefined : category;
     }
     const card = {
       name: keep(draft.name, prefill.name),
@@ -149,10 +148,12 @@ function Wizard({
       },
       {
         onSuccess: (data) => {
-          if (token === latest.current) {
-            running.current = false;
-            setPreview(data);
+          /** A response a newer preview replaced changes nothing, the draft least of all. */
+          if (token !== latest.current) {
+            return;
           }
+          running.current = false;
+          setPreview(data);
           /** Only a field this preview did not send shows the stored value; a sent one shows the author's edit. */
           if (existing != null && stored == null && data?.card != null) {
             const held = {

@@ -212,6 +212,27 @@ describe('PublishDialog', () => {
     expect(publishVersion.mock.calls[0][1].card.category).toBe('research');
   });
 
+  it('clears a category emptied after the source turned out to be listed', async () => {
+    previewListing.mockRejectedValue({
+      response: { data: { code: 'LISTING_ALREADY_LISTED', listingId: 'l9' } },
+    });
+    previewVersion.mockResolvedValue({
+      ...preview(),
+      card: { name: 'Helper', summary: '', category: 'research', tags: [] },
+    });
+    renderDialog();
+    const field = await screen.findByLabelText('com_ui_category');
+    await userEvent.type(field, 'research');
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_continue' }));
+    await waitFor(() => expect(previewVersion).toHaveBeenCalledTimes(1));
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_back' }));
+    await userEvent.clear(await screen.findByLabelText('com_ui_category'));
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_continue' }));
+
+    await waitFor(() => expect(previewVersion).toHaveBeenCalledTimes(2));
+    expect(previewVersion.mock.calls[1][1].card.category).toBe('');
+  });
+
   it('shows the card the server will store, not the source-derived draft', async () => {
     previewListing.mockRejectedValue({
       response: { data: { code: 'LISTING_ALREADY_LISTED', listingId: 'l9' } },
