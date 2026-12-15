@@ -1143,7 +1143,7 @@ class AgentClient extends BaseClient {
      *  (cache already inside `input_tokens`) that re-adds cache_read and
      *  cache_creation on top, double-charging the balance while the
      *  streamed cost (which carries the provider) disagrees. */
-    let collectedUsage = mapCollectedMetadataToUsage(collectedMetadata).map((usage) =>
+    let collectedUsage = mapCollectedMetadataToUsage(collectedMetadata, provider).map((usage) =>
       provider != null ? { ...usage, provider } : usage,
     );
     const hasRealUsage = collectedUsage.some(
