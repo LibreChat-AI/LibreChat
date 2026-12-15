@@ -10,6 +10,7 @@ import type {
   TReviewQueuePage,
   TListingJobPage,
   TTakedownListingRequest,
+  TApproveVersionResponse,
 } from 'librechat-data-provider';
 import type { UseMutationOptions } from '@tanstack/react-query';
 import { invalidate } from './mutations';
@@ -93,9 +94,11 @@ export type ReviewDecision =
   | { versionId: string; decision: 'approve'; notes?: string }
   | { versionId: string; decision: 'reject'; notes: string };
 
-export const useReviewDecisionMutation = (options?: Options<{ ok: true }, ReviewDecision>) => {
+export const useReviewDecisionMutation = (
+  options?: Options<TApproveVersionResponse, ReviewDecision>,
+) => {
   const queryClient = useQueryClient();
-  return useMutation<{ ok: true }, unknown, ReviewDecision>(
+  return useMutation<TApproveVersionResponse, unknown, ReviewDecision>(
     (vars) =>
       vars.decision === 'approve'
         ? dataService.approveListingVersion(vars.versionId, vars.notes ? { notes: vars.notes } : {})
