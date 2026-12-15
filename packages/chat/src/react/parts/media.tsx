@@ -18,15 +18,20 @@ export const ProtectedImageContext: Context<LoadImage | null> = createContext<Lo
   null,
 );
 
+export function getProtectedImagePath(src: string | undefined, base: string): string | undefined {
+  const path = src?.startsWith(`${base}/`) ? src.slice(base.length) : undefined;
+  return path && (isLocalImagePath(path) || codeOutputDownload(path, base) === src)
+    ? path
+    : undefined;
+}
+
 export function useProtectedImage(src: string | undefined): {
   url: string | undefined;
   failed: boolean;
 } {
   const load = useContext(ProtectedImageContext);
   const base = useMediaBase();
-  const path = load && src?.startsWith(`${base}/`) ? src.slice(base.length) : undefined;
-  const target =
-    path && (isLocalImagePath(path) || codeOutputDownload(path, base) === src) ? path : undefined;
+  const target = load ? getProtectedImagePath(src, base) : undefined;
   const [image, setImage] = useState<{ target: string; url?: string; failed: boolean }>();
   useEffect(() => {
     if (!load || !target) return;
