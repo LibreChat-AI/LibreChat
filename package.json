@@ -252,7 +252,7 @@
     "@xmldom/xmldom": "^0.8.15",
     "@humanfs/node": "^0.16.8",
     "qs": "^6.16.1",
-    "@azure/msal-node": "^7.1.1",
+    "@azure/msal-node": "^7.2.2",
     "baseline-browser-mapping": "^2.11.0",
     "browserslist": "^4.28.7",
     "elliptic": "^6.6.1",
