@@ -146,6 +146,9 @@ const CATEGORY_MAX = 64;
 /** Card display bound, like NAME_MAX: a card shows a handful of tags, so extras are not kept. */
 const TAGS_MAX = 10;
 
+/** As the card input schema treats the name: NFKC, without invisible and control characters. */
+const clean = (value: string): string => value.normalize('NFKC').replace(/[\p{Cf}\p{Cc}]/gu, '');
+
 /** Merges card input over a base and derived defaults, within the stored limits. */
 export function buildCard(
   derived: { name: string; summary?: string; category?: string },
@@ -154,9 +157,12 @@ export function buildCard(
 ): TListingCard {
   const tags = (input.tags ?? base?.tags ?? []).map((tag) => tag.trim()).filter(Boolean);
   return {
-    name: (input.name ?? base?.name ?? derived.name).slice(0, NAME_MAX),
-    summary: (input.summary ?? base?.summary ?? derived.summary ?? '').slice(0, SUMMARY_MAX),
-    category: (input.category ?? base?.category ?? derived.category ?? '').slice(0, CATEGORY_MAX),
+    name: clean(input.name ?? base?.name ?? derived.name).slice(0, NAME_MAX),
+    summary: (input.summary ?? base?.summary ?? clean(derived.summary ?? '')).slice(0, SUMMARY_MAX),
+    category: clean(input.category ?? base?.category ?? derived.category ?? '').slice(
+      0,
+      CATEGORY_MAX,
+    ),
     tags: [...new Set(tags)].slice(0, TAGS_MAX),
     ...(base?.iconFileId ? { iconFileId: base.iconFileId } : {}),
   };
@@ -170,16 +176,22 @@ export function widensCapabilities(
   return next.some((capability) => !approved.includes(capability));
 }
 
+/** Capabilities a moderator always sees first, even on a kind set to approve automatically. */
+const HIGH_RISK = /^(?:executableFiles|needsCredentials|actions:|network:|oauth)/;
+
 /**
  * Whether a version needs a moderator's decision: it widens the approved capabilities, or it
  * carries an OAuth host on another registrable domain that no approved version already had.
- * With no approved version (`approved` null) only the cross-domain flag applies.
+ * A first version (`approved` null) needs one when it asks for any high-risk capability.
  */
 export function requiresReview(
   next: readonly ListingCapability[],
   approved: readonly string[] | null,
 ): boolean {
   if (approved && widensCapabilities(next, approved)) {
+    return true;
+  }
+  if (!approved && next.some((capability) => HIGH_RISK.test(capability))) {
     return true;
   }
   return next.some(

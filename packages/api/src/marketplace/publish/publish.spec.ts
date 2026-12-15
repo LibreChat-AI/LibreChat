@@ -82,6 +82,7 @@ async function createSkill(
   return skill._id.toString();
 }
 
+/** Builds every model's indexes before the first test, which outlasts the default hook timeout on a busy host. */
 beforeAll(async () => {
   process.env.TENANT_ISOLATION_STRICT = 'true';
   server = await MongoMemoryServer.create();
@@ -89,7 +90,7 @@ beforeAll(async () => {
   createModels(mongoose);
   db = createMethods(mongoose);
   await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
-});
+}, 60_000);
 
 afterAll(async () => {
   delete process.env.TENANT_ISOLATION_STRICT;
@@ -219,6 +220,55 @@ describe('publishing a prompt', () => {
       });
     });
     expect(result).toMatchObject({ ok: false, error: { code: ListingErrorCodes.SECRET_DETECTED } });
+  });
+
+  it('refuses a prompt carrying hidden tag characters', async () => {
+    const result = await inTenant(async () => {
+      const id = await createPrompt(
+        'Notes',
+        `Summarize the changes.${String.fromCodePoint(0xe0041)}`,
+      );
+      return service.first(context(), { source: { type: 'promptGroup', id } });
+    });
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: ListingErrorCodes.SECRET_DETECTED,
+        findings: [expect.objectContaining({ rule: 'hidden-characters' })],
+      },
+    });
+  });
+
+  it('reuses the pending version when the same submission is sent again', async () => {
+    const state = await inTenant(async () => {
+      const id = await createPrompt();
+      const created = await service.first(context(), { source: { type: 'promptGroup', id } });
+      const listingId = 'value' in created ? created.value.listingId : '';
+      /** Updates go to a moderator, so a resubmission finds the first one still pending. */
+      config = { moderation: { autoApprove: [] } };
+      const once = await service.next(context(), listingId, { changelog: 'Tidier wording' });
+      const again = await service.next(context(), listingId, { changelog: 'Tidier wording' });
+      const pending = await mongoose.models.ListingVersion.countDocuments({
+        listingId,
+        'review.state': 'pending',
+      });
+      return { once, again, pending };
+    });
+    expect(state.once).toMatchObject({ ok: true, value: { version: 2 } });
+    expect('value' in state.again && state.again.value.versionId).toBe(
+      'value' in state.once && state.once.value.versionId,
+    );
+    expect(state.pending).toBe(1);
+  });
+
+  it('refuses an update that renames the listing to a reserved name', async () => {
+    const result = await inTenant(async () => {
+      const id = await createPrompt();
+      const created = await service.first(context(), { source: { type: 'promptGroup', id } });
+      const listingId = 'value' in created ? created.value.listingId : '';
+      return service.next(context(), listingId, { card: { name: 'Official LibreChat Notes' } });
+    });
+    expect(result).toMatchObject({ ok: false, error: { code: ListingErrorCodes.NAME_RESERVED } });
   });
 
   it('refuses a user without SHARE on the source and stores nothing', async () => {

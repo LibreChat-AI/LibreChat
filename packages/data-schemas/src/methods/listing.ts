@@ -171,10 +171,20 @@ export interface ListingMethods {
     versionId: Id,
     options?: ReadOptions,
   ) => Promise<VersionRow | null>;
+  /**
+   * Stores a new pending version, or returns the pending one the same submitter already made with
+   * the same `contentDigest` (`reused`), so a retried submission queues nothing new.
+   */
   createListingVersion: (
     input: CreateListingVersionInput,
     attempts?: number,
-  ) => Promise<VersionRow>;
+  ) => Promise<VersionRow & { reused?: boolean }>;
+  /** Whether the submitter already has a pending version of this listing with this content. */
+  hasPendingVersion: (params: {
+    listingId: Id;
+    submittedBy: Id;
+    contentDigest: string;
+  }) => Promise<boolean>;
   approveListingVersion: (params: {
     listingId: Id;
     versionId: Id;
@@ -419,12 +429,49 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
   }
 
   /** Cuts the next pending version of a listing; the number is monotonic per listing. */
+  async function findPendingVersion(
+    listingId: Types.ObjectId,
+    submittedBy: Id,
+    contentDigest: string,
+  ): Promise<VersionRow | null> {
+    const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
+    return ListingVersion.findOne({
+      listingId,
+      submittedBy,
+      contentDigest,
+      'review.state': 'pending',
+    })
+      .read('primary')
+      .lean<VersionRow>();
+  }
+
+  async function hasPendingVersion(params: {
+    listingId: Id;
+    submittedBy: Id;
+    contentDigest: string;
+  }): Promise<boolean> {
+    if (!Types.ObjectId.isValid(params.listingId)) {
+      return false;
+    }
+    const listingId = new Types.ObjectId(params.listingId.toString());
+    return (await findPendingVersion(listingId, params.submittedBy, params.contentDigest)) != null;
+  }
+
   async function createListingVersion(
     input: CreateListingVersionInput,
     attempts: number = VERSION_ATTEMPTS,
-  ): Promise<VersionRow> {
+  ): Promise<VersionRow & { reused?: boolean }> {
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
     const listingId = new Types.ObjectId(input.listingId.toString());
+    const { submittedBy, contentDigest } = input;
+    const reuse = async () =>
+      contentDigest && submittedBy
+        ? findPendingVersion(listingId, submittedBy, contentDigest)
+        : null;
+    const existing = await reuse();
+    if (existing) {
+      return { ...existing, reused: true };
+    }
     for (let attempt = 0; attempt < Math.max(1, attempts); attempt++) {
       const last = await ListingVersion.findOne({ listingId })
         .read('primary')
@@ -442,6 +489,11 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       } catch (error) {
         if (!duplicateKey(error)) {
           throw error;
+        }
+        /** A concurrent retry stored the same content first: the unique pending index lets one in. */
+        const raced = await reuse();
+        if (raced) {
+          return { ...raced, reused: true };
         }
       }
     }
@@ -847,10 +899,28 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     if (unique.length === 0) {
       return;
     }
+    const hashes = unique.map((blob) => blob.sha256);
+    /**
+     * Existing texts are refreshed first: the sweep deletes only blobs older than its grace, so a
+     * refreshed one cannot go between this write and the version that points at it. Only the
+     * hashes still missing afterwards are inserted, and those start fresh.
+     */
+    await ListingBlob.updateMany({ sha256: { $in: hashes } }, { $set: { updatedAt: new Date() } });
+    const present = new Set(
+      (
+        await ListingBlob.find({ sha256: { $in: hashes } }, { sha256: 1 })
+          .read('primary')
+          .lean<Array<{ sha256: string }>>()
+      ).map((row) => row.sha256),
+    );
+    const missing = unique.filter((blob) => !present.has(blob.sha256));
+    if (missing.length === 0) {
+      return;
+    }
     try {
       /** `insertMany` runs the tenant plugin's stamp; `bulkWrite` would bypass it. */
       await ListingBlob.insertMany(
-        unique.map((blob) => ({
+        missing.map((blob) => ({
           sha256: blob.sha256,
           content: blob.content,
           bytes: Buffer.byteLength(blob.content, 'utf8'),
@@ -868,12 +938,12 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       if (!(errors.length > 0 ? errors.every(duplicate) : code === 11000)) {
         throw error;
       }
+      /** A concurrent writer inserted the same text first: it counts as just written too. */
+      await ListingBlob.updateMany(
+        { sha256: { $in: missing.map((blob) => blob.sha256) } },
+        { $set: { updatedAt: new Date() } },
+      );
     }
-    /** A text a version is about to point at counts as just written, so a sweep leaves it alone. */
-    await ListingBlob.updateMany(
-      { sha256: { $in: unique.map((blob) => blob.sha256) } },
-      { $set: { updatedAt: new Date() } },
-    );
   }
 
   async function sweepUnreferencedListingBlobs({
@@ -953,6 +1023,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     createListing,
     getListingVersion,
     createListingVersion,
+    hasPendingVersion,
     approveListingVersion,
     markListingPending,
     discardListingVersion,
