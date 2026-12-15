@@ -197,6 +197,7 @@ import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
 import { getAgentCheckpointer } from '~/agents/checkpointer';
 import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
+import { createMCPSignInToolTracker } from './hitl/signin';
 import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
 import { isEnabled, isUserProvided } from '~/utils/common';
@@ -3797,6 +3798,11 @@ export async function createRun({
           }
         : undefined,
   });
+  const signInTools = createMCPSignInToolTracker<RunAgent>((agent, added) => {
+    agentApprovalSession.addAgent(agent);
+    grantPolicy?.registerAgent(agent);
+    addMCPToolAliases(added.mcpToolAliases);
+  });
   const approvalWiring = buildHITLRunWiring(
     // The ask tool is exempt from the approval prompt (unless explicitly
     // listed by the admin) — approving the right to ask a question is a
@@ -3833,6 +3839,7 @@ export async function createRun({
           return found?.hook(input, signal) ?? {};
         }
       : undefined,
+    (input) => signInTools.covers(input),
   );
   approvalWiring?.hooks.register('PostToolUse', { hooks: [agentApprovalSession.rememberHook] });
   approvalWiring?.hooks.register('PostToolBatch', {
@@ -3842,6 +3849,24 @@ export async function createRun({
   const grantPolicy = grantExecution
     ? createRunPolicy(grantExecution, agents, agents[0].edges ?? [], recordGrantDenial)
     : undefined;
+  const addMCPToolAliases = (candidates: readonly MCPToolAlias[]): void => {
+    const discovered = candidates.filter(({ name, aliasName }) => {
+      const key = `${name}\u0000${aliasName}`;
+      if (mcpToolAliasKeys.has(key)) {
+        return false;
+      }
+      mcpToolAliasKeys.add(key);
+      return true;
+    });
+    if (discovered.length === 0) {
+      return;
+    }
+    mcpToolAliases.push(...discovered);
+    approvalWiring?.addMCPToolAliases(discovered, effectiveToolApprovalPolicy());
+  };
+  for (const agent of codeFileAgents.values()) {
+    signInTools.addAgent(agent);
+  }
   registerResolvedMCPToolAliases = (resolvedAgent) => {
     /** The policy was fixed at run start; a write tool it does not ask about cannot arrive. */
     removeAgentBuilderTools([resolvedAgent], builderApproval.removed);
@@ -3860,6 +3885,7 @@ export async function createRun({
     });
     agentApprovalSession.addAgent(resolvedAgent);
     grantPolicy?.registerAgent(resolvedAgent);
+    signInTools.addAgent(resolvedAgent);
     for (const agentId of collectNativeEditFileAgentIds([resolvedAgent])) {
       nativeEditFileAgentIds.add(agentId);
     }
@@ -3879,21 +3905,7 @@ export async function createRun({
       attachedCodeEnvironmentAgentIds.delete(resolvedAgent.id);
       attachedCodeEnvironmentSettings.delete(resolvedAgent.id);
     }
-    const discoveredAliases = collectRunMCPToolAliases([resolvedAgent]).filter(
-      ({ name, aliasName }) => {
-        const key = `${name}\u0000${aliasName}`;
-        if (mcpToolAliasKeys.has(key)) {
-          return false;
-        }
-        mcpToolAliasKeys.add(key);
-        return true;
-      },
-    );
-    if (discoveredAliases.length === 0) {
-      return;
-    }
-    mcpToolAliases.push(...discoveredAliases);
-    approvalWiring?.addMCPToolAliases(discoveredAliases, effectiveToolApprovalPolicy());
+    addMCPToolAliases(collectRunMCPToolAliases([resolvedAgent]));
   };
   /**
    * The `ask_user_question` tool pauses via LangGraph `interrupt()` from inside its own

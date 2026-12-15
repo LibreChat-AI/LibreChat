@@ -35,6 +35,8 @@ import { WorkspaceToolHttpError } from '../code/workspace';
 import { createAttachedWorkspaceBashTool, stampCommandExecutor } from '../code/command';
 import { createCodeApiUploadRegistry } from '~/utils';
 import { MODEL_ONLY_ARTIFACT_KEY } from './tools';
+import { SteerToolInterrupt } from './steering/tools';
+import type { MCPSignInCall, MCPSignInResult, MCPSignInRunner } from '~/mcp/signin';
 
 function createMockTool(
   name: string,
@@ -642,6 +644,41 @@ describe('createToolExecuteHandler', () => {
       expect(tool.invoke.mock.calls[0][1].signal).toBe(controller.signal);
       expect(results).toHaveLength(1);
       expect(results[0].status).toBe('error');
+    });
+
+    it.each([
+      ['a stopped run', undefined, 'error'],
+      ['a steer', new SteerToolInterrupt(), undefined],
+    ])('settles a sign-in that %s interrupts', async (_label, reason, status) => {
+      const controller = new AbortController();
+      const run = jest.fn(
+        ({ signal }: MCPSignInCall) =>
+          new Promise<MCPSignInResult>((_resolve, reject) => {
+            signal?.addEventListener('abort', () => reject(new Error('secret')), { once: true });
+          }),
+      );
+      const runner: MCPSignInRunner = { run, reachable: [], onAdded: () => undefined };
+      const name = 'sign_in_mcp_Notes';
+      const handler = createToolExecuteHandler({
+        loadTools: async () => ({ loadedTools: [], mcpSignIns: new Map([[name, runner]]) }),
+      });
+      const results = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
+        handler.handle('on_tool_execute', {
+          toolCalls: [{ id: 'call-1', name, args: {}, stepId: 'step-1' }],
+          signal: controller.signal,
+          resolve,
+          reject,
+        } as ToolExecuteBatchRequest);
+        setTimeout(() => controller.abort(reason), 10);
+      });
+
+      expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({ toolCallId: 'call-1', stepId: 'step-1' }),
+      );
+      expect(results).toHaveLength(1);
+      if (status) expect(results[0].status).toBe(status);
+      expect(results[0].toolAdditions).toBeUndefined();
+      expect(JSON.stringify(results)).not.toContain('secret');
     });
 
     it('forwards the effective batch signal into deferred tool loading', async () => {

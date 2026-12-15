@@ -122,6 +122,7 @@ const mockOptionalChainWithEmptyCheck = jest.fn();
 const mockGetThreadData = jest.fn();
 
 jest.mock('~/utils', () => ({
+  ...jest.requireActual('~/utils'),
   createCodeApiRateLimitBudget: (...args: unknown[]) =>
     jest.requireActual('~/utils').createCodeApiRateLimitBudget(...args),
   getSafeErrorMetadata: (...args: unknown[]) =>
@@ -176,6 +177,9 @@ import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { configureFileConfigRegexEngine } from '../../files/regexEngine';
+import type { LCTool } from '@librechat/agents';
+import type { MCPSignIn } from '~/mcp/signin';
+import { getMCPSignInRunner } from '~/mcp/signin';
 
 const realUtils = jest.requireActual<typeof import('~/utils')>('~/utils');
 
@@ -7778,6 +7782,88 @@ describe('initializeAgent — deferred system tools', () => {
     expect(deferred(result)).toEqual([]);
     expect(result.hasDeferredTools).toBe(false);
     expect((result.toolDefinitions ?? []).map((d) => d.name)).not.toContain('tool_search');
+  });
+});
+
+describe('initializeAgent — MCP sign-in tools', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  async function initialize(
+    mcpSignIns: MCPSignIn[] | undefined,
+    toolOptions?: Agent['tool_options'],
+  ): Promise<Awaited<ReturnType<typeof initializeAgent>>> {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.tools = [Tools.web_search, 'read_mcp_Notes'];
+    agent.tool_options = toolOptions;
+    const loaded = { name: Tools.web_search, description: 'Search', parameters: {} };
+    loadTools.mockResolvedValue({
+      tools: [],
+      toolContextMap: {},
+      userMCPAuthMap: undefined,
+      toolRegistry: new Map([[loaded.name, { ...loaded, allowed_callers: ['direct'] }]]),
+      toolDefinitions: [loaded],
+      hasDeferredTools: false,
+      deferredToolsEnabled: true,
+      mcpSignIns,
+    });
+    return initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+  }
+
+  it('leaves the definitions byte for byte alone when every server loaded', async () => {
+    const before = await initialize(undefined);
+    const after = await initialize([]);
+    expect(JSON.stringify(after.toolDefinitions)).toBe(JSON.stringify(before.toolDefinitions));
+    expect([...(after.toolRegistry?.keys() ?? [])]).toEqual([
+      ...(before.toolRegistry?.keys() ?? []),
+    ]);
+  });
+
+  it('appends one tool per server, after every definition the agent already had', async () => {
+    const before = (await initialize(undefined)).toolDefinitions ?? [];
+    const result = await initialize([{ serverName: 'Notes' }]);
+    const after = result.toolDefinitions ?? [];
+    expect(JSON.stringify(after.slice(0, -1))).toBe(JSON.stringify(before));
+    expect(after[after.length - 1].name).toBe('sign_in_mcp_Notes');
+    expect(result.toolRegistry?.get('sign_in_mcp_Notes')).toBe(after[after.length - 1]);
+  });
+
+  it('never defers the tool itself, and defers the tools it adds as the agent asks', async () => {
+    const added: LCTool = { name: 'read_mcp_Notes', description: 'Read a note' };
+    const result = await initialize(
+      [
+        {
+          serverName: 'Notes',
+          attended: {
+            signIn: async () => 'signed_in',
+            reload: async () => ({
+              toolDefinitions: [added],
+              toolRegistry: new Map([[added.name, added]]),
+            }),
+          },
+        },
+      ],
+      { '*': { defer_loading: true } },
+    );
+    const signIn = result.toolDefinitions?.find(({ name }) => name === 'sign_in_mcp_Notes');
+    expect(signIn?.defer_loading).toBeUndefined();
+
+    const { toolAdditions } = await getMCPSignInRunner(signIn)!.run({ toolCallId: 'call-1' });
+    expect(toolAdditions).toEqual([
+      expect.objectContaining({ name: 'read_mcp_Notes', defer_loading: true }),
+    ]);
   });
 });
 

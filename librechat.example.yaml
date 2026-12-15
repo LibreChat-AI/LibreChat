@@ -975,9 +975,10 @@ actions:
 #     # Callback/adoption persistence wait; raise for longer publication budgets (max 840000 ms).
 #     oauthPersistenceWaitTimeout: 15000
 #     # When to ask users to sign in. `on_start` (default) asks when the turn starts. `on_use`
-#     # waits for the agent's first call to one of this server's tools, but only when every tool
-#     # the agent selected from it is deferred. Until a user signs in, tool search offers the
-#     # tools listed in `oauthToolCatalog`; without one the turn-start prompt is kept.
+#     # waits until the agent needs this server: it gets one tool that asks the user to sign in,
+#     # and the server's own tools once they have. If `oauthToolCatalog` is set and every tool
+#     # the agent selected is deferred, tool search offers the listed tools instead, and the
+#     # first call to one of them asks for the sign-in.
 #     # oauthPrompt: on_use
 #     # oauthToolCatalog:
 #     #   - name: read_sheet
