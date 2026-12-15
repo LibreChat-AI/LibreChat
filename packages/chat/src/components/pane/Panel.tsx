@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button, NewChatIcon, TooltipAnchor, useLocalize } from '@librechat/client';
@@ -16,7 +16,7 @@ import type {
   TConversation,
   StoredContentPart,
 } from 'librechat-data-provider';
-import type { Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
+import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type { ChatBackend, ChatBackendOptions } from '../../core/transport/backend';
 import type { MessageAction, MessageActions, RowActions } from './actions';
 import type { ContentPartsSlots } from '../contentTypes';
@@ -552,8 +552,11 @@ const noActions: ReadonlySet<MessageAction> = new Set();
 /**
  * One message as the row LibreChat's chat view draws: its toolbar, and the switch between the
  * branches a rerun made of it, as far as the host's `messageActions` allow.
+ *
+ * Memoized on its row, which keeps its identity until its message changes: the list renders on
+ * every frame of a reply, and the settled rows above it are skipped.
  */
-function Row({
+const Row = memo(function Row({
   row,
   isLast,
   isSubmitting,
@@ -565,7 +568,7 @@ function Row({
   isSubmitting: boolean;
   editing: boolean;
   setEditing: Dispatch<SetStateAction<string | null>>;
-}): ReactNode {
+}): ReactElement {
   const { message, siblingCount } = row;
   const localize = useLocalize();
   const actions = useRowActions();
@@ -682,7 +685,7 @@ function Row({
       }
     />
   );
-}
+});
 
 function StoredFiles({ files }: { files: TMessage['files'] }): ReactElement {
   const { useAttachmentDownload } = useFilesHost();

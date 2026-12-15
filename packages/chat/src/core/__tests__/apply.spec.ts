@@ -455,6 +455,25 @@ describe('createEventApplier', () => {
       expect(textOf(read())).toEqual(['whole answer']);
     });
 
+    it('writes the held tokens when the final frame carries no reply', () => {
+      const frame = scheduler();
+      const { applyEvent } = createEventApplier({ schedule: frame.schedule });
+      const { context, read } = createList();
+      applyEvent(snapshot(''), context);
+      applyEvent(token('s0', 'kept'), context);
+
+      applyEvent(
+        {
+          type: 'final',
+          data: { final: true, reconcile: true, reconcileReason: 'terminal_payload_missing' },
+        },
+        context,
+      );
+      frame.run();
+
+      expect(textOf(read())).toEqual(['kept']);
+    });
+
     it.each<ChatEvent>([{ type: 'abort' }, { type: 'error', status: 500 }])(
       'writes the held tokens at once when the turn stops ($type)',
       (stop) => {

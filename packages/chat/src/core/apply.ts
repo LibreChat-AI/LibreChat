@@ -760,8 +760,16 @@ export function createEventApplier(init: EventApplierInit = {}): EventApplier {
     } else if (event.type === 'step') {
       step(event.data as StepEvent);
     } else if (event.type === 'final') {
-      /** The final frame is authoritative; a held copy of the stream must not land on top of it. */
-      drop();
+      /**
+       * The reply a final frame carries is authoritative, so a held copy of the stream must not
+       * land on top of it. A frame that carries none only says the run is over, and the tokens
+       * still held may be all there is of its end.
+       */
+      if (event.data.responseMessage == null) {
+        flush();
+      } else {
+        drop();
+      }
       /**
        * A turn that streamed nothing still holds the empty reply it was drawn with, under the
        * id it had before the server named one. The frame's reply is that reply, so it takes its
