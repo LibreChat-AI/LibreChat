@@ -279,6 +279,31 @@ function isAgentGone(data: ChatErrorData | null | undefined): boolean {
   );
 }
 
+/** A flag read through `useSyncExternalStore`, as the chat is. Set beside a change to the chat, the
+ *  two are drawn together; React draws its own state later, so each would draw every row. */
+type Flag = {
+  get: () => boolean;
+  set: (next: boolean) => void;
+  subscribe: (listener: () => void) => () => void;
+};
+
+function createFlag(): Flag {
+  let value = false;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set(next) {
+      if (next === value) return;
+      value = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+}
+
 function Recovery({
   backend,
   id,
@@ -312,7 +337,7 @@ function Recovery({
   const [attachments, setAttachments] = useState<ReadonlyMap<string, TAttachment[]>>(
     () => new Map(),
   );
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshing] = useState(createFlag);
   const [failed, setFailed] = useState(false);
   const [problem, setProblem] = useState<Problem>();
   const [retry, setRetry] = useState<() => void>(() => () => undefined);
@@ -369,7 +394,7 @@ function Recovery({
     }
     async function reconcile(probingReplacement = false) {
       if (disposed || follow.conversationId === Constants.NEW_CONVO) return;
-      setRefreshing(true);
+      refreshing.set(true);
       setFailed(false);
       try {
         const conversation = follow.conversationId;
@@ -412,7 +437,7 @@ function Recovery({
       } catch {
         if (!disposed) setFailed(true);
       } finally {
-        if (!disposed) setRefreshing(false);
+        if (!disposed) refreshing.set(false);
       }
     }
     const state: ChatState = {
@@ -662,9 +687,7 @@ function Recovery({
       follow.dispose();
       applier.reset();
     };
-  }, [backend, client, id, refetch, seed, sessionKey]);
-  const reloading = useRef(refreshing);
-  reloading.current = refreshing;
+  }, [backend, client, id, refetch, refreshing, seed, sessionKey]);
   /** The same functions for the life of the chat: every row reads them, so new ones would
    *  re-render the whole thread. */
   const controls = useMemo(() => {
@@ -673,7 +696,7 @@ function Recovery({
     }
     const idle = (messageId?: string) =>
       choose(chat.messages, host.current.route, messageId) != null &&
-      !reloading.current &&
+      !refreshing.get() &&
       chat.connection === 'idle' &&
       chat.status !== 'submitted' &&
       !chat.pendingAction;
@@ -734,7 +757,7 @@ function Recovery({
         ),
       stop: () => void chat.stop().catch(() => undefined),
     };
-  }, [chat]);
+  }, [chat, refreshing]);
   return chat && controls ? (
     <Live
       chat={chat}
@@ -815,7 +838,7 @@ function Live({
   chat: Chat;
   watcher?: Watcher;
   attachments: ReadonlyMap<string, TAttachment[]>;
-  refreshing: boolean;
+  refreshing: Flag;
   failed: boolean;
   problem?: Problem;
   retry: () => void;
@@ -836,8 +859,9 @@ function Live({
     () => chat.version,
     () => chat.version,
   );
+  const reloading = useSyncExternalStore(refreshing.subscribe, refreshing.get, refreshing.get);
   const recovering =
-    refreshing ||
+    reloading ||
     chat.connection !== 'idle' ||
     chat.status === 'submitted' ||
     chat.pendingAction != null;

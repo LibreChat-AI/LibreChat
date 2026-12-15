@@ -46,6 +46,8 @@ export type MessageScrolling = {
   /** Ends a smooth trip to the end that is still under way, so it neither moves the reader nor puts
    *  them back on the end when its time is up. Does nothing otherwise. */
   cancelGlide: () => void;
+  /** Whether a smooth trip to the end is under way. */
+  isGliding: () => boolean;
   /** Reports content added above the reader, by its height. */
   handleInsertAbove: (height: number) => void;
 };
@@ -334,6 +336,8 @@ export default function useMessageScrolling({
     scrollEl.scrollTop = reached;
     lastScrollTopRef.current = reached;
   }, []);
+
+  const isGliding = useCallback(() => isGlidingRef.current, []);
 
   const clampScrollToContent = useCallback(() => {
     const scrollEl = scrollableRef.current;
@@ -624,6 +628,7 @@ export default function useMessageScrolling({
     handleSmoothToRef,
     followBottom,
     cancelGlide,
+    isGliding,
     debouncedHandleScroll,
     handleNearBottomChange,
     handleInsertAbove,

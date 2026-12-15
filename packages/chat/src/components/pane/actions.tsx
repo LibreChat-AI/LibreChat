@@ -75,7 +75,7 @@ export type RowActions = {
   /** Whether a turn is running or the transcript is catching up, which holds every rerun. */
   busy: boolean;
   /** The message the visible branch ends at. */
-  tail?: string;
+  getTail: () => string | undefined;
   /** Every message the transcript holds, read when an action needs them. */
   getMessages: () => TMessage[];
   regenerate?: (messageId: string) => void;

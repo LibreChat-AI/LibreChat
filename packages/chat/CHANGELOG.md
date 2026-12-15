@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Opening a chat whose reply is running, or sending a turn, no longer flashes the control that returns to the newest message.
+- The composer keeps its Stop button until the saved copy of a finished reply is read. The saved messages above are drawn once at that point, where it was three times, and no longer for each turn that starts.
+
 ## 0.1.0-next.8
 
 - `onEvent` tells what came of each turn: `accepted`, `refused` or `unconfirmed`, and then `finished`, `failed` or `stopped`, also for a reply the reader left for another chat. Every `turn` event and `conversation` `created` carry the same `turnId`. None holds any text. A listener that reads fields without checking `type` first no longer compiles.
