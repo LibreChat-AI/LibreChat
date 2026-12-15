@@ -5,6 +5,7 @@ import type { KeyRunRequest } from '~/agents/keyRuns';
 import {
   readMCPLoad,
   keepMCPLoad,
+  stopMCPLoad,
   MCPRefusal,
   skipUnready,
   PreflightError,
@@ -113,16 +114,19 @@ export function checkMCPLoad(req: object): ScheduleMCPOutcome[] | undefined {
  * any run), answers as `checkMCPLoad` would have: with the code of the servers' state, rather
  * than as a run whose tools went missing or as the credential's own error. A run that is not
  * strict, refused because none of its expected MCP tools loaded, keeps its 503 and names the
- * servers it went without, which its run record keeps as well.
+ * servers it went without, which its run record keeps as well. A credential stops the load before
+ * it records what `agentId` went without, so the server that threw `error` is recorded here.
  */
-export function asMCPLoadError(req: object, error: unknown): unknown {
+export function asMCPLoadError(req: object, error: unknown, agentId?: string): unknown {
   if (error instanceof MCPRefusal) return error;
   const code =
     error != null && typeof error === 'object' && 'code' in error ? error.code : undefined;
   const missing = code === AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE;
   const strict = strictRuns.has(req);
   if (!missing && !(strict && isMCPInitializationError(error))) return error;
-  const outcomes = readMCPLoad(findMCPRequestContext(req));
+  const context = findMCPRequestContext(req);
+  if (!missing) stopMCPLoad(context, agentId, error);
+  const outcomes = readMCPLoad(context);
   if (outcomes.length === 0) return error;
   keepMCPLoad(req, outcomes);
   if (strict) return new PreflightError(outcomes);

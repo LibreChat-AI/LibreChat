@@ -184,13 +184,18 @@ describe('asMCPLoadError', () => {
     const req: MCPLoadRequest = { user: { id: 'owner' }, apiKeyId: 'key-1', apiKeyMCPStrict: true };
     await resolveMCPStrict(req, null, none);
     const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+    // Another agent's server is still retrying in the same request: it is not this agent's.
+    noteMCPLoadFailure(context, 'calendar', { error: new Error('connect ECONNREFUSED') });
+    // The rejected credential ends the load here, before `endMCPLoad`.
     noteMCPLoadFailure(context, 'warehouse', { error: rejected });
-    endMCPLoad(context, 'agent_a', [{ server: 'warehouse', listed: false }]);
-    expect(asMCPLoadError(req, rejected)).toMatchObject({
+    expect(asMCPLoadError(req, rejected, 'agent_a')).toMatchObject({
       code: 'mcp_reauth_required',
       status: 400,
       outcomes: [{ server: 'warehouse', agentId: 'agent_a', status: 'mcp_reauth_required' }],
     });
+    expect(getMCPLoad(req)).toEqual([
+      { server: 'warehouse', agentId: 'agent_a', status: 'mcp_reauth_required' },
+    ]);
 
     const lax: MCPLoadRequest = { user: { id: 'owner' }, apiKeyId: 'key-1' };
     await resolveMCPStrict(lax, null, none);
