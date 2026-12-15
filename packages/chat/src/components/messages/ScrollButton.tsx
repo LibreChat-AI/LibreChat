@@ -106,7 +106,11 @@ const ScrollButton: MemoExoticComponent<
   const phase = useFadePhase(showScrollButton && enabled && !panelOpen, scrollToBottomRef);
 
   useEffect(() => {
-    if (!messagesEndRef.current || !scrollableRef.current) {
+    if (
+      !messagesEndRef.current ||
+      !scrollableRef.current ||
+      typeof IntersectionObserver === 'undefined'
+    ) {
       return;
     }
 

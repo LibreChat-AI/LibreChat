@@ -51,6 +51,15 @@ packages' stylesheets. Two things keep it out of the rest of the page:
   @layer reset, librechat;
   ```
 
+  Styles the app keeps in layers of its own are the exception, for components it draws inside the
+  chat, such as a tool body in `slots`: between layers the one named later wins, whatever the
+  selectors. Load `standalone.css` before those styles, or, where the chat's stylesheet arrives
+  later (a panel loaded on demand), name its layer ahead of them:
+
+  ```css
+  @layer librechat; /* first, above the app's own @layer rules and imports */
+  ```
+
 Theme defaults are scoped to `.librechat`. Pass that element as the `target` of
 `ThemeProvider` from `@librechat/chat/host` to keep theme updates off the document root.
 
@@ -651,16 +660,17 @@ scrolls inside it.
 
 ### `ChatPanel` props
 
-| Prop             | What it does                                                                     | Without it                          |
-| ---------------- | -------------------------------------------------------------------------------- | ----------------------------------- |
-| `baseUrl`        | The server origin and any deployment path, without `/api`                        | Required                            |
-| `headers`        | The current request headers, or a promise of them, before every request          | Required                            |
-| `sessionKey`     | A non-secret account or tenant identity; change it on account switches           | Required                            |
-| `extendPayload`  | Adds JSON fields to a send; chat-owned fields win                                | The package's payload alone         |
-| `theme`, `mode`  | The host's colors and light or dark mode, as above                               | The deployment theme, following OS  |
-| `slots`          | The host's own part bodies, such as `toolInfo`; keep the same object             | The package's cards                 |
-| `enterToSend`    | Enter sends and Shift+Enter breaks the line                                      | On                                  |
-| `messageActions` | Which actions each message offers: `true`, `false`, or one flag per action below | Every action LibreChat's view shows |
+| Prop               | What it does                                                                           | Without it                          |
+| ------------------ | -------------------------------------------------------------------------------------- | ----------------------------------- |
+| `baseUrl`          | The server origin and any deployment path, without `/api`                              | Required                            |
+| `headers`          | The current request headers, or a promise of them, before every request                | Required                            |
+| `sessionKey`       | A non-secret account or tenant identity; change it on account switches                 | Required                            |
+| `extendPayload`    | Adds JSON fields to a send; chat-owned fields win                                      | The package's payload alone         |
+| `theme`, `mode`    | The host's colors and light or dark mode, as above                                     | The deployment theme, following OS  |
+| `slots`            | The host's own part bodies, such as `toolInfo`; keep the same object                   | The package's cards                 |
+| `enterToSend`      | Enter sends and Shift+Enter breaks the line                                            | On                                  |
+| `messageActions`   | Which actions each message offers: `true`, `false`, or one flag per action below       | Every action LibreChat's view shows |
+| `showScrollButton` | `false` removes the button that returns a reader who scrolled up to the newest message | On                                  |
 
 ### Message actions
 
