@@ -3,6 +3,7 @@ import { ImageOff } from 'lucide-react';
 import { Button, cn, useLocalize } from '@librechat/client';
 import type { TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import type { Element, ElementContent } from 'hast';
+import type { MediaSources } from '../../react/parts/media';
 import {
   markImagePainted,
   cacheImageDimensions,
@@ -130,14 +131,9 @@ const useNoDownload = (): (() => Promise<undefined>) => noDownload;
 type TAnchorProps = {
   href: string;
   children: React.ReactNode;
-  node?: Element;
 };
 
-export const a: React.ElementType = memo(function MarkdownAnchor({
-  href,
-  children,
-  node,
-}: TAnchorProps) {
+export const a: React.ElementType = memo(function MarkdownAnchor({ href, children }: TAnchorProps) {
   const {
     useUser,
     useToast,
@@ -149,7 +145,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({
   const showToast = useToast();
   const localize = useLocalize();
   const { messageId } = useMessage();
-  const { filesByName } = useMediaContext();
+  const { filesByName, attachmentsByName } = useMediaContext();
   const conversationFiles = useContext(ConversationFilesContext);
   const base = useMediaBase();
   const sandbox = resolveSandboxLink(href, filesByName, conversationFiles, messageId);
@@ -174,29 +170,33 @@ export const a: React.ElementType = memo(function MarkdownAnchor({
   const downloadFile = useFileDownload(file_id);
   // A linked image can render a consent button. Keep that button outside the link
   // so keyboard and assistive technology users get two independent actions.
-  const hasExternalImage = (element: Element): boolean =>
-    (element.tagName === 'img' &&
-      typeof element.properties.src === 'string' &&
-      Boolean(remoteImageURL(toAbsoluteFilePath(element.properties.src, base), base))) ||
-    element.children.some((child) => child.type === 'element' && hasExternalImage(child));
-  const separateImage = node != null && hasExternalImage(node);
-  const hasImageControl = (child: React.ReactNode): boolean => {
-    if (!React.isValidElement<{ node?: Element; children?: React.ReactNode }>(child)) {
-      return false;
+  const images: React.ReactNode[] = [];
+  const extract = (child: React.ReactNode): React.ReactNode => {
+    if (!React.isValidElement<{ src?: string; children?: React.ReactNode }>(child)) return child;
+    if (
+      child.type === img &&
+      resolveMarkdownImage(child.props.src, base, attachmentsByName).remote
+    ) {
+      images.push(child);
+      return null;
     }
-    return (
-      (child.props.node != null && hasExternalImage(child.props.node)) ||
-      React.Children.toArray(child.props.children).some(hasImageControl)
-    );
+    if (child.props.children == null) return child;
+    const previous = images.length;
+    const label = React.Children.map(child.props.children, extract);
+    if (previous === images.length) return child;
+    return label?.length ? React.cloneElement(child, {}, label) : null;
   };
-  const content = separateImage ? React.Children.toArray(children) : [];
-  const images = content.filter(hasImageControl);
-  const text = content.filter((child) => !hasImageControl(child));
-  const linkText = separateImage
-    ? text.length > 0
-      ? text
-      : localize('com_ui_open_link')
-    : children;
+  const hasLabel = (child: React.ReactNode): boolean => {
+    if (typeof child === 'string') return child.trim().length > 0;
+    if (!React.isValidElement<{ children?: React.ReactNode }>(child)) return false;
+    return child.type === img || React.Children.toArray(child.props.children).some(hasLabel);
+  };
+  const text = React.Children.map(children, extract);
+  const separateImage = images.length > 0;
+  let linkText = children;
+  if (separateImage) {
+    linkText = text?.some(hasLabel) ? text : localize('com_ui_open_link');
+  }
   const wrapLink = (link: React.ReactNode) =>
     separateImage ? (
       <>
@@ -399,6 +399,22 @@ function remoteImageURL(source: string | undefined, base: string): string | unde
   }
 }
 
+function resolveMarkdownImage(
+  source: string | undefined,
+  base: string,
+  attachmentsByName: MediaSources['attachmentsByName'],
+) {
+  const named = resolveInlineMedia(source, attachmentsByName);
+  const attachment = named ?? findAttachmentByPath(source, attachmentsByName, base);
+  const path = named?.filepath ?? source;
+  const resolved = path ? toAbsoluteFilePath(path, base) : path;
+  return {
+    resolved,
+    attachment: attachment as (TFile & TAttachmentMetadata) | undefined,
+    remote: attachment ? undefined : remoteImageURL(resolved, base),
+  };
+}
+
 export const img: React.ElementType = memo(function MarkdownImage({
   src,
   alt,
@@ -418,20 +434,10 @@ export const img: React.ElementType = memo(function MarkdownImage({
    *  broken-image glyph; an unmatched source keeps its original behavior. */
   const { attachmentsByName } = useMediaContext();
 
-  const { resolved, attachment } = useMemo(() => {
-    if (!src) {
-      return { resolved: src, attachment: undefined };
-    }
-    const inlineAttachment = resolveInlineMedia(src, attachmentsByName);
-    const resolvedPath = inlineAttachment?.filepath ?? src;
-    const matchedAttachment =
-      inlineAttachment ?? findAttachmentByPath(src, attachmentsByName, baseURL);
-    return {
-      resolved: toAbsoluteFilePath(resolvedPath, baseURL),
-      attachment: matchedAttachment as (TFile & TAttachmentMetadata) | undefined,
-    };
-  }, [src, baseURL, attachmentsByName]);
-  const remote = attachment ? undefined : remoteImageURL(resolved, baseURL);
+  const { resolved, attachment, remote } = useMemo(
+    () => resolveMarkdownImage(src, baseURL, attachmentsByName),
+    [src, baseURL, attachmentsByName],
+  );
   const [allowed, setAllowed] = useState<string>();
   const blocked = remote != null && remote !== allowed;
   const image = useProtectedImage(blocked ? undefined : (remote ?? resolved));
