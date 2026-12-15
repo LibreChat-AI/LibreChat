@@ -2251,7 +2251,8 @@ endpoints:
 #   # Agents get the artifact tools when "artifact_tools" is in `endpoints.agents.capabilities`,
 #   # `enabled` and `origin.url` are set here, the role may use artifacts, and "artifact_tools" is
 #   # in the agent's tools ("Artifact Library" in the agent panel). They replace the older
-#   # artifacts prompt of that agent.
+#   # artifacts prompt of that agent. Not ready for users yet: artifacts are saved, but a chat
+#   # cannot open them so far.
 #   tools:                   # Limits of one call of an agent's artifact tools, in KB
 #     inlineLimit: 128       # Text the model may write in one call
 #     readLimit: 64          # Text of a file returned at a time

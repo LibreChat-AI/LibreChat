@@ -364,7 +364,10 @@ describe('selection — artifacts and the artifact library', () => {
   });
 
   test('and artifacts where it is not, because those are what runs', () => {
-    const selected = deriveSelectedItems(form, catalog.slice(0, 1), [], ['artifacts']);
-    expect(selected.map((i) => i.id)).toEqual(['artifacts']);
+    /** Switched off here, or not allowed for the role of this user. */
+    for (const capabilities of [['artifacts'], ['artifacts', 'artifact_tools']]) {
+      const selected = deriveSelectedItems(form, catalog.slice(0, 1), [], capabilities);
+      expect(selected.map((i) => i.id)).toEqual(['artifacts']);
+    }
   });
 });
