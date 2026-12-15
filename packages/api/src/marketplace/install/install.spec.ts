@@ -3562,6 +3562,40 @@ describe('marketplace agent install', () => {
     expect(row?.activatedBy).not.toContain(installed.body.targetId);
   });
 
+  it('releases a dropped skill when the update fails after writing the copy', async () => {
+    const skill = await seedSkill();
+    const payload = (skills: string[]) => ({
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+      skills: skills.map((listingId) => ({ listingId, minVersion: 1 })),
+    });
+    const id = await seedListing('agent', 'helper', payload([skill]), {
+      requires: [{ listingId: skill, minVersion: 1 }],
+    });
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-written' });
+    const bound = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      skills: string[];
+    }>();
+    await nextVersion(id, payload([]));
+    /** The copy is written without the skill, then the update fails before it finishes. */
+    const write = methods.updateAgent;
+    const failing = jest
+      .spyOn(methods, 'updateAgent')
+      .mockImplementationOnce(async (...args: Parameters<typeof write>) => {
+        await write(...args);
+        throw new Error('stopped after the write');
+      });
+
+    await post(`/listings/${id}/install/update`);
+    failing.mockRestore();
+
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[bound!.skills[0]]).toBe(false);
+  });
+
   it('records an agent update that stops part way and lets the repair sweep finish it', async () => {
     const payload = (starters: string[]) => ({
       ...agentPayload(new Types.ObjectId().toString()),

@@ -843,8 +843,20 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
           bound = skills;
         });
       } catch (error) {
-        /** The update's own failure is what the caller sees; a release that fails here is retried by the next update. */
-        await settle().catch((release) =>
+        /**
+         * A failure part way may have written the copy's skills already: what it binds is read
+         * back rather than assumed. The update's own failure is what the caller sees; a release
+         * that fails here is retried by the next update.
+         */
+        await (async () => {
+          const stored = await deps.getAgent(
+            { _id: context.targetId },
+            { versions: 0 },
+            { primary: true },
+          );
+          bound = stored?.skills ?? [];
+          await settle();
+        })().catch((release) =>
           logger.warn(
             '[marketplace] skill release after a failed update',
             getSafeErrorMetadata(release),
