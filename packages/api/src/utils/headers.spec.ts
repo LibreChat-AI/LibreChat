@@ -106,6 +106,22 @@ describe('mergeHeaders', () => {
     );
     expect(merged).toEqual({ 'Anthropic-Beta': 'custom-beta,managed-beta' });
   });
+
+  it('deduplicates case-variant keys inside base and unions anthropic-beta across base variants', () => {
+    const merged = mergeHeaders(
+      {
+        AUTHORIZATION: 'first',
+        authorization: 'second',
+        'anthropic-beta': 'beta-a',
+        'Anthropic-Beta': 'beta-b',
+      },
+      { Authorization: 'Bearer managed' },
+    );
+    expect(merged).toEqual({
+      Authorization: 'Bearer managed',
+      'Anthropic-Beta': 'beta-a,beta-b',
+    });
+  });
 });
 
 describe('addConfiguredHeaders', () => {

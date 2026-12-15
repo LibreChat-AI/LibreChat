@@ -1177,6 +1177,11 @@ function serverSendsUserValues(server: JsonRecord): boolean {
   );
 }
 
+const USER_HEADER_SPEECH_PATHS: readonly (readonly string[])[] = [
+  ['speech', 'tts', 'openai'],
+  ['speech', 'stt', 'openai'],
+];
+
 /** Per-user values on an entry that librechat.yaml did not authorize as a destination. */
 function stripNewUserValues(
   step: ConfigMergeStep,
@@ -1185,6 +1190,7 @@ function stripNewUserValues(
   baselines: {
     endpoints: ReadonlyMap<string, JsonRecord[]>;
     servers: ReadonlyMap<string, JsonRecord>;
+    speech: ReadonlyMap<string, JsonRecord>;
   },
 ): AppConfig {
   let result: AppConfig = step.merged;
@@ -1266,6 +1272,23 @@ function stripNewUserValues(
     for (const [key, header] of Object.entries(asRecord(server.headers) ?? {})) {
       if (sendsUserCredential(header)) {
         strip([...at, 'headers', key], [...path, 'headers', key], undefined);
+      }
+    }
+  }
+  if (!trusted.has('speech')) {
+    for (const path of USER_HEADER_SPEECH_PATHS) {
+      const pathKey = path.join('.');
+      if (asRecord(getAt(step.base, path)) != null || baselines.speech.has(pathKey)) {
+        continue;
+      }
+      const entry = asRecord(getAt(result, path));
+      if (entry == null) {
+        continue;
+      }
+      for (const [key, header] of Object.entries(asRecord(entry.headers) ?? {})) {
+        if (sendsUserCredential(header)) {
+          strip([...path, 'headers', key], [...path, 'headers', key], undefined);
+        }
       }
     }
   }
@@ -1447,6 +1470,41 @@ function restoreUserServers(
   return { merged: result, restores };
 }
 
+/**
+ * OpenAI speech providers a layer points elsewhere while their headers carry user credentials
+ * ({@link sendsUserCredential}): restore `url` to the authorized destination below.
+ */
+function restoreUserSpeech(
+  step: ConfigMergeStep,
+  config: AppConfig,
+  baselines: ReadonlyMap<string, JsonRecord>,
+): { merged: AppConfig; restores: UserValueRestore[] } {
+  let result: AppConfig = config;
+  const restores: UserValueRestore[] = [];
+  for (const path of USER_HEADER_SPEECH_PATHS) {
+    const pathKey = path.join('.');
+    const merged = asRecord(getAt(result, path));
+    const below = asRecord(getAt(step.below, path));
+    const base = baselines.get(pathKey) ?? asRecord(getAt(step.base, path));
+    const reference = base && merged != null && sendsUserCredential(merged.headers) ? base : below;
+    if (
+      merged == null ||
+      reference == null ||
+      merged === reference ||
+      !sendsUserCredential(merged.headers) ||
+      (base == null && !sendsUserCredential(below?.headers)) ||
+      !bindingChanged(reference, merged, ['url'])
+    ) {
+      continue;
+    }
+    const restored = restoreAt(merged, ['url'], reference.url);
+    result = withSection(result, 'speech', setAt(result, path, restored));
+    const segments = [...path, 'url'];
+    restores.push({ segments, path: segments.join('.') });
+  }
+  return { merged: result, restores };
+}
+
 /** Where a bound secret sits in a config or override document. */
 export interface BoundSecretLocation {
   /** The object that holds the secret and its {@link getSecretBindingKey} companion; array items by index. */
@@ -1475,11 +1533,14 @@ export function getRebindingIdentity(segments: readonly string[]): string {
   return JSON.stringify(segments);
 }
 
-/** The entry a YAML location is in: a custom endpoint by its folded name, an MCP server by name. */
+/** The entry a YAML location is in: a custom endpoint by its folded name, a speech provider, or an MCP server by name. */
 function getEntryKey(segments: readonly string[]): string {
   const [section, field, name] = segments;
   if (section === CUSTOM_ENDPOINTS[0] && field === CUSTOM_ENDPOINTS[1] && name != null) {
     return JSON.stringify([section, field, getEndpointIdentity(name)]);
+  }
+  if (section === 'speech' && field != null && name != null) {
+    return JSON.stringify([section, field, name]);
   }
   return JSON.stringify(segments.slice(0, 2));
 }
@@ -1629,6 +1690,7 @@ export function createSecretRebindingGuard(
   const baselines = {
     endpoints: new Map<string, JsonRecord[]>(),
     servers: new Map<string, JsonRecord>(),
+    speech: new Map<string, JsonRecord>(),
   };
   return (layerStep) => {
     const layer = layerStep.layer;
@@ -1654,9 +1716,12 @@ export function createSecretRebindingGuard(
     const servers = trusted.has('mcpServers')
       ? { merged: endpoints.merged, restores: [] }
       : restoreUserServers(layerStep, endpoints.merged, baselines.servers);
+    const speech = trusted.has('speech')
+      ? { merged: servers.merged, restores: [] }
+      : restoreUserSpeech(layerStep, servers.merged, baselines.speech);
     const step =
-      servers.merged === layerStep.merged ? layerStep : { ...layerStep, merged: servers.merged };
-    const userRestores = [...endpoints.restores, ...servers.restores];
+      speech.merged === layerStep.merged ? layerStep : { ...layerStep, merged: speech.merged };
+    const userRestores = [...endpoints.restores, ...servers.restores, ...speech.restores];
     for (const { segments, path } of userRestores) {
       onRebinding?.({ layer: step.layer, kind: 'destination', segments, path });
     }
@@ -1748,6 +1813,21 @@ export function createSecretRebindingGuard(
           }
         }
         baselines.servers.set(name, approved as JsonRecord);
+      }
+    }
+    if (trusted.has('speech')) {
+      for (const path of USER_HEADER_SPEECH_PATHS) {
+        const override = asRecord(getAt(step.applied, path));
+        if (override == null || !('url' in override)) {
+          continue;
+        }
+        const entry = asRecord(getAt(step.alone(), path));
+        if (entry == null) {
+          continue;
+        }
+        const pathKey = path.join('.');
+        const previous = baselines.speech.get(pathKey) ?? asRecord(getAt(step.base, path)) ?? entry;
+        baselines.speech.set(pathKey, restoreAt(previous, ['url'], entry.url) as JsonRecord);
       }
     }
     return merged;
