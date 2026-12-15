@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.9
 
 - Opening a chat whose reply is running, or sending a turn, no longer flashes the control that returns to the newest message. The trip to the end is no longer taken for over as it starts, after which the panel could stop following the reply.
 - The composer keeps its Stop button until the saved copy of a finished reply is read. The saved messages above are drawn once at that point, where it was three times, and no longer for each turn that starts.
