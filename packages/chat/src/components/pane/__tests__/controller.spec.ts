@@ -1,4 +1,4 @@
-import type { ChatControllerOptions, ChatController } from '../controller';
+import type { ChatController, ChatControllerOptions, ChatLink, ChatPhase } from '../controller';
 import type { ChatPanelEvent } from '../events';
 import type { ChatTarget } from '../target';
 import { createChatController, linkChat } from '../controller';
@@ -20,6 +20,9 @@ function mount(chat: ChatController, session = 'session') {
   const detach = link.attach((event) => void events.push(event));
   return { link, events, detach };
 }
+
+/** What the link's own transcript is doing. */
+const report = (link: ChatLink, phase: ChatPhase) => link.report(phase, link.getView().seat.key);
 
 function start(options?: ChatControllerOptions) {
   const chat = createChatController(options);
@@ -53,7 +56,7 @@ describe('createChatController', () => {
     const before = chat.getSnapshot();
     const listener = jest.fn();
     chat.subscribe(listener);
-    link.report({ status: 'ready', error: null });
+    report(link, { status: 'ready', error: null });
     link.judge('unrelated', true);
     chat.select({ ...spec });
     expect(chat.getSnapshot()).toBe(before);
@@ -259,7 +262,7 @@ describe('opening chats', () => {
 
   it('opens a chat that failed to load again', () => {
     const { chat, link } = start({ conversationId: 'saved' });
-    link.report({ status: 'failed', error: 'not_found' });
+    report(link, { status: 'failed', error: 'not_found' });
     expect(chat.getSnapshot()).toMatchObject({ status: 'failed', error: 'not_found' });
     const { key } = link.getView().seat;
     chat.open('saved');
@@ -272,6 +275,54 @@ describe('opening chats', () => {
     chat.open('second');
     link.describe('first', { title: 'First', target: spec });
     expect(chat.getSnapshot()).toMatchObject({ title: null, target: null });
+  });
+});
+
+describe('open', () => {
+  const ready: ChatPhase = { status: 'ready', error: null };
+
+  it('settles once the chat it asked for has loaded', async () => {
+    const { chat, link } = start();
+    const settled = jest.fn();
+    const opened = chat.open('saved').then(settled);
+    await settle();
+    expect(settled).not.toHaveBeenCalled();
+    report(link, ready);
+    await opened;
+    expect(settled).toHaveBeenCalledWith({ opened: true, conversationId: 'saved' });
+    await expect(chat.open('saved')).resolves.toEqual({ opened: true, conversationId: 'saved' });
+    await expect(chat.open(null)).resolves.toEqual({ opened: true, conversationId: null });
+  });
+
+  it.each(['not_found', 'unavailable'] as const)('says a chat is %s', async (code) => {
+    const { chat, link } = start();
+    const opened = chat.open('saved');
+    report(link, { status: 'failed', error: code });
+    await expect(opened).resolves.toEqual({ opened: false, conversationId: 'saved', code });
+  });
+
+  it('is not answered by the transcript of the chat before', async () => {
+    const { chat, link } = start({ conversationId: 'first' });
+    const { key } = link.getView().seat;
+    const opened = chat.open('second');
+    link.report(ready, key);
+    expect(chat.getSnapshot().status).toBe('loading');
+    report(link, { status: 'failed', error: 'not_found' });
+    await expect(opened).resolves.toMatchObject({ opened: false, code: 'not_found' });
+  });
+
+  it('is superseded by another chat and closed by another account', async () => {
+    const { chat, detach } = start();
+    const first = chat.open('first');
+    const second = chat.open('second');
+    await expect(first).resolves.toEqual({
+      opened: false,
+      conversationId: 'first',
+      code: 'superseded',
+    });
+    detach();
+    mount(chat, 'another');
+    await expect(second).resolves.toMatchObject({ conversationId: 'second', code: 'closed' });
   });
 });
 
@@ -340,7 +391,7 @@ describe('attaching panels', () => {
     const chat = createChatController({ defaultTarget: spec });
     const first = mount(chat);
     first.link.start('created');
-    first.link.report({ status: 'running', error: null });
+    report(first.link, { status: 'running', error: null });
     await settle();
     expect(first.events).toHaveLength(1);
     first.detach();
@@ -363,7 +414,7 @@ describe('attaching panels', () => {
       chat = createChatController({ conversationId: 'first' });
       older = mount(chat);
       await settle();
-      older.link.report({ status: 'running', error: null });
+      report(older.link, { status: 'running', error: null });
       newer = mount(chat);
     });
 
@@ -380,7 +431,7 @@ describe('attaching panels', () => {
       expect(newer.link.getView().snapshot.conversationId).toBe('second');
       older.link.open('third');
       older.link.select(agent('picked'), true);
-      older.link.report({ status: 'paused', error: null });
+      report(older.link, { status: 'paused', error: null });
       expect(chat.getSnapshot()).toMatchObject({ conversationId: 'second', status: 'loading' });
       await settle();
       expect(newer.events.map((event) => event.type)).toEqual(['conversation']);

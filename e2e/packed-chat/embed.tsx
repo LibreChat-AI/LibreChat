@@ -1,5 +1,17 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { ChatPanel, createChatController } from '@librechat/chat/host';
+import {
+  ChatPanelComposer,
+  ChatPanelHeader,
+  ChatPanelHistory,
+  ChatPanelLink,
+  ChatPanelMain,
+  ChatPanelMessages,
+  ChatPanelNew,
+  ChatPanelPicker,
+  ChatPanelRoot,
+  ChatPanelThread,
+  createChatController,
+} from '@librechat/chat/host';
 import type { ChatBackend } from '@librechat/chat';
 import type { ChatPanelEvent, ChatTarget } from '@librechat/chat/host';
 import type { ReactElement } from 'react';
@@ -11,7 +23,7 @@ const general: ChatTarget = {
   model: 'standard',
   spec: 'general',
 };
-const picker = { options: [{ target: general, label: 'General help' }] };
+const options = [{ target: general, label: 'General help' }];
 const keys = { chat: 'workspace:chat', target: 'workspace:target' };
 
 const remembered = (): ChatTarget | undefined => {
@@ -33,7 +45,8 @@ const extendBackend = (stock: ChatBackend): Partial<ChatBackend> => ({
 
 /**
  * A whole embedding host: its own header and docked or full-size frame, the last chat and the last
- * choice remembered by the page, a default target, and an event log.
+ * choice remembered by the page, a default target, an event log, and the panel built from its parts
+ * with rows of the host's own.
  */
 export function Embed(): ReactElement {
   const [chat] = useState(() =>
@@ -49,6 +62,7 @@ export function Embed(): ReactElement {
   );
   const [wide, setWide] = useState(false);
   const [events, setEvents] = useState<string[]>([]);
+  const [opened, setOpened] = useState('');
   useEffect(() => {
     if (conversationId) localStorage.setItem(keys.chat, conversationId);
     else localStorage.removeItem(keys.chat);
@@ -61,17 +75,33 @@ export function Embed(): ReactElement {
     setEvents((current) => [...current, `${event.type}:${event.reason}`]);
   }
 
+  const note = (text: string) => () => setEvents((current) => [...current, text]);
   const panel = (
-    <ChatPanel
+    <ChatPanelRoot
       baseUrl={`${location.origin}/deployment/embed`}
       sessionKey="fixture-reader"
       headers={() => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' })}
       chat={chat}
       extendBackend={extendBackend}
-      picker={picker}
       onEvent={onEvent}
       mode="light"
-    />
+    >
+      <ChatPanelHistory>
+        <ChatPanelLink label="See all chats" onSelect={note('all')} />
+      </ChatPanelHistory>
+      <ChatPanelMain>
+        <ChatPanelHeader>
+          <ChatPanelNew />
+          <ChatPanelPicker options={options}>
+            <ChatPanelLink label="Create an agent" onSelect={note('create')} />
+          </ChatPanelPicker>
+        </ChatPanelHeader>
+        <ChatPanelThread>
+          <ChatPanelMessages />
+          <ChatPanelComposer />
+        </ChatPanelThread>
+      </ChatPanelMain>
+    </ChatPanelRoot>
   );
   return (
     <>
@@ -79,12 +109,18 @@ export function Embed(): ReactElement {
         <h1 data-testid="title">{title ?? 'New chat'}</h1>
         <output data-testid="chat-id">{conversationId ?? 'none'}</output>
         <output data-testid="status">{`${status} ${targetStatus}`}</output>
-        <button type="button" onClick={() => chat.open(null)}>
+        <button type="button" onClick={() => void chat.open(null)}>
           Start over
         </button>
-        <button type="button" onClick={() => chat.open('embed-analysis')}>
+        <button
+          type="button"
+          onClick={() =>
+            void chat.open('embed-analysis').then(({ opened }) => setOpened(opened ? 'yes' : 'no'))
+          }
+        >
           Open analysis
         </button>
+        <output data-testid="opened">{opened}</output>
         <button type="button" onClick={() => setWide(!wide)}>
           {wide ? 'Dock' : 'Expand'}
         </button>

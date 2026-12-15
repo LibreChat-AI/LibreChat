@@ -83,6 +83,7 @@ test('a saved chat runs on its own agent, whatever new chats use', async ({ page
   await page.getByRole('button', { name: 'Open analysis' }).click();
   await expect(page.getByText('Stored answer about Quarterly analysis')).toBeVisible();
   await expect(page.getByTestId('title')).toHaveText('Quarterly analysis');
+  await expect(page.getByTestId('opened')).toHaveText('yes');
   await expect(page.getByTestId('chat-agent-picker')).toHaveText(/Sales analyst/);
   await send(page, 'next');
   await expect(page.getByText('Answer 1 from Sales analyst')).toBeVisible();
@@ -138,6 +139,21 @@ test('the same chat and its running reply move between two panels', async ({ pag
   await expect(page.getByTestId('status')).toHaveText('ready ready');
   await expect(page.getByTestId('chat-id')).toHaveText('embed-new-1');
   await expect(page.getByTestId('events')).toHaveText('conversation:created');
+});
+
+test('rows of the host work from the keyboard in the menu and the history', async ({ page }) => {
+  const picker = page.getByTestId('chat-agent-picker');
+  await picker.focus();
+  await page.keyboard.press('Enter');
+  const row = page.getByRole('menuitem', { name: 'Create an agent' });
+  await expect(page.getByRole('menuitemradio', { name: 'Sales analyst' })).toBeVisible();
+  await page.keyboard.press('End');
+  await expect(row).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(row).toHaveCount(0);
+  await expect(page.getByTestId('events')).toHaveText('create');
+  await page.getByRole('button', { name: 'See all chats' }).press('Enter');
+  await expect(page.getByTestId('events')).toHaveText('create all');
 });
 
 test('the host filters the history it replaced', async ({ page }) => {

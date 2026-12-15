@@ -22,8 +22,22 @@ export { createChatController } from './components/pane/controller';
 export type {
   ChatController,
   ChatControllerOptions,
+  ChatOpenResult,
   ChatSnapshot,
 } from './components/pane/controller';
 export type { ChatTarget } from './components/pane/target';
 export type { ChatPanelEvent } from './components/pane/events';
-export type { ChatPicker, ChatTargetOption } from './components/pane/Agents';
+export type { ChatTargetOption } from './components/pane/Agents';
+export { ChatPanelRoot } from './components/panel/Root';
+export type { ChatPanelRootProps } from './components/panel/Root';
+export { ChatPanelHeader, ChatPanelMain, ChatPanelNew } from './components/panel/Layout';
+export { ChatPanelHistory } from './components/panel/History';
+export { ChatPanelPicker } from './components/panel/Picker';
+export type { ChatPanelPickerProps } from './components/panel/Picker';
+export { ChatPanelLink } from './components/panel/Link';
+export type { ChatPanelLinkProps } from './components/panel/Link';
+export { ChatPanelThread } from './components/panel/Thread';
+export { ChatPanelMessages } from './components/panel/Messages';
+export type { ChatPanelMessagesProps } from './components/panel/Messages';
+export { ChatPanelComposer } from './components/panel/Composer';
+export type { ChatPanelComposerProps } from './components/panel/Composer';

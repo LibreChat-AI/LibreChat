@@ -1,0 +1,432 @@
+import { memo, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useSetAtom } from 'jotai';
+import { useLocalize } from '@librechat/client';
+import {
+  ContentTypes,
+  getTagByKey,
+  EModelEndpoint,
+  toMinimalFeedback,
+} from 'librechat-data-provider';
+import type {
+  TFeedback,
+  TMessage,
+  TConversation,
+  StoredContentPart,
+} from 'librechat-data-provider';
+import type { Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
+import type { MessageAction, MessageActions, RowActions } from '../pane/actions';
+import type { ThreadRow } from '../../core/thread';
+import {
+  useRowActions,
+  withheldControls,
+  RowActionsProvider,
+  resolveMessageActions,
+} from '../pane/actions';
+import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutter';
+import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard';
+import useMessageScrolling from '../../react/messages/useMessageScrolling';
+import { RowsContext, usePanel, useThread, useWithin } from './context';
+import { ConversationFilesProvider } from '../../react/parts/media';
+import useClipboardCopy from '../../react/messages/clipboard';
+import { MessageToolbar } from '../messages/HoverButtons';
+import useAttachments from '../messages/useAttachments';
+import { siblingIdxFamily } from '../../react/thread';
+import ScrollButton from '../messages/ScrollButton';
+import { hasParallelLanes } from '../../core/lanes';
+import { useChatInterface } from '../pane/config';
+import { LoadingSpinner } from '../pane/ChatPane';
+import { useListedAgent } from '../pane/Agents';
+import ContentRow from '../messages/ContentRow';
+import { StoredFiles } from './Files';
+
+export type ChatPanelMessagesProps = {
+  /**
+   * The actions each message offers, as LibreChat's chat view does: copy, edit and rerun a prompt,
+   * regenerate, continue and rate a reply, and step between the branches a rerun made. Absent or
+   * `true` offers them all; `false` draws read-only rows; `{ edit: false }` turns one off.
+   */
+  actions?: MessageActions;
+  /** Shows the control that takes a reader who scrolled up back to the newest message. On by
+   *  default. */
+  scrollButton?: boolean;
+};
+
+/** The chat's messages, each with its toolbar. Nothing while a new chat is empty. */
+export function ChatPanelMessages({
+  actions,
+  scrollButton = true,
+}: ChatPanelMessagesProps): ReactElement | null {
+  const { landing } = useThread('ChatPanelMessages');
+  if (landing) {
+    return null;
+  }
+  return (
+    /* The message list loads on demand, so the column shows the spinner until it arrives. */
+    <Suspense fallback={<LoadingSpinner />}>
+      <Actions actions={actions}>
+        <Column scrollButton={scrollButton} />
+      </Actions>
+    </Suspense>
+  );
+}
+
+const noRatings: ReadonlyMap<string, { feedback: TFeedback | undefined }> = new Map();
+
+/** What the rows below act through. */
+function Actions({
+  actions: wanted,
+  children,
+}: {
+  actions?: MessageActions;
+  children: ReactNode;
+}): ReactElement {
+  const { backend, view, refresh } = usePanel('ChatPanelMessages');
+  const thread = useThread('ChatPanelMessages');
+  const { messages } = useWithin(RowsContext, 'ChatPanelMessages', 'ChatPanelThread');
+  const { owner, tail, recovering, send, regenerate, update } = thread;
+  const proceed = thread.continue;
+  const agentId = view.snapshot.target?.agentId;
+  /** Read by value, so a host writing the prop inline does not rebuild every row's toolbar. */
+  const enabled = wanted !== false;
+  const flags: Partial<Record<MessageAction, boolean>> = typeof wanted === 'object' ? wanted : {};
+  const { copy, edit, regenerate: rerun, continue: resume, feedback, siblings } = flags;
+  const offered = useMemo(
+    () =>
+      resolveMessageActions(
+        enabled && { copy, edit, regenerate: rerun, continue: resume, feedback, siblings },
+      ),
+    [enabled, copy, edit, rerun, resume, feedback, siblings],
+  );
+  /** Ratings need the backend's feedback route and the deployment's leave. */
+  const ratable = offered.has('feedback') && backend.updateFeedback != null;
+  const ui = useChatInterface(backend, ratable);
+  const rates = ratable && ui !== undefined && ui?.feedback !== false;
+  const [ratings, setRatings] = useState(noRatings);
+  const latest = useRef(messages);
+  latest.current = messages;
+  const getMessages = useCallback(() => latest.current, []);
+  const conversation = useMemo(
+    (): TConversation => ({
+      conversationId: owner,
+      endpoint: EModelEndpoint.agents,
+      agent_id: agentId,
+      title: null,
+      createdAt: '',
+      updatedAt: '',
+    }),
+    [owner, agentId],
+  );
+  const withheld = useMemo(
+    () => ({
+      prompt: withheldControls(offered, send != null || backend.updateMessage != null),
+      reply: withheldControls(offered, false),
+    }),
+    [offered, send, backend],
+  );
+  const actions = useMemo((): RowActions => {
+    const updateMessage = backend.updateMessage?.bind(backend);
+    const updateFeedback = backend.updateFeedback?.bind(backend);
+    return {
+      conversation,
+      offered,
+      withheld,
+      busy: recovering,
+      tail,
+      getMessages,
+      regenerate:
+        regenerate && offered.has('regenerate')
+          ? (messageId) => void regenerate(messageId).then((accepted) => accepted && refresh())
+          : undefined,
+      continue:
+        proceed && offered.has('continue')
+          ? (messageId) => void proceed(messageId).then((accepted) => accepted && refresh())
+          : undefined,
+      rerun:
+        send && offered.has('edit')
+          ? (text, parentMessageId, source) =>
+              void send(text, parentMessageId, source).then((accepted) => accepted && refresh())
+          : undefined,
+      save:
+        updateMessage && update && offered.has('edit')
+          ? async (message, text) => {
+              await updateMessage({
+                conversationId: message.conversationId ?? owner,
+                messageId: message.messageId,
+                text,
+              });
+              await update(message.messageId, { text, privacyRevision: undefined });
+            }
+          : undefined,
+      /* The rating the server stored is held for the row, as LibreChat's view keeps it, so the
+         menu reopens on it; a failed write leaves the row on what it had. */
+      rate:
+        updateFeedback && rates
+          ? (message, value) =>
+              void updateFeedback(
+                { conversationId: message.conversationId ?? owner, messageId: message.messageId },
+                { feedback: value ? toMinimalFeedback(value) : undefined },
+              )
+                .then(({ feedback }) => {
+                  const stored = feedback && {
+                    rating: feedback.rating,
+                    tag: getTagByKey(feedback.tag ?? undefined),
+                    text: feedback.text,
+                  };
+                  setRatings((held) => new Map(held).set(message.messageId, { feedback: stored }));
+                })
+                .catch(() => undefined)
+          : undefined,
+      ratings,
+    };
+  }, [
+    backend,
+    conversation,
+    offered,
+    withheld,
+    recovering,
+    tail,
+    getMessages,
+    regenerate,
+    proceed,
+    send,
+    update,
+    rates,
+    ratings,
+    owner,
+    refresh,
+  ]);
+  return <RowActionsProvider value={actions}>{children}</RowActionsProvider>;
+}
+
+/** The panel's rows never veto the scroll the way LibreChat's do, so there is nothing to lift. */
+const noVeto = (): void => undefined;
+
+/**
+ * The scrolling message column of LibreChat's chat view: its rows, a reader at the end kept there
+ * while a reply grows, and the control that takes one who scrolled up back down.
+ */
+function Column({ scrollButton }: { scrollButton: boolean }): ReactElement {
+  const localize = useLocalize();
+  const { owner, recovering, running } = useThread('ChatPanelMessages');
+  const { messages, rows } = useWithin(RowsContext, 'ChatPanelMessages', 'ChatPanelThread');
+  /* The column mounts once per conversation and opens on its end below, so the list's own landing
+     is off: it moves every container around the marker, and the host page is one of them. */
+  const {
+    contentRef,
+    scrollableRef,
+    messagesEndRef,
+    followBottom,
+    debouncedHandleScroll,
+    handleNearBottomChange,
+  } = useMessageScrolling({
+    messagesTree: messages,
+    conversationId: owner,
+    isSubmitting: running,
+    abortScroll: false,
+    setAbortScroll: noVeto,
+    autoScroll: false,
+    holdEnd: true,
+  });
+  const scrollToEnd = useCallback(() => followBottom('smooth'), [followBottom]);
+  /** The one prompt open in the editor, as LibreChat's view keeps one at a time. */
+  const [editing, setEditing] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    const node = scrollableRef.current;
+    if (!node) return;
+    followBottom();
+    /* The band the column holds back for its scrollbar, which the composer band centres
+       against. LibreChat's view publishes it on the document; an embedded chat keeps it on its
+       own panel so the host page is never written to. */
+    const panel = node.closest<HTMLElement>('[data-chat-panel]');
+    const measure = () => {
+      const gutter = Math.max(0, node.offsetWidth - node.clientWidth);
+      panel?.style.setProperty(SCROLLBAR_GUTTER_PROPERTY, `${gutter}px`);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [followBottom, scrollableRef]);
+  const last = rows.length - 1;
+  return (
+    <div className="relative flex-1 overflow-hidden overflow-y-auto">
+      <div
+        ref={scrollableRef}
+        className="h-full w-full scrollbar-gutter-stable overflow-y-auto"
+        onScroll={debouncedHandleScroll}
+      >
+        <div ref={contentRef} className="flex flex-col pt-4 pb-9">
+          {rows.length === 0 ? (
+            <div className="text-text-secondary flex w-full items-center justify-center p-3 text-base">
+              {localize('com_ui_nothing_found')}
+            </div>
+          ) : (
+            <ConversationFilesProvider messages={messages}>
+              {rows.map((row, index) => (
+                <Row
+                  key={row.message.messageId}
+                  row={row}
+                  isLast={index === last}
+                  isSubmitting={recovering && index === last && !row.message.isCreatedByUser}
+                  editing={editing === row.message.messageId}
+                  setEditing={setEditing}
+                />
+              ))}
+            </ConversationFilesProvider>
+          )}
+          <div ref={messagesEndRef} className="h-0 w-full shrink-0" />
+        </div>
+      </div>
+      <ScrollButton
+        conversationId={owner}
+        enabled={scrollButton}
+        maximizeChatSpace={false}
+        scrollableRef={scrollableRef}
+        messagesEndRef={messagesEndRef}
+        scrollHandler={scrollToEnd}
+        onNearBottomChange={handleNearBottomChange}
+      />
+    </div>
+  );
+}
+
+const noActions: ReadonlySet<MessageAction> = new Set();
+
+/**
+ * One message as the row LibreChat's chat view draws: its toolbar, and the switch between the
+ * branches a rerun made of it, as far as the host's `messageActions` allow.
+ *
+ * Memoized on its row, which keeps its identity until its message changes: the list renders on
+ * every frame of a reply, and the settled rows above it are skipped.
+ */
+const Row = memo(function Row({
+  row,
+  isLast,
+  isSubmitting,
+  editing,
+  setEditing,
+}: {
+  row: ThreadRow;
+  isLast: boolean;
+  isSubmitting: boolean;
+  editing: boolean;
+  setEditing: Dispatch<SetStateAction<string | null>>;
+}): ReactElement {
+  const { message, siblingCount } = row;
+  const localize = useLocalize();
+  const actions = useRowActions();
+  const offered = actions?.offered ?? noActions;
+  const { attachments, searchResults } = useAttachments({
+    messageId: message.messageId,
+    attachments: message.attachments,
+  });
+  const iconData = useMemo(
+    () => ({
+      endpoint: message.endpoint,
+      model: message.model,
+      iconURL: message.iconURL,
+      isCreatedByUser: message.isCreatedByUser,
+    }),
+    [message.endpoint, message.model, message.iconURL, message.isCreatedByUser],
+  );
+  /* A saved reply with text alone draws as one text part, so its markdown resolves images
+     against the reply's attachments the way the parts renderer does. */
+  const shown = useMemo((): TMessage => {
+    if (message.isCreatedByUser || message.content != null || message.error === true) {
+      return message;
+    }
+    const text: StoredContentPart = { type: ContentTypes.TEXT, text: message.text ?? '' };
+    return { ...message, content: [text] };
+  }, [message]);
+
+  /* The row and its selection atom hold the reversed index (0 is the newest); the switch
+     counts from the oldest, as LibreChat's thread rows do. */
+  const setReversed = useSetAtom(siblingIdxFamily(row.parentKey));
+  const setSiblingIdx = useCallback(
+    (value: number) => setReversed(siblingCount - value - 1),
+    [siblingCount, setReversed],
+  );
+  const switches = offered.has('siblings');
+
+  const messageId = message.messageId;
+  const enterEdit = useCallback(
+    (cancel?: boolean) => setEditing(cancel === true ? null : messageId),
+    [messageId, setEditing],
+  );
+  const source = useMemo(() => getMessageClipboardSource(message), [message]);
+  const copy = useClipboardCopy({ text: source.text, content: source.content, searchResults });
+  const copyable = useMemo(
+    () => hasCopyableText({ text: source.text, content: source.content, searchResults }),
+    [source, searchResults],
+  );
+  const getCanCopy = useCallback(() => copyable, [copyable]);
+  const regenerate = actions?.regenerate;
+  const onRegenerate = useCallback(() => regenerate?.(messageId), [regenerate, messageId]);
+  const proceed = actions?.continue;
+  const onContinue = useCallback(() => proceed?.(messageId), [proceed, messageId]);
+  const rate = actions?.rate;
+  const onFeedback = useCallback(
+    ({ feedback }: { feedback: TFeedback | undefined }) => rate?.(message, feedback),
+    [rate, message],
+  );
+
+  /* As LibreChat's view names a reply: by its agent's record, else by the name stored with it. */
+  const agent = useListedAgent(message.isCreatedByUser ? undefined : message.model);
+  const label = message.isCreatedByUser
+    ? localize('com_user_message')
+    : agent?.name || message.sender || localize('com_ui_agent');
+  const prompt = message.isCreatedByUser === true && message.content == null;
+  const toolbar =
+    actions == null || offered.size === 0 ? null : (
+      <MessageToolbar
+        index={0}
+        message={message}
+        isEditing={editing}
+        enterEdit={enterEdit}
+        copyToClipboard={copy}
+        getCanCopy={getCanCopy}
+        conversation={actions.conversation}
+        regenerate={onRegenerate}
+        handleContinue={onContinue}
+        latestMessageId={actions.tail}
+        isLast={isLast}
+        handleFeedback={rate ? onFeedback : undefined}
+        rating={actions.ratings.get(messageId)}
+        isSubmitting={actions.busy}
+        readOnly={false}
+        withheld={prompt ? actions.withheld.prompt : actions.withheld.reply}
+      />
+    );
+  return (
+    <ContentRow
+      message={shown}
+      conversation={null}
+      index={0}
+      label={label}
+      iconData={iconData}
+      agent={agent}
+      hasConfiguredSender={false}
+      isLast={isLast}
+      isLatestMessage={isLast}
+      isSubmitting={isSubmitting}
+      edit={editing && prompt}
+      enterEdit={enterEdit}
+      siblingIdx={switches ? siblingCount - row.siblingIdx - 1 : undefined}
+      siblingCount={switches ? siblingCount : undefined}
+      setSiblingIdx={switches ? setSiblingIdx : undefined}
+      attachments={attachments}
+      searchResults={searchResults}
+      hasParallelContent={hasParallelLanes(shown.content)}
+      fullWidth={false}
+      toolbar={toolbar}
+      notice={
+        /* The row draws a user's files above the prompt; a reply's stored files follow its body,
+           whether that is text or content parts. */
+        !message.isCreatedByUser && message.files?.length ? (
+          <StoredFiles files={message.files} />
+        ) : undefined
+      }
+    />
+  );
+});
