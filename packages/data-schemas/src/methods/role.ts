@@ -464,13 +464,22 @@ export function createRoleMethods(
         .lean()
         .exec();
       if (cache) {
-        if (updates.name && updates.name !== roleName) {
-          await Promise.all([
-            cache.set(scopedCacheKey(roleName), null),
-            cache.set(scopedCacheKey(updates.name), role),
-          ]);
-        } else {
-          await cache.set(scopedCacheKey(roleName), role);
+        try {
+          if (updates.name && updates.name !== roleName) {
+            await Promise.all([
+              cache.set(scopedCacheKey(roleName), null),
+              cache.set(scopedCacheKey(updates.name), role),
+            ]);
+          } else {
+            await cache.set(scopedCacheKey(roleName), role);
+          }
+        } catch (error) {
+          if (!options?.renameToken || !role) {
+            throw error;
+          }
+          // The rename journal has already committed. Let its caller finish
+          // moving dependents and attempt invalidation again during settlement.
+          logger.warn('[Role Cache] Invalidation failed after committing a pending role rename');
         }
       }
       return role as unknown as IRole;

@@ -45,6 +45,13 @@ describe('regional role cache generations', () => {
     expect(await cache.get('USER:tenant')).toEqual({ allowed: false });
   });
 
+  it('evicts the unversioned role entry used by older replicas', async () => {
+    const { cache, base } = fixture();
+    await base.set('USER:tenant', { allowed: true }, 0);
+    await cache.set('USER:tenant', null);
+    expect(await base.get('USER:tenant')).toBeUndefined();
+  });
+
   it('never publishes a potentially out-of-order mutation result into the active generation', async () => {
     const { cache } = fixture();
     cache.configure(60_000);

@@ -128,8 +128,9 @@ export function createRegionalRoleCache({
   }
   configure(DEFAULT_ROLE_TTL);
 
-  async function mutate(): Promise<boolean> {
-    await invalidate();
+  async function mutate(key: string): Promise<boolean> {
+    // Older replicas read unversioned keys from the same cache namespace.
+    await Promise.all([cache.delete(key), invalidate()]);
     return true;
   }
 
@@ -140,7 +141,10 @@ export function createRegionalRoleCache({
     get: async (key) => (await snapshot()).get(key),
     set: mutate,
     delete: mutate,
-    clear: mutate,
+    clear: async () => {
+      await cache.clear();
+      await invalidate();
+    },
   };
 }
 
