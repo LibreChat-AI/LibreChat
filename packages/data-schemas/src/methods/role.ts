@@ -1518,8 +1518,8 @@ export function createRoleMethods(
     try {
       await invalidateRecovery(from, to, role.tenantId);
     } catch (error) {
-      if (expired || !confirmed || !forward) throw error;
-      logger.warn('[Role Cache] Committed rename is awaiting cache eviction');
+      if (expired || !confirmed) throw error;
+      logger.warn('[Role Cache] Role rename settlement is awaiting cache eviction');
       return 'cache-eviction-pending';
     }
     await Role.updateOne(current, {
