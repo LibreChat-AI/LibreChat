@@ -186,7 +186,11 @@ export interface ListingInstallMethods {
     key: string;
   }) => Promise<'created' | 'joined' | null>;
   /** Releases the skills the agent copies `agentIds` keep switched on; see `releaseSkillActivations`. */
-  releaseSkillActivations: (userId: Id, agentIds: string[]) => Promise<boolean>;
+  releaseSkillActivations: (
+    userId: Id,
+    agentIds: string[],
+    skillIds?: string[],
+  ) => Promise<boolean>;
   /** Bumps a pending row's `updatedAt`, so a sweep that could not finish it moves on to later rows. */
   touchInstall: (id: Id) => Promise<void>;
   /**
@@ -695,8 +699,8 @@ export function createListingInstallMethods(
     claimStaleInstall,
     releaseInstallAttempt,
     claimSkillActivation,
-    releaseSkillActivations: (userId, agentIds) =>
-      releaseSkillActivations(mongoose, userId, agentIds),
+    releaseSkillActivations: (userId, agentIds, skillIds) =>
+      releaseSkillActivations(mongoose, userId, agentIds, skillIds),
     touchInstall,
     listExhaustedInstalls,
   };

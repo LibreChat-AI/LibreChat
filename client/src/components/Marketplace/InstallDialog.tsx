@@ -72,6 +72,8 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   const [seen, setSeen] = useState(false);
   const [failure, setFailure] = useState<string | undefined>();
   const [removed, setRemoved] = useState(false);
+  /** The uninstall asked to delete the copy, and the copy stayed (the right to delete it was gone). */
+  const [kept, setKept] = useState(false);
   const [deleteCopy, setDeleteCopy] = useState(false);
   const [wasOpen, setWasOpen] = useState(open);
   const copyId = useId();
@@ -140,6 +142,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       setSeen(false);
       setFailure(undefined);
       setRemoved(false);
+      setKept(false);
       setDeleteCopy(false);
       key.current = uuid();
     }
@@ -171,14 +174,17 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     setFailure(undefined);
     try {
       if (intent === 'uninstall') {
-        await uninstall.mutateAsync({
+        const asked = copyKind && deleteCopy;
+        const outcome = await uninstall.mutateAsync({
           id: listing.id,
           kind: listing.kind,
-          deleteCopy: copyKind && deleteCopy,
+          deleteCopy: asked,
+          targetId: status.data?.targetId,
         });
         if (stale()) {
           return;
         }
+        setKept(asked && outcome.copy === 'kept');
         setRemoved(true);
         return;
       }
@@ -258,7 +264,10 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   const changelog = detail.versions?.find((item) => item.version === target)?.changelog;
 
   let label = localize(LABELS[intent]);
-  if (intent === 'uninstall' && copyKind) {
+  /** An install still running is stopped rather than removed. */
+  if (intent === 'uninstall' && status.data?.state === 'pending') {
+    label = localize('com_marketplace_cancel_install');
+  } else if (intent === 'uninstall' && copyKind) {
     label = localize(
       deleteCopy ? 'com_marketplace_uninstall_delete' : 'com_marketplace_uninstall_keep',
     );
@@ -276,6 +285,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   const content = done ? (
     <div className="flex flex-col gap-3" aria-live="polite">
       <Alert variant="success">{localize(doneKey)}</Alert>
+      {kept && <Alert variant="warning">{localize('com_marketplace_uninstall_kept')}</Alert>}
       {result?.state === 'needs_auth' && listing.kind === 'mcpServer' && (
         <Connect
           serverName={result.serverName ?? polled?.serverName}

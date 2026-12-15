@@ -37,12 +37,27 @@ export const updateListingRequestSchema = z
   })
   .strict();
 export const uninstallListingRequestSchema = z
-  .object({ deleteCopy: z.boolean().default(false) })
+  .object({
+    deleteCopy: z.boolean().default(false),
+    /** The copy the caller saw; a different one under the lock (a reinstall since) is a conflict. */
+    targetId: z
+      .string()
+      .regex(/^[a-f0-9]{24}$/i)
+      .optional(),
+  })
   .strict();
 
 export type TInstallListingRequest = z.infer<typeof installListingRequestSchema>;
 export type TUpdateListingRequest = z.input<typeof updateListingRequestSchema>;
 export type TUninstallListingRequest = z.input<typeof uninstallListingRequestSchema>;
+
+/** What an uninstall did with the copy: deleted, kept (asked to delete without the right to), or none to keep. */
+export type UninstallCopy = 'deleted' | 'kept' | 'none';
+
+export interface TUninstallListingResponse {
+  ok: true;
+  copy: UninstallCopy;
+}
 
 /**
  * Where one dependency of a listing stands for the caller: `installed` at or above the version

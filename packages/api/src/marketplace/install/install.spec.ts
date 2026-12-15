@@ -1118,8 +1118,28 @@ describe('marketplace install', () => {
 
     expect(update.status).toBe(403);
     expect(res.status).toBe(200);
+    expect(res.body).toEqual({ ok: true, copy: 'kept' });
     expect(await count('Install')).toBe(0);
     expect(await count('PromptGroup')).toBe(1);
+  });
+
+  it('does not let an uninstall from a stale view remove the copy a reinstall made', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const first = await post(`/listings/${id}/install`, { idempotencyKey: 'k-tab-1' }).expect(200);
+    await request(app())
+      .delete(`/api/marketplace/listings/${id}/install`)
+      .send({ deleteCopy: true, targetId: first.body.targetId })
+      .expect(200);
+    const second = await post(`/listings/${id}/install`, { idempotencyKey: 'k-tab-2' }).expect(200);
+
+    /** The first tab still shows the copy it installed, and asks again. */
+    const stale = await request(app())
+      .delete(`/api/marketplace/listings/${id}/install`)
+      .send({ deleteCopy: true, targetId: first.body.targetId });
+
+    expect(stale.status).toBe(409);
+    expect(await mongoose.models.PromptGroup.exists({ _id: second.body.targetId })).not.toBeNull();
+    expect(await count('Install')).toBe(1);
   });
 
   it('does not roll an install back to a version older than the one it holds', async () => {
@@ -2250,6 +2270,37 @@ describe('marketplace agent install', () => {
     await post(`/listings/${id}/install`, { idempotencyKey: 'k-busy' }).expect(200);
   });
 
+  it('keeps the agent pending while its MCP dependency cannot reach the server', async () => {
+    const mcp = await seedMCP();
+    const id = await seedListing('agent', 'helper', agentPayload(mcp), {
+      requires: [{ listingId: mcp, minVersion: 1 }],
+    });
+    const base = installers();
+    const down = createInstallerRegistry(
+      (['mcpServer', 'agent', 'skill', 'prompt'] as const).flatMap((kind) => {
+        const installer = base.get(kind);
+        if (!installer) {
+          return [];
+        }
+        return kind === 'mcpServer'
+          ? [
+              {
+                ...installer,
+                create: async () => ({ ok: false, code: ListingErrorCodes.SERVER_UNAVAILABLE }),
+              },
+            ]
+          : [installer];
+      }),
+    );
+
+    const res = await request(app(down))
+      .post(`/api/marketplace/listings/${id}/install`)
+      .send({ idempotencyKey: 'k-down' });
+
+    expect(res.body).toMatchObject({ installed: false, state: 'pending' });
+    expect(await count('Agent')).toBe(0);
+  });
+
   it('keeps the copy pending while a dependency is still installing elsewhere', async () => {
     const mcp = await seedMCP();
     const id = await seedListing('agent', 'helper', agentPayload(mcp), {
@@ -3211,10 +3262,15 @@ describe('marketplace agent install', () => {
       canInstall: async () => true,
     }).runOnce();
 
+    /** The dependency moved past what the user was shown: the agent fails so they review it again. */
     const parent = await mongoose.models.Install.findOne({ listingId: id }).lean<{
       state: string;
+      error?: { code: string };
     }>();
-    expect(parent?.state).toBe('active');
+    expect(parent).toMatchObject({
+      state: 'failed',
+      error: { code: ListingErrorCodes.VERSION_CHANGED },
+    });
     expect(await mongoose.models.Install.countDocuments({ listingId: skill })).toBe(0);
   });
 
@@ -3407,6 +3463,11 @@ describe('marketplace agent install', () => {
     }>();
     expect(after?.skills).toEqual([]);
     expect(after?.skills_enabled).toBe(false);
+    /** The skill this copy switched on goes back off once no copy binds it. */
+    const user = await mongoose.models.User.findById(VIEWER).lean<{
+      skillStates?: Record<string, boolean>;
+    }>();
+    expect(user?.skillStates?.[bound!.skills[0]]).toBe(false);
   });
 
   it('a security takedown disables the copy, and chat does not load a disabled agent', async () => {
