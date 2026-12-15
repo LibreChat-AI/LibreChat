@@ -15,7 +15,7 @@ import {
   isOpenIDTokenValid,
   OpenIDReauthRequiredError,
 } from '~/utils/oidc';
-import { getBuiltInBaseURL } from '~/endpoints/openai/initialize';
+import { getBuiltInBaseURL, isTrustedAzureEnvURL } from '~/endpoints/openai/initialize';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { needsOpenIDAccessToken } from '~/utils/env';
 import { resolveAddedModel } from '~/agents/added';
@@ -65,7 +65,10 @@ function getTargetHeaders(
     case EModelEndpoint.azureOpenAI: {
       const azure = endpoints.azureOpenAI;
       const group = model ? azure?.modelGroupMap?.[model]?.group : undefined;
-      return mergeHeaders(shared, group ? azure?.groupMap?.[group]?.additionalHeaders : undefined);
+      if (group && azure?.groupMap?.[group]) {
+        return mergeHeaders(shared, azure.groupMap[group].additionalHeaders);
+      }
+      return isTrustedAzureEnvURL(getBuiltInBaseURL(endpoint)) ? shared : undefined;
     }
     case EModelEndpoint.bedrock:
       return undefined;

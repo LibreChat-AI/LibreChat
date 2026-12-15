@@ -233,6 +233,7 @@ describe('initializeOpenAI – user-provided credentials', () => {
       { 'x-operator': 'admin-value' },
     ],
     ['https://${INSTANCE_NAME}.openai.azure.com', undefined],
+    ['  https://${INSTANCE_NAME}.openai.azure.com', undefined],
     [undefined, undefined],
   ])('uses operator headers only with a fixed Azure destination (%s)', async (baseURL, headers) => {
     const params = createParams({

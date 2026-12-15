@@ -13,7 +13,6 @@ import {
   constructAzureURL,
   checkUserKeyExpiry,
   getAzureCredentials,
-  constructAzureInstanceBasePath,
   sanitizeModelName,
 } from '~/utils';
 import { resolveModelTransportTimeouts } from '~/agents/config';
@@ -30,10 +29,13 @@ const userAzureCredentials = z.object({
       /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.(?:openai|cognitiveservices|services\.ai)\.azure\.(?:com|us|cn))?$/i,
     )
     .optional(),
-  azureOpenAIApiDeploymentName: z
-    .string()
-    .regex(/^[a-z0-9_-][a-z0-9_.-]*$/i)
-    .optional(),
+  azureOpenAIApiDeploymentName: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z
+      .string()
+      .regex(/^[a-z0-9_-][a-z0-9_.-]*$/i)
+      .optional(),
+  ),
   azureOpenAIApiVersion: z
     .string()
     .regex(/^[a-z0-9][a-z0-9-]*$/i)
@@ -65,6 +67,23 @@ export function getBuiltInBaseURL(endpoint?: string | null): string | undefined 
     return process.env.AZURE_OPENAI_BASEURL;
   }
   return undefined;
+}
+
+/** With user credentials, shared headers are safe only for a fixed Azure origin. */
+export function isTrustedAzureEnvURL(baseURL: string | undefined): boolean {
+  if (isUserProvided(baseURL)) return false;
+  if (!isUserProvided(process.env.AZURE_API_KEY)) return true;
+  if (!baseURL) return false;
+  const slots = /\$\{(?:INSTANCE_NAME|DEPLOYMENT_NAME)\}/g;
+  try {
+    const first = new URL(baseURL.replace(slots, 'azure-origin-probe-a'));
+    const second = new URL(baseURL.replace(slots, 'azure-origin-probe-b'));
+    return (
+      (first.protocol === 'https:' || first.protocol === 'http:') && first.origin === second.origin
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -179,14 +198,12 @@ export async function initializeOpenAI(
         ? parseUserAzureCredentials(userValues.apiKey)
         : getAzureCredentials();
     apiKey = clientOptions.azure ? clientOptions.azure.azureOpenAIApiKey : undefined;
-    if (userProvidesKey && clientOptions.azure) {
+    const trustedAzureURL = isTrustedAzureEnvURL(configuredBaseURL);
+    if (userProvidesKey && clientOptions.azure && !trustedAzureURL) {
       const options = clientOptions.azure;
       const reverseProxyUrl = clientOptions.reverseProxyUrl;
       const instance = options.azureOpenAIApiInstanceName;
-      // Validated substitutions cannot escape their path segment. Only a
-      // placeholder in the authority can let the caller choose the host.
-      const authority = reverseProxyUrl?.match(/^https?:\/\/([^/?#]+)/i)?.[1];
-      if (reverseProxyUrl && (userProvidesURL || authority?.includes('${'))) {
+      if (reverseProxyUrl) {
         clientOptions.reverseProxyUrl = constructAzureURL({
           baseURL: reverseProxyUrl,
           azureOptions: {
@@ -197,17 +214,13 @@ export async function initializeOpenAI(
           },
         });
         clientOptions.baseURLIsUserProvided = true;
-      } else if (!reverseProxyUrl && instance) {
-        clientOptions.reverseProxyUrl =
-          constructAzureInstanceBasePath(options) ?? `https://${instance}.openai.azure.com`;
+      } else if (instance) {
+        clientOptions.reverseProxyUrl = `https://${instance.includes('.') ? instance : `${instance}.openai.azure.com`}`;
         clientOptions.baseURLIsUserProvided = true;
       }
     }
     // A caller-owned Azure instance must not receive operator headers.
-    if (
-      globalHeaders &&
-      (!userProvidesKey || (clientOptions.reverseProxyUrl && !clientOptions.baseURLIsUserProvided))
-    ) {
+    if (globalHeaders && trustedAzureURL) {
       clientOptions.headers = { ...globalHeaders };
     }
   } else {
