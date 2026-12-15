@@ -122,7 +122,8 @@ describe('createSSRFSafeProxyAgent', () => {
     const proxy = http.createServer();
     proxy.on('connect', (req, socket) => {
       targets.push(req.url ?? '');
-      socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+      const status = targets.length === 1 ? '502 Bad Gateway' : '403 Forbidden';
+      socket.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\n\r\n`);
     });
     proxy.listen(0, '127.0.0.1');
     await once(proxy, 'listening');
@@ -131,9 +132,12 @@ describe('createSSRFSafeProxyAgent', () => {
     const agent = createSSRFSafeProxyAgent(`http://127.0.0.1:${address.port}`, undefined);
     try {
       const origin = 'https://user-instance.openai.azure.com';
-      mockDnsAllResult([{ address: '8.8.8.8', family: 4 }]);
+      mockDnsAllResult([
+        { address: '2001:4860:4860::8888', family: 6 },
+        { address: '8.8.8.8', family: 4 },
+      ]);
       await expect(fetch(origin, { dispatcher: agent, redirect: 'error' })).rejects.toThrow();
-      expect(targets).toEqual(['8.8.8.8:443']);
+      expect(targets).toEqual(['[2001:4860:4860::8888]:443', '8.8.8.8:443']);
       expect(mockedDnsLookup).toHaveBeenCalledWith(
         'user-instance.openai.azure.com',
         { all: true },
@@ -144,7 +148,7 @@ describe('createSSRFSafeProxyAgent', () => {
       await expect(fetch(origin, { dispatcher: agent, redirect: 'error' })).rejects.toMatchObject({
         cause: expect.objectContaining({ code: 'ESSRF' }),
       });
-      expect(targets).toEqual(['8.8.8.8:443']);
+      expect(targets).toEqual(['[2001:4860:4860::8888]:443', '8.8.8.8:443']);
     } finally {
       await agent.destroy();
       proxy.close();

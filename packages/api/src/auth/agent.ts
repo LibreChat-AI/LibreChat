@@ -3,15 +3,16 @@ import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { Pool, ProxyAgent } from 'undici';
-import type { Dispatcher } from 'undici';
-import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { AxiosRequestConfig } from 'axios';
 import type { LookupFunction } from 'node:net';
+import type { Dispatcher } from 'undici';
+import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import {
   normalizePort,
   normalizeAllowedAddressesSet,
   isAddressInAllowedSet,
 } from './allowedAddresses';
+import { getTunnelHeadersTimeout } from '~/utils/proxy';
 import { isPrivateIP } from './ip';
 
 type LookupResult = string | dns.LookupAddress[];
@@ -224,33 +225,33 @@ export function createSSRFSafeProxyAgent(
     ...timeouts,
     clientFactory: (origin, options) =>
       new (class extends Pool {
-        override dispatch(
-          request: Dispatcher.DispatchOptions,
-          handler: Dispatcher.DispatchHandler,
-        ) {
-          if (request.method !== 'CONNECT') return super.dispatch(request, handler);
+        override async connect(request: Omit<Dispatcher.ConnectOptions, 'origin'>) {
           const target = new URL(`http://${request.path}`);
           const hostname = target.hostname.replace(/^\[|\]$/g, '');
           // URL normalizes an explicit :80 away.
           const port = target.port || '80';
           const lookup = buildSSRFSafeLookup(allowedAddresses, port);
-          lookup(hostname, { all: true }, (error, addresses) => {
-            if (error) {
-              handler.onError?.(error);
-              return;
-            }
-            const selected = Array.isArray(addresses) ? addresses[0]?.address : addresses;
-            if (!selected) {
-              handler.onError?.(new Error('The proxy target did not resolve to an address'));
-              return;
-            }
-            const authority = `${isIP(selected) === 6 ? `[${selected}]` : selected}:${port}`;
-            const headers = { ...(request.headers as Record<string, string>), host: authority };
-            super.dispatch({ ...request, path: authority, headers }, handler);
+          const addresses = await new Promise<LookupResult>((resolve, reject) => {
+            lookup(hostname, { all: true }, (error, result) => {
+              if (error) reject(error);
+              else resolve(result);
+            });
           });
-          return true;
+          const approved = Array.isArray(addresses)
+            ? addresses.map(({ address }) => address)
+            : [addresses];
+          for (const [index, address] of approved.entries()) {
+            const authority = `${isIP(address) === 6 ? `[${address}]` : address}:${port}`;
+            const headers = { ...(request.headers as Record<string, string>), host: authority };
+            const result = await super.connect({ ...request, path: authority, headers });
+            if (index === approved.length - 1 || ![502, 504].includes(result.statusCode)) {
+              return result;
+            }
+            result.socket.destroy();
+          }
+          throw new Error('The proxy target did not resolve to an address');
         }
-      })(origin, { ...options, ...timeouts }),
+      })(origin, { ...options, headersTimeout: getTunnelHeadersTimeout(timeouts.headersTimeout) }),
   });
 }
 

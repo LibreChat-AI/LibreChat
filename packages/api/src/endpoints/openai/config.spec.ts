@@ -35,8 +35,8 @@ describe('getOpenAIConfig', () => {
   });
 
   it('selects a guarded tunnel for a user-selected Azure origin with a configured proxy', async () => {
-    const previousProxy = process.env.PROXY;
-    process.env.PROXY = 'http://127.0.0.1:3128';
+    const previousEnv = process.env;
+    process.env = { ...previousEnv, PROXY: 'http://127.0.0.1:3128', no_proxy: '', NO_PROXY: '' };
     try {
       const result = getOpenAIConfig(
         mockApiKey,
@@ -51,8 +51,7 @@ describe('getOpenAIConfig', () => {
       expect(fetchOptions.dispatcher?.constructor.name).toBe('ProxyAgent');
       await fetchOptions.dispatcher?.destroy();
     } finally {
-      if (previousProxy == null) delete process.env.PROXY;
-      else process.env.PROXY = previousProxy;
+      process.env = previousEnv;
     }
   });
 
