@@ -325,3 +325,5 @@ The official SDK supplies the MCP server, browser `App`, `AppBridge`, and transp
 LibreChat owns authentication, same-server authorization, persistence, placement, and sandbox
 policy. Its inner frame deliberately retains an opaque origin plus nonce/heartbeat liveness; this is
 a documented host design beyond the basic official example and is covered by the browser fixture.
+
+When rolling out the document-bound bridge, upgrade every replica serving the dedicated sandbox URL before serving the new client. The client rejects older sandbox proxies that do not advertise the document port.

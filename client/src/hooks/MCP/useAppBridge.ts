@@ -51,7 +51,37 @@ class IframePostMessageTransport implements Transport {
   sessionId?: string;
   setProtocolVersion?: (version: string) => void;
 
-  constructor(private readonly getIframe: () => HTMLIFrameElement | null) {}
+  private readonly checks = new Map<string, () => void>();
+  private nextCheck = 0;
+
+  constructor(
+    private readonly getIframe: () => HTMLIFrameElement | null,
+    private readonly onViewEnded: (failed: boolean) => void,
+  ) {}
+
+  async checkView(signal: AbortSignal): Promise<boolean> {
+    const target = this.getTarget();
+    if (!target || signal.aborted) {
+      return false;
+    }
+    const id = String(++this.nextCheck);
+    return new Promise((resolve) => {
+      const finish = (live: boolean) => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', cancel);
+        this.checks.delete(id);
+        resolve(live);
+      };
+      const cancel = () => finish(false);
+      const timer = setTimeout(cancel, 1200);
+      this.checks.set(id, () => finish(true));
+      signal.addEventListener('abort', cancel, { once: true });
+      target.window.postMessage(
+        { jsonrpc: '2.0', method: 'ui/notifications/sandbox-check-view', params: { id } },
+        target.origin,
+      );
+    });
+  }
 
   private getTarget(): { window: Window; origin: string } | null {
     const iframe = this.getIframe();
@@ -71,6 +101,24 @@ class IframePostMessageTransport implements Transport {
     const target = this.getTarget();
     if (!target || event.source !== target.window || event.origin !== target.origin) {
       return;
+    }
+    if (event.data?.jsonrpc === '2.0') {
+      if (
+        event.data.method === 'ui/notifications/sandbox-proxy-ready' &&
+        event.data.params?.documentPort !== true
+      ) {
+        this.onViewEnded(true);
+        return;
+      }
+      if (event.data.method === 'ui/notifications/sandbox-view-ended') {
+        this.onViewEnded(event.data.params?.reason === 'overloaded');
+        return;
+      }
+      if (event.data.method === 'ui/notifications/sandbox-view-checked') {
+        const id = event.data.params?.id;
+        if (typeof id === 'string') this.checks.get(id)?.();
+        return;
+      }
     }
     const parsed = JSONRPCMessageSchema.safeParse(event.data);
     if (parsed.success) {
@@ -114,7 +162,7 @@ export type UseAppBridgeParams = {
   active?: boolean;
   onLoaded?: () => void;
   onTeardown?: () => void;
-  onFailed?: () => void;
+  onFailed?: (terminal?: boolean) => void;
 };
 
 /** Maps the MCP Apps standard host style tokens onto LibreChat's theme CSS variables. Apps keep
@@ -358,6 +406,19 @@ export function useAppBridge({
       });
     };
 
+    const transport = new IframePostMessageTransport(
+      () => iframeRef.current,
+      (failed) => {
+        if (cancelled) return;
+        dispose();
+        if (failed) {
+          onFailedRef.current?.(true);
+        } else {
+          onTeardownRef.current?.();
+        }
+      },
+    );
+
     const interactive = !readOnly;
     // SDK callbacks may already be queued when a View closes or a peer starts teardown.
     // Deny new work and propagate View disposal to in-flight authenticated reads/lists.
@@ -411,11 +472,21 @@ export function useAppBridge({
         const toolName = params.name;
         try {
           const actionSignal = AbortSignal.any([signal, viewAbort.signal]);
+          if (!(await transport.checkView(actionSignal)) || actionSignal.aborted) {
+            return { content: [], isError: true };
+          }
           const allowed = await requestActionRef.current(
             { kind: 'tool', serverName, toolName, argumentsText },
             actionSignal,
           );
-          if (!allowed || actionSignal.aborted || cancelled) return { content: [], isError: true };
+          if (
+            !allowed ||
+            cancelled ||
+            !(await transport.checkView(actionSignal)) ||
+            actionSignal.aborted
+          ) {
+            return { content: [], isError: true };
+          }
           return await callMCPAppTool(serverName, serverBinding, toolName, args, actionSignal);
         } catch (error) {
           logger.error('[MCP App] Tool action failed', error);
@@ -455,11 +526,21 @@ export function useAppBridge({
         }
         try {
           const actionSignal = AbortSignal.any([signal, viewAbort.signal]);
+          if (!(await transport.checkView(actionSignal)) || actionSignal.aborted) {
+            return { isError: true };
+          }
           const allowed = await requestActionRef.current(
             { kind: 'message', serverName, text },
             actionSignal,
           );
-          if (!allowed || actionSignal.aborted || cancelled) return { isError: true };
+          if (
+            !allowed ||
+            cancelled ||
+            !(await transport.checkView(actionSignal)) ||
+            actionSignal.aborted
+          ) {
+            return { isError: true };
+          }
           // The selected agent and MCP servers belong to the conversation. Only the
           // next composer's staged files, manual skill picks, quotes and reasoning
           // level are excluded.
@@ -646,15 +727,13 @@ export function useAppBridge({
         // consume or race a one-shot load handler. The transport resolves and validates the live
         // iframe WindowProxy and exact sandbox origin for every message, so cross-origin navigation
         // cannot leave it bound to a stale window.
-        await bridge
-          .connect(new IframePostMessageTransport(() => iframeRef.current))
-          .catch((err) => {
-            logger.error('[MCP App] bridge.connect failed', err);
-            if (!cancelled) {
-              onFailedRef.current?.();
-            }
-            dispose();
-          });
+        await bridge.connect(transport).catch((err) => {
+          logger.error('[MCP App] bridge.connect failed', err);
+          if (!cancelled) {
+            onFailedRef.current?.();
+          }
+          dispose();
+        });
         if (cancelled) {
           return;
         }
