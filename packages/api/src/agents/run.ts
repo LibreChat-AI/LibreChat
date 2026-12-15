@@ -1211,6 +1211,10 @@ function resolveAzureSummarization(
     : undefined;
   const sourceURL = baseURL ? constructAzureURL({ baseURL, azureOptions }) : undefined;
   const sourceIsGuarded = sourceOptions?.configuration?.fetchOptions?.redirect === 'error';
+  const sourceUsesUserCredentials =
+    source != null &&
+    isUserProvided(process.env.AZURE_API_KEY) &&
+    !appConfig?.endpoints?.[EModelEndpoint.azureOpenAI]?.modelGroupMap[source.model];
   const sameOrigin =
     sourceURL &&
     resolvedTransportURL &&
@@ -1219,7 +1223,9 @@ function resolveAzureSummarization(
     new URL(sourceURL).origin === new URL(resolvedTransportURL).origin;
   const userSelectedOrigin =
     (sourceIsGuarded && (overrides.baseURL == null || sameOrigin === true)) ||
-    (source != null && overrides.baseURL != null && !hasFixedAzureOrigin(overrides.baseURL));
+    ((sourceIsGuarded || sourceUsesUserCredentials) &&
+      overrides.baseURL != null &&
+      !hasFixedAzureOrigin(overrides.baseURL));
   const resolvedHeaders = sourceOptions
     ? (sourceOptions.configuration?.defaultHeaders as Record<string, string> | undefined)
     : resolveModelHeaders({
@@ -1233,7 +1239,7 @@ function resolveAzureSummarization(
     azureOptions.azureOpenAIApiKey,
     {
       azure: serverless ? undefined : azureOptions,
-      reverseProxyUrl: resolvedTransportURL,
+      reverseProxyUrl: resolvedBaseURL,
       proxy: process.env.PROXY ?? undefined,
       baseURLIsUserProvided: userSelectedOrigin,
       allowedAddresses: appConfig?.endpoints?.allowedAddresses,

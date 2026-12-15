@@ -16,8 +16,8 @@ import {
 import { getDirectDispatcher, getProxyDispatcher, getProxyUrlForUrl } from '~/utils/proxy';
 import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from './llm';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
+import { constructAzureResponsesURL, constructAzureURL } from '~/utils/azure';
 import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
-import { constructAzureResponsesURL } from '~/utils/azure';
 import { transformToOpenAIConfig } from './transform';
 import { createFetch } from '~/utils/generators';
 
@@ -289,9 +289,13 @@ export function getOpenAIConfig(
   }
 
   const transportTimeouts = options.transportTimeouts;
+  const transportBaseURL =
+    shouldProtectUserBaseURL && azure
+      ? constructAzureURL({ baseURL, azureOptions: azure })
+      : baseURL;
   const guardedAzureProxy =
     shouldProtectUserBaseURL && endpoint === EModelEndpoint.azureOpenAI
-      ? getProxyUrlForUrl(baseURL)
+      ? getProxyUrlForUrl(transportBaseURL)
       : undefined;
   if (guardedAzureProxy) {
     mergeFetchOptions(configOptions, { redirect: 'error' });
@@ -301,7 +305,7 @@ export function getOpenAIConfig(
         ...transportTimeouts,
         connect: createSSRFSafeUndiciConnect(
           options.allowedAddresses,
-          getEffectiveURLPort(baseURL),
+          getEffectiveURLPort(transportBaseURL ?? baseURL),
         ),
       }),
       redirect: 'error',
