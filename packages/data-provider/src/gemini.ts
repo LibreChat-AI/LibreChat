@@ -63,10 +63,12 @@ export function supportsGeminiXHighThinking(model?: string | null): boolean {
   return isGeminiHelium(model) || isGeminiHydrogen(model) || isGeminiNeon(model);
 }
 
-/** Gemini 4 models use the shared-window long-decode protocol. */
+const NON_TEXT_MODALITY_RE = /(?:^|-)(?:image|live|tts|audio)(?:-|$)/;
+
+/** Gemini 4 text models use the shared-window long-decode protocol. */
 export function isGeminiLongDecodeModel(model?: string | null): boolean {
   const id = model?.toLowerCase().split('/').pop() ?? '';
-  return id.startsWith('gemini-4-');
+  return id.startsWith('gemini-4-') && !NON_TEXT_MODALITY_RE.test(id);
 }
 
 /** Hydrogen and Helium standard USD per million tokens; output includes thinking. Omit location for Developer API. */
