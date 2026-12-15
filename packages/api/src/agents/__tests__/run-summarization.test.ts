@@ -4156,6 +4156,15 @@ describe('built-in provider request shaping', () => {
     },
   );
 
+  it.each(['gpt-6.3-astra', 'gpt-6.2-astra'])(
+    'normalizes %s summary controls after user overrides',
+    async (model) => {
+      const result = await summarizeWith({ reasoning_effort: 'none', temperature: 0.7 }, model);
+      expect(result).toMatchObject({ firstPartyEndpoint: true, reasoning: { effort: 'low' } });
+      expect(result.temperature).toBeUndefined();
+    },
+  );
+
   it('clears inherited unsupported controls when switching summaries to Sol 6.2', async () => {
     const sourceModel = 'gpt-6.1-sol';
     const { llmConfig } = getOpenAIConfig(

@@ -18,12 +18,13 @@ async function getSDKUsage(
   write: number,
   twelveHour: number,
   read = 0,
+  name = model,
 ) {
   const response = {
     id: 'resp_cache',
     object: 'response',
     status: 'completed',
-    model,
+    model: name,
     output: [],
     usage: {
       input_tokens: input,
@@ -57,7 +58,7 @@ async function getSDKUsage(
   const llm = initializeModel({
     provider: Providers.OPENAI,
     clientOptions: {
-      model,
+      model: name,
       apiKey: 'test-key',
       streaming,
       useResponsesApi: true,
@@ -93,7 +94,7 @@ async function getSDKUsage(
     cache_creation_12h: twelveHour,
   });
   expect(usage.input_token_details?.cache_creation_12h).toBe(twelveHour);
-  return { ...usage, model, provider: Providers.OPENAI };
+  return { ...usage, model: name, provider: Providers.OPENAI };
 }
 
 describe.each([false, true])('SDK cache accounting (streaming=%s)', (streaming) => {
@@ -151,6 +152,19 @@ describe.each([false, true])('SDK cache accounting (streaming=%s)', (streaming) 
       }
     },
   );
+});
+
+/** https://developers.openai.com/api/docs/pricing */
+it.each([
+  { input: 10000, write: 10000, twelveHour: 0, read: 0, usd: 0.1 },
+  { input: 10000, write: 10000, twelveHour: 10000, read: 0, usd: 0.2 },
+  { input: 12000, write: 7000, twelveHour: 4000, read: 4000, usd: 0.1196 },
+  { input: 272001, write: 7000, twelveHour: 4000, read: 4000, usd: 4.399216 },
+])('bills Astra writes at the rate for their lifetime: %j', async (row) => {
+  for (const name of ['gpt-6.3-astra', 'gpt-6.2-astra']) {
+    const usage = await getSDKUsage(false, row.input, row.write, row.twelveHour, row.read, name);
+    expect(computeUsageCostUSD(usage, pricing)).toBeCloseTo(row.usd, 10);
+  }
 });
 
 it.each([-1, 0, 20000])('bounds the 12-hour subset to aggregate writes: %i', (twelveHour) => {
