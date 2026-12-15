@@ -695,10 +695,8 @@ describe('manage dialog', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Slack connections' });
     expect(await within(dialog).findByText('Acme Corp')).toBeInTheDocument();
     expect(within(dialog).getByText('@alice')).toBeInTheDocument();
-    expect(
-      within(dialog).getByRole('button', { name: 'Disconnect Acme Corp, @alice' }),
-    ).toBeEnabled();
-    expect(within(dialog).getByRole('button', { name: 'Disconnect Slack' })).toBeEnabled();
+    expect(within(dialog).getByRole('button', { name: 'Unlink Acme Corp, @alice' })).toBeEnabled();
+    expect(within(dialog).getByRole('button', { name: 'Unlink Slack' })).toBeEnabled();
     expect(api.getAgentById).not.toHaveBeenCalled();
   });
 });
