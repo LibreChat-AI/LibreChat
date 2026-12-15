@@ -453,6 +453,7 @@ export interface ConversationMethods {
   stampForcedRetention(
     ctx: { userId: string; interfaceConfig?: AppConfig['interfaceConfig'] },
     target: { conversationId: string; messageIds?: string[] },
+    proposed?: Date,
   ): Promise<Date | undefined>;
   setConvoCodeApprovalMode(
     user: string,

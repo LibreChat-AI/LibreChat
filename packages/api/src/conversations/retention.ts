@@ -35,11 +35,14 @@ export async function applyForcedRetention(
     return;
   }
 
-  return stampForcedRetention(
-    { userId: ctx.userId, interfaceConfig: ctx.interfaceConfig },
-    { conversationId, messageIds: messageId == null ? messageIds : [...messageIds, messageId] },
-    ...(proposed ? [proposed] : []),
-  );
+  const owner = { userId: ctx.userId, interfaceConfig: ctx.interfaceConfig };
+  const target = {
+    conversationId,
+    messageIds: messageId == null ? messageIds : [...messageIds, messageId],
+  };
+  return proposed == null
+    ? stampForcedRetention(owner, target)
+    : stampForcedRetention(owner, target, proposed);
 }
 
 export interface ForcedTemporaryRequest {
