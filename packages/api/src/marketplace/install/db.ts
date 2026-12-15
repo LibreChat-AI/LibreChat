@@ -111,7 +111,11 @@ export interface InstallDb {
     key: string;
   }) => Promise<'created' | 'joined' | null>;
   /** Records the version an update is about to write; false when the row is no longer live. */
-  markInstallUpdating: (params: { id: string; versionId: string }) => Promise<boolean>;
+  markInstallUpdating: (params: {
+    id: string;
+    versionId: string;
+    dependencies?: Record<string, string> | null;
+  }) => Promise<boolean>;
   deleteInstall: (id: string) => Promise<boolean>;
   /** Marks the listing's install count as owed a recount, before a row enters or leaves the counted states. */
   markInstallsDirty: (listingId: string) => Promise<void>;

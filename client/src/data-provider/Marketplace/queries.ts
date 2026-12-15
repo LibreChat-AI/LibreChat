@@ -15,6 +15,8 @@ import { invalidate } from './mutations';
 
 /** A pending install is followed at this cadence wherever its status is read, until it settles. */
 const PENDING_MS = 5000;
+/** An update the repair sweep has yet to finish is followed more slowly: the sweep runs about once a minute. */
+const INCOMPLETE_MS = 30_000;
 
 const quiet = { refetchOnWindowFocus: false, refetchOnReconnect: false } as const;
 
@@ -65,6 +67,7 @@ export const useListingInstallQuery = (
 ) => {
   const queryClient = useQueryClient();
   const last = useRef<string>();
+  const incomplete = useRef(false);
   return useQuery<TListingInstall>(
     [QueryKeys.listingInstall, id],
     () => dataService.getListingInstall(id as string),
@@ -76,13 +79,18 @@ export const useListingInstallQuery = (
           last.current = 'pending';
           return PENDING_MS;
         }
-        return false;
+        return data?.updateIncomplete === true ? INCOMPLETE_MS : false;
       },
       ...config,
       onSuccess: (data) => {
-        /** A pending install that settled, or whose row went (an uninstall or cleanup), refreshes what it changed. */
-        const settled = last.current === 'pending' && data.state !== 'pending';
+        /**
+         * A pending install that settled, whose row went (an uninstall or cleanup), or whose
+         * interrupted update the repair sweep finished, refreshes what it changed.
+         */
+        const finished = incomplete.current && data.updateIncomplete !== true;
+        const settled = (last.current === 'pending' && data.state !== 'pending') || finished;
         last.current = data.state;
+        incomplete.current = data.updateIncomplete === true;
         if (settled) {
           void invalidate(queryClient, id as string, kind);
         }

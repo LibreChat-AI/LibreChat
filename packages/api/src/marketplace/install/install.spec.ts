@@ -632,6 +632,17 @@ describe('marketplace install', () => {
     expect(found.ok && found.value.version).toMatchObject({ version: 1 });
     expect(found.ok && found.value.version.payload).toBeUndefined();
     expect(found.ok && found.value.version.files).toBeUndefined();
+
+    /** An installed dependency names its installed version, so an install sends it as reviewed. */
+    const own = await post(`/listings/${skill}/install`, { idempotencyKey: 'k-own-skill' });
+    const after = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+    const row = await mongoose.models.Install.findOne({ listingId: skill }).lean<{
+      versionId: Types.ObjectId;
+    }>();
+    expect(own.status).toBe(200);
+    expect(after.body.requirements).toEqual([
+      expect.objectContaining({ state: 'installed', versionId: row!.versionId.toString() }),
+    ]);
   });
 
   it('does not count overrides of deleted skills toward the skill-state limit', async () => {
@@ -3642,6 +3653,56 @@ describe('marketplace agent install', () => {
     const done = await request(app()).get(`/api/marketplace/listings/${id}/install`);
     expect(done.body).toMatchObject({ version: 2 });
     expect(done.body.updateIncomplete).toBeUndefined();
+  });
+
+  it('resumes an interrupted agent update against the dependency versions it was reviewed with', async () => {
+    const skill = await seedSkill();
+    const payload = (starters: string[]) => ({
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+      skills: [{ listingId: skill, minVersion: 1 }],
+      conversation_starters: starters,
+    });
+    const id = await seedListing('agent', 'helper', payload([]), {
+      requires: [{ listingId: skill, minVersion: 1 }],
+    });
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-deps' });
+    const newer = await nextVersion(skill, skillPayload);
+    await post(`/listings/${skill}/install/update`).expect(200);
+    await nextVersion(id, payload(['Plan my week']));
+    const stopped = jest.spyOn(methods, 'updateAgent').mockRejectedValueOnce(new Error('stopped'));
+    await post(`/listings/${id}/install/update`, {
+      dependencies: { [skill]: newer._id.toString() },
+    });
+    stopped.mockRestore();
+
+    await runAsSystem(() =>
+      mongoose.models.Install.updateOne(
+        { listingId: id },
+        { $set: { updatedAt: new Date(Date.now() - 3_600_000) } },
+        { timestamps: false },
+      ),
+    );
+    await createInstallRepair({
+      db: methods,
+      installers: installers(),
+      lock,
+      checkPermission: async () => true,
+      getRoleByName: methods.getRoleByName,
+      buildRequest: async () =>
+        ({
+          user: { id: VIEWER.toString(), role: 'MARKET', tenantId: TENANT },
+          config: { config: { marketplace: { enabled: true } } },
+        }) as never,
+      isBanned: async () => false,
+      canInstall: async () => true,
+    }).runOnce();
+
+    const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
+      conversation_starters?: string[];
+    }>();
+    expect(copy?.conversation_starters).toEqual(['Plan my week']);
   });
 
   it('does not bind a dependency installed at another version than the one the user reviewed', async () => {

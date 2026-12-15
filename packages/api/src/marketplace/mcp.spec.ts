@@ -37,6 +37,8 @@ function setup(
     mcpConfig?: Record<string, unknown>;
     /** Fields inspection adds to the stored config. */
     inspected?: Record<string, unknown>;
+    /** The tool set an earlier approval of the version recorded. */
+    approvedTools?: string[];
   } = {},
 ) {
   const calls: string[] = [];
@@ -91,7 +93,12 @@ function setup(
       orphanListingInstalls: async () => {
         calls.push('orphaned');
       },
-      getListingVersion: async () => ({ _id: versionId, version: 2, payload }),
+      getListingVersion: async () => ({
+        _id: versionId,
+        version: 2,
+        payload,
+        ...(extra.approvedTools && { approvedTools: extra.approvedTools }),
+      }),
       setListingMaterialized: async (_id: string, server: string) => {
         materialized = new Types.ObjectId(server);
         calls.push(`materialized:${server}`);
@@ -196,6 +203,26 @@ describe('listing MCP servers', () => {
     )?.();
     const none = (empty.registry.commitDBServerUpdate as jest.Mock).mock.calls[0][1];
     expect(formatMCPServerTools('tracker', advertised, none.toolFilter)).toEqual({});
+  });
+
+  it('keeps a recorded approval at the storage ceiling instead of approving newly advertised tools', async () => {
+    const approvedTools = Array.from({ length: 500 }, (_, i) => `tool_${i}`);
+    const { mcp, registry } = setup(serverId, versionId, 2, undefined, { approvedTools });
+    (registry.inspectServerUpdate as jest.Mock).mockImplementationOnce(async (_name, config) => ({
+      ...config,
+      tools: [...approvedTools, 'added_later'].join(', '),
+    }));
+    await (
+      await mcp.materialize({ listingId, versionId, kind: 'mcpServer' })
+    )?.();
+
+    const stored = (registry.commitDBServerUpdate as jest.Mock).mock.calls[0][1];
+    const advertised = ['tool_0', 'added_later'].map((name) => ({
+      name,
+      inputSchema: { type: 'object' as const },
+    }));
+    const listed = Object.keys(formatMCPServerTools('tracker', advertised, stored.toolFilter));
+    expect(listed).toEqual([expect.stringMatching(/^tool_0/)]);
   });
 
   it('writes nothing once the lock lapses while installers credentials are reset', async () => {

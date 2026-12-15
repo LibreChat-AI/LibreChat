@@ -596,6 +596,9 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           ...(kind === 'skill' && state !== 'unavailable' && { activates: true }),
           ...(state === 'installable' &&
             found.ok && { versionId: found.value.version._id.toString() }),
+          /** The installed snapshot is what the user reviews for an installed dependency, so a newer one is caught too. */
+          ...(state === 'installed' &&
+            status.install && { versionId: status.install.versionId.toString() }),
         };
       },
     );
@@ -627,7 +630,13 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         version,
         ...(installer.resumable && {
           begin: async () => {
-            if (!(await db.markInstallUpdating({ id: row._id, versionId: version.id }))) {
+            const marked = await db.markInstallUpdating({
+              id: row._id,
+              versionId: version.id,
+              /** The repair sweep resumes with the dependency versions this update was reviewed against. */
+              dependencies: settleBase.dependencies ?? null,
+            });
+            if (!marked) {
               throw new InstallPendingError('install row moved');
             }
           },

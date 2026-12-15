@@ -191,7 +191,15 @@ export interface ListingInstallMethods {
    * Records, before the copy is written, the version an update is applying, so an interruption is
    * visible and resumable. Applies only while the row is live; returns whether it was written.
    */
-  markInstallUpdating: (params: { id: Id; versionId: Id }) => Promise<boolean>;
+  /**
+   * Records an update about to write the copy, with the dependency versions it was reviewed
+   * against (`null` clears an earlier map), so the repair sweep resumes it as it was submitted.
+   */
+  markInstallUpdating: (params: {
+    id: Id;
+    versionId: Id;
+    dependencies?: Record<string, string> | null;
+  }) => Promise<boolean>;
   /**
    * System work: claims the oldest live row whose update marker outlived its worker, bumping its
    * `updatedAt` so one failing row is retried once per window rather than every sweep.
@@ -629,10 +637,24 @@ export function createListingInstallMethods(
     return row && toRecord(row);
   }
 
-  async function markInstallUpdating(params: { id: Id; versionId: Id }): Promise<boolean> {
+  async function markInstallUpdating(params: {
+    id: Id;
+    versionId: Id;
+    dependencies?: Record<string, string> | null;
+  }): Promise<boolean> {
+    const map = params.dependencies;
+    const dependencies = map
+      ? Object.entries(map).map(([listingId, versionId]) => ({ listingId, versionId }))
+      : undefined;
     const { matchedCount } = await Install().updateOne(
       { _id: params.id, state: { $in: ['active', 'needs_auth'] } },
-      { $set: { updating: { versionId: params.versionId.toString() } } },
+      {
+        $set: {
+          updating: { versionId: params.versionId.toString() },
+          ...(dependencies && { dependencies }),
+        },
+        ...(map === null && { $unset: { dependencies: '' } }),
+      },
     );
     return matchedCount > 0;
   }

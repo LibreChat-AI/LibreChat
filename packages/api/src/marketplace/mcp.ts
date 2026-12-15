@@ -6,7 +6,6 @@ import {
   PrincipalType,
   AccessRoleIds,
   ListingErrorCodes,
-  MCP_TOOLS_CEILING,
   getMarketplaceConfig,
   normalizeServerName,
 } from 'librechat-data-provider';
@@ -687,13 +686,13 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     const listed = new Set(version.capabilities ?? []);
     const unreviewed = revealed.filter((capability) => !listed.has(capability));
     /**
-     * The approved tool set: the one recorded when this version's approval was first applied
-     * (a repair must not widen it), else what this inspection found. A recorded list cut at the
-     * display ceiling is not the full set, so inspection decides then.
+     * The approved tool set: the one recorded when this version's approval was first applied,
+     * else what this inspection found. A recorded set always wins, even one stored at the
+     * ceiling: a repair may only narrow the reviewed set, never add a tool the server started
+     * advertising since.
      */
     const recorded = version.approvedTools;
-    const approvedTools =
-      Array.isArray(recorded) && recorded.length < MCP_TOOLS_CEILING ? recorded : toolNames(parsed);
+    const approvedTools = Array.isArray(recorded) ? recorded : toolNames(parsed);
     const pinned = pinTools(parsed, approvedTools);
     const commit = async (held: () => boolean = () => true) => {
       /**
