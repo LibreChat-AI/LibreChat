@@ -58,7 +58,8 @@ export type InstallableResult =
 
 export interface InstallStatusRecord {
   install: InstallRow | null;
-  /** The installed version number. */
+  /** The installed copy, or the running shared version for a dependency lookup. */
+  versionId?: string;
   version?: number;
   capabilities?: IListingVersion['capabilities'];
   /** The latest approved version of a listing that still accepts installs. */
@@ -98,7 +99,11 @@ export interface ListingInstallMethods {
   getInstall: (userId: Id, listingId: Id) => Promise<InstallRow | null>;
   /** One batched read for a page: the installs among `listingIds` the user has, with their copies. */
   getInstalledListingIds: (userId: Id, listingIds: Id[]) => Promise<InstalledRef[]>;
-  getInstallStatus: (userId: Id, listingId: Id) => Promise<InstallStatusRecord>;
+  getInstallStatus: (
+    userId: Id,
+    listingId: Id,
+    options?: { dependency?: boolean },
+  ) => Promise<InstallStatusRecord>;
   /** Creates the row `pending` with its target id, or returns the user's existing one. */
   beginInstall: (input: BeginInstallInput) => Promise<InstallRow>;
   /**
@@ -316,23 +321,49 @@ export function createListingInstallMethods(
     }));
   }
 
-  async function getInstallStatus(userId: Id, listingId: Id): Promise<InstallStatusRecord> {
+  async function getInstallStatus(
+    userId: Id,
+    listingId: Id,
+    options?: { dependency?: boolean },
+  ): Promise<InstallStatusRecord> {
     const [install, listing] = await Promise.all([
       getInstall(userId, listingId),
       Listing()
-        .findOne({ _id: listingId }, { state: 1, latestVersionId: 1, latestVersion: 1 })
-        .lean<Pick<IListing, 'state' | 'latestVersionId' | 'latestVersion'>>(),
+        .findOne(
+          { _id: listingId },
+          { kind: 1, state: 1, latestVersionId: 1, latestVersion: 1, materializedVersion: 1 },
+        )
+        .lean<
+          Pick<
+            IListing,
+            'kind' | 'state' | 'latestVersionId' | 'latestVersion' | 'materializedVersion'
+          >
+        >(),
     ]);
+    /** MCP grants follow the live server. Private copies and the user's update history stay pinned. */
+    const running =
+      options?.dependency && listing?.kind === 'mcpServer'
+        ? listing.materializedVersion
+        : undefined;
     const installed = install
       ? await Version()
-          .findOne({ _id: install.versionId }, { version: 1, capabilities: 1 })
-          .lean<Pick<IListingVersion, 'version' | 'capabilities'>>()
+          .findOne(running ? { listingId, version: running } : { _id: install.versionId }, {
+            version: 1,
+            capabilities: 1,
+          })
+          .lean<Pick<IListingVersion, '_id' | 'version' | 'capabilities'>>()
       : null;
     const latest =
       listing?.state === 'published' && listing.latestVersionId && listing.latestVersion
         ? { _id: listing.latestVersionId.toString(), version: listing.latestVersion }
         : undefined;
-    return { install, version: installed?.version, capabilities: installed?.capabilities, latest };
+    return {
+      install,
+      versionId: installed?._id.toString(),
+      version: installed?.version,
+      capabilities: installed?.capabilities,
+      latest,
+    };
   }
 
   async function beginInstall(input: BeginInstallInput): Promise<InstallRow> {

@@ -58,7 +58,8 @@ export type InstallableResult =
 
 export interface InstallStatus {
   install: InstallRow | null;
-  /** The installed version number. */
+  /** The installed copy, or the running shared version for a dependency lookup. */
+  versionId?: string;
   version?: number;
   capabilities?: ListingCapability[];
   latest?: { version: number };
@@ -71,7 +72,11 @@ export interface InstallDb {
     id: string,
     options?: { primary?: boolean },
   ) => Promise<{ state: string; kind: ListingKind } | null>;
-  getInstallStatus: (userId: string, listingId: string) => Promise<InstallStatus>;
+  getInstallStatus: (
+    userId: string,
+    listingId: string,
+    options?: { dependency?: boolean },
+  ) => Promise<InstallStatus>;
   getInstallableListing: (
     id: string,
     viewer: { userId: string; principals: () => Promise<InstallPrincipal[]> },

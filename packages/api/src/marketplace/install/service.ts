@@ -452,7 +452,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         userId: caller.user.id,
         principals: caller.principals,
       }),
-      db.getInstallStatus(caller.user.id, listingId),
+      db.getInstallStatus(caller.user.id, listingId, { dependency: true }),
     ]);
     let live = before.install?.state === 'active' || before.install?.state === 'needs_auth';
     let kind = found.ok ? found.value.listing.kind : undefined;
@@ -495,7 +495,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     const reviewed = parent.dependencies?.[listingId];
     if (live && !old) {
       /** Installed since the user reviewed another version (by another request): they review again. */
-      if (reviewed !== undefined && before.install?.versionId.toString() !== reviewed) {
+      if (reviewed !== undefined && before.versionId !== reviewed) {
         return { state: 'changed' };
       }
       return claim(outcomeOf(toInstall(before.install as Row, before.version)));
@@ -552,7 +552,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         const id = listingId.toString();
         const [found, status] = await Promise.all([
           db.getInstallableListing(id, viewer, { metadata: true }),
-          db.getInstallStatus(caller.user.id, id),
+          db.getInstallStatus(caller.user.id, id, { dependency: true }),
         ]);
         const seen = found.ok
           ? { kind: found.value.listing.kind, name: found.value.listing.card.name }
@@ -600,9 +600,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           ...(kind === 'skill' && state !== 'unavailable' && { activates: true }),
           ...(state === 'installable' &&
             found.ok && { versionId: found.value.version._id.toString() }),
-          /** The installed snapshot is what the user reviews for an installed dependency, so a newer one is caught too. */
-          ...(state === 'installed' &&
-            status.install && { versionId: status.install.versionId.toString() }),
+          ...(state === 'installed' && { versionId: status.versionId }),
         };
       },
     );

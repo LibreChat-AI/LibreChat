@@ -318,7 +318,7 @@ async function seedListing(
 async function nextVersion(
   listingId: string,
   payload: Record<string, unknown>,
-  kind: 'skill' | 'prompt' = 'prompt',
+  kind: 'skill' | 'prompt' | 'mcpServer' = 'prompt',
 ) {
   const version = await mongoose.models.ListingVersion.create({
     listingId,
@@ -2248,6 +2248,38 @@ describe('marketplace agent install', () => {
     await mongoose.models.Listing.updateOne({ _id: id }, { materializedId: materialized._id });
     return id;
   }
+
+  it('reviews the running MCP version even when the install and latest approval differ', async () => {
+    const mcp = await seedMCP({ materializedVersion: 1 });
+    const id = await seedListing('agent', 'helper', agentPayload(mcp), {
+      requires: [{ listingId: mcp, minVersion: 1 }],
+    });
+    await post(`/listings/${mcp}/install`, { idempotencyKey: 'k-shared' }).expect(200);
+    const second = await nextVersion(mcp, {}, 'mcpServer');
+    await mongoose.models.ListingVersion.updateOne(
+      { _id: second._id },
+      { capabilities: ['network:docs.example'] },
+    );
+    const preview = async () => {
+      const result = await request(app())
+        .get(`/api/marketplace/listings/${id}/install`)
+        .expect(200);
+      return result.body.requirements[0];
+    };
+    const previous = await preview();
+    expect(previous.capabilities).toEqual([]);
+    await mongoose.models.Listing.updateOne({ _id: mcp }, { materializedVersion: 2 });
+    expect(await preview()).toMatchObject({
+      state: 'installed',
+      versionId: second._id.toString(),
+      capabilities: ['network:docs.example'],
+    });
+    const stale = await post(`/listings/${id}/install`, {
+      idempotencyKey: 'k-stale',
+      dependencies: { [mcp]: previous.versionId },
+    });
+    expect(stale.body).toMatchObject({ error: { code: ListingErrorCodes.VERSION_CHANGED } });
+  });
 
   it('installs the dependency first and points the copy at the materialized server', async () => {
     const mcp = await seedMCP();
