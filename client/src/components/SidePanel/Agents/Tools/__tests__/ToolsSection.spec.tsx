@@ -434,6 +434,27 @@ describe('ToolsSection in the panel', () => {
     expect(mockSetValue).not.toHaveBeenCalled();
   });
 
+  test('graph teams keep their own row only when plain subagents are not offered', () => {
+    const graphs: AgentItem = {
+      kind: 'builtin',
+      id: 'subagent_graphs',
+      name: 'Graph teams',
+      description: '',
+      iconKey: 'subagent_graphs',
+    };
+    const plain: AgentItem = { ...graphs, id: 'subagents', name: 'Subagents', iconKey: 'x' };
+    mockSelected = [];
+    mockCatalog = [graphs];
+    const { unmount } = render(<ToolsSection agentId="a" />, { wrapper });
+    expect(screen.getByText('Graph teams')).toBeInTheDocument();
+    unmount();
+
+    mockCatalog = [plain, graphs];
+    render(<ToolsSection agentId="a" />, { wrapper });
+    expect(screen.getByText('Subagents')).toBeInTheDocument();
+    expect(screen.queryByText('Graph teams')).not.toBeInTheDocument();
+  });
+
   test('a tool is removed from its own dialog, the only place left to remove it', () => {
     const tool: AgentItem = {
       kind: 'tool',

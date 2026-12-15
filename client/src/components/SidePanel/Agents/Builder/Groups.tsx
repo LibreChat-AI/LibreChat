@@ -29,8 +29,13 @@ const CAPABILITIES: ReadonlyArray<BuiltinItem['id']> = [
   AgentCapabilities.agent_builder,
 ];
 const FILES: ReadonlyArray<BuiltinItem['id']> = [AgentCapabilities.file_search];
-/** Graph teams are managed inside the Subagents dialog, so they take no row of their own. */
-const ORCHESTRATION: ReadonlyArray<BuiltinItem['id']> = [AgentCapabilities.subagents, 'handoffs'];
+/** Graph teams are managed inside the Subagents dialog, and take a row of their own only
+ *  when the deployment offers graphs without plain subagents. */
+const ORCHESTRATION: ReadonlyArray<BuiltinItem['id']> = [
+  AgentCapabilities.subagents,
+  AgentCapabilities.subagent_graphs,
+  'handoffs',
+];
 
 /** File Context is offered by the deployment's capability rather than the catalog. */
 const CONTEXT_ITEM: BuiltinItem = {
@@ -127,7 +132,12 @@ export default function Groups({
   const on = useMemo(() => new Set(selected.map(itemKey)), [selected]);
   const capabilities = pick(catalog, CAPABILITIES);
   const fileItems = contextEnabled ? [...pick(catalog, FILES), CONTEXT_ITEM] : pick(catalog, FILES);
-  const orchestration = pick(catalog, ORCHESTRATION);
+  const graphsOnly = !catalog.some(
+    (item) => item.kind === 'builtin' && item.id === AgentCapabilities.subagents,
+  );
+  const orchestration = pick(catalog, ORCHESTRATION).filter(
+    (item) => graphsOnly || item.id !== AgentCapabilities.subagent_graphs,
+  );
   const unsaved = isEphemeralAgent(agentId);
 
   const subtitle = (item: AgentItem): string => {
@@ -170,6 +180,12 @@ export default function Groups({
       return count > 0
         ? localize('com_agents_row_self_agents', { count })
         : localize('com_agents_row_self');
+    }
+    if (item.id === 'subagent_graphs') {
+      const count = isSubagentGraphsEnabled(subagents, agentsConfig?.capabilities)
+        ? (subagents?.graphs?.length ?? 0)
+        : 0;
+      return count > 0 ? localize('com_agents_row_teams', { count }) : localize('com_ui_off');
     }
     const targets = new Set(
       (edges ?? []).filter(isHandoffEdge).flatMap((edge) => [edge.to].flat()),
