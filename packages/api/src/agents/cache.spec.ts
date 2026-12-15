@@ -6,6 +6,13 @@ import { getModelEndUsage, recordCollectedUsage, computeUsageCostUSD } from './u
 import { createTxMethods } from '../../../data-schemas/src/methods/tx';
 import { matchModelName, findMatchingPattern } from '~/utils/tokens';
 
+/** A streamed call also estimates its tokens and downloads the tokenizer for that, retrying for
+ *  longer than a test may take. Without one the estimate is approximate; no case here reads it. */
+jest.mock('@langchain/core/utils/tiktoken', () => ({
+  ...jest.requireActual('@langchain/core/utils/tiktoken'),
+  encodingForModel: () => Promise.reject(new Error('No tokenizer in this spec')),
+}));
+
 const model = 'gpt-6-cyber';
 const pricing = createTxMethods({} as typeof import('mongoose'), {
   matchModelName: (name) => matchModelName(name),
@@ -261,8 +268,11 @@ it('bills the cache writes of a streamed Chat Completions response', async () =>
     provider: Providers.OPENAI,
     clientOptions: { model, apiKey: 'test-key', streaming: true, configuration: { fetch } },
   });
+  const network = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('No network'));
 
   const usage = getModelEndUsage(await llm.invoke('Verify the patch.'));
+  expect(network).not.toHaveBeenCalled();
+  network.mockRestore();
   expect(usage?.input_token_details).toMatchObject({ cache_read: 600, cache_creation: 300 });
 
   const insertMany = jest.fn().mockResolvedValue(undefined);
