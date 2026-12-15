@@ -13,6 +13,8 @@ export const ModerationErrorCodes = {
   INVALID_STATE: 'LISTING_INVALID_STATE',
   SELF_APPROVAL_DISABLED: 'LISTING_SELF_APPROVAL_DISABLED',
   AUDIT_FAILED: 'LISTING_AUDIT_FAILED',
+  /** Inspection revealed capabilities the version did not list; they are recorded for a new review. */
+  CAPABILITIES_CHANGED: 'LISTING_CAPABILITIES_CHANGED',
 } as const;
 export type ModerationErrorCode = (typeof ModerationErrorCodes)[keyof typeof ModerationErrorCodes];
 
@@ -51,6 +53,9 @@ export const takedownListingRequestSchema = z
   .strict();
 
 export type TApproveVersionRequest = z.infer<typeof approveVersionRequestSchema>;
+
+/** `activation: 'pending'`: approved, but the live server still runs the previous config until a queued job applies it. */
+export type TApproveVersionResponse = { ok: true; activation?: 'pending' };
 export type TRejectVersionRequest = z.infer<typeof rejectVersionRequestSchema>;
 export type TPromoteListingRequest = z.infer<typeof promoteListingRequestSchema>;
 export type TReportListingRequest = z.infer<typeof reportListingRequestSchema>;

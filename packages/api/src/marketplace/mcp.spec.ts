@@ -3,6 +3,7 @@ import { ListingErrorCodes } from 'librechat-data-provider';
 import type { ListingMCPDeps, ListingMCPRegistry } from './mcp';
 import { createMCPServerInstaller } from './install/mcpServer';
 import { MCPDomainNotAllowedError } from '~/mcp/errors';
+import { formatMCPServerTools } from '~/mcp/tools';
 import { createListingMCP } from './mcp';
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -31,6 +32,7 @@ function setup(
     config?: unknown;
     lock?: ListingMCPDeps['lock'];
     addDelay?: number;
+    resetDelay?: number;
     mcpConfig?: Record<string, unknown>;
     /** Fields inspection adds to the stored config. */
     inspected?: Record<string, unknown>;
@@ -92,13 +94,21 @@ function setup(
       addListingVersionCapabilities: async (_id: string, added: string[]) => {
         capabilities.push(...added);
       },
-      setListingMaterializedVersion: async () => undefined,
+      setListingMaterializedVersion: async (_id: string, version: number) => {
+        calls.push(`materialized-version:${version}`);
+      },
+      enqueueListingMaterialize: async () => {
+        calls.push('enqueued');
+      },
       findMCPServerByObjectId: async () =>
         materialized && !gone
           ? { _id: materialized, serverName: 'tracker', config: extra.config }
           : null,
       getUserPrincipals: async () => [],
       deletePluginAuth: async ({ userId, pluginKey }: { userId: string; pluginKey: string }) => {
+        if (extra.resetDelay) {
+          await new Promise((resolve) => setTimeout(resolve, extra.resetDelay));
+        }
         calls.push(`auth-reset:${userId}:${pluginKey}`);
       },
       findMCPServerByListingId: async () => null,
@@ -132,7 +142,55 @@ describe('listing MCP servers', () => {
       `materialized:${serverId.toString()}`,
     ]);
     await commit?.();
-    expect(calls[calls.length - 1]).toBe('tools:search|create_issue');
+    expect(calls).toContain('tools:search|create_issue');
+  });
+
+  it('keeps a tool the server advertises after approval out of every connection', async () => {
+    const { mcp, registry } = setup(serverId);
+    await (
+      await mcp.materialize({ listingId, versionId, kind: 'mcpServer' })
+    )?.();
+    const stored = (registry.commitDBServerUpdate as jest.Mock).mock.calls[0][1];
+    const advertised = ['search', 'delete_everything'].map((name) => ({
+      name,
+      inputSchema: { type: 'object' as const },
+    }));
+    const listed = Object.keys(formatMCPServerTools('tracker', advertised, stored.toolFilter));
+    expect(listed).toEqual([expect.stringMatching(/^search/)]);
+
+    /** An approval that found no tools allows none, not all. */
+    const empty = setup(serverId);
+    (empty.registry.inspectServerUpdate as jest.Mock).mockImplementationOnce(
+      async (_name, config) => ({ ...config, tools: '' }),
+    );
+    await (
+      await empty.mcp.materialize({ listingId, versionId, kind: 'mcpServer' })
+    )?.();
+    const none = (empty.registry.commitDBServerUpdate as jest.Mock).mock.calls[0][1];
+    expect(formatMCPServerTools('tracker', advertised, none.toolFilter)).toEqual({});
+  });
+
+  it('writes nothing once the lock lapses while installers credentials are reset', async () => {
+    const lock = {
+      acquire: async () => 'token',
+      extend: async () => false,
+      release: async () => true,
+    } as unknown as ListingMCPDeps['lock'];
+    const viewers = Array.from({ length: 12 }, (_, i) => `viewer-${i}`);
+    const { mcp, calls, registry } = setup(serverId, versionId, 1, undefined, {
+      lock,
+      viewers,
+      resetDelay: 400,
+      config: { type: 'streamable-http', url: 'https://old.example.com/mcp', title: 'Tracker' },
+    });
+    const commit = await mcp.materialize({ listingId, versionId, kind: 'mcpServer' });
+    await expect(commit?.()).rejects.toMatchObject({
+      code: ListingErrorCodes.SERVER_UNAVAILABLE,
+    });
+    expect(registry.commitDBServerUpdate).not.toHaveBeenCalled();
+    expect(calls.some((call) => call.startsWith('materialized-version'))).toBe(false);
+    /** The approval stands: activation is queued for the job runner. */
+    expect(calls).toContain('enqueued');
   });
 
   it('adds the OAuth an inspection revealed to the version capabilities', async () => {
@@ -225,12 +283,12 @@ describe('listing MCP servers', () => {
     const commit = await mcp.materialize({ listingId, versionId, kind: 'mcpServer' });
     expect(calls).toEqual([]);
     await commit?.();
-    expect(calls[0]).toBe('update:tracker');
+    expect(calls).toContain('update:tracker');
     /** Every installer and token holder is fenced so they reconnect to the new config. */
     expect(calls).toEqual(
       expect.arrayContaining(['fence:viewer-1', 'fence:viewer-2', 'fence:token-holder']),
     );
-    expect(calls[calls.length - 1]).toBe('tools:search');
+    expect(calls).toContain('tools:search');
   });
 
   it('does not roll the server back when an older version is approved after a newer one', async () => {
@@ -246,8 +304,7 @@ describe('listing MCP servers', () => {
       id: serverId.toString(),
       serverName: 'tracker',
     });
-    expect(calls[0]).toBe('update:tracker');
-    expect(calls[calls.length - 1]).toBe('tools:search');
+    expect(calls).toEqual(expect.arrayContaining(['update:tracker', 'tools:search']));
   });
 
   it('refuses the approval with a stable code when the domain policy rejects the server', async () => {

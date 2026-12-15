@@ -6,6 +6,7 @@ import {
   PrincipalType,
   AccessRoleIds,
   ListingErrorCodes,
+  MCP_TOOLS_CEILING,
   getMarketplaceConfig,
   normalizeServerName,
 } from 'librechat-data-provider';
@@ -21,8 +22,8 @@ import { diffApiKeyBinding, getChangedOAuthSecretBindingFields } from '~/mcp/reg
 import { isMCPDomainNotAllowedError, MCPCommittedWriteError } from '~/mcp/errors';
 import { cleanupDeletedMCPServerOAuthUsers } from '~/mcp/oauth/cleanup';
 import { getServerCustomUserVars, getUserMCPAuthMap } from '~/mcp/auth';
+import { getMissingCustomUserVars, isToolAllowed } from '~/mcp/utils';
 import { inspectedCapabilities } from './kinds/mcpServer';
-import { getMissingCustomUserVars } from '~/mcp/utils';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createDistributedLock } from '~/cache/lock';
 
@@ -56,7 +57,13 @@ export interface ListingMCPDb {
     listingId: string,
     versionId: string,
     options?: { primary?: boolean },
-  ) => Promise<{ version: number; payload: unknown } | null>;
+  ) => Promise<{
+    version: number;
+    payload: unknown;
+    capabilities?: string[];
+    /** The tools recorded when the version's approval was applied. */
+    approvedTools?: string[] | null;
+  } | null>;
   setListingMaterialized: (listingId: string, serverId: string) => Promise<void>;
   setListingMaterializedVersion: (listingId: string, version: number) => Promise<void>;
   setListingVersionTools: (versionId: string, tools: string[]) => Promise<void>;
@@ -80,6 +87,8 @@ export interface ListingMCPDb {
     all: boolean;
   }) => Promise<unknown>;
   orphanListingInstalls: (listingId: string) => Promise<void>;
+  /** Queues the job that applies the latest approved config, retried under the job policy. */
+  enqueueListingMaterialize: (listingId: string) => Promise<void>;
 }
 
 /** The registry operations a marketplace server goes through, the same ones a user server does. */
@@ -180,6 +189,31 @@ function toolNames(config: ParsedServerConfig): string[] {
     .filter(Boolean);
 }
 
+/**
+ * Pins a config to the tools its review approved: a tool the server starts advertising later is
+ * neither listed nor callable, since every replica enforces `toolFilter` at fetch and call time.
+ */
+function pinTools(config: ParsedServerConfig, approved: string[]): ParsedServerConfig {
+  /** An empty `include` allows every tool, so an approval without tools blocks them all. */
+  const toolFilter: MCPOptions['toolFilter'] =
+    approved.length > 0 ? { include: approved } : { exclude: [{ regex: '.*' }] };
+  const allowed = (name: string) => isToolAllowed(name, toolFilter);
+  const functions = config.toolFunctions;
+  return {
+    ...config,
+    toolFilter,
+    tools: toolNames(config).filter(allowed).join(', '),
+    ...(functions && {
+      toolFunctions: Object.fromEntries(
+        Object.entries(functions).filter(([key, tool]) => {
+          const at = key.lastIndexOf(Constants.mcp_delimiter);
+          return allowed(tool.serverToolName ?? (at > 0 ? key.slice(0, at) : key));
+        }),
+      ),
+    }),
+  };
+}
+
 function notMaterialized(error: unknown): Error {
   const code = isMCPDomainNotAllowedError(error)
     ? ListingErrorCodes.HOST_UNRESOLVED
@@ -220,6 +254,11 @@ export interface ListingMCP {
   revoke(serverId: string, serverName: string, userId: string): Promise<void>;
   /** The takedown job's `mcpServer` step. */
   takedown: TakedownStepHandler;
+  /**
+   * The `materialize` job: applies the latest approved config after an approval's commit failed.
+   * Throws while the server is still behind, so the job retries.
+   */
+  activate(listingId: string): Promise<void>;
 }
 
 /**
@@ -402,12 +441,17 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     serverName: string,
     userIds: string[],
     previous: MCPOptions | undefined,
+    held: () => boolean,
   ): Promise<void> {
     const pluginKey = `${Constants.mcp_prefix}${serverName}`;
     const registry = deps.getRegistry();
     const users = [...new Set(userIds)];
     const failures: unknown[] = [];
     for (let offset = 0; offset < users.length; offset += CREDENTIAL_RESET_BATCH) {
+      /** A long reset can outlast the lock: a lapsed worker stops before the next batch. */
+      if (!held()) {
+        throw lockLost();
+      }
       const results = await Promise.allSettled(
         users.slice(offset, offset + CREDENTIAL_RESET_BATCH).map(async (userId) => {
           await deps.db.deletePluginAuth({ userId, pluginKey, all: true });
@@ -443,7 +487,12 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
   async function prepare(
     { listingId, versionId }: ApprovedListing,
     held: () => boolean = () => true,
-  ): Promise<((held?: () => boolean) => Promise<boolean>) & { capabilities: string[] }> {
+  ): Promise<
+    ((held?: () => boolean) => Promise<boolean>) & {
+      capabilities: string[];
+      unreviewed: string[];
+    }
+  > {
     const [listing, version] = await Promise.all([
       deps.db.getListing(listingId, { primary: true }),
       deps.db.getListingVersion(listingId, versionId, { primary: true }),
@@ -504,13 +553,24 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     }
     /** OAuth the server revealed only when inspected reaches the capabilities installers are shown. */
     const revealed = inspectedCapabilities(config as unknown as MCPServerPayload, parsed);
+    const listed = new Set(version.capabilities ?? []);
+    const unreviewed = revealed.filter((capability) => !listed.has(capability));
+    /**
+     * The approved tool set: the one recorded when this version's approval was first applied
+     * (a repair must not widen it), else what this inspection found. A recorded list cut at the
+     * display ceiling is not the full set, so inspection decides then.
+     */
+    const recorded = version.approvedTools;
+    const approvedTools =
+      Array.isArray(recorded) && recorded.length < MCP_TOOLS_CEILING ? recorded : toolNames(parsed);
+    const pinned = pinTools(parsed, approvedTools);
     const commit = async (held: () => boolean = () => true) => {
       /**
        * Approval only moves the listing forward, so an older version approved after a newer
        * one is recorded but must not roll the shared server back to its config.
        */
       const current = await deps.db.getListing(listingId, { primary: true });
-      const latest = current?.latestVersionId?.toString() === versionId;
+      let latest = current?.latestVersionId?.toString() === versionId;
       /**
        * The latest version's config is applied even to a server this step created: an older
        * approval may have committed its own config onto that server in the meantime.
@@ -521,6 +581,14 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       if (!held()) {
         throw lockLost();
       }
+      /**
+       * Recorded before the server moves, so a repair after a failed write pins the same tools
+       * and finds the capabilities this approval decided on already listed.
+       */
+      await deps.db.setListingVersionTools(versionId, toolNames(pinned));
+      if (revealed.length > 0) {
+        await deps.db.addListingVersionCapabilities(versionId, revealed);
+      }
       if (target && latest) {
         const entries = await deps.db.findMCPServerViewerEntries(target.id);
         const [viewers, holders, stored] = await Promise.all([
@@ -528,35 +596,43 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
           deps.db.findMCPServerOAuthTokenUserIds(target.serverName),
           existing ? deps.db.findMCPServerByObjectId(target.id) : null,
         ]);
+        const audience = [...viewers, ...holders];
         const previous = stored?.config as MCPOptions | undefined;
-        const next = parsed as unknown as MCPOptions;
+        const next = pinned as unknown as MCPOptions;
         /** A change of where a key or token is sent invalidates what installers stored for the old destination. */
         const rebound =
           previous != null &&
           (diffApiKeyBinding(previous, next).length > 0 ||
             getChangedOAuthSecretBindingFields(previous, next).length > 0);
         if (rebound) {
-          await resetCredentials(target.serverName, [...viewers, ...holders], previous);
+          await resetCredentials(target.serverName, audience, previous, held);
         }
-        try {
-          await registry.commitDBServerUpdate(target.serverName, parsed, authorId);
-        } catch (error) {
-          throw notMaterialized(error);
-        }
+        /**
+         * Checked again right before the write: the credential reset can outlast the lock, and a
+         * newer approval that landed meanwhile applies its own config, never this older one.
+         */
         if (!held()) {
           throw lockLost();
         }
-        if (rebound) {
-          /** A credential saved while the config moved is dropped too. */
-          await resetCredentials(target.serverName, [...viewers, ...holders], previous);
+        const now = await deps.db.getListing(listingId, { primary: true });
+        latest = now?.latestVersionId?.toString() === versionId;
+        if (latest) {
+          try {
+            await registry.commitDBServerUpdate(target.serverName, pinned, authorId);
+          } catch (error) {
+            throw notMaterialized(error);
+          }
+          if (!held()) {
+            throw lockLost();
+          }
+          if (rebound) {
+            /** A credential saved while the config moved is dropped too. */
+            await resetCredentials(target.serverName, audience, previous, held);
+          }
+          /** Installers reconnect to the new config: their tool caches and live connections go. */
+          /** A failed fence fails the commit: the version is not recorded, so the next use repairs and fences again. */
+          await fence(audience, target.serverName, true);
         }
-        /** Installers reconnect to the new config: their tool caches and live connections go. */
-        /** A failed fence fails the commit: the version is not recorded, so the next use repairs and fences again. */
-        await fence([...viewers, ...holders], target.serverName, true);
-      }
-      await deps.db.setListingVersionTools(versionId, toolNames(parsed));
-      if (revealed.length > 0) {
-        await deps.db.addListingVersionCapabilities(versionId, revealed);
       }
       /** Only the latest version is recorded; an older one leaves the next use to repair the server. */
       if (latest) {
@@ -570,10 +646,10 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       const after = await deps.db.getListing(listingId, { primary: true });
       return (after?.latestVersion ?? 0) > (after?.materializedVersion ?? 0);
     };
-    return Object.assign(commit, { capabilities: revealed });
+    return Object.assign(commit, { capabilities: revealed, unreviewed });
   }
 
-  return {
+  const api: ListingMCP = {
     serverFor,
 
     /** Both halves hold the listing's lock, so a repair never interleaves with an approval. */
@@ -584,9 +660,22 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       const commit = await locked(approved.listingId, (held) => prepare(approved, held));
       return Object.assign(
         async () => {
-          await locked(approved.listingId, commit);
+          try {
+            await locked(approved.listingId, commit);
+          } catch (error) {
+            /** The approval stands: a queued job applies its config, retried under the job policy. */
+            await deps.db
+              .enqueueListingMaterialize(approved.listingId)
+              .catch((queueError) =>
+                logger.error(
+                  '[marketplace] MCP activation could not be queued',
+                  getSafeErrorMetadata(queueError),
+                ),
+              );
+            throw error;
+          }
         },
-        { capabilities: commit.capabilities },
+        { capabilities: commit.capabilities, unreviewed: commit.unreviewed },
       );
     },
 
@@ -620,6 +709,18 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
               },
               held,
             );
+            /**
+             * The approval saw fewer capabilities than the server now reveals: the previous
+             * config keeps serving until a reviewed version covers them.
+             */
+            if (commit.unreviewed.length > 0) {
+              logger.warn('[marketplace] MCP server repair refused: unreviewed capabilities', {
+                listingId,
+                count: commit.unreviewed.length,
+              });
+              behind = true;
+              return;
+            }
             behind = await commit(held);
           });
         } catch (error) {
@@ -630,6 +731,15 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       }
       const server = await serverFor(listingId);
       return server && behind ? { ...server, behind } : server;
+    },
+
+    async activate(listingId) {
+      const server = await api.current(listingId);
+      if (server?.behind) {
+        throw Object.assign(new Error('MCP server behind its approved version'), {
+          code: ListingErrorCodes.SERVER_UNAVAILABLE,
+        });
+      }
     },
 
     async needsAuth(listingId, userId) {
@@ -775,4 +885,5 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       });
     },
   };
+  return api;
 }

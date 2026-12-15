@@ -30,8 +30,8 @@ import type { ModerationResult, IRole, IUser } from '@librechat/data-schemas';
 import type { Request, Response, Router } from 'express';
 import type { AdminAuditEvent, RecordAuditEntry } from '~/admin/audit';
 import type { HasCapabilityFn } from '~/middleware/capabilities';
+import type { Activation, BeforeApprove } from '../approval';
 import type { PermissionParams } from '../publish/service';
-import type { BeforeApprove } from '../approval';
 import type { ServerRequest } from '~/types';
 import type { ModerationDb } from './db';
 import { runApprovalCommit, runBeforeApprove } from '../approval';
@@ -425,13 +425,22 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
       if ('refused' in prepared) {
         return sendFailure(res, prepared.refused);
       }
+      /** Inspection found capabilities the reviewer was not shown: record them for a fresh review. */
+      const unreviewed = prepared.commit?.unreviewed ?? [];
+      if (unreviewed.length > 0) {
+        await deps.db.addListingVersionCapabilities(pending.value.versionId, [...unreviewed]);
+        return sendFailure(res, ModerationErrorCodes.CAPABILITIES_CHANGED);
+      }
+      const metadata: { versionId: string; activation?: Activation } = {
+        versionId: pending.value.versionId,
+      };
       const done = await audited(
         req,
         res,
         {
           action: self ? 'marketplace.self_approve' : 'marketplace.approve',
           target: target(pending.value.listingId, pending.value.name),
-          metadata: { versionId: pending.value.versionId },
+          metadata,
         },
         async () => {
           const result = await deps.db.approveListingVersion({
@@ -445,11 +454,19 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
           if (!result.ok) {
             return { ok: false, code: result.code };
           }
-          const failed = await runApprovalCommit(prepared.commit);
-          return failed ? { ok: false, code: failed } : { ok: true, value: undefined };
+          /** The approval stands either way; a failed commit leaves its activation to a queued job. */
+          const activation = await runApprovalCommit(prepared.commit);
+          if (activation === 'pending') {
+            metadata.activation = activation;
+          }
+          return { ok: true, value: activation };
         },
       );
-      return done ? res.json({ ok: true }) : undefined;
+      if (!done) {
+        return undefined;
+      }
+      const activation = done.value;
+      return res.json(activation === 'pending' ? { ok: true, activation } : { ok: true });
     }),
   );
 

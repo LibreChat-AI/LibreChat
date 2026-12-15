@@ -14,7 +14,15 @@ export interface ApprovedListing {
 export type ApprovalCommit = ((held?: () => boolean) => Promise<void>) & {
   /** Capabilities the pre-approval inspection revealed; they take part in the review decision. */
   capabilities?: readonly string[];
+  /** The revealed capabilities the version does not list yet, so no reviewer has seen them. */
+  unreviewed?: readonly string[];
 };
+
+/**
+ * Whether the approved version is serving. `pending`: the approval landed but its commit step
+ * failed; the previous config keeps serving and a queued job applies the approved one.
+ */
+export type Activation = 'live' | 'pending';
 
 /**
  * What may run before a version is approved; see `MarketplaceModerationDeps.beforeApprove`. It
@@ -48,21 +56,19 @@ export async function runBeforeApprove(
 }
 
 /**
- * Runs the commit step after the approval landed; returns the failure code, or null. A failure
- * leaves the approval in place with the previous server config still live; approving a later
- * version applies its config again.
+ * Runs the commit step after the approval landed. A failure leaves the approval in place with
+ * the previous server config still live, and reads as `pending`: the kind's commit step queues
+ * the work that applies the approved config.
  */
-export async function runApprovalCommit(
-  commit: ApprovalCommit | undefined,
-): Promise<string | null> {
+export async function runApprovalCommit(commit: ApprovalCommit | undefined): Promise<Activation> {
   if (!commit) {
-    return null;
+    return 'live';
   }
   try {
     await commit();
-    return null;
+    return 'live';
   } catch (error) {
     logger.error('[marketplace] post-approval step failed', getSafeErrorMetadata(error));
-    return failureCode(error);
+    return 'pending';
   }
 }

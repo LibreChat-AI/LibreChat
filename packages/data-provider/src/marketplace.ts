@@ -424,6 +424,8 @@ export interface TPublishListingResponse {
   listingState: ListingState;
   capabilities: ListingCapability[];
   warnings: TListingScanFinding[];
+  /** Set when the version was approved but its MCP server still runs the previous config; a queued job applies it. */
+  activation?: 'pending';
 }
 
 /** The answer to a dry run: what would be published, nothing stored. */

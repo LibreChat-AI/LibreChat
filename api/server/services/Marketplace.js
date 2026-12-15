@@ -22,6 +22,7 @@ module.exports = {
       checkBan,
       promptCache: getLogStores(CacheKeys.AGENT_LINKED_INSTRUCTIONS),
       steps: { mcpServer: listingMCP.takedown },
+      materialize: listingMCP.activate,
       checkPermission,
     }),
 };

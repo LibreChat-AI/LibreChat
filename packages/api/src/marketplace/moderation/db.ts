@@ -115,6 +115,8 @@ export interface ModerationDb {
     graceMs?: number;
   }) => Promise<{ items: QueueItem[]; next: { at: string; id: string; stalled?: boolean } | null }>;
   getPendingVersion: (versionId: string) => Promise<ModerationResult<PendingItem>>;
+  /** Adds capability strings to a version, keeping the ones it has. */
+  addListingVersionCapabilities: (versionId: string, capabilities: string[]) => Promise<void>;
   approveListingVersion: (params: {
     listingId: string;
     versionId: string;
