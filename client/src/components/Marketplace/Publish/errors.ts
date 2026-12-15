@@ -25,6 +25,7 @@ const KEYS: Record<string, TranslationKeys> = {
   [ModerationErrorCodes.NOT_PENDING]: 'com_marketplace_error_not_pending',
   [ModerationErrorCodes.INVALID_STATE]: 'com_marketplace_error_state',
   [ModerationErrorCodes.SELF_APPROVAL_DISABLED]: 'com_marketplace_error_self_approval',
+  [ModerationErrorCodes.CAPABILITIES_CHANGED]: 'com_marketplace_error_capabilities_changed',
 };
 
 /** The localized message for a failed marketplace request, from the stable code it returned. */
