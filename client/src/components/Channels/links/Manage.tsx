@@ -17,7 +17,7 @@ import type {
   ChannelProviderLink,
   ChannelLinkProvider,
 } from 'librechat-data-provider';
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import {
   useRevokeAll,
   failureLabel,
@@ -27,6 +27,7 @@ import {
 } from './queries';
 import { ErrorCard } from '~/components/ui';
 import ProviderIcon from './ProviderIcon';
+import LinkAccount from './LinkAccount';
 import { useLocalize } from '~/hooks';
 import Loading from '../Loading';
 import Row from './Row';
@@ -35,6 +36,7 @@ import Row from './Row';
 export const FILTER_THRESHOLD = 5;
 
 interface ManageProps {
+  children?: ReactNode;
   principalKey: string;
   summary: ChannelProviderSummary;
   open: boolean;
@@ -57,6 +59,7 @@ function useAgentNames(links: ChannelProviderLink[], provider: ChannelLinkProvid
 }
 
 export default function Manage({
+  children,
   principalKey,
   summary,
   open,
@@ -225,6 +228,9 @@ export default function Manage({
           </OGDialogTitle>
         </OGDialogHeader>
         <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">
+          <h3 className="text-text-secondary text-xs font-medium uppercase">
+            {localize('com_ui_integrations_accounts')}
+          </h3>
           {(items.length > FILTER_THRESHOLD || filterOpen) && (
             <Button
               variant="outline"
@@ -292,6 +298,9 @@ export default function Manage({
                 <Row
                   key={link.linkId}
                   link={link}
+                  provider={localize(
+                    slack ? 'com_ui_slack_workspaces_title' : 'com_ui_discord_name',
+                  )}
                   label={label(link)}
                   scope={scope(link) || undefined}
                   confirming={confirm === link.linkId}
@@ -356,6 +365,8 @@ export default function Manage({
               {localize('com_ui_load_more')}
             </Button>
           )}
+          <LinkAccount provider={provider} />
+          {children}
         </div>
         {error != null && <Alert variant="error">{localize(failureLabel(error))}</Alert>}
         <div className="flex flex-wrap items-center justify-end gap-2 pt-2 empty:hidden">
@@ -399,7 +410,7 @@ export default function Manage({
             (summary.activeCount > 1 || !items.some((link) => link.state === 'active')) && (
               <Button
                 ref={bulkRef}
-                variant="destructive-soft"
+                variant="outline"
                 disabled={stale}
                 onClick={() => {
                   revoke.reset();

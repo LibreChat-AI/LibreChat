@@ -8,6 +8,7 @@ import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useSlackWorkspaces } from './useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { useAuthContext, useLocalize } from '~/hooks';
+import LinkAccount from './links/LinkAccount';
 import BotManagers from './BotManagers';
 import Loading from './Loading';
 import Entry from './Entry';
@@ -29,14 +30,14 @@ type ConnectionAttempt = {
 };
 
 /** Org installations and personal identity links deliberately have separate ownership. */
-export default function Workspaces() {
+export default function Workspaces({ showLink = true }: { showLink?: boolean }) {
   const { user } = useAuthContext();
   if (!user) return null;
   const principalKey = JSON.stringify([user.tenantId ?? '_', user.id]);
-  return <OwnedWorkspaces key={principalKey} principalKey={principalKey} />;
+  return <OwnedWorkspaces showLink={showLink} key={principalKey} principalKey={principalKey} />;
 }
 
-function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
+function OwnedWorkspaces({ principalKey, showLink }: { principalKey: string; showLink: boolean }) {
   const localize = useLocalize();
   const id = useId();
   const client = useQueryClient();
@@ -525,6 +526,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
           }
           main={
             <div className="space-y-4">
+              {showLink && first?.configured && <LinkAccount provider="slack" />}
               {status.isLoading && <Loading />}
               {(status.isError || retire.isError) && (
                 <ErrorCard
