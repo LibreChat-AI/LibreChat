@@ -56,7 +56,7 @@ class IframePostMessageTransport implements Transport {
 
   constructor(
     private readonly getIframe: () => HTMLIFrameElement | null,
-    private readonly onViewEnded: () => void,
+    private readonly onViewEnded: (failed: boolean) => void,
   ) {}
 
   async checkView(signal: AbortSignal): Promise<boolean> {
@@ -103,8 +103,15 @@ class IframePostMessageTransport implements Transport {
       return;
     }
     if (event.data?.jsonrpc === '2.0') {
+      if (
+        event.data.method === 'ui/notifications/sandbox-proxy-ready' &&
+        event.data.params?.documentPort !== true
+      ) {
+        this.onViewEnded(true);
+        return;
+      }
       if (event.data.method === 'ui/notifications/sandbox-view-ended') {
-        this.onViewEnded();
+        this.onViewEnded(event.data.params?.reason === 'overloaded');
         return;
       }
       if (event.data.method === 'ui/notifications/sandbox-view-checked') {
@@ -401,10 +408,14 @@ export function useAppBridge({
 
     const transport = new IframePostMessageTransport(
       () => iframeRef.current,
-      () => {
+      (failed) => {
         if (cancelled) return;
         dispose();
-        onTeardownRef.current?.();
+        if (failed) {
+          onFailedRef.current?.();
+        } else {
+          onTeardownRef.current?.();
+        }
       },
     );
 

@@ -39,6 +39,7 @@
       const SANDBOX_PREFIX = 'ui/notifications/sandbox-';
       const ATTEST_METHOD = 'ui/notifications/sandbox-frame-attest';
       const CHALLENGE_METHOD = 'ui/notifications/sandbox-frame-challenge';
+      const LOAD_METHOD = 'ui/notifications/sandbox-check-load';
       const DETACH_METHOD = 'ui/notifications/sandbox-frame-detach';
       const LIVE_METHOD = 'ui/notifications/sandbox-check-view';
       const LIVE_RESULT_METHOD = 'ui/notifications/sandbox-view-checked';
@@ -65,6 +66,8 @@
       let viewPort = null;
       let challengedAt = 0;
       let loaded = false;
+      let loadProof = null;
+      let loadTimer = null;
       let pendingToInner = [];
       let pendingToParent = [];
 
@@ -133,6 +136,11 @@
       }
 
       function receiveProof(event) {
+        if (loadProof != null && event.data === loadProof) {
+          clearTimeout(loadTimer);
+          loadProof = null;
+          return;
+        }
         if (!pendingChallenge || event.data !== pendingChallenge) {
           return;
         }
@@ -160,7 +168,9 @@
         }
       }
 
-      function endView() {
+      function endView(reason) {
+        clearTimeout(loadTimer);
+        loadProof = null;
         attestedAt = 0;
         pendingChallenge = null;
         challenged = [];
@@ -170,7 +180,7 @@
         pendingToParent = [];
         viewPort?.close();
         viewPort = null;
-        postToParent({ jsonrpc: '2.0', method: ENDED_METHOD });
+        postToParent({ jsonrpc: '2.0', method: ENDED_METHOD, params: { reason } });
       }
 
       function stopReadyInterval() {
@@ -193,14 +203,22 @@
           console.error('[MCP Sandbox] Missing parentOrigin: refusing to bridge');
           return;
         }
-        postToParent({ jsonrpc: '2.0', method: PROXY_READY_METHOD, params: {} });
+        postToParent({
+          jsonrpc: '2.0',
+          method: PROXY_READY_METHOD,
+          params: { documentPort: true },
+        });
         readyInterval = setInterval(() => {
           if (innerFrame || readyRetries >= READY_MAX_RETRIES) {
             stopReadyInterval();
             return;
           }
           readyRetries += 1;
-          postToParent({ jsonrpc: '2.0', method: PROXY_READY_METHOD, params: {} });
+          postToParent({
+            jsonrpc: '2.0',
+            method: PROXY_READY_METHOD,
+            params: { documentPort: true },
+          });
         }, READY_RETRY_MS);
       }
 
@@ -261,7 +279,12 @@
           return;
         }
         if (viewPort) {
-          enqueue(pendingToParent, msg);
+          if (pendingToParent.length >= MAX_PENDING_MESSAGES) {
+            attestNonce = null;
+            endView('overloaded');
+            return;
+          }
+          pendingToParent.push(msg);
           challenge();
         }
       });
@@ -275,6 +298,9 @@
           'dispatchEvent(new MessageEvent("message",{data:d.message,source:P,origin:' +
           JSON.stringify(window.location.origin) +
           '}))}};' +
+          'addEventListener("message",function(e){if(e.source===P&&e.data&&e.data.method===' +
+          JSON.stringify(LOAD_METHOD) +
+          ')C.port1.postMessage(e.data.challenge)});' +
           'P.postMessage({jsonrpc:"2.0",method:' +
           JSON.stringify(ATTEST_METHOD) +
           ',params:{nonce:' +
@@ -407,8 +433,17 @@
           if (loaded) {
             attestNonce = null;
             endView();
+            return;
           }
           loaded = true;
+          // A successor may be the first document to reach load. Challenge
+          // the document currently in the WindowProxy and require its port.
+          loadProof = mintNonce();
+          frame.contentWindow.postMessage({ method: LOAD_METHOD, challenge: loadProof }, '*');
+          loadTimer = setTimeout(() => {
+            attestNonce = null;
+            endView();
+          }, 5000);
         });
 
         document.body.appendChild(innerFrame);

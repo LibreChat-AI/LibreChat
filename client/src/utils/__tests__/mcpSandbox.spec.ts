@@ -328,7 +328,7 @@ describe('mcp-sandbox proxy', () => {
       const sandbox = loadSandbox();
       expect(sandbox.parentPosts).toHaveLength(1);
       expect(sandbox.parentPosts[0]).toEqual({
-        msg: { jsonrpc: '2.0', method: PROXY_READY, params: {} },
+        msg: { jsonrpc: '2.0', method: PROXY_READY, params: { documentPort: true } },
         targetOrigin: PARENT_ORIGIN,
       });
     });
@@ -929,6 +929,29 @@ describe('mcp-sandbox proxy', () => {
       expect(
         sandbox.parentPosts.some(({ msg }) => msg.method === 'ui/notifications/sandbox-view-ended'),
       ).toBe(true);
+    });
+
+    it('revokes a first load that cannot answer through the View port', () => {
+      const sandbox = loadSandbox();
+      sandbox.deliverResource();
+      sandbox.attest();
+      sandbox.loadFrame();
+      jest.advanceTimersByTime(5000);
+      expect(
+        sandbox.parentPosts.some(({ msg }) => msg.method === 'ui/notifications/sandbox-view-ended'),
+      ).toBe(true);
+    });
+
+    it('ends the bridge explicitly when the proof queue fills', () => {
+      const sandbox = loadSandbox();
+      sandbox.deliverResource();
+      sandbox.attest();
+      sandbox.holdProof();
+      for (let i = 0; i < 52; i++) sandbox.fromInner({ ...APP_NOTIFICATION, id: i });
+      expect(sandbox.parentPosts.at(-1)?.msg).toMatchObject({
+        method: 'ui/notifications/sandbox-view-ended',
+        params: { reason: 'overloaded' },
+      });
     });
 
     it('retries the same batch when an active document responds late', () => {
