@@ -1,10 +1,15 @@
+import '~/polyfills/regeneratorRuntime';
 import { useCallback, useState } from 'react';
+import { Toast, ToastProvider, ToastViewport } from '@librechat/client';
 import { createRoot } from 'react-dom/client';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ArtifactAddress } from '~/components/Exhibit/Viewer';
 import type { Source } from './states.mts';
+import { ToastSwipeProvider } from '~/Providers/Direction';
 import Viewer from '~/components/Exhibit/Viewer';
+import ArtifactPanel from '~/components/Exhibit/Panel';
 import { initializeI18n } from '~/locales/i18n';
-import { states } from './states.mts';
+import { opened, states } from './states.mts';
 import '@librechat/client/style.css';
 import '~/style.css';
 
@@ -42,7 +47,9 @@ function Panel({ item, name, onClose }: { item: Case; name: string; onClose: () 
   const [address, setAddress] = useState(() => answer(item, first));
   const renew = useCallback(async () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
-    setAddress(answer(item, then));
+    const next = answer(item, then);
+    setAddress(next);
+    return next.status === 'ready' ? next.url : undefined;
   }, [item, then]);
   return (
     <Viewer
@@ -57,15 +64,31 @@ function Panel({ item, name, onClose }: { item: Case; name: string; onClose: () 
   );
 }
 
+function Versioned({ name, onClose }: { name: string; onClose: () => void }) {
+  const { id, version: first } = opened[name];
+  const [version, setVersion] = useState(first);
+  return (
+    <ArtifactPanel
+      kind="html"
+      artifactId={id}
+      version={version}
+      title="Garden shop report"
+      onShow={setVersion}
+      onClose={onClose}
+    />
+  );
+}
+
 function App({ cases }: { cases: Case[] }) {
   const [name, setName] = useState(query.get('state'));
   const [isDark, setDark] = useState(query.get('theme') === 'dark');
   document.documentElement.classList.toggle('dark', isDark);
+  const close = () => setName(null);
   const item = cases.find(({ id }) => id === (states[name ?? '']?.id ?? name));
   return (
     <div className="bg-surface-canvas text-text-primary flex h-dvh">
       <nav className="flex w-64 shrink-0 flex-col items-start gap-1 p-4 text-sm">
-        {Object.entries(states).map(([key, { label }]) => (
+        {Object.entries({ ...states, ...opened }).map(([key, { label }]) => (
           <button
             key={key}
             type="button"
@@ -83,9 +106,10 @@ function App({ cases }: { cases: Case[] }) {
           {isDark ? 'Light' : 'Dark'}
         </button>
       </nav>
-      {item && name && (
+      {name && (item || opened[name]) && (
         <div className="border-border-light min-w-0 flex-1 border-s">
-          <Panel key={name} item={item} name={name} onClose={() => setName(null)} />
+          {opened[name] && <Versioned key={name} name={name} onClose={close} />}
+          {item && !opened[name] && <Panel key={name} item={item} name={name} onClose={close} />}
         </div>
       )}
     </div>
@@ -96,5 +120,15 @@ const root = document.getElementById('root');
 if (root) {
   await initializeI18n();
   const cases: Case[] = await (await fetch('/cases')).json();
-  createRoot(root).render(<App cases={cases} />);
+  createRoot(root).render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ToastSwipeProvider>
+        <ToastProvider>
+          <App cases={cases} />
+          <Toast />
+          <ToastViewport />
+        </ToastProvider>
+      </ToastSwipeProvider>
+    </QueryClientProvider>,
+  );
 }

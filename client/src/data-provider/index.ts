@@ -2,6 +2,7 @@ export * from './Auth';
 export * from './Agents';
 export * from './Responses';
 export * from './Endpoints';
+export * from './Exhibits';
 export * from './Skills';
 export * from './Files';
 export * from './Langfuse';

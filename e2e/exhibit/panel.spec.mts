@@ -175,3 +175,45 @@ test('does not let a script ask by itself or trap a person in questions', async 
   await tab.getByRole('button', { name: 'Close artifact' }).click();
   await expect(tab.locator('section')).toHaveCount(0);
 });
+
+test('opens, compares and restores versions', async ({ page: tab }) => {
+  await open(tab, 'older');
+  const heading = artifact(tab).locator('h1');
+  await expect(heading).toHaveText('Garden shop, with a chart');
+  await expect(tab.getByText('This is version 3. The newest is version 6.')).toBeVisible();
+
+  await tab.getByRole('button', { name: 'Version 3' }).click();
+  await expect(tab.getByRole('menuitemradio', { name: /^Version 3 · Sent to Ana/ })).toHaveCount(0);
+  await tab.getByRole('menuitem', { name: 'Show older versions' }).click();
+  await expect(tab.getByRole('menuitemradio', { name: /^Version 3 · Sent to Ana/ })).toBeChecked();
+  await tab.keyboard.press('Escape');
+  await expect(tab.getByRole('menu')).toHaveCount(0);
+  await expect(tab.locator('section')).toHaveCount(1);
+
+  const restore = tab.getByRole('button', { name: 'Restore this version' });
+  await restore.click();
+  await tab.keyboard.press('Escape');
+  await expect(tab.getByRole('dialog')).toHaveCount(0);
+  await expect(restore).toBeFocused();
+  await restore.click();
+  await tab.getByRole('dialog').getByRole('button', { name: 'Restore this version' }).click();
+  await expect(tab.getByRole('button', { name: 'Version 7' })).toBeVisible();
+  await expect(heading).toHaveText('Garden shop, with a chart');
+  await expect(restore).toHaveCount(0);
+});
+
+test('keeps a version that someone else has overtaken, and says so', async ({ page: tab }) => {
+  await open(tab, 'contested');
+  await expect(artifact(tab).locator('h1')).toBeVisible();
+  await tab.getByRole('button', { name: 'Restore this version' }).click();
+  await tab.getByRole('dialog').getByRole('button', { name: 'Restore this version' }).click();
+  await expect(tab.getByText('This is version 3. The newest is version 7.')).toBeVisible();
+  await expect(tab.getByText(/Someone else changed this artifact/).first()).toBeVisible();
+
+  await open(tab, 'visitor');
+  await expect(artifact(tab).locator('h1')).toBeVisible();
+  await expect(tab.getByRole('button', { name: 'Restore this version' })).toHaveCount(0);
+  await open(tab, 'pruned');
+  await tab.getByRole('button', { name: 'Show the newest version' }).click();
+  await expect(artifact(tab).locator('h1')).toBeVisible();
+});

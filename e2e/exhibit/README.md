@@ -27,13 +27,14 @@ show a document or diagram; the button next to it loads it again. A page whose s
 ## The panel
 
 `/panel/` shows LibreChat's panel (`client/src/components/Exhibit`) in each of its states, with the
-app's styles and texts. `?state=<name>&theme=<light|dark>` opens one; the names are in
+app's styles and texts. The last ones open an artifact with several versions, which `library.mts`
+keeps in memory; a version restored there is gone after a restart. `?state=<name>&theme=<light|dark>` opens one; the names are in
 `panel/states.mts`. The page needs the built packages: `npm run build:data-provider` and
 `npm run build:client-package`.
 
 ## Captures always end
 
-A case has 15 seconds and the run three minutes. A case that hangs is recorded as `timeout`, its
+A case has 15 seconds and the run five minutes. A case that hangs is recorded as `timeout`, its
 browser process is killed, the run goes on, and the exit code is 1. To try it:
 `EXHIBIT_CAPTURE_HANG=error npm run e2e:exhibit:capture`.
 
