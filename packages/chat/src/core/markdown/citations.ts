@@ -1,3 +1,5 @@
+import type { Node } from 'unist';
+
 /**
  * Citation Regex Patterns
  *
@@ -44,3 +46,53 @@ export const CLEANUP_REGEX: RegExp =
 /** Matches invalid/orphaned citations (with leading whitespace) for removal */
 export const INVALID_CITATION_REGEX: RegExp =
   /\s*(?:\\ue202|\ue202)turn\d+(search|news|image|video|ref|file)\d+/g;
+
+/** The start of a marker, or of an anchor behind one, that the text ends in. */
+const UNFINISHED_CITATION =
+  /(?:\\(?:u(?:e(?:20?)?)?)?|(?:\\ue202|\ue202)(?:t(?:u(?:r(?:n(?:\d+[a-z]*)?)?)?)?)?)$/;
+
+/**
+ * Text as it reads where nothing draws its citations: without their anchors, each with the space
+ * before it, and without the characters that open and close groups and highlights.
+ */
+export function withoutCitations(text: string): string {
+  if (text.search(CLEANUP_REGEX) === -1) {
+    return text;
+  }
+  return text
+    .replace(COMPOSITE_REGEX, (group) => {
+      const anchors = group.match(STANDALONE_PATTERN);
+      return anchors ? anchors.join('') : group;
+    })
+    .replace(INVALID_CITATION_REGEX, '')
+    .replace(CLEANUP_REGEX, '');
+}
+
+/**
+ * Text without the start of a citation that is still arriving, so a reader never sees a marker
+ * being written out before the whole of it is taken away.
+ */
+export function withoutUnfinishedCitation(text: string): string {
+  return text.replace(UNFINISHED_CITATION, '');
+}
+
+/** What the plugin reads of a tree: any mdast or unist node fits. */
+type TreeNode = { type: string; value?: string; url?: string; children?: TreeNode[] };
+
+function dropCitations(node: TreeNode): void {
+  if (node.type === 'text' && node.value != null) {
+    node.value = withoutCitations(node.value);
+  } else if (node.type === 'link' && node.url != null) {
+    /* A bare address takes in the anchor written against it. */
+    node.url = withoutCitations(node.url);
+  }
+  node.children?.forEach(dropCitations);
+}
+
+/**
+ * remark plugin for a reply whose citations nothing draws: takes their markers out of its text. It
+ * reads text nodes and link addresses only, so a marker in code stays as written.
+ */
+export function remarkWithoutCitations(): (tree: Node) => void {
+  return dropCitations;
+}

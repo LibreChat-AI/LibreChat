@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- A reply in `ChatPanel` no longer shows the raw markers of its citations, such as `turn0search0`, while it streams or once saved. They are taken out where no `citation` element is given through `markdownExtensions`; a marker in code stays.
+- While a web search runs, `ChatPanel` shows the sources it finds later too. Until now only the first ones appeared before the reply was saved.
+
 ## 0.1.0-next.9
 
 - Opening a chat whose reply is running, or sending a turn, no longer flashes the control that returns to the newest message. The trip to the end is no longer taken for over as it starts, after which the panel could stop following the reply.

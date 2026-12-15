@@ -13,11 +13,11 @@ import {
   getActivityLabelText,
 } from '../../../core/parts/activityLabels';
 import { getToolIconName, getToolMeta, summarizeSpan } from '../../../core/parts/outcome';
-import { CLEANUP_REGEX, INVALID_CITATION_REGEX } from '../../../core/markdown/citations';
 import { hasPendingApprovalInPart, hasPendingAuthInPart } from '../../../core/pending';
 import { getToolDisplayLabel, parseToolName } from '../../../core/parts/toolLabels';
 import { boundIntentLabel, getToolCallIntent } from '../../../react/parts/intent';
 import { getSubmittedAskAnswer } from '../../../core/parts/questions';
+import { withoutCitations } from '../../../core/markdown/citations';
 import { firstErrorLine } from '../../../core/parts/output';
 import { ASK_USER_QUESTION } from '../../../core/ask';
 
@@ -235,13 +235,8 @@ function lastReasoningSentence(reasoning: string): string | undefined {
     .replace(/^\s*<think>\s*/, '')
     .replace(/\s*<\/think>\s*$/, '');
   /** Anchors sit right after the mark they cite, so they are removed before
-   *  the marks are read. Every anchor opens with a marker character, so a
-   *  thought without one skips both passes. */
-  const tail = (
-    text.search(CLEANUP_REGEX) === -1
-      ? text
-      : text.replace(INVALID_CITATION_REGEX, '').replace(CLEANUP_REGEX, '')
-  ).trimEnd();
+   *  the marks are read. */
+  const tail = withoutCitations(text).trimEnd();
   if (!tail) {
     return undefined;
   }
