@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Paperclip } from 'lucide-react';
 import { useFormContext } from 'react-hook-form';
 import { AgentCapabilities, EToolResources } from 'librechat-data-provider';
@@ -21,9 +21,18 @@ type Entries = [string, ExtendedFile][];
 const NONE: Entries = [];
 
 /** The agent's files for one resource, kept in step with what the agent query returns. */
-function useFiles(entries: Entries) {
+function useFiles(entries: Entries, open: boolean) {
   const [files, setFiles] = useState(() => new Map(entries));
   useLazyEffect(() => setFiles(new Map(entries)), [entries], 750);
+  const latest = useRef(entries);
+  latest.current = entries;
+  /** The dialog stays mounted, so each opening starts again from the agent's files: one a
+   *  failed deletion took off the list comes back instead of staying hidden. */
+  useEffect(() => {
+    if (open) {
+      setFiles(new Map(latest.current));
+    }
+  }, [open]);
   return [files, setFiles] as const;
 }
 
@@ -42,8 +51,8 @@ type Props = {
 export default function FilesDialog({ open, agentId, search, context, onClose, onRemove }: Props) {
   const localize = useLocalize();
   const { setValue } = useFormContext<AgentForm>();
-  const [searchFiles, setSearchFiles] = useFiles(search ?? NONE);
-  const [contextFiles, setContextFiles] = useFiles(context ?? NONE);
+  const [searchFiles, setSearchFiles] = useFiles(search ?? NONE, open);
+  const [contextFiles, setContextFiles] = useFiles(context ?? NONE, open);
   const [marked, setMarked] = useState<Record<string, Set<string>>>({});
   const deleteSearch = useDeleteFile({
     agent_id: agentId,
