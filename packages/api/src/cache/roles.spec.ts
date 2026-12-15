@@ -101,6 +101,13 @@ describe('regional role cache generations', () => {
     expect(onError).toHaveBeenCalledTimes(1);
   });
 
+  it('reports a default-cache publication failure without rejecting DB callers', async () => {
+    const { cache, base, onError } = fixture();
+    jest.spyOn(base, 'set').mockResolvedValueOnce(false);
+    await expect(cache.set('USER:tenant', null)).resolves.toBe(false);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
   it.each(['set', 'delete', 'clear'] as const)(
     'does not certify %s when generation publication returns false or rejects',
     async (operation) => {

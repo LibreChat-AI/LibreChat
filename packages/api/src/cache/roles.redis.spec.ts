@@ -211,7 +211,7 @@ integration(
       expect(onError).not.toHaveBeenCalled();
     });
 
-    it('propagates a real Redis write rejection with default cache settings', async () => {
+    it('reports a real Redis write rejection without interrupting default mutations', async () => {
       const adapter = new KeyvRedis(urls[0]);
       const base = new Keyv({ store: adapter, namespace: 'role-adapter-errors' });
       // Production attaches an error listener; rejection must not depend on an unhandled event.
@@ -221,7 +221,7 @@ integration(
       await adapter.client.configSet('maxmemory', '1');
       try {
         await expect(cache.invalidate()).rejects.toThrow();
-        await expect(cache.set('USER', {})).rejects.toThrow();
+        await expect(cache.set('USER', {})).resolves.toBe(false);
         const read = await cache.snapshot!();
         expect(read.primaryReads).toBe(true);
         expect(await read.get('USER')).toBeUndefined();

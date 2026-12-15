@@ -55,6 +55,7 @@ export function createRegionalRoleCache({
   now?: () => number;
 }): RegionalRoleCache {
   let ttlMs = DEFAULT_ROLE_TTL;
+  let strictMutationErrors = false;
   const generationKey = '__regional_role_generation';
   const bypass: CacheStore = {
     primaryReads: true,
@@ -116,6 +117,7 @@ export function createRegionalRoleCache({
       throw new RangeError('Role cache TTL must be a positive integer');
     }
     ttlMs = value;
+    strictMutationErrors = true;
     // Enroll the underlying memory store in the expired-entry sweep.
     cache.opts.ttl = value;
   }
@@ -126,12 +128,20 @@ export function createRegionalRoleCache({
   if (adapter && 'throwOnErrors' in adapter) {
     adapter.throwOnErrors = true;
   }
-  configure(DEFAULT_ROLE_TTL);
+  cache.opts.ttl = DEFAULT_ROLE_TTL;
 
   async function mutate(key: string): Promise<boolean> {
     // Older replicas read unversioned keys from the same cache namespace.
-    await Promise.all([cache.delete(key), invalidate()]);
-    return true;
+    try {
+      await Promise.all([cache.delete(key), invalidate()]);
+      return true;
+    } catch (error) {
+      if (strictMutationErrors) throw error;
+      // The database mutation already committed. Preserve legacy callers'
+      // error contract while the cached generation reaches its bounded TTL.
+      onError(error);
+      return false;
+    }
   }
 
   return {

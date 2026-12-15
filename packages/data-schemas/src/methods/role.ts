@@ -1369,11 +1369,12 @@ export function createRoleMethods(
 
   async function invalidateRecovery(from: string, to: string, tenantId?: string): Promise<void> {
     const cache = deps.getCache?.(CacheKeys.ROLES);
-    await settleWrites([
-      cache?.set(scopedCacheKey(from), null),
-      cache?.set(scopedCacheKey(to), null),
-      deps.invalidateRecoveredRole?.(tenantId),
-    ]);
+    const evict = async (name: string) => {
+      if ((await cache?.set(scopedCacheKey(name), null)) === false) {
+        throw new Error('Role cache invalidation failed');
+      }
+    };
+    await settleWrites([evict(from), evict(to), deps.invalidateRecoveredRole?.(tenantId)]);
   }
 
   async function settleRoleRename(
@@ -1508,15 +1509,13 @@ export function createRoleMethods(
     if (role.rename.pending) {
       return;
     }
-    const settled = await Role.updateOne(current, {
+    // Keep the rename journal and name reservation until cache eviction
+    // succeeds, so a temporary backend failure leaves a retryable settlement.
+    await invalidateRecovery(from, to, role.tenantId);
+    await Role.updateOne(current, {
       $set: { names: [reservationKey(role.name)] },
       $unset: { rename: 1 },
     });
-    if (settled.matchedCount) {
-      await invalidateRecovery(from, to, role.tenantId).catch(() =>
-        logger.warn('[Role Cache] Invalidation failed after settling a role rename'),
-      );
-    }
   }
 
   /** Moves only assignments observed before the role identity check. A rollback supplies the
