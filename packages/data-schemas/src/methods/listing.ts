@@ -991,11 +991,18 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       return { deleted: 0 };
     }
     const hashes = [...new Set(candidates.map((blob) => blob.sha256))];
-    /** From the primary: a version created a moment ago must already count as a reference. */
-    const used = await ListingVersion.find({ 'files.sha256': { $in: hashes } }, { files: 1 })
-      .read('primary')
-      .lean<Array<{ files?: Array<{ sha256: string }> }>>();
-    const kept = new Set(used.flatMap((row) => (row.files ?? []).map((file) => file.sha256)));
+    /**
+     * Which candidate hashes any version still names, grouped in the database so the answer is
+     * bounded by the batch however many versions share a text. From the primary: a version
+     * created a moment ago must already count as a reference.
+     */
+    const used = await ListingVersion.aggregate<{ _id: string }>([
+      { $match: { 'files.sha256': { $in: hashes } } },
+      { $unwind: '$files' },
+      { $match: { 'files.sha256': { $in: hashes } } },
+      { $group: { _id: '$files.sha256' } },
+    ]).read('primary');
+    const kept = new Set(used.map((row) => row._id));
     const ids = candidates.filter((blob) => !kept.has(blob.sha256)).map((blob) => blob._id);
     /** Still-eligible is part of the delete: a text refreshed since the read above belongs to a publication under way. */
     const result =
