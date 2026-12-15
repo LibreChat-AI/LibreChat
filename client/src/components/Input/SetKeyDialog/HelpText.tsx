@@ -2,6 +2,9 @@ import { memo } from 'react';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
 
+/** Whether the endpoint has provider instructions; they carry links, so they need a focusable host. */
+export const hasHelpText = (endpoint: string) => endpoint === EModelEndpoint.google;
+
 function HelpText({ endpoint }: { endpoint: string }) {
   const localize = useLocalize();
   const textMap = {

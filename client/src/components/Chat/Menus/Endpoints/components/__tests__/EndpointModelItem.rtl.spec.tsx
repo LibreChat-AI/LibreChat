@@ -197,6 +197,51 @@ describe('EndpointModelItem RTL directionality and overflow tooltip in real Cust
     });
   });
 
+  it('keeps keyboard focus in the menu when a pin moves its row to another group', async () => {
+    const user = userEvent.setup();
+    function Grouped() {
+      const [pinned, setPinned] = React.useState<string[]>([]);
+      const toggle = (id: string) =>
+        setPinned((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
+      const row = (id: string) => (
+        <EndpointModelItem
+          key={id}
+          modelId={id}
+          endpoint={openAIEndpoint}
+          isFavorite={pinned.includes(id)}
+          onToggleFavorite={toggle}
+        />
+      );
+      return (
+        <CustomMenu
+          defaultOpen
+          searchValue=""
+          onSearch={jest.fn()}
+          combobox={<input aria-label="Search models" />}
+          trigger={<button type="button">{TRIGGER_LABEL}</button>}
+        >
+          <div>{pinned.map(row)}</div>
+          <div>{[LONG_MODEL_ID, SHORT_MODEL_ID].filter((id) => !pinned.includes(id)).map(row)}</div>
+        </CustomMenu>
+      );
+    }
+    render(<Grouped />);
+
+    const search = await screen.findByRole('combobox', { name: 'Search models' });
+    act(() => search.focus());
+    await user.keyboard('{ArrowDown}{ArrowDown}');
+    const short = screen.getAllByRole('option')[1];
+    await waitFor(() => expect(short).toHaveAttribute('data-active-item', 'true'));
+    await user.keyboard('{Tab}');
+    expect(within(short).getByRole('button', { name: 'Pin' })).toHaveFocus();
+
+    await user.keyboard('{Enter}');
+    await waitFor(() => expect(search).toHaveFocus());
+    const moved = screen.getAllByRole('option')[0];
+    expect(moved).toHaveTextContent(SHORT_MODEL_ID);
+    await waitFor(() => expect(moved).toHaveAttribute('data-active-item', 'true'));
+  });
+
   it('opens tooltip on pointer hover only when the model label overflows', async () => {
     jest.useFakeTimers();
     const settle = (ms: number) =>
