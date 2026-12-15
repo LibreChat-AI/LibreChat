@@ -1,5 +1,6 @@
 import * as React from 'react';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
+import { useDialogDepth, usePopoverZIndex } from './OriginalDialog';
 import { usePortalContainer } from '../Providers/PortalContext';
 import { cn } from '~/utils';
 
@@ -26,16 +27,24 @@ const PopoverContent: React.ForwardRefExoticComponent<
 > = React.forwardRef<
   React.ElementRef<typeof PopoverPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Content>
->(({ className, ...props }, ref) => (
-  <PopoverPrimitive.Content
-    ref={ref}
-    className={cn(
-      'border-border-light bg-surface-secondary text-text-primary motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=closed]:zoom-out-95 motion-safe:data-[state=open]:zoom-in-95 rounded-theme-popover z-50 origin-(--radix-popover-content-transform-origin) border shadow-xl [animation-duration:150ms] [animation-timing-function:cubic-bezier(0.23,1,0.32,1)] data-[state=closed]:[animation-duration:100ms] motion-reduce:animate-none [[data-input-modality=keyboard]_&]:data-[state=closed]:animate-none [[data-input-modality=keyboard]_&]:data-[state=open]:animate-none',
-      className,
-    )}
-    {...props}
-  />
-));
+>(({ className, ...props }, ref) => {
+  /* Inside a dialog the panel portals to the body below the dialog's layer: lift it above. */
+  const inDialog = useDialogDepth() > 0;
+  const zIndex = usePopoverZIndex();
+  return (
+    <PopoverPrimitive.Content
+      ref={ref}
+      style={inDialog ? { zIndex } : undefined}
+      className={cn(
+        'border-border-light bg-surface-secondary text-text-primary motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=closed]:zoom-out-95 motion-safe:data-[state=open]:zoom-in-95 rounded-theme-popover z-50 origin-(--radix-popover-content-transform-origin) border shadow-xl [animation-duration:150ms] [animation-timing-function:cubic-bezier(0.23,1,0.32,1)] data-[state=closed]:[animation-duration:100ms] motion-reduce:animate-none [[data-input-modality=keyboard]_&]:data-[state=closed]:animate-none [[data-input-modality=keyboard]_&]:data-[state=open]:animate-none',
+        /* The dialog turns off pointer events on the body this panel portals into. */
+        inDialog && 'pointer-events-auto',
+        className,
+      )}
+      {...props}
+    />
+  );
+});
 PopoverContent.displayName = 'PopoverContent';
 
 const PopoverClose: React.ForwardRefExoticComponent<

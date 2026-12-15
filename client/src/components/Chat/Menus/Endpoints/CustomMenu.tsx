@@ -53,6 +53,8 @@ function SearchField({
             variant="ghost"
             size="icon-xs"
             aria-label={localize('com_ui_clear_search')}
+            /* Tab from the field reaches the active row's pin, as before this button existed. */
+            tabIndex={-1}
             onClick={() => {
               store?.setValue('');
               /* The button leaves with the query: hand focus back to the field so typing and the
