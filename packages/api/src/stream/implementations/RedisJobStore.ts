@@ -18,6 +18,7 @@ import type {
   SerializableJobData,
   QueuedCompactionAction,
   CreatedJobData,
+  ChunkFrontier,
   ReplacedGeneration,
   SteerQueueItem,
   UsageMetadata,
@@ -74,6 +75,7 @@ import {
   SCHEDULE_MCP_RECEIPT_LUA,
   SCHEDULE_RETENTION_LUA,
 } from '~/stream/internal/scheduleReceipts';
+import { encodeLoggedChunk, readChunkFrontier } from '~/stream/internal/chunkPublication';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
 import { RecoveredSteerPayloadMismatchError } from '~/stream/SteerRecovery';
@@ -4859,6 +4861,7 @@ export class RedisJobStore implements IJobStoreV2 {
     content: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
+    frontier?: ChunkFrontier;
   } | null> {
     // 1. Prefer the HOST content array (same-instance fast path): it already
     // contains host-authored steer parts the SDK graph never sees.
@@ -5153,8 +5156,10 @@ export class RedisJobStore implements IJobStoreV2 {
       }
     }
 
+    const frontier = readChunkFrontier(chunks);
     return {
       content: filtered,
+      ...(frontier != null && { frontier }),
       ...(options?.durableOnly === true && {
         reconstructedEventCount: chunks.length,
         durableEventCount: chunkSnapshot.durableEventCount,
@@ -5727,7 +5732,7 @@ export class RedisJobStore implements IJobStoreV2 {
       KEYS.steers(streamId),
       KEYS.parkedSteers(streamId),
       KEYS.generationEpoch(streamId),
-      JSON.stringify(event),
+      encodeLoggedChunk(event),
       String(this.runningStorageTtlSeconds()),
       expectedCreatedAt != null ? String(expectedCreatedAt) : '',
       deliveredSteer?.clientSteerId ?? '',
@@ -5788,7 +5793,7 @@ export class RedisJobStore implements IJobStoreV2 {
     }
 
     const batch = pending;
-    const encoded = JSON.stringify(event);
+    const encoded = encodeLoggedChunk(event);
     batch.events.push(encoded);
     batch.bytes += encoded.length;
     const settled = new Promise<boolean>((resolve, reject) => {

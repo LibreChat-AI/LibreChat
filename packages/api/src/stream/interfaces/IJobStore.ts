@@ -1110,6 +1110,9 @@ export interface ScheduleCleanupScope {
   userId?: string;
 }
 
+/** The last appended delta a content snapshot holds, as an emission count per emitter. */
+export type ChunkFrontier = ReadonlyMap<string, number>;
+
 export interface IJobStore {
   revokeExpiredPausedLease?(
     streamId: string,
@@ -1262,6 +1265,8 @@ export interface IJobStore {
     content: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
+    /** The appended deltas `content` holds, when it was rebuilt from a stamped durable log. */
+    frontier?: ChunkFrontier;
   } | null>;
 
   getRunSteps(streamId: string, expectedCreatedAt?: number): Promise<Agents.RunStep[]>;
@@ -1603,6 +1608,8 @@ export interface IJobStoreV2 extends IJobStore {
     content: Agents.MessageContentComplex[];
     reconstructedEventCount?: number;
     durableEventCount?: number;
+    /** The appended deltas `content` holds, when it was rebuilt from a stamped durable log. */
+    frontier?: ChunkFrontier;
   } | null>;
 
   /** Atomically records the only recovery outcome for one overflow identity. */
@@ -1984,6 +1991,9 @@ export interface IEventTransport {
       /** After opening a fresh Pub/Sub channel, atomically capture its sequence frontier
        * and fence delivery so synchronization cannot lose an attachment-time frame. */
       captureSequenceFrontier?: boolean;
+      /** The first sequence a resuming subscriber still needs: everything below it was
+       * published before the subscription and belongs to the resume snapshot. */
+      startSequence?: number;
     },
   ): {
     unsubscribe: () => void;
@@ -2117,6 +2127,9 @@ export interface IEventTransport {
 
   /** Listen for all subscribers leaving */
   onAllSubscribersLeft(streamId: string, callback: () => void): void;
+
+  /** The next sequence the stream will publish. Optional - only implemented in Redis transport. */
+  readSequence?(streamId: string): Promise<number>;
 
   /**
    * Advance subscriber reorder buffer to match publisher sequence (cross-replica safe).
