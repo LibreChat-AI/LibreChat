@@ -5255,11 +5255,16 @@
   "com_ui_integrations_connected": "Connected",
   "com_ui_integrations_available": "Available",
   "com_ui_integrations_empty": "No integrations available",
+  "com_ui_integrations_endpoints_one": "{{count}} endpoint",
+  "com_ui_integrations_endpoints_other": "{{count}} endpoints",
   "com_ui_integrations_accounts": "Accounts",
   "com_ui_integrations_organization": "Organization",
   "com_ui_integrations_organization_info": "Installed for everyone by an admin",
   "com_ui_integrations_add_account": "Add account",
   "com_ui_integrations_events_stop": "Its events stop reaching agents.",
   "com_ui_integrations_already_installed": "Already installed",
+  "com_ui_integrations_add_webhook": "Add webhook",
+  "com_ui_integrations_copy_url": "Copy the URL of {{0}}",
+  "com_ui_integrations_delete_title": "Delete {{0}}?",
   "com_ui_integrations_install_app": "Install app"
 }

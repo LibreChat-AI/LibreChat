@@ -12,8 +12,9 @@ export interface FilterInputProps
   inputId: string;
   /** Container className for custom styling */
   containerClassName?: string;
-  /** Surface behind the field, matching the panel it sits on. */
-  surface?: 'primary' | 'presentation' | 'dialog';
+  /** Surface behind the field, matching the panel it sits on; `filled` is a borderless fill,
+   *  like the Settings search. */
+  surface?: 'primary' | 'presentation' | 'dialog' | 'filled';
   /** Runs instead of emptying the field through its own `onChange`, for a caller that has
    *  more to reset than the text, such as a debounced query. */
   onClear?: () => void;
@@ -38,6 +39,7 @@ const SURFACE_CLASSES: Record<NonNullable<FilterInputProps['surface']>, string> 
   primary: 'bg-surface-primary-alt',
   presentation: 'bg-presentation',
   dialog: 'bg-surface-dialog',
+  filled: 'bg-surface-secondary',
 };
 
 /** Sets an input's value as typing would, so React's `onChange` fires for it. */
@@ -109,6 +111,7 @@ const FilterInput: React.ForwardRefExoticComponent<
           className={cn(
             'border-border-control text-text-primary ring-offset-surface-primary placeholder:text-text-secondary h-theme-button-sm flex w-full rounded-lg border bg-transparent py-2 ps-9 pe-9 text-sm transition-[border-color,box-shadow,background-color] duration-150 ease-(--resize-ease) focus-visible:outline-hidden disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transition-none',
             disabledFillClasses,
+            surface === 'filled' && 'border-transparent',
             className,
           )}
           onKeyDown={(event) => {

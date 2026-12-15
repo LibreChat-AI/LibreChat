@@ -16,6 +16,7 @@ jest.mock('~/hooks', () => ({
     vars ? `${key} ${JSON.stringify(vars)}` : key,
   useAuthContext: () => ({ user: { id: 'u1' } }),
   useClockFormat: () => false,
+  useCopyToClipboard: () => jest.fn(),
   useGetAgentsConfig: () => mockAgents,
 }));
 jest.mock('~/hooks/AuthContext', () => ({ useAuthContext: () => ({ user: { id: 'u1' } }) }));
@@ -79,7 +80,13 @@ beforeEach(() => {
   mockHttp.getAgentEventDeadLetters.mockImplementation(() => answer(mockState.letters));
   mockHttp.getSlackWorkspaces.mockImplementation(() => answer(mockState.slack));
   mockHttp.getDiscordGuilds.mockResolvedValue({ guilds: [] });
-  mockHttp.getAgentEventSources.mockResolvedValue({ configured: true, sources: [] });
+  mockHttp.getAgentEventSources.mockResolvedValue({
+    configured: true,
+    sources: [
+      { id: 's1', name: 'Deploy events', url: 'https://x.test/hook/s1', status: 'active' },
+      { id: 's2', name: 'CI alerts', url: 'https://x.test/hook/s2', status: 'active' },
+    ],
+  });
   mockHttp.getDiscordApplications.mockResolvedValue({
     applications: [],
     setup: { oauthCallbackUrl: 'https://chat.test/api/channels/discord/oauth/callback' },
@@ -178,7 +185,7 @@ describe('Integrations', () => {
     await screen.findByText('octocat');
     const connected = text('com_ui_integrations_connected');
     const available = text('com_ui_integrations_available');
-    for (const key of ['com_ui_pr_provider_github', 'octocat']) {
+    for (const key of ['com_ui_pr_provider_github', 'octocat', 'com_ui_events_provider_webhooks']) {
       expect(before(connected, text(key))).toBe(true);
       expect(before(text(key), available)).toBe(true);
     }
@@ -189,7 +196,7 @@ describe('Integrations', () => {
     Object.assign(mockState, { access: manager });
     renderList();
     fireEvent.click(await screen.findByTestId('integration-webhook'));
-    expect(await screen.findByText('com_ui_events_sources_empty')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Deploy events' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Close' })).toBeInTheDocument();
   });
 
