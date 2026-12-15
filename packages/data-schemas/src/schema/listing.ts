@@ -95,7 +95,7 @@ tenantIndex(listingSchema, { tenantId: 1, slug: 1 }, { unique: true });
 /** All-kind browse, newest and popular. */
 tenantIndex(listingSchema, { tenantId: 1, state: 1, visibility: 1, publishedAt: -1, _id: -1 });
 tenantIndex(listingSchema, { tenantId: 1, state: 1, visibility: 1, 'stats.installs': -1, _id: -1 });
-/** Per-kind browse; category is a filter on these walks. */
+/** Per-kind browse, newest and popular. */
 tenantIndex(listingSchema, {
   tenantId: 1,
   state: 1,
@@ -112,6 +112,31 @@ tenantIndex(listingSchema, {
   'stats.installs': -1,
   _id: -1,
 });
+/** Category browse, newest and popular; omits uncategorized rows and filters kind residually. */
+tenantIndex(
+  listingSchema,
+  {
+    tenantId: 1,
+    state: 1,
+    visibility: 1,
+    'card.category': 1,
+    publishedAt: -1,
+    _id: -1,
+  },
+  { partialFilterExpression: { 'card.category': { $gt: '' } } },
+);
+tenantIndex(
+  listingSchema,
+  {
+    tenantId: 1,
+    state: 1,
+    visibility: 1,
+    'card.category': 1,
+    'stats.installs': -1,
+    _id: -1,
+  },
+  { partialFilterExpression: { 'card.category': { $gt: '' } } },
+);
 tenantIndex(
   listingSchema,
   { tenantId: 1, state: 1, promoted: 1, promotedRank: 1, _id: 1 },

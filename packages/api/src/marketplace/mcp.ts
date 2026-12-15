@@ -79,6 +79,15 @@ export interface ListingMCPDb {
     listingId: string,
     options?: { primary?: boolean },
   ) => Promise<ListingMCPServerRow | null>;
+  /** One projected read of marketplace-owned server ids, keyed by listing id. */
+  findMCPServerIdsByListingIds?: (
+    listingIds: ReadonlyArray<string>,
+  ) => Promise<Map<string, string>>;
+  /** The MCP server ids among `serverIds` that `principals` hold VIEW on. */
+  filterAccessibleMCPServerIds?: (
+    principals: ReadonlyArray<{ principalType: string; principalId?: string }>,
+    serverIds: ReadonlyArray<string>,
+  ) => Promise<Set<string>>;
   /** View entries other than single users (groups, roles, public): few per server. */
   findMCPServerSharedViewerEntries: (serverId: string) => Promise<OAuthAclSubject[]>;
   /** One page of viewer ids (direct or through a group in `entries`), ascending after `after`. */
@@ -278,6 +287,10 @@ export interface ListingMCP {
     requiresOAuth?: boolean;
     needsAuth?: boolean;
   } | null>;
+  /** One projected bulk lookup of server ids by listing id; performs no writes. */
+  serverIdsFor(listingIds: ReadonlyArray<string>): Promise<Map<string, string>>;
+  /** Server ids among `serverIds` that `userId` holds VIEW on (restricted to `serverIds`). */
+  accessibleServers?(userId: string, serverIds: ReadonlyArray<string>): Promise<Set<string>>;
   /** Whether this user still has to connect: the server asks for credentials they have not given. */
   needsAuth(listingId: string, userId: string): Promise<boolean>;
   /** Lets one installer use the server: a USER VIEW row only the marketplace writes. */
@@ -373,14 +386,22 @@ const lockLost = (): Error =>
   Object.assign(new Error('MCP server lock lost'), { code: ListingErrorCodes.SERVER_UNAVAILABLE });
 
 export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
-  /** `primary` reads that gate a write come from the primary, never a lagging secondary. */
-  async function find(listingId: string, primary = false) {
+  /**
+   * `primary` reads that gate a write come from the primary, never a lagging secondary.
+   * Pointer repair runs only when `repair` is supplied by the locked materialization path,
+   * never on read paths.
+   */
+  async function findRecord(
+    listingId: string,
+    options: { primary?: boolean; repair?: () => boolean } = {},
+  ) {
+    const primary = options.primary === true;
     const listing = await deps.db.getListing(listingId, primary ? { primary } : undefined);
     const server = listing?.materializedId
       ? await deps.db.findMCPServerByObjectId(listing.materializedId.toString())
       : /** A server created before its id was recorded on the listing is still the listing's. */
         await deps.db.findMCPServerByListingId(listingId, primary ? { primary } : undefined);
-    if (server && !listing?.materializedId) {
+    if (server && !listing?.materializedId && options.repair?.()) {
       await deps.db.setListingMaterialized(listingId, server._id.toString());
     }
     return server
@@ -392,11 +413,51 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
             (server.config as { requiresOAuth?: boolean } | undefined)?.requiresOAuth === true,
           /** Whether the materialized config asks the user for a key or a sign-in. */
           needsAuth: configNeedsAuth(server.config),
+          config: server.config as MCPOptions | undefined,
         }
       : null;
   }
 
-  const serverFor = (listingId: string) => find(listingId);
+  async function serverFor(listingId: string) {
+    const found = await findRecord(listingId);
+    if (!found) {
+      return null;
+    }
+    const { config: _config, ...summary } = found;
+    return summary;
+  }
+
+  async function serverIdsFor(listingIds: ReadonlyArray<string>): Promise<Map<string, string>> {
+    const unique = [...new Set(listingIds)];
+    if (unique.length === 0) {
+      return new Map();
+    }
+    if (deps.db.findMCPServerIdsByListingIds) {
+      return deps.db.findMCPServerIdsByListingIds(unique);
+    }
+    const found = await Promise.all(
+      unique.map(async (id) => [id, (await serverFor(id))?.id] as const),
+    );
+    return new Map(
+      found.filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+    );
+  }
+
+  const accessibleServers = deps.db.filterAccessibleMCPServerIds
+    ? async (userId: string, serverIds: ReadonlyArray<string>): Promise<Set<string>> => {
+        const unique = [...new Set(serverIds)];
+        if (unique.length === 0) {
+          return new Set();
+        }
+        const principals = (await deps.db.getUserPrincipals({ userId })).map(
+          ({ principalType, principalId }) => ({
+            principalType,
+            principalId: principalId == null ? undefined : String(principalId),
+          }),
+        );
+        return deps.db.filterAccessibleMCPServerIds!(principals, unique);
+      }
+    : undefined;
 
   const pageSize = deps.audiencePageSize ?? AUDIENCE_PAGE_SIZE;
 
@@ -580,7 +641,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     const config = version.payload as unknown as MCPOptions;
     const authorId = listing.ownerId.toString();
     const registry = deps.getRegistry();
-    const existing = await find(listingId, true);
+    const existing = await findRecord(listingId, { primary: true, repair: held });
     let parsed: ParsedServerConfig;
     let created: { serverName: string; id: string } | undefined;
     try {
@@ -725,6 +786,8 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
 
   const api: ListingMCP = {
     serverFor,
+    serverIdsFor,
+    ...(accessibleServers && { accessibleServers }),
 
     /** Both halves hold the listing's lock, so a repair never interleaves with an approval. */
     materialize: async (approved) => {
@@ -817,13 +880,11 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     },
 
     async needsAuth(listingId, userId) {
-      const server = await serverFor(listingId);
+      const server = await findRecord(listingId);
       if (!server?.needsAuth) {
         return false;
       }
-      const config = (await deps.db.findMCPServerByObjectId(server.id))?.config as
-        | MCPOptions
-        | undefined;
+      const config = server.config;
       if (!config) {
         return true;
       }
@@ -884,7 +945,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
           return;
         }
         const owner = listing.ownerId.toString();
-        const server = await find(listingId, true);
+        const server = await findRecord(listingId, { primary: true });
         let config: MCPOptions | undefined;
         let progress = readProgress(cursor);
         if (server) {

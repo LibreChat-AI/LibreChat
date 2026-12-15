@@ -272,6 +272,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
     readPrimary?: boolean,
+    limit?: number,
   ) => Promise<Types.ObjectId[]>;
   deleteAclEntriesForUser: (userId: string) => Promise<DeleteResult>;
   deleteAclEntries: (
@@ -654,34 +655,125 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     };
 
     if (limit !== undefined) {
-      /** `$match` refuses an empty `$or`; no principal reaches nothing. */
-      if (principalsQuery.length === 0) {
+      const cap = Math.max(0, limit);
+      const permSupersets = permissionBitSupersets(requiredPermBit);
+      /** No principal, zero cap, unrecognized bits, or empty candidate bound reaches nothing. */
+      if (
+        cap === 0 ||
+        principalsQuery.length === 0 ||
+        permSupersets.length === 0 ||
+        (resourceIds !== undefined && resourceIds.length === 0)
+      ) {
         return [];
       }
-      const read = (hinted: boolean) => {
-        const pipeline = AclEntry.aggregate<{ _id: Types.ObjectId }>([
-          { $match: filter },
-          { $group: { _id: '$resourceId' } },
-          { $sort: { _id: -1 } },
-          { $limit: Math.max(0, limit) },
-        ]);
-        if (hinted) {
-          pipeline.hint(PRINCIPAL_GRANT_INDEX);
-        }
-        if (readPrimary) {
-          pipeline.read('primary');
-        }
-        return pipeline.then((rows) => rows.map((row) => row._id));
+      const now = new Date();
+      const base = {
+        resourceType,
+        permBits: { $in: permSupersets },
+        $nor: [{ expiredAt: { $lte: now } }],
       };
-      /**
-       * Without the hint the planner reads every grant of the principal across resource types. A
-       * public clause has no principal id for that index to seek, so it runs unhinted, and a
-       * deployment whose index is not built yet falls back to the planner's choice.
-       */
-      if (principalsQuery.some((clause) => clause.principalId === undefined)) {
-        return read(false);
+      const streams = principalsQuery.map((clause) => ({
+        clause,
+        /** A public clause has no principal id for the principal-first index to seek. */
+        useHint: clause.principalId !== undefined,
+        buffer: [] as Types.ObjectId[],
+        pos: 0,
+        lastId: undefined as Types.ObjectId | undefined,
+        exhausted: false,
+      }));
+
+      const refill = async (stream: (typeof streams)[number], batchSize: number): Promise<void> => {
+        if (stream.exhausted) {
+          return;
+        }
+        let bound: Types.ObjectId[] | undefined;
+        if (resourceIds !== undefined) {
+          bound = stream.lastId
+            ? resourceIds.filter((id) => id.toString() < stream.lastId!.toString())
+            : resourceIds;
+        }
+        if (bound !== undefined && bound.length === 0) {
+          stream.exhausted = true;
+          stream.buffer = [];
+          stream.pos = 0;
+          return;
+        }
+        const queryFilter: Record<string, unknown> = {
+          ...stream.clause,
+          ...base,
+        };
+        if (bound !== undefined) {
+          queryFilter.resourceId = { $in: bound };
+        } else if (stream.lastId !== undefined) {
+          queryFilter.resourceId = { $lt: stream.lastId };
+        }
+        const run = (hinted: boolean) => {
+          const query = AclEntry.find(queryFilter, { _id: 0, resourceId: 1 })
+            .sort({ resourceId: -1 })
+            .limit(batchSize);
+          if (hinted) {
+            query.hint(PRINCIPAL_GRANT_INDEX);
+          }
+          if (readPrimary) {
+            query.read('primary');
+          }
+          return query.lean<Array<{ resourceId: Types.ObjectId }>>();
+        };
+        /** A deployment whose compound index is not built yet falls back to the planner's choice. */
+        const rows = stream.useHint
+          ? await run(true).catch(() => {
+              stream.useHint = false;
+              return run(false);
+            })
+          : await run(false);
+        stream.buffer = rows.map((row) => row.resourceId);
+        stream.pos = 0;
+        if (rows.length < batchSize) {
+          stream.exhausted = true;
+        }
+        if (rows.length > 0) {
+          stream.lastId = rows[rows.length - 1].resourceId;
+        }
+      };
+
+      await Promise.all(streams.map((stream) => refill(stream, cap)));
+
+      const result: Types.ObjectId[] = [];
+      while (result.length < cap) {
+        const empty = streams.filter(
+          (stream) => !stream.exhausted && stream.pos >= stream.buffer.length,
+        );
+        if (empty.length > 0) {
+          const remaining = cap - result.length;
+          const chunk = Math.min(cap, Math.max(remaining * 2, 64));
+          await Promise.all(empty.map((stream) => refill(stream, chunk)));
+        }
+        let maxId: Types.ObjectId | undefined;
+        let maxHex = '';
+        for (const stream of streams) {
+          if (stream.pos < stream.buffer.length) {
+            const candidate = stream.buffer[stream.pos];
+            const hex = candidate.toString();
+            if (!maxId || hex > maxHex) {
+              maxId = candidate;
+              maxHex = hex;
+            }
+          }
+        }
+        if (!maxId) {
+          break;
+        }
+        result.push(maxId);
+        for (const stream of streams) {
+          while (
+            stream.pos < stream.buffer.length &&
+            stream.buffer[stream.pos].toString() === maxHex
+          ) {
+            stream.pos += 1;
+          }
+        }
       }
-      return read(true).catch(() => read(false));
+      return result;
     }
 
     const query = AclEntry.find(filter);

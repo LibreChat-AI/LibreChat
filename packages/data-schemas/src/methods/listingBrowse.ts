@@ -206,7 +206,19 @@ const SORT_FIELD = {
 } as const;
 type WalkOrder = keyof typeof SORT_FIELD;
 
-function keyOf(order: WalkOrder, row: ListingRow): number {
+interface SortableRow {
+  _id: string | Types.ObjectId;
+  publishedAt?: Date;
+  updatedAt?: Date;
+  stats?: { installs?: number };
+}
+
+interface SearchCandidate extends SortableRow {
+  _id: Types.ObjectId;
+  card?: { name?: string; tags?: string[] };
+}
+
+function keyOf(order: WalkOrder, row: SortableRow): number {
   if (order === 'popular') {
     return row.stats?.installs ?? 0;
   }
@@ -215,7 +227,7 @@ function keyOf(order: WalkOrder, row: ListingRow): number {
 }
 
 /** Descending by key, then by `_id`: ObjectId hex strings of equal length compare bytewise. */
-function compareRows(order: WalkOrder, a: ListingRow, b: ListingRow): number {
+function compareRows(order: WalkOrder, a: SortableRow, b: SortableRow): number {
   const diff = keyOf(order, b) - keyOf(order, a);
   if (diff !== 0) {
     return diff;
@@ -316,6 +328,13 @@ export interface ListingBrowseMethods {
     options?: { maxVersions?: number },
   ) => Promise<ListingDetailResult>;
   getListingAuthors: (ownerIds: ReadonlyArray<string>) => Promise<Map<string, { name?: string }>>;
+  /** One projected read of marketplace-owned MCP server ids, keyed by listing id. */
+  findMCPServerIdsByListingIds: (listingIds: ReadonlyArray<string>) => Promise<Map<string, string>>;
+  /** The MCP server ids among `serverIds` that `principals` hold VIEW access on. */
+  filterAccessibleMCPServerIds: (
+    principals: ReadonlyArray<ListingPrincipal>,
+    serverIds: ReadonlyArray<string>,
+  ) => Promise<Set<string>>;
 }
 
 type VersionRow = NonNullable<ListingDetailRecord['version']>;
@@ -431,7 +450,110 @@ export function createListingBrowseMethods(
 
     const published = { state: 'published' as const, ...filters };
     const order: WalkOrder = sort === 'popular' ? 'popular' : 'newest';
-    const size = search ? (params.maxSearchCandidates ?? LISTING_SEARCH_CANDIDATES) : limit + 1;
+
+    if (search) {
+      const size = params.maxSearchCandidates ?? LISTING_SEARCH_CANDIDATES;
+      const sortField = SORT_FIELD[order];
+      const rankProjection = {
+        _id: 1,
+        'card.name': 1,
+        'card.tags': 1,
+        [sortField]: 1,
+      };
+      const rank = (filter: Record<string, unknown>) =>
+        Listing()
+          .find(filter, rankProjection)
+          .sort({ [sortField]: -1, _id: -1 })
+          .limit(size)
+          .lean<SearchCandidate[]>();
+      /** A search's newest-first window can cut an older exact match, so those are read beside it. */
+      const exact = buildSearchExactFilter(LISTING_SEARCH_TOKEN_FIELDS, search);
+      const exactFilters = exact ? { ...base, ...exact } : null;
+
+      const [rowsA, exactA, shared] = await Promise.all([
+        params.shared
+          ? Promise.resolve([] as SearchCandidate[])
+          : rank({ ...published, visibility: 'tenant' }),
+        !params.shared && exactFilters
+          ? rank({ state: 'published', ...exactFilters, visibility: 'tenant' })
+          : Promise.resolve([] as SearchCandidate[]),
+        viewableIds(principals, params.maxSharedIds ?? LISTING_SHARED_ID_CAP),
+      ]);
+      const rankB = (filter: Record<string, unknown>) =>
+        rank({
+          state: 'published',
+          ...filter,
+          _id: { $in: shared.ids },
+          ...(params.shared && { ownerId: { $ne: owner } }),
+        });
+      const [rowsB, exactB] =
+        shared.ids.length === 0
+          ? [[], []]
+          : await Promise.all([
+              rankB(filters),
+              exactFilters ? rankB(exactFilters) : Promise.resolve([] as SearchCandidate[]),
+            ]);
+
+      const pool = new Map<string, SearchCandidate>();
+      const fromB = new Set<string>();
+      for (const [rows, sharedBranch] of [
+        [rowsA, false],
+        [rowsB, true],
+        [exactA, false],
+        [exactB, true],
+      ] as const) {
+        for (const row of rows) {
+          const id = row._id.toString();
+          if (sharedBranch) {
+            fromB.add(id);
+          }
+          pool.set(id, row);
+        }
+      }
+
+      const scored = [...pool.values()]
+        .map((row) => ({
+          row,
+          score: scoreSearchMatch([row.card?.name, ...(row.card?.tags ?? [])], search),
+        }))
+        .sort((x, y) => y.score - x.score || compareRows(order, x.row, y.row));
+      const offset = cursor?.off ?? 0;
+      const page = scored.slice(offset, offset + limit);
+      const more = scored.length > offset + limit;
+      let items: ListingRow[] = [];
+      if (page.length > 0) {
+        const pageIds = page.map((entry) => entry.row._id);
+        const docs = await Listing()
+          .find({ _id: { $in: pageIds }, state: 'published' }, BROWSE_PROJECTION)
+          .lean<RawRow[]>();
+        const byId = new Map(docs.map((doc) => [doc._id.toString(), doc]));
+        items = pageIds.flatMap((id) => {
+          const key = id.toString();
+          const doc = byId.get(key);
+          if (!doc) {
+            return [];
+          }
+          /** Recheck live visibility on hydration so a listing demoted mid-search cannot leak. */
+          const visible = params.shared
+            ? doc.ownerId.toString() !== viewerId && fromB.has(key)
+            : doc.visibility === 'tenant' || fromB.has(key);
+          return visible ? [plain(doc)] : [];
+        });
+      }
+      return {
+        ok: true,
+        value: {
+          items,
+          nextCursor: more
+            ? encodeCursor({ v: CURSOR_VERSION, o: ordering, off: offset + limit })
+            : null,
+          /** A capped candidate walk may have left matches unscored, so the page says it is partial. */
+          truncated: shared.truncated || rowsA.length >= size || rowsB.length >= size,
+        },
+      };
+    }
+
+    const size = limit + 1;
     const branchA = (pos?: Position | null) =>
       params.shared
         ? Promise.resolve([] as ListingRow[])
@@ -444,38 +566,23 @@ export function createListingBrowseMethods(
     /** Taken before any read, so a count that rises while this page is read is caught next page. */
     const readAt = Date.now();
     const [rowsA, shared] = await Promise.all([
-      branchA(search ? null : cursor?.a),
+      branchA(cursor?.a),
       viewableIds(principals, params.maxSharedIds ?? LISTING_SHARED_ID_CAP),
     ]);
-    const branchB = (extra: Record<string, unknown>, filter: Record<string, unknown>) =>
+    const rowsB =
       shared.ids.length === 0
-        ? Promise.resolve([] as ListingRow[])
-        : runIds(
+        ? ([] as ListingRow[])
+        : await runIds(
             {
               state: 'published' as const,
-              ...filter,
+              ...filters,
               _id: { $in: shared.ids },
               ...(params.shared && { ownerId: { $ne: owner } }),
-              ...extra,
+              ...(cursor?.b && afterPosition(order, cursor.b)),
             },
             order,
             size,
           );
-    const rowsB = await branchB(
-      !search && cursor?.b ? afterPosition(order, cursor.b) : {},
-      filters,
-    );
-    /** A search's newest-first window can cut an older exact match, so those are read beside it. */
-    const exact = search ? buildSearchExactFilter(LISTING_SEARCH_TOKEN_FIELDS, search) : null;
-    const exactFilters = { ...base, ...exact };
-    const [exactA, exactB] = exact
-      ? await Promise.all([
-          params.shared
-            ? Promise.resolve([] as ListingRow[])
-            : run({ state: 'published', ...exactFilters, visibility: 'tenant' }, order, size),
-          branchB({}, exactFilters),
-        ])
-      : [[], []];
 
     const pool = new Map<string, ListingRow>();
     const fromA = new Set<string>();
@@ -483,37 +590,12 @@ export function createListingBrowseMethods(
     for (const [rows, mark] of [
       [rowsA, fromA],
       [rowsB, fromB],
-      [exactA, fromA],
-      [exactB, fromB],
     ] as const) {
       for (const row of rows) {
         const id = row._id.toString();
         mark.add(id);
         pool.set(id, row);
       }
-    }
-
-    if (search) {
-      const scored = [...pool.values()]
-        .map((row) => ({
-          row,
-          score: scoreSearchMatch([row.card.name, ...row.card.tags], search),
-        }))
-        .sort((x, y) => y.score - x.score || compareRows(order, x.row, y.row));
-      const offset = cursor?.off ?? 0;
-      const items = scored.slice(offset, offset + limit).map((entry) => entry.row);
-      const more = scored.length > offset + limit;
-      return {
-        ok: true,
-        value: {
-          items,
-          nextCursor: more
-            ? encodeCursor({ v: CURSOR_VERSION, o: ordering, off: offset + limit })
-            : null,
-          /** A capped candidate walk may have left matches unscored, so the page says it is partial. */
-          truncated: shared.truncated || rowsA.length >= size || rowsB.length >= size,
-        },
-      };
     }
 
     const caughtUp = new Set<string>();
@@ -723,5 +805,58 @@ export function createListingBrowseMethods(
     return new Map(users.map((user) => [user._id.toString(), { name: user.name }]));
   }
 
-  return { browseListings, getPromotedListings, getListingDetail, getListingAuthors };
+  /** One projected read of marketplace-owned MCP server ids, keyed by listing id. */
+  async function findMCPServerIdsByListingIds(
+    listingIds: ReadonlyArray<string>,
+  ): Promise<Map<string, string>> {
+    const unique = [...new Set(listingIds)].filter((id) => Types.ObjectId.isValid(id));
+    if (unique.length === 0) {
+      return new Map();
+    }
+    const MCPServer = mongoose.models.MCPServer as
+      | Model<{ _id: Types.ObjectId; listingId?: Types.ObjectId }>
+      | undefined;
+    if (!MCPServer) {
+      return new Map();
+    }
+    const rows = await MCPServer.find(
+      { listingId: { $in: unique.map((id) => new Types.ObjectId(id)) } },
+      { _id: 1, listingId: 1 },
+    ).lean<Array<{ _id: Types.ObjectId; listingId?: Types.ObjectId }>>();
+    const byListing = new Map<string, string>();
+    for (const row of rows) {
+      if (row.listingId) {
+        byListing.set(row.listingId.toString(), row._id.toString());
+      }
+    }
+    return byListing;
+  }
+
+  /** Restricts MCP server VIEW resolution to the candidate ids on the current page. */
+  async function filterAccessibleMCPServerIds(
+    principals: ReadonlyArray<ListingPrincipal>,
+    serverIds: ReadonlyArray<string>,
+  ): Promise<Set<string>> {
+    const aclPrincipals = toAcl([...principals]);
+    const unique = [...new Set(serverIds)].filter((id) => Types.ObjectId.isValid(id));
+    if (aclPrincipals.length === 0 || unique.length === 0) {
+      return new Set();
+    }
+    const found = await deps.findAccessibleResources(
+      aclPrincipals,
+      ResourceType.MCPSERVER,
+      PermissionBits.VIEW,
+      unique.map((id) => new Types.ObjectId(id)),
+    );
+    return new Set(found.map((id) => id.toString()));
+  }
+
+  return {
+    browseListings,
+    getPromotedListings,
+    getListingDetail,
+    getListingAuthors,
+    findMCPServerIdsByListingIds,
+    filterAccessibleMCPServerIds,
+  };
 }
