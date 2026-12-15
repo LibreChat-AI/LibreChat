@@ -110,6 +110,8 @@ export function useStoredChat({
         .find(({ conversationId }) => conversationId === id),
     [history.data, id],
   );
+  /** The row may still be on its way, and adds what the replies leave out. */
+  const listing = row == null && history.isFetching && history.failureCount === 0;
   const { data: conversation } = stored;
   const { data: messages } = replies;
   useEffect(() => {
@@ -123,11 +125,11 @@ export function useStoredChat({
       });
       return;
     }
-    if (!unread) {
+    if (!unread || listing) {
       return;
     }
     link.describe(id, { title: titleOf(row), target: messages && repliedTarget(messages, row) });
-  }, [link, id, conversation, unread, messages, row]);
+  }, [link, id, conversation, unread, listing, messages, row]);
   const titled = fresh && titleOf(conversation) !== null;
   useEffect(() => {
     if (titled) {

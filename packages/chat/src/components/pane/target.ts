@@ -78,12 +78,14 @@ export function storedTarget(
 
 /**
  * The target of a chat whose record cannot be had: what its latest reply ran against, else what its
- * history row names.
+ * history row names. A reply does not store the spec it ran through, so a row for the same target
+ * supplies it.
  */
 export function repliedTarget(
   messages: TMessage[],
   row?: Parameters<typeof storedTarget>[0],
 ): ChatTarget | null {
+  const listed = row ? storedTarget(row) : null;
   for (let index = messages.length - 1; index >= 0; index--) {
     const { isCreatedByUser, endpoint, model } = messages[index];
     if (isCreatedByUser || !endpoint || !model) {
@@ -91,8 +93,9 @@ export function repliedTarget(
     }
     const target = storedTarget({ endpoint, model, agent_id: model });
     if (target) {
-      return target;
+      const run = listed && { ...listed, spec: undefined };
+      return sameTarget(run, target) ? listed : target;
     }
   }
-  return row ? storedTarget(row) : null;
+  return listed;
 }
