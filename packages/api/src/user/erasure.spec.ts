@@ -12,6 +12,7 @@ import {
   createMethods,
   tenantStorage,
   createSkillDeletionPersistenceAdapter,
+  createConnections,
   createSubscriptions,
   logger,
 } from '@librechat/data-schemas';
@@ -177,6 +178,7 @@ function createDeps() {
     openCheckpointDeletion: jest.fn(async () => checkpointDeletion),
     deleteSharedLinks: deleteAllSharedLinksWithCleanup,
     deleteSubscriptions: createSubscriptions(mongoose).purge,
+    withdrawTokenConnections: createConnections(mongoose).withdrawAdded,
     deleteStoredFiles: jest.fn(async (files: ErasureFile[]) => {
       order.push('deleteStoredFiles');
       return { deletedFileIds: files.map((file) => file.file_id), failedFileIds: [] };
@@ -313,6 +315,53 @@ describe('eraseUserData', () => {
     expect(getFiles).toHaveBeenNthCalledWith(2, { user }, undefined, { _id: 1 }, 1, {
       includeTrashed: true,
     });
+  });
+
+  it('withdraws event connections made with the account token, and no others', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const otherId = new mongoose.Types.ObjectId();
+    const connections = createConnections(mongoose);
+    const add = (createdBy: string) =>
+      connections.token({
+        account: { id: '42', name: 'octocat' },
+        token: 'github_pat_example_token',
+        secret: 'a-webhook-secret-of-some-length',
+        createdBy,
+      });
+    const { own, others } = await tenantStorage.run({ tenantId: 'tenant-1' }, async () => {
+      await connections.bind({
+        provider: 'github',
+        installation: '7',
+        account: { id: '1', name: 'acme' },
+        createdBy: userId.toString(),
+      });
+      return { own: await add(userId.toString()), others: await add(otherId.toString()) };
+    });
+    if (!own.resourceId) throw new Error('The connection has no access entries to share');
+    await methods.grantPermission(
+      PrincipalType.USER,
+      otherId,
+      ResourceType.EVENT_CONNECTION,
+      own.resourceId,
+      1,
+      userId,
+    );
+    const { plain } = createDeps();
+    const erase = () => eraseAccountData({ userId: userId.toString() }, plain);
+
+    /** A later step fails: the connection stays withdrawn and the retry leaves it as it is. */
+    jest.spyOn(plain, 'deleteSchedulesByUser').mockRejectedValueOnce(new Error('unavailable'));
+    await expect(erase()).rejects.toThrow('unavailable');
+    expect(await count('AgentEventConnection', { id: own.id, status: 'suspended' })).toBe(1);
+    await erase();
+
+    await expect(connections.held(own.id)).resolves.toMatchObject({
+      connection: { removing: true, status: 'suspended' },
+      revision: 1,
+    });
+    await expect(connections.pending(10)).resolves.toEqual([own.id]);
+    expect(await count('AgentEventConnection', { id: others.id, status: 'active' })).toBe(1);
+    expect(await count('AgentEventConnection', { installation: '7', status: 'active' })).toBe(1);
   });
 
   it('keeps the transaction ledger when the operator retains it', async () => {
