@@ -1,8 +1,10 @@
+import { ResourceType } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type {
   UpdateArtifactInput,
   LeanArtifactVersion,
   LabelArtifactInput,
+  ArtifactAudience,
   IArtifactVersion,
   ArtifactLimits,
   ArtifactResult,
@@ -18,12 +20,15 @@ import { parseDescription, parseLabel, parseTitle } from './manifest';
 import { createExhibitPublishMethods } from './publish';
 import { createExhibitCollectMethods } from './collect';
 import { createExhibitServeMethods } from './serve';
+import { audienceOf } from './audience';
 
 export interface ExhibitMethods
   extends ExhibitReadMethods,
     ExhibitPublishMethods,
     ExhibitCollectMethods,
     ExhibitServeMethods {
+  /** How widely an artifact is shared. Takes the database id, which its grants are stored under. */
+  getArtifactAudience: (id: string) => Promise<ArtifactAudience>;
   updateArtifact: (input: UpdateArtifactInput) => Promise<ArtifactResult<LeanArtifact>>;
   /** Repeating a call changes nothing, so this needs no expected revision. */
   setArtifactArchived: (artifactId: string, archived: boolean) => Promise<LeanArtifact | null>;
@@ -38,6 +43,10 @@ export function createExhibitMethods(
   deps: ExhibitDeps,
 ): ExhibitMethods {
   const reads = createExhibitReadMethods(mongoose);
+
+  async function getArtifactAudience(id: string): Promise<ArtifactAudience> {
+    return audienceOf(await deps.findEntriesByResource(ResourceType.ARTIFACT, id));
+  }
 
   async function updateArtifact(input: UpdateArtifactInput): Promise<ArtifactResult<LeanArtifact>> {
     const { artifactId, expectedRevision } = input;
@@ -121,6 +130,7 @@ export function createExhibitMethods(
     ...createExhibitCollectMethods(mongoose, deps),
     ...createExhibitServeMethods(reads),
     updateArtifact,
+    getArtifactAudience,
     setArtifactArchived,
     labelArtifactVersion,
   };

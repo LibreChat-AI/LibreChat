@@ -1,8 +1,6 @@
 import { PermissionBits, PrincipalType } from 'librechat-data-provider';
-import type { IAclEntry } from '@librechat/data-schemas';
-
-/** Who can see an artifact, as the widest kind of grant on it. Names and numbers stay out of it. */
-export type ArtifactAudience = 'owner' | 'users' | 'groups' | 'everyone';
+import type { ArtifactAudience } from '~/types/exhibit';
+import type { IAclEntry } from '~/types';
 
 type Grant = Pick<IAclEntry, 'principalType' | 'principalId' | 'permBits' | 'expiredAt'>;
 

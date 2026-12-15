@@ -8,6 +8,9 @@ import type { Types } from 'mongoose';
  */
 export type ArtifactKind = 'html' | 'react' | 'document' | 'diagram';
 
+/** Who can see an artifact, as the widest kind of grant on it. Names and numbers stay out of it. */
+export type ArtifactAudience = 'owner' | 'users' | 'groups' | 'everyone';
+
 export interface IArtifact {
   /** Public id. Version and blob rows reference it so they can be read in parallel with the row. */
   artifactId: string;
@@ -248,8 +251,8 @@ export interface ListArtifactsParams {
   archived?: boolean;
   /** Part of the title, in any case. */
   query?: string;
-  /** Public ids to choose from. Narrows `accessibleIds` and never adds to it. */
-  artifactIds?: string[];
+  /** Only artifacts with a version that was made in this conversation and became live. */
+  conversationId?: string;
   limit?: number;
   cursor?: string | null;
 }
