@@ -583,6 +583,7 @@ describe('GPT-6 and Gemini 4 context defaults', () => {
     ['gemini-4-carbon', EModelEndpoint.google, 1048576],
     ['gemini-4-neon', EModelEndpoint.google, 1048576],
     ['models/gemini-4-carbon', EModelEndpoint.google, 1048576],
+    ['gemini-4-carbon-cyber-permissive', EModelEndpoint.google, 1048576],
     ['gemini-4-neon-2026-11-01', EModelEndpoint.google, 1048576],
     ['google/gemini-4-neon', EModelEndpoint.custom, 1048576],
     ['gemini-4', EModelEndpoint.agents, 1048576],

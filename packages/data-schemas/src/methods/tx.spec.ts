@@ -1915,6 +1915,26 @@ describe('Google Model Tests', () => {
     }
   });
 
+  /** https://aistudio.google.com/docs/pricing#gemini-4-carbon (the cyber variant: Google Cloud pricing) */
+  it('should apply the Gemini 4 Carbon rates at every prompt size', () => {
+    const endpoint = EModelEndpoint.google;
+    for (const model of [
+      'gemini-4-carbon',
+      'models/gemini-4-carbon',
+      'gemini-4-carbon-cyber-permissive',
+    ]) {
+      expect(getValueKey(model, endpoint)).toBe('gemini-4-carbon');
+      for (const inputTokenCount of [1000, 900000]) {
+        expect(getMultiplier({ model, endpoint, inputTokenCount, tokenType: 'prompt' })).toBe(4);
+        expect(getMultiplier({ model, endpoint, inputTokenCount, tokenType: 'completion' })).toBe(
+          20,
+        );
+      }
+      expect(getCacheMultiplier({ model, cacheType: 'write' })).toBe(4);
+      expect(getCacheMultiplier({ model, cacheType: 'read' })).toBe(0.2);
+    }
+  });
+
   it('should not apply a long-context premium tier to Gemini 4 Neon', () => {
     expect(getPremiumRate('gemini-4-neon', 'prompt', 900000)).toBeNull();
   });
