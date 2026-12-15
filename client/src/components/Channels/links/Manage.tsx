@@ -27,7 +27,6 @@ import {
 } from './queries';
 import { ErrorCard } from '~/components/ui';
 import ProviderIcon from './ProviderIcon';
-import LinkAccount from './LinkAccount';
 import { useLocalize } from '~/hooks';
 import Loading from '../Loading';
 import Row from './Row';
@@ -380,7 +379,6 @@ export default function Manage({
               {localize('com_ui_load_more')}
             </Button>
           )}
-          <LinkAccount provider={provider} />
           {children}
         </div>
         {error != null && <Alert variant="error">{localize(failureLabel(error))}</Alert>}

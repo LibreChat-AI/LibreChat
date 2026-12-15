@@ -31,6 +31,7 @@ import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import { useLinksSummary } from '~/components/Channels/links/queries';
 import DiscordSettings from '~/components/Channels/discord/Settings';
+import LinkAccount from '~/components/Channels/links/LinkAccount';
 import Providers from '~/components/Channels/links/Providers';
 import { ProviderIcon } from '~/components/Events/Provider';
 import Workspaces from '~/components/Channels/Workspaces';
@@ -227,8 +228,18 @@ export default function Integrations() {
       key={principalKey}
       principalKey={principalKey}
       summary={links}
-      slack={showSlack && <Workspaces showLink={false} />}
-      discord={showDiscord && <DiscordSettings showLink={false} />}
+      slack={
+        <>
+          {slackFirst?.configured && <LinkAccount provider="slack" />}
+          {showSlack && <Workspaces showLink={false} />}
+        </>
+      }
+      discord={
+        <>
+          {discordEnabled && <LinkAccount provider="discord" />}
+          {showDiscord && <DiscordSettings showLink={false} />}
+        </>
+      }
     />
   );
   if (hasSlackLinks || hasDiscordLinks) {
