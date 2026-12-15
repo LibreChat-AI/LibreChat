@@ -193,6 +193,22 @@ describe('createArtifact', () => {
 });
 
 describe('publishArtifact', () => {
+  it('records how a version came about', async () => {
+    const { artifact, version } = await create();
+    expect(version).not.toHaveProperty('origin');
+    const origin = {
+      by: 'model' as const,
+      model: 'some-model',
+      conversationId: 'chat',
+      messageId: 'message',
+      toolCallId: 'call',
+      reason: 'Fix the totals',
+    };
+    unwrap(await publish(artifact.artifactId, 1, 'two', { origin }));
+    const stored = await methods.getArtifactSnapshot(artifact.artifactId, 2);
+    expect(stored?.version.origin).toEqual(origin);
+  });
+
   it('carries unchanged files over and keeps the previous version readable', async () => {
     const { artifact } = await create();
     const second = unwrap(
@@ -822,6 +838,68 @@ describe('lists', () => {
     expect(await titles({ accessibleIds: [] })).toEqual([]);
   });
 
+  it('finds a part of a title in any case and takes no pattern from it', async () => {
+    const rows = [];
+    for (const title of ['Sales Report', 'report (draft)', 'Garden']) {
+      rows.push((await create(title, title)).artifact);
+    }
+    const accessibleIds = rows.map((row) => row._id);
+    const find = async (query: string, ids = accessibleIds) =>
+      (await methods.listArtifacts({ accessibleIds: ids, query })).artifacts.map((r) => r.title);
+    expect(await find(' REPORT ')).toEqual(['report (draft)', 'Sales Report']);
+    expect(await find('(draft)')).toEqual(['report (draft)']);
+    expect(await find('.*')).toEqual([]);
+    expect(await find('  ')).toHaveLength(3);
+    expect(await find('report', [rows[0]._id])).toEqual(['Sales Report']);
+  });
+
+  it('narrows to given artifacts and never beyond the accessible ones', async () => {
+    const mine = (await create('a', 'mine')).artifact;
+    const foreign = (await create('b', 'foreign')).artifact;
+    const find = async (artifactIds: string[], cursor?: string) =>
+      (
+        await methods.listArtifacts({ accessibleIds: [mine._id], artifactIds, cursor })
+      ).artifacts.map((row) => row.title);
+    expect(await find([mine.artifactId, foreign.artifactId])).toEqual(['mine']);
+    expect(await find([foreign.artifactId])).toEqual([]);
+    expect(await find([])).toEqual([]);
+  });
+
+  it('lists the artifacts a conversation worked on, the latest first', async () => {
+    const [first, second, elsewhere] = [await create('a'), await create('b'), await create('c')];
+    const from = (conversationId: string) => ({ origin: { by: 'model' as const, conversationId } });
+    unwrap(await publish(second.artifact.artifactId, 1, 'x', from('chat')));
+    unwrap(await publish(first.artifact.artifactId, 1, 'x', from('chat')));
+    unwrap(await publish(second.artifact.artifactId, 2, 'y', from('chat')));
+    unwrap(await publish(elsewhere.artifact.artifactId, 1, 'x', from('other')));
+    /** Versions written within one millisecond have no order of their own. */
+    const time = (artifactId: string, number: number, at: number) =>
+      ArtifactVersion.collection.updateOne(
+        { artifactId, number },
+        { $set: { createdAt: new Date(at) } },
+      );
+    await time(second.artifact.artifactId, 2, 1_000);
+    await time(first.artifact.artifactId, 2, 2_000);
+    await time(second.artifact.artifactId, 3, 3_000);
+    expect(await methods.listConversationArtifactIds('chat')).toEqual([
+      second.artifact.artifactId,
+      first.artifact.artifactId,
+    ]);
+    expect(await methods.listConversationArtifactIds('none')).toEqual([]);
+  });
+
+  it('reads several contents in one query, and only of the artifact asked for', async () => {
+    const { artifact, version } = await create();
+    const foreign = (await create('secret')).version.files[0].blobId;
+    const ids = version.files.map((file) => file.blobId);
+    const exec = jest.spyOn(mongoose.Query.prototype, 'exec');
+    const rows = await methods.getArtifactBlobs(artifact.artifactId, [...ids, foreign]);
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(rows.map((row) => row.content).sort()).toEqual(['one', '{}']);
+    expect(await methods.getArtifactBlobs(artifact.artifactId, [])).toEqual([]);
+    expect(exec).toHaveBeenCalledTimes(1);
+  });
+
   it('pages through versions without their file lists', async () => {
     const { artifact } = await create();
     for (let n = 1; n < 4; n++) {
@@ -840,6 +918,19 @@ describe('lists', () => {
 describe('tenant isolation', () => {
   const as = <T>(tenantId: string, run: () => Promise<T>): Promise<T> =>
     tenantStorage.run({ tenantId }, run);
+
+  it('keeps conversations and contents of tenants apart', async () => {
+    const { artifact, version } = await as('a', () => create());
+    const origin = { by: 'model' as const, conversationId: 'chat' };
+    unwrap(await as('a', () => publish(artifact.artifactId, 1, 'two', { origin })));
+    const ids = version.files.map((file) => file.blobId);
+    const list = () => methods.listConversationArtifactIds('chat');
+    expect(await as('a', list)).toEqual([artifact.artifactId]);
+    expect(await as('b', list)).toEqual([]);
+    const read = () => methods.getArtifactBlobs(artifact.artifactId, ids);
+    expect(await as('a', read)).toHaveLength(2);
+    expect(await as('b', read)).toEqual([]);
+  });
 
   it('keeps every read and write inside the tenant', async () => {
     const { artifact, version } = await as('a', () => create());

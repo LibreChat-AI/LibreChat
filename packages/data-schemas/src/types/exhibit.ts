@@ -37,6 +37,21 @@ export interface IArtifactFile {
   blobId: Types.ObjectId;
 }
 
+/**
+ * How a version came about. `createdBy` is the person either way. The ids lead into a private
+ * chat, so only that person may see them, not everyone who can see the artifact.
+ */
+export interface ArtifactOrigin {
+  by: 'model' | 'person';
+  model?: string;
+  agentId?: string;
+  conversationId?: string;
+  messageId?: string;
+  toolCallId?: string;
+  /** Why the model made this version, in its own words. */
+  reason?: string;
+}
+
 export interface IArtifactVersion {
   artifactId: string;
   /** Unique per artifact and increasing, with gaps where a writer lost a race. */
@@ -53,6 +68,7 @@ export interface IArtifactVersion {
   createdBy: { user: Types.ObjectId };
   /** The call that made this version, and the version that was live when it started. */
   call?: { key: string; base: number };
+  origin?: ArtifactOrigin;
   tenantId?: string;
   createdAt: Date;
 }
@@ -188,6 +204,7 @@ export interface CreateArtifactInput {
    * what the first one made, or finishes it. The key decides the artifact's id.
    */
   callKey?: string;
+  origin?: ArtifactOrigin;
 }
 
 export interface PublishArtifactInput {
@@ -205,6 +222,7 @@ export interface PublishArtifactInput {
   title?: string;
   /** See `CreateArtifactInput`. */
   callKey?: string;
+  origin?: ArtifactOrigin;
 }
 
 export interface UpdateArtifactInput {
@@ -228,6 +246,10 @@ export interface ListArtifactsParams {
   author?: string | Types.ObjectId;
   excludeAuthor?: string | Types.ObjectId;
   archived?: boolean;
+  /** Part of the title, in any case. */
+  query?: string;
+  /** Public ids to choose from. Narrows `accessibleIds` and never adds to it. */
+  artifactIds?: string[];
   limit?: number;
   cursor?: string | null;
 }

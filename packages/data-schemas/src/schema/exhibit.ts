@@ -1,5 +1,6 @@
 import { Schema } from 'mongoose';
 import type {
+  ArtifactOrigin,
   IArtifactVersion,
   ArtifactStorage,
   IArtifactBlob,
@@ -10,6 +11,7 @@ import type {
 export const ARTIFACT_TITLE_MAX_LENGTH = 200;
 export const ARTIFACT_DESCRIPTION_MAX_LENGTH = 2000;
 export const ARTIFACT_LABEL_MAX_LENGTH = 100;
+export const ARTIFACT_REASON_MAX_LENGTH = 200;
 
 export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
   {
@@ -43,6 +45,19 @@ const artifactFileSchema: Schema<IArtifactFile> = new Schema<IArtifactFile>(
   { _id: false },
 );
 
+const artifactOriginSchema: Schema<ArtifactOrigin> = new Schema<ArtifactOrigin>(
+  {
+    by: { type: String, enum: ['model', 'person'], required: true },
+    model: { type: String },
+    agentId: { type: String },
+    conversationId: { type: String },
+    messageId: { type: String },
+    toolCallId: { type: String },
+    reason: { type: String, maxlength: ARTIFACT_REASON_MAX_LENGTH },
+  },
+  { _id: false },
+);
+
 export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtifactVersion>(
   {
     artifactId: { type: String, required: true },
@@ -62,6 +77,7 @@ export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtif
         { _id: false },
       ),
     },
+    origin: { type: artifactOriginSchema },
     tenantId: { type: String },
   },
   { timestamps: { createdAt: true, updatedAt: false } },
@@ -74,6 +90,11 @@ artifactVersionSchema.index({ artifactId: 1, published: 1, number: 1, tenantId: 
 artifactVersionSchema.index(
   { artifactId: 1, 'call.key': 1, tenantId: 1 },
   { unique: true, partialFilterExpression: { 'call.key': { $exists: true } } },
+);
+/** The artifacts a conversation has worked on. */
+artifactVersionSchema.index(
+  { 'origin.conversationId': 1, tenantId: 1, createdAt: -1 },
+  { partialFilterExpression: { 'origin.conversationId': { $exists: true } } },
 );
 /** The collector's reference check. */
 artifactVersionSchema.index({ 'files.blobId': 1 });

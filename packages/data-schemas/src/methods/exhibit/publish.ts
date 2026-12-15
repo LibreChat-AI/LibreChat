@@ -4,6 +4,7 @@ import type { Model, QueryFilter, Types } from 'mongoose';
 import type {
   ReserveArtifactObject,
   ArtifactContent,
+  ArtifactOrigin,
   PublishArtifactInput,
   ArtifactPublication,
   CreateArtifactInput,
@@ -61,6 +62,7 @@ interface Draft {
   /** Set when files are carried over from a version other than the live one. */
   restoredFrom?: number;
   callKey?: string;
+  origin?: ArtifactOrigin;
   reserve?: ReserveArtifactObject;
 }
 
@@ -447,7 +449,7 @@ export function createExhibitPublishMethods(
     draft: Draft,
     limits: ArtifactLimits,
   ): Promise<ArtifactResult<ArtifactPublication>> {
-    const { artifact, manifest, user, label, callKey } = draft;
+    const { artifact, manifest, user, label, callKey, origin } = draft;
     const { artifactId, currentVersion: base } = artifact;
     const number = await reserveNumber(artifact);
     if (number === null) {
@@ -486,6 +488,7 @@ export function createExhibitPublishMethods(
           createdBy: { user },
           ...(label !== undefined && { label }),
           ...(callKey !== undefined && { call: { key: callKey, base } }),
+          ...(origin && { origin }),
         }),
         flagPublished(artifactId, base),
       ]);
@@ -517,7 +520,7 @@ export function createExhibitPublishMethods(
     limits: ArtifactLimits,
     reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactPublication>> {
-    const { author, kind, files, entry, callKey } = input;
+    const { author, kind, files, entry, callKey, origin } = input;
     const title = parseTitle(input.title);
     if (!title.ok) {
       return title;
@@ -541,7 +544,10 @@ export function createExhibitPublishMethods(
       ...(description.value && { description: description.value }),
     };
     const write = (artifact: LeanArtifact) =>
-      commit({ artifact, manifest: manifest.value, user: author, reserve, callKey }, limits);
+      commit(
+        { artifact, manifest: manifest.value, user: author, reserve, callKey, origin },
+        limits,
+      );
 
     if (callKey === undefined) {
       const created = await Artifact.create(fields);
@@ -609,7 +615,7 @@ export function createExhibitPublishMethods(
     reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactPublication>> {
     const { artifactId, baseVersion, from = baseVersion, user, files, remove, entry } = input;
-    const { callKey } = input;
+    const { callKey, origin } = input;
     const title = input.title === undefined ? undefined : parseTitle(input.title);
     if (title && !title.ok) {
       return title;
@@ -662,6 +668,7 @@ export function createExhibitPublishMethods(
         title: title?.value,
         restoredFrom: from === baseVersion ? undefined : from,
         callKey,
+        origin,
       },
       limits,
     );

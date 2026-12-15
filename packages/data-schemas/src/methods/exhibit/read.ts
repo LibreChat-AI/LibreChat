@@ -13,10 +13,12 @@ import type {
   IArtifact,
 } from '~/types/exhibit';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { escapeRegExp } from '~/utils/string';
 
 const DEFAULT_PAGE_SIZE = 25;
 const MAX_PAGE_SIZE = 100;
 const SNAPSHOT_ATTEMPTS = 3;
+const MAX_CONVERSATION_ARTIFACTS = 100;
 
 /** Rows a reader may see: the first version is live and deletion has not started. */
 export const visibleArtifact: QueryFilter<IArtifact> = {
@@ -82,6 +84,13 @@ export interface ExhibitReadMethods {
   /** An artifact with its live version, or with version `number`, which costs one round trip less. */
   getArtifactSnapshot: (artifactId: string, number?: number) => Promise<ArtifactSnapshot | null>;
   getArtifactBlob: (artifactId: string, blobId: Types.ObjectId) => Promise<LeanArtifactBlob | null>;
+  /** Contents of one artifact in one query, in any order. An id that is missing is left out. */
+  getArtifactBlobs: (artifactId: string, blobIds: Types.ObjectId[]) => Promise<LeanArtifactBlob[]>;
+  /**
+   * Public ids of the artifacts with a version made in this conversation, latest first, at most
+   * 100. Grants are not looked at: pass the ids to `listArtifacts`.
+   */
+  listConversationArtifactIds: (conversationId: string) => Promise<string[]>;
   listArtifacts: (params: ListArtifactsParams) => Promise<ListArtifactsResult>;
   /** Artifacts this user created, archived ones included, whoever owns them now. */
   countArtifacts: (author: string) => Promise<number>;
@@ -168,9 +177,33 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
     return ArtifactBlob.findOne({ _id: blobId, artifactId }).lean<LeanArtifactBlob>();
   }
 
+  async function getArtifactBlobs(
+    artifactId: string,
+    blobIds: Types.ObjectId[],
+  ): Promise<LeanArtifactBlob[]> {
+    if (blobIds.length === 0) {
+      return [];
+    }
+    const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
+    return ArtifactBlob.find({ _id: { $in: blobIds }, artifactId }).lean<LeanArtifactBlob[]>();
+  }
+
+  async function listConversationArtifactIds(conversationId: string): Promise<string[]> {
+    const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+    const rows = await ArtifactVersion.aggregate<{ _id: string }>([
+      { $match: { 'origin.conversationId': conversationId } },
+      { $group: { _id: '$artifactId', latest: { $max: '$createdAt' } } },
+      { $sort: { latest: -1, _id: 1 } },
+      { $limit: MAX_CONVERSATION_ARTIFACTS },
+      { $project: { _id: 1 } },
+    ]);
+    return rows.map((row) => row._id);
+  }
+
   async function listArtifacts(params: ListArtifactsParams): Promise<ListArtifactsResult> {
-    const { accessibleIds, author, excludeAuthor, archived = false } = params;
-    if (accessibleIds.length === 0) {
+    const { accessibleIds, author, excludeAuthor, archived = false, artifactIds } = params;
+    const query = params.query?.trim();
+    if (accessibleIds.length === 0 || artifactIds?.length === 0) {
       return { artifacts: [], nextCursor: null };
     }
     const limit = pageSize(params.limit);
@@ -178,6 +211,8 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
       ...visibleArtifact,
       _id: { $in: accessibleIds },
       archivedAt: { $exists: archived },
+      ...(artifactIds && { artifactId: { $in: artifactIds } }),
+      ...(query && { title: { $regex: escapeRegExp(query), $options: 'i' } }),
       ...((author || excludeAuthor) && {
         author: { ...(author && { $eq: author }), ...(excludeAuthor && { $ne: excludeAuthor }) },
       }),
@@ -234,6 +269,8 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
     listArtifacts,
     countArtifacts,
     getArtifactBlob,
+    getArtifactBlobs,
+    listConversationArtifactIds,
     getArtifactVersion,
     getArtifactSnapshot,
     listArtifactVersions,
