@@ -26,7 +26,10 @@ export const BLOB_RETRY_MS: number = 60 * 60 * 1000;
 /** Longer than any writer runs, so a publish in progress when deletion started has ended. */
 export const PURGE_DELAY_MS: number = 35 * 60 * 1000;
 
-export type ExhibitDeps = Pick<AclEntryMethods, 'deleteAclEntries' | 'getSoleOwnedResourceIds'>;
+export type ExhibitDeps = Pick<
+  AclEntryMethods,
+  'deleteAclEntries' | 'findEntriesByResource' | 'getSoleOwnedResourceIds'
+>;
 
 export interface ExhibitCollectMethods {
   /**

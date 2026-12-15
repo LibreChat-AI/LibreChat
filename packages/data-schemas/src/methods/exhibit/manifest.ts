@@ -6,12 +6,14 @@ import type {
   IArtifactVersion,
   ArtifactLimits,
   ArtifactResult,
+  ArtifactOrigin,
   IArtifactFile,
   ArtifactKind,
 } from '~/types/exhibit';
 import {
   ARTIFACT_LABEL_MAX_LENGTH,
   ARTIFACT_TITLE_MAX_LENGTH,
+  ARTIFACT_REASON_MAX_LENGTH,
   ARTIFACT_DESCRIPTION_MAX_LENGTH,
 } from '~/schema/exhibit';
 
@@ -66,6 +68,21 @@ export function parseLabel(label: string): InputResult<string> {
     return fail('invalid_label');
   }
   return { ok: true, value };
+}
+
+/** A blank reason counts as none. */
+export function parseOrigin(
+  origin: ArtifactOrigin | undefined,
+): InputResult<ArtifactOrigin | undefined> {
+  if (origin?.reason === undefined) {
+    return { ok: true, value: origin };
+  }
+  const { reason: text, ...rest } = origin;
+  const reason = text.trim();
+  if (reason.length > ARTIFACT_REASON_MAX_LENGTH) {
+    return fail('invalid_reason');
+  }
+  return { ok: true, value: reason ? { ...rest, reason } : rest };
 }
 
 /** Paths that differ only by case or Unicode form would collide once written to some disks. */

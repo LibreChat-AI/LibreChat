@@ -4,6 +4,7 @@ import type { Model, QueryFilter, Types } from 'mongoose';
 import type {
   ReserveArtifactObject,
   ArtifactContent,
+  ArtifactOrigin,
   PublishArtifactInput,
   ArtifactPublication,
   CreateArtifactInput,
@@ -25,6 +26,7 @@ import {
   parseDescription,
   buildManifest,
   parseLabel,
+  parseOrigin,
   parseTitle,
 } from './manifest';
 import { countLabelled, isVersionPublished } from './read';
@@ -61,6 +63,7 @@ interface Draft {
   /** Set when files are carried over from a version other than the live one. */
   restoredFrom?: number;
   callKey?: string;
+  origin?: ArtifactOrigin;
   reserve?: ReserveArtifactObject;
 }
 
@@ -447,7 +450,7 @@ export function createExhibitPublishMethods(
     draft: Draft,
     limits: ArtifactLimits,
   ): Promise<ArtifactResult<ArtifactPublication>> {
-    const { artifact, manifest, user, label, callKey } = draft;
+    const { artifact, manifest, user, label, callKey, origin } = draft;
     const { artifactId, currentVersion: base } = artifact;
     const number = await reserveNumber(artifact);
     if (number === null) {
@@ -486,6 +489,7 @@ export function createExhibitPublishMethods(
           createdBy: { user },
           ...(label !== undefined && { label }),
           ...(callKey !== undefined && { call: { key: callKey, base } }),
+          ...(origin && { origin }),
         }),
         flagPublished(artifactId, base),
       ]);
@@ -526,6 +530,10 @@ export function createExhibitPublishMethods(
     if (!description.ok) {
       return description;
     }
+    const origin = parseOrigin(input.origin);
+    if (!origin.ok) {
+      return origin;
+    }
     const manifest = buildManifest({ kind, files, entry, limits: withStorage(limits, reserve) });
     if (!manifest.ok) {
       return manifest;
@@ -541,7 +549,17 @@ export function createExhibitPublishMethods(
       ...(description.value && { description: description.value }),
     };
     const write = (artifact: LeanArtifact) =>
-      commit({ artifact, manifest: manifest.value, user: author, reserve, callKey }, limits);
+      commit(
+        {
+          artifact,
+          manifest: manifest.value,
+          user: author,
+          reserve,
+          callKey,
+          origin: origin.value,
+        },
+        limits,
+      );
 
     if (callKey === undefined) {
       const created = await Artifact.create(fields);
@@ -618,6 +636,10 @@ export function createExhibitPublishMethods(
     if (label && !label.ok) {
       return label;
     }
+    const origin = parseOrigin(input.origin);
+    if (!origin.ok) {
+      return origin;
+    }
 
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
     const [artifact, source, labelled, first] = await Promise.all([
@@ -662,6 +684,7 @@ export function createExhibitPublishMethods(
         title: title?.value,
         restoredFrom: from === baseVersion ? undefined : from,
         callKey,
+        origin: origin.value,
       },
       limits,
     );
