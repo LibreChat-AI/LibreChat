@@ -128,11 +128,12 @@ export interface IncompleteJob extends ListingJobView {
   listing: { id: string; kind: ListingKind; slug: string; card: TListingCard } | null;
 }
 
-/** A claimed takedown job, with plain ids, as the runner works on it. */
+/** A claimed job, with plain ids, as the runner works on it. */
 export interface ListingJobRecord {
   id: string;
   tenantId?: string;
   listingId: string;
+  type: 'takedown' | 'materialize';
   disableCopies: boolean;
   reason?: string;
   cursors: Record<string, string>;
@@ -209,6 +210,8 @@ export interface ListingModerationMethods {
     limit: number;
     after?: string | null;
   }): Promise<{ items: IncompleteJob[]; next: string | null }>;
+  /** Queues the activation of an MCP listing's latest approved config; one job per listing. */
+  enqueueListingMaterialize(id: Id): Promise<void>;
   claimListingJob(owner: string, leaseMs: number): Promise<ListingJobRecord | null>;
   saveListingJobCursor(params: {
     jobId: Id;
@@ -1105,11 +1108,11 @@ export function createListingModerationMethods(
       return [];
     }
     const rows = await Job()
-      .find({ listingId }, { leaseOwner: 0 })
+      .find({ listingId, type: 'takedown' }, { leaseOwner: 0 })
       .sort({ createdAt: -1 })
       .lean<IListingJobDocument[]>();
     return rows.map((row) => ({
-      type: row.type,
+      type: 'takedown',
       state: row.state,
       disableCopies: row.disableCopies === true,
       steps: row.steps ?? [],
@@ -1133,6 +1136,7 @@ export function createListingModerationMethods(
       .find(
         {
           state: { $in: ['pending', 'running', 'failed'] },
+          type: 'takedown',
           ...(afterId ? { _id: { $lt: afterId } } : {}),
         },
         { leaseOwner: 0 },
@@ -1149,7 +1153,7 @@ export function createListingModerationMethods(
       const listing = byId.get(row.listingId.toString());
       return {
         id: row._id.toString(),
-        type: row.type,
+        type: 'takedown' as const,
         state: row.state,
         disableCopies: row.disableCopies === true,
         steps: row.steps ?? [],
@@ -1168,6 +1172,43 @@ export function createListingModerationMethods(
     });
     const last = page[page.length - 1];
     return { items, next: rows.length > params.limit && last ? last._id.toString() : null };
+  }
+
+  /**
+   * A job already running is marked to run again when it finishes, so an approval landing during
+   * its attempt is still applied; otherwise the job is (re)queued with fresh attempts.
+   */
+  async function enqueueListingMaterialize(id: Id): Promise<void> {
+    const listingId = toId(id);
+    if (!listingId) {
+      return;
+    }
+    for (let attempt = 0; attempt < TAKEDOWN_WRITE_ATTEMPTS; attempt++) {
+      const running = await Job().updateOne(
+        { listingId, type: 'materialize', state: 'running' },
+        { $set: { rerun: true } },
+      );
+      if (running.matchedCount > 0) {
+        return;
+      }
+      try {
+        await Job().updateOne(
+          { listingId, type: 'materialize', state: { $ne: 'running' } },
+          {
+            $set: { state: 'pending', attempts: 0, nextAttemptAt: new Date() },
+            $unset: { leaseUntil: '', leaseOwner: '', lastError: '', rerun: '' },
+            $setOnInsert: { listingId, type: 'materialize' },
+          },
+          { upsert: true },
+        );
+        return;
+      } catch (error) {
+        /** A worker claimed the job between the two writes: mark that run instead. */
+        if ((error as { code?: number })?.code !== 11000) {
+          throw error;
+        }
+      }
+    }
   }
 
   /**
@@ -1201,6 +1242,7 @@ export function createListingModerationMethods(
           id: job._id.toString(),
           tenantId: job.tenantId,
           listingId: job.listingId.toString(),
+          type: job.type,
           disableCopies: job.disableCopies === true,
           reason: job.reason,
           cursors: job.cursors ?? {},
@@ -1345,6 +1387,7 @@ export function createListingModerationMethods(
     reportListing,
     hideListing,
     takedownListing,
+    enqueueListingMaterialize,
     getListingJobs,
     listIncompleteJobs,
     claimListingJob,

@@ -1334,7 +1334,8 @@ export const getListingReviews = (id: string): Promise<mod.TListingReview[]> =>
 export const approveListingVersion = (
   versionId: string,
   body: mod.TApproveVersionRequest = {},
-): Promise<{ ok: true }> => request.post(endpoints.reviewVersion(versionId, 'approve'), body);
+): Promise<mod.TApproveVersionResponse> =>
+  request.post(endpoints.reviewVersion(versionId, 'approve'), body);
 
 export const rejectListingVersion = (
   versionId: string,

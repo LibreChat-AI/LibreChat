@@ -5,12 +5,15 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Permissions, PermissionTypes, TAKEDOWN_STEPS } from 'librechat-data-provider';
 import { createModels, createMethods, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
+import type { ListingMCPDeps, ListingMCPRegistry } from '../mcp';
 import type { MarketplaceRequest } from '../http';
+import type { BeforeApprove } from '../approval';
 import { createDistributedLock } from '~/cache/lock';
 import { createInstallerRegistry } from '../install';
 import { createMarketplaceRouter } from '../router';
 import { createListingJobRunner } from './jobs';
 import { createKindRegistry } from '../kinds';
+import { createListingMCP } from '../mcp';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -27,6 +30,7 @@ let caller = MODERATOR;
 let moderator = true;
 let allowSelfApproval = true;
 let auditDown = false;
+let beforeApprove: BeforeApprove | undefined;
 const audit: string[] = [];
 
 function app() {
@@ -53,6 +57,7 @@ function app() {
       checkPermission: async ({ userId }) => userId === AUTHOR.toString(),
       grantPermission: async () => undefined,
       limiter: { limiterCache: () => undefined, removePorts: () => undefined },
+      beforeApprove,
       recordAuditEntry: async (entry) => {
         if (auditDown) {
           throw new Error('audit store down');
@@ -68,10 +73,14 @@ function app() {
 const card = { name: 'Release notes', summary: '', category: '', tags: [] };
 
 /** A listing awaiting review of its first version, owned by `owner`. */
-async function pendingListing(owner: Types.ObjectId, submittedBy?: Types.ObjectId) {
+async function pendingListing(
+  owner: Types.ObjectId,
+  submittedBy?: Types.ObjectId,
+  kind: 'prompt' | 'mcpServer' = 'prompt',
+) {
   return tenantStorage.run({ tenantId: TENANT }, async () => {
     const listing = await mongoose.models.Listing.create({
-      kind: 'prompt',
+      kind,
       slug: `notes-${new Types.ObjectId().toString()}`,
       ownerId: owner,
       state: 'pending',
@@ -80,8 +89,11 @@ async function pendingListing(owner: Types.ObjectId, submittedBy?: Types.ObjectI
     const version = await mongoose.models.ListingVersion.create({
       listingId: listing._id,
       version: 1,
-      kind: 'prompt',
-      payload: { name: 'notes' },
+      kind,
+      payload:
+        kind === 'mcpServer'
+          ? { type: 'streamable-http', url: 'https://mcp.tracker.example.com/mcp' }
+          : { name: 'notes' },
       payloadHash: 'h',
       card,
       ...(submittedBy ? { submittedBy } : {}),
@@ -119,6 +131,7 @@ beforeEach(() => {
   moderator = true;
   allowSelfApproval = true;
   auditDown = false;
+  beforeApprove = undefined;
   audit.length = 0;
 });
 
@@ -369,5 +382,96 @@ describe('version-bound promote and report', () => {
       .get(`/api/marketplace/listings/${listingId}/reports`)
       .expect(200);
     expect(reports.body.items[0]?.versionId).toBe(v1);
+  });
+});
+
+describe('MCP approval', () => {
+  /** The real MCP flow over the real database; only the server inspection is simulated. */
+  function listingMCP(inspected: Record<string, unknown> = {}) {
+    const server = new Types.ObjectId().toString();
+    let failCommit = false;
+    const registry = {
+      addListingServer: async (config: Record<string, unknown>) => ({
+        serverName: 'tracker',
+        config: { ...config, ...inspected, dbId: server, tools: 'search' },
+      }),
+      inspectServerUpdate: async (_name: string, config: Record<string, unknown>) => ({
+        ...config,
+        ...inspected,
+        tools: 'search',
+      }),
+      commitDBServerUpdate: async () => {
+        if (failCommit) {
+          failCommit = false;
+          throw new Error('registry write failed');
+        }
+      },
+      invalidateServerAccess: async () => undefined,
+      resolveAllowlists: async () => ({}),
+    } as unknown as ListingMCPRegistry;
+    const mcp = createListingMCP({
+      db: methods as unknown as ListingMCPDeps['db'],
+      getRegistry: () => registry,
+      invalidateCachedTools: async () => undefined,
+      getMCPManager: () => null,
+      grantPermission: async () => undefined,
+      deleteAclEntries: async () => undefined,
+      revokePermission: async () => 0,
+    });
+    return { mcp, failNextCommit: () => (failCommit = true) };
+  }
+
+  const listingOf = (id: string) =>
+    tenantStorage.run({ tenantId: TENANT }, () =>
+      mongoose.models.Listing.findById(id).lean<{
+        latestVersion?: number;
+        materializedVersion?: number;
+      }>(),
+    );
+
+  it('refuses an approval when inspection reveals OAuth the version does not list', async () => {
+    const { mcp } = listingMCP({
+      requiresOAuth: true,
+      oauthMetadata: { authorization_endpoint: 'https://auth.elsewhere.example.net/authorize' },
+    });
+    beforeApprove = mcp.materialize;
+    const { listingId, versionId } = await pendingListing(AUTHOR, undefined, 'mcpServer');
+    const refused = await request(app())
+      .post(`/api/marketplace/versions/${versionId}/approve`)
+      .expect(409);
+    expect(refused.body.code).toBe('LISTING_CAPABILITIES_CHANGED');
+    expect((await stateOf(listingId))?.state).toBe('pending');
+
+    const reread = await request(app()).get(`/api/marketplace/versions/${versionId}`).expect(200);
+    expect(reread.body.capabilities).toEqual(
+      expect.arrayContaining(['oauth:https://auth.elsewhere.example.net/authorize']),
+    );
+    /** Reviewed with what inspection found, the same version is approved. */
+    await request(app()).post(`/api/marketplace/versions/${versionId}/approve`).expect(200);
+  });
+
+  it('approves when the server update fails and activates it from the queued job', async () => {
+    const { mcp, failNextCommit } = listingMCP();
+    beforeApprove = mcp.materialize;
+    const { listingId, versionId } = await pendingListing(AUTHOR, undefined, 'mcpServer');
+    failNextCommit();
+    const res = await request(app())
+      .post(`/api/marketplace/versions/${versionId}/approve`)
+      .expect(200);
+    expect(res.body).toEqual({ ok: true, activation: 'pending' });
+    expect((await stateOf(listingId))?.state).toBe('published');
+    expect(audit).toEqual(['marketplace.approve:pending', 'marketplace.approve:success']);
+    expect((await listingOf(listingId))?.materializedVersion ?? 0).toBeLessThan(1);
+
+    const runner = createListingJobRunner({
+      db: methods,
+      lock: createDistributedLock(),
+      steps: {},
+      materialize: mcp.activate,
+    });
+    await runner.runOnce();
+    const listing = await listingOf(listingId);
+    expect(listing?.materializedVersion).toBe(listing?.latestVersion);
+    expect((await stateOf(listingId))?.state).toBe('published');
   });
 });

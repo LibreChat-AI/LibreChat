@@ -53,6 +53,7 @@ const STATUS: Record<string, number> = {
   [ModerationErrorCodes.INVALID_STATE]: 409,
   [ModerationErrorCodes.SELF_APPROVAL_DISABLED]: 403,
   [ModerationErrorCodes.AUDIT_FAILED]: 500,
+  [ModerationErrorCodes.CAPABILITIES_CHANGED]: 409,
   [ListingCursorErrorCodes.ORDERING_MISMATCH]: 409,
   [ListingCursorErrorCodes.INVALID]: 400,
 };
