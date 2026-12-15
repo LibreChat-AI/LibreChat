@@ -10,9 +10,10 @@ interface Props {
   item: AgentItem;
   agentId: string;
   onClose: () => void;
+  nested?: boolean;
 }
 
-export default function ItemDialogBody({ item, agentId, onClose }: Props) {
+export default function ItemDialogBody({ item, agentId, onClose, nested = false }: Props) {
   const { contextFiles, knowledgeFiles, codeFiles } = useAgentFileEntries();
 
   if (item.kind === 'builtin') {
@@ -32,7 +33,7 @@ export default function ItemDialogBody({ item, agentId, onClose }: Props) {
     return <ToolSection item={item} />;
   }
   if (item.kind === 'skill') {
-    return <SkillSection item={item} />;
+    return <SkillSection item={item} nested={nested} />;
   }
   if (item.kind === 'mcp') {
     return <McpSection item={item} />;

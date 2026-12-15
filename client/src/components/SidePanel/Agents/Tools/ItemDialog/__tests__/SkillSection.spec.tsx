@@ -7,7 +7,10 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useAuthContext: () => ({ user: { id: 'me' } }),
 }));
-jest.mock('../../AgentSkills', () => ({ __esModule: true, default: () => null }));
+jest.mock('../../AgentSkills', () => ({
+  __esModule: true,
+  default: () => <div data-testid="agent-skills" />,
+}));
 jest.mock('~/data-provider', () => ({ useGetSkillByIdQuery: jest.fn() }));
 jest.mock('~/components/Skills/display/SkillMarkdownRenderer', () => ({
   __esModule: true,
@@ -34,6 +37,15 @@ describe('SkillSection', () => {
     expect(screen.getByText('com_ui_skill_by_you')).toBeInTheDocument();
     expect(screen.queryByText('skill-1')).not.toBeInTheDocument();
     expect(screen.queryByText('com_ui_tools_info_identifier')).not.toBeInTheDocument();
+  });
+
+  it('leaves the skills mode to the panel when opened from the skills picker', () => {
+    query({ data: { body: 'Steps' } });
+    const { unmount } = render(<SkillSection item={item} />);
+    expect(screen.getByTestId('agent-skills')).toBeInTheDocument();
+    unmount();
+    render(<SkillSection item={item} nested />);
+    expect(screen.queryByTestId('agent-skills')).not.toBeInTheDocument();
   });
 
   it('says it is loading while the full skill is fetched', () => {
