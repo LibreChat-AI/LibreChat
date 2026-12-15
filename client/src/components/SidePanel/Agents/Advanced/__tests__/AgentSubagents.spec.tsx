@@ -127,6 +127,16 @@ describe('AgentSubagents', () => {
     expect(mockGetValues?.('subagents')?.agent_ids).toEqual(['b']);
   });
 
+  it('turning subagents off takes the marked removal away instead of re-enabling them', () => {
+    render(<Harness initialSubagents={{ enabled: true, agent_ids: ['a', 'b'] }} />);
+    fireEvent.click(screen.getAllByRole('checkbox', { name: 'com_ui_agent_subagents_remove' })[0]);
+    fireEvent.click(screen.getByRole('switch', { name: 'com_ui_agent_subagents_enable' }));
+    expect(
+      screen.queryByRole('button', { name: 'com_ui_agent_subagents_remove_marked' }),
+    ).toBeNull();
+    expect(mockGetValues?.('subagents')?.enabled).toBe(false);
+  });
+
   it('commits a selected agent before an immediate form submit', async () => {
     render(<Harness />);
 
