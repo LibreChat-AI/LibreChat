@@ -507,6 +507,19 @@ What the parts host is when a member is left out:
 `ToolCallChrome.renderAttachments` is optional as well: without it a tool, subagent or background
 task card draws its files with the package's `AttachmentGroup`.
 
+## Working on the package
+
+In the repository, two commands in `packages/chat` show and measure the chat as it is drawn from
+its sources:
+
+```sh
+npm run workbench   # a host-like page that updates on save
+npm run measure     # renders, frame times and screenshots for every scenario
+```
+
+`workbench/README.md` lists the scenarios and explains the report. A pull request that touches
+rendering quotes the output of `npm run measure -- --compare`.
+
 ## RELEASING
 
 A maintainer publishes the first version from their npm account. From the approved commit:

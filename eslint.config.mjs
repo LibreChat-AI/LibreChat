@@ -69,6 +69,7 @@ export default [
       'api/demo/**/*',
       'packages/client/dist/**/*',
       'packages/chat/dist/**/*',
+      'packages/chat/workbench/.cache/**/*',
       'packages/data-provider/types/**/*',
       'packages/data-provider/dist/**/*',
       'packages/data-provider/test_bundle/**/*',
