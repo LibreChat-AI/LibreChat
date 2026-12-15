@@ -1225,11 +1225,13 @@ function resolveAzureSummarization(
     new URL(sourceURL).origin === new URL(resolvedTransportURL).origin;
   const allowUserInstance = sourceIsGuarded || sourceUsesUserCredentials;
   const modelSelectsDeployment = isEnabled(process.env.AZURE_USE_MODEL_AS_DEPLOYMENT_NAME);
+  const deploymentIsCallerSelected =
+    source != null && (modelSelectsDeployment || sourceUsesUserCredentials || sourceIsGuarded);
   const originTemplate = overrides.baseURL
     ?.replaceAll('${INSTANCE_NAME}', allowUserInstance ? '${INSTANCE_NAME}' : 'configured-instance')
     .replaceAll(
       '${DEPLOYMENT_NAME}',
-      modelSelectsDeployment ? '${DEPLOYMENT_NAME}' : 'configured-deployment',
+      deploymentIsCallerSelected ? '${DEPLOYMENT_NAME}' : 'configured-deployment',
     );
   const userSelectedOrigin =
     (sourceIsGuarded && (overrides.baseURL == null || sameOrigin === true)) ||
