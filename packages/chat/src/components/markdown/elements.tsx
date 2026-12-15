@@ -180,11 +180,27 @@ export const a: React.ElementType = memo(function MarkdownAnchor({
       Boolean(remoteImageURL(toAbsoluteFilePath(element.properties.src, base), base))) ||
     element.children.some((child) => child.type === 'element' && hasExternalImage(child));
   const separateImage = node != null && hasExternalImage(node);
-  const linkText = separateImage ? localize('com_ui_open_link') : children;
+  const hasImageControl = (child: React.ReactNode): boolean => {
+    if (!React.isValidElement<{ node?: Element; children?: React.ReactNode }>(child)) {
+      return false;
+    }
+    return (
+      (child.props.node != null && hasExternalImage(child.props.node)) ||
+      React.Children.toArray(child.props.children).some(hasImageControl)
+    );
+  };
+  const content = separateImage ? React.Children.toArray(children) : [];
+  const images = content.filter(hasImageControl);
+  const text = content.filter((child) => !hasImageControl(child));
+  const linkText = separateImage
+    ? text.length > 0
+      ? text
+      : localize('com_ui_open_link')
+    : children;
   const wrapLink = (link: React.ReactNode) =>
     separateImage ? (
       <>
-        {children} {link}
+        {images} {link}
       </>
     ) : (
       link
@@ -461,7 +477,7 @@ export const img: React.ElementType = memo(function MarkdownImage({
   }, [fixedSrc]);
 
   if (blocked) {
-    const label = localize('com_ui_image_load_external');
+    const label = localize('com_ui_image_load_external_from', { 0: new URL(remote).hostname });
     return (
       <Button
         type="button"

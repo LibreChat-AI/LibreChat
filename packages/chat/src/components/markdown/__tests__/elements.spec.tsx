@@ -321,10 +321,13 @@ describe('markdown images, blocks and tables', () => {
   });
 
   it('renders linked-image consent as a separate button', () => {
-    draw('[![Badge](https://external.example/badge.png)](https://example.com)');
+    draw('[![Badge](https://external.example/badge.png) View the report](https://example.com)');
     const button = screen.getByRole('button', { name: /Badge/ });
     expect(button.closest('a')).toBeNull();
-    expect(screen.getByRole('link')).toHaveAttribute('href', 'https://example.com');
+    expect(screen.getByRole('link', { name: 'View the report' })).toHaveAttribute(
+      'href',
+      'https://example.com',
+    );
     fireEvent.click(button);
     expect(screen.getByRole('img', { name: 'Badge' })).toBeInTheDocument();
   });
