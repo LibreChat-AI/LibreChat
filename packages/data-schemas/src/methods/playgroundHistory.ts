@@ -268,7 +268,16 @@ export function playgroundHistory(
       if (!(await rows.pin(operation, turn))) throw new PlaygroundHistoryBusy();
       if (admit) {
         if (!(await publication.renew(scope, ticket))) throw new PlaygroundHistoryBusy();
-        await admit();
+        // Converting a long chat can outlast one claim. Publishing still checks the owner.
+        const heartbeat = setInterval(
+          () => void publication.renew(scope, ticket).catch(() => undefined),
+          LEASE_TTL_MS / 3,
+        );
+        try {
+          await admit();
+        } finally {
+          clearInterval(heartbeat);
+        }
       }
       const committed = await publication.publish(scope, ticket, turn.base, {
         action: turn.action,

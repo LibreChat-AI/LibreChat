@@ -6,6 +6,7 @@ import type { PlaygroundChange } from 'librechat-data-provider';
 import { createConversationRetention } from './retention';
 import { createPlaygroundMethods } from './playground';
 import { createShareMethods } from './share';
+import { LEASE_TTL_MS } from '~/utils/lease';
 import { createModels } from '../models';
 
 describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
@@ -135,6 +136,40 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
       for (const record of [conversation, root, inserted]) {
         expect(record).toMatchObject({ isTemporary: true, expiredAt: conversation.expiredAt });
       }
+    });
+
+    it('keeps the claim alive while a long chat is converted', async () => {
+      const until = async () => {
+        const conversation = await mongoose.models.Conversation.findOne(scope)
+          .select('+playgroundPublication')
+          .lean<{ playgroundPublication: { until: Date } }>()
+          .orFail();
+        return conversation.playgroundPublication.until.getTime();
+      };
+      const timers = jest.spyOn(global, 'setInterval');
+      const result = await methods.changePlayground(
+        scope,
+        insert(),
+        2,
+        async () => {},
+        async (proposed) => {
+          const soon = Date.now() + 5_000;
+          await mongoose.models.Conversation.updateOne(scope, {
+            $set: { 'playgroundPublication.until': new Date(soon) },
+          });
+          const beat = timers.mock.calls.find(([, delay]) => delay === LEASE_TTL_MS / 3)?.[0];
+          beat?.();
+          for (let i = 0; i < 100 && (await until()) <= soon; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          expect(await until()).toBeGreaterThan(soon);
+          return retain(proposed);
+        },
+        undefined,
+        config,
+      );
+      timers.mockRestore();
+      expect(result).toEqual({ messageId: expect.any(String) });
     });
 
     it('refuses an edit staged with a deadline another writer replaced', async () => {
