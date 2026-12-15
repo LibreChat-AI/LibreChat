@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TChatProjectFile } from 'librechat-data-provider';
 import ProjectFileDialog from '../ProjectFileDialog';
@@ -70,5 +70,36 @@ describe('ProjectFileDialog', () => {
 
     await waitFor(() => expect(onRemove).toHaveBeenCalledWith('file-2'));
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
+
+  it('moves focus to the fallback instead of the removed file row after removal', async () => {
+    const Harness = () => {
+      const [open, setOpen] = useState(true);
+      const rowRef = useRef<HTMLButtonElement>(null);
+      const addRef = useRef<HTMLButtonElement>(null);
+      return (
+        <>
+          <button ref={rowRef} data-testid="row" />
+          <button ref={addRef} data-testid="add" />
+          <ProjectFileDialog
+            open={open}
+            onOpenChange={setOpen}
+            file={sampleFile}
+            onRemove={jest.fn().mockResolvedValue(true)}
+            isRemoving={false}
+            triggerRef={rowRef}
+            fallbackTriggerRef={addRef}
+          />
+        </>
+      );
+    };
+    render(<Harness />);
+
+    const dialog = screen.getByRole('dialog', { name: 'Launch brief.pdf' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }));
+    const confirmDialog = await screen.findByRole('alertdialog');
+    fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Remove' }));
+
+    await waitFor(() => expect(screen.getByTestId('add')).toHaveFocus());
   });
 });

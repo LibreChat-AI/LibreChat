@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   cn,
@@ -49,6 +49,7 @@ export default function ProjectFileDialog({
   const confirmRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(true);
   const removedRef = useRef(false);
+  const goneRef = useRef(false);
   const restoreFocusRef = useRef(false);
 
   useEffect(() => {
@@ -59,11 +60,23 @@ export default function ProjectFileDialog({
   }, []);
 
   useEffect(() => {
-    if (!open) {
+    if (open) {
+      goneRef.current = false;
+    } else {
       setIsConfirmOpen(false);
       removedRef.current = false;
     }
   }, [open]);
+
+  /** After a removal the file's row is about to leave the list, so focus goes to the fallback. */
+  const focusRef = useMemo<RefObject<HTMLElement | null>>(
+    () => ({
+      get current() {
+        return (goneRef.current ? fallbackTriggerRef : triggerRef)?.current ?? null;
+      },
+    }),
+    [fallbackTriggerRef, triggerRef],
+  );
 
   useEffect(() => {
     if (isConfirmOpen) {
@@ -110,6 +123,7 @@ export default function ProjectFileDialog({
     }
     if (removed) {
       removedRef.current = true;
+      goneRef.current = true;
       setIsConfirmOpen(false);
       onOpenChange(false);
       return;
@@ -122,12 +136,12 @@ export default function ProjectFileDialog({
   };
 
   return (
-    <OGDialog open={open} onOpenChange={handleOpenChange} triggerRef={triggerRef}>
+    <OGDialog open={open} onOpenChange={handleOpenChange} triggerRef={focusRef}>
       <OGDialogContent
         showCloseButton={true}
         className="w-11/12 max-w-md"
         onCloseAutoFocus={(event) =>
-          restoreDialogFocus(event, { deleted: false, triggerRef, fallbackTriggerRef })
+          restoreDialogFocus(event, { deleted: false, triggerRef: focusRef, fallbackTriggerRef })
         }
         onEscapeKeyDown={(event) => {
           if (isRemoving || isConfirmOpen) {
