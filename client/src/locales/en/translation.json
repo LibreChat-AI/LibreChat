@@ -719,6 +719,8 @@
   "com_agents_file_context_label": "File Context",
   "com_agents_file_search_disabled": "Save this agent to add files for search.",
   "com_agents_file_search_info": "Turns uploaded files into a searchable knowledge base. The agent retrieves the most relevant passages on demand, so it works well even with large document sets.",
+  "com_agents_files_remove_one": "Remove {{count}} file",
+  "com_agents_files_remove_other": "Remove {{count}} files",
   "com_agents_filter_mine": "Only Agents I created",
   "com_agents_grid_announcement_one": "Showing {{count}} agent in {{category}} category",
   "com_agents_grid_announcement_other": "Showing {{count}} agents in {{category}} category",
