@@ -174,6 +174,30 @@ describe('addConfiguredHeaders', () => {
     ).toEqual(providerHeaders);
   });
 
+  it('skips resolving shadowed credential placeholders when provider headers already supply that key', () => {
+    const expiredOpenIdUser = {
+      id: 'u1',
+      provider: 'openid',
+      federatedTokens: {
+        access_token: 'expired-token',
+        expires_at: Math.floor(Date.now() / 1000) - 60,
+      },
+    };
+    expect(
+      addConfiguredHeaders(
+        providerHeaders,
+        {
+          authorization: 'Bearer {{LIBRECHAT_OPENID_ACCESS_TOKEN}}',
+          'x-end-user': '{{LIBRECHAT_USER_ID}}',
+        },
+        expiredOpenIdUser,
+      ),
+    ).toEqual({
+      ...providerHeaders,
+      'x-end-user': 'u1',
+    });
+  });
+
   it('forwards no placeholder the user cannot resolve', () => {
     expect(
       addConfiguredHeaders({}, { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' }, { id: 'u1' }),

@@ -10,7 +10,7 @@ jest.mock('@librechat/api', () => ({
   applyAxiosProxyConfig: jest.fn(),
   applySSRFSafeAgentIfDirect: jest.fn(),
   resolveConfigSecret: jest.fn(),
-  addConfiguredHeaders: jest.requireActual('@librechat/api').addConfiguredHeaders,
+  prepareOpenAITTSRequest: jest.requireActual('@librechat/api').prepareOpenAITTSRequest,
   capSpeechInput: jest.requireActual('@librechat/api').capSpeechInput,
   streamSpeech: jest.fn(async ({ synthesize }) => {
     await synthesize('streamed sentence');
@@ -54,9 +54,8 @@ describe('TTSService provider header construction with an undecryptable apiKey',
   });
 
   it('omits the Authorization header for openAIProvider instead of sending "Bearer undefined"', () => {
-    resolveConfigSecret.mockReturnValue(undefined);
     const [, , headers] = service.openAIProvider(
-      { apiKey: 'v3:corrupted', voices: [] },
+      { apiKey: 'v3:0123456789abcdef0123456789abcdef:deadbeef', voices: [] },
       'hi',
       'alloy',
     );
@@ -64,8 +63,11 @@ describe('TTSService provider header construction with an undecryptable apiKey',
   });
 
   it('sets the Authorization header normally when the key resolves', () => {
-    resolveConfigSecret.mockReturnValue('sk-real-key');
-    const [, , headers] = service.openAIProvider({ apiKey: 'v3:ok', voices: [] }, 'hi', 'alloy');
+    const [, , headers] = service.openAIProvider(
+      { apiKey: 'sk-real-key', voices: [] },
+      'hi',
+      'alloy',
+    );
     expect(headers.Authorization).toBe('Bearer sk-real-key');
   });
 

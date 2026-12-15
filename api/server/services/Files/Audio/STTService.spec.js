@@ -36,10 +36,9 @@ jest.mock('@librechat/api', () => ({
   })),
   applyAxiosProxyConfig: jest.fn(),
   resolveConfigSecret: jest.fn((value) => value),
-  /* Real OpenAI STT request preparation, header merging, and language validation logic. */
+  /* Real OpenAI STT request preparation and language validation logic. */
   getValidatedLanguageCode: jest.requireActual('@librechat/api').getValidatedLanguageCode,
   prepareOpenAISTTRequest: jest.requireActual('@librechat/api').prepareOpenAISTTRequest,
-  addConfiguredHeaders: jest.requireActual('@librechat/api').addConfiguredHeaders,
   applySSRFSafeAgentIfDirect: jest.fn(),
   contentFilterBlockResponse: jest.fn((finding) => ({
     error: 'content_filter_block',

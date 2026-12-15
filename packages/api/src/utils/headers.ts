@@ -98,7 +98,9 @@ export function mergeHeaders(
 /**
  * Adds admin-configured headers, with user placeholders resolved, beneath a provider request's
  * own `headers`: on a (case-insensitive) name collision the provider header, e.g. the API key,
- * wins. Returns `headers` itself when nothing is configured.
+ * wins. Colliding configured headers are excluded before template resolution so a shadowed
+ * credential placeholder cannot fail a request whose provider header overrides it. Returns
+ * `headers` itself when nothing is configured.
  */
 export function addConfiguredHeaders(
   headers: Record<string, string>,
@@ -108,7 +110,18 @@ export function addConfiguredHeaders(
   if (configured == null || Object.keys(configured).length === 0) {
     return headers;
   }
-  const resolved = resolveHeaders({ headers: configured, user, stripUnresolved: true });
+  const providerNames = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(configured)) {
+    const lower = key.toLowerCase();
+    if (!providerNames.has(lower) || lower === 'anthropic-beta') {
+      filtered[key] = value;
+    }
+  }
+  if (Object.keys(filtered).length === 0) {
+    return headers;
+  }
+  const resolved = resolveHeaders({ headers: filtered, user, stripUnresolved: true });
   return mergeHeaders(resolved, headers) ?? headers;
 }
 
