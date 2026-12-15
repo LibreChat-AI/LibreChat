@@ -171,6 +171,18 @@ describe('a turn the host sends', () => {
     expect(chat.getSnapshot().target).toEqual(analyst);
   });
 
+  it('never goes to another target when the one it names is gone', async () => {
+    routes['GET /api/agents'] = { body: { data: [] } };
+    routes['GET /api/agents/agent_analyst'] = { status: 404 };
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    const sent = chat.send('Hello', { target: analyst });
+    await expect(sent).resolves.toEqual({ accepted: false, code: 'target_unavailable' });
+    expect(sends()).toHaveLength(0);
+    expect(chat.getSnapshot().target).toEqual(target);
+  });
+
   it('never lands in a chat opened after it', async () => {
     const { held, open } = gate();
     routes[`GET /api/messages/${id}`] = { body: [prompt, reply], held };

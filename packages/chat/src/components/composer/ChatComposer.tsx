@@ -68,7 +68,12 @@ export function ChatComposer({
        rejected turn puts the draft back. */
     setPending(true);
     setFailed(false);
-    const accepted = await onSend(sent.text).catch(() => false);
+    let accepted = false;
+    try {
+      accepted = await onSend(sent.text);
+    } catch {
+      /* A host's own handler can throw before it returns its promise too. */
+    }
     sent.settle(accepted);
     setPending(false);
     setFailed(!accepted);

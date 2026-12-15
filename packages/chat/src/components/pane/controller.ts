@@ -159,6 +159,8 @@ type State = {
 /** A turn the host asked for. */
 type Command = {
   text: string;
+  /** The target it names, if any: it goes nowhere else. */
+  target?: ChatTarget;
   settle: (result: ChatSubmitResult) => void;
   /** The panel it was handed to, after which it is never handed to another. */
   by?: Attachment;
@@ -394,6 +396,13 @@ export function createChatController({
       finish({ accepted: false, code: 'load_failed' });
     } else if (status !== 'ready') {
       finish({ accepted: false, code: 'busy' });
+    } else if (
+      command.target &&
+      targetStatus !== 'resolving' &&
+      !sameTarget(command.target, target)
+    ) {
+      /* A new chat falls back to the default when an agent is gone, and the turn must not. */
+      finish({ accepted: false, code: 'target_unavailable' });
     } else if (targetStatus === 'none') {
       finish({ accepted: false, code: 'no_target' });
     } else if (targetStatus === 'unavailable') {
@@ -709,7 +718,7 @@ export function createChatController({
       select(target, 'host');
     }
     return new Promise<ChatSubmitResult>((settle) => {
-      command = { text, settle };
+      command = { text, target, settle };
       advance();
     });
   }
