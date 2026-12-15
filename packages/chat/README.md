@@ -669,16 +669,19 @@ Each row has LibreChat's message toolbar, with the same keyboard and screen-read
 - `edit`: edits a prompt in place. Save stores the new text; Update & rerun (Ctrl/Cmd+Enter) sends
   it again under the same parent with the prompt's files, as a new branch; Escape cancels.
 - `regenerate`: asks the reply's agent for a new answer to the same prompt, as a new branch.
+- `continue`: offered on the last reply when it ended early, such as at the model's output limit.
+  It sends the reply's prompt again as a continuation, and the new answer is stored as a branch
+  beside the reply that was cut off.
 - `feedback`: thumbs up or down with a reason, unless the deployment sets `interface.feedback: false`.
-- `siblings`: steps between the branches that a rerun or a regeneration made.
+- `siblings`: steps between the branches that a rerun, a regeneration or a continuation made.
 
 ```tsx
 /* Everything but editing; `messageActions={false}` draws read-only rows. */
 <ChatPanel baseUrl={url} headers={headers} sessionKey={account} messageActions={{ edit: false }} />
 ```
 
-Not yet in the panel: read aloud, fork, delete, continue, editing a reply, and removing a file from
-an edited prompt.
+Not yet in the panel: read aloud, fork, delete, editing a reply, and removing a file from an edited
+prompt.
 
 ### Full chat migration
 

@@ -20,6 +20,7 @@
       "endpoint": "agents",
       "model": "fixture-agent",
       "text": "",
+      "finish_reason": "length",
       "createdAt": "2026-11-24T12:00:05.000Z",
       "content": [
         {

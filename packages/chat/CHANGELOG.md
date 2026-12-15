@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `ChatPanel` replies now offer LibreChat's Continue when the last reply ended early, such as at the model's output limit. It replays the reply's prompt as a continuation and stores the answer as a branch beside the one that was cut off. It is on by default; `messageActions={{ continue: false }}` turns it off.
+- `ChatTranscript` hands its children an optional `continue(messageId)` beside `regenerate`, for hosts that draw their own rows.
+
 ## 0.1.0-next.3
 
 - `ChatPanel` rows now carry LibreChat's message toolbar: copy a prompt or a reply, edit a prompt (save, or update and rerun it as a new branch), regenerate a reply, rate a reply when the deployment's `interface.feedback` allows it, and step between branches. All are on by default; the new `messageActions` prop turns them off together (`false`) or one by one (`{ edit: false }`). Editing and feedback call `PUT /api/messages/:conversationId/:messageId` and its `/feedback` route, which LibreChat's own view already uses.

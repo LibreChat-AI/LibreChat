@@ -46,6 +46,9 @@ const second: TMessage = {
   createdAt: '2026-11-24T12:01:00.000Z',
 };
 
+/** `reply` as a run that reached its own end stores it: nothing is left to continue. */
+const finished: TMessage = { ...reply, finish_reason: 'stop' };
+
 /** A server answer; `pending` holds it until the test settles it. */
 type Answer = { status?: number; body?: unknown; pending?: Promise<void> };
 type Call = { method: string; path: string; body: unknown };
@@ -95,6 +98,36 @@ const settled: Answer = {
   body: { status: 'settled', conversationId: id, generationProtocolVersion: 2 },
 };
 
+/** The event stream a started turn is read from, which the test writes frames to. */
+class Stream extends EventTarget {
+  static HEADERS_RECEIVED = 2;
+  static opened: Stream[] = [];
+  status = 200;
+  readyState = 0;
+  response = '';
+  responseText = '';
+  open() {
+    Stream.opened.push(this);
+  }
+  setRequestHeader() {}
+  send() {}
+  abort() {}
+  getAllResponseHeaders() {
+    return 'content-type: text/event-stream\r\n';
+  }
+  write(...frames: object[]) {
+    if (this.readyState < Stream.HEADERS_RECEIVED) {
+      this.readyState = Stream.HEADERS_RECEIVED;
+      this.dispatchEvent(new Event('readystatechange'));
+    }
+    for (const frame of frames) {
+      this.responseText += `event: message\ndata: ${JSON.stringify(frame)}\n\n`;
+    }
+    this.response = this.responseText;
+    this.dispatchEvent(new Event('progress'));
+  }
+}
+
 function mount(props: Partial<ChatPanelProps> = {}) {
   return render(
     <div style={{ height: 600 }}>
@@ -142,8 +175,19 @@ const deferred = () => {
   return { pending, settle };
 };
 
+const RealXHR = globalThis.XMLHttpRequest;
+afterEach(() => {
+  globalThis.XMLHttpRequest = RealXHR;
+});
+
 beforeEach(() => {
   mockBare = false;
+  Stream.opened = [];
+  Object.defineProperty(globalThis, 'XMLHttpRequest', {
+    value: Stream,
+    configurable: true,
+    writable: true,
+  });
   localStorage.clear();
   stored = gallery.messages;
   jest.mocked(copy).mockClear();
@@ -169,7 +213,6 @@ describe('ChatPanel message actions', () => {
     expect(row.getByRole('button', { name: 'com_ui_copy_to_clipboard' })).toBeVisible();
     expect(row.getByRole('button', { name: 'com_ui_regenerate' })).toBeVisible();
     expect(row.queryByRole('button', { name: 'com_ui_edit' })).toBeNull();
-    expect(row.queryByRole('button', { name: 'com_ui_continue' })).toBeNull();
     fireEvent.click(row.getByRole('button', { name: 'com_ui_more_options' }));
     expect(await screen.findByRole('menuitem', { name: 'com_ui_feedback_positive' })).toBeVisible();
   });
@@ -246,6 +289,208 @@ describe('ChatPanel message actions', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_conversation_load_error');
     expect(screen.getByText(prompt.text)).toBeVisible();
     expect(within(replyById()).getByRole('button', { name: 'com_ui_regenerate' })).toBeVisible();
+  });
+
+  it('offers to continue a reply that was cut off, and never a prompt', async () => {
+    routes();
+    mount();
+    await open();
+    expect(within(replyRow()).getByRole('button', { name: 'com_ui_continue' })).toBeVisible();
+    expect(within(promptRow()).queryByRole('button', { name: 'com_ui_continue' })).toBeNull();
+  });
+
+  it.each<[string, () => TMessage[]]>([
+    ['finished on its own', () => [prompt, finished]],
+    ['says nothing of how it ended', () => [prompt, { ...reply, finish_reason: undefined }]],
+    [
+      'stopped at the tool call limit, which has its own controls',
+      () => [prompt, { ...reply, finish_reason: String(Constants.TOOL_CALL_LIMIT_FINISH_REASON) }],
+    ],
+    [
+      'has no prompt to replay',
+      () => [prompt, { ...reply, parentMessageId: prompt.parentMessageId }],
+    ],
+    [
+      'is no longer the last message',
+      () => [
+        ...gallery.messages,
+        { ...prompt, messageId: 'later', parentMessageId: reply.messageId, text: 'And East?' },
+      ],
+    ],
+  ])('offers no continue on a reply that %s', async (_name, messages) => {
+    stored = messages();
+    routes();
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: gallery.title }));
+    await waitFor(() => expect(replyRow()).toBeVisible());
+    expect(
+      within(replyRow()).getByRole('button', { name: 'com_ui_copy_to_clipboard' }),
+    ).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'com_ui_continue' })).toBeNull();
+  });
+
+  it('leaves out continue alone when the host turns it off', async () => {
+    routes();
+    mount({ messageActions: { continue: false } });
+    await open();
+    expect(screen.queryByRole('button', { name: 'com_ui_continue' })).toBeNull();
+    expect(within(replyRow()).getByRole('button', { name: 'com_ui_regenerate' })).toBeVisible();
+  });
+
+  it('continues a cut-off reply as LibreChat does: streamed in its place, stored beside it', async () => {
+    const file = { file_id: 'brief', filename: 'brief.txt', type: 'text/plain' };
+    const asked: TMessage = {
+      ...prompt,
+      files: [file],
+      quotes: ['Last quarter'],
+      manualSkills: ['sales'],
+    };
+    const continued: TMessage = {
+      ...second,
+      finish_reason: 'stop',
+      content: [{ type: ContentTypes.TEXT, text: 'East shrank because of churn.' }],
+    };
+    stored = [asked, reply];
+    const calls = routes({
+      'POST /api/agents/chat/agents': {
+        body: {
+          streamId: id,
+          conversationId: id,
+          generationCreatedAt: 3000,
+          generationProtocolVersion: 2,
+        },
+      },
+    });
+    mount();
+    await open();
+    fireEvent.click(within(replyRow()).getByRole('button', { name: 'com_ui_continue' }));
+
+    await waitFor(() => expect(Stream.opened).toHaveLength(1));
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1);
+    expect(calls.find((call) => call.method === 'POST')?.body).toMatchObject({
+      endpoint: 'agents',
+      agent_id: 'fixture-agent',
+      conversationId: id,
+      text: prompt.text,
+      parentMessageId: Constants.NO_PARENT,
+      files: [file],
+      quotes: ['Last quarter'],
+      manualSkills: ['sales'],
+      isEdited: true,
+      isContinued: true,
+      isRegenerate: true,
+      overrideParentMessageId: prompt.messageId,
+      responseMessageId: `${reply.messageId}_`,
+    });
+    expect(screen.queryByRole('button', { name: 'com_ui_continue' })).toBeNull();
+
+    const runId = continued.messageId;
+    act(() =>
+      Stream.opened[0].write(
+        {
+          created: true,
+          message: asked,
+          turn: {
+            responseMessageId: runId,
+            sourceMessageId: `${reply.messageId}_`,
+            isRegenerate: true,
+            isContinued: true,
+          },
+        },
+        {
+          event: 'on_run_step',
+          data: {
+            id: 'step',
+            runId,
+            index: 0,
+            type: 'message_creation',
+            stepDetails: { type: 'message_creation', message_creation: { message_id: 'step' } },
+            usage: null,
+          },
+        },
+        {
+          event: 'on_message_delta',
+          data: { id: 'step', delta: { content: [{ type: 'text', text: 'East shrank' }] } },
+        },
+      ),
+    );
+    /* Read from the body: streamed words fade in, each in an element of its own. */
+    await waitFor(() =>
+      expect(screen.getAllByTestId('message-body')[1]).toHaveTextContent('East shrank'),
+    );
+    /* The thread shows the answer being written where the cut-off one was, under one prompt. */
+    expect(screen.queryByText("I'll query last quarter's revenue by region.")).toBeNull();
+    expect(screen.getAllByText(prompt.text)).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'com_ui_continue' })).toBeNull();
+
+    stored = [asked, reply, continued];
+    act(() =>
+      Stream.opened[0].write({
+        final: true,
+        terminalStatus: 'complete',
+        requestMessage: asked,
+        responseMessage: continued,
+        conversation: { conversationId: id },
+      }),
+    );
+    expect(await screen.findByText('East shrank because of churn.')).toBeVisible();
+    const row = within(rowOf('East shrank because of churn.'));
+    expect(await row.findByRole('button', { name: 'com_ui_regenerate' })).toBeVisible();
+    expect(row.queryByRole('button', { name: 'com_ui_continue' })).toBeNull();
+    expect(
+      within(row.getByRole('navigation', { name: 'com_ui_sibling_navigation' })).getByRole(
+        'status',
+      ),
+    ).toHaveTextContent('2 / 2');
+
+    /* The cut-off reply is kept as it was, one branch back, and can still be continued. */
+    fireEvent.click(row.getByRole('button', { name: 'com_ui_previous_sibling' }));
+    expect(await screen.findByText("I'll query last quarter's revenue by region.")).toBeVisible();
+    expect(within(replyRow()).getByRole('button', { name: 'com_ui_continue' })).toBeVisible();
+  });
+
+  it('continues the branch on show, and moves to the new one', async () => {
+    const third: TMessage = {
+      ...second,
+      messageId: 'gallery-reply-3',
+      content: [{ type: ContentTypes.TEXT, text: 'Picked up from the first answer.' }],
+      createdAt: '2026-11-24T12:02:00.000Z',
+    };
+    stored = [prompt, reply, second];
+    const calls = routes({
+      'POST /api/agents/chat/agents': () => {
+        stored = [prompt, reply, second, third];
+        return settled;
+      },
+    });
+    mount();
+    await open();
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_previous_sibling' }));
+    fireEvent.click(await within(replyRow()).findByRole('button', { name: 'com_ui_continue' }));
+
+    expect(await screen.findByText('Picked up from the first answer.')).toBeVisible();
+    expect(calls.find((call) => call.method === 'POST')?.body).toMatchObject({
+      isContinued: true,
+      responseMessageId: `${reply.messageId}_`,
+    });
+  });
+
+  it('keeps the cut-off reply and offers continue again when the server refuses it', async () => {
+    const start = deferred();
+    routes({
+      'POST /api/agents/chat/agents': { status: 400, body: {}, pending: start.pending },
+    });
+    mount();
+    await open();
+    fireEvent.click(within(replyRow()).getByRole('button', { name: 'com_ui_continue' }));
+    await waitFor(() =>
+      expect(screen.queryByRole('button', { name: 'com_ui_continue' })).toBeNull(),
+    );
+    expect(screen.getByRole('button', { name: 'com_nav_stop_generating' })).toBeVisible();
+
+    await act(async () => start.settle());
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_conversation_load_error');
+    expect(within(replyById()).getByRole('button', { name: 'com_ui_continue' })).toBeVisible();
   });
 
   it('saves an edited prompt in place', async () => {
