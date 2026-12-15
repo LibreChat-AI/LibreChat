@@ -20,7 +20,7 @@ import { mergeAttachments } from '../../core/attachments';
 import { createEventApplier } from '../../core/apply';
 import { agentTarget, targetFields } from './target';
 import { failureCode, followReply } from './turns';
-import { landed, reported } from './send';
+import { erred, landed, reported } from './send';
 import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
 
@@ -229,6 +229,7 @@ function choose(
 const UNCONFIRMED: ChatSubmitResult = { accepted: false, code: 'unconfirmed' };
 const TAKEN: TurnResult = { accepted: false, code: 'taken' };
 const REFUSED: ChatSubmitResult = { accepted: false, code: 'refused' };
+const STOPPED: ChatSubmitResult = { accepted: false, code: 'stopped' };
 
 const GONE: ChatSubmitResult = { accepted: false, code: 'target_unavailable' };
 
@@ -595,7 +596,14 @@ function Recovery({
         if (event.type === 'created' || event.type === 'sync') {
           begin();
         } else if (event.type === 'final') {
-          if (event.data.earlyAbort !== true) begin();
+          if (event.data.earlyAbort !== true) {
+            begin();
+          } else if (!began) {
+            /* Stopped before the server kept anything of it: the text is the reader's again, and no
+               reply is left to tell the ending of. */
+            conclude(STOPPED);
+            reply.clear();
+          }
           receivedTerminal = true;
           code = failureCode(event.data.error);
           mayBeUnsaved =
@@ -715,7 +723,7 @@ function Recovery({
     return {
       submit,
       send: async (text: string, parentMessageId: string, source?: Carried): Promise<boolean> =>
-        landed(await submit(text, parentMessageId, source)),
+        !erred(await submit(text, parentMessageId, source)),
       regenerate,
       proceed,
       update: (messageId: string, fields: Partial<TMessage>) =>

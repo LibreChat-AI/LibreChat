@@ -406,6 +406,23 @@ describe('a reply the panel stops following', () => {
     expect(turns()[1]).not.toHaveProperty('durationMs', expect.any(Number));
   });
 
+  it('names a turn left after the server started it, before it was known to run', async () => {
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    await ask();
+    /* The stream is connected, and has said nothing yet. */
+    await write();
+    routes['GET /api/agents/chat/status/new-chat'] = over(3000);
+    act(() => void chat.open(id));
+    await ready(chat);
+    await waitFor(() => expect(turns()).toHaveLength(2), { timeout: 4000 });
+    expect(turns()).toMatchObject([
+      { phase: 'unconfirmed', conversationId: null, turnId: 'new-chat:3000' },
+      { phase: 'finished', conversationId: 'new-chat', turnId: 'new-chat:3000', left: true },
+    ]);
+  });
+
   it('leaves a turn unconfirmed when the chat is left before the server answers', async () => {
     let answer: () => void = () => undefined;
     routes['POST /api/agents/chat/openAI'] = {
@@ -442,6 +459,63 @@ describe('a reply the panel stops following', () => {
       server.calls.filter(({ route }) => route === 'GET /api/agents/chat/status/new-chat'),
     ).toEqual([]);
     expect(events).toHaveLength(before);
+  });
+});
+
+describe('a turn the reader stops before it runs', () => {
+  const stopped = {
+    final: true,
+    aborted: true,
+    earlyAbort: true,
+    conversation: null,
+    responseMessage: null,
+  };
+
+  it.each([
+    ['a new chat', null, { status: 404 }],
+    ['a saved chat', id, { body: [prompt, reply] }],
+  ])('gives its text back in %s, and is no failure', async (_where, conversationId, saved) => {
+    const streamId = conversationId ?? 'new-chat';
+    routes['POST /api/agents/chat/openAI'] = start(streamId);
+    routes[`GET /api/messages/${streamId}`] = saved;
+    const chat = create({ conversationId });
+    render(panel(chat));
+    await ready(chat);
+    await ask();
+    expect(field()).toHaveValue('');
+    await write({ ...stopped, requestMessage: asked(streamId) });
+    await ready(chat);
+    expect(field()).toHaveValue(SECRET);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(turns()).toEqual([
+      expect.objectContaining({
+        phase: 'refused',
+        code: 'stopped',
+        conversationId,
+        turnId: `${streamId}:3000`,
+      }),
+    ]);
+  });
+
+  it('answers the host that sent it, and opens an edited prompt again', async () => {
+    routes['POST /api/agents/chat/openAI'] = start(id);
+    const chat = create({ conversationId: id });
+    render(panel(chat));
+    await ready(chat);
+    const sent = chat.send(SECRET);
+    await opened();
+    await write({ ...stopped, requestMessage: asked(id) });
+    await expect(sent).resolves.toEqual({ accepted: false, code: 'stopped' });
+    await ready(chat);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_edit' }));
+    const editor = () => within(screen.getByRole('region', { name: 'com_ui_edit_message' }));
+    fireEvent.change(editor().getByRole('textbox'), { target: { value: 'Which one?' } });
+    fireEvent.click(editor().getByRole('button', { name: 'com_ui_update_rerun' }));
+    await opened(2);
+    await write({ ...stopped, requestMessage: asked(id) });
+    await ready(chat);
+    expect(editor().getByRole('textbox')).toHaveValue('Which one?');
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
 

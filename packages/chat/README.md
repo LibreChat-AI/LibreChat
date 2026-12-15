@@ -901,6 +901,7 @@ The promise settles as soon as the server runs the turn, not when the reply ends
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `accepted: true`       | The turn runs in `conversationId`                                                                                                                 |
 | `refused`              | The server said no, or the request could not be made. It can be sent again                                                                        |
+| `stopped`              | The reader stopped it before it ran. Nothing of it was saved                                                                                      |
 | `target_unavailable`   | The agent is gone. Nothing is sent to another target by itself                                                                                    |
 | `unconfirmed`          | No answer, a server error, a connection that dropped before the reply began, or the panel went first. The turn may run, so look at the chat first |
 | `busy`                 | A turn is running, paused or waiting in this chat. Nothing is queued                                                                              |
@@ -951,8 +952,8 @@ onEvent={(event) => {
   with the id. To write something of your own to a chat, such as a tag, wait for `finished`: at
   `created` the server may not have stored the chat yet.
 - A reply can end without an event: the page was closed, or the server no longer knows how it ended.
-- `code` is one of LibreChat's own error codes, or `target_unavailable`, or `replaced` for a reply a
-  newer turn took the place of. Other errors have none, because their text can repeat what was asked.
+- `code` is one of LibreChat's own error codes, or `target_unavailable`, or `stopped` for a turn the
+  reader stopped before it ran, or `replaced` for a reply a newer turn took the place of. Other errors have none, because their text can repeat what was asked.
 
 ### Replacing backend calls
 

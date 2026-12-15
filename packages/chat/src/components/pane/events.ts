@@ -25,7 +25,8 @@ export type ChatTurnStart = {
   /** Names the turn on the server, the same in every tab and after a reload. Absent when the server
    *  did not name it, as for most refused turns. */
   turnId?: string;
-  /** Why it was refused: `target_unavailable`, or LibreChat's own code for the error, if any. */
+  /** Why it was refused: `target_unavailable`, `stopped` when the reader stopped it before it ran, or
+   *  LibreChat's own code for the error, if any. */
   code?: string;
 };
 

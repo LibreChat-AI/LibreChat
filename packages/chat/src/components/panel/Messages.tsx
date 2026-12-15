@@ -40,7 +40,7 @@ import { useChatInterface } from '../pane/config';
 import { LoadingSpinner } from '../pane/ChatPane';
 import { useListedAgent } from '../pane/Agents';
 import ContentRow from '../messages/ContentRow';
-import { landed } from '../pane/send';
+import { erred, landed } from '../pane/send';
 import { StoredFiles } from './Files';
 
 export type ChatPanelMessagesProps = {
@@ -154,11 +154,11 @@ function Actions({
                 /* The same answer comes as soon as it is known, and again when the turn is over. */
                 if (result === last) return;
                 last = result;
-                if (!landed(result)) back();
+                if (!landed(result)) back(!erred(result));
               };
               void submit(text, parentMessageId, source, told).then(
                 (result) => landed(result) && refresh(),
-                back,
+                () => back(false),
               );
             }
           : undefined,

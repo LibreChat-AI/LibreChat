@@ -55,8 +55,8 @@ export function withheldControls(
   return withheld;
 }
 
-/** An edited prompt the server did not run. */
-export type Unsent = { messageId: string; text: string };
+/** An edited prompt the server did not run, because it failed or the reader stopped it. */
+export type Unsent = { messageId: string; text: string; stopped: boolean };
 
 /** Holds that edit for its editor, which has left the page by the time the server answers. */
 export const createUnsent = (): PrimitiveAtom<Unsent | null> => atom<Unsent | null>(null);
@@ -81,7 +81,12 @@ export type RowActions = {
   continue?: (messageId: string) => void;
   /** Sends `text` as a new prompt under `parentMessageId`, carrying what `source` held. Calls `back`
    *  if the server does not run it. */
-  rerun?: (text: string, parentMessageId: string, source: Carried, back: () => void) => void;
+  rerun?: (
+    text: string,
+    parentMessageId: string,
+    source: Carried,
+    back: (stopped: boolean) => void,
+  ) => void;
   unsent: PrimitiveAtom<Unsent | null>;
   /** Saves new text for a prompt; rejects when the server refused it. */
   save?: (message: TMessage, text: string) => Promise<void>;
@@ -166,8 +171,8 @@ export function PromptEditor({ text, message, enterEdit }: MessageBodySlotProps)
     }
     const parent = message.parentMessageId ?? Constants.NO_PARENT;
     close();
-    actions.rerun(draft, parent, message, () => {
-      setUnsent({ messageId, text: draft });
+    actions.rerun(draft, parent, message, (stopped) => {
+      setUnsent({ messageId, text: draft, stopped });
       enterEdit(false);
     });
   };
@@ -195,7 +200,7 @@ export function PromptEditor({ text, message, enterEdit }: MessageBodySlotProps)
         label={localize('com_ui_edit_message')}
         localize={localize}
         header={
-          (failed || own) && (
+          (failed || (own && !own.stopped)) && (
             <Alert variant="error">
               {localize(failed ? 'com_ui_save_message_error' : 'com_ui_composer_send_failed')}
             </Alert>

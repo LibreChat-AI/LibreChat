@@ -184,7 +184,8 @@ type Command = {
 };
 
 /** The turn on its way to the server, and the panel and seat it left from. */
-type Sending = Outgoing & Pick<ChatTurnStart, 'origin' | 'draft'> & { by: Attachment; key: number };
+type Sending = Outgoing &
+  Pick<ChatTurnStart, 'origin' | 'draft' | 'turnId'> & { by: Attachment; key: number };
 
 type Attachment = {
   deliver: Deliver;
@@ -369,9 +370,9 @@ export function createChatController({
     if (!sending) {
       return;
     }
-    const { by: _by, key: _key, ...turn } = sending;
+    const { by: _by, key: _key, turnId: started, ...turn } = sending;
     sending = undefined;
-    const sent = { type: 'turn' as const, ...turn, turnId };
+    const sent = { type: 'turn' as const, ...turn, turnId: turnId ?? started };
     if (result.accepted) {
       tell({ ...sent, phase: 'accepted', conversationId: result.conversationId });
       return;
@@ -744,7 +745,13 @@ export function createChatController({
           runs.use(ask);
         }
       },
-      follow: (turnId) => runs.follow(turnId, panel),
+      follow(turnId) {
+        /* A chat left before the turn is known to run still says which turn that was. */
+        if (own && sending?.by === own) {
+          sending.turnId ??= turnId;
+        }
+        runs.follow(turnId, panel);
+      },
       lose(run, over) {
         /* The last account's transcript can go after the next one's panel has come. */
         if (state.session === session) {
