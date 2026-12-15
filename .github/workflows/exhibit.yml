@@ -6,6 +6,7 @@ on:
       - 'packages/api/src/exhibit/origin/**'
       - 'client/public/exhibit/**'
       - 'client/src/exhibit/**'
+      - 'client/src/components/Exhibit/**'
       - 'client/vite.exhibit.config.ts'
       - 'e2e/exhibit/**'
       - 'e2e/playwright.config.exhibit.ts'
@@ -29,6 +30,7 @@ jobs:
           node-version: '24.24.0'
           cache: npm
       - run: npm ci --no-audit --no-fund
+      - run: npm run build:data-provider && npm run build:client-package
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm run e2e:exhibit
       - run: npm run e2e:exhibit:capture

@@ -1,6 +1,6 @@
 import { Component } from 'react';
 import type { ReactNode } from 'react';
-import { reportFailure } from './failure';
+import { reportFailure } from './report';
 
 /** React takes the whole page away when drawing it throws, so LibreChat has to say so. */
 export default class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {

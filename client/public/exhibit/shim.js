@@ -43,6 +43,18 @@
     true,
   );
 
+  /**
+   * LibreChat covers the page until there is something to see, so that no white area flashes in a
+   * dark window. A slow image must not keep it covered. Our reader page says this by itself.
+   */
+  const reportReady = () => {
+    if (!document.getElementById('reader')?.dataset.kind) {
+      parent.postMessage({ method: 'exhibit/ready' }, '*');
+    }
+  };
+  addEventListener('load', reportReady);
+  addEventListener('DOMContentLoaded', () => setTimeout(reportReady, 1000));
+
   /** Last in line, so that a page that handles its own links keeps doing so. */
   addEventListener('click', (event) => {
     const link = event

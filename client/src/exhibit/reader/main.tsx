@@ -1,5 +1,5 @@
 import { createRoot } from 'react-dom/client';
-import { reportFailure } from './failure';
+import { reportFailure } from './report';
 import { loadPlugins } from './plugins';
 import { followTheme } from './theme';
 import Document from './Document';

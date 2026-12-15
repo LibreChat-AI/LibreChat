@@ -6,6 +6,10 @@ export interface Fixture {
   files: Record<string, string>;
   /** The address is signed for a time that is over. */
   expired?: true;
+  /** The version lists its files, but their content cannot be read. */
+  unreadable?: true;
+  /** Milliseconds before any file is answered. */
+  delay?: number;
 }
 
 const css = `
@@ -153,6 +157,23 @@ export const fixtures: Record<string, Fixture> = {
     kind: 'html',
     entry: 'index.html',
     files: { 'index.html': '<!doctype html><title>Blank</title><div id="app"></div>' },
+  },
+  unreadable: {
+    title: 'Document that cannot be read',
+    kind: 'document',
+    entry: 'report.md',
+    unreadable: true,
+    files: { 'report.md': report },
+  },
+  slow: {
+    title: 'Page that takes twelve seconds',
+    kind: 'html',
+    entry: 'index.html',
+    delay: 12_000,
+    files: {
+      'index.html':
+        '<!doctype html><style>body { font: 15px system-ui; padding: 28px }</style><h1>Here at last</h1>',
+    },
   },
   expired: {
     title: 'Address that has expired',

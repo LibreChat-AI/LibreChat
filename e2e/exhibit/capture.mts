@@ -1,13 +1,16 @@
 import { join } from 'node:path';
 import { chromium } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
-import type { BrowserServer, Browser } from '@playwright/test';
+import type { BrowserServer, Browser, Page } from '@playwright/test';
 import { startExhibitServer } from './server.mts';
+import { states } from './panel/states.mts';
 import { fixtures } from './versions.mts';
 
 const CASE_MS = 15_000;
-const RUN_MS = 120_000;
+const RUN_MS = 180_000;
 const CLOSE_MS = 3_000;
+/** Starts the names of captures of the panel, as opposed to the artifact alone. */
+const PANEL = 'panel-';
 
 interface Shot {
   name: string;
@@ -39,7 +42,10 @@ const left = (): number => RUN_MS - (performance.now() - started);
 setTimeout(() => process.exit(2), RUN_MS + 15_000).unref();
 
 await mkdir(directory, { recursive: true });
-const server = await startExhibitServer({ port: Number(process.env.EXHIBIT_PORT ?? 4281) });
+const server = await startExhibitServer({
+  port: Number(process.env.EXHIBIT_PORT ?? 4281),
+  panel: true,
+});
 let processes: { server: BrowserServer; browser: Browser } | undefined;
 
 /** Ends the browser process itself. A browser that hangs would not answer a request to close. */
@@ -49,17 +55,43 @@ async function kill(): Promise<void> {
   await within(running?.server.kill() ?? Promise.resolve(), CLOSE_MS).catch(() => undefined);
 }
 
+/** What LibreChat's panel shows in the end: the artifact, or the reason why there is none. */
+async function capturePanel(page: Page, state: string, theme: string): Promise<string> {
+  await page.setViewportSize({ width: 1200, height: 720 });
+  /** Not until everything has loaded: one artifact takes long on purpose. */
+  await page.goto(`${server.url}/panel/?state=${state}&theme=${theme}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  const panel = page.locator('section');
+  const waiting = panel.getByText('Loading artifact');
+  await panel.waitFor();
+  if (state !== 'loading') {
+    await waiting.waitFor({ state: 'detached', timeout: CASE_MS });
+  }
+  await page.waitForTimeout(400);
+  if ((await waiting.count()) > 0) {
+    return 'loading';
+  }
+  return (await panel.getByRole('alert').count()) > 0 ? 'message' : 'shown';
+}
+
 async function capture(id: string, theme: string, file: string, shot: Shot): Promise<void> {
   if (!processes) {
     const launched = await chromium.launchServer();
     processes = { server: launched, browser: await chromium.connect(launched.wsEndpoint()) };
   }
   const page = await processes.browser.newPage({ viewport: { width: 900, height: 700 } });
-  await page.goto(`${server.url}/?case=${id}&theme=${theme}`);
   if (id === stuck) {
     await new Promise(() => undefined);
   }
-  const section = page.locator('section[data-state]');
+  if (id.startsWith(PANEL)) {
+    shot.state = await capturePanel(page, id.slice(PANEL.length), theme);
+    await page.screenshot({ path: file });
+    await page.close();
+    return;
+  }
+  await page.goto(`${server.url}/?case=${id}&theme=${theme}`, { waitUntil: 'domcontentloaded' });
+  const section = page.locator('section:not([data-state=loading])');
   await section.waitFor();
   /** The frame has answered; its own scripts and files get a moment to finish. */
   await page.waitForTimeout(400);
@@ -69,7 +101,8 @@ async function capture(id: string, theme: string, file: string, shot: Shot): Pro
 }
 
 const shots: Shot[] = [];
-for (const id of Object.keys(fixtures)) {
+const ids = [...Object.keys(fixtures), ...Object.keys(states).map((name) => PANEL + name)];
+for (const id of ids) {
   for (const theme of ['light', 'dark']) {
     const shot: Shot = { name: `${id}-${theme}`, status: 'skipped', ms: 0 };
     shots.push(shot);

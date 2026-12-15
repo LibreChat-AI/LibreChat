@@ -143,6 +143,8 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       const scriptUrl = `${base}${PREFIX}${view.name}`;
       const readerUrl = `${base}${PREFIX}${token}/reader`;
       const frameUrl = isRead ? readerUrl : contentUrl;
+      /** An image or text file cannot say that it is there, so the frame's own event has to do. */
+      const isPlain = !isRead && !contentTypeOf(version.entry).startsWith('text/html');
       res.setHeader('Cache-Control', 'private, max-age=3600');
       res.setHeader('Content-Security-Policy', viewPolicy({ scriptUrl, frameUrl, ancestors }));
       res
@@ -150,7 +152,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
         .send(
           `<!doctype html><html><head><meta charset="utf-8"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style></head>` +
             `<body><iframe sandbox="${FRAME_SANDBOX}" referrerpolicy="no-referrer"></iframe>` +
-            `<script src="${scriptUrl}" data-src="${escapeAttribute(isRead ? readerUrl : entryUrl)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"></script></body></html>`,
+            `<script src="${scriptUrl}" data-src="${escapeAttribute(isRead ? readerUrl : entryUrl)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"${isPlain ? ' data-plain' : ''}></script></body></html>`,
         );
       return;
     }
