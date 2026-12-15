@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Button, Radio } from '@librechat/client';
 import { ChevronRight, Plus, X } from 'lucide-react';
-import { useFormContext, useWatch } from 'react-hook-form';
-import { SkillsScope, resolveAgentSkillsScope } from 'librechat-data-provider';
+import { SkillsScope } from 'librechat-data-provider';
 import type { TSkillSummary } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from './items/types';
-import type { AgentForm } from '~/common';
 import { useLocalize, useAuthContext, useSkillActiveState } from '~/hooks';
 import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useSkillsInfiniteQuery } from '~/data-provider';
 import { buildSkillItems } from './items/catalog';
 import { getIconForItem } from './items/icons';
+import { useSkillsMode } from './skillsMode';
 import { Collapse } from '~/components/ui';
 import { cn } from '~/utils';
 
@@ -79,15 +78,9 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
     isError: statesError,
     refetch: refetchStates,
   } = useSkillActiveState();
-  const { setValue, control } = useFormContext<AgentForm>();
   const [allExpanded, setAllExpanded] = useState(false);
 
-  const skillsValue = useWatch({ control, name: 'skills' });
-  const skillsEnabledValue = useWatch({ control, name: 'skills_enabled' });
-  const skillsScopeValue = useWatch({ control, name: 'skills_scope' });
-  /** Legacy agents persist no explicit scope; the shared resolver maps their
-   *  enabled + allowlist shape onto one of the three modes. */
-  const mode = resolveAgentSkillsScope(skillsValue, skillsEnabledValue, skillsScopeValue);
+  const { mode, setMode: handleModeChange } = useSkillsMode();
 
   /** Which body the single collapse holds. It lags `none` on purpose: only one
    *  wrapper animates, so switching All <-> Selected swaps content at a fixed
@@ -97,36 +90,6 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
   if (mode !== SkillsScope.none && mode !== bodyMode) {
     setBodyMode(mode);
   }
-
-  const authoringEnabledValue = useWatch({ control, name: 'skill_authoring_enabled' });
-
-  /** Two shapes the section has to reconcile with what it displays. Neither
-   *  dirties the form: they are normalizations the user did not ask for, and
-   *  they must not light up Save on an untouched agent.
-   *
-   *  1. `skills_enabled` with no explicit scope, where the meaning depends on
-   *     whether the allowlist is empty. Pin the resolved scope so the next
-   *     save persists the new shape.
-   *  2. Either capability flag left on under a resolved Off, which
-   *     `skills_enabled: true` with `skills_scope: none` produces through the
-   *     API. `skillDeps` exposes the skill-authoring tools for either flag, so
-   *     that shape runs with skills the section reports as disabled, and
-   *     clicking the already-selected Off segment cannot clear it. Off means
-   *     no skills at all, which is what selecting Off already writes. */
-  useEffect(() => {
-    if (skillsEnabledValue === true && skillsScopeValue === undefined) {
-      setValue('skills_scope', mode, { shouldDirty: false });
-    }
-    if (mode !== SkillsScope.none) {
-      return;
-    }
-    if (skillsEnabledValue === true) {
-      setValue('skills_enabled', false, { shouldDirty: false });
-    }
-    if (authoringEnabledValue === true) {
-      setValue('skill_authoring_enabled', false, { shouldDirty: false });
-    }
-  }, [mode, skillsEnabledValue, skillsScopeValue, authoringEnabledValue, setValue]);
 
   /** Only `all` needs the deployment-wide catalog, for the count and the
    *  read-only list. Other modes never fetch it. Shares its cache with the
@@ -166,37 +129,6 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
     }
     return buildSkillItems(all, user?.id);
   }, [data?.pages, user?.id, isActive]);
-
-  /** The mode is the single source of truth for catalog exposure, so each
-   *  segment writes it outright. `skills` is deliberately left alone: `all` and
-   *  `off` ignore the allowlist at runtime, which is what lets a return to
-   *  `selected` restore the previous picks. */
-  const handleModeChange = useCallback(
-    (next: string) => {
-      const scope = next as SkillsScope;
-      /** Compared against the resolved mode, not the persisted scope: a
-       *  disabled agent that kept `skills_scope: all` renders as Off, and
-       *  matching on the raw field would swallow the click that re-enables it
-       *  while `Radio` moved its own selection. */
-      if (scope === mode) {
-        return;
-      }
-      setValue('skills_enabled', scope !== SkillsScope.none, { shouldDirty: true });
-      setValue('skills_scope', scope, { shouldDirty: true });
-      /** Authoring is a separate capability: turning skills Off clears a live
-       *  flag without stamping `false` onto agents that never set it, and
-       *  re-enabling skills from Off restores a previously cleared flag while
-       *  All <-> Selected switches keep an explicit API opt-out intact. */
-      if (scope === SkillsScope.none) {
-        if (authoringEnabledValue === true) {
-          setValue('skill_authoring_enabled', false, { shouldDirty: true });
-        }
-      } else if (mode === SkillsScope.none && authoringEnabledValue === false) {
-        setValue('skill_authoring_enabled', true, { shouldDirty: true });
-      }
-    },
-    [authoringEnabledValue, mode, setValue],
-  );
 
   const modeOptions = useMemo(
     () => MODES.map((value) => ({ value, label: localize(MODE_LABELS[value]) })),
