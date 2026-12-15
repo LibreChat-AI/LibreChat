@@ -399,6 +399,17 @@ describe('a saved chat', () => {
     expect(calls.map(({ route }) => route)).not.toContain(`GET /api/convos/${id}`);
   });
 
+  it('reads an endpoint and model from its last reply there too', async () => {
+    const { endpoint, model } = spec;
+    routes[`GET /api/messages/${id}`] = { body: [prompt, { ...reply, endpoint, model }] };
+    const chat = createChatController({ conversationId: id, defaultTarget: analyst });
+    render(panel({ chat, extendBackend: () => ({ getConversation: undefined }) }));
+    await ready(chat);
+    const { route, body } = await send('And then?');
+    expect(route).toBe('POST /api/agents/chat/Team%20models');
+    expect(body).toMatchObject({ endpoint, endpointType: 'custom', model });
+  });
+
   it('says when it does not exist', async () => {
     const chat = createChatController({ conversationId: 'missing' });
     render(panel({ chat }));

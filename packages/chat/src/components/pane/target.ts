@@ -1,5 +1,5 @@
 import { EModelEndpoint, isAgentsEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
-import type { TConversation, TPayload } from 'librechat-data-provider';
+import type { TConversation, TMessage, TPayload } from 'librechat-data-provider';
 
 /** What a turn runs against: a saved agent, or an endpoint with a model; and the model spec it was
  *  chosen through, if any. Outside enforced specs the server does not fill in what a spec implies, so a spec target
@@ -53,10 +53,9 @@ export function targetFields(
  * request can name.
  */
 export function storedTarget(
-  conversation: Pick<
-    Partial<TConversation>,
-    'endpoint' | 'endpointType' | 'agent_id' | 'model' | 'spec'
-  >,
+  conversation: Pick<Partial<TConversation>, 'endpointType' | 'agent_id' | 'model' | 'spec'> & {
+    endpoint?: string | null;
+  },
 ): ChatTarget | null {
   const { endpoint, endpointType, agent_id: agentId, model, spec } = conversation;
   if (!endpoint) {
@@ -67,10 +66,33 @@ export function storedTarget(
       ? { ...agentTarget(agentId), spec: spec || undefined }
       : null;
   }
+  /* A name of the deployment's own is a custom endpoint, which a request has to say. */
+  const builtIn = Object.values(EModelEndpoint).some((name) => name === endpoint);
   return {
     endpoint,
-    endpointType: endpointType || undefined,
+    endpointType: endpointType || (builtIn ? undefined : EModelEndpoint.custom),
     model: model || undefined,
     spec: spec || undefined,
   };
+}
+
+/**
+ * The target of a chat whose record cannot be had: what its latest reply ran against, else what its
+ * history row names.
+ */
+export function repliedTarget(
+  messages: TMessage[],
+  row?: Parameters<typeof storedTarget>[0],
+): ChatTarget | null {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const { isCreatedByUser, endpoint, model } = messages[index];
+    if (isCreatedByUser || !endpoint || !model) {
+      continue;
+    }
+    const target = storedTarget({ endpoint, model, agent_id: model });
+    if (target) {
+      return target;
+    }
+  }
+  return row ? storedTarget(row) : null;
 }

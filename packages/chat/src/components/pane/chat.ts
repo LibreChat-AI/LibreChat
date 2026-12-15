@@ -13,10 +13,9 @@ import type { ChatController, ChatLink, ChatView } from './controller';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatPanelEvent } from './events';
 import { backendId, isDenied, messagesKey } from './backend';
-import { agentTarget, storedTarget } from './target';
+import { repliedTarget, storedTarget } from './target';
 import { agentKey, useAgentList } from './Agents';
 import { linkChat } from './controller';
-import { replyAgent } from './rerun';
 
 /** What the server calls a chat until it has generated a title. */
 const PLACEHOLDER = 'New Chat';
@@ -127,11 +126,7 @@ export function useStoredChat({
     if (!unread) {
       return;
     }
-    const agent = messages && replyAgent(messages);
-    link.describe(id, {
-      title: titleOf(row),
-      target: messages && (agent ? agentTarget(agent) : null),
-    });
+    link.describe(id, { title: titleOf(row), target: messages && repliedTarget(messages, row) });
   }, [link, id, conversation, unread, messages, row]);
   const titled = fresh && titleOf(conversation) !== null;
   useEffect(() => {
