@@ -352,9 +352,17 @@ function Conversation({
     ? 'pointer-events-auto opacity-100'
     : 'pointer-events-auto opacity-100 no-touch:pointer-events-none no-touch:opacity-0 no-touch:transition-opacity no-touch:duration-150 no-touch:ease-out motion-reduce:transition-none no-touch:group-focus-within:pointer-events-auto no-touch:group-focus-within:opacity-100 no-touch:group-hover:pointer-events-auto no-touch:group-hover:opacity-100';
 
-  const actionContent = !renaming ? (
-    <ConvoActions {...convoOptionsProps} hasInteracted={hasInteracted} />
-  ) : null;
+  const actions = (
+    <div
+      className={cn(
+        'me-1 flex shrink-0 items-center justify-center',
+        actionWidthClassName,
+        actionVisibilityClassName,
+      )}
+    >
+      {!renaming && <ConvoActions {...convoOptionsProps} hasInteracted={hasInteracted} />}
+    </div>
+  );
 
   const pullRequest = showPullRequest ? (
     <PullRequestRowMark
@@ -528,12 +536,12 @@ function Conversation({
         /* The date and the row's menu share the end of the row. Where a pointer can hover, the
            menu takes the date's place while the row is hovered or focused, so neither moves the
            title; on touch both stay, side by side. */
-        <div className="no-touch:grid me-1.5 flex shrink-0 items-center justify-items-end gap-1 *:[grid-area:1/1]">
+        <div className="no-touch:grid flex shrink-0 items-center justify-items-end gap-1 *:[grid-area:1/1]">
           {date != null && (
             <time
               dateTime={date.raw}
               className={cn(
-                'text-text-secondary no-touch:pe-1.5 text-xs whitespace-nowrap tabular-nums',
+                'text-text-secondary no-touch:pe-3 text-xs whitespace-nowrap tabular-nums',
                 'no-touch:transition-opacity no-touch:duration-150 motion-reduce:transition-none',
                 'no-touch:group-focus-within:opacity-0 no-touch:group-hover:opacity-0',
                 alwaysVisibleAction && 'no-touch:opacity-0',
@@ -542,21 +550,10 @@ function Conversation({
               {date.label}
             </time>
           )}
-          <div className={cn('flex items-center justify-center', actionVisibilityClassName)}>
-            {actionContent}
-          </div>
+          {actions}
         </div>
       ) : (
-        <div
-          className={cn(
-            'me-1 flex shrink-0 items-center justify-center',
-            actionWidthClassName,
-            actionVisibilityClassName,
-          )}
-        >
-          {/* Only render ConvoOptions when user interacts (hover/focus) or for active conversation */}
-          {actionContent}
-        </div>
+        actions
       )}
     </div>
   );

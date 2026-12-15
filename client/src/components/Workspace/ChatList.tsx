@@ -276,7 +276,10 @@ function ChatList({
     <div className="relative -mx-3 flex min-h-0 flex-1 flex-col">
       <div
         ref={scrollerRef}
-        className={cn('min-h-0 flex-1 overflow-y-auto', fadeInset)}
+        className={cn(
+          'min-h-0 flex-1 scrollbar-gutter-stable overflow-x-hidden overflow-y-auto',
+          fadeInset,
+        )}
         aria-busy={isLoading || isFetchingNextPage}
         onScroll={(event) => {
           if (restoredKeyRef.current === scrollKeyRef.current) {
