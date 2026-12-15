@@ -49,10 +49,10 @@ import {
   groupSequentialToolCalls,
 } from '../core/parts/groups';
 import { attachmentRenderKey, buildAttachmentsByName, buildFilesByName } from '../core/media';
+import { NO_RESOURCES, addResources, selectToolCallUIResources } from '../core/apps';
 import { PreviewedToolCallPart, isPreviewedToolCallPart } from './parts/hydration';
 import { mapAttachments, partitionWorkspaceChanges } from '../core/attachments';
 import MemoryArtifacts, { hasMemoryArtifacts } from './parts/MemoryArtifacts';
-import { NO_RESOURCES, addResources } from '../core/markdown/resources';
 import { hasParallelLanes, parallelLaneGroups } from '../core/lanes';
 import { getPartKeyIndex, isEmptyTextPart } from '../core/content';
 import { advanceRenderIdentity } from '../core/parts/identity';
@@ -63,7 +63,6 @@ import { hasPendingApprovalInPart } from '../core/pending';
 import { ResourceContext } from '../react/parts/resources';
 import { AGENT_STYLE_TOOLS } from '../core/parts/routing';
 import { HiddenAttachmentsContext } from './parts/media';
-import { selectToolCallUIResources } from '../core/apps';
 import { blocksLiveFold } from './parts/phase/activity';
 import PendingSkillCall from './parts/PendingSkillCall';
 import { SearchContext } from '../react/parts/search';

@@ -1,8 +1,6 @@
-import type { TAttachment, TMessage, UIResource } from 'librechat-data-provider';
 import type { Node } from 'unist';
 import type { MdastNode } from '../parts/splitMarkdown';
 import { parseToMdast } from '../parts/splitMarkdown';
-import { resourcesOf } from '../apps';
 
 /*
  * Where a reply places a UI resource: `\ui{id}` for one and `\ui{id1,id2}` for several side by
@@ -143,35 +141,4 @@ export function withoutResourceMarkers(text: string): string {
     position += gap.length;
   }
   return position >= text.length ? kept.trimEnd() : kept + text.slice(position);
-}
-
-/** Adds the resources a list of attachments carries to an index by id; a later one wins. */
-export function addResources(
-  index: Map<string, UIResource>,
-  attachments: ReadonlyArray<TAttachment> | null | undefined,
-): void {
-  for (const attachment of attachments ?? []) {
-    for (const resource of resourcesOf(attachment)) {
-      if (resource?.resourceId) {
-        index.set(resource.resourceId, resource);
-      }
-    }
-  }
-}
-
-/** Shared so a conversation with no resources keeps one stable index. */
-export const NO_RESOURCES: ReadonlyMap<string, UIResource> = new Map<string, UIResource>();
-
-/**
- * Every resource in a conversation, by id, so a reply can place one an earlier turn produced. An
- * id is derived from the resource itself: two branches that share one share the resource.
- */
-export function indexResources(
-  messages: ReadonlyArray<TMessage> | null | undefined,
-): ReadonlyMap<string, UIResource> {
-  const index = new Map<string, UIResource>();
-  for (const message of messages ?? []) {
-    addResources(index, message?.attachments);
-  }
-  return index.size === 0 ? NO_RESOURCES : index;
 }

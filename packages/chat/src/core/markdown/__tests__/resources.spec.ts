@@ -1,14 +1,9 @@
 import { Tools, ContentTypes } from 'librechat-data-provider';
 import type { TAttachment, TMessage, UIResource } from 'librechat-data-provider';
 import type { UIResourceNode } from '../resources';
-import {
-  NO_RESOURCES,
-  indexResources,
-  remarkResources,
-  withoutResourceMarkers,
-  withoutUnfinishedMarker,
-} from '../resources';
+import { remarkResources, withoutResourceMarkers, withoutUnfinishedMarker } from '../resources';
 import { buildClipboardText, hasCopyableText } from '../../clipboard';
+import { buildConversationFilesIndex } from '../../media';
 
 const parse = (...children: UIResourceNode[]) => {
   const tree: UIResourceNode = { type: 'root', children };
@@ -119,20 +114,24 @@ const message = (messageId: string, attachments?: TAttachment[]): TMessage => ({
   attachments,
 });
 
-describe('indexResources', () => {
-  it('finds every resource of a conversation by id, the later record of one winning', () => {
-    const index = indexResources([
-      message('one', [returned(resource('a', 'old'), resource('b'))]),
-      message('two'),
-      message('three', [returned(resource('a', 'new'))]),
-    ]);
-    expect([...index.keys()]).toEqual(['a', 'b']);
-    expect(index.get('a')?.name).toBe('new');
+describe('the resources of a conversation', () => {
+  const messages = [
+    message('one', [returned(resource('a', 'old'), resource('b'))]),
+    message('two'),
+    message('three', [returned(resource('a', 'new'))]),
+  ];
+
+  it('are found with its files, by id, the later record of one winning', () => {
+    const found = new Map<string, UIResource>();
+    buildConversationFilesIndex(messages, found);
+    expect([...found.keys()]).toEqual(['a', 'b']);
+    expect(found.get('a')?.name).toBe('new');
   });
 
-  it('shares one empty index', () => {
-    expect(indexResources([message('one')])).toBe(NO_RESOURCES);
-    expect(indexResources(undefined)).toBe(NO_RESOURCES);
+  it('change nothing in the index of its files', () => {
+    expect(buildConversationFilesIndex(messages, new Map())).toEqual(
+      buildConversationFilesIndex(messages),
+    );
   });
 });
 

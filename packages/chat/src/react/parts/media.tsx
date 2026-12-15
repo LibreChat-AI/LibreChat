@@ -4,7 +4,7 @@ import type { TAttachment, TFile, TMessage, UIResource } from 'librechat-data-pr
 import type { Context, ReactNode } from 'react';
 import type { ConversationFilesIndex } from '../../core/media';
 import { buildConversationFilesIndex, isLocalImagePath } from '../../core/media';
-import { NO_RESOURCES, indexResources } from '../../core/markdown/resources';
+import { NO_RESOURCES } from '../../core/apps';
 import { sameMap } from '../../core/same';
 import { useShared } from '../shared';
 
@@ -167,17 +167,15 @@ export function ConversationFilesProvider({
   children: ReactNode;
 }): ReactNode {
   const stable = useRef<ConversationFilesIndex | null>(null);
-  const value = useMemo(() => {
-    const next = buildConversationFilesIndex(messages);
+  const { value, found } = useMemo(() => {
+    const found = new Map<string, UIResource>();
+    const next = buildConversationFilesIndex(messages, found);
     if (stable.current == null || !sameConversationFiles(stable.current, next)) {
       stable.current = next;
     }
-    return stable.current;
+    return { value: stable.current, found };
   }, [messages]);
-  const resources = useShared(
-    useMemo(() => indexResources(messages), [messages]),
-    sameMap,
-  );
+  const resources = useShared(found, sameMap);
   return (
     <ConversationFilesContext.Provider value={value}>
       <ConversationResourcesContext.Provider value={resources}>
