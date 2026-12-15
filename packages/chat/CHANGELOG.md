@@ -6,6 +6,7 @@
 - The composer's unsent text outlives the panel, and `drafts` keeps each chat's in a storage such as `sessionStorage`. A turn the server starts and then refuses, such as one to a deleted agent, now puts its text back in the composer.
 - Sending an edited prompt again no longer loses the edit when the server does not run it: the editor opens again with the text and says so.
 - `ChatPanelLanding` draws the host's own content in a new chat, such as a greeting or suggestions.
+- A host can draw the MCP `ui://` resources a reply names. The new slot `renderResource({ resource, messageId, conversationId })` is called where the reply's text holds `\ui{id}`, in saved chats, while a reply streams, and for a resource an earlier turn returned. `\ui{id1,id2}` puts several in a carousel. Return `null` to draw nothing, and check `resource.mimeType` before trusting its content. With the slot, copying a reply leaves the markers out. Without it nothing changes: markers stay text.
 
 ## 0.1.0-next.6
 

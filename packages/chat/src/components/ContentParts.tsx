@@ -1,7 +1,7 @@
 import { memo, useRef, useMemo, useEffect, useCallback, useContext, Fragment } from 'react';
 import { useStore } from 'jotai';
 import { ContentTypes, imageGenTools } from 'librechat-data-provider';
-import type { StoredContentPart, TAttachment } from 'librechat-data-provider';
+import type { StoredContentPart, TAttachment, UIResource } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode, ReactElement } from 'react';
 import type { ReasoningDisclosures, ToolDisclosures } from '../react/parts/disclosure';
 import type { ToolCallStepOwner, ToolCallStepOwners } from '../core/parts/owners';
@@ -52,6 +52,7 @@ import { attachmentRenderKey, buildAttachmentsByName, buildFilesByName } from '.
 import { PreviewedToolCallPart, isPreviewedToolCallPart } from './parts/hydration';
 import { mapAttachments, partitionWorkspaceChanges } from '../core/attachments';
 import MemoryArtifacts, { hasMemoryArtifacts } from './parts/MemoryArtifacts';
+import { NO_RESOURCES, addResources } from '../core/markdown/resources';
 import { hasParallelLanes, parallelLaneGroups } from '../core/lanes';
 import { getPartKeyIndex, isEmptyTextPart } from '../core/content';
 import { advanceRenderIdentity } from '../core/parts/identity';
@@ -59,6 +60,7 @@ import { AppSuppressionContext } from '../react/parts/apps';
 import ActivityPhaseGroup from './parts/ActivityPhaseGroup';
 import { sameItems, sameMap, sameSet } from '../core/same';
 import { hasPendingApprovalInPart } from '../core/pending';
+import { ResourceContext } from '../react/parts/resources';
 import { AGENT_STYLE_TOOLS } from '../core/parts/routing';
 import { HiddenAttachmentsContext } from './parts/media';
 import { selectToolCallUIResources } from '../core/apps';
@@ -93,6 +95,12 @@ const sameAssignments = <K,>(
   a: ReadonlyMap<K, TAttachment[]>,
   b: ReadonlyMap<K, TAttachment[]>,
 ): boolean => sameMap(a, b, sameItems);
+
+const resourcesById = (attachments: TAttachment[] | undefined): ReadonlyMap<string, UIResource> => {
+  const index = new Map<string, UIResource>();
+  addResources(index, attachments);
+  return index;
+};
 
 const NO_SLOTS: ContentPartsSlots = {};
 const NO_ANSWERS: [] = [];
@@ -1304,7 +1312,7 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
       },
     [props.slots],
   );
-  const { renderApp, renderSources, renderWorkspaceChanges } = slots;
+  const { renderApp, renderResource, renderSources, renderWorkspaceChanges } = slots;
   const summarized = renderWorkspaceChanges != null;
   const useAppsEnabled = slots.useAppsEnabled ?? useAppsAllowed;
   const appsEnabled = useAppsEnabled() && renderApp != null;
@@ -1553,35 +1561,58 @@ export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(functi
     () => ({ attachmentsByName, filesByName }),
     [attachmentsByName, filesByName],
   );
+  /** Published only for a host that draws resources; without it markdown leaves markers alone.
+   *  The message's own come first, so one that arrives mid-stream needs no conversation index. */
+  const ownResources = useShared(
+    useMemo(
+      () => (renderResource == null ? NO_RESOURCES : resourcesById(attachments)),
+      [renderResource, attachments],
+    ),
+    sameMap,
+  );
+  const resourceScope = useMemo(
+    () =>
+      renderResource == null
+        ? null
+        : {
+            render: renderResource,
+            messageId,
+            conversationId: conversationId ?? '',
+            resources: ownResources,
+          },
+    [renderResource, messageId, conversationId, ownResources],
+  );
   return (
     <NestedContentContext.Provider value={nested}>
       <MessageContext.Provider value={messageContext}>
         <MediaContext.Provider value={media}>
-          <ReasoningDisclosureContext.Provider value={reasoningDisclosures}>
-            <ToolDisclosureContext.Provider value={toolDisclosures}>
-              {!props.edit &&
-                renderSources != null &&
-                hasParallelLanes(props.content, props.laneGroups) && (
-                  <SearchContext.Provider value={{ searchResults: props.searchResults }}>
-                    {renderSources({ messageId, conversationId: conversationId || undefined })}
-                  </SearchContext.Provider>
-                )}
-              <SubagentAttachmentsContext.Provider value={nestedAttachments}>
-                {appContent ?? (
-                  <AppSuppressionContext.Provider key="body-0" value={suppressedAppAttachments}>
-                    <SoleToolContext.Provider value={undefined}>
-                      <ContentPartsBody
-                        {...props}
-                        mediaScope={appRenderScope}
-                        resumeAuthors={props.resumeAuthors ?? resumeAuthors}
-                        toolCallStepOwnersById={owners}
-                      />
-                    </SoleToolContext.Provider>
-                  </AppSuppressionContext.Provider>
-                )}
-              </SubagentAttachmentsContext.Provider>
-            </ToolDisclosureContext.Provider>
-          </ReasoningDisclosureContext.Provider>
+          <ResourceContext.Provider value={resourceScope}>
+            <ReasoningDisclosureContext.Provider value={reasoningDisclosures}>
+              <ToolDisclosureContext.Provider value={toolDisclosures}>
+                {!props.edit &&
+                  renderSources != null &&
+                  hasParallelLanes(props.content, props.laneGroups) && (
+                    <SearchContext.Provider value={{ searchResults: props.searchResults }}>
+                      {renderSources({ messageId, conversationId: conversationId || undefined })}
+                    </SearchContext.Provider>
+                  )}
+                <SubagentAttachmentsContext.Provider value={nestedAttachments}>
+                  {appContent ?? (
+                    <AppSuppressionContext.Provider key="body-0" value={suppressedAppAttachments}>
+                      <SoleToolContext.Provider value={undefined}>
+                        <ContentPartsBody
+                          {...props}
+                          mediaScope={appRenderScope}
+                          resumeAuthors={props.resumeAuthors ?? resumeAuthors}
+                          toolCallStepOwnersById={owners}
+                        />
+                      </SoleToolContext.Provider>
+                    </AppSuppressionContext.Provider>
+                  )}
+                </SubagentAttachmentsContext.Provider>
+              </ToolDisclosureContext.Provider>
+            </ReasoningDisclosureContext.Provider>
+          </ResourceContext.Provider>
         </MediaContext.Provider>
       </MessageContext.Provider>
     </NestedContentContext.Provider>

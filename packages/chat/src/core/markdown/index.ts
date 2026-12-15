@@ -2,6 +2,13 @@ export { langSubset } from './languages';
 export { normalizeApproxTildes, remarkApproxTilde } from './tilde';
 export { singleDollarMath, remarkSingleDollarMath } from './latex';
 export {
+  addResources,
+  remarkResources,
+  UI_RESOURCE_MARKER,
+  withoutResourceMarkers,
+} from './resources';
+export type { UIResourceNode } from './resources';
+export {
   SPAN_REGEX,
   CLEANUP_REGEX,
   COMPOSITE_REGEX,

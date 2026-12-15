@@ -1,9 +1,12 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiBaseUrl, codeOutputDownload } from 'librechat-data-provider';
-import type { TAttachment, TFile, TMessage } from 'librechat-data-provider';
+import type { TAttachment, TFile, TMessage, UIResource } from 'librechat-data-provider';
 import type { Context, ReactNode } from 'react';
 import type { ConversationFilesIndex } from '../../core/media';
 import { buildConversationFilesIndex, isLocalImagePath } from '../../core/media';
+import { NO_RESOURCES, indexResources } from '../../core/markdown/resources';
+import { sameMap } from '../../core/same';
+import { useShared } from '../shared';
 
 export const MediaBaseContext: Context<string | undefined> = createContext<string | undefined>(
   undefined,
@@ -87,6 +90,13 @@ export const ConversationFilesContext: Context<
   ConversationFilesIndex | ReadonlyMap<string, TAttachment> | undefined
 > = createContext<ConversationFilesIndex | ReadonlyMap<string, TAttachment> | undefined>(undefined);
 
+/**
+ * UI resources returned anywhere in the conversation, by id, for a reply that places one an
+ * earlier turn produced. Consulted only when the message's own attachments miss.
+ */
+export const ConversationResourcesContext: Context<ReadonlyMap<string, UIResource>> =
+  createContext<ReadonlyMap<string, UIResource>>(NO_RESOURCES);
+
 function sameAttachment(a: TAttachment | undefined, b: TAttachment | undefined): boolean {
   if (a === b) {
     return true;
@@ -164,7 +174,15 @@ export function ConversationFilesProvider({
     }
     return stable.current;
   }, [messages]);
+  const resources = useShared(
+    useMemo(() => indexResources(messages), [messages]),
+    sameMap,
+  );
   return (
-    <ConversationFilesContext.Provider value={value}>{children}</ConversationFilesContext.Provider>
+    <ConversationFilesContext.Provider value={value}>
+      <ConversationResourcesContext.Provider value={resources}>
+        {children}
+      </ConversationResourcesContext.Provider>
+    </ConversationFilesContext.Provider>
   );
 }

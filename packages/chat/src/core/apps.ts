@@ -28,13 +28,14 @@ export type MCPAppResourceOccurrence = {
   resource: UIResource;
 };
 
-const resourcesOf = (attachment: TAttachment): UIResource[] => {
-  if (attachment.type !== Tools.ui_resources) {
+/** The UI resources an attachment carries, of any MIME type; none for any other attachment. */
+export function resourcesOf(attachment: TAttachment | null | undefined): UIResource[] {
+  if (attachment?.type !== Tools.ui_resources) {
     return [];
   }
   const value = attachment[Tools.ui_resources];
-  return Array.isArray(value) ? (value as UIResource[]) : [];
-};
+  return Array.isArray(value) ? value : [];
+}
 
 /** Whether an attachment carries at least one MCP App. */
 export function hasAppResource(attachment: TAttachment): boolean {

@@ -8,7 +8,7 @@ import { apiBaseUrl } from 'librechat-data-provider';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { directive } from 'micromark-extension-directive';
 import { directiveFromMarkdown } from 'mdast-util-directive';
-import { remarkApproxTilde, singleDollarMath } from '@librechat/chat';
+import { remarkApproxTilde, remarkResources, singleDollarMath } from '@librechat/chat';
 import type {
   AlignType,
   Definition,
@@ -19,7 +19,6 @@ import type {
   Table,
 } from 'mdast';
 import type { Extension as MicromarkExtension } from 'micromark-util-types';
-import { mcpUIResourcePlugin } from '~/components/MCPUIResource/plugin';
 
 /**
  * Which message renderer this copy has to match. `Markdown` (assistant turns)
@@ -56,7 +55,7 @@ type SuperSubNode = {
   children: SerializableNode[];
 };
 
-/** `mcpUIResourcePlugin` produces these in place of its own protocol markers. */
+/** `remarkResources` produces these in place of its own protocol markers. */
 type McpResourceNode = {
   type: 'mcp-ui-resource' | 'mcp-ui-carousel';
 };
@@ -429,7 +428,7 @@ export function markdownToHtml(
   remarkApproxTilde()(tree);
   applySuperSub(tree);
   if (mode.variant === 'full') {
-    mcpUIResourcePlugin()(tree);
+    remarkResources()(tree);
   }
 
   const children = tree.children as SerializableNode[];

@@ -850,8 +850,10 @@ html:not(.high-contrast) .markdown :is(th, td):last-child {
 /* A link in a message's paragraph is bold and in the inline link color. LibreChat's own stylesheet
  * does the same for every link in a paragraph of this kind on its pages (`client/src/mobile.css`,
  * unlayered, so it outranks a utility); this keeps it for the message text an app outside
- * LibreChat draws, scoped to the message so an app's own paragraphs are left alone. */
-.message-content p.whitespace-pre-wrap a {
+ * LibreChat draws, scoped to the message so an app's own paragraphs are left alone. A paragraph that
+ * holds resources a host drew is a `div`; the host's own links in it keep their look. */
+.message-content p.whitespace-pre-wrap a,
+.message-content [data-resources] a:not(:where([class~='not-prose'] *)) {
   color: rgb(var(--link-inline));
   text-decoration: underline;
   font-weight: bold;
