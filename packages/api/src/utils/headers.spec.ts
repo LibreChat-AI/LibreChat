@@ -1,6 +1,7 @@
 import type { RunLLMConfig } from '~/types';
 import {
   mergeHeaders,
+  addConfiguredHeaders,
   mergeGoogleHeaders,
   mediaTypeEssence,
   resolveModelHeaders,
@@ -104,6 +105,35 @@ describe('mergeHeaders', () => {
       { 'Anthropic-Beta': 'managed-beta' },
     );
     expect(merged).toEqual({ 'Anthropic-Beta': 'custom-beta,managed-beta' });
+  });
+});
+
+describe('addConfiguredHeaders', () => {
+  const user = { id: 'u1', email: 'user@example.com' };
+  const providerHeaders = { Authorization: 'Bearer key', 'Content-Type': 'application/json' };
+
+  it('returns the provider headers unchanged when none are configured', () => {
+    expect(addConfiguredHeaders(providerHeaders, undefined, user)).toBe(providerHeaders);
+  });
+
+  it('adds configured headers with user placeholders resolved', () => {
+    expect(
+      addConfiguredHeaders(providerHeaders, { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' }, user),
+    ).toEqual({ ...providerHeaders, 'x-end-user': 'user@example.com' });
+  });
+
+  it('keeps the provider API key over a configured header of the same name', () => {
+    expect(
+      addConfiguredHeaders(providerHeaders, { authorization: 'Bearer config-key' }, user),
+    ).toEqual(providerHeaders);
+  });
+
+  it('forwards no placeholder the user cannot resolve', () => {
+    expect(
+      addConfiguredHeaders({}, { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' }, { id: 'u1' }),
+    ).toEqual({
+      'x-end-user': '',
+    });
   });
 });
 

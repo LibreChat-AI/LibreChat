@@ -84,6 +84,23 @@ export function mergeHeaders(
   return merged;
 }
 
+/**
+ * Adds admin-configured headers, with user placeholders resolved, beneath a provider request's
+ * own `headers`: on a (case-insensitive) name collision the provider header, e.g. the API key,
+ * wins. Returns `headers` itself when nothing is configured.
+ */
+export function addConfiguredHeaders(
+  headers: Record<string, string>,
+  configured: Record<string, string> | undefined,
+  user?: Partial<IUser>,
+): Record<string, string> {
+  if (configured == null) {
+    return headers;
+  }
+  const resolved = resolveHeaders({ headers: configured, user, stripUnresolved: true });
+  return mergeHeaders(resolved, headers) ?? headers;
+}
+
 type DefaultHeadersContainer = { defaultHeaders?: Record<string, string> };
 type CustomHeadersContainer = { customHeaders?: Record<string, string> };
 

@@ -8,7 +8,9 @@ jest.mock('@librechat/api', () => ({
   genAzureEndpoint: jest.fn(),
   logAxiosError: jest.fn(),
   applyAxiosProxyConfig: jest.fn(),
+  applySSRFSafeAgentIfDirect: jest.fn(),
   resolveConfigSecret: jest.fn(),
+  addConfiguredHeaders: jest.fn((headers, configured) => ({ ...configured, ...headers })),
   capSpeechInput: jest.requireActual('@librechat/api').capSpeechInput,
   streamSpeechChunks: jest.requireActual('@librechat/api').streamSpeechChunks,
   pipeToResponse: jest.fn(),
@@ -36,7 +38,8 @@ jest.mock('./streamAudio', () => ({
 }));
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
-const { resolveConfigSecret } = require('@librechat/api');
+const axios = require('axios');
+const { resolveConfigSecret, addConfiguredHeaders } = require('@librechat/api');
 const { TTSService, getProvider } = require('./TTSService');
 
 describe('TTSService provider header construction with an undecryptable apiKey', () => {
@@ -82,6 +85,32 @@ describe('TTSService provider header construction with an undecryptable apiKey',
       'voice1',
     );
     expect(headers).not.toHaveProperty('Authorization');
+  });
+});
+
+describe('TTSService schema headers', () => {
+  it('sends the schema headers resolved for the requesting user', async () => {
+    const service = new TTSService();
+    const user = { id: 'u1', email: 'user@example.com' };
+    const schema = { headers: { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' } };
+    service.providerStrategies.test = () => [
+      'https://provider.test/tts',
+      {},
+      { Authorization: 'Bearer key', 'xi-api-key': undefined },
+    ];
+    axios.post.mockResolvedValueOnce({ data: {} });
+
+    await service.ttsRequest('test', schema, { input: 'hi', voice: 'alloy', user });
+
+    expect(addConfiguredHeaders).toHaveBeenCalledWith(
+      { Authorization: 'Bearer key' },
+      schema.headers,
+      user,
+    );
+    expect(axios.post.mock.calls.at(-1)[2].headers).toEqual({
+      Authorization: 'Bearer key',
+      ...schema.headers,
+    });
   });
 });
 
@@ -140,7 +169,11 @@ describe('TTSService input cap', () => {
     );
 
     expect(ttsRequest).toHaveBeenCalledTimes(1);
-    expect(ttsRequest.mock.calls[0][2]).toEqual({ input: 'a'.repeat(10), voice: 'alloy' });
+    expect(ttsRequest.mock.calls[0][2]).toEqual({
+      input: 'a'.repeat(10),
+      voice: 'alloy',
+      user: undefined,
+    });
     expect(res.status).not.toHaveBeenCalled();
   });
 
