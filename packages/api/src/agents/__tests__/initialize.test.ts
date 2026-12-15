@@ -7793,8 +7793,9 @@ describe('initializeAgent — MCP sign-in tools', () => {
   async function initialize(
     mcpSignIns: MCPSignIn[] | undefined,
     toolOptions?: Agent['tool_options'],
+    target?: { provider: Providers; model: string },
   ): Promise<Awaited<ReturnType<typeof initializeAgent>>> {
-    const { agent, req, res, loadTools, db } = createMocks();
+    const { agent, req, res, loadTools, db } = createMocks(target);
     agent.tools = [Tools.web_search, 'read_mcp_Notes'];
     agent.tool_options = toolOptions;
     const loaded = { name: Tools.web_search, description: 'Search', parameters: {} };
@@ -7815,7 +7816,7 @@ describe('initializeAgent — MCP sign-in tools', () => {
         agent,
         loadTools,
         endpointOption: { endpoint: EModelEndpoint.agents },
-        allowedProviders: new Set([Providers.OPENAI]),
+        allowedProviders: new Set([Providers.OPENAI, Providers.BEDROCK]),
         isInitialAgent: true,
       },
       db,
@@ -7864,6 +7865,36 @@ describe('initializeAgent — MCP sign-in tools', () => {
     expect(toolAdditions).toEqual([
       expect.objectContaining({ name: 'read_mcp_Notes', defer_loading: true }),
     ]);
+  });
+
+  it.each([
+    ['openai.gpt-oss-120b-1:0', 10000],
+    ['anthropic.claude-opus-5-5', 50000],
+  ])('fits the schemas of added tools to %s', async (model, maxLength) => {
+    const added: LCTool = {
+      name: 'read_mcp_Notes',
+      parameters: { type: 'object', properties: { text: { type: 'string', maxLength: 50000 } } },
+    };
+    const result = await initialize(
+      [
+        {
+          serverName: 'Notes',
+          attended: {
+            signIn: async () => 'signed_in',
+            reload: async () => ({
+              toolDefinitions: [added],
+              toolRegistry: new Map([[added.name, added]]),
+            }),
+          },
+        },
+      ],
+      undefined,
+      { provider: Providers.BEDROCK, model },
+    );
+    const signIn = result.toolDefinitions?.find(({ name }) => name === 'sign_in_mcp_Notes');
+    const { toolAdditions } = await getMCPSignInRunner(signIn)!.run({ toolCallId: 'call-1' });
+    expect(toolAdditions?.[0].parameters?.properties?.text).toEqual({ type: 'string', maxLength });
+    expect(result.toolRegistry?.get(added.name)).toBe(added);
   });
 });
 

@@ -35,9 +35,9 @@ const {
   createMCPOAuthDeferral,
   createMCPInitializationOAuthPrompts,
   canSignInDuringRun,
-  createMCPSignIns,
-  listMCPSignInServers,
-  selectMCPServerTools,
+  endMCPSignInLoad,
+  lacksExpectedMCPTools,
+  createMCPSignInConnect,
   splitMCPSignInTools,
   shouldAwaitOAuthSignIn,
   assertModelBoundContent,
@@ -88,7 +88,6 @@ const {
   MARKER_CAPABILITY_GATES,
 } = require('@librechat/api');
 const {
-  Time,
   Tools,
   Constants,
   CacheKeys,
@@ -974,31 +973,24 @@ async function loadToolDefinitionsWrapper({
       },
     );
 
-  /** Connects to a server, waiting for the user to sign in to it when it has to. */
-  const connectForSignIn = async (serverName, { signal, oauthStart, oauthEnd }) => {
-    const result = await reinitMCPServer({
-      signal,
+  const connectForSignIn = createMCPSignInConnect({
+    reinit: reinitMCPServer,
+    remember: rememberMCPAvailableTools,
+    options: {
       user: req.user,
       streamId,
       jobCreatedAt,
-      serverName,
       configServers,
       userMCPAuthMap,
       flowManager,
       requestBody: runtimeRequestBody,
-      returnOnOAuth: false,
-      oauthStart,
-      oauthEnd,
-      connectionTimeout: Time.TWO_MINUTES,
       upstreamTokenProvider,
       upstreamTokenProviderResolver,
       oboIdentityContext,
       recoveryPolicy: appConfig?.mcpSettings?.catalogRecovery,
       mcpApps,
-    });
-    rememberMCPAvailableTools(serverName, result?.availableTools);
-    return result;
-  };
+    },
+  });
 
   let {
     toolDefinitions,
@@ -1087,36 +1079,30 @@ async function loadToolDefinitionsWrapper({
     }
   }
 
-  const oauthServers = new Set([...pendingOAuthServers, ...oauthDeferral.signInOnCall]);
-  load.end(agent.id, mcpResolution?.unloaded ?? [], oauthServers);
-  const mcpSignIns = createMCPSignIns({
-    servers: listMCPSignInServers(requestScopedConnections, agent.id),
+  const mcpSignIns = endMCPSignInLoad({
+    load,
+    agentId: agent.id,
+    unloaded: mcpResolution?.unloaded,
     attended: signInAttended,
-    oauthServers,
     prompted: pendingOAuthServers,
+    signInOnCall: oauthDeferral.signInOnCall,
     context: requestScopedConnections,
     userId: req.user.id,
     tenantId: getTenantId(),
     flowManager,
     transport: oauthTransport,
-    findPending: (serverName) =>
-      getReplayablePendingMCPOAuthStart({ flowManager, userId: req.user.id, serverName }),
     connect: connectForSignIn,
-    reload: async (serverName) => {
-      const loaded = await loadDefinitions(
-        selectMCPServerTools(defsFilteredTools, serverName, [
-          ...(mcpServerNames ?? []),
-          ...mcpRawServerNames,
-        ]),
-      );
-      approvalMetadata.attach(loaded.toolDefinitions);
-      return loaded;
-    },
+    tools: defsFilteredTools,
+    serverNames: [...(mcpServerNames ?? []), ...mcpRawServerNames],
+    loadDefinitions,
+    approval: approvalMetadata,
   });
   if (
-    hasExpectedMCPTools &&
-    mcpResolution?.resolvedToolCount === 0 &&
-    !mcpSignIns.some((signIn) => signIn.attended)
+    lacksExpectedMCPTools({
+      expected: hasExpectedMCPTools,
+      resolved: mcpResolution?.resolvedToolCount,
+      signIns: mcpSignIns,
+    })
   ) {
     throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name));
   }

@@ -172,6 +172,7 @@ import { getCodeFileLocation } from '~/files/code/priming';
 import { isFatalAgentInitializationError } from './errors';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
+import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { resolveAgentCodeExecution } from '~/code/agent';
 import { hasActiveFileFieldPolicy } from '~/protection';
 import { applyBackgroundToolCalls } from './background';
@@ -3130,6 +3131,14 @@ export async function initializeAgent(
     selected: requestedToolNames,
     toolOptions: agent.tool_options,
     canAddTools: agent.sdk_runtime == null,
+    limit: (definitions) =>
+      limitToolSurfaceForModel(
+        {
+          provider: agent.provider,
+          model: agent.model_parameters?.model ?? agent.model ?? undefined,
+        },
+        { toolDefinitions: definitions, toolRegistry: undefined },
+      ).toolDefinitions,
     defer: (added) => {
       if (!deferralEnabled) {
         return added;

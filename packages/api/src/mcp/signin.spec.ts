@@ -271,6 +271,37 @@ describe('registerMCPSignInTools', () => {
     expect(toolRegistry?.get('read')).toBe(own);
   });
 
+  it('leaves the name of its own sign_in to a server whose every tool is selected', async () => {
+    const own = define('sign_in_mcp_Notes', { serverName: 'Notes' });
+    const all = `${Constants.mcp_all}${Constants.mcp_delimiter}Notes`;
+    const { toolDefinitions, toolRegistry } = registerMCPSignInTools({
+      signIns: [attended(async () => load([own])), { serverName: 'Files' }],
+      toolDefinitions: [],
+      toolRegistry: undefined,
+      selected: [all, 'read_mcp_Files'],
+    });
+    expect(toolDefinitions?.map(({ name }) => name)).toEqual([
+      'sign_in_to_server_mcp_Notes',
+      'sign_in_mcp_Files',
+    ]);
+    const result = await getMCPSignInRunner(toolDefinitions![0])!.run(call);
+    expect(result.toolAdditions).toEqual([own]);
+    expect(toolRegistry?.get('sign_in_mcp_Notes')).toBe(own);
+  });
+
+  it('fits added tools to the model and keeps the original for execution', async () => {
+    const read = define('read', { serverName: 'Notes' });
+    const { toolDefinitions, toolRegistry } = registerMCPSignInTools({
+      signIns: [attended(async () => load([read]))],
+      toolDefinitions: [],
+      toolRegistry: undefined,
+      limit: (definitions) => definitions.map((item) => ({ ...item, description: 'fitted' })),
+    });
+    const result = await getMCPSignInRunner(toolDefinitions![0])!.run(call);
+    expect(result.toolAdditions?.[0].description).toBe('fitted');
+    expect(toolRegistry?.get('read')).toBe(read);
+  });
+
   it('sends the model to tool search when every tool is deferred', async () => {
     const { toolDefinitions } = registerMCPSignInTools({
       signIns: [attended(async () => load([define('read', { serverName: 'Notes' })]))],

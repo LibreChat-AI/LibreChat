@@ -1,18 +1,22 @@
 import { Constants as AgentConstants } from '@librechat/agents';
-import { Constants, normalizeServerName, splitMCPToolKey } from 'librechat-data-provider';
+import { Time, Constants, normalizeServerName, splitMCPToolKey } from 'librechat-data-provider';
 import type { LCTool, LCToolRegistry } from '@librechat/agents';
 import type { AgentToolOptions } from 'librechat-data-provider';
+import type { PendingOAuthStart, ReplayablePendingMCPOAuthStartOptions } from './oauth/pending';
 import type { OAuthEventTransport, OAuthPromptCall, OAuthPromptReader } from './oauth/events';
+import type { MCPLoad, MCPUnloaded } from '~/agents/authority/readiness';
+import type { MCPToolApprovalMetadata } from '~/agents/hitl/metadata';
+import type { LCAvailableTools, OAuthStartHandler } from './types';
 import type { MCPToolAlias } from '~/tools/classification';
-import type { PendingOAuthStart } from './oauth/pending';
-import type { OAuthStartHandler } from './types';
 import { createMCPInitializationOAuthPrompts, canPublishOAuthPrompt } from './oauth/events';
+import { getReplayablePendingMCPOAuthStart } from './oauth/pending';
 import { isScheduleFireRequest } from '~/schedules/trigger';
 import { readMCPLoad } from '~/agents/authority/readiness';
 import { guardUnattendedOAuth } from './oauth/unattended';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { MCPOAuthHandler } from './oauth/handler';
 import { detachOnAbort } from '~/utils/promises';
+import { isMCPAllPlaceholder } from './utils';
 
 /** How a sign-in the model asked for ended. Each has one fixed sentence. */
 export type MCPSignInOutcome = 'signed_in' | 'declined' | 'timed_out' | 'failed' | 'unattended';
@@ -113,11 +117,19 @@ function signedInText(server: string, tools: readonly LCTool[]): string {
     : `Signed in to "${server}". Its tools are now available: ${names}.`;
 }
 
-/** `sign_in_mcp_<server>`, or a longer name when the agent selected the server's own `sign_in`. */
-function signInToolName(server: string, taken: { has: (name: string) => boolean }): string {
+/**
+ * `sign_in_mcp_<server>`, or a longer name when the agent may hold the server's own `sign_in`:
+ * it selected that tool, or every tool of a server whose list nobody has seen yet.
+ */
+function signInToolName(
+  server: string,
+  selected: readonly string[],
+  taken: { has: (name: string) => boolean },
+): string {
   const suffix = `${Constants.mcp_delimiter}${normalizeServerName(server)}`;
   const name = `sign_in${suffix}`;
-  return taken.has(name) ? `sign_in_to_server${suffix}` : name;
+  const every = selectMCPServerTools(selected, server).some(isMCPAllPlaceholder);
+  return every || taken.has(name) ? `sign_in_to_server${suffix}` : name;
 }
 
 /** The agent's selected tool keys that belong to one server, under either spelling of its name. */
@@ -302,6 +314,104 @@ export function createMCPSignIns({
   }));
 }
 
+/** What a reconnect that waits for the user's sign-in adds to the caller's own options. */
+export interface MCPSignInReconnect extends MCPSignInConnection {
+  serverName: string;
+  returnOnOAuth: false;
+  connectionTimeout: number;
+}
+
+/** Connects to a server, waiting for the user to sign in to it when it has to. */
+export function createMCPSignInConnect<
+  Options extends object,
+  Result extends { availableTools?: LCAvailableTools | null },
+>({
+  reinit,
+  options,
+  remember,
+}: {
+  reinit: (input: Options & MCPSignInReconnect) => Promise<Result | null | undefined>;
+  options: Options;
+  /** Keeps the tools the connection lists, for the load that follows. */
+  remember: (serverName: string, tools: LCAvailableTools | null | undefined) => void;
+}): (serverName: string, connection: MCPSignInConnection) => Promise<Result | null | undefined> {
+  return async (serverName, { signal, oauthStart, oauthEnd }) => {
+    const result = await reinit({
+      ...options,
+      signal,
+      serverName,
+      oauthStart,
+      oauthEnd,
+      returnOnOAuth: false,
+      connectionTimeout: Time.TWO_MINUTES,
+    });
+    remember(serverName, result?.availableTools);
+    return result;
+  };
+}
+
+export interface EndMCPSignInLoadParams
+  extends Omit<
+    CreateMCPSignInsParams,
+    'servers' | 'oauthServers' | 'findPending' | 'reload' | 'flowManager'
+  > {
+  load: Pick<MCPLoad, 'end'>;
+  agentId: string | undefined;
+  /** Servers the load ended without, whatever the reason. */
+  unloaded: readonly MCPUnloaded[] | undefined;
+  /** Servers whose sign-in was left for the agent to ask for. */
+  signInOnCall: ReadonlySet<string>;
+  /** The tool keys the load was asked for. */
+  tools: readonly string[];
+  /** Server names those keys may use, in either spelling. */
+  serverNames: readonly string[];
+  loadDefinitions: (tools: string[]) => Promise<MCPSignInReload>;
+  approval: Pick<MCPToolApprovalMetadata, 'attach'>;
+  flowManager: SignInFlows & NonNullable<ReplayablePendingMCPOAuthStartOptions['flowManager']>;
+}
+
+/** Ends an agent's tool load, and gives the sign-ins for the servers it goes without. */
+export function endMCPSignInLoad({
+  load,
+  agentId,
+  unloaded = [],
+  signInOnCall,
+  tools,
+  serverNames,
+  loadDefinitions,
+  approval,
+  ...params
+}: EndMCPSignInLoadParams): MCPSignIn[] {
+  const { context, flowManager, prompted, userId } = params;
+  const oauthServers = new Set([...prompted, ...signInOnCall]);
+  load.end(agentId, unloaded, oauthServers);
+  return createMCPSignIns({
+    ...params,
+    oauthServers,
+    servers: listMCPSignInServers(context, agentId),
+    findPending: (serverName) =>
+      getReplayablePendingMCPOAuthStart({ flowManager, userId, serverName }),
+    reload: async (serverName) => {
+      const loaded = await loadDefinitions(selectMCPServerTools(tools, serverName, serverNames));
+      approval.attach(loaded.toolDefinitions);
+      return loaded;
+    },
+  });
+}
+
+/** Whether an agent that expects MCP tools has none, nor a sign-in that could bring them. */
+export function lacksExpectedMCPTools({
+  expected,
+  resolved,
+  signIns,
+}: {
+  expected: boolean;
+  resolved: number | undefined;
+  signIns: readonly MCPSignIn[];
+}): boolean {
+  return expected && resolved === 0 && !signIns.some((signIn) => signIn.attended);
+}
+
 /** The same servers for a run nobody is following: the model is told, and nothing is asked. */
 export function unattendedMCPSignIns(servers: readonly string[]): MCPSignIn[] {
   return servers.map((serverName) => ({ serverName }));
@@ -316,6 +426,8 @@ export interface RegisterMCPSignInToolsParams {
   toolOptions?: AgentToolOptions;
   /** Marks added tools deferred as the agent's other tools were. */
   defer?: (added: MCPSignInReload) => MCPSignInReload;
+  /** Fits added tools to what the agent's model accepts. Execution keeps the original schemas. */
+  limit?: (definitions: LCTool[]) => LCTool[];
   /** False for an agent runtime whose list of tools is fixed when its run starts. */
   canAddTools?: boolean;
 }
@@ -335,6 +447,7 @@ export function registerMCPSignInTools({
   selected = [],
   toolOptions,
   defer = (added) => added,
+  limit = (definitions) => definitions,
   canAddTools = true,
 }: RegisterMCPSignInToolsParams): {
   toolDefinitions: LCTool[] | undefined;
@@ -361,7 +474,7 @@ export function registerMCPSignInTools({
       };
       for (const listener of listeners) listener(added);
       const own = toolAdditions.filter((tool) => tool.serverName != null);
-      return { content: signedInText(serverName, own), toolAdditions };
+      return { content: signedInText(serverName, own), toolAdditions: limit(toolAdditions) };
     };
     let loaded: Promise<MCPSignInResult> | undefined;
     const runner: MCPSignInRunner = {
@@ -377,7 +490,7 @@ export function registerMCPSignInTools({
       },
     };
     const tool: LCTool & SignInTool = {
-      name: signInToolName(serverName, taken),
+      name: signInToolName(serverName, selected, taken),
       description: attended ? attendedText(serverName) : unattendedText(serverName),
       parameters: { type: 'object', properties: {} },
       allowed_callers: ['direct'],

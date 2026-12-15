@@ -129,6 +129,20 @@ mcpServers:
       authorization_url: http://127.0.0.1:8767/authorize
       token_url: http://127.0.0.1:8767/token
       client_id: e2e-oauth-client
+  e2e-oauth-second:
+    type: streamable-http
+    url: http://127.0.0.1:8767/mcp
+    startup: false
+    title: E2E OAuth Second
+    description: A second protected MCP fixture that asks to sign in when the turn starts.
+    # Reached through agent tools only; kept out of the composer so palette specs keep their layout.
+    chatMenu: false
+    timeout: 30000
+    requiresOAuth: true
+    oauth:
+      authorization_url: http://127.0.0.1:8767/authorize
+      token_url: http://127.0.0.1:8767/token
+      client_id: e2e-oauth-client
   e2e-oauth-deferred:
     type: streamable-http
     url: http://127.0.0.1:8767/mcp
