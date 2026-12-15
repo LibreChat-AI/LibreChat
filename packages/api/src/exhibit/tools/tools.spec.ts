@@ -245,6 +245,7 @@ describe('create_artifact', () => {
     };
     const blocked = await create(as(newUser()), files('zebra-4711'));
     expect(blocked).toMatchObject({ saved: false, error: { code: 'blocked_content' } });
+    expect(blocked).not.toHaveProperty('live_version');
     expect(JSON.stringify(blocked)).not.toContain('4711');
   });
 });
@@ -308,6 +309,25 @@ describe('update_artifact', () => {
     const refused = await update(as(user), { artifact_id, base_version: 1, ...input });
     expect(refused).toMatchObject({ saved: false, error: { code } });
     expect(await versions()).toBe(1);
+  });
+
+  it('names the live version when the content rules refuse a change, to those who may make it', async () => {
+    const { user, artifact_id, row } = await setup();
+    await update(as(user), { artifact_id, base_version: 1, edits: [edit('= 1', '= 2')] });
+    const reader = newUser();
+    await grant(PrincipalType.USER, reader, row, AccessRoleIds.ARTIFACT_VIEWER);
+    const customPatterns = [{ id: 'key', label: 'test key', regex: 'zebra-[0-9]+' }];
+    filters = { files: { pii: { customPatterns, fields: ['content'] } } };
+    const change = { artifact_id, base_version: 2, shared_with: 'users' };
+    const edits = [edit('= 2', '= "zebra-4711"')];
+    const blocked = { saved: false, live_version: 2, error: { code: 'blocked_content' } };
+    expect(await update(as(user), { ...change, edits })).toMatchObject(blocked);
+    const outdated = { ...change, base_version: 1, edits, reason: 'For zebra-4711' };
+    expect(await update(as(user), outdated)).toMatchObject(blocked);
+    for (const stranger of [reader, newUser()]) {
+      expect(await update(as(stranger), { ...change, edits })).not.toHaveProperty('live_version');
+    }
+    expect(await versions()).toBe(2);
   });
 
   it('names what changed since an outdated version, and nothing is written', async () => {

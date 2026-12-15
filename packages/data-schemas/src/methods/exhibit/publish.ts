@@ -29,8 +29,9 @@ import {
   parseOrigin,
   parseTitle,
 } from './manifest';
-import { countLabelled, isVersionPublished } from './read';
+import { asTombstone, countLabelled, isVersionPublished } from './read';
 import { getSafeErrorFields } from '~/utils/errors';
+import { PURGE_DELAY_MS } from './collect';
 import logger from '~/config/winston';
 
 /*
@@ -508,11 +509,9 @@ export function createExhibitPublishMethods(
 
   async function hideArtifact(filter: QueryFilter<IArtifact>): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
-    return Artifact.findOneAndUpdate(
-      { ...filter, deletingAt: { $exists: false } },
-      { $set: { deletingAt: new Date(), title: '' }, $unset: { description: 1 } },
-      { returnDocument: 'after' },
-    ).lean<LeanArtifact>();
+    return Artifact.findOneAndUpdate({ ...filter, deletingAt: { $exists: false } }, asTombstone(), {
+      returnDocument: 'after',
+    }).lean<LeanArtifact>();
   }
 
   const tombstoneArtifact = (artifactId: string): Promise<LeanArtifact | null> =>
@@ -559,6 +558,7 @@ export function createExhibitPublishMethods(
       kind,
       title: title.value,
       ...(description.value && { description: description.value }),
+      checkAt: new Date(Date.now() + PURGE_DELAY_MS),
     };
     const write = (artifact: LeanArtifact) =>
       commit(
@@ -594,11 +594,12 @@ export function createExhibitPublishMethods(
         throw error;
       }
       [artifact, version] = await Promise.all([
-        Artifact.findOne({
-          artifactId,
-          author,
-          deletingAt: { $exists: false },
-        }).lean<LeanArtifact>(),
+        /** Keeps the sweep away until this call, too, has had the time to record the owner. */
+        Artifact.findOneAndUpdate(
+          { artifactId, author, deletingAt: { $exists: false } },
+          { $set: { checkAt: fields.checkAt } },
+          { returnDocument: 'after', timestamps: false },
+        ).lean<LeanArtifact>(),
         findCall(artifactId, callKey),
       ]);
     }

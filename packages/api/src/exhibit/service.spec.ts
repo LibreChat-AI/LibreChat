@@ -751,6 +751,27 @@ describe('calls of a model', () => {
     expect(`${(await opened.read(['index.html'])).get('index.html')}`).toBe('one');
   });
 
+  it('frees the place of an artifact that nobody was given, unless a repeat finishes it', async () => {
+    settings = { maxPerUser: 1 };
+    const author = caller();
+    const abandon = async (key: string) => {
+      grantPermission.mockRejectedValueOnce(new Error('down'));
+      await expect(service.create(author, input, { key, origin })).rejects.toThrow('down');
+      await mongoose.models.Artifact.updateMany({}, { $set: { checkAt: new Date(0) } });
+      return db.listUncheckedArtifacts(10);
+    };
+    const found = await abandon('first');
+    expect(await service.create(author, input, { key: 'next', origin })).toEqual(
+      refused('artifact_limit'),
+    );
+    await Promise.all(found.map(db.checkArtifact));
+
+    const overlapped = await abandon('next');
+    const repeated = await value(service.create(author, input, { key: 'next', origin }));
+    await Promise.all(overlapped.map(db.checkArtifact));
+    expect((await service.open(author, repeated.artifact.artifactId, 'edit')).ok).toBe(true);
+  });
+
   it('returns what a repeated create made, even at the limit', async () => {
     settings = { maxPerUser: 1 };
     const author = caller();
