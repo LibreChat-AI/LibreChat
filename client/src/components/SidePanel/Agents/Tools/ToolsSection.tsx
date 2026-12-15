@@ -330,7 +330,8 @@ export default function ToolsSection({ agentId }: Props) {
           selected={selected}
           tools={[
             ...toolItems.filter((item) => item.kind !== 'builtin'),
-            ...(showSkills ? skillItems : []),
+            /** All and Off keep the earlier picks for a later Selected, but they grant nothing. */
+            ...(showSkills && skillsMode === SkillsScope.selected ? skillItems : []),
           ]}
           files={{ knowledge: knowledgeFiles.length, context: contextFiles.length }}
           agentId={agentId}
