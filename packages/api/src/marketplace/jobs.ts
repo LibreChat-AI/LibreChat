@@ -35,6 +35,8 @@ export interface MarketplaceJobsDeps {
   getUserPrincipals?: InstallRepairDeps['getUserPrincipals'];
   /** Takedown steps owned by other kinds (an MCP listing's server). */
   steps?: ListingJobRunnerDeps['steps'];
+  /** Applies an MCP listing's approved config after a failed commit; see `ListingMCP.activate`. */
+  materialize?: ListingJobRunnerDeps['materialize'];
 }
 
 /**
@@ -58,6 +60,7 @@ export function startMarketplaceJobs(
       ),
       ...deps.steps,
     },
+    materialize: deps.materialize,
   } satisfies ListingJobRunnerDeps);
   startBlobSweep(config, { db, lock });
   startInstallRepair(config, {

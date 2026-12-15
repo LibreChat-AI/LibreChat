@@ -21,7 +21,7 @@ import type {
 } from 'librechat-data-provider';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { KindRegistry, MarketplaceKind, Projection } from '../kinds';
-import type { BeforeApprove } from '../approval';
+import type { Activation, BeforeApprove } from '../approval';
 import type { ServerRequest } from '~/types';
 import { scanListingContent, canonicalJson, payloadHash, sha256, SCANNER_VERSION } from '../scan';
 import { extractPromptContent } from '~/protection/adapters/submissions';
@@ -391,6 +391,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
     let gate: Awaited<ReturnType<typeof runBeforeApprove>> | null = null;
     /** What inspection revealed beyond the payload: it counts toward the decision like the declared ones. */
     let revealed: readonly string[] = [];
+    let activation: Activation = 'live';
     /** Approval is bound to the baseline compared here; another approval landing first forces a recheck. */
     for (
       let attempt = 0;
@@ -431,10 +432,8 @@ export function createPublishService(deps: PublishDeps): PublishService {
         graceMs: context.config.moderation.landingGraceMs,
       });
       if (result.ok) {
-        const failed = await runApprovalCommit(gate.commit);
-        if (failed) {
-          return fail(failed as ListingErrorCode);
-        }
+        /** The approval stands either way; a failed commit leaves its activation to a queued job. */
+        activation = await runApprovalCommit(gate.commit);
         auto = true;
         listingState = result.listing.state;
         break;
@@ -474,6 +473,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
         listingState: listingState ?? 'pending',
         capabilities: [...new Set([...prepared.capabilities, ...revealed])] as ListingCapability[],
         warnings: prepared.scan.warnings,
+        ...(activation === 'pending' ? { activation } : {}),
       },
     };
   }

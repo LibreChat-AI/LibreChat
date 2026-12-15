@@ -300,14 +300,14 @@ export function inspectedCapabilities(
   inspected: { requiresOAuth?: boolean; oauthMetadata?: Record<string, unknown> | null },
 ): ListingCapability[] {
   const text = (value: unknown) => (typeof value === 'string' ? value : undefined);
-  const found: MCPServerPayload = {
-    ...payload,
-    oauth: {
-      authorization_url:
-        payload.oauth?.authorization_url ?? text(inspected.oauthMetadata?.authorization_endpoint),
-      token_url: payload.oauth?.token_url ?? text(inspected.oauthMetadata?.token_endpoint),
-    },
-  };
+  const authorization_url =
+    payload.oauth?.authorization_url ?? text(inspected.oauthMetadata?.authorization_endpoint);
+  const token_url = payload.oauth?.token_url ?? text(inspected.oauthMetadata?.token_endpoint);
+  /** Without an endpoint there is no OAuth to add: an empty one would read as needing credentials. */
+  const found: MCPServerPayload =
+    payload.oauth || authorization_url || token_url
+      ? { ...payload, oauth: { authorization_url, token_url } }
+      : payload;
   const credentials = inspected.requiresOAuth === true || inspected.oauthMetadata != null;
   const declared = new Set(mcpServerCapabilities(payload));
   return [

@@ -151,7 +151,8 @@ export interface IListingJob {
   _id: Types.ObjectId;
   tenantId?: string;
   listingId: Types.ObjectId;
-  type: 'takedown';
+  /** `materialize` applies an MCP listing's latest approved config after its commit failed. */
+  type: 'takedown' | 'materialize';
   state: 'pending' | 'running' | 'done' | 'failed';
   /** Security takedown: mark every copy disabled rather than leaving it with a banner. */
   disableCopies: boolean;

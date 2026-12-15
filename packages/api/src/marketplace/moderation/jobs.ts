@@ -55,6 +55,11 @@ export interface ListingJobRunnerDeps {
    * links that install copies and materialize MCP servers register theirs.
    */
   steps: Partial<Record<TakedownStep, TakedownStepHandler>>;
+  /**
+   * Runs a `materialize` job: applies an MCP listing's latest approved config after its approval's
+   * commit failed. A throw retries the job; without it the job has nothing to do.
+   */
+  materialize?: (listingId: string) => Promise<void>;
   leaseMs?: number;
   intervalMs?: number;
   /** Delay before each retry of a failed job; their count is the number of attempts. */
@@ -148,6 +153,12 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
     const finish = (error?: string) =>
       deps.db.finishListingJob({ jobId: job.id, owner, error, retryDelaysMs: deps.retryDelaysMs });
     try {
+      /** Activation leaves the listing as it is: it only moves its server to the approved config. */
+      if (job.type === 'materialize') {
+        await deps.materialize?.(listingId);
+        await finish();
+        return;
+      }
       /** The listing leaves browse before any step runs, even if the request stopped short. */
       await deps.db.hideListing(listingId, job.reason);
       for (const step of TAKEDOWN_STEPS) {
@@ -201,7 +212,7 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
       }
       await finish();
     } catch (error) {
-      logger.warn('[marketplace] takedown step failed', {
+      logger.warn('[marketplace] listing job failed', {
         listingId,
         ...getSafeErrorMetadata(error),
       });

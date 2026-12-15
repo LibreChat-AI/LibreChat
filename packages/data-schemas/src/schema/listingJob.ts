@@ -2,11 +2,14 @@ import { Schema } from 'mongoose';
 import type { IListingJobDocument } from '~/types/marketplace';
 import { tenantIndex } from '~/utils/tenantIndex';
 
-/** Takedown work for one listing, claimed by lease and resumed from its step cursors. */
+/**
+ * Durable work for one listing, claimed by lease: a takedown, resumed from its step cursors, or
+ * the activation of an approved MCP config whose commit failed.
+ */
 const listingJobSchema: Schema<IListingJobDocument> = new Schema<IListingJobDocument>(
   {
     listingId: { type: Schema.Types.ObjectId, ref: 'Listing', required: true },
-    type: { type: String, enum: ['takedown'], required: true },
+    type: { type: String, enum: ['takedown', 'materialize'], required: true },
     state: {
       type: String,
       enum: ['pending', 'running', 'done', 'failed'],
