@@ -30,7 +30,7 @@ const base = '/api/agents/session-handoff';
 const path = `${base}/confirmations`;
 let configDir;
 let disabled;
-let enforced;
+let policy;
 let agent;
 let mongo;
 let provider;
@@ -99,7 +99,7 @@ beforeAll(async () => {
   jest.spyOn(configService, 'getAppConfig').mockImplementation(async (options) => {
     const config = await getConfig(options);
     if (disabled) return { ...config, config: { ...config.config, sessionHandoff: false } };
-    return enforced ? { ...config, modelSpecs: { enforce: true, list: [] } } : config;
+    return policy ? policy(config) : config;
   });
   store = await createHandoffStore(mongoose.connection.db);
   const storage = require('@librechat/data-schemas');
@@ -471,10 +471,22 @@ it('does not enter authentication or handoff storage when the deployment flag is
   }
 });
 
-it('fails closed on proposal and confirmation when model specs become enforced', async () => {
+it.each([
+  [
+    'model specs become enforced',
+    (config) => ({ ...config, modelSpecs: { enforce: true, list: [] } }),
+  ],
+  [
+    'tool output protection is turned on',
+    (config) => ({
+      ...config,
+      config: { ...config.config, outputProtection: { toolText: { pii: { enabled: true } } } },
+    }),
+  ],
+])('fails closed on proposal and confirmation when %s', async (_name, apply) => {
   const { id, conversationId } = await seed();
   const { root, anchor, conversationId: source } = await seedSource();
-  enforced = true;
+  policy = apply;
   try {
     await post(`${base}/proposals`, {
       conversationId: source,
@@ -488,7 +500,7 @@ it('fails closed on proposal and confirmation when model specs become enforced',
     expect(await copies(conversationId)).toBe(0);
     expect(providerRoutes).toHaveLength(0);
   } finally {
-    enforced = false;
+    policy = undefined;
   }
 });
 
