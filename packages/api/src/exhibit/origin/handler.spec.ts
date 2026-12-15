@@ -148,6 +148,16 @@ describe('createOriginHandler', () => {
     expect(script.headers['cache-control']).toContain('immutable');
   });
 
+  it.each([
+    ['html', 'index.html', false],
+    ['html', 'drawing.svg', true],
+    ['document', 'report.md', false],
+  ] as const)('marks a %s with entry %s as unable to report: %s', async (kind, entry, isPlain) => {
+    const loadVersion = async () => ({ kind, entry, files: [] });
+    const { app, path } = setup({ loadVersion });
+    expect((await get(app, path('view'))).text.includes(' data-plain>')).toBe(isPlain);
+  });
+
   it('frames the entry file in our page', async () => {
     const { app, path } = setup();
     const response = await get(app, path('view'));

@@ -1,8 +1,9 @@
 # Standalone artifacts in a browser
 
 Serves made-up artifacts through the same request handler and the same two frames as LibreChat.
-There is no account, model or database. The server code is read from source and the reader page is
-built at each start, which takes a few seconds; restart the server after a change.
+There is no account, model or database. LibreChat's panel around them is on `/panel/`. The server
+code is read from source, and the reader page and the panel are built at each start, which takes
+about 20 seconds; restart the server after a change.
 
 | Command                                | What it does                                                                                     |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------ |
@@ -16,16 +17,23 @@ Add `-- --project=chromium` to run them in one browser.
 ## Cases
 
 `?case=<name>&theme=<light|dark>` opens one case. They are in `versions.mts`: `dashboard`,
-`document`, `diagram`, `broken`, `error`, `blank` and `expired`. A new entry there appears in the gallery and
-in the captures.
+`document`, `diagram`, `broken`, `error`, `blank`, `unreadable`, `slow` and `expired`. A new entry
+there appears in the gallery and in the captures.
 
 The word at the top right is what the host page knows: `shown` once the artifact has answered,
 `no answer` after three seconds without one. `failed` means that our reader page could not
 show a document or diagram; the button next to it loads it again. A page whose script fails also says `shown`.
 
+## The panel
+
+`/panel/` shows LibreChat's panel (`client/src/components/Exhibit`) in each of its states, with the
+app's styles and texts. `?state=<name>&theme=<light|dark>` opens one; the names are in
+`panel/states.mts`. The page needs the built packages: `npm run build:data-provider` and
+`npm run build:client-package`.
+
 ## Captures always end
 
-A case has 15 seconds and the run two minutes. A case that hangs is recorded as `timeout`, its
+A case has 15 seconds and the run three minutes. A case that hangs is recorded as `timeout`, its
 browser process is killed, the run goes on, and the exit code is 1. To try it:
 `EXHIBIT_CAPTURE_HANG=error npm run e2e:exhibit:capture`.
 

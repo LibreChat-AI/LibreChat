@@ -5,3 +5,13 @@
 export function reportFailure(): void {
   window.parent.postMessage({ method: 'exhibit/failed' }, '*');
 }
+
+let isReported = false;
+
+/** Tells LibreChat that there is something to see. It covers this page until then. */
+export function reportReady(): void {
+  if (!isReported) {
+    isReported = true;
+    window.parent.postMessage({ method: 'exhibit/ready' }, '*');
+  }
+}

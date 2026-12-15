@@ -7,7 +7,7 @@
   const MAX_CHARS = 64 * 1024;
   const MAX_PER_SECOND = 20;
   const LINK = /^(?:https?|mailto):/i;
-  const { src, hosts } = document.currentScript.dataset;
+  const { src, hosts, plain } = document.currentScript.dataset;
   const allowed = hosts.split(' ');
   const frame = document.querySelector('iframe');
   let host;
@@ -45,12 +45,17 @@
     page?.postMessage(data);
   };
 
+  const reportShown = () => host.postMessage({ method: 'ui/notifications/initialized' });
+
   addEventListener('message', ({ source, origin, data, ports }) => {
     if (source === window.parent && allowed.includes(origin)) {
       if (data?.method === 'exhibit/connect' && ports[0] && !host) {
         [host] = ports;
         host.onmessage = fromHost;
         frame.src = src;
+        if (plain !== undefined) {
+          frame.addEventListener('load', reportShown);
+        }
       }
       return;
     }
@@ -60,6 +65,12 @@
     if (data?.method === 'exhibit/failed') {
       if (withinRate()) {
         host.postMessage({ method: 'exhibit/failed' });
+      }
+      return;
+    }
+    if (data?.method === 'exhibit/ready') {
+      if (withinRate()) {
+        reportShown();
       }
       return;
     }
@@ -76,7 +87,6 @@
     if (context) {
       page.postMessage(context);
     }
-    host.postMessage({ method: 'ui/notifications/initialized' });
   });
 
   /** Says only that the page is there, so it does not matter who hears it. */

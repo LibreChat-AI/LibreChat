@@ -4,6 +4,7 @@ import { build, createServer } from 'vite';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { setTimeout } from 'node:timers/promises';
 import type * as OriginModule from '../../packages/api/src/exhibit/origin/index.ts';
 import type { Fixture } from './versions.mts';
 import { fixtures } from './versions.mts';
@@ -30,7 +31,13 @@ const sha256 = (text: string): string => createHash('sha256').update(text).diges
 export async function startExhibitServer({
   port = 4280,
   versions = fixtures,
-}: { port?: number; versions?: Record<string, Fixture> } = {}): Promise<ExhibitServer> {
+  panel = false,
+}: {
+  port?: number;
+  versions?: Record<string, Fixture>;
+  /** Also builds LibreChat's panel and serves it on `/panel/`. */
+  panel?: boolean;
+} = {}): Promise<ExhibitServer> {
   const vite = await createServer({
     root: root('packages/api'),
     configFile: false,
@@ -57,6 +64,9 @@ export async function startExhibitServer({
     logLevel: 'error',
     build: { outDir: readerDir },
   });
+  if (panel) {
+    await build({ configFile: root('e2e/exhibit/panel/vite.config.mts'), logLevel: 'error' });
+  }
   const [reader, view, shim, gallery] = await Promise.all([
     module.loadReaderBundle(readerDir),
     readFile(root('client/public/exhibit/view.js'), 'utf8'),
@@ -84,19 +94,31 @@ export async function startExhibitServer({
             }
           : null;
       },
-      loadContent: async ({ artifactId }, { path }) => versions[artifactId]?.files[path] ?? null,
+      loadContent: async ({ artifactId }, { path }) => {
+        const version = versions[artifactId];
+        if (version?.delay) {
+          await setTimeout(version.delay);
+        }
+        return version?.unreadable ? null : (version?.files[path] ?? null);
+      },
       onError: (error) => console.error(error),
     }),
   );
   app.get('/cases', (_req, res) => {
     res.json(
       Object.entries(versions).map(([id, { title, kind, expired }]) => {
-        const at = expired ? Date.now() - 3 * HOURS : Date.now();
-        const { token } = tokens.sign({ artifactId: id, version: 1 }, at);
-        return { id, title, kind, url: `${origin.value.of(id)}/exhibit/${token}/view` };
+        const sign = (at: number) => {
+          const { token, expiresAt } = tokens.sign({ artifactId: id, version: 1 }, at);
+          const url = `${origin.value.of(id)}/exhibit/${token}/view`;
+          return { url, expiresAt: expiresAt.getTime() };
+        };
+        const old = sign(Date.now() - 3 * HOURS);
+        const address = expired ? old : sign(Date.now());
+        return { id, title, kind, url: address.url, address, old };
       }),
     );
   });
+  app.use('/panel', express.static(root('e2e/exhibit/.panel')));
   app.get('/', (_req, res) => {
     res.type('html').send(gallery);
   });

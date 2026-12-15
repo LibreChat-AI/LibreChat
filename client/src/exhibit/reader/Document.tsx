@@ -1,10 +1,11 @@
-import { isValidElement } from 'react';
+import { isValidElement, useEffect } from 'react';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import ReactMarkdown from 'react-markdown';
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
 import type { Components, Options } from 'react-markdown';
 import type { Plugins } from './plugins';
+import { reportReady } from './report';
 import Diagram from './Diagram';
 
 const EXTERNAL = /^(?:https?|mailto):/i;
@@ -47,6 +48,8 @@ interface DocumentProps {
 }
 
 export default function Document({ source, url, filesUrl, plugins }: DocumentProps) {
+  useEffect(reportReady, []);
+
   /**
    * An image from another server would tell that server who reads the document and when. The
    * response policy blocks it, so it is offered as a link.

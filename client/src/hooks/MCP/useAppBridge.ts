@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef } from 'react';
-import { readThemeColor } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { JSONRPCMessageSchema } from '@modelcontextprotocol/sdk/types.js';
 import { QueryKeys, DEFAULT_MCP_APP_ACTION_PREVIEW_CHARS } from 'librechat-data-provider';
@@ -8,7 +7,6 @@ import type {
   Transport,
   TransportSendOptions,
 } from '@modelcontextprotocol/sdk/shared/transport.js';
-import type { McpUiStyles, McpUiStyleVariableKey } from '@modelcontextprotocol/ext-apps/app-bridge';
 import type { JSONRPCMessage, MessageExtraInfo } from '@modelcontextprotocol/sdk/types.js';
 import type { UIResource } from 'librechat-data-provider';
 import type { AppToolResult } from '~/utils/mcpApps';
@@ -31,6 +29,7 @@ import {
   useIsMessagesViewReadOnly,
   useMCPAppsPolicy,
 } from '~/Providers';
+import { buildHostStyleVariables, readHostTheme } from './styles';
 import { logger } from '~/utils';
 
 type MessageContentBlock = { type?: string; text?: string };
@@ -164,40 +163,6 @@ export type UseAppBridgeParams = {
   onTeardown?: () => void;
   onFailed?: (terminal?: boolean) => void;
 };
-
-/** Maps the MCP Apps standard host style tokens onto LibreChat's theme CSS variables. Apps keep
- * their own fallbacks for anything omitted, so a partial set is intentional. */
-const HOST_STYLE_VAR_MAP: Partial<Record<McpUiStyleVariableKey, string>> = {
-  '--color-background-primary': '--surface-primary',
-  '--color-background-secondary': '--surface-secondary',
-  '--color-background-tertiary': '--surface-tertiary',
-  '--color-background-danger': '--surface-destructive',
-  '--color-text-primary': '--text-primary',
-  '--color-text-secondary': '--text-secondary',
-  '--color-text-tertiary': '--text-tertiary',
-  '--color-text-danger': '--text-destructive',
-  '--color-text-warning': '--text-warning',
-  '--color-border-primary': '--border-medium',
-  '--color-border-secondary': '--border-light',
-  '--color-border-danger': '--border-destructive',
-};
-
-function readHostTheme(): 'light' | 'dark' {
-  return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
-}
-
-function buildHostStyleVariables(): McpUiStyles {
-  const variables: Partial<Record<McpUiStyleVariableKey, string>> = {};
-  for (const [specVar, lcVar] of Object.entries(HOST_STYLE_VAR_MAP)) {
-    const value = readThemeColor(lcVar);
-    if (value) {
-      variables[specVar as McpUiStyleVariableKey] = value;
-    }
-  }
-  // The token record is optional/partial by design (apps fall back on any we omit); the generated
-  // type requires every key, so assert the mapped subset.
-  return variables as McpUiStyles;
-}
 
 export function useAppBridge({
   iframeRef,
