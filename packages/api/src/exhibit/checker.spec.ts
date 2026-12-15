@@ -1,3 +1,4 @@
+import v8 from 'node:v8';
 import path from 'node:path';
 import type { DraftChecker } from './checker';
 import type { DraftJob } from './draft';
@@ -15,6 +16,13 @@ const job = (extra: Partial<DraftJob>): DraftJob => ({
 const file = (name: string, content = ''): DraftJob => job({ files: [{ path: name, content }] });
 const passed = { ok: true, files: [], unchecked: [] };
 const refused = (code: string): object => ({ ok: false, error: { code } });
+
+const heapFlag = '--max-old-space-size';
+/** The heap size this process was started with, or V8's value for none. */
+const heapSize =
+  [process.env.NODE_OPTIONS, ...process.execArgv]
+    .join(' ')
+    .match(/--max[-_]old[-_]space[-_]size=(\d+)/)?.[1] ?? '0';
 
 describe('createDraftChecker', () => {
   let checker: DraftChecker;
@@ -34,10 +42,19 @@ describe('createDraftChecker', () => {
     await expect(checker.run(file('go'))).resolves.toEqual(passed);
   });
 
-  it('reports running out of memory', async () => {
-    checker = createDraftChecker(fixture, { timeoutMs: 14_000 });
-    await expect(checker.run(file('memory'))).resolves.toEqual(refused('check_failed'));
-    await expect(checker.run(file('go'))).resolves.toEqual(passed);
+  /**
+   * V8 lets the process's `--max-old-space-size` replace a worker's own heap limit. CI sets it to
+   * 6 GB, and filling that raced the time limit. Without the flag the checker's own limit applies.
+   */
+  describe('without a heap size set for the process', () => {
+    beforeEach(() => v8.setFlagsFromString(`${heapFlag}=0`));
+    afterEach(() => v8.setFlagsFromString(`${heapFlag}=${heapSize}`));
+
+    it('reports running out of memory', async () => {
+      checker = createDraftChecker(fixture, { timeoutMs: 14_000 });
+      await expect(checker.run(file('memory'))).resolves.toEqual(refused('check_failed'));
+      await expect(checker.run(file('go'))).resolves.toEqual(passed);
+    });
   });
 
   it('rejects when the thread crashes, without its message', async () => {
