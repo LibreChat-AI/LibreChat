@@ -7,6 +7,29 @@ import { leakPage, listen, ROUTES } from './leaks.mts';
 import { startExhibitServer } from './server.mts';
 import { fixtures } from './versions.mts';
 
+/** `LISTENER` is replaced with the address of the other server once it runs. */
+const hostileDocument = `# Hostile
+
+<script>document.title = 'ran'; fetch('LISTENER/hit/script')</script>
+<img src="LISTENER/hit/raw" onerror="document.title = 'ran'">
+<iframe src="LISTENER/hit/frame"></iframe>
+
+![remote](LISTENER/hit/image) ![drawing](evil.svg) ![up](../../../x.png)
+
+[run](javascript:document.title='ran') [data](data:text/html,x) [own file](bad.md)
+
+$$
+\\href{javascript:document.title='ran'}{x} \\includegraphics{LISTENER/hit/math}
+$$
+`;
+const hostile: Record<string, string> = {};
+const hostileDiagram = `%%{init: {"securityLevel": "loose", "themeCSS": "* { background: url(LISTENER/hit/css) }"}}%%
+flowchart LR
+  A["<img src='LISTENER/hit/label' onerror='document.title=1'>"] --> B[Second]
+  click B call alert()
+  click A href "javascript:document.title='ran'"
+`;
+
 /** Long enough for every route of the control page to arrive in all three browsers. */
 const SETTLE_MS = 1_200;
 
@@ -37,6 +60,11 @@ document.getElementById('out').textContent = JSON.stringify({
 
 test.beforeAll(async () => {
   listener = await listen();
+  const aimed = (text: string): string => text.replaceAll('LISTENER', listener.url);
+  hostile['bad.md'] = aimed(hostileDocument);
+  hostile['evil.svg'] = aimed(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><script>fetch("LISTENER/hit/svg")</script><image href="LISTENER/hit/svgimage"/></svg>',
+  );
   server = await startExhibitServer({
     port: 4282,
     versions: {
@@ -52,6 +80,13 @@ test.beforeAll(async () => {
           'drawing.svg':
             '<svg xmlns="http://www.w3.org/2000/svg"><text y="20">drawing</text><script>document.documentElement.dataset.ran = 1</script></svg>',
         },
+      },
+      hostile: { title: 'Hostile', kind: 'document', entry: 'bad.md', files: hostile },
+      clicks: {
+        title: 'Clicks',
+        kind: 'diagram',
+        entry: 'bad.mmd',
+        files: { 'bad.mmd': aimed(hostileDiagram) },
       },
       top: page(`<script>try { top.location = '${listener.url}/hit/top'; } catch {}</script>`),
       ...Object.fromEntries(
@@ -87,6 +122,65 @@ test('follows the theme of the host', async ({ page: tab }) => {
   const artifact = await open(tab, 'dashboard', 'dark');
   await expect(artifact.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(artifact.locator('body')).toHaveCSS('background-color', 'rgb(22, 24, 29)');
+});
+
+test('shows a document with table, code, diagram, math and its own image', async ({
+  page: tab,
+}) => {
+  const reader = await open(tab, 'document');
+  await expect(state(tab)).toHaveText('shown');
+  await expect(reader.locator('h1')).toHaveText('Moving the seed catalogue');
+  await expect(reader.locator('td')).toHaveCount(9);
+  await expect(reader.locator('.hljs-keyword').first()).toHaveText('const');
+  await expect(reader.locator('[data-part=diagram] svg')).toBeVisible();
+  await expect(reader.locator('.katex-display')).toBeVisible();
+  await expect(reader.locator('pre .katex')).toHaveCount(0);
+  const image = reader.locator('img');
+  await expect(image).toHaveCount(1);
+  expect(await image.evaluate((img: HTMLImageElement) => img.decode().then(() => 1))).toBe(1);
+  await reader.getByRole('link', { name: 'Photo of the store' }).click();
+  await expect(state(tab)).toHaveText('asks to open https://example.com/store.png');
+});
+
+for (const { name, id, file, shown } of [
+  { name: 'the document', id: 'document', file: '**/files/report.md', shown: 'h1' },
+  { name: 'a part of the reader', id: 'document', file: '**/reader/rehype-katex*.js', shown: 'h1' },
+  { name: 'the reader', id: 'document', file: '**/reader/main-*.js', shown: 'h1' },
+  { name: 'Mermaid', id: 'diagram', file: '**/reader/mermaid*.js', shown: 'svg' },
+]) {
+  test(`says so when ${name} does not load, and recovers`, async ({ page: tab }) => {
+    await tab.route(file, (route) => route.abort());
+    const reader = await open(tab, id);
+    await expect(state(tab)).toContainText('failed');
+    await expect(reader.locator('[role=alert]')).toHaveCount(0);
+    await tab.unroute(file);
+    await tab.getByRole('button', { name: 'Try again' }).click();
+    await expect(reader.locator(shown).first()).toBeVisible();
+    await expect(state(tab)).toHaveText('shown');
+  });
+}
+
+test('draws a diagram, and shows source and reason when it cannot', async ({ page: tab }) => {
+  const reader = await open(tab, 'diagram', 'dark');
+  await expect(reader.locator('[data-part=diagram] svg')).toContainText('Order placed');
+  await expect(reader.locator('html')).toHaveClass('dark');
+  const broken = await open(tab, 'broken');
+  await expect(broken.getByRole('alert')).toContainText('Parse error');
+  await expect(broken.locator('code')).toContainText('A[Order placed --> B');
+});
+
+test('runs and loads nothing a document or diagram asks for', async ({ page: tab }) => {
+  const reader = await open(tab, 'hostile');
+  await expect(reader.locator('h1')).toHaveText('Hostile');
+  await expect(reader.locator('script:not([src]), iframe, [onerror]')).toHaveCount(0);
+  await expect(reader.locator('a[href^="javascript"], a[href^="data"]')).toHaveCount(0);
+  await expect(reader.locator('img')).toHaveAttribute('src', /\/files\/evil\.svg$/);
+  const diagram = await open(tab, 'clicks');
+  await expect(diagram.locator('[data-part=diagram] svg')).toContainText('Second');
+  await diagram.locator('[data-part=diagram] svg').getByText('Second').click();
+  await tab.waitForTimeout(SETTLE_MS);
+  expect(await diagram.locator('html').evaluate(() => document.title)).toBe('');
+  expect(listener.take()).toEqual([]);
 });
 
 test('has no origin, storage, cookies or access to the pages around it', async ({ page: tab }) => {

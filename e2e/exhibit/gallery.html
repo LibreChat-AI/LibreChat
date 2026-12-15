@@ -68,7 +68,7 @@
         border: 0;
       }
       .single iframe {
-        height: 560px;
+        height: calc(100vh - 140px);
       }
     </style>
   </head>
@@ -97,18 +97,28 @@
           textContent: `${title} (${kind})`,
         });
         const state = Object.assign(document.createElement('span'), { textContent: 'loading' });
-        const frame = Object.assign(document.createElement('iframe'), { src: url, title });
+        const frame = Object.assign(document.createElement('iframe'), { title });
         header.append(link, state);
         section.append(header, frame);
-        main.append(section);
-
         const setState = (text) => {
           state.textContent = text;
           section.dataset.state = text;
         };
-        /** Only pages carry our script. Documents and diagrams are plain text for now. */
-        const silent = kind === 'html' ? 'no answer' : 'plain text';
-        const late = setTimeout(() => setState(silent), 3000);
+        let late;
+        const load = () => {
+          setState('loading');
+          late = setTimeout(() => setState('no answer'), 3000);
+          frame.src = url;
+        };
+        const fail = () => {
+          clearTimeout(late);
+          setState('failed ');
+          const retry = Object.assign(document.createElement('button'), {
+            textContent: 'Try again',
+          });
+          retry.addEventListener('click', load);
+          state.append(retry);
+        };
         addEventListener('message', (event) => {
           if (event.source !== frame.contentWindow || event.data?.method !== 'exhibit/hello') {
             return;
@@ -118,6 +128,9 @@
             if (data.method === 'ui/notifications/initialized') {
               clearTimeout(late);
               setState('shown');
+            }
+            if (data.method === 'exhibit/failed') {
+              fail();
             }
             if (data.method === 'ui/open-link') {
               setState(`asks to open ${data.params.url}`);
@@ -131,6 +144,8 @@
             channel.port2,
           ]);
         });
+        load();
+        main.append(section);
       };
 
       const cases = await (await fetch('/cases')).json();

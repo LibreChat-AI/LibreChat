@@ -50,15 +50,15 @@ const serialize = (directives: Readonly<Record<string, string>>): string =>
  */
 export const viewPolicy = (params: {
   scriptUrl: string;
-  /** Address all frames have to start with. */
-  contentUrl: string;
+  /** What the frame may show: one page, or with a slash at the end all files below it. */
+  frameUrl: string;
   ancestors: readonly string[];
 }): string =>
   serialize({
     'default-src': "'none'",
     'script-src': params.scriptUrl,
     'style-src': "'unsafe-inline'",
-    'frame-src': params.contentUrl,
+    'frame-src': params.frameUrl,
     'base-uri': "'none'",
     'form-action': "'none'",
     'frame-ancestors': params.ancestors.join(' '),
@@ -87,6 +87,31 @@ export const filePolicy = (params: {
     'worker-src': 'blob:',
     'frame-src': "'none'",
     'object-src': "'none'",
+    'base-uri': "'none'",
+    'form-action': "'none'",
+    'frame-ancestors': ancestors.join(' '),
+  });
+};
+
+/**
+ * Policy of the reader. Its scripts are ours alone: whatever a document or a diagram contains, no
+ * inline script runs, and the only data in reach are the artifact's own files.
+ */
+export const readerPolicy = (params: {
+  scriptUrl: string;
+  bundleUrl: string;
+  contentUrl: string;
+  ancestors: readonly string[];
+}): string => {
+  const { scriptUrl, bundleUrl, contentUrl, ancestors } = params;
+  return serialize({
+    sandbox: FRAME_SANDBOX,
+    'default-src': "'none'",
+    'script-src': `${bundleUrl} ${scriptUrl}`,
+    'style-src': `${bundleUrl} 'unsafe-inline'`,
+    'img-src': contentUrl,
+    'font-src': bundleUrl,
+    'connect-src': contentUrl,
     'base-uri': "'none'",
     'form-action': "'none'",
     'frame-ancestors': ancestors.join(' '),

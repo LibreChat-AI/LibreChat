@@ -1,6 +1,6 @@
 import http from 'node:http';
 import express from 'express';
-import { createServer } from 'vite';
+import { build, createServer } from 'vite';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -51,7 +51,14 @@ export async function startExhibitServer({
   if (!origin.ok || !tokens) {
     throw new Error('The artifact origin could not be set up');
   }
-  const [view, shim, gallery] = await Promise.all([
+  const readerDir = root('e2e/exhibit/.reader');
+  await build({
+    configFile: root('client/vite.exhibit.config.ts'),
+    logLevel: 'error',
+    build: { outDir: readerDir },
+  });
+  const [reader, view, shim, gallery] = await Promise.all([
+    module.loadReaderBundle(readerDir),
     readFile(root('client/public/exhibit/view.js'), 'utf8'),
     readFile(root('client/public/exhibit/shim.js'), 'utf8'),
     readFile(root('e2e/exhibit/gallery.html'), 'utf8'),
@@ -62,11 +69,13 @@ export async function startExhibitServer({
     module.createOriginHandler({
       tokens,
       origin: origin.value,
+      reader,
       scripts: { view, shim },
       loadVersion: async ({ artifactId }) => {
         const version = versions[artifactId];
         return version
           ? {
+              kind: version.kind,
               entry: version.entry,
               files: Object.entries(version.files).map(([path, text]) => ({
                 path,

@@ -54,8 +54,17 @@
       }
       return;
     }
+    if (source !== frame.contentWindow || !host) {
+      return;
+    }
+    if (data?.method === 'exhibit/failed') {
+      if (withinRate()) {
+        host.postMessage({ method: 'exhibit/failed' });
+      }
+      return;
+    }
     /** Every document of the artifact says hello, also after a link to another of its files. */
-    if (source !== frame.contentWindow || data?.method !== 'exhibit/hello' || !host) {
+    if (data?.method !== 'exhibit/hello') {
       return;
     }
     page?.close();

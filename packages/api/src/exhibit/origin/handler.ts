@@ -2,10 +2,13 @@ import { createHash } from 'node:crypto';
 import type { RequestHandler, Response } from 'express';
 import type { ViewGrant, ViewTokens } from './token';
 import type { ArtifactOrigin } from './address';
-import { contentTypeOf, filePolicy, viewPolicy, FRAME_SANDBOX } from './policy';
+import type { ReaderBundle } from './reader';
+import { contentTypeOf, readerPolicy, filePolicy, viewPolicy, FRAME_SANDBOX } from './policy';
 
 const PREFIX = '/exhibit/';
-const ROUTE = /^\/exhibit\/([^/]+)\/(?:(view)|files\/(.+))$/;
+const IMMUTABLE = 'public, max-age=31536000, immutable';
+const READER_PREFIX = `${PREFIX}reader/`;
+const ROUTE = /^\/exhibit\/([^/]+)\/(?:(view|reader)|files\/(.+))$/;
 
 export interface ServedFile {
   path: string;
@@ -13,6 +16,8 @@ export interface ServedFile {
 }
 
 export interface ServedVersion {
+  /** Documents and diagrams are shown by our reader page, everything else is a page itself. */
+  kind: 'html' | 'react' | 'document' | 'diagram';
   entry: string;
   files: readonly ServedFile[];
 }
@@ -22,6 +27,7 @@ export interface OriginHandlerDeps {
   tokens: ViewTokens;
   /** Our own two scripts: one for the page around an artifact, one inside it. */
   scripts: { view: string; shim: string };
+  reader: ReaderBundle;
   /** A published version of an artifact that still exists, in the tenant of the grant. */
   loadVersion: (grant: ViewGrant) => Promise<ServedVersion | null>;
   loadContent: (grant: ViewGrant, file: ServedFile) => Promise<string | Buffer | null>;
@@ -100,7 +106,7 @@ function decodePath(value: string): string | undefined {
  * only thing it looks at.
  */
 export function createOriginHandler(deps: OriginHandlerDeps): RequestHandler {
-  const { origin, tokens, loadVersion, loadContent, onError } = deps;
+  const { origin, tokens, reader, loadVersion, loadContent, onError } = deps;
   const view = addressed('view', deps.scripts.view);
   const shim = addressed('shim', deps.scripts.shim);
   const scripts = new Map([view, shim].map(({ name, body }) => [PREFIX + name, body]));
@@ -111,7 +117,7 @@ export function createOriginHandler(deps: OriginHandlerDeps): RequestHandler {
     if (!match || !grant || !origin.serves(host, grant.artifactId)) {
       return notFound(res);
     }
-    const [, token, isView, rawPath] = match;
+    const [, token, page, rawPath] = match;
     const base = origin.of(grant.artifactId);
     const contentUrl = `${base}${PREFIX}${token}/files/`;
     const { ancestors } = origin;
@@ -120,17 +126,49 @@ export function createOriginHandler(deps: OriginHandlerDeps): RequestHandler {
       return notFound(res);
     }
 
-    if (isView) {
+    const entryUrl = contentUrl + version.entry.split('/').map(encodeURIComponent).join('/');
+    const isRead = version.kind === 'document' || version.kind === 'diagram';
+    const shimUrl = `${base}${PREFIX}${shim.name}`;
+    if (page === 'view') {
       const scriptUrl = `${base}${PREFIX}${view.name}`;
-      const entry = version.entry.split('/').map(encodeURIComponent).join('/');
+      const readerUrl = `${base}${PREFIX}${token}/reader`;
+      const frameUrl = isRead ? readerUrl : contentUrl;
       res.setHeader('Cache-Control', 'private, max-age=3600');
-      res.setHeader('Content-Security-Policy', viewPolicy({ scriptUrl, contentUrl, ancestors }));
+      res.setHeader('Content-Security-Policy', viewPolicy({ scriptUrl, frameUrl, ancestors }));
       res
         .type('text/html; charset=utf-8')
         .send(
           `<!doctype html><html><head><meta charset="utf-8"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style></head>` +
             `<body><iframe sandbox="${FRAME_SANDBOX}" referrerpolicy="no-referrer"></iframe>` +
-            `<script src="${scriptUrl}" data-src="${escapeAttribute(contentUrl + entry)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"></script></body></html>`,
+            `<script src="${scriptUrl}" data-src="${escapeAttribute(isRead ? readerUrl : entryUrl)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"></script></body></html>`,
+        );
+      return;
+    }
+
+    if (page === 'reader') {
+      if (!isRead) {
+        return notFound(res);
+      }
+      const bundleUrl = base + READER_PREFIX;
+      const styles = reader.styles.map(
+        (name) => `<link rel="stylesheet" href="${bundleUrl}${name}">`,
+      );
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader(
+        'Content-Security-Policy',
+        readerPolicy({
+          bundleUrl,
+          contentUrl,
+          scriptUrl: shimUrl,
+          ancestors: [...ancestors, base],
+        }),
+      );
+      res
+        .type('text/html; charset=utf-8')
+        .send(
+          `<!doctype html><html><head><meta charset="utf-8"><script src="${shimUrl}"></script>${styles.join('')}</head>` +
+            `<body><main id="reader" data-kind="${version.kind}" data-src="${escapeAttribute(entryUrl)}" data-files="${escapeAttribute(contentUrl)}"></main>` +
+            `<script type="module" crossorigin src="${bundleUrl}${reader.entry}"></script></body></html>`,
         );
       return;
     }
@@ -142,12 +180,11 @@ export function createOriginHandler(deps: OriginHandlerDeps): RequestHandler {
     }
     const type = contentTypeOf(file.path);
     const isPage = type.startsWith('text/html');
-    const scriptUrl = `${base}${PREFIX}${shim.name}`;
     res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
     res.setHeader('ETag', `"${file.sha256}${isPage ? `-${shim.name.slice(5, 21)}` : ''}"`);
     res.setHeader(
       'Content-Security-Policy',
-      filePolicy({ scriptUrl, contentUrl, ancestors: [...ancestors, base] }),
+      filePolicy({ contentUrl, scriptUrl: shimUrl, ancestors: [...ancestors, base] }),
     );
     if (res.req.fresh) {
       res.status(304).end();
@@ -158,7 +195,22 @@ export function createOriginHandler(deps: OriginHandlerDeps): RequestHandler {
       return notFound(res);
     }
     res.setHeader('Content-Type', type);
-    res.send(Buffer.from(isPage ? injectShim(content.toString(), scriptUrl) : content));
+    res.send(Buffer.from(isPage ? injectShim(content.toString(), shimUrl) : content));
+  }
+
+  async function serveBundle(name: string, res: Response): Promise<void> {
+    const packed = res.req.acceptsEncodings('gzip') ? await reader.read(`${name}.gz`) : undefined;
+    const body = packed ?? (await reader.read(name));
+    if (!body) {
+      return notFound(res);
+    }
+    res.vary('Accept-Encoding');
+    if (packed) {
+      res.setHeader('Content-Encoding', 'gzip');
+    }
+    res.setHeader('Cache-Control', IMMUTABLE);
+    res.setHeader('Content-Type', contentTypeOf(name));
+    res.send(body);
   }
 
   return (req, res, next) => {
@@ -187,11 +239,14 @@ export function createOriginHandler(deps: OriginHandlerDeps): RequestHandler {
     }
     const script = scripts.get(req.path);
     if (script !== undefined) {
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      res.setHeader('Cache-Control', IMMUTABLE);
       res.type('text/javascript').send(script);
       return;
     }
-    serve(req.path, host, res).catch((error: unknown) => {
+    const serving = req.path.startsWith(READER_PREFIX)
+      ? serveBundle(req.path.slice(READER_PREFIX.length), res)
+      : serve(req.path, host, res);
+    serving.catch((error: unknown) => {
       onError(error);
       if (!res.headersSent) {
         refuse(res, 500);
