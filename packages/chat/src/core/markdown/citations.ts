@@ -1,4 +1,5 @@
 import type { Node } from 'unist';
+import { withoutTail } from './literals';
 
 /**
  * Citation Regex Patterns
@@ -73,7 +74,7 @@ export function withoutCitations(text: string): string {
  * being written out before the whole of it is taken away.
  */
 export function withoutUnfinishedCitation(text: string): string {
-  return text.replace(UNFINISHED_CITATION, '');
+  return withoutTail(text, UNFINISHED_CITATION);
 }
 
 /** What the plugin reads of a tree: any mdast or unist node fits. */

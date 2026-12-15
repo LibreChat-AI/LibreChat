@@ -1,5 +1,5 @@
 import type { Node } from 'unist';
-import type { MdastNode } from '../parts/splitMarkdown';
+import { literalRanges, withoutTail } from './literals';
 import { parseToMdast } from '../parts/splitMarkdown';
 
 /*
@@ -94,21 +94,7 @@ export function remarkResources(): (tree: Node) => void {
  * being written out before the resource takes its place.
  */
 export function withoutUnfinishedMarker(text: string): string {
-  return text.replace(UNFINISHED_MARKER, '');
-}
-
-/** What the plugin leaves as it is, because the reply shows it as written. */
-const LITERAL_TYPES = new Set(['code', 'inlineCode', 'math', 'inlineMath', 'html']);
-
-function literalRanges(node: MdastNode, ranges: Array<[number, number]> = []) {
-  if (LITERAL_TYPES.has(node.type)) {
-    ranges.push([node.position?.start?.offset ?? 0, node.position?.end?.offset ?? 0]);
-    return ranges;
-  }
-  for (const child of node.children ?? []) {
-    literalRanges(child, ranges);
-  }
-  return ranges;
+  return withoutTail(text, UNFINISHED_MARKER);
 }
 
 /**

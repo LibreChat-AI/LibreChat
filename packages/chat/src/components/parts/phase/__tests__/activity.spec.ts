@@ -105,6 +105,28 @@ describe('getFailedLines', () => {
   });
 });
 
+describe('getLiveActivity commentary', () => {
+  const line = (text: string) =>
+    getLiveActivity([{ type: ContentTypes.TEXT, text }], localize, []).text;
+
+  it.each([
+    ['a citation', 'The docs confirm it.\ue202turn0search2 Reading on.'],
+    ['an escaped citation', 'The docs confirm it.\\ue202turn0search2 Reading on.'],
+    ['a resource', 'The docs confirm it. \\ui{a} Reading on.'],
+  ])('leaves out the marker of %s', (_name, text) => {
+    expect(line(text)).toBe('The docs confirm it. Reading on.');
+  });
+
+  it.each(['\\ui{a', '\\ue202turn0sea', '\ue202tur'])('holds back %j while it arrives', (tail) => {
+    expect(line(`Reading on. ${tail}`)).toBe('Reading on.');
+  });
+
+  it('keeps a marker in code, and text that only looks like one', () => {
+    const text = 'Write `\\ui{a}` or `\\ue202turn0search0`, as in turn0search0.';
+    expect(line(text)).toBe(text);
+  });
+});
+
 describe('getLiveActivity reasoning preview', () => {
   /** The collapsed header's line for a span that is one streaming thought. */
   const preview = (think: string): string =>
@@ -154,6 +176,10 @@ describe('getLiveActivity reasoning preview', () => {
     expect(preview('I should compare the cached results\nwith the current response.')).toBe(
       'I should compare the cached results with the current response.',
     );
+  });
+
+  it('removes the marker of a resource', () => {
+    expect(preview('The chart shows it. \\ui{a} Now')).toBe('The chart shows it.');
   });
 
   it('removes citation anchors in both forms, ending the sentence they follow', () => {

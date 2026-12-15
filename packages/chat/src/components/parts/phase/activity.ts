@@ -13,11 +13,11 @@ import {
   getActivityLabelText,
 } from '../../../core/parts/activityLabels';
 import { getToolIconName, getToolMeta, summarizeSpan } from '../../../core/parts/outcome';
+import { withoutArrivingMarkers, withoutMarkers } from '../../../core/markdown/markers';
 import { hasPendingApprovalInPart, hasPendingAuthInPart } from '../../../core/pending';
 import { getToolDisplayLabel, parseToolName } from '../../../core/parts/toolLabels';
 import { boundIntentLabel, getToolCallIntent } from '../../../react/parts/intent';
 import { getSubmittedAskAnswer } from '../../../core/parts/questions';
-import { withoutCitations } from '../../../core/markdown/citations';
 import { firstErrorLine } from '../../../core/parts/output';
 import { ASK_USER_QUESTION } from '../../../core/ask';
 
@@ -236,7 +236,7 @@ function lastReasoningSentence(reasoning: string): string | undefined {
     .replace(/\s*<\/think>\s*$/, '');
   /** Anchors sit right after the mark they cite, so they are removed before
    *  the marks are read. */
-  const tail = withoutCitations(text).trimEnd();
+  const tail = withoutMarkers(text).trimEnd();
   if (!tail) {
     return undefined;
   }
@@ -411,7 +411,7 @@ function newestLine(
        *  leaving it unnamed would hold a stale call on screen while new prose
        *  piles up behind the disclosure. */
       const value = typeof part.text === 'string' ? part.text : (part.text?.value ?? '');
-      const commentary = preferLabels ? undefined : boundIntentLabel(value);
+      const commentary = preferLabels ? undefined : boundIntentLabel(withoutArrivingMarkers(value));
       if (commentary != null) {
         return { text: commentary, source: `text:${position}`, comboCount: 1 };
       }

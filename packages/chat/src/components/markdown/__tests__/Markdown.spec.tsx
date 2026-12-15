@@ -157,7 +157,7 @@ describe('Markdown', () => {
     const cited =
       'North **grew**\ue202turn0search0 fast \\ue200\\ue202turn0search1\\ue202turn1news2\\ue201.\n\n' +
       '\ue203West followed.\ue204\ue202turn0file0\n\n`\\ue202turn0search0` and turn0search0 stay.';
-    const streamed = (overrides: Partial<MessagePartsHost> = {}) => {
+    const streamed = (overrides: Partial<MessagePartsHost> = {}, reply = cited) => {
       const host = createMessagePartsHost({
         useMessage: () => ({ messageId: 'm', isSubmitting: true }),
         ...overrides,
@@ -167,9 +167,9 @@ describe('Markdown', () => {
           <Markdown content={content} isLatestMessage={true} />
         </MessagePartsHostProvider>
       );
-      const { container, rerender } = render(view(cited.slice(0, 1)));
-      return [...cited].map((_, index) => {
-        rerender(view(cited.slice(0, index + 1)));
+      const { container, rerender } = render(view(reply.slice(0, 1)));
+      return [...reply].map((_, index) => {
+        rerender(view(reply.slice(0, index + 1)));
         return container.textContent ?? '';
       });
     };
@@ -187,6 +187,15 @@ describe('Markdown', () => {
       const prose = streamed().map((text) => text.split('followed.')[0]);
       expect(prose.filter((text) => /[\\\ue200-\ue206]|turn|ue2/.test(text))).toEqual([]);
       expect(prose[prose.length - 1]).toContain('North grew fast.');
+    });
+
+    it('streams code as written, whatever its lines end in', () => {
+      const code = 'echo a \\\n  \\ue202turn0search0 \\ue202tur';
+      const fence = '```\n';
+      const steps = streamed({}, fence + code);
+      [...code].forEach((_, index) => {
+        expect(steps[fence.length + index]).toContain(code.slice(0, index + 1).trimEnd());
+      });
     });
 
     it('reaches a host that draws citations as it was written, saved and at every step', () => {
