@@ -5,7 +5,8 @@ import type { ListingMCP } from '../mcp';
 import { assertHeld } from './types';
 
 export interface MCPServerInstallDeps {
-  listingMCP: Pick<ListingMCP, 'serverFor' | 'current' | 'grant' | 'revoke' | 'needsAuth'>;
+  listingMCP: Pick<ListingMCP, 'serverFor' | 'current' | 'grant' | 'revoke' | 'needsAuth'> &
+    Partial<Pick<ListingMCP, 'serverIdsFor' | 'accessibleServers'>>;
   /** The ACL check: whether the user holds VIEW on the server. */
   checkPermission: (params: PermissionParams) => Promise<boolean>;
   /** Every resource id the user holds the permission on, from one principal lookup. */
@@ -40,24 +41,49 @@ export function createMCPServerInstaller(deps: MCPServerInstallDeps): Marketplac
     resourceType: ResourceType.MCPSERVER,
     sharedTarget: true,
     exists,
-    /** One principal lookup for the whole page, not one per listing. */
+    /** One projected bulk server lookup and one candidate-bounded ACL check for the whole page. */
     async existing(targetIds, userId, listingIds = []) {
-      if (!deps.findAccessibleResources) {
+      if (targetIds.length === 0 || listingIds.length === 0) {
+        return new Set<string>();
+      }
+      if (!deps.listingMCP.accessibleServers && !deps.findAccessibleResources) {
         const flags = await Promise.all(
           listingIds.map((listingId, i) => exists({ targetId: targetIds[i], userId, listingId })),
         );
         return new Set(targetIds.filter((_, i) => flags[i]));
       }
-      const [servers, accessible] = await Promise.all([
-        Promise.all(listingIds.map((listingId) => deps.listingMCP.serverFor(listingId))),
-        deps.findAccessibleResources({
-          userId,
-          resourceType: ResourceType.MCPSERVER,
-          requiredPermissions: PermissionBits.VIEW,
+      const byListing = deps.listingMCP.serverIdsFor
+        ? await deps.listingMCP.serverIdsFor(listingIds)
+        : new Map(
+            (
+              await Promise.all(
+                [...new Set(listingIds)].map(
+                  async (id) => [id, (await deps.listingMCP.serverFor(id))?.id] as const,
+                ),
+              )
+            ).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+          );
+      const serverIds = [...new Set(byListing.values())];
+      if (serverIds.length === 0) {
+        return new Set<string>();
+      }
+      const held = deps.listingMCP.accessibleServers
+        ? await deps.listingMCP.accessibleServers(userId, serverIds)
+        : new Set(
+            (
+              await deps.findAccessibleResources!({
+                userId,
+                resourceType: ResourceType.MCPSERVER,
+                requiredPermissions: PermissionBits.VIEW,
+              })
+            ).map(String),
+          );
+      return new Set(
+        targetIds.filter((_, i) => {
+          const serverId = byListing.get(listingIds[i]);
+          return serverId != null && held.has(serverId);
         }),
-      ]);
-      const held = new Set(accessible.map(String));
-      return new Set(targetIds.filter((_, i) => servers[i] && held.has(servers[i].id)));
+      );
     },
     async needsAuth(target) {
       return deps.listingMCP.needsAuth(target.listingId, target.userId);

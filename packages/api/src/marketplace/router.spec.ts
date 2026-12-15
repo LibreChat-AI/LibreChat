@@ -7,9 +7,10 @@ import { Permissions, PrincipalType, ResourceType, PermissionTypes } from 'libre
 import type { NextFunction, Request, Response } from 'express';
 import type { MarketplaceInstaller } from './install';
 import type { MarketplaceRequest } from './http';
-import { createInstallerRegistry } from './install';
+import { createInstallerRegistry, createMCPServerInstaller } from './install';
 import { createMarketplaceRouter } from './router';
 import { createKindRegistry } from './kinds';
+import { createListingMCP } from './mcp';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -110,6 +111,7 @@ afterEach(async () => {
   await mongoose.models.Listing.deleteMany({});
   await mongoose.models.ListingVersion.deleteMany({});
   await mongoose.models.Install.deleteMany({});
+  await mongoose.models.MCPServer.deleteMany({});
   await mongoose.models.AclEntry.deleteMany({});
 });
 
@@ -209,6 +211,94 @@ describe('marketplace read router', () => {
       ]),
     );
     expect(installed).toEqual({ 'kept-one': true, 'gone-one': false });
+  });
+
+  it('checks installed MCP cards in constant queries for 1 vs 24 cards without writing pointers', async () => {
+    const listingMCP = createListingMCP({
+      db: {
+        ...methods,
+        getUserPrincipals: async () => [{ principalType: PrincipalType.USER, principalId: VIEWER }],
+      } as unknown as Parameters<typeof createListingMCP>[0]['db'],
+      getRegistry: () => ({}) as never,
+      invalidateCachedTools: async () => undefined,
+      getMCPManager: () => null,
+      grantPermission: async () => undefined,
+      deleteAclEntries: async () => undefined,
+      revokePermission: async () => 0,
+    });
+    const mcpInstaller = createMCPServerInstaller({
+      listingMCP,
+      checkPermission: async () => false,
+    });
+    const server = app(createInstallerRegistry([mcpInstaller]));
+
+    const seedInstalledMCP = async (count: number) => {
+      const createdIds: Types.ObjectId[] = [];
+      for (let i = 0; i < count; i++) {
+        const listing = await seed(`mcp-card-${count}-${i}`, { kind: 'mcpServer' });
+        createdIds.push(listing._id);
+        const srv = await mongoose.models.MCPServer.create({
+          serverName: `srv-${count}-${i}`,
+          normalizedServerName: `srv-${count}-${i}`,
+          config: { url: `https://mcp-${i}.example.com/mcp` },
+          author: AUTHOR,
+          listingId: listing._id,
+          tenantId: TENANT,
+        });
+        await mongoose.models.Install.create({
+          userId: VIEWER,
+          listingId: listing._id,
+          versionId: new Types.ObjectId(),
+          targetType: ResourceType.MCPSERVER,
+          targetId: new Types.ObjectId(),
+          idempotencyKey: `mcp-card-${count}-${i}`,
+          state: 'active',
+          tenantId: TENANT,
+        });
+        if (i % 2 === 0) {
+          await tenantStorage.run({ tenantId: TENANT }, () =>
+            methods.grantPermission(PrincipalType.USER, VIEWER, ResourceType.MCPSERVER, srv._id, 1),
+          );
+        }
+      }
+      return createdIds;
+    };
+
+    const oneIds = await seedInstalledMCP(1);
+    operations = [];
+    const oneRes = await request(server).get('/api/marketplace/listings?limit=24');
+    expect(oneRes.status).toBe(200);
+    expect(oneRes.body.items[0].installed).toBe(true);
+    const oneMcpOps = operations.filter((op) => op.startsWith('mcpservers.')).length;
+    const oneAclOps = operations.filter((op) => op.startsWith('aclentries.')).length;
+    const oneListingOps = operations.filter((op) => op.startsWith('listings.')).length;
+
+    await mongoose.models.Listing.deleteMany({});
+    await mongoose.models.Install.deleteMany({});
+    await mongoose.models.MCPServer.deleteMany({});
+    await mongoose.models.AclEntry.deleteMany({});
+
+    const manyIds = await seedInstalledMCP(24);
+    operations = [];
+    const manyRes = await request(server).get('/api/marketplace/listings?limit=24');
+    expect(manyRes.status).toBe(200);
+    expect(
+      manyRes.body.items.filter((item: { installed: boolean }) => item.installed),
+    ).toHaveLength(12);
+    const manyMcpOps = operations.filter((op) => op.startsWith('mcpservers.')).length;
+    const manyAclOps = operations.filter((op) => op.startsWith('aclentries.')).length;
+    const manyListingOps = operations.filter((op) => op.startsWith('listings.')).length;
+
+    expect(oneMcpOps).toBe(1);
+    expect(manyMcpOps).toBe(1);
+    expect(manyAclOps).toBe(oneAclOps);
+    expect(manyListingOps).toBe(oneListingOps);
+    /** Read path must never backfill `materializedId` on listings. */
+    const backfilled = await mongoose.models.Listing.countDocuments({
+      _id: { $in: [...oneIds, ...manyIds] },
+      materializedId: { $exists: true },
+    });
+    expect(backfilled).toBe(0);
   });
 
   it('serves a visible slug within three queries and hides the rest as not found', async () => {
