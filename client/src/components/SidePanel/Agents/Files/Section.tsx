@@ -125,8 +125,10 @@ export default function Section({
           label: localize('com_files_upload_sharepoint'),
           onClick: () => setPickerOpen(true),
           icon: <SharePointIcon className="icon-md" />,
+          /** Menu items that open dialogs keep the menu mounted and hand focus back on close. */
           hideOnClick: false,
           ref: sharePointRef,
+          render: (props) => <button {...props} />,
         },
       ]}
       modal={true}
