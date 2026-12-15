@@ -43,6 +43,7 @@ export default function AgentSkills({ bare = false }: { bare?: boolean }) {
         <Field label={localize('com_ui_skills_write_new')} htmlFor={authoringId}>
           <Switch
             id={authoringId}
+            aria-label={localize('com_ui_skills_write_new')}
             className="ms-auto"
             checked={authoring}
             disabled={mode === SkillsScope.none}
