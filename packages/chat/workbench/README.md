@@ -71,7 +71,7 @@ Store a new baseline afterwards. Use invented content only; the repository is pu
 
 ### Workarounds
 
-Two things stand in for exports the package does not have yet, and go once it does:
+Two things predate exports the package has now, and go once the page uses those:
 
 - `drive.ts` opens a chat and sends a turn by clicking the history row, the agent picker and Send,
   as a reader would. `createChatController` can open the chat instead.
