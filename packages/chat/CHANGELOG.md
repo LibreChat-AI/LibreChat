@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `createChatController` and the `chat` prop let a host open chats, start new ones, choose what they run against and read which chat a `ChatPanel` shows. A controller outlives its panel, so a docked panel and a full-size one can show the same chat in turn.
+- A chat can run against a model spec or a plain endpoint, not only a saved agent. `defaultTarget` is where new chats go when nothing is chosen, and a new chat whose remembered agent is gone moves to it.
+- **Behavior change:** a saved chat opens on the target it last ran against, so its next turn needs no pick. Until now the panel sent it to whichever agent was picked before, and to none without a pick. A pick made in the open chat still wins. When the stored agent is gone the panel says so and waits for another choice.
+- `ChatPanel` gains `picker` for the host's own menu choices, `onEvent`, `history={false}`, and `extendBackend` to replace single calls of its backend.
+- `ChatBackend` gains two optional methods, `getConversation` and `getAgent`, which read `/api/convos/:id` and `/api/agents/:id`. A backend without them keeps working: a saved chat's target comes from its last reply.
+- `ChatPanel`, its props and the types above are now part of the supported API.
+
 ## 0.1.0-next.5
 
 - `ChatPanel` now shows LibreChat's scroll-to-bottom button while the reader is scrolled up from the newest message. It scrolls the message column only, never the host page. It is on by default; `showScrollButton={false}` removes it.

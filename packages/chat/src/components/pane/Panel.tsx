@@ -19,10 +19,14 @@ import type {
 import type { Dispatch, ReactElement, SetStateAction } from 'react';
 import type { ChatBackend, ChatBackendOptions } from '../../core/transport/backend';
 import type { MessageAction, MessageActions, RowActions } from './actions';
+import type { ChatController, ChatSnapshot, ChatView } from './controller';
+import type { Route, Watcher, ChatTranscriptState } from './Transcript';
 import type { ContentPartsSlots } from '../contentTypes';
-import type { ChatTranscriptState } from './Transcript';
 import type { ThreadRow } from '../../core/thread';
+import type { ChatPanelEvent } from './events';
 import type { ChatRootProps } from './Root';
+import type { ChatPicker } from './Agents';
+import type { ChatTarget } from './target';
 import {
   PromptEditor,
   useRowActions,
@@ -40,24 +44,26 @@ import { createMessagesHost, MessagesHostProvider } from '../../react/messages/h
 import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutter';
 import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard';
 import { MessagePartsHostProvider, useMessagePartsHost } from '../../react/host';
+import { createChatBackend, replaceBackend } from '../../core/transport/backend';
 import useMessageScrolling from '../../react/messages/useMessageScrolling';
 import { AgentPicker, AgentsProvider, useListedAgent } from './Agents';
-import { createChatBackend } from '../../core/transport/backend';
+import { useStoredChat, useTargetCheck, useChatLink } from './chat';
 import useClipboardCopy from '../../react/messages/clipboard';
 import { MessageToolbar } from '../messages/HoverButtons';
 import { contentPartsRenderer } from '../contentRenderer';
+import { useChatInterface, useSpecLabel } from './config';
 import { ChatComposer } from '../composer/ChatComposer';
 import useAttachments from '../messages/useAttachments';
 import { siblingIdxFamily } from '../../react/thread';
 import useThreadRows from '../../react/messages/rows';
 import ScrollButton from '../messages/ScrollButton';
 import { hasParallelLanes } from '../../core/lanes';
+import { createChatController } from './controller';
 import { useFilesHost } from '../../react/files';
 import ContentRow from '../messages/ContentRow';
-import { ChatTranscript } from './Transcript';
+import { RoutedTranscript } from './Transcript';
 import MessageFiles from '../messages/Files';
 import { ChatHistory } from './ChatHistory';
-import { useChatInterface } from './config';
 import { getChatPaneView } from './view';
 import { Downloads } from './Downloads';
 import { backendId } from './backend';
@@ -72,6 +78,23 @@ export type ChatPanelProps = ChatBackendOptions & {
   mode?: ChatRootProps['mode'];
   slots?: ContentPartsSlots;
   enterToSend?: boolean;
+  /**
+   * The panel's chat, from `createChatController`: opens chats, chooses the target, and tells the
+   * host which chat is on screen. Absent, the panel keeps its own and starts on a new chat.
+   */
+  chat?: ChatController;
+  /**
+   * Replaces calls of the panel's backend: gets the stock one and returns only the replacements.
+   * Called once for each backend the panel creates, so a replacement that depends on changing
+   * values reads them when it runs. `undefined` switches an optional call off.
+   */
+  extendBackend?: (backend: ChatBackend) => Partial<ChatBackend>;
+  /** The host's own choices in the agent menu, such as a model spec. */
+  picker?: ChatPicker;
+  /** The panel's list of chats. `false` removes it, for a host that draws its own. */
+  history?: boolean;
+  /** Told what happens in the panel. It may be written inline. */
+  onEvent?: (event: ChatPanelEvent) => void;
   /**
    * The actions each message offers, as LibreChat's chat view does: copy, edit and rerun a prompt,
    * regenerate, continue and rate a reply, and step between the branches a rerun made. Absent or
@@ -98,6 +121,11 @@ export function ChatPanel({
   mode,
   slots,
   enterToSend,
+  chat,
+  extendBackend,
+  picker,
+  history,
+  onEvent,
   messageActions,
   showScrollButton,
 }: ChatPanelProps): ReactElement {
@@ -105,15 +133,21 @@ export function ChatPanel({
   useEffect(() => {
     hooks.current = { headers, extendPayload };
   }, [headers, extendPayload]);
-  const backend = useMemo(
-    () =>
-      createChatBackend({
-        baseUrl,
-        headers: () => hooks.current.headers(),
-        extendPayload: (payload) => hooks.current.extendPayload?.(payload) ?? {},
-      }),
-    [baseUrl],
-  );
+  const create = () => {
+    const stock = createChatBackend({
+      baseUrl,
+      headers: () => hooks.current.headers(),
+      extendPayload: (payload) => hooks.current.extendPayload?.(payload) ?? {},
+    });
+    return { baseUrl, backend: replaceBackend(stock, extendBackend?.(stock)) };
+  };
+  const [made, setMade] = useState(create);
+  let { backend } = made;
+  if (made.baseUrl !== baseUrl) {
+    const next = create();
+    backend = next.backend;
+    setMade(next);
+  }
   const key = JSON.stringify([backendId(backend), sessionKey]);
   return (
     <ChatRoot key={key} backend={backend} theme={theme} mode={mode} sessionKey={sessionKey}>
@@ -125,6 +159,10 @@ export function ChatPanel({
               sessionKey={sessionKey}
               slots={slots}
               enterToSend={enterToSend}
+              chat={chat}
+              picker={picker}
+              history={history}
+              onEvent={onEvent}
               messageActions={messageActions}
               showScrollButton={showScrollButton}
             />
@@ -136,6 +174,15 @@ export function ChatPanel({
 }
 
 const noSlots: ContentPartsSlots = {};
+
+/** Where the transcript sends turns. A choice that is gone sends nothing. Any other target that
+ *  cannot be used yet leaves a rerun to the agent that wrote the reply, and the server to answer. */
+function routed({ snapshot, picked }: ChatView): ChatTarget | null | undefined {
+  if (snapshot.targetStatus === 'ready') {
+    return snapshot.target;
+  }
+  return picked && snapshot.targetStatus === 'unavailable' ? null : undefined;
+}
 
 /** A stored prompt's files, which download through the panel's authenticated backend; the
  *  thread the toolbar checks a rerun against; and the editor a prompt opens in. */
@@ -150,20 +197,25 @@ function Panel({
   sessionKey,
   slots = noSlots,
   enterToSend,
+  chat,
+  picker,
+  history = true,
+  onEvent,
   messageActions,
   showScrollButton = true,
-}: Pick<
+}: Omit<
   ChatPanelProps,
-  'sessionKey' | 'slots' | 'enterToSend' | 'messageActions' | 'showScrollButton'
+  'baseUrl' | 'headers' | 'extendPayload' | 'extendBackend' | 'theme' | 'mode'
 > & {
   backend: ChatBackend;
 }): ReactElement {
   const localize = useLocalize();
   const client = useQueryClient();
   const parent = useMessagePartsHost();
-  const [id, setId] = useState<string>(Constants.NEW_CONVO);
-  const [revision, reset] = useState(0);
-  const [agent, select] = useState('');
+  const [own] = useState(() => createChatController());
+  const { link, view } = useChatLink(chat ?? own, sessionKey, onEvent);
+  const { target, targetStatus, conversationId } = view.snapshot;
+  const id = view.seat.id ?? Constants.NEW_CONVO;
   const scope = backendId(backend);
   const parts = useMemo(
     () => ({ ...parent, renderContentParts: contentPartsRenderer(slots) }),
@@ -189,6 +241,23 @@ function Panel({
       }),
     [client, scope, sessionKey],
   );
+  const reader = { backend, sessionKey, link, view };
+  useStoredChat({ ...reader, onTitle: refreshHistory });
+  const { recheck } = useTargetCheck(reader);
+  const name = useSpecLabel(backend, target?.spec);
+  const route = useMemo(
+    (): Route => ({
+      target: routed(view),
+      picked: view.picked,
+      stored: view.stored,
+      name: name ?? undefined,
+    }),
+    [view, name],
+  );
+  const watcher = useMemo(
+    (): Watcher => ({ report: link.report, start: link.start, fail: recheck }),
+    [link, recheck],
+  );
   /** Ratings need the backend's feedback route and the deployment's leave. */
   const ratable = offered.has('feedback') && backend.updateFeedback != null;
   const ui = useChatInterface(backend, ratable);
@@ -208,29 +277,34 @@ function Panel({
             variant="header-action"
             className="size-9 shrink-0"
             aria-label={localize('com_ui_new_chat')}
-            onClick={() => {
-              setId(Constants.NEW_CONVO);
-              reset((value) => value + 1);
-            }}
+            onClick={() => link.open(null)}
           >
             <NewChatIcon className="icon-md" aria-hidden="true" />
           </Button>
         }
       />
-      <AgentPicker backend={backend} sessionKey={sessionKey} value={agent} onChange={select} />
+      <AgentPicker
+        backend={backend}
+        sessionKey={sessionKey}
+        value={targetStatus === 'unavailable' ? null : target}
+        options={picker?.options}
+        onChange={link.select}
+      />
     </header>
   );
   return (
     <div className="bg-surface-canvas text-text-primary flex h-full min-h-0 w-full flex-col">
       {/* Bounded, so a long history scrolls in its own band instead of crowding out the chat. */}
-      <div className="max-h-[40%] shrink-0 overflow-y-auto">
-        <ChatHistory
-          backend={backend}
-          sessionKey={sessionKey}
-          conversationId={id}
-          onSelect={setId}
-        />
-      </div>
+      {history && (
+        <div className="max-h-[40%] shrink-0 overflow-y-auto">
+          <ChatHistory
+            backend={backend}
+            sessionKey={sessionKey}
+            conversationId={conversationId ?? undefined}
+            onSelect={link.open}
+          />
+        </div>
+      )}
       <main
         data-chat-panel=""
         className="@container relative flex min-h-0 flex-1 flex-col overflow-hidden"
@@ -241,19 +315,21 @@ function Panel({
             {/* The rest of the panel's height, so the pane's full-height column ends at the bottom. */}
             <div className="relative flex min-h-0 flex-1 flex-col">
               <AgentsProvider backend={backend} sessionKey={sessionKey}>
-                <ChatTranscript
-                  key={revision}
+                <RoutedTranscript
+                  key={view.seat.key}
                   backend={backend}
                   sessionKey={sessionKey}
                   conversationId={id}
-                  agentId={agent}
+                  route={route}
+                  watcher={watcher}
                 >
                   {(state) => (
                     <Conversation
                       state={state}
                       backend={backend}
                       conversationId={id}
-                      agentId={agent}
+                      agentId={target?.agentId}
+                      targetStatus={targetStatus}
                       offered={offered}
                       rates={rates}
                       enterToSend={enterToSend}
@@ -261,7 +337,7 @@ function Panel({
                       onSent={refreshHistory}
                     />
                   )}
-                </ChatTranscript>
+                </RoutedTranscript>
               </AgentsProvider>
             </div>
           </MessagesHostProvider>
@@ -282,6 +358,7 @@ function Conversation({
   backend,
   conversationId,
   agentId,
+  targetStatus,
   offered,
   rates,
   enterToSend,
@@ -291,7 +368,8 @@ function Conversation({
   state: ChatTranscriptState;
   backend: ChatBackend;
   conversationId: string;
-  agentId: string;
+  agentId?: string;
+  targetStatus: ChatSnapshot['targetStatus'];
   offered: ReadonlySet<MessageAction>;
   /** Whether replies can be rated: the action is on and the deployment allows ratings. */
   rates: boolean;
@@ -313,7 +391,7 @@ function Conversation({
     (): TConversation => ({
       conversationId: owner,
       endpoint: EModelEndpoint.agents,
-      agent_id: agentId || undefined,
+      agent_id: agentId,
       title: null,
       createdAt: '',
       updatedAt: '',
@@ -422,9 +500,14 @@ function Conversation({
         }
         composer={
           <div className="mx-auto w-full px-3 pb-4 sm:max-w-[min(48rem,100cqw_-_2rem)] sm:px-2 xl:max-w-[min(56rem,100cqw_-_2rem)]">
+            {targetStatus === 'unavailable' && (
+              <p role="status" className="text-text-secondary px-3 pb-2 text-sm">
+                {localize('com_ui_trace_agent_unavailable')}
+              </p>
+            )}
             <ChatComposer
               enterToSend={enterToSend}
-              ready={!!send && !!agentId && !recovering}
+              ready={!!send && targetStatus === 'ready' && !recovering}
               onStop={recovering ? stop : undefined}
               onSend={async (text) => {
                 if (!send) return false;
