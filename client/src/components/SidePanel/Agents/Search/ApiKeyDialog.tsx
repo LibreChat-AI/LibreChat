@@ -8,6 +8,7 @@ import {
   SearchCategories,
 } from 'librechat-data-provider';
 import type { UseFormRegister, UseFormHandleSubmit, UseFormSetValue } from 'react-hook-form';
+import type { FormEvent } from 'react';
 import type { SearchApiKeyFormData } from '~/hooks/Plugins/useAuthSearchTool';
 import type { DropdownOption } from './InputSection';
 import { useGetStartupConfig } from '~/data-provider';
@@ -311,6 +312,13 @@ function ApiKeyDialogContent({
     onSubmit(visibleData);
   };
 
+  /** The form renders in a portal, but React still bubbles its submit to the agent form
+   *  around the dialog, which would save the whole agent along with the keys. */
+  const submitKeys = (event: FormEvent<HTMLFormElement>) => {
+    event.stopPropagation();
+    return handleSubmit(handleVisibleSubmit)(event);
+  };
+
   const renderSections = (layout: 'stack' | 'rows') => (
     <>
       {/* Provider Section */}
@@ -365,7 +373,7 @@ function ApiKeyDialogContent({
 
   if (inline) {
     return (
-      <form onSubmit={handleSubmit(handleVisibleSubmit)} className="flex flex-col gap-5">
+      <form onSubmit={submitKeys} className="flex flex-col gap-5">
         {renderSections('rows')}
         <div className="flex items-center gap-2">
           {isToolAuthenticated && (
@@ -394,7 +402,7 @@ function ApiKeyDialogContent({
         main={
           <>
             <div className="mb-4 text-center font-medium">{localize('com_ui_web_search')}</div>
-            <form onSubmit={handleSubmit(handleVisibleSubmit)}>{renderSections('stack')}</form>
+            <form onSubmit={submitKeys}>{renderSections('stack')}</form>
           </>
         }
         selection={{

@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { useForm } from 'react-hook-form';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import {
@@ -489,5 +490,21 @@ describe('ApiKeyDialog', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_revoke_keys' }));
     expect(onRevoke).toHaveBeenCalledTimes(1);
+  });
+
+  /** The builder hosts this form in a dialog portaled out of the agent form; React bubbled its
+   *  submit through the portal and saved the whole agent along with the keys. */
+  it('inline, keeps its submit from reaching a form around the dialog', () => {
+    mockUseGetStartupConfig.mockReturnValue({ data: {} });
+    const onSubmit = jest.fn();
+    const outer = jest.fn((event: React.FormEvent) => event.preventDefault());
+    render(
+      <form onSubmit={outer}>
+        {createPortal(<ApiKeyDialog {...defaultProps} inline onSubmit={onSubmit} />, document.body)}
+      </form>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(outer).not.toHaveBeenCalled();
   });
 });
