@@ -157,7 +157,7 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     expect(screen.getByTestId('public-toggle')).toBeInTheDocument();
   });
 
-  it('hides the signed-in sole owner but lists them once someone else is an owner too', () => {
+  it('hides the signed-in user only while they are the sole owner', () => {
     const owner = { type: 'user', id: 'me', name: 'Me', accessRoleId: 'owner' };
     const dustin = { type: 'user', id: 'u-2', name: 'Dustin Healy', accessRoleId: 'viewer' };
     mockUseResourcePermissionState.mockReturnValue(
@@ -195,6 +195,20 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
         permissionsData: { principals: [owner, heir], public: false },
         currentShares: [owner, heir],
       }),
+    );
+    view.rerender(
+      <GenericGrantAccessDialog
+        resourceDbId="agent-db-1"
+        resourceId="agent-1"
+        resourceName="Test Agent"
+        resourceType={ResourceType.AGENT}
+      />,
+    );
+    expect(screen.getByText('Me')).toBeInTheDocument();
+
+    const demoted = { ...owner, accessRoleId: 'viewer' };
+    mockUseResourcePermissionState.mockReturnValue(
+      baseState({ permissionsData: { principals: [demoted], public: false }, currentShares: [] }),
     );
     view.rerender(
       <GenericGrantAccessDialog
