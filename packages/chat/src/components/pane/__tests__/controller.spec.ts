@@ -8,7 +8,7 @@ const spec: ChatTarget = {
   endpoint: 'Team models',
   endpointType: 'custom',
   model: 'large',
-  spec: 'default-assistant',
+  spec: 'general',
 };
 
 /** Lets queued microtasks, and so events, run. */

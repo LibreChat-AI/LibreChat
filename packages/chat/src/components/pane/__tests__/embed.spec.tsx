@@ -19,7 +19,7 @@ const spec: ChatTarget = {
   endpoint: 'Team models',
   endpointType: 'custom',
   model: 'large',
-  spec: 'assistant',
+  spec: 'general',
 };
 const prompt: TMessage = {
   messageId: 'prompt',
@@ -63,7 +63,7 @@ beforeEach(() => {
   localStorage.clear();
   routes = {
     'GET /api/config': {
-      body: { modelSpecs: { list: [{ name: 'assistant', label: 'Assistant' }] } },
+      body: { modelSpecs: { list: [{ name: 'general', label: 'General help' }] } },
     },
     'GET /api/convos': {
       body: { conversations: [{ conversationId: id, title: 'Regions' }], nextCursor: null },
@@ -171,7 +171,7 @@ describe('a new chat', () => {
   it('sends to the default target without a pick, on its own endpoint', async () => {
     const chat = createChatController({ defaultTarget: spec });
     render(panel({ chat }));
-    expect(await screen.findByRole('button', { name: /com_ui_select_agent, Assistant/ })).toBe(
+    expect(await screen.findByRole('button', { name: /com_ui_select_agent, General help/ })).toBe(
       picker(),
     );
     const { route, body } = await send('Hello');
@@ -331,15 +331,13 @@ describe('a saved chat', () => {
 describe('the host', () => {
   it('lists its own choices above the agents, and hears of a pick', async () => {
     const chat = createChatController();
-    render(panel({ chat, picker: { options: [{ target: spec, label: 'General assistant' }] } }));
+    render(panel({ chat, picker: { options: [{ target: spec, label: 'Plain chat' }] } }));
     fireEvent.click(picker());
     await screen.findByRole('menuitemradio', { name: agent.name });
     const items = screen.getAllByRole('menuitemradio').map(({ textContent }) => textContent);
-    expect(items).toEqual(['General assistant', agent.name]);
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'General assistant' }));
-    await waitFor(() =>
-      expect(picker()).toHaveAccessibleName('com_ui_select_agent, General assistant'),
-    );
+    expect(items).toEqual(['Plain chat', agent.name]);
+    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Plain chat' }));
+    await waitFor(() => expect(picker()).toHaveAccessibleName('com_ui_select_agent, Plain chat'));
     expect(events).toEqual([{ type: 'target', target: spec, reason: 'user' }]);
   });
 

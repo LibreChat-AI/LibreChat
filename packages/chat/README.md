@@ -702,7 +702,7 @@ const general = {
   spec: 'general',
 };
 
-function Assistant() {
+function Workspace() {
   const [chat] = useState(() =>
     createChatController({
       conversationId: saved.chat,
