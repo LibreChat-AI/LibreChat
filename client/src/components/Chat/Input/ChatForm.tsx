@@ -57,6 +57,7 @@ import { onGreetingSettled, canClaimWelcomeFocus, isTouchFirst } from '../welcom
 import { useComposerPreferences } from '~/Providers/ComposerPreferencesContext';
 import { useFileExclusionPending, useGetStartupConfig } from '~/data-provider';
 import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
+import { registerQueuedPrompt } from '~/hooks/Input/queuedPrompt';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
 import usePastedTextEdit from '~/hooks/Files/usePastedTextEdit';
@@ -413,7 +414,7 @@ const ChatForm = memo(function ChatForm({
   const startQueuedInNewChat = useCallback(
     (text: string) =>
       navigate(`/c/new?${new URLSearchParams({ prompt: text, submit: 'true' })}`, {
-        state: { queuedPrompt: text },
+        state: { queuedPromptId: registerQueuedPrompt(text) },
       }),
     [navigate],
   );

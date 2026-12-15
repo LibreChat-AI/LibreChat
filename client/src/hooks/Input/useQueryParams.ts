@@ -43,6 +43,7 @@ import { EDITOR_PARAMS } from '~/components/Workspace/Editor/params';
 import { useChatContext, useChatFormContext } from '~/Providers';
 import { isHistoryRevalidating } from '~/hooks/Chat/ask/guards';
 import { consumeComposerQuery } from '~/utils/drafts';
+import { consumeQueuedPrompt } from './queuedPrompt';
 import store from '~/store';
 
 const PROJECT_ID_SEARCH_PARAM = 'projectId';
@@ -732,7 +733,9 @@ export default function useQueryParams({
       const hasSettings = Object.keys(validSettings).length > 0;
 
       const queuedSend =
-        location.pathname === '/c/new' && location.state?.queuedPrompt === decodedPrompt;
+        shouldAutoSubmit &&
+        location.pathname === '/c/new' &&
+        consumeQueuedPrompt(location.state?.queuedPromptId, decodedPrompt);
       const autoSubmitAllowed = queuedSend || startupConfig.autoSubmitFromUrlOptIn === true;
       const willAutoSubmit = shouldAutoSubmit && autoSubmitAllowed;
 

@@ -1,3 +1,4 @@
+import { registerQueuedPrompt } from './queuedPrompt';
 // useQueryParams.spec.ts
 jest.mock('recoil', () => {
   const originalModule = jest.requireActual('recoil');
@@ -530,7 +531,7 @@ describe('useQueryParams', () => {
       (useLocation as jest.Mock).mockReturnValue({
         pathname: '/c/new',
         key: 'queue-launch',
-        state: { queuedPrompt },
+        state: { queuedPromptId: registerQueuedPrompt(queuedPrompt) },
       });
       const hook = mountQuery({ prompt: 'same prompt', submit: 'true' }, { interface: {} });
       expect(hook.mockSubmitMessage).toHaveBeenCalledTimes(queuedPrompt === 'same prompt' ? 1 : 0);

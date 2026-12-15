@@ -102,8 +102,8 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const location = useLocation();
-  const queuedPrompt =
-    location?.pathname === `/c/${Constants.NEW_CONVO}` ? location.state?.queuedPrompt : undefined;
+  const queuedPromptId =
+    location?.pathname === `/c/${Constants.NEW_CONVO}` ? location.state?.queuedPromptId : undefined;
   const { data: startupConfig } = useGetStartupConfig();
   const getConversation = useGetConversation(index);
   const applyModelSpecEffects = useApplyModelSpecEffects();
@@ -283,9 +283,9 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
 
         const queueState =
           conversation.conversationId === Constants.NEW_CONVO &&
-          typeof queuedPrompt === 'string' &&
-          queuedPrompt === searchParams.get('prompt')
-            ? { queuedPrompt }
+          typeof queuedPromptId === 'number' &&
+          searchParams.has('prompt')
+            ? { queuedPromptId }
             : undefined;
         const getParams = (nextConversation: TConversation) => {
           const nextParams = new URLSearchParams(searchParams);
@@ -317,11 +317,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           if (!disableFocus) {
             requestChatFocus();
           }
-          if (queueState) {
-            navigate(path, { state: queueState });
-          } else {
-            navigate(path);
-          }
+          navigate(path);
           return;
         }
 
@@ -340,7 +336,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
       queryClient,
       hasAgentAccess,
       searchParams,
-      queuedPrompt,
+      queuedPromptId,
     ],
   );
 

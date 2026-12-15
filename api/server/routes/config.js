@@ -14,6 +14,7 @@ const {
   resolveBuildInfo,
   resolveTitleTiming,
   getConversationTitleCapabilities,
+  getUrlPromptCapabilities,
   sanitizeModelSpecs,
   excludeHiddenModelSpecs,
   isFileSnapshotEnabled,
@@ -335,7 +336,7 @@ router.get('/', async function (req, res) {
       socialLogins: appConfig?.registration?.socialLogins ?? defaultSocialLogins,
       projects: appConfig?.projects,
       interface: withSafePolicyLinks(appConfig?.interfaceConfig),
-      autoSubmitFromUrlOptIn: appConfig?.interfaceConfig?.autoSubmitFromUrl === true,
+      ...getUrlPromptCapabilities(appConfig?.interfaceConfig),
       titleGenerationTiming: resolveTitleTiming({
         appConfig,
         endpoint: EModelEndpoint.agents,
