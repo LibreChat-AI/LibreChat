@@ -21,10 +21,11 @@ const HANDLED_RESOURCE_TYPES = {
   [ResourceType.SKILL]: 'deleteUserSkills',
   [ResourceType.ARTIFACT]: 'deleteUserArtifacts',
   [ResourceType.SHARED_LINK]: 'deleteAllSharedLinksWithCleanup',
-  // Event connections are tenant credentials others subscribe through, so deleting a user keeps
-  // them: the principal cleanup removes that user's grants, and a connection left without an
-  // owner stays usable by its other shares and managed by holders of manage:events.
-  [ResourceType.EVENT_CONNECTION]: 'deleteAclEntries',
+  // A connection made with the user's own token goes with the account, shared or not. The others
+  // are tenant credentials, so deleting a user keeps them: the principal cleanup removes that
+  // user's grants, and a connection left without an owner stays usable by its other shares and
+  // managed by holders of manage:events.
+  [ResourceType.EVENT_CONNECTION]: 'withdrawTokenConnections',
 };
 
 /**

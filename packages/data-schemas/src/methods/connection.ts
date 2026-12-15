@@ -203,6 +203,11 @@ export type Connections = {
    */
   withdraw: (id: string) => Promise<Connection | null>;
   /**
+   * Withdraws, as `withdraw` does, every token connection a user added, whichever tenant holds it,
+   * for an account being deleted. Answers how many; one already withdrawn is left as it is.
+   */
+  withdrawAdded: (userId: string) => Promise<number>;
+  /**
    * Every tenant's token connections whose webhooks are behind what is wanted, or which are being
    * removed, the ones reconciled longest ago first, at most `limit`.
    */
@@ -823,15 +828,28 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     return matchedCount === 1;
   }
 
+  // Suspended in the same write: a delivery queued or a run paused before it cannot start
+  // through it, whatever is left to clean up at GitHub.
+  const WITHDRAWN = {
+    $set: { removing: true, status: 'suspended' },
+    $inc: { desired: 1 },
+  } as const;
+
   async function withdraw(id: string): Promise<Connection | null> {
-    const row = await Model.findOneAndUpdate(
-      { id, kind: 'github_token', ...mine() },
-      // Suspended in the same write: a delivery queued or a run paused before it cannot start
-      // through it, whatever is left to clean up at GitHub.
-      { $set: { removing: true, status: 'suspended' }, $inc: { desired: 1 } },
-      { new: true },
-    ).lean<ConnectionRecord>();
+    const row = await Model.findOneAndUpdate({ id, kind: 'github_token', ...mine() }, WITHDRAWN, {
+      new: true,
+    }).lean<ConnectionRecord>();
     return found(row);
+  }
+
+  async function withdrawAdded(userId: string): Promise<number> {
+    const { modifiedCount } = await runAsSystem(async () =>
+      Model.updateMany(
+        { kind: 'github_token', createdBy: userId, removing: { $ne: true } },
+        WITHDRAWN,
+      ),
+    );
+    return modifiedCount;
   }
 
   async function tombstone(id: string): Promise<void> {
@@ -1041,6 +1059,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     settle,
     bump,
     withdraw,
+    withdrawAdded,
     pending,
     tombstone,
     hooks,
