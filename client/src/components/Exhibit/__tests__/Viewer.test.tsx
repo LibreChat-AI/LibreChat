@@ -113,6 +113,19 @@ describe('Viewer', () => {
     expect(frame()).not.toHaveAttribute('inert');
   });
 
+  it('gives it the theme of the moment it connects', async () => {
+    render(<Host first={ready('a')} />);
+    document.documentElement.classList.add('dark');
+    await wait(0);
+    const port = greet();
+    document.documentElement.classList.remove('dark');
+    await wait(0);
+    expect(port?.received).toMatchObject([
+      { params: { theme: 'dark' } },
+      { params: { theme: 'light' } },
+    ]);
+  });
+
   it('answers only the frame it shows, on the origin it loaded', () => {
     render(<Host first={ready('a')} />);
     expect(greet('https://evil.example.com')).toBeNull();

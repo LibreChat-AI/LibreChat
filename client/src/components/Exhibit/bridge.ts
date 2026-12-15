@@ -49,6 +49,7 @@ export function connectFrame(
 ): FrameLink {
   const { origin } = new URL(url);
   let port: MessagePort | undefined;
+  let current = context;
   const giveUp = () => events.onSilent(port !== undefined);
   let timer = window.setTimeout(giveUp, SILENCE_MS);
 
@@ -71,8 +72,11 @@ export function connectFrame(
     }
   };
 
-  const send = (next: HostContext) =>
+  /** Before the page has connected, this only decides what it is told first. */
+  const send = (next: HostContext) => {
+    current = next;
     port?.postMessage({ method: 'ui/notifications/host-context-changed', params: next });
+  };
 
   const greet = (event: MessageEvent<Message>) => {
     const target = frame.contentWindow;
@@ -88,7 +92,7 @@ export function connectFrame(
     const channel = new MessageChannel();
     port = channel.port1;
     port.onmessage = receive;
-    send(context);
+    send(current);
     target.postMessage({ method: 'exhibit/connect' }, origin, [channel.port2]);
   };
 
