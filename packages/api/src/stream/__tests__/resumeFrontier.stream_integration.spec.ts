@@ -41,17 +41,22 @@ const argsDelta = (args: string): t.ServerSentEvent => ({
 });
 
 /** The aggregator skips a nameless chunk, so no snapshot holds it and it must be delivered. */
-const NAMELESS: t.ServerSentEvent = {
+const NAMELESS = { index: 1, args: 'nameless' };
+
+const withNameless = (args: string): t.ServerSentEvent => ({
   event: 'on_run_step_delta',
   data: {
     id: TOOL_STEP_ID,
-    delta: { type: 'tool_calls', tool_calls: [{ index: 1, args: 'nameless' }] },
+    delta: {
+      type: 'tool_calls',
+      tool_calls: [{ index: 0, id: 'call-1', name: 'search', args }, NAMELESS],
+    },
   },
-};
+});
 
-const deltaArgs = (event: t.ServerSentEvent): string => {
+const deltaArgs = (event: t.ServerSentEvent): string[] => {
   const data = (event as { data?: { delta?: { tool_calls?: Array<{ args?: string }> } } }).data;
-  return data?.delta?.tool_calls?.[0]?.args ?? '';
+  return data?.delta?.tool_calls?.map(({ args }) => args ?? '') ?? [];
 };
 
 const PROMPT_EVENT = 'on_run_step_delta';
@@ -333,8 +338,7 @@ describe('Resume snapshot frontier (real Redis)', () => {
           delayed.forEach((frame) => subscriber.emit('message', ...frame));
         }
         await sync(...args);
-        await emit(argsDelta('"b":'));
-        await emit(NAMELESS);
+        await emit(withNameless('"b":'));
         await emit(delta('three '));
       });
 
@@ -362,8 +366,8 @@ describe('Resume snapshot frontier (real Redis)', () => {
       }>;
       const received = [...frame.pendingEvents, ...live];
       const client = (snapshot[0]?.text ?? '') + received.map(deltaText).join('');
-      const chunks = received.map(deltaArgs);
-      const named = chunks.filter((chunk) => chunk !== 'nameless');
+      const chunks = received.flatMap(deltaArgs);
+      const named = chunks.filter((chunk) => chunk !== NAMELESS.args);
       const args = (snapshot[1]?.tool_call?.args ?? '') + named.join('');
       subscription!.unsubscribe();
       await Promise.all([viewer.manager.destroy(), owner.manager.destroy()]);

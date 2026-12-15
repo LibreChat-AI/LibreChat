@@ -577,21 +577,41 @@ function isCoalescableDeltaEvent(eventType: string | undefined): boolean {
   );
 }
 
-/**
- * Deltas a client appends to text or tool arguments it already holds, and that a content
- * snapshot covering them is certain to hold. Run-step deltas mostly are not: the aggregator
- * folds argument text only from a call that carries its name, and OAuth, action and approval
- * prompts are emitted without folding.
- */
-function isAppendedDelta({ event, data }: { event?: string; data?: unknown }): boolean {
+type StepEvent = { event: string; data?: unknown };
+
+/** The aggregator folds argument text only from a call that carries its name. */
+const isFoldedCall = ({ name, args }: Agents.ToolCallChunk): boolean =>
+  !!name && typeof args === 'string' && args !== '';
+
+/** A delta that streams tool calls; OAuth, action and approval prompts are emitted unfolded. */
+function readToolCallDelta({ event, data }: StepEvent): Agents.RunStepDeltaEvent | undefined {
   if (event !== 'on_run_step_delta') {
-    return event === 'on_message_delta' || event === 'on_reasoning_delta';
+    return undefined;
   }
-  const delta = (data as Agents.RunStepDeltaEvent | undefined)?.delta;
-  if (!delta?.tool_calls?.length || delta.auth != null || delta.approval != null) {
-    return false;
+  const step = data as Agents.RunStepDeltaEvent | undefined;
+  return step?.delta?.auth == null && step?.delta?.approval == null ? step : undefined;
+}
+
+/**
+ * Whether a delta appends to text or tool arguments a client already holds, so that a content
+ * snapshot covering it holds that part and delivering it as well would double it.
+ */
+function isAppendedDelta(event: StepEvent): boolean {
+  return (
+    event.event === 'on_message_delta' ||
+    event.event === 'on_reasoning_delta' ||
+    readToolCallDelta(event)?.delta?.tool_calls?.some(isFoldedCall) === true
+  );
+}
+
+/** What a covered delta still has to deliver: the calls no snapshot holds, if it carries any. */
+function omitFoldedCalls<T extends StepEvent>(event: T): T | undefined {
+  const step = readToolCallDelta(event);
+  const rest = step?.delta.tool_calls?.filter((call) => !isFoldedCall(call));
+  if (step == null || !rest?.length) {
+    return undefined;
   }
-  return delta.tool_calls.every(({ name, args }) => !!name && typeof args === 'string' && !!args);
+  return { ...event, data: { ...step, delta: { ...step.delta, tool_calls: rest } } };
 }
 
 function getReplayStepId(event: t.ServerSentEvent): unknown {
@@ -7340,6 +7360,10 @@ class GenerationJobManagerClass {
         if (deltaFrontier != null && 'event' in event && isAppendedDelta(event)) {
           const emission = readChunkEmission(event);
           if (emission != null && emission[1] <= (deltaFrontier.get(emission[0]) ?? 0)) {
+            const rest = omitFoldedCalls(event);
+            if (rest != null) {
+              onChunk(rest);
+            }
             return;
           }
         }
