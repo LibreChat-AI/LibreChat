@@ -819,29 +819,35 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       if (missing) {
         return true;
       }
-      /** An OAuth action needs the user's sign-in until a token (or its refresh token) is stored. */
-      for (const action of stored) {
-        if (action.metadata?.auth?.type !== 'oauth' || !action.action_id) {
-          continue;
-        }
-        if (!(await signedIn(userId, action.action_id))) {
-          return true;
-        }
+      /** An OAuth action needs the user's sign-in until a token (or its refresh token) is stored; checked at once. */
+      const signins = await Promise.all(
+        stored.flatMap((action) =>
+          action.metadata?.auth?.type === 'oauth' && action.action_id
+            ? [signedIn(userId, action.action_id)]
+            : [],
+        ),
+      );
+      if (signins.includes(false)) {
+        return true;
       }
       /**
        * Marketplace servers answer for this user; a server the deployment configures has no
        * per-user answer here, so the recorded state stands unless something else is known.
+       * The servers are independent, so they are asked at once.
        */
-      let unknown = false;
-      for (const name of copy.mcpServerNames ?? []) {
-        const server = await deps.findMCPServerByServerName(name);
-        if (!server?.listingId) {
-          unknown = true;
-        } else if (await deps.listingMCP.needsAuth(server.listingId.toString(), userId)) {
-          return true;
-        }
+      const answers = await Promise.all(
+        (copy.mcpServerNames ?? []).map(async (name) => {
+          const server = await deps.findMCPServerByServerName(name);
+          if (!server?.listingId) {
+            return undefined;
+          }
+          return deps.listingMCP.needsAuth(server.listingId.toString(), userId);
+        }),
+      );
+      if (answers.includes(true)) {
+        return true;
       }
-      return unknown ? undefined : false;
+      return answers.includes(undefined) ? undefined : false;
     },
     async remove({ targetId }) {
       /** Decides whether a copy is deleted: a lagging secondary must not hide one just made. */
