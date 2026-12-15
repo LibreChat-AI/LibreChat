@@ -60,6 +60,7 @@ export interface InstallStatus {
   install: InstallRow | null;
   /** The installed version number. */
   version?: number;
+  capabilities?: ListingCapability[];
   latest?: { version: number };
 }
 

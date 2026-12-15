@@ -246,19 +246,28 @@ describe('skill capabilities', () => {
     ).toEqual(['executableFiles']);
   });
 
-  it('refuses more bundled files than the configured cap', async () => {
+  it('respects both the bundled file cap and the snapshot read limit', async () => {
     const files = [
       { relativePath: 'a.md', bytes: 1 },
       { relativePath: 'b.md', bytes: 1 },
     ];
+    let reading = 0;
     const capped = createSkillKind({
       getSkillById: async () => ({ name: 'a-skill', description: 'x', body: '' }),
       listSkillFiles: async () => files,
-      readSkillFile: async () => Buffer.from('x'),
+      readSkillFile: async () => {
+        expect(++reading).toBe(1);
+        await Promise.resolve();
+        reading--;
+        return Buffer.from('x');
+      },
     });
     const load = (maxFiles: number) =>
       capped.load(
-        { req: {} as never, limits: { maxFileBytes: 10, maxVersionBytes: 10, maxFiles } },
+        {
+          req: {} as never,
+          limits: { maxFileBytes: 10, maxVersionBytes: 10, maxFiles, snapshotReads: 1 },
+        },
         'id',
       );
     expect(await load(1)).toMatchObject({

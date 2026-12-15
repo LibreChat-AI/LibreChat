@@ -396,11 +396,6 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
     const bound = new Set(copy.skills ?? []);
     const bind = resolved.skills.filter((id) => !bound.has(id));
     const retained = { ...resolved, skills: resolved.skills.filter((id) => bound.has(id)) };
-    /**
-     * Recorded before the first write to the copy, so an update that stops part way is shown as
-     * incomplete and the repair sweep repeats it; a refused one above leaves no record.
-     */
-    await context.begin?.();
     const outcome = await refresh(context, copy, added, retained, false, waiting, matched, open);
     if (outcome.ok) {
       binds(retained.skills);
@@ -636,6 +631,8 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
     const goneSuffixes = gone.map(
       (ref) => `${actionDelimiter}${ref.slice(0, ref.lastIndexOf(actionDelimiter))}`,
     );
+    /** Only updates that reach the first write should be resumed by the repair sweep. */
+    await context.begin?.();
     for (const { action, stored } of matched) {
       if (
         stored.metadata?.raw_spec !== action.raw_spec ||

@@ -228,6 +228,10 @@ export const marketplaceConfigSchema = z
     /** Marketplace-owned MCP servers. */
     mcp: z
       .object({
+        /** Users whose credentials an approval resets at once. */
+        resetConcurrency: z.number().int().min(1).max(64).default(10),
+        /** Users whose cached tools and connections are invalidated at once. */
+        fenceConcurrency: z.number().int().min(1).max(64).default(10),
         /** How long one listing's server creation or repair holds its lock; renewed while it works. */
         lockMs: z.number().int().min(1_000).max(600_000).default(60_000),
       })
@@ -303,6 +307,8 @@ export const marketplaceConfigSchema = z
         maxAllowedToolLength: z.number().int().min(1).max(SKILL_TOOL_LENGTH_CEILING).default(200),
         /** Names an install tries (`name`, `name-2`, ...) before it gives up on a name conflict. */
         maxNameAttempts: z.number().int().min(1).max(1000).default(50),
+        /** Bundled files a publication reads from storage at once. */
+        snapshotReads: z.number().int().min(1).max(32).default(4),
         /** Bundled files an install or update reads from the listing at once. */
         installReads: z.number().int().min(1).max(32).default(4),
       })
@@ -317,6 +323,8 @@ export const marketplaceConfigSchema = z
       .prefault({}),
     agents: z
       .object({
+        /** Server or skill lookups an agent publication runs at once. */
+        dependencyReads: z.number().int().min(1).max(32).default(4),
         /** Most tool keys an agent version may carry. */
         maxTools: z.number().int().min(0).max(AGENT_TOOLS_CEILING).default(500),
         /** Longest instructions text. */

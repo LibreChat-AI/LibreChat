@@ -60,6 +60,7 @@ export interface InstallStatusRecord {
   install: InstallRow | null;
   /** The installed version number. */
   version?: number;
+  capabilities?: IListingVersion['capabilities'];
   /** The latest approved version of a listing that still accepts installs. */
   latest?: { _id: string; version: number };
 }
@@ -324,14 +325,14 @@ export function createListingInstallMethods(
     ]);
     const installed = install
       ? await Version()
-          .findOne({ _id: install.versionId }, { version: 1 })
-          .lean<Pick<IListingVersion, 'version'>>()
+          .findOne({ _id: install.versionId }, { version: 1, capabilities: 1 })
+          .lean<Pick<IListingVersion, 'version' | 'capabilities'>>()
       : null;
     const latest =
       listing?.state === 'published' && listing.latestVersionId && listing.latestVersion
         ? { _id: listing.latestVersionId.toString(), version: listing.latestVersion }
         : undefined;
-    return { install, version: installed?.version, latest };
+    return { install, version: installed?.version, capabilities: installed?.capabilities, latest };
   }
 
   async function beginInstall(input: BeginInstallInput): Promise<InstallRow> {

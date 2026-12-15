@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   ResourceType,
+  getMarketplaceConfig,
   ListingErrorCodes,
   SKILL_TOOLS_CEILING,
   SKILL_FILES_CEILING,
@@ -23,8 +24,6 @@ import { redactPath } from '../scan';
 const SKILL_TOOLS_DEFAULT = 100;
 const SKILL_TOOL_LENGTH_DEFAULT = 200;
 
-/** Bundled files read at the same time while a version is snapshotted. */
-const READ_CONCURRENCY = 4;
 export type SkillPayload = {
   name: string;
   description: string;
@@ -190,7 +189,8 @@ async function readFiles(
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(READ_CONCURRENCY, rows.length) }, worker));
+  const reads = limits.snapshotReads ?? getMarketplaceConfig().skills.snapshotReads;
+  await Promise.all(Array.from({ length: Math.min(reads, rows.length) }, worker));
   if (failure != null) {
     return failure;
   }

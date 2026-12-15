@@ -591,7 +591,11 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           minVersion,
           state,
           ...seen,
-          ...(found.ok && { capabilities: found.value.version.capabilities ?? [] }),
+          ...(found.ok && {
+            capabilities:
+              (state === 'installed' ? status.capabilities : found.value.version.capabilities) ??
+              [],
+          }),
           /** Installing an agent switches its dependency skills on for the user; the dialog says so. */
           ...(kind === 'skill' && state !== 'unavailable' && { activates: true }),
           ...(state === 'installable' &&

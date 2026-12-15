@@ -64,6 +64,7 @@ export interface KindLimits {
   maxFileBytes: number;
   maxVersionBytes: number;
   maxFiles: number;
+  snapshotReads?: number;
   /** Longest prompt text; the configured `marketplace.prompts.maxLength`. */
   maxPromptLength?: number;
   /** Most `allowedTools` entries on a skill; `marketplace.skills.maxAllowedTools`. */
@@ -76,6 +77,7 @@ export interface KindLimits {
 
 /** The configurable bounds of an agent payload. */
 export interface AgentBounds {
+  dependencyReads?: number;
   maxTools: number;
   maxInstructionsLength: number;
   maxActions: number;

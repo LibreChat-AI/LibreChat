@@ -3,6 +3,7 @@ import {
   Constants,
   agentParamSettings,
   ResourceType,
+  getMarketplaceConfig,
   SkillsScope,
   actionDelimiter,
   isActionTool,
@@ -557,6 +558,7 @@ export function createAgentKind(deps: AgentKindDeps): MarketplaceKind {
           names.add(name);
         }
       }
+      const reads = limits.agents?.dependencyReads ?? getMarketplaceConfig().agents.dependencyReads;
       const cap = (limits.agents ?? AGENT_DEFAULTS).maxDependencies;
       /** Counted before any lookup, so an oversized agent costs no per-dependency reads. */
       if (names.size > cap) {
@@ -566,7 +568,7 @@ export function createAgentKind(deps: AgentKindDeps): MarketplaceKind {
       /** Servers the deployment configures; every user of the deployment has these. */
       const configured = new Set(Object.keys(req.config?.mcpConfig ?? {}));
       let unresolved: string | undefined;
-      await mapWithConcurrency([...names], 4, async (name) => {
+      await mapWithConcurrency([...names], reads, async (name) => {
         const server = await deps.findMCPServerByServerName(name);
         if (server) {
           servers[name] = await reference(
@@ -597,7 +599,7 @@ export function createAgentKind(deps: AgentKindDeps): MarketplaceKind {
       if (bound.length > cap) {
         return fail(ListingErrorCodes.INVALID, 'skills');
       }
-      const skills = await mapWithConcurrency(bound, 4, async (skillId) => {
+      const skills = await mapWithConcurrency(bound, reads, async (skillId) => {
         const skill = await deps.getSkillById(skillId);
         return skill ? reference(ResourceType.SKILL, skillId, skill.marketplace?.listingId) : null;
       });

@@ -315,11 +315,15 @@ async function seedListing(
   return listing._id.toString();
 }
 
-async function nextVersion(listingId: string, payload: Record<string, unknown>) {
+async function nextVersion(
+  listingId: string,
+  payload: Record<string, unknown>,
+  kind: 'skill' | 'prompt' = 'prompt',
+) {
   const version = await mongoose.models.ListingVersion.create({
     listingId,
     version: 2,
-    kind: 'prompt',
+    kind,
     card: { name: 'n', summary: '', category: '', tags: [] },
     payload,
     files: [],
@@ -635,13 +639,22 @@ describe('marketplace install', () => {
 
     /** An installed dependency names its installed version, so an install sends it as reviewed. */
     const own = await post(`/listings/${skill}/install`, { idempotencyKey: 'k-own-skill' });
-    const after = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+    await mongoose.models.ListingVersion.updateOne(
+      { listingId: skill, version: 1 },
+      { capabilities: ['executableFiles'] },
+    );
+    await nextVersion(skill, {}, 'skill');
+    const after = await request(app()).get(`/api/marketplace/listings/${id}/install`).expect(200);
     const row = await mongoose.models.Install.findOne({ listingId: skill }).lean<{
       versionId: Types.ObjectId;
     }>();
     expect(own.status).toBe(200);
     expect(after.body.requirements).toEqual([
-      expect.objectContaining({ state: 'installed', versionId: row!.versionId.toString() }),
+      expect.objectContaining({
+        state: 'installed',
+        versionId: row!.versionId.toString(),
+        capabilities: ['executableFiles'],
+      }),
     ]);
   });
 
@@ -2573,6 +2586,10 @@ describe('marketplace agent install', () => {
       const updated = await post(`/listings/${id}/install/update`);
 
       expect(JSON.stringify(updated.body)).toContain('LISTING_CONTENT_BLOCKED');
+      const status = await request(app())
+        .get(`/api/marketplace/listings/${id}/install`)
+        .expect(200);
+      expect(status.body.updateIncomplete).toBeUndefined();
       const copy = await mongoose.models.Agent.findById(installed.body.targetId).lean<{
         id: string;
       }>();

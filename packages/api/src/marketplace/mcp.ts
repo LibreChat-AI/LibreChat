@@ -9,7 +9,11 @@ import {
   getMarketplaceConfig,
   normalizeServerName,
 } from 'librechat-data-provider';
-import type { MCPOptions, TMarketplaceConfigInput } from 'librechat-data-provider';
+import type {
+  MCPOptions,
+  TMarketplaceConfig,
+  TMarketplaceConfigInput,
+} from 'librechat-data-provider';
 import type { PluginAuthMethods } from '@librechat/data-schemas';
 import type {
   OAuthAclSubject,
@@ -322,11 +326,7 @@ const configNeedsAuth = (
 /** How many users one audience page holds, so no step loads a server's whole audience at once. */
 const AUDIENCE_PAGE_SIZE = 500;
 
-/** How many users have their stored credentials reset at once. */
-const CREDENTIAL_RESET_BATCH = 10;
-
-/** How many users have their connections fenced at once. */
-const FENCE_CONCURRENCY = 10;
+type Limits = TMarketplaceConfig['mcp'];
 
 /** What a takedown keeps of the server before removing it, in its audience page 0. */
 interface AudienceHeader {
@@ -490,15 +490,13 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
 
   /**
    * Moves each user's access generation, drops their cached tools and closes their connection;
-   * every step runs even when another fails. With `strict`, a failure is thrown after all ran,
-   * so an uninstall keeps its row and can be retried; otherwise it is logged (with the server
-   * gone, no replica can open it again).
+   * every step runs before a failure is reported so the caller can retry.
    */
-  async function fence(userIds: string[], serverName: string, strict = false): Promise<void> {
+  async function fence(userIds: string[], serverName: string, concurrency: number): Promise<void> {
     const users = [...new Set(userIds)];
     const [access, perUser] = await Promise.all([
       Promise.allSettled([deps.getRegistry().invalidateServerAccess(serverName, users)]),
-      mapWithConcurrency(users, FENCE_CONCURRENCY, (userId) =>
+      mapWithConcurrency(users, concurrency, (userId) =>
         Promise.allSettled([
           deps.invalidateCachedTools({ userId, serverName }),
           deps.getMCPManager()?.disconnectUserConnection(userId, serverName),
@@ -512,9 +510,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       return;
     }
     logger.warn('[marketplace] MCP connection fence failed', getSafeErrorMetadata(failure.reason));
-    if (strict) {
-      throw failure.reason;
-    }
+    throw failure.reason;
   }
 
   const lock = deps.lock ?? createDistributedLock();
@@ -522,11 +518,12 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
   /** Runs `work` holding the listing's server lock; a busy lock refuses with a retryable code. */
   async function locked<T>(
     listingId: string,
-    work: (held: () => boolean) => Promise<T>,
+    work: (held: () => boolean, limits: Limits) => Promise<T>,
   ): Promise<T> {
     const key = `marketplace:listing-mcp:${listingId}`;
     const app = await deps.getAppConfig?.();
-    const ms = getMarketplaceConfig(app?.config?.marketplace).mcp.lockMs;
+    const limits = getMarketplaceConfig(app?.config?.marketplace).mcp;
+    const ms = limits.lockMs;
     const requested = Date.now();
     const token = await lock.acquire(key, ms);
     if (!token) {
@@ -558,7 +555,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     );
     heartbeat.unref?.();
     try {
-      return await work(() => !lost && Date.now() <= confirmed);
+      return await work(() => !lost && Date.now() <= confirmed, limits);
     } finally {
       clearInterval(heartbeat);
       await lock.release(key, token).catch(() => false);
@@ -576,18 +573,19 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     userIds: string[],
     previous: MCPOptions | undefined,
     held: () => boolean,
+    batch: number,
   ): Promise<void> {
     const pluginKey = `${Constants.mcp_prefix}${serverName}`;
     const registry = deps.getRegistry();
     const users = [...new Set(userIds)];
     const failures: unknown[] = [];
-    for (let offset = 0; offset < users.length; offset += CREDENTIAL_RESET_BATCH) {
+    for (let offset = 0; offset < users.length; offset += batch) {
       /** A long reset can outlast the lock: a lapsed worker stops before the next batch. */
       if (!held()) {
         throw lockLost();
       }
       const results = await Promise.allSettled(
-        users.slice(offset, offset + CREDENTIAL_RESET_BATCH).map(async (userId) => {
+        users.slice(offset, offset + batch).map(async (userId) => {
           await deps.db.deletePluginAuth({ userId, pluginKey, all: true });
           if (deps.uninstallOAuthMCP) {
             const { allowedDomains, allowedAddresses } = await registry.resolveAllowlists({
@@ -622,7 +620,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     { listingId, versionId }: ApprovedListing,
     held: () => boolean = () => true,
   ): Promise<
-    ((held?: () => boolean) => Promise<boolean>) & {
+    ((held: () => boolean, limits: Limits) => Promise<boolean>) & {
       capabilities: string[];
       unreviewed: string[];
     }
@@ -698,7 +696,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     const recorded = version.approvedTools;
     const approvedTools = Array.isArray(recorded) ? recorded : toolNames(parsed);
     const pinned = pinTools(parsed, approvedTools);
-    const commit = async (held: () => boolean = () => true) => {
+    const commit = async (held: () => boolean, limits: Limits) => {
       /**
        * Approval only moves the listing forward, so an older version approved after a newer
        * one is recorded but must not roll the shared server back to its config.
@@ -735,7 +733,9 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         };
         const previous = stored?.config as MCPOptions | undefined;
         const reset = () =>
-          audience((ids) => resetCredentials(target.serverName, ids, previous, held));
+          audience((ids) =>
+            resetCredentials(target.serverName, ids, previous, held, limits.resetConcurrency),
+          );
         const next = pinned as unknown as MCPOptions;
         /**
          * A change of where a key or token is sent invalidates what installers stored for the old
@@ -777,7 +777,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
           }
           /** Installers reconnect to the new config: their tool caches and live connections go. */
           /** A failed fence fails the commit: the version is not recorded, so the next use repairs and fences again. */
-          await audience((ids) => fence(ids, target.serverName, true));
+          await audience((ids) => fence(ids, target.serverName, limits.fenceConcurrency));
         }
       }
       /** Only the latest version is recorded; an older one leaves the next use to repair the server. */
@@ -836,7 +836,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       let behind = false;
       if (stale) {
         try {
-          await locked(listingId, async (held) => {
+          await locked(listingId, async (held, limits) => {
             /**
              * Re-read under the lock: a takedown that finished meanwhile leaves nothing to repair,
              * and a newer approval or a repair that already ran sets what is still behind.
@@ -869,7 +869,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
               behind = true;
               return;
             }
-            behind = await commit(held);
+            behind = await commit(held, limits);
           });
         } catch (error) {
           /** The previous config keeps serving; the next use tries again. */
@@ -937,7 +937,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         resourceId: serverId,
       });
       /** The fence drops the user's cached view of the server along with their connection. */
-      await fence([userId], serverName, true);
+      await fence([userId], serverName, 1);
     },
 
     /**
@@ -950,7 +950,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
      */
     async takedown({ jobId, listingId, cursor, save }) {
       /** Under the materialization lock, so a first approval's server cannot appear mid-takedown. */
-      await locked(listingId, async () => {
+      await locked(listingId, async (_held, limits) => {
         const listing = await deps.db.getListing(listingId, { primary: true });
         if (listing?.kind !== 'mcpServer') {
           return;
@@ -1029,7 +1029,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         };
         for (let seq = progress.page + 1; seq <= header.pages; seq++) {
           const ids = (await deps.db.getMCPAudiencePage(jobId, seq))?.ids ?? [];
-          await fence(ids, serverName, true);
+          await fence(ids, serverName, limits.fenceConcurrency);
           await clean({ tokenUserIds: [], aclEntries: entries, viewerUserIds: ids });
           await advance({ page: seq });
         }
@@ -1037,7 +1037,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         await eachPage(
           holderPages(serverName),
           async (ids) => {
-            await fence(ids, serverName, true);
+            await fence(ids, serverName, limits.fenceConcurrency);
             await clean({ tokenUserIds: ids, aclEntries: entries, viewerUserIds: [] });
             await advance({ page: header.pages, holder: ids[ids.length - 1] });
           },

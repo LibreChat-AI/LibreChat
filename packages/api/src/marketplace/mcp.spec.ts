@@ -34,6 +34,7 @@ function setup(
     lock?: ListingMCPDeps['lock'];
     addDelay?: number;
     resetDelay?: number;
+    resetConcurrency?: number;
     mcpConfig?: Record<string, unknown>;
     /** Fields inspection adds to the stored config. */
     inspected?: Record<string, unknown>;
@@ -167,7 +168,7 @@ function setup(
     uninstallOAuthMCP,
     lock: extra.lock,
     getAppConfig: async () => ({
-      config: { marketplace: { mcp: { lockMs: 1000 } } },
+      config: { marketplace: { mcp: { lockMs: 1000, resetConcurrency: extra.resetConcurrency } } },
       mcpConfig: extra.mcpConfig,
     }),
   } as unknown as ListingMCPDeps;
@@ -257,6 +258,7 @@ describe('listing MCP servers', () => {
       lock,
       viewers,
       resetDelay: 400,
+      resetConcurrency: 2,
       config: { type: 'streamable-http', url: 'https://old.example.com/mcp', title: 'Tracker' },
     });
     const commit = await mcp.materialize({ listingId, versionId, kind: 'mcpServer' });
@@ -265,6 +267,7 @@ describe('listing MCP servers', () => {
     });
     expect(registry.commitDBServerUpdate).not.toHaveBeenCalled();
     expect(calls.some((call) => call.startsWith('materialized-version'))).toBe(false);
+    expect(calls.filter((call) => call.startsWith('auth-reset:'))).toHaveLength(2);
     /** The approval stands: activation is queued for the job runner. */
     expect(calls).toContain('enqueued');
   });
