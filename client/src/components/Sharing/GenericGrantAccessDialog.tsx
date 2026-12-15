@@ -360,11 +360,15 @@ export default function GenericGrantAccessDialog({
     0: config?.getShareMessage(resourceName),
   });
 
-  /** The signed-in user's own grant stays in the draft but is not listed: "only you" is the
-   *  baseline the dialog describes, and the rows are the people it is shared with. */
-  const listed = allShares.filter(
-    (share) => !(share.type === PrincipalType.USER && user?.id != null && share.id === user.id),
+  /** The signed-in user's own grant stays in the draft but is not listed while they are its only
+   *  owner, so "only you" is the baseline. Once someone else holds the owner role, their row comes
+   *  back so they can hand ownership over and then step down or leave. */
+  const isSelf = (share: TPrincipal) =>
+    share.type === PrincipalType.USER && user?.id != null && share.id === user.id;
+  const otherOwner = allShares.some(
+    (share) => !isSelf(share) && share.accessRoleId === config?.defaultOwnerRoleId,
   );
+  const listed = otherOwner ? allShares : allShares.filter((share) => !isSelf(share));
   /** An email shown as the name needs the wider step to stay readable. */
   const wide = listed.some((share) =>
     (share.name?.trim() || share.email?.trim() || '').includes('@'),

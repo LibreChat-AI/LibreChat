@@ -157,7 +157,7 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     expect(screen.getByTestId('public-toggle')).toBeInTheDocument();
   });
 
-  it('lists the people the agent is shared with but not the signed-in owner, who stays "only you"', () => {
+  it('hides the signed-in sole owner but lists them once someone else is an owner too', () => {
     const owner = { type: 'user', id: 'me', name: 'Me', accessRoleId: 'owner' };
     const dustin = { type: 'user', id: 'u-2', name: 'Dustin Healy', accessRoleId: 'viewer' };
     mockUseResourcePermissionState.mockReturnValue(
@@ -188,6 +188,23 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     );
     expect(screen.getByText('Dustin Healy')).toBeInTheDocument();
     expect(screen.queryByText('Me')).not.toBeInTheDocument();
+
+    const heir = { ...dustin, accessRoleId: 'owner' };
+    mockUseResourcePermissionState.mockReturnValue(
+      baseState({
+        permissionsData: { principals: [owner, heir], public: false },
+        currentShares: [owner, heir],
+      }),
+    );
+    view.rerender(
+      <GenericGrantAccessDialog
+        resourceDbId="agent-db-1"
+        resourceId="agent-1"
+        resourceName="Test Agent"
+        resourceType={ResourceType.AGENT}
+      />,
+    );
+    expect(screen.getByText('Me')).toBeInTheDocument();
   });
 
   it('lets an admin manage agent principals without people picker or public sharing permissions', () => {
