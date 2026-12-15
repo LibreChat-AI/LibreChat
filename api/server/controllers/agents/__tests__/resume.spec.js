@@ -1374,7 +1374,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       principal: { userId: USER_ID, tenantId: TENANT_ID },
       agentId: AGENT_ID,
       source: { type: 'trigger', ...trigger, manual: false, resumed: true },
-      unattended: false,
+      unattended: true,
     });
     expect(capturedInit.isScheduledFire).not.toBe(true);
     expect(mockClaimScheduleResume).not.toHaveBeenCalled();
