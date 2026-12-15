@@ -608,6 +608,18 @@ export default function LangfuseConnection() {
               disabled={isSavingStatus || syncPromptsMutation.isLoading}
               aria-labelledby="langfuse-prompt-sync-label"
             />
+            {connectionStatus.promptSync.enabled && canManagePrompts && (
+              <Button variant="outline" disabled={busy} onClick={handleSyncPrompts}>
+                {syncPromptsMutation.isLoading ? (
+                  <span className="flex items-center gap-2">
+                    <Spinner className="h-4 w-4" />
+                    {localize('com_ui_langfuse_prompt_sync_running')}
+                  </span>
+                ) : (
+                  localize('com_ui_langfuse_prompt_sync_run')
+                )}
+              </Button>
+            )}
           </Row>
           {promptSyncError && (
             <p className="text-text-destructive text-xs">
@@ -616,21 +628,8 @@ export default function LangfuseConnection() {
           )}
           {connectionStatus.promptSync.enabled && (
             <Row label={localize('com_ui_langfuse_synced_prompts')}>
-              {canManagePrompts && (
-                <Button variant="submit" size="sm" disabled={busy} onClick={handleSyncPrompts}>
-                  {syncPromptsMutation.isLoading ? (
-                    <span className="flex items-center gap-2">
-                      <Spinner className="h-4 w-4" />
-                      {localize('com_ui_langfuse_prompt_sync_running')}
-                    </span>
-                  ) : (
-                    localize('com_ui_langfuse_prompt_sync_run')
-                  )}
-                </Button>
-              )}
               <Button
                 variant="outline"
-                size="sm"
                 disabled={busy}
                 onClick={() => setIsPromptsDialogOpen(true)}
               >

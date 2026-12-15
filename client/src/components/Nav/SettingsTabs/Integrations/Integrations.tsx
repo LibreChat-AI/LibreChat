@@ -112,6 +112,7 @@ export default function Integrations() {
   const discord = useDiscordApplications();
   const [request, setRequest] = useAtom(eventConnectionsDialogAtom);
   const [open, setOpen] = useState<Key | null>(null);
+  const langfuseRef = useRef<HTMLDivElement>(null);
   const triggers = useRef(new Map<Key, HTMLButtonElement | null>());
 
   const connections = list.data?.connections ?? [];
@@ -434,9 +435,19 @@ export default function Integrations() {
       )}
       {showLangfuse && (
         <OGDialog open={open === 'langfuse'} onOpenChange={close} triggerRef={triggerRef}>
-          <OGDialogContent className="w-11/12 max-w-lg" aria-describedby={undefined}>
+          <OGDialogContent
+            ref={langfuseRef}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              langfuseRef.current?.focus();
+            }}
+            className="w-11/12 max-w-lg"
+            aria-describedby={undefined}
+          >
             <OGDialogHeader className="flex-row items-center gap-3 pe-10">
-              <LangfuseIcon />
+              <span className="border-border-light text-text-primary flex size-8 shrink-0 items-center justify-center rounded-lg border">
+                <LangfuseIcon />
+              </span>
               <OGDialogTitle>{localize('com_ui_settings_section_langfuse')}</OGDialogTitle>
             </OGDialogHeader>
             <div className="max-h-[65vh] overflow-y-auto">
