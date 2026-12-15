@@ -18,3 +18,12 @@ export { ChatComposer } from './components/composer/ChatComposer';
 export type { ChatComposerProps } from './components/composer/ChatComposer';
 export { ChatPanel } from './components/pane/Panel';
 export type { ChatPanelProps } from './components/pane/Panel';
+export { createChatController } from './components/pane/controller';
+export type {
+  ChatController,
+  ChatControllerOptions,
+  ChatSnapshot,
+} from './components/pane/controller';
+export type { ChatTarget } from './components/pane/target';
+export type { ChatPanelEvent } from './components/pane/events';
+export type { ChatPicker, ChatTargetOption } from './components/pane/Agents';

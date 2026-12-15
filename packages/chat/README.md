@@ -556,12 +556,13 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 
 ### Supported public API
 
-| Entry                            | Supported exports                                          |
-| -------------------------------- | ---------------------------------------------------------- |
-| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`   |
-| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition` |
-| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                |
-| `@librechat/chat/standalone.css` | Scoped styles and font declarations                        |
+| Entry                            | Supported exports                                                                                                                                                                  |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                                                                                                           |
+| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition`                                                                                                                         |
+| `@librechat/chat/host`           | `ChatPanel`, `ChatPanelProps`, `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPicker`, `ChatPanelEvent` |
+| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                        |
+| `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                |
 
 Other exports are internal to LibreChat, even when importable. Within a `0.x` minor line, patch
 and `next` updates keep this API compatible. Make breaking changes on a minor bump and include a
@@ -581,7 +582,7 @@ after installing the candidate over the previous published `next`, when one exis
 
 Server compatibility is based on capabilities, not the server's version label. No other server
 release or protocol version has been certified. The fixture uses a mock server, not a live release.
-The adapter reads `/api/convos`, `/api/messages/:id`, `/api/agents`, and `/api/models`, and uses `/api/agents/chat`
+The adapter reads `/api/convos`, `/api/convos/:id`, `/api/messages/:id`, `/api/agents`, `/api/agents/:id`, and `/api/models`, and uses `/api/agents/chat`
 for generation start, SSE, status, resume, and abort. Message actions write through
 `PUT /api/messages/:conversationId/:messageId` and `PUT /api/messages/:conversationId/:messageId/feedback`. Pass the server URL, including any deployment
 path but not `/api`, and a `headers` callback that returns the current request headers. A server on
@@ -668,17 +669,116 @@ scrolls inside it.
 
 ### `ChatPanel` props
 
-| Prop               | What it does                                                                           | Without it                          |
-| ------------------ | -------------------------------------------------------------------------------------- | ----------------------------------- |
-| `baseUrl`          | The server origin and any deployment path, without `/api`                              | Required                            |
-| `headers`          | The current request headers, or a promise of them, before every request                | Required                            |
-| `sessionKey`       | A non-secret account or tenant identity; change it on account switches                 | Required                            |
-| `extendPayload`    | Adds JSON fields to a send; chat-owned fields win                                      | The package's payload alone         |
-| `theme`, `mode`    | The host's colors and light or dark mode, as above                                     | The deployment theme, following OS  |
-| `slots`            | The host's own part bodies, such as `toolInfo`; keep the same object                   | The package's cards                 |
-| `enterToSend`      | Enter sends and Shift+Enter breaks the line                                            | On                                  |
-| `messageActions`   | Which actions each message offers: `true`, `false`, or one flag per action below       | Every action LibreChat's view shows |
-| `showScrollButton` | `false` removes the button that returns a reader who scrolled up to the newest message | On                                  |
+| Prop               | What it does                                                                           | Without it                              |
+| ------------------ | -------------------------------------------------------------------------------------- | --------------------------------------- |
+| `baseUrl`          | The server origin and any deployment path, without `/api`                              | Required                                |
+| `headers`          | The current request headers, or a promise of them, before every request                | Required                                |
+| `sessionKey`       | A non-secret account or tenant identity; change it on account switches                 | Required                                |
+| `extendPayload`    | Adds JSON fields to a send; chat-owned fields win                                      | The package's payload alone             |
+| `theme`, `mode`    | The host's colors and light or dark mode, as above                                     | The deployment theme, following OS      |
+| `slots`            | The host's own part bodies, such as `toolInfo`; keep the same object                   | The package's cards                     |
+| `enterToSend`      | Enter sends and Shift+Enter breaks the line                                            | On                                      |
+| `messageActions`   | Which actions each message offers: `true`, `false`, or one flag per action below       | Every action LibreChat's view shows     |
+| `chat`             | The panel's chat, from `createChatController`, as below                                | The panel's own, starting on a new chat |
+| `extendBackend`    | Replaces calls of the panel's backend, as below                                        | The stock calls                         |
+| `picker`           | `options`: the host's own choices, above the reader's agents in the menu               | The reader's agents alone               |
+| `history`          | `false` removes the panel's list of chats, for a host that draws its own               | On                                      |
+| `onEvent`          | Told when a chat opens, is created or cleared, and when the target changes             | Nothing                                 |
+| `showScrollButton` | `false` removes the button that returns a reader who scrolled up to the newest message | On                                      |
+
+### The panel's chat, from outside
+
+`createChatController` makes a small object that holds which chat a panel shows and what its next
+turn runs against. The host keeps it and passes it as `chat`; the panel does the rest.
+
+```tsx
+import { useState, useSyncExternalStore } from 'react';
+import { ChatPanel, createChatController } from '@librechat/chat/host';
+
+const general = {
+  endpoint: 'Workspace models',
+  endpointType: 'custom',
+  model: 'standard',
+  spec: 'general',
+};
+
+function Assistant() {
+  const [chat] = useState(() =>
+    createChatController({
+      conversationId: saved.chat,
+      target: saved.target,
+      defaultTarget: general,
+    }),
+  );
+  const { title } = useSyncExternalStore(chat.subscribe, chat.getSnapshot, chat.getSnapshot);
+  return (
+    <>
+      <h2>{title ?? 'New chat'}</h2>
+      <button onClick={() => chat.open(null)}>New</button>
+      <ChatPanel
+        baseUrl={url}
+        headers={headers}
+        sessionKey={account}
+        chat={chat}
+        picker={{ options: [{ target: general, label: 'General help' }] }}
+        onEvent={(event) => {
+          if (event.type === 'conversation') saved.chat = event.conversationId;
+          if (event.type === 'target' && event.reason === 'user') saved.target = event.target;
+        }}
+      />
+    </>
+  );
+}
+```
+
+- `open(id)` opens a saved chat and `open(null)` starts a fresh one. `select(target)` chooses what
+  the next turn runs against, and `select(null)` goes back to the default.
+- `getSnapshot()` has `conversationId`, `title`, `target`, `targetStatus`, `status` and `error`. A
+  new chat's `conversationId` is `null` until its first turn runs, and the transcript stays mounted
+  when it gets one. A chat that no longer exists ends as `status: 'failed'`, `error: 'not_found'`.
+- A controller outlives its panel. Pass the same one to a docked panel and then to a full-size one,
+  and the second opens the same chat and picks up its running reply. It follows one panel at a time,
+  the newest. When `sessionKey` changes, it drops the chat and the choice and keeps the default.
+- Making one reads and sends nothing, so it is safe during rendering and on a server.
+
+**What a turn runs against.** A `ChatTarget` is a saved agent (`{ endpoint: 'agents', agentId }`), or
+an endpoint with its `model` and, for a model spec, the spec's name. A custom endpoint also needs
+`endpointType: 'custom'`. Name the spec's endpoint and model too: the server does not fill them in.
+
+| Chat  | Target of the next turn                         | When that agent is gone                             |
+| ----- | ----------------------------------------------- | --------------------------------------------------- |
+| New   | The reader's choice, else `defaultTarget`       | Falls back to `defaultTarget`                       |
+| Saved | A choice made in this chat, else what it stores | `unavailable`: nothing is sent until another choice |
+
+An agent counts as gone when the server answers 403 or 404 for it, not when a request fails.
+
+**Events** arrive one at a time, after the change is on screen. `conversation` has the reason
+`opened`, `created` or `cleared`, the old and new ids, and whether the reader or the host did it.
+`target` has the reason `user`, `host` or `fallback`; store the choice on `user` alone, so an agent
+that comes back is used again. Later versions may add types, so ignore the ones you do not know.
+
+### Replacing backend calls
+
+`extendBackend` gets the panel's stock `ChatBackend` and returns only what it replaces. It runs once
+for each backend the panel creates, so read changing values inside the replacement:
+
+```tsx
+/* List only this workspace's chats. */
+const extendBackend = (stock: ChatBackend) => ({
+  async listConversations(cursor?: string, signal?: AbortSignal) {
+    const page = await stock.listConversations(cursor, signal);
+    return { ...page, conversations: page.conversations.filter(belongsHere) };
+  },
+});
+```
+
+| Calls                                                                         | Replace them?                                                                                                |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `listConversations`, `listAgents`                                             | Yes: filter or order them. Keep the cursor, or later pages are lost                                          |
+| `getConversation`, `getAgent`                                                 | Yes. `undefined` switches them off: the last reply then names the target                                     |
+| `getStartupConfig`, `updateMessage`, `updateFeedback`, downloads and previews | Yes, with the same result shape; optional ones may be `undefined`                                            |
+| `loadMessages`                                                                | With care: return the whole message tree, or branches and reruns break                                       |
+| `sendMessages`, `reconnectToStream`, `resume`, `abort`                        | No: the panel's recovery depends on how the stock calls behave. To add fields to a send, use `extendPayload` |
 
 ### Message actions
 

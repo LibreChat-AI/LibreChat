@@ -1,0 +1,201 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
+import { QueryKeys } from 'librechat-data-provider';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { ConversationListResponse, TConversation, TMessage } from 'librechat-data-provider';
+import type { ChatController, ChatLink, ChatView } from './controller';
+import type { ChatBackend } from '../../core/transport/backend';
+import type { ChatPanelEvent } from './events';
+import { backendId, isDenied, messagesKey } from './backend';
+import { agentTarget, storedTarget } from './target';
+import { agentKey, useAgentList } from './Agents';
+import { linkChat } from './controller';
+import { replyAgent } from './rerun';
+
+/** What the server calls a chat until it has generated a title. */
+const PLACEHOLDER = 'New Chat';
+/** Waits between reads for a new chat's title, which the server writes beside or after the reply.
+ *  They match the wait of LibreChat's own title fallback. */
+const TITLE_DELAYS = [500, 1000, 2000, 4000, 8000];
+
+const titleOf = (
+  conversation: Pick<Partial<TConversation>, 'title' | 'titleSetByUser'> | undefined,
+): string | null => {
+  const title = conversation?.title;
+  if (!title || (title === PLACEHOLDER && conversation.titleSetByUser !== true)) {
+    return null;
+  }
+  return title;
+};
+
+/** Attaches a mounted panel to its controller, and follows what the controller shows. */
+export function useChatLink(
+  controller: ChatController,
+  sessionKey: string,
+  onEvent?: (event: ChatPanelEvent) => void,
+): { link: ChatLink; view: ChatView } {
+  const link = useMemo(() => linkChat(controller, sessionKey), [controller, sessionKey]);
+  const listener = useRef(onEvent);
+  useLayoutEffect(() => {
+    listener.current = onEvent;
+  }, [onEvent]);
+  const view = useSyncExternalStore(link.subscribe, link.getView, link.getView);
+  /* In the layout phase, so the transcript below can report from its first effect. */
+  useLayoutEffect(() => link.attach((event) => listener.current?.(event)), [link]);
+  return { link, view };
+}
+
+type Reader = {
+  backend: ChatBackend;
+  sessionKey: string;
+  link: ChatLink;
+  view: ChatView;
+};
+
+/**
+ * Tells the controller what the server stores for the chat on screen: the title, and the target
+ * its next turn runs against. Where the conversation cannot be read, the history row and the last
+ * reply answer for it.
+ */
+export function useStoredChat({
+  backend,
+  sessionKey,
+  link,
+  view,
+  onTitle,
+}: Reader & {
+  /** A chat started here was given its title. */
+  onTitle: () => void;
+}): void {
+  const { seat, snapshot } = view;
+  const id = snapshot.conversationId;
+  /** Started in this panel, so its target is known and only its title is missing. */
+  const fresh = seat.id === null;
+  const { getConversation } = backend;
+  const wanted =
+    id !== null && (!fresh || (snapshot.title === null && snapshot.status === 'ready'));
+  const stored = useQuery({
+    queryKey: [QueryKeys.conversation, backendId(backend), sessionKey, id],
+    enabled: wanted && getConversation != null,
+    queryFn: ({ signal }) => (id === null ? undefined : getConversation?.call(backend, id, signal)),
+    cacheTime: 0,
+    staleTime: Infinity,
+    retry: (failures, error) => failures < 2 && !isDenied(error),
+    /* A read that failed counts too: the chat itself can reach storage after its first reply. */
+    refetchInterval: (data, { state }) =>
+      fresh && titleOf(data) === null
+        ? (TITLE_DELAYS[state.dataUpdateCount + state.errorUpdateCount - 1] ?? false)
+        : false,
+  });
+  const unread = getConversation == null || stored.isError;
+  const replies = useQuery<TMessage[]>({
+    queryKey: messagesKey(backend, sessionKey, id),
+    enabled: false,
+    cacheTime: 0,
+  });
+  const history = useInfiniteQuery<ConversationListResponse>({
+    queryKey: [QueryKeys.allConversations, backendId(backend), sessionKey],
+    enabled: false,
+    cacheTime: 0,
+  });
+  const row = useMemo(
+    () =>
+      history.data?.pages
+        .flatMap(({ conversations }) => conversations)
+        .find(({ conversationId }) => conversationId === id),
+    [history.data, id],
+  );
+  const { data: conversation } = stored;
+  const { data: messages } = replies;
+  useEffect(() => {
+    if (id === null) {
+      return;
+    }
+    if (conversation) {
+      link.describe(id, {
+        title: titleOf(conversation) ?? titleOf(row),
+        target: storedTarget(conversation),
+      });
+      return;
+    }
+    if (!unread) {
+      return;
+    }
+    const agent = messages && replyAgent(messages);
+    link.describe(id, {
+      title: titleOf(row),
+      target: messages && (agent ? agentTarget(agent) : null),
+    });
+  }, [link, id, conversation, unread, messages, row]);
+  const titled = fresh && titleOf(conversation) !== null;
+  useEffect(() => {
+    if (titled) {
+      onTitle();
+    }
+  }, [titled, onTitle]);
+}
+
+/**
+ * Settles whether the reader can use the chosen agent: from the list already loaded, else by
+ * reading that agent. Only a refusal counts as gone; on any other failure the agent stays usable
+ * and the server decides at the next turn. Returns the same check for a turn that failed.
+ */
+export function useTargetCheck({ backend, sessionKey, link, view }: Reader): {
+  recheck: (agentId: string) => void;
+} {
+  const client = useQueryClient();
+  const { data, failureCount } = useAgentList({ backend, sessionKey });
+  const { target, targetStatus } = view.snapshot;
+  const agentId = targetStatus === 'resolving' ? target?.agentId : undefined;
+  const settled = data != null || failureCount > 0;
+  const listed = useMemo(
+    () =>
+      agentId != null &&
+      data?.pages.some((page) => page.data.some((agent) => agent.id === agentId)) === true,
+    [data, agentId],
+  );
+  const check = useCallback(
+    (id: string) => {
+      const { getAgent } = backend;
+      if (!getAgent) {
+        link.judge(id, true);
+        return;
+      }
+      client
+        .fetchQuery({
+          queryKey: agentKey(backend, sessionKey, id),
+          queryFn: ({ signal }) => getAgent.call(backend, id, signal),
+        })
+        .then(
+          () => link.judge(id, true),
+          (error: unknown) => {
+            const gone = isDenied(error);
+            link.judge(id, !gone);
+            if (gone) {
+              void client.invalidateQueries({
+                queryKey: [QueryKeys.agents, backendId(backend), sessionKey],
+              });
+            }
+          },
+        );
+    },
+    [backend, client, link, sessionKey],
+  );
+  useEffect(() => {
+    if (agentId == null) {
+      return;
+    }
+    if (listed) {
+      link.judge(agentId, true);
+    } else if (settled) {
+      check(agentId);
+    }
+  }, [agentId, listed, settled, link, check]);
+  return { recheck: check };
+}

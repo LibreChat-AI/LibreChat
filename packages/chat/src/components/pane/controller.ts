@@ -14,7 +14,8 @@ export type ChatSnapshot = {
   target: ChatTarget | null;
   /**
    * `none`: nothing is chosen and there is no default. `resolving`: the saved chat's target or the
-   * reader's access to an agent is still being read. `unavailable`: the agent is gone or no longer
+   * reader's access to an agent is still being read, which a chat that failed to open never
+   * finishes. `unavailable`: the agent is gone or no longer
    * shared, and nothing is sent until another target is chosen.
    */
   targetStatus: 'none' | 'resolving' | 'ready' | 'unavailable';
@@ -56,6 +57,8 @@ export type ChatView = {
    * is never remounted; `id` is the conversation it was opened on.
    */
   seat: { key: number; id: string | null };
+  /** Whether the target is a choice made in this chat, which a rerun of any reply follows too. */
+  picked: boolean;
 };
 
 /** What the transcript on screen is doing. */
@@ -113,6 +116,9 @@ type Attachment = {
 type Driver = { link(session: string): ChatLink };
 
 const drivers = new WeakMap<ChatController, Driver>();
+/** Seats are counted across controllers, so a panel given another one mounts a new transcript. */
+let seats = 0;
+const seat = (id: string | null): ChatView['seat'] => ({ key: ++seats, id });
 const READY: ChatPhase = { status: 'ready', error: null };
 const LOADING: ChatPhase = { status: 'loading', error: null };
 /** How long two panels may overlap, as during a transition, before it is a mistake. */
@@ -180,7 +186,7 @@ export function createChatController({
   let warned = false;
   let state: State = {
     session: undefined,
-    seat: { key: 0, id: first },
+    seat: seat(first),
     conversationId: first,
     title: null,
     pick: undefined,
@@ -217,10 +223,11 @@ export function createChatController({
       held.targetStatus === snapshot.targetStatus &&
       held.status === snapshot.status &&
       held.error === snapshot.error;
-    if (same && previous?.seat === from.seat) {
+    const picked = from.pick !== undefined;
+    if (same && previous?.seat === from.seat && previous.picked === picked) {
       return previous;
     }
-    return { snapshot: same ? held : snapshot, seat: from.seat };
+    return { snapshot: same ? held : snapshot, seat: from.seat, picked };
   };
   let view = draw(state);
 
@@ -280,7 +287,7 @@ export function createChatController({
     }
     commit(
       {
-        seat: { key: state.seat.key + 1, id },
+        seat: seat(id),
         conversationId: id,
         title: null,
         pick: undefined,
@@ -324,13 +331,13 @@ export function createChatController({
    */
   const reseat = (): Partial<State> =>
     state.conversationId !== null && state.seat.id !== state.conversationId
-      ? { seat: { key: state.seat.key + 1, id: state.conversationId } }
+      ? { seat: seat(state.conversationId) }
       : {};
 
   /** Another account's chat and choices never reach this one; the default target is the host's. */
   const blank = (session: string): State => ({
     session,
-    seat: { key: state.seat.key + 1, id: null },
+    seat: seat(null),
     conversationId: null,
     title: null,
     pick: undefined,
@@ -470,7 +477,16 @@ export function createChatController({
 
   const controller: ChatController = {
     getSnapshot: () => view.snapshot,
-    subscribe,
+    /* A panel follows more than the snapshot; a host hears only of what it can read. */
+    subscribe(listener) {
+      let seen = view.snapshot;
+      return subscribe(() => {
+        if (view.snapshot !== seen) {
+          seen = view.snapshot;
+          listener();
+        }
+      });
+    },
     open: (id) => open(id, 'host'),
     select: (target) => select(target, 'host'),
   };

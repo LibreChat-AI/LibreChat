@@ -9,22 +9,50 @@ import type { UseInfiniteQueryResult } from '@tanstack/react-query';
 import type { Context, ReactElement, ReactNode } from 'react';
 import type { MenuItemProps } from '@librechat/client';
 import type { ChatBackend } from '../../core/transport/backend';
+import type { ChatTarget } from './target';
 import { ProtectedImageContext, useMediaBase } from '../../react/parts/media';
 import { isLocalImagePath, toAbsoluteFilePath } from '../../core/media';
+import { agentTarget, sameTarget } from './target';
+import { useSpecLabel } from './config';
 import { backendId } from './backend';
 
+const noOptions: readonly ChatTargetOption[] = [];
+
 export type AgentPickerProps = {
-  backend: Pick<ChatBackend, 'listAgents'>;
+  backend: Pick<ChatBackend, 'listAgents' | 'getStartupConfig'>;
   sessionKey: string;
-  /** The selected agent's id, or `''` before one is chosen. */
-  value: string;
-  onChange: (id: string) => void;
+  /** What the next turn runs against, or `null` before anything is chosen. */
+  value: ChatTarget | null;
+  /** The host's own choices, listed above the reader's agents. */
+  options?: readonly ChatTargetOption[];
+  /** `known` is whether the choice came from the reader's agents. */
+  onChange: (target: ChatTarget, known: boolean) => void;
 };
 
-type AgentListProps = Pick<AgentPickerProps, 'backend' | 'sessionKey'>;
+/** One choice a host adds to the panel's picker. */
+export type ChatTargetOption = {
+  target: ChatTarget;
+  label: string;
+  icon?: ReactNode;
+};
+
+/** What a host adds to the panel's picker. */
+export type ChatPicker = {
+  /** Listed above the reader's agents. */
+  options?: readonly ChatTargetOption[];
+};
+
+type AgentListProps = { backend: Pick<ChatBackend, 'listAgents'>; sessionKey: string };
+
+/** Where one agent read on its own is cached. */
+export const agentKey = (
+  backend: object,
+  sessionKey: string,
+  agentId: string | undefined,
+): unknown[] => [QueryKeys.agent, backendId(backend), sessionKey, agentId];
 
 /** The reader's agents, page by page. Every reader of it in a panel shares one request. */
-function useAgentList({
+export function useAgentList({
   backend,
   sessionKey,
 }: AgentListProps): UseInfiniteQueryResult<AgentListResponse> {
@@ -109,6 +137,7 @@ export function AgentPicker({
   backend,
   sessionKey,
   value,
+  options: added = noOptions,
   onChange,
 }: AgentPickerProps): ReactElement {
   const localize = useLocalize();
@@ -122,16 +151,39 @@ export function AgentPicker({
     }
     return Array.from(names);
   }, [agents.data]);
-  const selected = options.find(([id]) => id === value)?.[1];
+  const picked = added.find(({ target }) => sameTarget(target, value));
+  /* An agent the loaded pages do not hold was read on its own when it was chosen. */
+  const { data: read } = useQuery<Agent>({
+    queryKey: agentKey(backend, sessionKey, value?.agentId),
+    enabled: false,
+  });
+  const spec = useSpecLabel(backend, picked ? undefined : value?.spec);
+  const agentName = options.find(([id]) => id === value?.agentId)?.[1] ?? read?.name;
+  /* A spec's own name is an identifier, so it stands in only once there is no label to wait for. */
+  const waiting = value?.spec != null && spec === undefined;
+  const plain = waiting || value?.agentId ? undefined : (spec ?? value?.spec ?? value?.model);
+  const selected = picked?.label ?? agentName ?? plain ?? undefined;
   const label = localize('com_ui_select_agent');
 
-  const items: MenuItemProps[] = options.map(([id, name]) => ({
-    id,
+  const items: MenuItemProps[] = added.map(({ target, label: name, icon }) => ({
     label: name,
-    ariaChecked: id === value,
+    icon,
+    ariaChecked: sameTarget(target, value),
     ariaRole: 'menuitemradio',
-    onClick: () => onChange(id),
+    onClick: () => onChange(target, false),
   }));
+  if (added.length > 0) {
+    items.push({ separate: true });
+  }
+  for (const [id, name] of options) {
+    items.push({
+      id,
+      label: name,
+      ariaChecked: id === value?.agentId && !picked,
+      ariaRole: 'menuitemradio',
+      onClick: () => onChange(agentTarget(id), true),
+    });
+  }
   if (agents.isFetching) {
     items.push({ label: localize('com_ui_loading'), disabled: true });
   } else if (agents.isError) {

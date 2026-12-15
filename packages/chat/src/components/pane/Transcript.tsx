@@ -1,18 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Button, Spinner, useLocalize } from '@librechat/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Constants, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
+import { Constants, EModelEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
 import type { TAttachment, TMessage, TPayload } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
+import type { ChatLink, ChatPhase } from './controller';
 import type { ChatState } from '../../core/chat';
+import type { ChatTarget } from './target';
 import type { Carried } from './rerun';
-import { regeneration, continuation, replyAgent, replySender, carry } from './rerun';
+import { regeneration, continuation, replyAgent, replySender, agentOf, carry } from './rerun';
+import { backendId, messagesKey, statusOf } from './backend';
 import { mergeAttachments } from '../../core/attachments';
 import { createEventApplier } from '../../core/apply';
+import { agentTarget, targetFields } from './target';
 import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
-import { backendId } from './backend';
 
 export type ChatTranscriptState = {
   messages: TMessage[];
@@ -47,8 +50,32 @@ export type ChatTranscriptProps = {
   children: (state: ChatTranscriptState) => ReactNode;
 };
 
+/** Where the panel's turns go, in place of `agentId`. */
+export type Route = {
+  /** `null` sends nothing. `undefined` while it is not known: a rerun then goes to the agent that
+   *  wrote the reply. */
+  target: ChatTarget | null | undefined;
+  /** The reader's own choice, which a rerun follows even for another agent's reply. */
+  picked: boolean;
+  /** The name a reply from an endpoint is stored under, shown while it streams. */
+  name?: string;
+};
+
+/** What the transcript tells the panel around it. */
+export type Watcher = Pick<ChatLink, 'report' | 'create'> & {
+  /** A turn sent to this agent failed, which the agent being gone may explain. */
+  fail: (agentId: string) => void;
+};
+
+type TranscriptProps = ChatTranscriptProps & { route?: Route; watcher?: Watcher };
+
 /** Loads the saved transcript and follows a generation that survived navigation. */
 export function ChatTranscript(props: ChatTranscriptProps): ReactElement {
+  return <RoutedTranscript {...props} />;
+}
+
+/** The transcript as the panel mounts it, with its turns routed and its progress watched. */
+export function RoutedTranscript(props: TranscriptProps): ReactElement {
   const { backend, sessionKey, conversationId } = props;
   const key = [backendId(backend), sessionKey, conversationId];
   return <Transcript key={JSON.stringify(key)} {...props} />;
@@ -71,18 +98,23 @@ function Transcript({
   sessionKey,
   conversationId,
   agentId,
+  route,
+  watcher,
   children,
-}: ChatTranscriptProps): ReactElement {
+}: TranscriptProps): ReactElement {
   const localize = useLocalize();
   const query = useQuery({
-    queryKey: [QueryKeys.messages, backendId(backend), sessionKey, conversationId],
+    queryKey: messagesKey(backend, sessionKey, conversationId),
     queryFn: ({ signal }) => backend.loadMessages(conversationId, signal),
     enabled: conversationId !== Constants.NEW_CONVO,
     cacheTime: 0,
     staleTime: Infinity,
     refetchOnReconnect: false,
+    /* A chat started moments ago can still be on its way to storage; one that stays missing is. */
+    retry: (failures, error) => failures < (statusOf(error) === 404 ? 2 : 3),
   });
   const initial = conversationId === Constants.NEW_CONVO ? empty : query.data;
+  useReport(watcher, initial ? undefined : loadPhase(query.isError ? query.error : undefined));
   if (!initial && query.isError) {
     return (
       <Notice>
@@ -109,7 +141,8 @@ function Transcript({
       id={conversationId}
       initial={initial}
       refetch={query.refetch}
-      agentId={agentId}
+      route={route ?? (agentId ? { target: agentTarget(agentId), picked: true } : undefined)}
+      watcher={watcher}
       sessionKey={sessionKey}
     >
       {children}
@@ -117,25 +150,78 @@ function Transcript({
   );
 }
 
+const loading: ChatPhase = { status: 'loading', error: null };
+
+/** What a conversation whose saved messages are not here yet is doing. */
+function loadPhase(error: unknown): ChatPhase {
+  if (error === undefined) {
+    return loading;
+  }
+  return { status: 'failed', error: statusOf(error) === 404 ? 'not_found' : 'unavailable' };
+}
+
+/** Reports each change of what the transcript is doing; nothing while the caller has no say. */
+function useReport(watcher: Watcher | undefined, phase: ChatPhase | undefined): void {
+  const report = watcher?.report;
+  const status = phase?.status;
+  const error = phase?.error ?? null;
+  useEffect(() => {
+    if (report && status) {
+      report({ status, error });
+    }
+  }, [report, status, error]);
+}
+
+/**
+ * Where a turn goes. The reader's pick takes every turn. Without one, a rerun goes back to the
+ * agent that wrote the reply, and a new turn to the route's target. With no route yet, that is the
+ * agent the conversation's replies came from.
+ */
+function choose(
+  messages: TMessage[],
+  route: Route | undefined,
+  messageId?: string,
+): ChatTarget | undefined {
+  if (route?.target === null) {
+    return undefined;
+  }
+  if (route?.target && route.picked) {
+    return route.target;
+  }
+  const writer =
+    messageId == null
+      ? undefined
+      : agentOf(messages.find((message) => message.messageId === messageId));
+  if (writer) {
+    return agentTarget(writer);
+  }
+  if (route?.target) {
+    return route.target;
+  }
+  const agent = replyAgent(messages);
+  return agent ? agentTarget(agent) : undefined;
+}
+
 function Recovery({
   backend,
   id,
   initial,
   refetch,
-  agentId,
+  route,
+  watcher,
   sessionKey,
   children,
-}: Pick<ChatTranscriptProps, 'backend' | 'agentId' | 'sessionKey' | 'children'> & {
+}: Pick<TranscriptProps, 'backend' | 'route' | 'watcher' | 'sessionKey' | 'children'> & {
   id: string;
   initial: TMessage[];
   refetch: () => Promise<{ data?: TMessage[]; isError: boolean; error: unknown }>;
 }): ReactElement {
   const client = useQueryClient();
   const [seed] = useState(initial);
-  const target = useRef(agentId);
+  const host = useRef({ route, watcher });
   useEffect(() => {
-    target.current = agentId;
-  }, [agentId]);
+    host.current = { route, watcher };
+  }, [route, watcher]);
   const accepted = useRef(false);
   /** What the next turn carries over from the prompt it replaces, read when it is prepared. */
   const carried = useRef<Carried | undefined>(undefined);
@@ -151,6 +237,13 @@ function Recovery({
     let persisted = seed;
     let disposed = false;
     const lifetime = new AbortController();
+    /** The server has the new chat this transcript started. Its id alone does not say so: the
+     *  server also names one for a first turn it then refuses. */
+    function identify() {
+      if (id === Constants.NEW_CONVO && follow.conversationId !== Constants.NEW_CONVO) {
+        host.current.watcher?.create(follow.conversationId);
+      }
+    }
     async function reconcile(probingReplacement = false) {
       if (disposed || follow.conversationId === Constants.NEW_CONVO) return;
       setRefreshing(true);
@@ -161,7 +254,7 @@ function Recovery({
           ? refetch()
           : client
               .fetchQuery({
-                queryKey: [QueryKeys.messages, backendId(backend), sessionKey, conversation],
+                queryKey: messagesKey(backend, sessionKey, conversation),
                 queryFn: () => backend.loadMessages(conversation, lifetime.signal),
                 cacheTime: 0,
               })
@@ -171,15 +264,7 @@ function Recovery({
               ));
         if (disposed) return;
         if (result.isError || !result.data) {
-          const { error } = result;
-          const response = error instanceof Error && 'response' in error ? error.response : null;
-          if (
-            persisted.length === 0 &&
-            response != null &&
-            typeof response === 'object' &&
-            'status' in response &&
-            response.status === 404
-          ) {
+          if (persisted.length === 0 && statusOf(result.error) === 404) {
             if (probingReplacement) return true;
             if (mayBeUnsaved || refreshedWithoutStream) {
               await follow.setMessages(persisted);
@@ -191,6 +276,7 @@ function Recovery({
           return false;
         }
         persisted = result.data;
+        if (persisted.length > 0) identify();
         await follow.setMessages(persisted);
         if (!disposed) follow.clearError();
         return !disposed;
@@ -223,14 +309,23 @@ function Recovery({
           return next;
         });
       },
-      /** Every turn here runs an agent: the one the stream names, else the one this turn was sent
-       *  to. Its earlier replies carry the name the server will store with this one. */
+      /** The agent the stream names, else the target this turn was sent to. Its earlier replies
+       *  carry the name the server will store with this one. */
       author(named) {
-        const model = named ?? (foreign ? undefined : turnAgent);
+        const own = foreign ? undefined : turn;
+        const { route } = host.current;
+        const sent = own ?? (isEphemeralAgentId(named) ? route?.target : undefined);
+        if (sent && sent.agentId == null) {
+          const { endpoint, model } = sent;
+          const stored = model ? replySender(messages, { endpoint, model }) : undefined;
+          return { endpoint, model, sender: route?.name ?? stored };
+        }
+        const endpoint = EModelEndpoint.agents;
+        const model = named ?? own?.agentId;
         return {
-          endpoint: EModelEndpoint.agents,
+          endpoint,
           model,
-          sender: model ? replySender(messages, model) : undefined,
+          sender: model ? replySender(messages, { endpoint, model }) : undefined,
         };
       },
     });
@@ -248,8 +343,9 @@ function Recovery({
       followedReplacement = true;
       void followReplacement();
     }
-    let turnAgent: string | undefined;
-    /** Whether the generation followed is one another client started, which `turnAgent` is not. */
+    /** What the last turn sent from here runs against. */
+    let turn: ChatTarget | undefined;
+    /** Whether the generation followed is one another client started, which `turn` is not. */
     let foreign = false;
     const follow: Chat = new Chat({
       id,
@@ -286,13 +382,12 @@ function Recovery({
         },
       },
       prepareRequest({ chatId, input, trigger, messageId, messages }) {
-        const agent = target.current || replyAgent(messages, messageId);
-        if (!agent) throw new Error('No agent selected');
-        turnAgent = agent;
+        const chosen = choose(messages, host.current.route, messageId);
+        if (!chosen) throw new Error('No target selected');
+        turn = chosen;
         foreign = false;
-        const turn: TPayload = {
-          endpoint: EModelEndpoint.agents,
-          agent_id: turnAgent,
+        const base: TPayload = {
+          ...targetFields(chosen),
           conversationId: chatId === Constants.NEW_CONVO ? null : chatId,
           isContinued: false,
           isTemporary: false,
@@ -301,27 +396,33 @@ function Recovery({
           const replay = trigger === 'continue-message' ? continuation : regeneration;
           const rerun = replay(messages, messageId);
           if (!rerun) throw new Error('No prompt to replay');
-          return { payload: { ...turn, ...rerun } };
+          return { payload: { ...base, ...rerun } };
         }
         if (!input) throw new Error('No turn to send');
         const source = carried.current;
         carried.current = undefined;
         return {
           payload: {
-            ...turn,
+            ...base,
             ...(source && carry(source)),
             parentMessageId: input.metadata?.parentMessageId ?? Constants.NO_PARENT,
             text: input.parts.map((part) => part.text).join(''),
           },
         };
       },
-      resumeSelection: () => ({
-        endpoint: EModelEndpoint.agents,
-        agent_id: follow.pendingAction?.resumeAgentId ?? turnAgent,
-      }),
+      resumeSelection() {
+        const agentId = follow.pendingAction?.resumeAgentId;
+        const paused = turn ?? host.current.route?.target;
+        return {
+          ...(paused ? targetFields(paused) : { endpoint: EModelEndpoint.agents }),
+          agent_id: agentId ?? turn?.agentId,
+        };
+      },
       applyEvent: applier.applyEvent,
       onEvent(event) {
-        if (event.type === 'final') {
+        if (event.type === 'created') {
+          identify();
+        } else if (event.type === 'final') {
           receivedTerminal = true;
           mayBeUnsaved =
             event.data.earlyAbort === true ||
@@ -331,10 +432,13 @@ function Recovery({
           mayBeUnsaved = true;
         }
       },
-      onFinish({ isSettled, isDisconnect, reconcileReason }) {
+      onFinish({ isSettled, isDisconnect, isError, reconcileReason }) {
         /* A run can end with no last frame. Words still waiting on a page frame are drawn now, so
            they cannot land later on top of the saved reply. */
         applier.flush();
+        if (isError && !isDisconnect && !foreign && turn?.agentId) {
+          host.current.watcher?.fail(turn.agentId);
+        }
         if (reconcileReason === 'generation_replaced') {
           setRetry(() => retryReplacement);
           if (!followedReplacement) {
@@ -371,9 +475,8 @@ function Recovery({
     if (!chat) {
       return undefined;
     }
-    /** A turn goes to the picked agent, or to the one the conversation's replies came from. */
-    const idle = () =>
-      !!(target.current || replyAgent(chat.messages)) &&
+    const idle = (messageId?: string) =>
+      choose(chat.messages, host.current.route, messageId) != null &&
       !reloading.current &&
       chat.connection === 'idle' &&
       chat.status !== 'submitted' &&
@@ -389,7 +492,7 @@ function Recovery({
         return accepted.current;
       },
       async regenerate(messageId: string): Promise<boolean> {
-        if (!idle()) {
+        if (!idle(messageId)) {
           return false;
         }
         accepted.current = false;
@@ -397,7 +500,7 @@ function Recovery({
         return accepted.current;
       },
       async proceed(messageId: string): Promise<boolean> {
-        if (!idle()) {
+        if (!idle(messageId)) {
           return false;
         }
         accepted.current = false;
@@ -421,6 +524,7 @@ function Recovery({
       failed={failed}
       retry={retry}
       approvals={backend.resume != null}
+      watcher={watcher}
       send={backend.sendMessages ? controls.send : undefined}
       regenerate={backend.sendMessages ? controls.regenerate : undefined}
       proceed={backend.sendMessages ? controls.proceed : undefined}
@@ -474,10 +578,12 @@ function Live({
   proceed,
   update,
   approvals,
+  watcher,
   stop,
   children,
 }: {
   chat: Chat;
+  watcher?: Watcher;
   attachments: ReadonlyMap<string, TAttachment[]>;
   refreshing: boolean;
   failed: boolean;
@@ -504,6 +610,9 @@ function Live({
     chat.pendingAction != null;
   const running =
     chat.status === 'submitted' || chat.status === 'streaming' || chat.pendingAction != null;
+  const settled: ChatPhase['status'] = recovering ? 'loading' : 'ready';
+  const active: ChatPhase['status'] = chat.pendingAction != null ? 'paused' : 'running';
+  useReport(watcher, { status: running ? active : settled, error: null });
   const messages = useLiveMessages(chat.messages, attachments);
   const content = children({
     messages,
