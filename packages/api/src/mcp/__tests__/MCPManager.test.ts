@@ -2,8 +2,15 @@ import { Keyv } from 'keyv';
 import { RE2JS } from 're2js';
 import { EventEmitter } from 'events';
 import { logger } from '@librechat/data-schemas';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {
+  CallToolRequestSchema,
   CallToolResultSchema,
+  ListToolsRequestSchema,
+  ReadResourceRequestSchema,
+  ListResourcesRequestSchema,
+  ListResourceTemplatesRequestSchema,
   ReadResourceResultSchema,
   ListResourcesResultSchema,
   ListResourceTemplatesResultSchema,
@@ -6368,18 +6375,56 @@ describe('MCPManager', () => {
           _meta: { ui: { resourceUri: 'ui://srv/b', visibility: ['app'] } },
         },
       ];
-      const request = jest.fn(async ({ method }: { method: string }) => {
-        if (method === 'tools/call') {
+      /** The operations that reached the server, after the App opened. */
+      const received: string[] = [];
+      const closers = [] as Array<() => Promise<void>>;
+
+      /** A real SDK client and server, so requests and answers take the path they take in use. */
+      const connect = async (serverConfig: t.ParsedServerConfig) => {
+        const server = new Server(
+          { name: 'srv', version: '1.0.0' },
+          { capabilities: { tools: {}, resources: {} } },
+        );
+        server.setRequestHandler(ListToolsRequestSchema, async () => ({
+          tools: tools.map((tool) => ({ ...tool, inputSchema: { type: 'object' } })),
+        }));
+        server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+          received.push(params.name);
           return { content: [{ type: 'text', text: 'done' }] };
-        }
-        if (method === 'resources/list') {
-          return { resources: [{ uri: appUri }, { uri: 'file://private' }], nextCursor: 'next' };
-        }
-        if (method === 'resources/templates/list') {
-          return { resourceTemplates: [{ uriTemplate: 'file://{path}' }] };
-        }
-        return { contents: [{ uri: appUri, mimeType: 'text/html;profile=mcp-app', text: '<p/>' }] };
-      });
+        });
+        server.setRequestHandler(ReadResourceRequestSchema, async ({ params }) => {
+          received.push(params.uri);
+          return {
+            contents: [{ uri: params.uri, mimeType: 'text/html;profile=mcp-app', text: '<p/>' }],
+          };
+        });
+        server.setRequestHandler(ListResourcesRequestSchema, async () => ({
+          resources: [
+            { uri: appUri, name: 'app' },
+            { uri: 'file://private', name: 'private' },
+          ],
+          nextCursor: 'next',
+        }));
+        server.setRequestHandler(ListResourceTemplatesRequestSchema, async () => ({
+          resourceTemplates: [{ uriTemplate: 'file://{path}', name: 'files' }],
+        }));
+        const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+        await server.connect(serverTransport);
+        const live = new MCPConnection({
+          serverName: 'srv',
+          serverConfig,
+          capabilityProfile: MCP_APPS_CAPABILITY_PROFILE,
+        });
+        await live.client.connect(clientTransport);
+        live.emit('connectionChange', 'connected');
+        closers.push(async () => {
+          live.removeAllListeners();
+          await live.client.close();
+          await server.close();
+        });
+        return live;
+      };
+
       const agent = {
         id: 'agent_a',
         tools: { keys: ['open_app_mcp_srv', 'search_mcp_srv', 'web_search'], serverNames: ['srv'] },
@@ -6389,7 +6434,7 @@ describe('MCPManager', () => {
         const manager = await MCPManager.createInstance(newMCPServersConfig(), {
           appBindingCodec: createMCPAppBindingCodec('secret'),
         });
-        jest.spyOn(manager, 'getConnection').mockResolvedValue(connection(request, tools as never));
+        jest.spyOn(manager, 'getConnection').mockResolvedValue(await connect(config));
         const [, artifacts] = await manager.callTool({
           user,
           serverName: 'srv',
@@ -6404,7 +6449,7 @@ describe('MCPManager', () => {
         if (!serverBinding) {
           throw new Error('The tool opened no App');
         }
-        request.mockClear();
+        received.length = 0;
         return {
           manager,
           app: (live: t.ParsedServerConfig = config) => ({
@@ -6415,6 +6460,10 @@ describe('MCPManager', () => {
 
       beforeEach(() => {
         mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+      });
+
+      afterEach(async () => {
+        await Promise.all(closers.splice(0).map((close) => close()));
       });
 
       it('keeps the App rendering', async () => {
@@ -6434,6 +6483,7 @@ describe('MCPManager', () => {
           await expect(
             manager.appToolCall({ ...app(), toolName, toolArguments: {} }),
           ).resolves.toMatchObject({ content: [{ text: 'done' }] });
+          expect(received).toEqual([toolName]);
         },
       );
 
@@ -6445,7 +6495,7 @@ describe('MCPManager', () => {
           await expect(
             manager.appToolCall({ ...app(), toolName, toolArguments: {} }),
           ).rejects.toThrow(REFUSED);
-          expect(request).not.toHaveBeenCalled();
+          expect(received).toEqual([]);
         },
       );
 
@@ -6455,9 +6505,9 @@ describe('MCPManager', () => {
         await expect(manager.readResource({ ...app(), uri: 'file://private' })).rejects.toThrow(
           REFUSED,
         );
-        expect(request).not.toHaveBeenCalled();
+        expect(received).toEqual([]);
         await expect(manager.listResources(app())).resolves.toEqual({
-          resources: [{ uri: appUri }],
+          resources: [{ uri: appUri, name: 'app' }],
           nextCursor: 'next',
         });
         await expect(manager.listResourceTemplates(app())).resolves.toEqual({
