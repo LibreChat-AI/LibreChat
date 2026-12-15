@@ -294,9 +294,20 @@ export default function useMessageScrolling({
     if (glideTimerRef.current != null) {
       clearTimeout(glideTimerRef.current);
     }
+    const start = scrollEl.scrollTop;
+    /** Content that shrank just before left the thread higher than it was last seen. Judged against
+     *  that, the scroll event the browser still owes for it reads as the reader letting go. */
+    lastScrollTopRef.current = start;
+    /** A jump made just before reports its own end after the glide has set off, from where the
+     *  glide started. Taken for the landing, it would call the trip over on its first frame. */
+    const arrive = () => {
+      if (scrollEl.scrollTop !== start) {
+        land();
+      }
+    };
     const land = () => {
       isGlidingRef.current = false;
-      scrollEl.removeEventListener('scrollend', land);
+      scrollEl.removeEventListener('scrollend', arrive);
       if (glideTimerRef.current != null) {
         clearTimeout(glideTimerRef.current);
         glideTimerRef.current = null;
@@ -319,7 +330,7 @@ export default function useMessageScrolling({
       }
       lastScrollTopRef.current = scrollEl.scrollTop;
     };
-    scrollEl.addEventListener('scrollend', land, { once: true });
+    scrollEl.addEventListener('scrollend', arrive);
     glideTimerRef.current = setTimeout(land, glideTimeout);
     scrollEl.scrollTo({ top: target, behavior: 'smooth' });
   }, []);
