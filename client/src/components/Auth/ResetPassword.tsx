@@ -57,7 +57,12 @@ function ResetPassword() {
 
   if (resetPassword.isSuccess || retirementIncomplete) {
     return (
-      <AuthStatus icon={Check} tone="success" title={localize('com_auth_reset_password_success')}>
+      <AuthStatus
+        icon={Check}
+        tone="success"
+        announce
+        title={localize('com_auth_reset_password_success')}
+      >
         {retirementIncomplete && (
           <Alert variant="warning" className="w-full">
             {localize('com_auth_reset_password_incomplete')}
@@ -80,6 +85,7 @@ function ResetPassword() {
     return (
       <AuthStatus
         icon={Clock}
+        announce
         title={localize('com_auth_link_expired')}
         description={localize('com_auth_link_expired_reset')}
       >

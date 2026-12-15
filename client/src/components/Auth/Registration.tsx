@@ -155,6 +155,7 @@ const Registration: React.FC = () => {
     return (
       <AuthStatus
         icon={Mail}
+        announce
         title={localize('com_auth_check_email')}
         description={localize('com_auth_registration_link_sent', {
           0: registerUser.variables?.email ?? '',
