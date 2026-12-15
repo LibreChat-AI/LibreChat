@@ -97,8 +97,8 @@ test.describe('tool library on a touch viewport', () => {
 
     /** The regression this pins: the dialog content is a grid, and without
      *  `min-w-0` its column sized to the chip row's 744px min-content, which
-     *  pushed every card past the right edge of a 412px screen. */
-    const cards = dialog.getByRole('list', { name: TOOL_LIBRARY }).locator(':scope > li');
+     *  pushed every row past the right edge of a 412px screen. */
+    const cards = dialog.getByRole('listitem');
     await expect(cards.first()).toBeVisible();
     for (let index = 0; index < (await cards.count()); index += 1) {
       const cardBox = await cards.nth(index).boundingBox();
@@ -126,9 +126,10 @@ test.describe('tool library on a touch viewport', () => {
   }) => {
     test.setTimeout(120000);
     const dialog = await openToolLibrary(page);
-    const cards = dialog.getByRole('list', { name: TOOL_LIBRARY }).locator(':scope > li');
+    const cards = dialog.getByRole('listitem');
     const allChip = dialog.getByRole('button', { name: /^All(?:\s+\d+)?$/ });
     await expect(allChip).toHaveAttribute('aria-pressed', 'true');
+    await expect(cards.first()).toBeVisible();
     const allCount = await cards.count();
 
     const mcpChip = dialog.getByRole('button', { name: /^MCP servers(?:\s+\d+)?$/ });

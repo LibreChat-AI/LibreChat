@@ -129,7 +129,7 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
     if (process.env.CONSENT_BEFORE) {
       const { library } = await openLibrary();
       await expect(library).toBeVisible();
-      await expect(library.getByRole('button', { name: /^Add Discord/ })).toHaveCount(0);
+      await expect(library.getByRole('button', { name: /^Discord/ })).toHaveCount(0);
       await page.screenshot({
         path: process.env.E2E_CHANNEL_VISUAL_PREFIX + '-parent-builder.png',
       });
@@ -138,7 +138,7 @@ test('recovers into Settings with the keyboard and manages an existing agent bin
 
     const show = async () => {
       const { add, library } = await openLibrary();
-      await library.getByRole('button', { name: /^Add Discord/ }).click();
+      await library.getByRole('button', { name: /^Discord/ }).click();
       return { add, dialog: page.getByRole('dialog', { name: 'Discord channels' }) };
     };
 
