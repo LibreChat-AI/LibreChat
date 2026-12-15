@@ -155,6 +155,49 @@ describe('createSSRFSafeProxyAgent', () => {
       await once(proxy, 'close');
     }
   });
+
+  it.each(['cancel', 'deadline'])('bounds CONNECT retries by the %s signal', async (mode) => {
+    const controller = new AbortController();
+    let connections = 0;
+    const proxy = http.createServer();
+    proxy.on('connect', (_request, socket) => {
+      connections++;
+      if (mode === 'cancel') controller.abort();
+      const reply = setTimeout(() => {
+        socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+      }, 100);
+      socket.on('close', () => clearTimeout(reply));
+    });
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    const address = proxy.address();
+    if (address == null || typeof address === 'string') throw new Error('Missing proxy address');
+    const agent = createSSRFSafeProxyAgent(
+      `http://127.0.0.1:${address.port}`,
+      undefined,
+      { headersTimeout: mode === 'deadline' ? 175 : 1000 },
+      controller.signal,
+    );
+    try {
+      mockDnsAllResult([
+        { address: '8.8.8.8', family: 4 },
+        { address: '8.8.4.4', family: 4 },
+        { address: '9.9.9.9', family: 4 },
+      ]);
+      await expect(
+        fetch('https://user-instance.openai.azure.com', {
+          dispatcher: agent,
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow();
+      // No third tunnel can start. Cancellation stops after the in-flight tunnel.
+      expect(connections).toBe(mode === 'cancel' ? 1 : 2);
+    } finally {
+      await agent.destroy();
+      proxy.close();
+      await once(proxy, 'close');
+    }
+  });
 });
 
 describe('createSSRFSafeUndiciConnect', () => {

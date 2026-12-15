@@ -70,8 +70,10 @@ function getDispatcherOptionsKey(options: DispatcherTimeoutOptions): string {
 /** How long undici's own client waits for a proxy to answer CONNECT unless it is told otherwise. */
 const TUNNEL_HEADERS_TIMEOUT_MS = 300_000;
 
-export function getTunnelHeadersTimeout(headersTimeout?: number): number | undefined {
-  return headersTimeout && headersTimeout < TUNNEL_HEADERS_TIMEOUT_MS ? headersTimeout : undefined;
+export function getTunnelHeadersTimeout(headersTimeout?: number): number {
+  return headersTimeout && headersTimeout < TUNNEL_HEADERS_TIMEOUT_MS
+    ? headersTimeout
+    : TUNNEL_HEADERS_TIMEOUT_MS;
 }
 
 /**
@@ -86,7 +88,7 @@ export function getTunnelOptions({
   headersTimeout,
 }: DispatcherTimeoutOptions): Pick<ProxyAgent.Options, 'clientFactory'> {
   const timeout = getTunnelHeadersTimeout(headersTimeout);
-  return timeout == null
+  return timeout === TUNNEL_HEADERS_TIMEOUT_MS
     ? {}
     : { clientFactory: (origin, opts) => new Pool(origin, { ...opts, headersTimeout: timeout }) };
 }

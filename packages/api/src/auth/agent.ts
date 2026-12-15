@@ -215,6 +215,7 @@ export function createSSRFSafeProxyAgent(
   proxy: string,
   allowedAddresses: string[] | null | undefined,
   timeouts: DispatcherTimeoutOptions = {},
+  requestSignal?: AbortSignal | null,
 ): ProxyAgent {
   const { protocol } = new URL(proxy);
   if (protocol !== 'http:' && protocol !== 'https:') {
@@ -226,6 +227,9 @@ export function createSSRFSafeProxyAgent(
     clientFactory: (origin, options) =>
       new (class extends Pool {
         override async connect(request: Omit<Dispatcher.ConnectOptions, 'origin'>) {
+          const deadline = AbortSignal.timeout(getTunnelHeadersTimeout(timeouts.headersTimeout));
+          const signal = requestSignal ? AbortSignal.any([requestSignal, deadline]) : deadline;
+          signal.throwIfAborted();
           const target = new URL(`http://${request.path}`);
           const hostname = target.hostname.replace(/^\[|\]$/g, '');
           // URL normalizes an explicit :80 away.
@@ -241,9 +245,10 @@ export function createSSRFSafeProxyAgent(
             ? addresses.map(({ address }) => address)
             : [addresses];
           for (const [index, address] of approved.entries()) {
+            signal.throwIfAborted();
             const authority = `${isIP(address) === 6 ? `[${address}]` : address}:${port}`;
             const headers = { ...(request.headers as Record<string, string>), host: authority };
-            const result = await super.connect({ ...request, path: authority, headers });
+            const result = await super.connect({ ...request, path: authority, headers, signal });
             if (index === approved.length - 1 || ![502, 504].includes(result.statusCode)) {
               return result;
             }

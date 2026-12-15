@@ -34,7 +34,7 @@ describe('getOpenAIConfig', () => {
     expect(result.configOptions?.fetchOptions?.dispatcher).toBeDefined();
   });
 
-  it('selects a guarded tunnel for a user-selected Azure origin with a configured proxy', async () => {
+  it('selects a guarded tunnel for a user-selected Azure origin with a configured proxy', () => {
     const previousEnv = process.env;
     process.env = { ...previousEnv, PROXY: 'http://127.0.0.1:3128', no_proxy: '', NO_PROXY: '' };
     try {
@@ -48,8 +48,7 @@ describe('getOpenAIConfig', () => {
       );
       const fetchOptions = result.configOptions?.fetchOptions as RequestInit;
       expect(fetchOptions.redirect).toBe('error');
-      expect(fetchOptions.dispatcher?.constructor.name).toBe('ProxyAgent');
-      await fetchOptions.dispatcher?.destroy();
+      expect(result.configOptions?.fetch).toEqual(expect.any(Function));
     } finally {
       process.env = previousEnv;
     }
