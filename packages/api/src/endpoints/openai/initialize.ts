@@ -202,7 +202,6 @@ export async function initializeOpenAI(
     if (userProvidesKey && clientOptions.azure && !trustedAzureURL) {
       const options = clientOptions.azure;
       const reverseProxyUrl = clientOptions.reverseProxyUrl;
-      const instance = options.azureOpenAIApiInstanceName;
       if (reverseProxyUrl) {
         clientOptions.reverseProxyUrl = constructAzureURL({
           baseURL: reverseProxyUrl,
@@ -210,12 +209,9 @@ export async function initializeOpenAI(
             ...options,
             azureOpenAIApiDeploymentName: isEnabled(process.env.AZURE_USE_MODEL_AS_DEPLOYMENT_NAME)
               ? sanitizeModelName(modelName ?? '')
-              : options.azureOpenAIApiDeploymentName,
+              : options.azureOpenAIApiDeploymentName || modelName,
           },
         });
-        clientOptions.baseURLIsUserProvided = true;
-      } else if (instance) {
-        clientOptions.reverseProxyUrl = `https://${instance.includes('.') ? instance : `${instance}.openai.azure.com`}`;
         clientOptions.baseURLIsUserProvided = true;
       }
     }
