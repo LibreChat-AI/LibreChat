@@ -207,7 +207,7 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
           )}
         </>
       )}
-      {markedIds.length > 0 && (
+      {enabled && markedIds.length > 0 && (
         <FooterAction>
           <Button type="button" variant="outline" onClick={removeMarked}>
             {localize('com_ui_agent_subagents_remove_marked', { count: markedIds.length })}
