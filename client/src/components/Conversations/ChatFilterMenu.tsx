@@ -979,7 +979,9 @@ const ChatFilterMenu = ({ field = false }: { field?: boolean }) => {
               field
                 ? buttonVariants({ variant: 'outline-toggle', size: 'icon' })
                 : buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
+              /** Active filters stay marked at rest, or the shortened list has no explanation. */
               !field &&
+                totalCount === 0 &&
                 'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 no-touch:aria-expanded:opacity-100',
               'relative shrink-0',
               (isOpen || totalCount > 0) && 'bg-surface-active-alt text-text-primary',
