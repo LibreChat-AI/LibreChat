@@ -98,7 +98,7 @@ const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { startExpiredFileSweep } = require('./services/Files/process');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
-const { startArtifactSweep } = require('./services/Exhibits');
+const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
 const {
   initializeAgentTriggerService,
   enqueueAgentTrigger,
@@ -568,6 +568,7 @@ if (cluster.isMaster) {
       },
       { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady },
     );
+    await mountArtifactOrigin(app, appConfig);
     await mountProtectedSearch(
       app,
       appConfig,

@@ -766,6 +766,13 @@ registration:
 #     - 'localhost:8080'
 #     - '127.0.0.1:8080'
 
+# Artifacts are pages that a model or another user wrote. They are served from an address of their
+# own, never from the address of LibreChat. Without it artifacts cannot be shown.
+# exhibits:
+#   origin:
+#     url: https://artifacts.example.com # must reach this server; {artifact}.example.com gives each its own host
+#     frameAncestors: [https://chat.example.com] # default: DOMAIN_CLIENT
+
 # Worker threads that hash passwords and auth tokens off the event loop.
 # passwordHashing:
 #   maxWorkers: 2 # default: one less than the CPU count, at most 4

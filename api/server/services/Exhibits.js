@@ -1,4 +1,5 @@
 const {
+  createArtifactMount,
   createArtifactStore,
   createArtifactAccess,
   createArtifactService,
@@ -35,4 +36,12 @@ const artifactService = createArtifactService({
 
 const artifactHandlers = createArtifactHandlers({ service: artifactService, logger });
 
-module.exports = { startArtifactSweep, artifactHandlers };
+const mountArtifactOrigin = createArtifactMount({
+  db,
+  store,
+  logger,
+  env: process.env,
+  loadConfig: () => getAppConfig({ baseOnly: true }),
+});
+
+module.exports = { startArtifactSweep, artifactHandlers, mountArtifactOrigin };
