@@ -81,9 +81,6 @@ jest.mock('@librechat/api', () => ({
     return jest.requireActual('@librechat/api').createRepositoryInstructionSource(...args);
   },
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
-  isFatalAgentInitializationError: (error, { signal } = {}) =>
-    (signal?.aborted === true && (error === signal.reason || error?.name === 'AbortError')) ||
-    ['AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE', 'resource_recovery_required'].includes(error?.code),
   selectMCPUpstreamTokenProvider: ({
     upstreamTokenProvider,
     upstreamTokenProviderResolver,
@@ -1256,6 +1253,39 @@ describe('ToolService - Action Capability Gating', () => {
       expect(readMCPLoad(findMCPRequestContext(req))).toEqual([
         { server: 'ware house', agentId: 'agent_123', status: 'mcp_configuration_missing' },
       ]);
+    });
+
+    it("refuses a strict run a server's credential stopped, naming the server", async () => {
+      const {
+        resolveMCPStrict,
+        noteMCPLoadFailure,
+        findMCPRequestContext,
+        OpenIDReauthRequiredError,
+      } = jest.requireActual('@librechat/api');
+      const capabilities = [AgentCapabilities.tools];
+      const req = createMockReq(capabilities);
+      req.apiKeyId = 'key-1';
+      req.apiKeyMCPStrict = true;
+      await resolveMCPStrict(req, null, { getAgentApiKeyById: jest.fn() });
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+      mockLoadToolDefinitions.mockImplementationOnce(async () => {
+        const error = new OpenIDReauthRequiredError('Please sign in again');
+        noteMCPLoadFailure(findMCPRequestContext(req), 'warehouse', { error });
+        throw error;
+      });
+
+      await expect(
+        loadAgentTools({
+          req,
+          res: {},
+          agent: { id: 'agent_123', tools: [`run_query${Constants.mcp_delimiter}warehouse`] },
+          definitionsOnly: true,
+        }),
+      ).rejects.toMatchObject({
+        code: 'mcp_reauth_required',
+        status: 400,
+        outcomes: [{ server: 'warehouse', agentId: 'agent_123', status: 'mcp_reauth_required' }],
+      });
     });
 
     it('should filter MCP tool definitions when user lacks MCP server use permission', async () => {
