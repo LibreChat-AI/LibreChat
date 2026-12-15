@@ -245,6 +245,37 @@ describe('a turn the host sends', () => {
     expect(chat.getSnapshot().conversationId).toBeNull();
   });
 
+  it('is unconfirmed when the connection drops before the reply begins', async () => {
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    const sent = chat.send('Hello');
+    await waitFor(() => expect(Stream.opened).toHaveLength(1));
+    await act(async () => void Stream.opened[0].dispatchEvent(new Event('error')));
+    await expect(sent).resolves.toEqual({ accepted: false, code: 'unconfirmed' });
+  });
+
+  it('is refused at once when the server follows a newer turn instead', async () => {
+    routes['POST /api/agents/chat/openAI'] = {
+      body: {
+        streamId: id,
+        conversationId: id,
+        generationCreatedAt: 4000,
+        generationProtocolVersion: 2,
+        status: 'replaced',
+      },
+    };
+    const chat = create({ conversationId: id });
+    render(panel(chat));
+    await ready(chat);
+    routes[`GET /api/agents/chat/status/${id}`] = {
+      body: { active: true, streamId: id, createdAt: 4000, status: 'running' },
+    };
+    const sent = chat.send('And then?');
+    await expect(sent).resolves.toEqual({ accepted: false, code: 'refused' });
+    expect(chat.getSnapshot().status).toBe('running');
+  });
+
   it('is unconfirmed when the panel goes before the server answers', async () => {
     const { held, open } = gate();
     routes['POST /api/agents/chat/openAI'] = { ...started('new-chat'), held };

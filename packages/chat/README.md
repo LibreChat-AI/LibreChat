@@ -858,16 +858,16 @@ if (!result.accepted && result.code === 'refused') offerRetry();
 
 The promise settles as soon as the server runs the turn, not when the reply ends, and never rejects:
 
-| Result                 | What happened                                                                                   |
-| ---------------------- | ----------------------------------------------------------------------------------------------- |
-| `accepted: true`       | The turn runs in `conversationId`                                                               |
-| `refused`              | The server said no, or the request could not be made. It can be sent again                      |
-| `target_unavailable`   | The agent is gone. Nothing is sent to another target by itself                                  |
-| `unconfirmed`          | No answer, a server error, or the panel went first. The turn may run, so look at the chat first |
-| `busy`                 | A turn is running, paused or waiting in this chat. Nothing is queued                            |
-| `empty`, `no_target`   | There was no text, or nothing to send it to                                                     |
-| `load_failed`          | The chat could not be opened                                                                    |
-| `superseded`, `closed` | Another chat was opened, or the account changed, before it went out                             |
+| Result                 | What happened                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accepted: true`       | The turn runs in `conversationId`                                                                                                                 |
+| `refused`              | The server said no, or the request could not be made. It can be sent again                                                                        |
+| `target_unavailable`   | The agent is gone. Nothing is sent to another target by itself                                                                                    |
+| `unconfirmed`          | No answer, a server error, a connection that dropped before the reply began, or the panel went first. The turn may run, so look at the chat first |
+| `busy`                 | A turn is running, paused or waiting in this chat. Nothing is queued                                                                              |
+| `empty`, `no_target`   | There was no text, or nothing to send it to                                                                                                       |
+| `load_failed`          | The chat could not be opened                                                                                                                      |
+| `superseded`, `closed` | Another chat was opened, or the account changed, before it went out                                                                               |
 
 **Unsent text.** A controller keeps the open chat's unsent text while no panel is mounted. Give it a
 storage and each chat keeps its own, also after a reload:

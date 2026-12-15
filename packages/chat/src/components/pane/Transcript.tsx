@@ -438,9 +438,14 @@ function Recovery({
             throw error;
           });
           if (!disposed) {
-            const { status, conversationId = follow.conversationId } = result;
-            outcome.current = status === 'replaced' ? REFUSED : { accepted: true, conversationId };
-            began = status !== 'stream';
+            /* A start the server answered is not yet a turn that runs: the first frame says so, and
+               one that never arrives leaves it open. */
+            began = result.status !== 'stream';
+            if (result.status === 'replaced') {
+              conclude(REFUSED);
+            } else if (result.status === 'settled') {
+              outcome.current = { accepted: true, conversationId: result.conversationId };
+            }
           }
           foreign =
             result.status === 'replaced' ||
