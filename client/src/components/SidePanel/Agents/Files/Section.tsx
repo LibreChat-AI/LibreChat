@@ -59,8 +59,7 @@ export default function Section({
     fileSetter: setFiles,
   };
   const { handleFileChange } = useFileHandlingNoChatContext(options, state);
-  const { handleSharePointFiles } =
-    useSharePointFileHandlingNoChatContext(options, state);
+  const { handleSharePointFiles } = useSharePointFileHandlingNoChatContext(options, state);
 
   const unsaved = isEphemeralAgent(agentId);
   const canUpload = endpointFileConfig?.disabled !== true;

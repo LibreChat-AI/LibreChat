@@ -1,28 +1,27 @@
 import React from 'react';
+import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
 import { useForm, FormProvider } from 'react-hook-form';
-import { EToolResources } from 'librechat-data-provider';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { EToolResources, FileSources, dataService } from 'librechat-data-provider';
 import type { AgentForm, ExtendedFile } from '~/common';
 import FilesDialog from '../Dialog';
 
-const mockDeletes: Record<string, jest.Mock> = {
-  [EToolResources.file_search]: jest.fn(),
-  [EToolResources.context]: jest.fn(),
-};
-
-jest.mock('~/Providers/FilesHostContext', () => ({
-  useDeleteFile: ({ tool_resource }: { tool_resource: string }) => mockDeletes[tool_resource],
-}));
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  return { ...actual, dataService: { ...actual.dataService } };
+});
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, args?: { count?: number }) =>
     args?.count != null ? `${key}:${args.count}` : key,
   useAgentFileConfig: () => ({ endpointFileConfig: { disabled: false } }),
-  useLazyEffect: () => {},
+  useLazyEffect: jest.requireActual('~/hooks/Generic/useLazyEffect').useLazyEffect,
 }));
 
 jest.mock('~/hooks/Files/useFileHandling', () => ({
+  ...jest.requireActual('~/hooks/Files/useFileHandling'),
   useFileHandlingNoChatContext: () => ({ handleFileChange: jest.fn() }),
 }));
 
@@ -34,17 +33,21 @@ jest.mock('~/hooks/Files/useSharePointFileHandling', () => ({
   }),
 }));
 
-jest.mock('~/data-provider', () => ({
-  ...jest.requireActual('~/data-provider'),
-  useGetStartupConfig: () => ({ data: {} }),
-}));
-
 jest.mock('~/components/SharePoint', () => ({ SharePointPickerDialog: () => null }));
 
 const file = (file_id: string, filename: string): [string, ExtendedFile] => [
   file_id,
-  { file_id, filename, size: 2048, progress: 1 },
+  {
+    file_id,
+    filename,
+    size: 2048,
+    progress: 1,
+    filepath: `/f/${file_id}`,
+    source: FileSources.local,
+  },
 ];
+const search = [file('s1', 'filings.pdf'), file('s2', 'sizing.xlsx')];
+const context = [file('c1', 'template.docx')];
 
 function Harness({ onRemove, open = true }: { onRemove?: () => void; open?: boolean }) {
   const methods = useForm<AgentForm>();
@@ -53,8 +56,8 @@ function Harness({ onRemove, open = true }: { onRemove?: () => void; open?: bool
       <FilesDialog
         open={open}
         agentId="agent_1"
-        search={[file('s1', 'filings.pdf'), file('s2', 'sizing.xlsx')]}
-        context={[file('c1', 'template.docx')]}
+        search={search}
+        context={context}
         onClose={jest.fn()}
         onRemove={onRemove}
       />
@@ -62,12 +65,26 @@ function Harness({ onRemove, open = true }: { onRemove?: () => void; open?: bool
   );
 }
 
-describe('FilesDialog', () => {
-  beforeEach(() => Object.values(mockDeletes).forEach((mock) => mock.mockClear()));
+const client = () => new QueryClient({ defaultOptions: { queries: { retry: false } } });
+let deleteFiles: jest.SpiedFunction<typeof dataService.deleteFiles>;
 
+beforeEach(() => {
+  deleteFiles = jest.spyOn(dataService, 'deleteFiles');
+  jest.spyOn(dataService, 'getStartupConfig').mockResolvedValue({} as never);
+});
+
+describe('FilesDialog', () => {
   it('removes the marked files of both resources from the footer', async () => {
+    deleteFiles.mockResolvedValue({ message: 'ok', result: {} } as never);
     const user = userEvent.setup();
-    render(<Harness onRemove={jest.fn()} />);
+    const queryClient = client();
+    render(
+      <RecoilRoot>
+        <QueryClientProvider client={queryClient}>
+          <Harness onRemove={jest.fn()} />
+        </QueryClientProvider>
+      </RecoilRoot>,
+    );
 
     expect(screen.getByRole('button', { name: 'com_ui_tools_remove' })).toBeInTheDocument();
     await user.click(screen.getByRole('checkbox', { name: 'filings.pdf' }));
@@ -75,29 +92,56 @@ describe('FilesDialog', () => {
     expect(screen.queryByRole('button', { name: 'com_ui_tools_remove' })).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'com_agents_files_remove:2' }));
 
-    expect(mockDeletes[EToolResources.file_search]).toHaveBeenCalledTimes(1);
-    expect(mockDeletes[EToolResources.file_search].mock.calls[0][0].file.file_id).toBe('s1');
-    expect(mockDeletes[EToolResources.context]).toHaveBeenCalledTimes(1);
-    expect(mockDeletes[EToolResources.context].mock.calls[0][0].file.file_id).toBe('c1');
+    await waitFor(() => expect(deleteFiles).toHaveBeenCalledTimes(2), { timeout: 3000 });
+    const bodies = deleteFiles.mock.calls.map(([body]) => body);
+    expect(bodies).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          agent_id: 'agent_1',
+          tool_resource: EToolResources.file_search,
+          files: [expect.objectContaining({ file_id: 's1' })],
+        }),
+        expect.objectContaining({
+          agent_id: 'agent_1',
+          tool_resource: EToolResources.context,
+          files: [expect.objectContaining({ file_id: 'c1' })],
+        }),
+      ]),
+    );
   });
 
   it('shows a file again when the dialog reopens after its deletion failed', async () => {
+    deleteFiles.mockRejectedValue(new Error('network'));
     const user = userEvent.setup();
-    /** A failed delete has already dropped the file from the dialog's list. */
-    mockDeletes[EToolResources.file_search].mockImplementation(({ file, setFiles }) =>
-      setFiles((current: Map<string, ExtendedFile>) => {
-        const next = new Map(current);
-        next.delete(file.file_id);
-        return next;
-      }),
+    const queryClient = client();
+    const { rerender } = render(
+      <RecoilRoot>
+        <QueryClientProvider client={queryClient}>
+          <Harness />
+        </QueryClientProvider>
+      </RecoilRoot>,
     );
-    const { rerender } = render(<Harness />);
+    /** Past the mount-time resync, as when the user has had the dialog open a moment. */
+    await act(() => new Promise((resolve) => setTimeout(resolve, 800)));
     await user.click(screen.getByRole('checkbox', { name: 'filings.pdf' }));
     await user.click(screen.getByRole('button', { name: 'com_agents_files_remove:1' }));
     expect(screen.queryByRole('checkbox', { name: 'filings.pdf' })).not.toBeInTheDocument();
+    await waitFor(() => expect(deleteFiles).toHaveBeenCalledTimes(1), { timeout: 3000 });
 
-    rerender(<Harness open={false} />);
-    rerender(<Harness />);
+    rerender(
+      <RecoilRoot>
+        <QueryClientProvider client={queryClient}>
+          <Harness open={false} />
+        </QueryClientProvider>
+      </RecoilRoot>,
+    );
+    rerender(
+      <RecoilRoot>
+        <QueryClientProvider client={queryClient}>
+          <Harness />
+        </QueryClientProvider>
+      </RecoilRoot>,
+    );
     expect(screen.getByRole('checkbox', { name: 'filings.pdf' })).toBeInTheDocument();
   });
 });
