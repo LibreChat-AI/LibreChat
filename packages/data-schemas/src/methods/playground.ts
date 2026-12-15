@@ -8,6 +8,7 @@ import type {
 import type { Model } from 'mongoose';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import type { FixedScheduleWrites } from './fixedSchedule';
+import type { ForcedRetention } from './playgroundChange';
 import { activeExpirationFilter } from '~/utils/retention';
 import { startPlaygroundRepair } from './playgroundRepair';
 import { playgroundHistory } from './playgroundHistory';
@@ -26,7 +27,7 @@ export interface PlaygroundMethods {
     change: PlaygroundChange,
     tokenCount: number,
     fence: () => Promise<void>,
-    retain?: () => Promise<Date | undefined>,
+    retain?: ForcedRetention,
     author?: PlaygroundAuthor,
     config?: AppConfig['interfaceConfig'],
   ): Promise<PlaygroundResult>;

@@ -104,19 +104,21 @@ it('keeps unexpected read diagnostics out of the response', () => {
   expect(res.json).toHaveBeenCalledWith({ error: 'Internal server error' });
 });
 
-it('stamps forced retention before staging an insert', async () => {
+it('hands the edit a forced retention stamp with the deadline it staged', async () => {
+  const proposed = new Date();
   deps.lease.acquireResourceLock.mockResolvedValue(true);
   deps.lease.renewResourceLock.mockResolvedValue(true);
   deps.lease.releaseResourceLock.mockResolvedValue(true);
   deps.retentionStore.stampForcedRetention.mockResolvedValue(new Date());
   deps.changePlayground.mockImplementationOnce(async (_scope, _change, _count, _fence, retain) => {
-    await retain();
+    await retain(proposed);
     expect(deps.retentionStore.stampForcedRetention).toHaveBeenCalledWith(
       {
         userId: 'owner',
         interfaceConfig: { playground: true, retentionMode: RetentionMode.EPHEMERAL },
       },
       { conversationId: 'conversation', messageIds: ['target'] },
+      proposed,
     );
     return { messageId: 'manual' };
   });

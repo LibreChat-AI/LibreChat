@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { RetentionMode } from 'librechat-data-provider';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { PlaygroundChange } from 'librechat-data-provider';
+import { createConversationRetention } from './retention';
 import { createPlaygroundMethods } from './playground';
 import { createShareMethods } from './share';
 import { createModels } from '../models';
@@ -44,7 +45,8 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
   it('applies forced retention only to an admitted write and preserves its retry', async () => {
     const input = insert();
     const expiredAt = new Date(Date.now() + 3600000);
-    const retain = jest.fn().mockResolvedValue(expiredAt);
+    await mongoose.models.Conversation.updateOne(scope, { expiredAt });
+    const retain = jest.fn(async (proposed: Date) => proposed);
     const submit = (value: PlaygroundChange) =>
       methods.changePlayground(scope, value, 2, async () => {}, retain);
     expect(await submit(input)).toBeNull();
@@ -63,6 +65,93 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
     });
     expect(await submit(input)).toEqual(result);
     expect(retain).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a chat that predates forced temporary retention', () => {
+    const config = { retentionMode: RetentionMode.EPHEMERAL };
+    const { stampForcedRetention } = createConversationRetention(mongoose);
+    const retain = (proposed: Date) =>
+      stampForcedRetention(
+        { userId: scope.user, interfaceConfig: config },
+        { conversationId: scope.conversationId, messageIds: ['root'] },
+        proposed,
+      );
+    const submit = (fence = async () => {}) =>
+      methods.changePlayground(scope, insert(), 2, fence, retain, undefined, config);
+    const stored = () =>
+      Promise.all([
+        mongoose.models.Conversation.findOne(scope)
+          .select('isTemporary expiredAt +retentionDeadline')
+          .lean<{ isTemporary?: boolean; expiredAt?: Date; retentionDeadline?: Date }>()
+          .orFail(),
+        mongoose.models.Message.findOne({ ...scope, messageId: 'root' })
+          .lean<{ isTemporary?: boolean; expiredAt?: Date }>()
+          .orFail(),
+      ]);
+
+    beforeEach(() => mongoose.models.Message.create({ ...scope, messageId: 'root' }));
+
+    const expectUntouched = async () => {
+      for (const record of await stored()) {
+        expect(record.isTemporary ?? false).toBe(false);
+        expect(record.expiredAt ?? null).toBeNull();
+      }
+      expect((await stored())[0].retentionDeadline).toBeUndefined();
+    };
+
+    it('stays permanent when another edit holds the history', async () => {
+      await mongoose.models.Conversation.updateOne(scope, {
+        playgroundPublication: {
+          operation: randomUUID(),
+          owner: randomUUID(),
+          until: new Date(Date.now() + 30_000),
+          published: false,
+        },
+      });
+      expect(await submit()).toEqual({ code: 'playground_stale' });
+      await expectUntouched();
+    });
+
+    it('stays permanent when the last fence refuses the edit', async () => {
+      const claimed = { ...scope, playgroundPublication: { $ne: null } };
+      const refused = new Error('Lease expired');
+      await expect(
+        submit(async () => {
+          if (await mongoose.models.Conversation.exists(claimed)) throw refused;
+        }),
+      ).rejects.toBe(refused);
+      await expectUntouched();
+    });
+
+    it('becomes temporary with the accepted edit, by one deadline', async () => {
+      const result = await submit();
+      if (!result || !('messageId' in result)) throw new Error('Expected inserted row');
+      const [conversation, root] = await stored();
+      const inserted = await mongoose.models.Message.findOne({
+        ...scope,
+        messageId: result.messageId,
+      }).lean<{ isTemporary?: boolean; expiredAt?: Date }>();
+      expect(conversation.expiredAt).toBeInstanceOf(Date);
+      for (const record of [conversation, root, inserted]) {
+        expect(record).toMatchObject({ isTemporary: true, expiredAt: conversation.expiredAt });
+      }
+    });
+
+    it('refuses an edit staged with a deadline another writer replaced', async () => {
+      const winner = new Date(Date.now() + 60_000);
+      const result = await methods.changePlayground(
+        scope,
+        insert(),
+        2,
+        async () => {},
+        async () => winner,
+        undefined,
+        config,
+      );
+      expect(result).toEqual({ code: 'conversation_busy' });
+      expect(await mongoose.models.Message.countDocuments(scope)).toBe(1);
+      expect((await methods.getPlayground(scope))?.revision).toBeNull();
+    });
   });
 
   it('inserts above sibling regenerations, preserves shared edges and deduplicates retries', async () => {
