@@ -1,8 +1,7 @@
-import { parentPort } from 'node:worker_threads';
 import type { DraftJob } from './draft';
 import { prepareDraft } from './draft';
 
-/** An exception ends the thread, which the pool reports without its text. */
-parentPort?.on('message', (job: DraftJob) => {
-  parentPort?.postMessage(prepareDraft(job));
+/** An exception ends the process, which the checker reports without its text. */
+process.on('message', (job: DraftJob) => {
+  process.send?.(prepareDraft(job));
 });

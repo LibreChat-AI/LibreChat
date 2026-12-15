@@ -133,8 +133,8 @@ const MESSAGES: Readonly<Record<(DraftError | CheckerError)['code'], string>> = 
   edits_failed: 'Read the file again and correct every edit listed here.',
   syntax_error: 'The checker did not recognise this syntax. Correct it and send the change again.',
   busy: 'Too many checks are running. Try again shortly.',
-  check_timeout: 'Checking took too long. Send less content, or split large files.',
-  check_failed: 'Checking needed too much memory. Send less content, or split large files.',
+  check_failed:
+    'Checking took too long or needed too much memory. Send less content, or split large files.',
 };
 
 /** What a writer answers when nothing was saved. `liveVersion` is absent for a new artifact. */
