@@ -2,6 +2,7 @@ import { nanoid } from 'nanoid';
 import type { Model, QueryFilter, Types } from 'mongoose';
 import type {
   ReserveArtifactObject,
+  ArtifactContent,
   PublishArtifactInput,
   CreateArtifactInput,
   LeanArtifactVersion,
@@ -53,7 +54,7 @@ const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(
 interface Draft {
   artifact: LeanArtifact;
   manifest: Manifest;
-  user: Types.ObjectId;
+  user: string | Types.ObjectId;
   label?: string;
   title?: string;
   /** Set when files are carried over from a version other than the live one. */
@@ -121,7 +122,7 @@ export function createExhibitPublishMethods(
    * collected, and then nothing would name the object any more.
    */
   async function upload(
-    objects: Map<Types.ObjectId, { object: ArtifactObject; content: string }>,
+    objects: Map<Types.ObjectId, { object: ArtifactObject; content: ArtifactContent }>,
     leaseUntil: Date,
     uploads: number,
   ): Promise<void> {
@@ -139,7 +140,7 @@ export function createExhibitPublishMethods(
       }
     };
     try {
-      await Promise.all(Array.from({ length: uploads }, work));
+      await Promise.all(Array.from({ length: Math.max(1, uploads) }, work));
     } finally {
       queue.length = 0;
     }
@@ -183,14 +184,20 @@ export function createExhibitPublishMethods(
       }
     }
     if (contents.size > 0) {
-      const objects = new Map<Types.ObjectId, { object: ArtifactObject; content: string }>();
+      const objects = new Map<
+        Types.ObjectId,
+        { object: ArtifactObject; content: ArtifactContent }
+      >();
       const rows = await Promise.all(
         Array.from(contents.values(), async ({ sha256, size, content }) => {
           const _id = new mongoose.Types.ObjectId();
           blobIds.set(sha256, _id);
           const row = { _id, artifactId, sha256, size, checkAt: leaseUntil };
-          if (!reserve || size <= INLINE_CONTENT_MAX_BYTES) {
+          if (typeof content === 'string' && (!reserve || size <= INLINE_CONTENT_MAX_BYTES)) {
             return { ...row, content, state: 'ready' };
+          }
+          if (!reserve) {
+            throw new Error('[exhibit] Binary content needs file storage');
           }
           const object = await reserve(`exhibit-${_id.toString()}`);
           objects.set(_id, { object, content });

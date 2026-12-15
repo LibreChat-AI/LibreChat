@@ -1,3 +1,4 @@
+import type { TArtifactListParams, TArtifactVersionListParams } from './types/exhibits';
 import type { StartupConfigContext } from './config';
 import type { DeadLetterParams } from './types/dead';
 import type * as t from './types';
@@ -682,6 +683,17 @@ export const skillFiles = (id: string) => `${getSkill(id)}/files`;
 
 export const skillFile = (id: string, relativePath: string) =>
   `${skillFiles(id)}/${encodeURIComponent(relativePath)}`;
+
+/* Artifact library */
+export const artifacts = (params: TArtifactListParams = {}) =>
+  `${BASE_URL}/api/artifacts${buildQuery({ ...params })}`;
+export const artifact = (id: string) => `${artifacts()}/${encodeURIComponent(id)}`;
+export const artifactArchive = (id: string) => `${artifact(id)}/archive`;
+export const artifactVersions = (id: string, params: TArtifactVersionListParams = {}) =>
+  `${artifact(id)}/versions${buildQuery({ ...params })}`;
+export const artifactVersion = (id: string, number: number) => `${artifactVersions(id)}/${number}`;
+export const artifactFile = (id: string, number: number, path: string) =>
+  `${artifactVersion(id, number)}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
 
 export const insights = () => `${BASE_URL}/api/insights`;
 export const insightsAccess = () => `${insights()}/access`;

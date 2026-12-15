@@ -75,9 +75,12 @@ export interface ArtifactStorage {
   userId: string;
 }
 
+/** Text, or the bytes of a file that is not valid UTF-8. Only text can be stored in the database. */
+export type ArtifactContent = string | Buffer;
+
 export interface ArtifactObject {
   storage: ArtifactStorage;
-  write: (content: string) => Promise<void>;
+  write: (content: ArtifactContent) => Promise<void>;
 }
 
 /** Picks the place for one object without writing it. Names are never used twice. */
@@ -163,11 +166,11 @@ export type ArtifactResult<T, E = ArtifactFailure> =
 
 export interface ArtifactFileInput {
   path: string;
-  content: string;
+  content: ArtifactContent;
 }
 
 export interface CreateArtifactInput {
-  author: Types.ObjectId;
+  author: string | Types.ObjectId;
   title: string;
   description?: string;
   kind: ArtifactKind;
@@ -177,7 +180,7 @@ export interface CreateArtifactInput {
 
 export interface PublishArtifactInput {
   artifactId: string;
-  user: Types.ObjectId;
+  user: string | Types.ObjectId;
   /** The live version the writer started from. A different live version is a conflict. */
   baseVersion: number;
   /** Version whose files this one starts from; defaults to `baseVersion`. */
@@ -208,8 +211,8 @@ export interface LabelArtifactInput {
 export interface ListArtifactsParams {
   /** Ids the caller may view, from the ACL. */
   accessibleIds: Types.ObjectId[];
-  author?: Types.ObjectId;
-  excludeAuthor?: Types.ObjectId;
+  author?: string | Types.ObjectId;
+  excludeAuthor?: string | Types.ObjectId;
   archived?: boolean;
   limit?: number;
   cursor?: string | null;

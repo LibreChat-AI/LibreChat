@@ -4565,6 +4565,22 @@ describe('issue params', () => {
   });
 });
 
+describe('artifact library overrides', () => {
+  it('switches the library on for one role and keeps every other value', async () => {
+    const base = await AppService({ config: {} });
+    expect(base.exhibits).toMatchObject({ enabled: false, maxFiles: 200, uploadConcurrency: 5 });
+    const merged = mergeConfigOverrides(base, [
+      fakeConfig(
+        {
+          exhibits: { enabled: true, maxFiles: 10, uploadConcurrency: 50, sweep: { batchSize: 1 } },
+        },
+        10,
+      ),
+    ]);
+    expect(merged.exhibits).toEqual({ ...base.exhibits, enabled: true, maxFiles: 10 });
+  });
+});
+
 describe('deployment-only paths in the merge', () => {
   const yamlValue = (path: string) => `yaml:${path}`;
 

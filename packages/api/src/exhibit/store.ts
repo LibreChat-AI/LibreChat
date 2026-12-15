@@ -1,4 +1,4 @@
-import { text } from 'node:stream/consumers';
+import { buffer } from 'node:stream/consumers';
 import { FileSources } from 'librechat-data-provider';
 import type { ReserveArtifactObject, ArtifactStorage, AppConfig } from '@librechat/data-schemas';
 import type { Readable } from 'node:stream';
@@ -48,7 +48,7 @@ export interface ArtifactStore {
     userId: string;
     tenantId?: string;
   }) => ReserveArtifactObject;
-  read: (object: ObjectOwner, config?: AppConfig) => Promise<string>;
+  read: (object: ObjectOwner, config?: AppConfig) => Promise<Buffer>;
   /** Succeeds when the object is already gone. */
   remove: (object: ObjectOwner, config?: AppConfig) => Promise<void>;
 }
@@ -87,7 +87,8 @@ export function createArtifactStore(deps: ArtifactStoreDeps): ArtifactStore {
           ...(storageRegion && { storageRegion }),
         },
         write: async (content) => {
-          const saved = await save({ reservation, buffer: Buffer.from(content, 'utf8') });
+          const bytes = typeof content === 'string' ? Buffer.from(content) : content;
+          const saved = await save({ reservation, buffer: bytes });
           assertSavedSkillBlobMatchesReservation(reservation, saved.filepath);
         },
       };
@@ -112,14 +113,14 @@ export function createArtifactStore(deps: ArtifactStoreDeps): ArtifactStore {
     return url;
   }
 
-  async function read(object: ObjectOwner, config?: AppConfig): Promise<string> {
+  async function read(object: ObjectOwner, config?: AppConfig): Promise<Buffer> {
     const { source } = object.storage;
     const { getDownloadStream } = deps.getStrategyFunctions(source);
     if (!getDownloadStream) {
       throw new Error(`[exhibit] Storage "${source}" cannot be read`);
     }
     const filepath = await readablePath(object.storage);
-    return text(await getDownloadStream(requestOf(object, config), filepath));
+    return buffer(await getDownloadStream(requestOf(object, config), filepath));
   }
 
   async function remove(object: ObjectOwner, config?: AppConfig): Promise<void> {
