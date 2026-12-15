@@ -6,12 +6,7 @@ const {
   DEFAULT_SESSION_EXPIRY,
   DEFAULT_REFRESH_TOKEN_EXPIRY,
 } = require('@librechat/data-schemas');
-const {
-  ErrorTypes,
-  errorsToString,
-  ViolationTypes,
-  SESSION_HINT_COOKIE,
-} = require('librechat-data-provider');
+const { ErrorTypes, errorsToString, SESSION_HINT_COOKIE } = require('librechat-data-provider');
 const {
   math,
   isEnabled,

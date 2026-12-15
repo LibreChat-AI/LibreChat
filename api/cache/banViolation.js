@@ -80,9 +80,9 @@ const banViolation = async (req, res, errorMessage) => {
   );
 
   const expiresAt = Date.now() + duration;
-  await banLogs.set(user_id, { type, violation_count, duration, expiresAt });
+  await banLogs.set(user_id, { type, violation_count, duration, expiresAt }, duration);
   if (banIp) {
-    await banLogs.set(banIp, { type, user_id, violation_count, duration, expiresAt });
+    await banLogs.set(banIp, { type, user_id, violation_count, duration, expiresAt }, duration);
   }
 
   errorMessage.ban = true;

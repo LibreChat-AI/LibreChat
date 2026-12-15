@@ -63,7 +63,12 @@ export function createRequireLdapAuth({ authenticate }: CreateRequireLdapAuthDep
         }
         if (!user) {
           logger.warn('(requireLdapAuth) Error: No user');
-          res.status(info?.message === ErrorTypes.AUTH_BANNED ? 403 : 404).send(info);
+          const banned =
+            info != null &&
+            typeof info === 'object' &&
+            'message' in info &&
+            info.message === ErrorTypes.AUTH_BANNED;
+          res.status(banned ? 403 : 404).send(info);
           return;
         }
         req.user = user;

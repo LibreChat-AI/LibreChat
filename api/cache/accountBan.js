@@ -1,11 +1,11 @@
-const { isEnabled, isActiveBan } = require('@librechat/api');
+const { isEnabled, checkStoredAccountBan } = require('@librechat/api');
 const { ViolationTypes } = require('librechat-data-provider');
 
-async function accountIsBanned(userId) {
-  if (!isEnabled(process.env.BAN_VIOLATIONS)) return false;
-  const { getLogStores } = require('~/cache');
-  const store = getLogStores(ViolationTypes.BAN);
-  return store.opts.ttl > 0 && isActiveBan(await store.get(userId.toString()));
+function accountIsBanned(userId) {
+  return checkStoredAccountBan(userId.toString(), {
+    enabled: isEnabled(process.env.BAN_VIOLATIONS),
+    getBan: (id) => require('~/cache').getLogStores(ViolationTypes.BAN).get(id),
+  });
 }
 
 module.exports = accountIsBanned;

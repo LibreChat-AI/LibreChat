@@ -9,3 +9,10 @@ export function getBanDeadline(record: unknown): number | undefined {
 export function isActiveBan(record: unknown, now: number = Date.now()): boolean {
   return (getBanDeadline(record) ?? 0) > now;
 }
+
+export async function checkStoredAccountBan(
+  id: string,
+  { enabled, getBan }: { enabled: boolean; getBan: (id: string) => Promise<unknown> },
+): Promise<boolean> {
+  return enabled && isActiveBan(await getBan(id));
+}
