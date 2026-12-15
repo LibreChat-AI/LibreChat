@@ -322,8 +322,9 @@ describe('worker lifecycle', () => {
     );
     const controller = new AbortController();
     try {
-      const pending = processor.apply('wait', [edit], patient, controller.signal);
-      const ended = await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      const ended = processor
+        .apply('wait', [edit], patient, controller.signal)
+        .catch((error: Error) => error.name);
       controller.abort();
       await Promise.all(
         [processor.close(), processor.close()].map(async (closing) => {
@@ -332,7 +333,7 @@ describe('worker lifecycle', () => {
           expect(worker.exitCode ?? worker.signalCode).not.toBeNull();
         }),
       );
-      await ended;
+      await expect(ended).resolves.toBe('AbortError');
     } finally {
       startup.mockRestore();
       await processor.close();
