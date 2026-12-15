@@ -212,7 +212,7 @@ export function createSSRFSafeUndiciConnect(
  * approved address; Undici still verifies TLS against the original hostname. */
 export function createSSRFSafeProxyAgent(
   proxy: string,
-  allowedAddresses: string[] | undefined,
+  allowedAddresses: string[] | null | undefined,
   timeouts: DispatcherTimeoutOptions = {},
 ): ProxyAgent {
   const { protocol } = new URL(proxy);
