@@ -1,5 +1,5 @@
 import yaml from 'js-yaml';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -93,7 +93,7 @@ function mockWorkflow(): Workflow {
 
 /** A workflow step's script, run the way the runner runs it, in a scratch checkout. */
 function bash(dir: string, script: string, env: Record<string, string>): string {
-  const result = spawnSync('bash', ['-e', '-c', script], {
+  const result = spawnSync(process.env.LIBRECHAT_TEST_BASH ?? 'bash', ['-e', '-c', script], {
     cwd: dir,
     encoding: 'utf8',
     env: { PATH: process.env.PATH ?? '', ...env },
@@ -132,7 +132,18 @@ function shardTimings(
   writeFileSync(join(dir, 'list.json'), JSON.stringify({ artifacts }));
   if (recorded !== undefined && !existsSync(join(dir, 'timings.zip'))) {
     writeFileSync(join(dir, 'shard-timings.json'), recorded);
-    const zipped = spawnSync('zip', ['-q', 'timings.zip', 'shard-timings.json'], { cwd: dir });
+    const zipped =
+      process.platform === 'win32'
+        ? spawnSync(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-Command',
+              'Compress-Archive -Path shard-timings.json -DestinationPath timings.zip -Force',
+            ],
+            { cwd: dir },
+          )
+        : spawnSync('zip', ['-q', 'timings.zip', 'shard-timings.json'], { cwd: dir });
     expect(zipped.status, String(zipped.stderr)).toBe(0);
     rmSync(join(dir, 'shard-timings.json'));
   }
@@ -154,7 +165,7 @@ function shardTimings(
   writeFileSync(output, '');
   const step = mockWorkflow().jobs.e2e_shards.steps.find((entry) => entry.id === 'timings');
   bash(dir, step?.run ?? 'exit 1', {
-    PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}`,
+    PATH: `${join(dir, 'bin')}${delimiter}${process.env.PATH ?? ''}`,
     REPO: 'fixture/repo',
     RUN: '42',
     LANE: lane,
@@ -163,7 +174,7 @@ function shardTimings(
   });
   const outputs = Object.fromEntries(
     readFileSync(output, 'utf8')
-      .split('\n')
+      .split(/\r?\n/)
       .filter(Boolean)
       .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]),
   );
