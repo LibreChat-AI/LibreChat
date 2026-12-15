@@ -30,8 +30,8 @@ import { createSetupPolicy, readSetupConfig, SetupPolicyError } from './policy';
 import { readCodeBridgeSecret, revokeCodeBridgeWorker } from '../bridge';
 import { createSetupBridge, SetupBridgeError } from './bridge';
 import { createSetupService, SetupError } from './service';
-import { isEnabled } from '~/utils/common';
 import { checkStoredAccountBan } from '~/auth/ban';
+import { isEnabled } from '~/utils/common';
 
 interface SetupRouterDependencies {
   backend: BrowserSetupBackend;
