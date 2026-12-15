@@ -32,6 +32,7 @@ const limits = {
   files: 200,
   versions: 200,
   labelled: 100,
+  uploads: 5,
 };
 const author = new mongoose.Types.ObjectId();
 const userId = author.toString();
@@ -176,7 +177,7 @@ describe('artifact store', () => {
     await expect(firebase.read({ storage })).rejects.toThrow('no address');
   });
 
-  it('uploads at most five files at a time', async () => {
+  it('uploads no more files at a time than the limit', async () => {
     let active = 0;
     let peak = 0;
     const save = disk.saveBuffer.getMockImplementation();
@@ -193,14 +194,14 @@ describe('artifact store', () => {
     }));
     const result = await db.createArtifact(
       { author, title: 'Many', kind: 'html', files, entry: '0.txt' },
-      limits,
+      { ...limits, uploads: 3 },
       store.createReserver({ config, userId }),
     );
     if (save) {
       disk.saveBuffer.mockImplementation(save);
     }
     expect(result.ok).toBe(true);
-    expect(peak).toBe(5);
+    expect(peak).toBe(3);
   });
 });
 
@@ -278,13 +279,43 @@ describe('artifact sweep', () => {
         getRegion: () => undefined,
         logger: { error: errors },
         loadConfig: async () => undefined,
-      })({ exhibits: { sweep: { intervalMs: 60_000, batchSize: 2 } } }),
+      })({ exhibits: { sweep: { intervalMs: 60_000, batchSize: 2, concurrency: 5 } } }),
     );
     servers.forEach(({ stop }) => stop());
     await Promise.all(servers.map(({ runOnce }) => runOnce()));
     expect(await ArtifactBlob.countDocuments()).toBe(0);
     expect(await stored()).toHaveLength(0);
     expect(disk.deleteFile).toHaveBeenCalledTimes(8);
+  });
+
+  it('deletes no more objects at a time than configured', async () => {
+    for (let i = 0; i < 6; i++) {
+      await remove(await create(LARGE + i));
+    }
+    let active = 0;
+    let peak = 0;
+    const erase = disk.deleteFile.getMockImplementation();
+    disk.deleteFile.mockImplementation(async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+    });
+    const { runOnce, stop } = createArtifactSweeper({
+      db,
+      store,
+      runAsSystem,
+      getRegion: () => undefined,
+      logger: { error: errors },
+      loadConfig: async () => undefined,
+    })({ exhibits: { sweep: { intervalMs: 60_000, batchSize: 100, concurrency: 2 } } });
+    stop();
+    await runOnce();
+    if (erase) {
+      disk.deleteFile.mockImplementation(erase);
+    }
+    expect(disk.deleteFile).toHaveBeenCalledTimes(6);
+    expect(peak).toBe(2);
   });
 
   it('loads no configuration and touches no storage when nothing is due', async () => {

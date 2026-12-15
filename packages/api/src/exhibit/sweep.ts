@@ -1,10 +1,9 @@
 import { EXHIBITS_CONFIG_KEY, exhibitsConfigSchema } from 'librechat-data-provider';
 import type { AppConfig, ExhibitMethods, LeanArtifactBlob } from '@librechat/data-schemas';
+import type { TExhibitsConfig } from 'librechat-data-provider';
 import type { ArtifactStore } from './store';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getSafeErrorMetadata } from '~/utils/errors';
-
-const SWEEP_CONCURRENCY = 5;
 
 export interface ArtifactSweepDeps {
   db: Pick<
@@ -47,9 +46,9 @@ export function createArtifactSweeper(
     list: (limit: number) => Promise<T[]>,
     handle: (row: T) => Promise<unknown>,
     what: string,
-    batchSize: number,
+    { batchSize, concurrency }: TExhibitsConfig['sweep'],
   ): Promise<void> {
-    const limit = createConcurrencyLimiter(SWEEP_CONCURRENCY);
+    const limit = createConcurrencyLimiter(concurrency);
     for (;;) {
       const rows = await list(batchSize);
       let failed = 0;
@@ -85,9 +84,8 @@ export function createArtifactSweeper(
   }
 
   return (config) => {
-    const { intervalMs, batchSize } = (
-      config?.[EXHIBITS_CONFIG_KEY] ?? exhibitsConfigSchema.parse({})
-    ).sweep;
+    const settings = (config?.[EXHIBITS_CONFIG_KEY] ?? exhibitsConfigSchema.parse({})).sweep;
+    const { intervalMs } = settings;
     let running = false;
     async function runOnce(): Promise<void> {
       if (running) {
@@ -100,14 +98,14 @@ export function createArtifactSweeper(
             db.listDeletedArtifacts,
             db.finishArtifactDeletion,
             'Artifact deletion',
-            batchSize,
+            settings,
           );
           const region = deps.getRegion();
           await drain(
             (limit) => db.listDueArtifactBlobs(limit, region),
             collect,
             'Content cleanup',
-            batchSize,
+            settings,
           );
         });
       } catch (error) {

@@ -36,8 +36,6 @@ export const WRITER_LIMIT_MS: number = 30 * 60 * 1000;
 /** Delay before content of a dropped version is examined, so the drop itself has finished. */
 export const BLOB_RECHECK_MS: number = 10 * 60 * 1000;
 
-/** Files of one publish that are uploaded at the same time. */
-const UPLOAD_CONCURRENCY = 5;
 const LEASE_ATTEMPTS = 3;
 const LEASE_RETRY_MS = 50;
 
@@ -117,6 +115,7 @@ export function createExhibitPublishMethods(
   async function upload(
     objects: Map<Types.ObjectId, { object: ArtifactObject; content: string }>,
     leaseUntil: Date,
+    uploads: number,
   ): Promise<void> {
     if (objects.size === 0) {
       return;
@@ -132,7 +131,7 @@ export function createExhibitPublishMethods(
       }
     };
     try {
-      await Promise.all(Array.from({ length: UPLOAD_CONCURRENCY }, work));
+      await Promise.all(Array.from({ length: uploads }, work));
     } finally {
       queue.length = 0;
     }
@@ -151,6 +150,7 @@ export function createExhibitPublishMethods(
     artifact: LeanArtifact,
     files: AddedFile[],
     leaseUntil: Date,
+    uploads: number,
     reserve?: ReserveArtifactObject,
   ): Promise<IArtifactFile[]> {
     if (files.length === 0) {
@@ -190,7 +190,7 @@ export function createExhibitPublishMethods(
         }),
       );
       await ArtifactBlob.insertMany(rows);
-      await upload(objects, leaseUntil);
+      await upload(objects, leaseUntil, uploads);
     }
     return files.map(({ path, size, sha256 }) => {
       const blobId = blobIds.get(sha256);
@@ -347,7 +347,13 @@ export function createExhibitPublishMethods(
     if (!(await leaseRestored(draft, leaseUntil))) {
       return { ok: false, error: { code: 'version_not_found' } };
     }
-    const stored = await storeFiles(artifact, manifest.added, leaseUntil, draft.reserve);
+    const stored = await storeFiles(
+      artifact,
+      manifest.added,
+      leaseUntil,
+      limits.uploads,
+      draft.reserve,
+    );
     if (Date.now() - startedAt > WRITER_LIMIT_MS) {
       throw new Error('[exhibit] Publish took too long to complete safely');
     }

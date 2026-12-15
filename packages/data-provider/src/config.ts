@@ -6166,9 +6166,11 @@ export const exhibitsConfigSchema = z
         intervalMs: z.number().int().min(1_000).max(2_147_483_647).default(300_000),
         /** Rows read at a time; a pass continues until nothing is due. */
         batchSize: z.number().int().min(1).max(1_000).default(100),
+        /** Rows handled at the same time, which bounds parallel deletions in file storage. */
+        concurrency: z.number().int().min(1).max(100).default(5),
       })
       .strict()
-      .default({ intervalMs: 300_000, batchSize: 100 }),
+      .default({ intervalMs: 300_000, batchSize: 100, concurrency: 5 }),
   })
   .strict();
 

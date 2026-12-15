@@ -129,6 +129,8 @@ export interface ArtifactLimits {
   versions: number;
   /** Labelled versions per artifact. */
   labelled: number;
+  /** Files of one publish that are uploaded to file storage at the same time, at least 1. */
+  uploads: number;
 }
 
 export type ArtifactInputCode =

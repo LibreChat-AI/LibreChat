@@ -26,6 +26,7 @@ const limits: ArtifactLimits = {
   files: 200,
   versions: 200,
   labelled: 100,
+  uploads: 5,
 };
 const large = (fill: string): string => fill.repeat(INLINE_CONTENT_MAX_BYTES + 1);
 
