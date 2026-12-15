@@ -5,12 +5,6 @@ import type { TFile, TAttachmentMetadata } from 'librechat-data-provider';
 import type { Element, ElementContent } from 'hast';
 import type { MediaSources } from '../../react/parts/media';
 import {
-  markImagePainted,
-  cacheImageDimensions,
-  parseImageDimensions,
-  getCachedImageDimensions,
-} from '../../core/dimensions';
-import {
   ConversationFilesContext,
   ProtectedImageContext,
   useMediaBase,
@@ -18,6 +12,12 @@ import {
   useProtectedImage,
   getProtectedImagePath,
 } from '../../react/parts/media';
+import {
+  markImagePainted,
+  cacheImageDimensions,
+  parseImageDimensions,
+  getCachedImageDimensions,
+} from '../../core/dimensions';
 import {
   resolveInlineMedia,
   resolveSandboxLink,
