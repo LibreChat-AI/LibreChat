@@ -212,7 +212,7 @@ function mountBridge(
     onTeardown?: () => void;
     userId?: string;
     withoutApproval?: boolean;
-    withoutProof?: boolean;
+    withholdPostApprovalProof?: boolean;
   } = {},
 ) {
   const iframe = document.createElement('iframe');
@@ -220,8 +220,10 @@ function mountBridge(
   document.body.appendChild(iframe);
   const sandbox = iframe.contentWindow!;
   Object.defineProperty(iframe, 'contentWindow', { value: sandbox });
+  let proofs = 0;
   jest.spyOn(sandbox, 'postMessage').mockImplementation((data) => {
-    if (data?.method !== 'ui/notifications/sandbox-check-view' || callbacks.withoutProof) return;
+    if (data?.method !== 'ui/notifications/sandbox-check-view') return;
+    if (callbacks.withholdPostApprovalProof && ++proofs > 1) return;
     queueMicrotask(() => {
       window.dispatchEvent(
         new MessageEvent('message', {
@@ -1341,10 +1343,11 @@ describe('useAppBridge', () => {
     });
 
     it('does not dispatch an approved action without a fresh proof from its View', async () => {
-      const { view } = mountBridge(makeResource(), client, { withoutProof: true });
+      const { view } = mountBridge(makeResource(), client, { withholdPostApprovalProof: true });
       await flush();
       const request = latest().oncalltool?.({ name: 'next', arguments: {} }, requestExtra());
       await expect(request).resolves.toEqual({ content: [], isError: true });
+      expect(mockApproveAction).toHaveBeenCalledTimes(1);
       expect(mockCallTool).not.toHaveBeenCalled();
       view.unmount();
     });

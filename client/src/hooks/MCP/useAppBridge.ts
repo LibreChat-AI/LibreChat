@@ -162,7 +162,7 @@ export type UseAppBridgeParams = {
   active?: boolean;
   onLoaded?: () => void;
   onTeardown?: () => void;
-  onFailed?: () => void;
+  onFailed?: (terminal?: boolean) => void;
 };
 
 /** Maps the MCP Apps standard host style tokens onto LibreChat's theme CSS variables. Apps keep
@@ -412,7 +412,7 @@ export function useAppBridge({
         if (cancelled) return;
         dispose();
         if (failed) {
-          onFailedRef.current?.();
+          onFailedRef.current?.(true);
         } else {
           onTeardownRef.current?.();
         }
