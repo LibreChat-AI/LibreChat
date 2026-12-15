@@ -36,4 +36,21 @@ describe('ReportDialog', () => {
 
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
+
+  it('submits the version viewed when opened even if a newer version arrives before send', async () => {
+    mockMutate.mockClear();
+    const user = userEvent.setup();
+    const onOpenChange = jest.fn();
+    const { rerender } = render(
+      <ReportDialog id="l1" versionId="v1" open onOpenChange={onOpenChange} />,
+    );
+    await user.click(screen.getByRole('button', { name: 'choose' }));
+    rerender(<ReportDialog id="l1" versionId="v2" open onOpenChange={onOpenChange} />);
+    await user.click(screen.getByRole('button', { name: 'com_marketplace_report_send' }));
+
+    expect(mockMutate).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'l1', versionId: 'v1' }),
+      expect.any(Object),
+    );
+  });
 });

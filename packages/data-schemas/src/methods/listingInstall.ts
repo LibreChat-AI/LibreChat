@@ -529,11 +529,15 @@ export function createListingInstallMethods(
     limit: number;
   }): Promise<InstallRow[]> {
     const after = params.after ? toId(params.after) : null;
-    return Install()
-      .find({ listingId: params.listingId, ...(after && { _id: { $gt: after } }) })
-      .sort({ _id: 1 })
-      .limit(params.limit)
-      .lean<InstallRow[]>();
+    return (
+      Install()
+        .find({ listingId: params.listingId, ...(after && { _id: { $gt: after } }) })
+        /** Cursor scan drives takedown completion: a lagging secondary could skip a fresh install. */
+        .read('primary')
+        .sort({ _id: 1 })
+        .limit(params.limit)
+        .lean<InstallRow[]>()
+    );
   }
 
   async function disableListingCopies(params: {
@@ -553,6 +557,8 @@ export function createListingInstallMethods(
         { 'marketplace.listingId': params.listingId, ...(after && { _id: { $gt: after } }) },
         { _id: 1 },
       )
+      /** Cursor scan drives copy disabling: a lagging secondary could miss a newly created copy. */
+      .read('primary')
       .sort({ _id: 1 })
       .limit(params.limit)
       .lean<Array<{ _id: Types.ObjectId }>>();

@@ -47,6 +47,8 @@ export interface IListing {
   publishedAt?: Date;
   removedAt?: Date;
   removedReason?: string;
+  /** Permanently withdrawn when the owning account was erased; never restorable or relistable. */
+  erased?: boolean;
   /** Who unlisted the listing, and whether they did it as a moderator (only a moderator can relist it then). */
   unlistedBy?: Types.ObjectId;
   unlistedByModerator?: boolean;

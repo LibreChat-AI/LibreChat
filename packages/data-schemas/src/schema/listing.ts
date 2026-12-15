@@ -62,6 +62,7 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
     publishedAt: { type: Date },
     removedAt: { type: Date },
     removedReason: { type: String, maxlength: 1024 },
+    erased: { type: Boolean },
     unlistedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     unlistedByModerator: { type: Boolean },
     tenantId: { type: String, index: true },

@@ -122,7 +122,7 @@ export const useReviewDecisionMutation = (options?: Options<{ ok: true }, Review
 };
 
 export type ListingAction =
-  | { id: string; action: 'promote' }
+  | { id: string; action: 'promote'; versionId?: string }
   | { id: string; action: 'demote' }
   | { id: string; action: 'unlist' }
   | { id: string; action: 'relist' }
@@ -135,7 +135,10 @@ export const useListingActionMutation = (options?: Options<{ ok: true }, Listing
   return useMutation<{ ok: true }, unknown, ListingAction>(
     (vars) => {
       if (vars.action === 'promote') {
-        return dataService.promoteListing(vars.id);
+        return dataService.promoteListing(
+          vars.id,
+          vars.versionId ? { versionId: vars.versionId } : undefined,
+        );
       }
       if (vars.action === 'demote') {
         return dataService.demoteListing(vars.id);

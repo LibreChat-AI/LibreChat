@@ -105,12 +105,54 @@ export const LANDING_GRACE_MS = 60_000;
 
 /** Default for `marketplace.moderation.settleAttempts`: write-and-check rounds settling a listing's state. */
 export const SETTLE_ATTEMPTS = 5;
+/** Lost compare-and-set rounds a report recount retries before settling for its last read. */
+const REPORT_RECOUNT_ATTEMPTS = 5;
 const PUBLISHABLE_STATES: IListing['state'][] = ['draft', 'pending', 'rejected', 'published'];
 /** Why an erased account's listings are removed; the detail read and relist treat it as any removal. */
 const ERASED_REASON = 'account_erased';
 const SLUG_ATTEMPTS = 50;
 /** Tries with a random suffix once the numbered slugs are exhausted. */
 const SLUG_RANDOM_ATTEMPTS = 5;
+
+/**
+ * Reconciles `stats.reports` on one listing to its open reports on the primary using a
+ * compare-and-set loop, so overlapping report, dismissal and erasure recounts cannot overwrite a
+ * newer total with a stale one.
+ */
+export async function syncReportCount(
+  mongoose: typeof import('mongoose'),
+  listingId: Id,
+): Promise<number> {
+  const Report = mongoose.models.ListingReport as Model<IListingReportDocument> | undefined;
+  const Listing = mongoose.models.Listing as Model<IListingDocument> | undefined;
+  const id = Types.ObjectId.isValid(listingId) ? new Types.ObjectId(listingId.toString()) : null;
+  if (!id || !Report || !Listing) {
+    return 0;
+  }
+  let count = 0;
+  for (let attempt = 0; attempt < REPORT_RECOUNT_ATTEMPTS; attempt++) {
+    /** Read stored total before counting so the count is never older than the CAS predicate. */
+    const listing = await Listing.findOne({ _id: id }, { stats: 1 })
+      .read('primary')
+      .lean<Pick<IListing, 'stats'>>();
+    count = await Report.countDocuments({ listingId: id, state: 'open' }).read('primary');
+    const known = listing?.stats?.reports ?? 0;
+    if (!listing || count === known) {
+      return count;
+    }
+    const result = await Listing.updateOne(
+      { _id: id, 'stats.reports': known === 0 ? { $in: [0, null] } : known },
+      { $set: { 'stats.reports': count } },
+      /** A recount is not an edit by the owner, so it must not move their "mine" order. */
+      { timestamps: false },
+    );
+    /** Always re-read and recount after a write so an overlapping write with the same prior count is caught. */
+    if (result.modifiedCount > 0 && attempt === REPORT_RECOUNT_ATTEMPTS - 1) {
+      return count;
+    }
+  }
+  return count;
+}
 
 /** `primary` reads from the primary, for a read that gates a write and must not see a lagging secondary. */
 export interface ReadOptions {
@@ -440,12 +482,19 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       return { ok: false, code: 'version_not_pending' };
     }
     const listingId = new Types.ObjectId(params.listingId.toString());
-    const listing = await Listing.findOne({ _id: listingId, state: { $ne: 'removed' } })
+    const listing = await Listing.findOne({
+      _id: listingId,
+      state: { $ne: 'removed' },
+      erased: { $ne: true },
+    })
       .read('primary')
-      .select('_id')
-      .lean();
+      .select('_id promoted')
+      .lean<{ _id: Types.ObjectId; promoted?: boolean }>();
     if (!listing) {
       return { ok: false, code: 'listing_unavailable' };
+    }
+    if (params.baseline !== undefined && listing.promoted === true) {
+      return { ok: false, code: 'baseline_changed' };
     }
     const now = new Date();
     const approved = await ListingVersion.findOneAndUpdate(
@@ -542,9 +591,12 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     const older = {
       $or: [{ latestVersion: { $exists: false } }, { latestVersion: { $lt: version.version } }],
     };
-    const bound = params.baseline === undefined ? {} : { latestVersionId: params.baseline ?? null };
+    const bound =
+      params.baseline === undefined
+        ? {}
+        : { latestVersionId: params.baseline ?? null, promoted: { $ne: true } };
     /** A rejection of this stalled approval fences the listing first, so this write cannot land it. */
-    const unfenced = { landingFence: { $ne: version._id } };
+    const unfenced = { landingFence: { $ne: version._id }, erased: { $ne: true } };
     const publishable = { state: { $in: PUBLISHABLE_STATES }, ...older, ...bound, ...unfenced };
     /** The first publication takes its stamp in the same write that publishes, so no reader sees a published listing without one. */
     const first = await Listing.updateOne(
@@ -583,15 +635,25 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     if (!moved) {
       const row = await Listing.findById(listingId)
         .read('primary')
-        .select('state latestVersionId latestVersion')
-        .lean<{ state?: string; latestVersionId?: Types.ObjectId; latestVersion?: number }>();
+        .select('state latestVersionId latestVersion promoted erased')
+        .lean<{
+          state?: string;
+          latestVersionId?: Types.ObjectId;
+          latestVersion?: number;
+          promoted?: boolean;
+          erased?: boolean;
+        }>();
       /**
-       * Another approval moved the listing after the caller compared against its baseline: the
-       * caller compares again against the new one.
+       * Another approval moved the listing, or a moderator promoted it, after the caller compared
+       * against its baseline: the caller compares again or leaves the version for review.
        */
       if (
         params.baseline !== undefined &&
-        String(row?.latestVersionId ?? '') !== String(params.baseline ?? '')
+        row != null &&
+        row.state !== 'removed' &&
+        row.erased !== true &&
+        (String(row.latestVersionId ?? '') !== String(params.baseline ?? '') ||
+          row.promoted === true)
       ) {
         await release();
         return { ok: false, code: 'baseline_changed' };
@@ -600,7 +662,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
        * Not moved and not already past this version: the listing left every state an approval
        * lands in (a takedown removed it) between the check above and the write.
        */
-      if (!row || (row.latestVersion ?? 0) < version.version) {
+      if (!row || row.erased === true || (row.latestVersion ?? 0) < version.version) {
         await release();
         return { ok: false, code: 'listing_unavailable' };
       }
@@ -720,9 +782,9 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
   }
 
   /**
-   * Account erasure: the user's listings are removed (served to no one, refused by relist) and the
-   * reports the user filed are deleted, with the counts of the listings they touched recounted.
-   * Installed copies keep working.
+   * Account erasure: every owned listing is marked permanently erased (never restorable or
+   * relistable), non-removed ones are moved to `removed`, and reports the user filed are deleted
+   * with the affected listings recounted. Installed copies keep working.
    */
   async function eraseOwnerListings(userId: Id): Promise<number> {
     if (!Types.ObjectId.isValid(userId) || !mongoose.models.Listing) {
@@ -730,7 +792,12 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     }
     const Listing = mongoose.models.Listing as Model<IListingDocument>;
     const user = new Types.ObjectId(userId.toString());
-    const result = await Listing.updateMany(
+    /** Mark every owned listing erased first, including ones already removed by a takedown. */
+    const marked = await Listing.updateMany(
+      { ownerId: user, erased: { $ne: true } },
+      { $set: { erased: true } },
+    );
+    const removed = await Listing.updateMany(
       { ownerId: user, state: { $ne: 'removed' } },
       {
         $set: {
@@ -738,20 +805,20 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
           removedAt: new Date(),
           removedReason: ERASED_REASON,
           promoted: false,
+          erased: true,
         },
         $unset: { promotedRank: '' },
       },
     );
     const Report = mongoose.models.ListingReport as Model<IListingReportDocument> | undefined;
     if (Report) {
-      const reported = await Report.distinct('listingId', { reporterId: user });
+      const reported = await Report.distinct('listingId', { reporterId: user }).read('primary');
       await Report.deleteMany({ reporterId: user });
       for (const listingId of reported) {
-        const open = await Report.countDocuments({ listingId, state: 'open' }).read('primary');
-        await Listing.updateOne({ _id: listingId }, { $set: { 'stats.reports': open } });
+        await syncReportCount(mongoose, listingId);
       }
     }
-    return result.modifiedCount;
+    return Math.max(marked.modifiedCount, removed.modifiedCount);
   }
 
   /** Stores each text once per tenant by its hash; an existing blob is left as it is. */

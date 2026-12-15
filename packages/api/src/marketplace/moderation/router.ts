@@ -593,9 +593,17 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         {
           action: 'marketplace.promote',
           target: target(id),
-          metadata: { rank: parsed.data.rank ?? 0 },
+          metadata: {
+            rank: parsed.data.rank ?? 0,
+            ...(parsed.data.versionId !== undefined && { versionId: parsed.data.versionId }),
+          },
         },
-        () => deps.db.setListingPromotion(id, { promoted: true, rank: parsed.data.rank ?? 0 }),
+        () =>
+          deps.db.setListingPromotion(id, {
+            promoted: true,
+            rank: parsed.data.rank ?? 0,
+            ...(parsed.data.versionId !== undefined && { versionId: parsed.data.versionId }),
+          }),
       );
       return done ? res.json({ ok: true }) : undefined;
     }),
@@ -642,6 +650,7 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         reporterId: user?.id as string,
         reason: parsed.data.reason,
         note: parsed.data.note,
+        ...(parsed.data.versionId !== undefined && { versionId: parsed.data.versionId }),
       });
       if (!result.ok) {
         return sendFailure(res, STATE_CODE[result.code]);

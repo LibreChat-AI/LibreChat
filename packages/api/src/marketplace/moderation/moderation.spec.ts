@@ -325,3 +325,49 @@ describe('unlist and relist', () => {
     await setPublish(false);
   });
 });
+
+describe('version-bound promote and report', () => {
+  it('forwards versionId on promote and report and rejects mismatched versions', async () => {
+    const { listingId, versionId: v1 } = await pendingListing(AUTHOR);
+    await request(app()).post(`/api/marketplace/versions/${v1}/approve`).expect(200);
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      mongoose.models.Listing.updateOne({ _id: listingId }, { $set: { visibility: 'tenant' } }),
+    );
+    const v2 = await tenantStorage.run({ tenantId: TENANT }, async () => {
+      const created = await mongoose.models.ListingVersion.create({
+        listingId: new Types.ObjectId(listingId),
+        version: 2,
+        kind: 'prompt',
+        payload: { name: 'notes v2' },
+        payloadHash: 'h2',
+        card,
+        review: { state: 'pending', selfApproved: false },
+        scan: { blocked: false, warnings: [], scannerVersion: 1 },
+      });
+      return created._id.toString();
+    });
+    await request(app()).post(`/api/marketplace/versions/${v2}/approve`).expect(200);
+
+    await request(app())
+      .post(`/api/marketplace/listings/${listingId}/promote`)
+      .send({ versionId: v1 })
+      .expect(409);
+    await request(app())
+      .post(`/api/marketplace/listings/${listingId}/promote`)
+      .send({ versionId: v2 })
+      .expect(200);
+
+    caller = new Types.ObjectId();
+    moderator = false;
+    await request(app())
+      .post(`/api/marketplace/listings/${listingId}/report`)
+      .send({ reason: 'broken', versionId: v1 })
+      .expect(200);
+    caller = MODERATOR;
+    moderator = true;
+    const reports = await request(app())
+      .get(`/api/marketplace/listings/${listingId}/reports`)
+      .expect(200);
+    expect(reports.body.items[0]?.versionId).toBe(v1);
+  });
+});

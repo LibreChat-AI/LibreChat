@@ -59,6 +59,64 @@ describe('listing reports', () => {
     });
   });
 
+  it('binds a report to the viewed approved version and refuses unapproved or foreign ones', async () => {
+    await inTenant('t-report-version', async () => {
+      const listing = await createPublished();
+      const other = await createPublished();
+      const makeVersion = (
+        listingId: Types.ObjectId,
+        version: number,
+        state: 'approved' | 'pending',
+      ) =>
+        mongoose.models.ListingVersion.create({
+          listingId,
+          version,
+          kind: 'skill',
+          card: { name: 'Changelog helper', summary: '', category: '', tags: [] },
+          payload: { version },
+          payloadHash: `hash-${listingId.toString()}-${version}`,
+          review: { state, selfApproved: false },
+        });
+      const v1 = await makeVersion(listing._id, 1, 'approved');
+      const v2 = await makeVersion(listing._id, 2, 'approved');
+      const pending = await makeVersion(listing._id, 3, 'pending');
+      const foreign = await makeVersion(other._id, 1, 'approved');
+      await mongoose.models.Listing.updateOne(
+        { _id: listing._id },
+        { $set: { latestVersionId: v2._id, latestVersion: 2 } },
+      );
+
+      const reporter = new Types.ObjectId();
+      expect(
+        await moderation.reportListing({
+          listingId: listing._id,
+          reporterId: reporter,
+          reason: 'broken',
+          versionId: v1._id,
+        }),
+      ).toEqual({ ok: true, value: { created: true } });
+      const rows = await moderation.listListingReports({ listingId: listing._id, limit: 10 });
+      expect(rows.items[0]?.versionId).toBe(v1._id.toString());
+
+      expect(
+        await moderation.reportListing({
+          listingId: listing._id,
+          reporterId: reporter,
+          reason: 'broken',
+          versionId: pending._id,
+        }),
+      ).toEqual({ ok: false, code: 'invalid_state' });
+      expect(
+        await moderation.reportListing({
+          listingId: listing._id,
+          reporterId: reporter,
+          reason: 'broken',
+          versionId: foreign._id,
+        }),
+      ).toEqual({ ok: false, code: 'invalid_state' });
+    });
+  });
+
   it('cannot report or take down a listing of another tenant', async () => {
     const listing = await inTenant('t1', createPublished);
     await inTenant('t2', async () => {
@@ -102,6 +160,32 @@ describe('promotion', () => {
         ok: true,
         value: undefined,
       });
+    });
+  });
+
+  it('promotes only when the supplied version matches the current latest version', async () => {
+    await inTenant('t-promote-version', async () => {
+      const listing = await createPublished();
+      const v1 = new Types.ObjectId();
+      const v2 = new Types.ObjectId();
+      await mongoose.models.Listing.updateOne(
+        { _id: listing._id },
+        { $set: { latestVersionId: v2, latestVersion: 2 } },
+      );
+      expect(
+        await moderation.setListingPromotion(listing._id, {
+          promoted: true,
+          rank: 1,
+          versionId: v1,
+        }),
+      ).toEqual({ ok: false, code: 'invalid_state' });
+      expect(
+        await moderation.setListingPromotion(listing._id, {
+          promoted: true,
+          rank: 1,
+          versionId: v2,
+        }),
+      ).toEqual({ ok: true, value: undefined });
     });
   });
 });
@@ -178,6 +262,52 @@ describe('reported listings', () => {
       expect(await count()).toBe(1);
     });
   });
+
+  it('keeps a report written between dismissal count and write visible in the reported queue', async () => {
+    await inTenant('t-dismiss-race', async () => {
+      const listing = await createPublished();
+      const firstReporter = new Types.ObjectId();
+      const secondReporter = new Types.ObjectId();
+      await moderation.reportListing({
+        listingId: listing._id,
+        reporterId: firstReporter,
+        reason: 'broken',
+      });
+
+      const Listing = mongoose.models.Listing;
+      const originalUpdate = Listing.updateOne.bind(Listing);
+      let interleaved = false;
+      const spy = jest.spyOn(Listing, 'updateOne').mockImplementation(((...args: unknown[]) => {
+        if (!interleaved) {
+          interleaved = true;
+          return moderation
+            .reportListing({
+              listingId: listing._id,
+              reporterId: secondReporter,
+              reason: 'malicious',
+              note: 'arrived mid-dismissal',
+            })
+            .then(() => (originalUpdate as (...params: unknown[]) => Promise<unknown>)(...args));
+        }
+        return (originalUpdate as (...params: unknown[]) => Promise<unknown>)(...args);
+      }) as never);
+      try {
+        expect(await moderation.dismissListingReports(listing._id)).toEqual({
+          ok: true,
+          value: undefined,
+        });
+      } finally {
+        spy.mockRestore();
+      }
+
+      const queued = await moderation.listReportedListings({ limit: 10 });
+      expect(queued.items.map((item) => [item.id, item.reports])).toEqual([
+        [listing._id.toString(), 1],
+      ]);
+      const open = await moderation.listListingReports({ listingId: listing._id, limit: 10 });
+      expect(open.items.map((row) => row.note)).toEqual(['arrived mid-dismissal']);
+    });
+  });
 });
 
 describe('listing and restoring', () => {
@@ -235,34 +365,131 @@ describe('listing and restoring', () => {
     });
   });
 
-  it('keeps the listing removed when a takedown is queued again during a restore', async () => {
+  it('keeps copies disabled and listing removed when a second takedown requeues and finishes before restore claims', async () => {
     await inTenant('t-restore-race', async () => {
       const listing = await createPublished();
+      const installer = new Types.ObjectId();
+      const versionId = new Types.ObjectId();
+      const copy = await mongoose.models.Skill.create({
+        name: `skill-${new Types.ObjectId().toString().slice(-6)}`,
+        description: 'Installed copy',
+        author: installer,
+        authorName: 'Installer',
+        source: 'marketplace',
+        marketplace: { listingId: listing._id, disabled: true },
+      });
+      const installRow = await mongoose.models.Install.create({
+        userId: installer,
+        listingId: listing._id,
+        versionId,
+        targetType: 'skill',
+        targetId: copy._id,
+        state: 'disabled',
+        idempotencyKey: 'restore-race-key',
+      });
       await moderation.takedownListing({
         listingId: listing._id,
-        reason: 'spam',
-        disableCopies: false,
+        reason: 'first',
+        disableCopies: true,
       });
-      await mongoose.models.ListingJob.updateOne(
+      await mongoose.models.ListingJob.collection.updateOne(
         { listingId: listing._id },
-        { $set: { state: 'done' } },
+        { $set: { state: 'done', updatedAt: new Date(Date.now() - 10_000) } },
       );
-      const install = mongoose.models.Install;
-      const original = install.updateMany.bind(install);
-      const spy = jest.spyOn(install, 'updateMany').mockImplementationOnce(((
-        ...args: unknown[]
-      ) => {
-        void args;
-        return mongoose.models.ListingJob.updateOne(
-          { listingId: listing._id },
-          { $set: { state: 'pending' } },
-        ).then(() => original({ _id: null }, {}));
-      }) as never);
+
+      const Job = mongoose.models.ListingJob;
+      const originalDelete = Job.deleteMany.bind(Job);
+      const spy = jest.spyOn(Job, 'deleteMany').mockImplementationOnce(((...args: unknown[]) =>
+        moderation
+          .takedownListing({
+            listingId: listing._id,
+            reason: 'second',
+            disableCopies: true,
+          })
+          .then(async () => {
+            const claimed = await runAsSystem(() =>
+              moderation.claimListingJob('worker-race', 60_000),
+            );
+            expect(claimed).not.toBeNull();
+            await moderation.finishListingJob({ jobId: claimed!.id, owner: 'worker-race' });
+          })
+          .then(() =>
+            (originalDelete as (...params: unknown[]) => Promise<unknown>)(...args),
+          )) as never);
       const result = await moderation.restoreListing(listing._id);
       spy.mockRestore();
+
       expect(result).toEqual({ ok: false, code: 'invalid_state' });
       expect(await stateOf(listing._id)).toBe('removed');
       expect(await mongoose.models.ListingJob.countDocuments({ listingId: listing._id })).toBe(1);
+      const storedCopy = await mongoose.models.Skill.findById(copy._id).lean<{
+        marketplace?: { disabled?: boolean };
+      }>();
+      const storedInstall = await mongoose.models.Install.findById(installRow._id).lean<{
+        state: string;
+      }>();
+      expect(storedCopy?.marketplace?.disabled).toBe(true);
+      expect(storedInstall?.state).toBe('disabled');
+    });
+  });
+
+  it('refuses restore and relist on erased listings, including ones already removed by a takedown', async () => {
+    await inTenant('t-erased-restore', async () => {
+      const listings = createListingMethods(mongoose);
+      const owner = new Types.ObjectId();
+      const staff = { userId: new Types.ObjectId(), moderator: true };
+      const make = (state: 'published' | 'unlisted') =>
+        mongoose.models.Listing.create({
+          kind: 'skill',
+          slug: `erased-${new Types.ObjectId().toString()}`,
+          ownerId: owner,
+          state,
+          visibility: 'tenant',
+          latestVersionId: new Types.ObjectId(),
+          card: { name: 'Erased helper', summary: '', category: '', tags: [] },
+        });
+      const live = await make('published');
+      const takenDown = await make('published');
+      const unlisted = await make('unlisted');
+
+      await moderation.takedownListing({
+        listingId: takenDown._id,
+        reason: 'prior takedown',
+        disableCopies: false,
+      });
+      await mongoose.models.ListingJob.updateOne(
+        { listingId: takenDown._id },
+        { $set: { state: 'done' } },
+      );
+
+      await listings.eraseOwnerListings(owner);
+
+      expect(await moderation.restoreListing(live._id)).toEqual({
+        ok: false,
+        code: 'invalid_state',
+      });
+      expect(await moderation.restoreListing(takenDown._id)).toEqual({
+        ok: false,
+        code: 'invalid_state',
+      });
+      expect(await stateOf(live._id)).toBe('removed');
+      expect(await stateOf(takenDown._id)).toBe('removed');
+
+      /** Even if an erased listing were in `unlisted`, relist refuses it for both owner and moderator. */
+      await mongoose.models.Listing.updateOne(
+        { _id: unlisted._id },
+        { $set: { state: 'unlisted' } },
+      );
+      expect(
+        await moderation.setListingListed(unlisted._id, true, { userId: owner, moderator: false }),
+      ).toEqual({
+        ok: false,
+        code: 'invalid_state',
+      });
+      expect(await moderation.setListingListed(unlisted._id, true, staff)).toEqual({
+        ok: false,
+        code: 'invalid_state',
+      });
     });
   });
 });

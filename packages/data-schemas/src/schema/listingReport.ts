@@ -20,5 +20,7 @@ tenantIndex(listingReportSchema, { tenantId: 1, listingId: 1, reporterId: 1 }, {
 tenantIndex(listingReportSchema, { tenantId: 1, state: 1, createdAt: 1 });
 /** One listing's open reports, newest first, for the moderators' reported list. */
 tenantIndex(listingReportSchema, { tenantId: 1, listingId: 1, state: 1, updatedAt: -1, _id: -1 });
+/** Account erasure looks up and removes one user's reports; leading with `reporterId` serves both scoped and single-tenant queries. */
+listingReportSchema.index({ reporterId: 1, tenantId: 1, listingId: 1 });
 
 export default listingReportSchema;

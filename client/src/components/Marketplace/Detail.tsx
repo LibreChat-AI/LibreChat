@@ -228,6 +228,7 @@ function Body({ detail }: { detail: TListingDetail }) {
                 name={listing.card.name}
                 slug={listing.slug}
                 state={listing.state}
+                versionId={version?.id}
                 promoted={listing.promoted}
                 visibility={listing.visibility}
                 moderator={moderator}
@@ -324,6 +325,7 @@ function Body({ detail }: { detail: TListingDetail }) {
       <ReportDialog
         id={listing.id}
         name={listing.card.name}
+        versionId={version?.id}
         open={reporting}
         onOpenChange={setReporting}
       />

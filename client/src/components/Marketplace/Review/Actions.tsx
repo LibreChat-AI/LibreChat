@@ -276,6 +276,7 @@ export default function ModerationActions({
   name,
   slug,
   state,
+  versionId,
   promoted = false,
   visibility,
   moderator = true,
@@ -286,6 +287,8 @@ export default function ModerationActions({
   name: string;
   slug: string;
   state: ListingState;
+  /** Live approved version currently shown; Promote is offered only when bound to it. */
+  versionId?: string;
   /** Whether the listing is on the promoted rail, which picks Promote or Remove promotion. */
   promoted?: boolean;
   /** Only a tenant-visible listing can appear on the rail, so only it can be promoted. */
@@ -327,9 +330,9 @@ export default function ModerationActions({
       id: 'promote',
       label: localize('com_marketplace_promote'),
       icon: <Star className="text-text-secondary size-4" aria-hidden="true" />,
-      show: moderator && published && !promoted && visibility === 'tenant',
+      show: moderator && published && !promoted && visibility === 'tenant' && versionId != null,
       disabled: busy,
-      onClick: () => mutation.mutate({ id, action: 'promote' }),
+      onClick: () => mutation.mutate({ id, action: 'promote', versionId }),
     },
     {
       id: 'demote',
