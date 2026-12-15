@@ -103,7 +103,21 @@ export type {
   ConnectionView,
   TokenDraft,
   HeldToken,
+  LinkedIntegration,
 } from './methods/connection';
+export { createIntegrationAccounts } from './methods/integrationAccount';
+export type {
+  IntegrationAccounts,
+  IntegrationAccountRef,
+  IntegrationAccountDraft,
+  IntegrationAccountPatch,
+  IntegrationAccountUpsertResult,
+  IntegrationDefaultResult,
+  IntegrationAccountWithCredential,
+  ReadIntegrationToken,
+  WriteIntegrationTokenResult,
+} from './methods/integrationAccount';
+export type { IntegrationAccountRecord } from './models/integrationAccount';
 export type { StoredHook } from './models/connection';
 export { createSubscriptions } from './methods/subscription';
 export type {

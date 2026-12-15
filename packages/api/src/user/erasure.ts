@@ -46,6 +46,7 @@ type ErasureMethods = Pick<
   | 'findMCPServerViewerUserIds'
   | 'deleteActions'
   | 'deleteTokens'
+  | 'deleteUserIntegrationAccounts'
   | 'removeUserFromAllGroups'
   | 'deleteAclEntries'
   | 'deleteSchedulesByUser'
@@ -155,6 +156,7 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteUserArtifacts: DeleteUserRecords;
   deleteActions(filter: UserFilter): Promise<unknown>;
   deleteTokens(filter: { userId: string }): Promise<unknown>;
+  deleteUserIntegrationAccounts?: DeleteUserRecords;
   /** `tenantId` evicts the member's tenant-scoped group cache key outside its tenant context. */
   removeUserFromAllGroups(userId: string, tenantId?: string): Promise<unknown>;
   deleteSchedulesByUser: DeleteUserRecords;
@@ -575,6 +577,7 @@ async function runErasure<File extends ErasureSnapshot>(
   await deps.deleteUserArtifacts(userId);
   await deleteUserMCPServers(userId, deps, tenantId);
   await deps.deleteActions({ user: userId });
+  await deps.deleteUserIntegrationAccounts?.(userId);
   await deps.deleteTokens({ userId });
   await deps.removeUserFromAllGroups(userId, tenantId);
   await ownership.deleteAclEntriesForUser(userId);

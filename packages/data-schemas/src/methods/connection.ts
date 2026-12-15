@@ -13,7 +13,9 @@ import type {
   SealedSecret,
   StoredHook,
 } from '~/models/connection';
+import type { IntegrationAccountRecord } from '~/models/integrationAccount';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { createIntegrationAccountModel } from '~/models/integrationAccount';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createAgentEventConnectionModel } from '~/models/connection';
 import { createChannelIndexGate } from './channelIndexes';
@@ -150,6 +152,11 @@ export interface Lapsing {
  * holds is no longer the one spent (`spent`), because another renewal saved first.
  */
 export type Renewed = { ok: true } | { ok: false; error: { code: 'missing' | 'spent' } };
+
+/** Outcome of linking a `github_token` connection to an `IntegrationAccount` in the same tenant. */
+export type LinkedIntegration =
+  | { ok: true; value: ConnectionView }
+  | { ok: false; error: { code: 'missing_connection' | 'missing_account' | 'invalid_provider' } };
 
 /**
  * Every method but `resolve` acts on one side only: the calling tenant's connections, or the
@@ -320,6 +327,12 @@ export type Connections = {
    * process that restarts, or a replica that comes to lead, keeps the deadline.
    */
   recovering: (provider: Connection['provider']) => Promise<Date | null>;
+  /** Links a `github_token` connection to a GitHub `IntegrationAccount` in the same tenant. */
+  linkIntegration: (
+    id: string,
+    integrationId: string,
+    expectedUser?: string,
+  ) => Promise<LinkedIntegration>;
 };
 
 const digest = (token: string): string => createHash('sha256').update(token).digest('hex');
@@ -365,6 +378,7 @@ function view(row: ConnectionRecord): ConnectionView {
     resourceId: String((row as ConnectionRecord & { _id: unknown })._id),
     ...(row.kind != null && { kind: row.kind }),
     ...(row.removing === true && { removing: true }),
+    ...(row.integration != null && { integration: row.integration }),
   };
 }
 
@@ -385,10 +399,12 @@ const ADOPTION_LEASE_MS = 5 * 60 * 1000;
 
 export function createConnections(mongoose: typeof import('mongoose')): Connections {
   const Model = createAgentEventConnectionModel(mongoose);
+  const AccountModel = createIntegrationAccountModel(mongoose);
   // The install index decides who holds an install, with automatic indexing on or off.
   const indexed = createChannelIndexGate(() => [Model]);
   /** The caller's side, spelled out: the tenant plugin alone lets a caller with no tenant see all. */
   const mine = () => tenantPartitionFilter('Connection');
+  const accountMine = () => tenantPartitionFilter('IntegrationAccount');
 
   async function bind(binding: ConnectionBinding): Promise<ConnectionBound> {
     if (getTenantId() === SYSTEM_TENANT_ID) {
@@ -1017,6 +1033,42 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     return row?.credentials?.retryAt ?? null;
   }
 
+  async function linkIntegration(
+    id: string,
+    integrationId: string,
+    expectedUser?: string,
+  ): Promise<LinkedIntegration> {
+    if (getTenantId() === SYSTEM_TENANT_ID) {
+      throw new Error('Linking a connection to an integration account requires a tenant scope');
+    }
+    const [connection, account] = await Promise.all([
+      Model.findOne({ id, kind: 'github_token', ...mine() }, { id: 1, tenantId: 1 }).lean<
+        Pick<ConnectionRecord, 'id' | 'tenantId'>
+      >(),
+      AccountModel.findOne(
+        { id: integrationId, ...accountMine() },
+        { id: 1, tenantId: 1, provider: 1, user: 1 },
+      ).lean<Pick<IntegrationAccountRecord, 'id' | 'tenantId' | 'provider' | 'user'>>(),
+    ]);
+    if (connection == null) return { ok: false, error: { code: 'missing_connection' } };
+    if (
+      account == null ||
+      (connection.tenantId ?? null) !== (account.tenantId ?? null) ||
+      (expectedUser != null && account.user !== expectedUser.trim())
+    ) {
+      return { ok: false, error: { code: 'missing_account' } };
+    }
+    if (account.provider !== 'github') return { ok: false, error: { code: 'invalid_provider' } };
+    const updated = await Model.findOneAndUpdate(
+      { id, kind: 'github_token', ...mine() },
+      { $set: { integration: account.id } },
+      { returnDocument: 'after', runValidators: true },
+    ).lean<ConnectionRecord>();
+    return updated == null
+      ? { ok: false, error: { code: 'missing_connection' } }
+      : { ok: true, value: view(updated) };
+  }
+
   return {
     bind,
     get,
@@ -1050,5 +1102,6 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     lapsing,
     defer,
     recovering,
+    linkIntegration,
   };
 }

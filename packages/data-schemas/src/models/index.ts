@@ -17,6 +17,7 @@ import { createSkillSyncCredentialModel } from './skillSyncCredential';
 import { createOpenIDRefreshFlightModel } from './openidRefreshFlight';
 import { createAgentTriggerUserPurgeModel } from './triggerUserPurge';
 import { createRefreshTokenBridgeModel } from './refreshTokenBridge';
+import { createIntegrationAccountModel } from './integrationAccount';
 import { createAgentTriggerDeliveryModel } from './triggerDelivery';
 import { createAgentEventSubscriptionModel } from './subscription';
 import { createToolApprovalGrantModel } from './toolApprovalGrant';
@@ -141,6 +142,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   AgentQueuedTurn: ReturnType<typeof createAgentQueuedTurnModel>;
   AgentQueuedTurnSequence: ReturnType<typeof createAgentQueuedTurnSequenceModel>;
   AgentEventConnection: ReturnType<typeof createAgentEventConnectionModel>;
+  IntegrationAccount: ReturnType<typeof createIntegrationAccountModel>;
   AgentEventSubscription: ReturnType<typeof createAgentEventSubscriptionModel>;
   AgentEventWatch: ReturnType<typeof createAgentEventWatchModel>;
   AgentEventLog: ReturnType<typeof createAgentEventLogModel>;
@@ -215,6 +217,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     AgentQueuedTurn: createAgentQueuedTurnModel(mongoose),
     AgentQueuedTurnSequence: createAgentQueuedTurnSequenceModel(mongoose),
     AgentEventConnection: createAgentEventConnectionModel(mongoose),
+    IntegrationAccount: createIntegrationAccountModel(mongoose),
     AgentEventSubscription: createAgentEventSubscriptionModel(mongoose),
     AgentEventWatch: createAgentEventWatchModel(mongoose),
     AgentEventLog: createAgentEventLogModel(mongoose),

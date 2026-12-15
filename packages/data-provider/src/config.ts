@@ -42,6 +42,7 @@ import {
   DEFAULT_BALANCE_RESERVATION_TTL_MS,
   parseRefillAnchor,
 } from './balance';
+import { INTEGRATION_SCOPES_MAX, INTEGRATION_SCOPE_MAX_LENGTH } from './types/integrations';
 import { runGrantResourceBindingSchema } from './types/runGrant';
 import { connectionKinds } from './types/connections';
 import { partialWithoutDefaults } from './zod';
@@ -238,6 +239,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
+  integrations: 'operator',
   'endpoints.agents.channels.slackApp': 'operator',
   'endpoints.agents.channels.discord': 'operator',
   'endpoints.agents.backgroundTasks.shutdownInterruptGraceMs': 'startup',
@@ -5806,6 +5808,85 @@ export const credentialsConfigSchema = z
 
 export type TCredentialsConfig = z.infer<typeof credentialsConfigSchema>;
 
+const integrationScopeListSchema = z
+  .array(
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(INTEGRATION_SCOPE_MAX_LENGTH)
+      .regex(/^[A-Za-z0-9_:.-]+$/, 'must be a valid scope or permission name without whitespace'),
+  )
+  .max(INTEGRATION_SCOPES_MAX)
+  .transform((scopes) => Array.from(new Set(scopes)));
+
+const integrationOAuthClientSchema = z
+  .object({ clientId: agentEventReferenceSchema, clientSecret: agentEventReferenceSchema })
+  .strict();
+
+const optBool = z.boolean().optional();
+const optScopes = integrationScopeListSchema.optional();
+const integrationTimingSchema = {
+  flowTimeoutMinutes: z.number().int().min(1).max(60).optional(),
+  requestTimeoutSeconds: z.number().int().min(1).max(60).optional(),
+  retentionDays: z.number().int().min(1).max(3650).optional(),
+};
+
+const pullsOnlyProviderSchema = (withHost: boolean) =>
+  z
+    .object({
+      enabled: optBool,
+      ...(withHost ? { host: pullRequestHostSchema.optional() } : {}),
+      oauth: integrationOAuthClientSchema.optional(),
+      features: z.object({ pulls: optBool }).strict().optional(),
+      scopes: z.object({ pulls: optScopes }).strict().optional(),
+      ...integrationTimingSchema,
+    })
+    .strict();
+
+/** Operator config for unified provider integrations (librechat.yaml only). */
+export const integrationsConfigSchema = z
+  .object({
+    maxAccountsPerProvider: z.number().int().min(1).max(20).optional(),
+    revokeOnDisconnect: optBool,
+    ...integrationTimingSchema,
+    github: z
+      .object({
+        enabled: optBool,
+        host: pullRequestHostSchema.optional(),
+        oauthApp: integrationOAuthClientSchema.optional(),
+        app: integrationOAuthClientSchema.optional(),
+        features: z.object({ pulls: optBool, events: optBool, tools: optBool }).strict().optional(),
+        scopes: z
+          .object({
+            pulls: optScopes,
+            pullsPrivate: optScopes,
+            events: optScopes,
+            tools: optScopes,
+          })
+          .strict()
+          .optional(),
+        ...integrationTimingSchema,
+      })
+      .strict()
+      .optional(),
+    linear: z
+      .object({
+        enabled: optBool,
+        oauth: integrationOAuthClientSchema.optional(),
+        features: z.object({ tools: optBool }).strict().optional(),
+        scopes: z.object({ tools: optScopes, toolsWrite: optScopes }).strict().optional(),
+        ...integrationTimingSchema,
+      })
+      .strict()
+      .optional(),
+    gitlab: pullsOnlyProviderSchema(true).optional(),
+    bitbucket: pullsOnlyProviderSchema(false).optional(),
+  })
+  .strict();
+
+export type TIntegrationsConfig = z.infer<typeof integrationsConfigSchema>;
+
 /** Text one span may have scanned for a protected trace before the rest of it is replaced. */
 export const DEFAULT_PROTECTED_TRACE_MAX_SPAN_CHARACTERS = 1_048_576;
 
@@ -6302,6 +6383,7 @@ export const configSchema = z.object({
     .strict()
     .optional(),
   langfuse: langfuseConfigSchema.optional(),
+  integrations: integrationsConfigSchema.optional(),
   credentials: credentialsConfigSchema.optional(),
   memory: memorySchema.optional(),
   summarization: summarizationConfigSchema.optional(),
