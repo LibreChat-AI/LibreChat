@@ -1,8 +1,6 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { render, screen, fireEvent } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
 import OAuthSuccess from '../OAuthSuccess';
 
 const mockAnnounce = jest.fn();
@@ -16,18 +14,12 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
-const client = new QueryClient();
-const wrapper = ({ children }: { children: ReactNode }) => (
-  <QueryClientProvider client={client}>{children}</QueryClientProvider>
-);
-
 describe('OAuthSuccess', () => {
   it('announces the settled sign-in once, for a window the provider severed from this one', () => {
     const { rerender } = render(
       <MemoryRouter initialEntries={['/oauth/success?serverName=GitHub&flow=flow-a']}>
         <OAuthSuccess />
       </MemoryRouter>,
-      { wrapper },
     );
     rerender(
       <MemoryRouter initialEntries={['/oauth/success?serverName=GitHub&flow=flow-a']}>
@@ -44,7 +36,6 @@ describe('OAuthSuccess', () => {
       <MemoryRouter initialEntries={['/oauth/success?serverName=GitHub&flow=flow-a']}>
         <OAuthSuccess />
       </MemoryRouter>,
-      { wrapper },
     );
     expect(screen.getByRole('heading', { name: 'com_ui_oauth_success_title' })).toBeInTheDocument();
     expect(screen.getByText('GitHub')).toBeInTheDocument();

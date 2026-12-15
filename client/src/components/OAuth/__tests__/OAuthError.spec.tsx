@@ -1,8 +1,6 @@
 import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { render, screen } from '@testing-library/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
 import OAuthError from '../OAuthError';
 
 const mockAnnounce = jest.fn();
@@ -16,17 +14,11 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
 }));
 
-const client = new QueryClient();
-const wrapper = ({ children }: { children: ReactNode }) => (
-  <QueryClientProvider client={client}>{children}</QueryClientProvider>
-);
-
 const renderAt = (path: string) =>
   render(
     <MemoryRouter initialEntries={[path]}>
       <OAuthError />
     </MemoryRouter>,
-    { wrapper },
   );
 
 describe('OAuthError', () => {

@@ -1,7 +1,6 @@
-import { useQueryClient } from '@tanstack/react-query';
-import type { TStartupConfig } from 'librechat-data-provider';
+import { useEffect } from 'react';
+import { atom, useAtom } from 'jotai';
 import type { AuthImageState } from '~/components/Auth/image';
-import { startupConfigKey } from '~/data-provider/Endpoints/queries';
 import { useAuthImage } from '~/components/Auth/image';
 import { useGetStartupConfig } from '~/data-provider';
 import { useLocalize } from '~/hooks';
@@ -9,6 +8,11 @@ import { cn } from '~/utils';
 
 /** Served with the app; shown when no logo is configured or the configured one fails to load. */
 export const DEFAULT_LOGO = 'assets/logo.svg';
+
+type Branding = { title?: string; url?: string; darkUrl?: string };
+
+/** What the last config said. Signing in or out clears the query cache, but not this. */
+const lastBranding = atom<Branding | null>(null);
 
 type LogoProps = {
   className?: string;
@@ -25,23 +29,27 @@ type LogoProps = {
  */
 export default function Logo({ className, alt, titleFallback = false }: LogoProps) {
   const localize = useLocalize();
-  const client = useQueryClient();
-  const { data: current } = useGetStartupConfig();
-  /* Signing in or out loads the config again under another key. The logo shown until it arrives
-     is the one from before, which a tenant may have set over the one the shell carries. */
-  const config =
-    current ??
-    client.getQueryData<TStartupConfig>(startupConfigKey(true)) ??
-    client.getQueryData<TStartupConfig>(startupConfigKey(false));
+  const { data: config } = useGetStartupConfig();
+  const [last, setLast] = useAtom(lastBranding);
+  const loaded = config != null;
+  const { url, darkUrl } = config?.interface?.logo ?? {};
+  const appTitle = config?.appTitle;
+  useEffect(() => {
+    if (loaded) {
+      setLast({ title: appTitle, url, darkUrl });
+    }
+  }, [loaded, appTitle, url, darkUrl, setLast]);
   const boot = typeof window === 'undefined' ? undefined : window.__LIBRECHAT_CONFIG__;
-  /* Until `/api/config` answers, the shell's own answer keeps the bundled logo from flashing. */
-  const logo =
-    config != null ? config.interface?.logo : { url: boot?.logoUrl, darkUrl: boot?.logoDarkUrl };
-  const light = useAuthImage(logo?.url);
-  const dark = useAuthImage(logo?.darkUrl);
+  /* Until `/api/config` answers, the shell's own answer keeps the bundled logo from flashing.
+     While it loads again, the logo stays the one it was: a tenant may have set it over the
+     one the shell carries. */
+  const pending: Branding = last ?? { url: boot?.logoUrl, darkUrl: boot?.logoDarkUrl };
+  const brand = loaded ? { title: appTitle, url, darkUrl } : pending;
+  const light = useAuthImage(brand.url);
+  const dark = useAuthImage(brand.darkUrl);
   const bundled = useAuthImage(DEFAULT_LOGO);
 
-  const title = config?.appTitle?.trim() || 'LibreChat';
+  const title = brand.title?.trim() || 'LibreChat';
   const label = alt ?? localize('com_ui_logo', { 0: title });
   const [baseId, base] = light.showImage
     ? (['light', light] as const)
