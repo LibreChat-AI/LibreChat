@@ -1,0 +1,207 @@
+import express from 'express';
+import request from 'supertest';
+import type { Express } from 'express';
+import type { ServedVersion, OriginHandlerDeps } from './handler';
+import type { ViewGrant } from './token';
+import { resolveArtifactOrigin } from './address';
+import { createOriginHandler } from './handler';
+import { createViewTokens } from './token';
+
+const APP_HOST = 'chat.example.com';
+const HOST = 'artifacts.example.com';
+const grant: ViewGrant = { artifactId: 'artifact_1', version: 2, tenantId: 'acme' };
+const files: Record<string, string> = {
+  'index.html': '<!doctype html><h1>Hi</h1>',
+  'data/täble 1.json': '{"a":1}',
+  'run.bin': 'x',
+};
+const version: ServedVersion = {
+  entry: 'index.html',
+  files: Object.keys(files).map((path, i) => ({ path, sha256: `hash${i}` })),
+};
+
+function setup(
+  extra: Partial<OriginHandlerDeps> = {},
+  url = `https://${HOST}`,
+): { app: Express; deps: OriginHandlerDeps; path: (file: string, for_?: ViewGrant) => string } {
+  const origin = resolveArtifactOrigin({ url, appUrls: [`https://${APP_HOST}`] });
+  const tokens = createViewTokens({ current: 'c3'.repeat(32) });
+  if (!origin.ok || !tokens) {
+    throw new Error('setup');
+  }
+  const deps: OriginHandlerDeps = {
+    tokens,
+    origin: origin.value,
+    scripts: { view: 'view();', shim: 'shim();' },
+    /** Stands in for the query: one version of one artifact in one tenant exists. */
+    loadVersion: jest.fn(async (asked: ViewGrant) =>
+      asked.artifactId === grant.artifactId &&
+      asked.version === grant.version &&
+      asked.tenantId === grant.tenantId
+        ? version
+        : null,
+    ),
+    loadContent: jest.fn(async (_grant, file) => files[file.path] ?? null),
+    onError: jest.fn(),
+    ...extra,
+  };
+  const app = express();
+  app.use((_req, res, next) => {
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
+    next();
+  });
+  app.use(createOriginHandler(deps));
+  app.use((_req, res) => {
+    res.send('librechat');
+  });
+  return {
+    app,
+    deps,
+    path: (file, asked = grant) => `/exhibit/${tokens.sign(asked).token}/${file}`,
+  };
+}
+
+const get = (app: Express, path: string, host = HOST): request.Test =>
+  request(app).get(path).set('Host', host);
+
+describe('createOriginHandler', () => {
+  it('keeps the two hosts apart', async () => {
+    const { app, path, deps } = setup();
+    expect((await get(app, '/c/new', APP_HOST)).text).toBe('librechat');
+    expect((await get(app, path('files/index.html'), APP_HOST)).status).toBe(404);
+    for (const other of ['/', '/c/new', '/api/config', '/exhibit', '/exhibit/']) {
+      const response = await get(app, other);
+      expect(response.status).toBe(404);
+      expect(response.text).not.toContain('librechat');
+    }
+    expect(deps.loadVersion).not.toHaveBeenCalled();
+  });
+
+  it('serves a file with its own policy and no cookies', async () => {
+    const { app, path } = setup();
+    const response = await get(app, path('files/data/t%C3%A4ble%201.json'));
+    expect(response.status).toBe(200);
+    expect(response.text).toBe('{"a":1}');
+    expect(response.headers).toMatchObject({
+      'content-type': 'application/json; charset=utf-8',
+      'x-content-type-options': 'nosniff',
+      'referrer-policy': 'no-referrer',
+      'access-control-allow-origin': '*',
+      'cross-origin-resource-policy': 'cross-origin',
+      'cache-control': 'private, max-age=3600, immutable',
+    });
+    expect(response.headers).not.toHaveProperty('x-frame-options');
+    expect(response.headers).not.toHaveProperty('set-cookie');
+    const policy = response.headers['content-security-policy'];
+    const base = `https://${HOST}${path('files/')}`;
+    expect(policy).toContain('sandbox allow-scripts allow-forms;');
+    expect(policy).toContain("default-src 'none'");
+    expect(policy).toContain(`connect-src ${base};`);
+    expect(policy).toContain(`frame-ancestors https://${APP_HOST} https://${HOST}`);
+    expect(policy).not.toContain("'self'");
+    expect(policy).not.toContain('unsafe-eval');
+  });
+
+  it('never guesses a type', async () => {
+    const { app, path } = setup();
+    const response = await get(app, path('files/run.bin'));
+    expect(response.headers['content-type']).toBe('application/octet-stream');
+  });
+
+  it.each([
+    ['<!doctype html><h1>Hi</h1>', '<!doctype html>', '<h1>Hi</h1>'],
+    [
+      '\uFEFF\n<!-- a > b -->\n<!DOCTYPE HTML PUBLIC "x">\n<p>',
+      '\uFEFF\n<!-- a > b -->\n<!DOCTYPE HTML PUBLIC "x">',
+      '\n<p>',
+    ],
+    ['<h1>No doctype</h1>', '', '<h1>No doctype</h1>'],
+    ['<!--><!doctype html><p>', '<!--><!doctype html>', '<p>'],
+    ['<!-- open <!doctype html><p>', '', '<!-- open <!doctype html><p>'],
+    ['<!-- a -->'.repeat(5000) + '<p>', '', '<!-- a -->'.repeat(5000) + '<p>'],
+  ])('puts our script first but after the doctype', async (page, before, after) => {
+    const { app, path } = setup({ loadContent: async () => page });
+    const { text } = await get(app, path('files/index.html'));
+    const tag =
+      /<script src="(https:\/\/artifacts\.example\.com(\/exhibit\/shim-[a-f0-9]{16}\.js))"><\/script>/.exec(
+        text,
+      );
+    expect(text).toBe(before + tag?.[0] + after);
+    const script = await get(app, tag?.[2] ?? '');
+    expect(script.text).toBe('shim();');
+    expect(script.headers['cache-control']).toContain('immutable');
+  });
+
+  it('frames the entry file in our page', async () => {
+    const { app, path } = setup();
+    const response = await get(app, path('view'));
+    const base = `https://${HOST}${path('files/')}`;
+    expect(response.text).toContain(`data-src="${base}index.html"`);
+    expect(response.text).toContain('<iframe sandbox="allow-scripts allow-forms"');
+    const policy = response.headers['content-security-policy'];
+    expect(policy).toContain(`frame-src ${base};`);
+    expect(policy).toMatch(
+      /script-src https:\/\/artifacts\.example\.com\/exhibit\/view-[a-f0-9]{16}\.js;/,
+    );
+    expect(policy).toMatch(/frame-ancestors https:\/\/chat\.example\.com$/);
+  });
+
+  it('answers 304 without reading the content', async () => {
+    const { app, path, deps } = setup();
+    const { headers } = await get(app, path('files/index.html'));
+    const again = await get(app, path('files/index.html')).set('If-None-Match', headers.etag);
+    expect(again.status).toBe(304);
+    expect(again.headers['content-security-policy']).toBe(headers['content-security-policy']);
+    expect(deps.loadContent).toHaveBeenCalledTimes(1);
+  });
+
+  it('is 404 for another artifact, version or tenant, and for unknown files', async () => {
+    const { app, path } = setup();
+    const paths = [
+      path('files/index.html', { ...grant, artifactId: 'artifact_2' }),
+      path('files/index.html', { ...grant, version: 1 }),
+      path('files/index.html', { ...grant, tenantId: 'other' }),
+      path('files/index.html', { artifactId: grant.artifactId, version: grant.version }),
+      path('files/nope.js'),
+      path('files/'),
+      path('files/%E0%A4%A'),
+      path('files/..%2Findex.html'),
+      path('other'),
+      '/exhibit/forged.token/files/index.html',
+    ];
+    for (const asked of paths) {
+      expect((await get(app, asked)).status).toBe(404);
+    }
+  });
+
+  it('does not serve one artifact from the host of another', async () => {
+    const { app, path, deps } = setup({}, 'https://{artifact}.example.net');
+    const own = new URL(deps.origin.of(grant.artifactId)).host;
+    const foreign = new URL(deps.origin.of('artifact_2')).host;
+    expect((await get(app, path('files/index.html'), own)).status).toBe(200);
+    expect((await get(app, path('files/index.html'), foreign)).status).toBe(404);
+  });
+
+  it('refuses to open in a tab, and other methods', async () => {
+    const { app, path } = setup();
+    for (const file of ['view', 'files/index.html']) {
+      const tab = await get(app, path(file)).set('Sec-Fetch-Dest', 'document');
+      expect(tab.status).toBe(404);
+      expect((await get(app, path(file)).set('Sec-Fetch-Dest', 'iframe')).status).toBe(200);
+    }
+    const post = await request(app).post(path('files/index.html')).set('Host', HOST);
+    expect(post.status).toBe(404);
+  });
+
+  it('reports a failed read without details', async () => {
+    const error = new Error('PRIVATE connection string');
+    const { app, path, deps } = setup({ loadContent: () => Promise.reject(error) });
+    const response = await get(app, path('files/index.html'));
+    expect(response.status).toBe(500);
+    expect(response.text).toBe('Something went wrong');
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.headers.etag ?? '').not.toContain('hash');
+    expect(deps.onError).toHaveBeenCalledWith(error);
+  });
+});
