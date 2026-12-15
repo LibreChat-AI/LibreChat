@@ -86,9 +86,10 @@ async function configure(origin?: object, dist = root): Promise<AppConfig> {
 async function start(
   origin: object | undefined = { url: `https://${HOST}` },
   extra: Partial<OriginMountDeps> = {},
+  dist = root,
 ): Promise<Express> {
   const app = express();
-  const config = await configure(origin);
+  const config = await configure(origin, dist);
   const mount = createArtifactMount({
     db,
     env,
@@ -154,6 +155,7 @@ describe('createArtifactMount', () => {
   it('finds nothing in another tenant, for another version or once deletion has started', async () => {
     const [app, made] = await Promise.all([start(), create('acme')]);
     expect((await get(app, made, 'files/index.html', { tenantId: 'other' })).status).toBe(404);
+    expect((await get(app, made, 'files/index.html', { tenantId: undefined })).status).toBe(404);
     expect((await get(app, made, 'files/index.html', { version: 2 })).status).toBe(404);
     await tenantStorage.run({ tenantId: 'acme' }, async () =>
       db.tombstoneArtifact(made.artifact.artifactId),
@@ -182,19 +184,15 @@ describe('createArtifactMount', () => {
     expect(errors).toHaveBeenCalledTimes(reported);
   });
 
-  it('starts without artifacts when the client was not built', async () => {
-    const config = await configure({ url: `https://${HOST}` }, path.join(root, 'none'));
-    const mount = createArtifactMount({
-      db,
-      env,
-      store,
-      logger: { error: errors },
-      loadConfig: async () => config,
-    });
-    await mount(express(), config);
-    expect(errors).toHaveBeenCalledWith(
-      expect.stringContaining('Build the client'),
-      expect.anything(),
-    );
+  it.each([
+    ['the client was not built', {}, 'none'],
+    ['there is no key to sign with', { env: { DOMAIN_CLIENT: env.DOMAIN_CLIENT } }, ''],
+  ])('keeps the address closed when %s', async (_name, extra, dist) => {
+    const app = await start(undefined, extra, path.join(root, dist));
+    expect(errors).toHaveBeenCalledTimes(1);
+    for (const address of ['/', '/api/config']) {
+      expect((await request(app).get(address).set('Host', HOST)).status).toBe(404);
+      expect((await request(app).get(address)).text).toBe('librechat');
+    }
   });
 });

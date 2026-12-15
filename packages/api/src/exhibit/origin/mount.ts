@@ -2,18 +2,18 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { tenantStorage } from '@librechat/data-schemas';
 import { EXHIBITS_CONFIG_KEY } from 'librechat-data-provider';
-import type { AppConfig, ExhibitMethods, IArtifactFile } from '@librechat/data-schemas';
+import type { AppConfig, ExhibitMethods, ServedArtifactFile } from '@librechat/data-schemas';
 import type { Application } from 'express';
 import type { ArtifactStore } from '../store';
 import type { ViewGrant } from './token';
+import { createClosedOrigin, createOriginHandler } from './handler';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveArtifactOrigin } from './address';
-import { createOriginHandler } from './handler';
 import { loadReaderBundle } from './reader';
 import { createViewTokens } from './token';
 
 export interface OriginMountDeps {
-  db: Pick<ExhibitMethods, 'getArtifactSnapshot' | 'getArtifactBlob'>;
+  db: Pick<ExhibitMethods, 'getServedArtifact' | 'getServedContent'>;
   store: Pick<ArtifactStore, 'read'>;
   loadConfig: () => Promise<AppConfig | undefined>;
   env: {
@@ -34,20 +34,24 @@ const within = <T>({ tenantId }: ViewGrant, run: () => Promise<T>): Promise<T> =
 /**
  * Serves artifact content on the origin set in `exhibits.origin`. Without that setting nothing is
  * added. With a wrong one the server starts without artifact content and says why: there is no
- * fallback, because the only other origin is the one that holds the session.
+ * fallback, because the only other origin is the one that holds the session. When something else
+ * is missing, the address stays closed.
  */
 export function createArtifactMount(
   deps: OriginMountDeps,
 ): (app: Application, config?: AppConfig) => Promise<void> {
   const { db, store, env, logger } = deps;
 
-  async function loadContent(grant: ViewGrant, file: IArtifactFile): Promise<string | null> {
-    const blob = await db.getArtifactBlob(grant.artifactId, file.blobId);
-    if (!blob?.storage) {
-      return blob?.content ?? null;
+  async function loadContent(grant: ViewGrant, file: ServedArtifactFile): Promise<string | null> {
+    const found = await db.getServedContent(grant.artifactId, file);
+    if (!found) {
+      return null;
     }
-    const { storage, tenantId } = blob;
-    return store.read({ storage, tenantId }, await deps.loadConfig());
+    if ('content' in found) {
+      return found.content;
+    }
+    const { tenantId } = grant;
+    return store.read({ storage: found.storage, tenantId }, await deps.loadConfig());
   }
 
   return async (app, config) => {
@@ -67,6 +71,7 @@ export function createArtifactMount(
     const { dist, publicPath } = paths;
     if (!tokens || !dist || !publicPath) {
       logger.error('[exhibit] Artifacts need CREDS_KEY and a built client');
+      app.use(createClosedOrigin(origin.value));
       return;
     }
     try {
@@ -76,22 +81,12 @@ export function createArtifactMount(
         loadReaderBundle(path.join(dist, 'exhibit')),
       ]);
       app.use(
-        createOriginHandler<IArtifactFile>({
+        createOriginHandler<ServedArtifactFile>({
           tokens,
           reader,
           origin: origin.value,
           scripts: { view, shim },
-          loadVersion: (grant) =>
-            within(grant, async () => {
-              const found = await db.getArtifactSnapshot(grant.artifactId, grant.version);
-              return (
-                found && {
-                  kind: found.artifact.kind,
-                  entry: found.version.entry,
-                  files: found.version.files,
-                }
-              );
-            }),
+          loadVersion: (grant) => within(grant, () => db.getServedArtifact(grant)),
           loadContent: (grant, file) => within(grant, () => loadContent(grant, file)),
           onError: (error) =>
             logger.error('[exhibit] Content request failed', getSafeErrorMetadata(error)),
@@ -102,6 +97,7 @@ export function createArtifactMount(
         '[exhibit] The artifact pages are missing. Build the client with `npm run frontend`',
         getSafeErrorMetadata(error),
       );
+      app.use(createClosedOrigin(origin.value));
     }
   };
 }

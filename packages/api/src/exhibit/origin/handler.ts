@@ -101,6 +101,14 @@ function decodePath(value: string): string | undefined {
 }
 
 /**
+ * Keeps the artifact address closed when there is nothing to serve from it. Otherwise LibreChat
+ * itself would answer there.
+ */
+export function createClosedOrigin(origin: ArtifactOrigin): RequestHandler {
+  return (req, res, next) => (origin.owns(req.host) ? notFound(res) : next());
+}
+
+/**
  * Serves artifact content, and only that, on the artifact origin, and nothing of it anywhere
  * else. It belongs in front of cookies, sessions and body parsing: the signed address is the
  * only thing it looks at.
