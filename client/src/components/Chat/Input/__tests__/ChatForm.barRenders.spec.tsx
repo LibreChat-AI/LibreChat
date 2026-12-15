@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import { getDefaultStore, useAtom } from 'jotai';
 import { filesFamily, isSubmittingFamily } from '@librechat/chat/react';
 import '@testing-library/jest-dom';
-import axios from 'axios';
 import { RecoilRoot } from 'recoil';
 import { DndProvider } from 'react-dnd';
 import { useForm } from 'react-hook-form';
@@ -19,6 +18,7 @@ import type BarComponent from '../Composer/Bar';
 import type { ChatFormValues } from '~/common';
 import { createMessageCache } from '~/Providers/ChatHostContext';
 import { ChatContext, ChatFormProvider } from '~/Providers';
+import { startupConfig, stubRequests } from 'test/requests';
 import { TargetContext } from '~/Providers/TargetContext';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
@@ -45,21 +45,7 @@ jest.mock('react-i18next', () => {
   };
 });
 
-const startupConfig = { interface: { contextUsage: true }, modelSpecs: { list: [] } };
-const originalAdapter = axios.defaults.adapter;
-
-beforeEach(() => {
-  axios.defaults.adapter = async (config) => {
-    if (config.url === '/api/config') {
-      return { data: startupConfig, status: 200, statusText: 'OK', headers: {}, config };
-    }
-    throw new Error('Composer fixture blocks external API requests');
-  };
-});
-
-afterEach(() => {
-  axios.defaults.adapter = originalAdapter;
-});
+stubRequests();
 
 /** Props of every render of the bar, in order. Written by the probe below. */
 const mockBarRenders: BarProps[] = [];

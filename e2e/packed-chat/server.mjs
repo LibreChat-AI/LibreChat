@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { preview } from 'vite';
+import { handleWorkspace } from './workspace.mjs';
 
 /** The stored conversation the gallery draws, shared with the package's own render tests. */
 const gallery = JSON.parse(readFileSync(join(import.meta.dirname, 'gallery.json'), 'utf8'));
@@ -85,6 +86,7 @@ function handleGallery(req, res, url) {
 
 async function handle(req, res, next) {
   const url = new URL(req.url, 'http://localhost');
+  if (await handleWorkspace(req, res, url)) return;
   if (req.method === 'GET' && url.pathname.startsWith(`${galleryApi}/`)) {
     return handleGallery(req, res, url);
   }

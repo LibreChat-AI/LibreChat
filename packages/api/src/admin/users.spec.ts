@@ -452,6 +452,26 @@ describe('createAdminUsersHandlers', () => {
       expect(deps.countUsers).toHaveBeenCalledWith({ role: SystemRoles.ADMIN });
     });
 
+    it('refuses to delete a user who still owns a Discord application', async () => {
+      const targetId = new Types.ObjectId().toString();
+      const deps = createDeps({
+        findUsers: jest.fn().mockResolvedValue([mockUser({ tenantId: 'acme' })]),
+        ownsDiscordApplication: jest.fn().mockResolvedValue(true),
+      });
+      const handlers = createAdminUsersHandlers(deps);
+      const { req, res, status, json } = createReqRes({ params: { id: targetId } });
+
+      await handlers.deleteUser(req, res);
+
+      expect(status).toHaveBeenCalledWith(409);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({ code: 'discord_application_owner' }),
+      );
+      expect(deps.ownsDiscordApplication).toHaveBeenCalledWith(targetId, 'acme');
+      expect(deps.beginAgentTriggerUserDeletion).not.toHaveBeenCalled();
+      expect(deps.deleteUserById).not.toHaveBeenCalled();
+    });
+
     it('allows deleting an admin when other admins exist', async () => {
       const targetId = new Types.ObjectId().toString();
       const deps = createDeps({

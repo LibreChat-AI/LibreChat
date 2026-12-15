@@ -36,4 +36,5 @@ services:
       CHANNEL_ID: ${CHANNEL_ID:-}
       APP_TITLE: ${APP_TITLE:-LibreChat}
       SLACK_APP_TOKEN: ${SLACK_APP_TOKEN:-}
+      METRICS_SECRET: ${METRICS_SECRET:-}
     stop_grace_period: 10s

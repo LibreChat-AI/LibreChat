@@ -574,7 +574,14 @@ export function useEventDeadLetters(params: DeadLetterParams, enabled = true) {
   return useQuery<DeadLetterPage>(
     [QueryKeys.agentEventDeadLetters, params.limit, params.offset],
     () => dataService.getAgentEventDeadLetters(params),
-    { enabled, retry: false, refetchOnWindowFocus: true, keepPreviousData: true },
+    {
+      enabled,
+      retry: false,
+      /** A list showing the error must not drop it while the panel under it mounts. */
+      retryOnMount: false,
+      refetchOnWindowFocus: true,
+      keepPreviousData: true,
+    },
   );
 }
 

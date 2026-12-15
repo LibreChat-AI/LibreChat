@@ -674,16 +674,7 @@ export function createResponseContext(
  * STREAMING SETUP
  * ============================================================================= */
 
-/**
- * Set up streaming response headers
- */
-export function setupStreamingResponse(res: ServerResponse): void {
-  res.setHeader('Content-Type', 'text/event-stream');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders();
-}
+export { setupStreamingResponse } from '../sse';
 
 /* =============================================================================
  * STREAM HANDLER FACTORY

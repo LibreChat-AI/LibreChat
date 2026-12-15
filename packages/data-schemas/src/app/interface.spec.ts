@@ -29,7 +29,7 @@ describe('loadDefaultInterface', () => {
       configDefaults: getConfigDefaults(),
     });
 
-    expect(interfaceConfig?.autoSubmitFromUrl).toBe(true);
+    expect(interfaceConfig?.autoSubmitFromUrl).toBe(false);
   });
 
   it('uses the schema default for code highlight throttling when not configured', async () => {

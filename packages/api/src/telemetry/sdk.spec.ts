@@ -100,15 +100,15 @@ function getSdkConfiguration(): Partial<NodeSDKConfiguration> {
 
 describe('telemetry SDK lifecycle', () => {
   let emitWarningSpy: jest.SpyInstance;
-  let getTelemetryRequestSpan: (typeof import('./sdk'))['getTelemetryRequestSpan'];
+  let getTelemetryRequestSpan: (typeof import('./requests'))['getTelemetryRequestSpan'];
   let initializeTelemetry: (typeof import('./sdk'))['initializeTelemetry'];
   let resetTelemetryForTests: (typeof import('./sdk'))['resetTelemetryForTests'];
   let shutdownTelemetry: (typeof import('./sdk'))['shutdownTelemetry'];
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    ({ getTelemetryRequestSpan, initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } =
-      await import('./sdk'));
+    ({ initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } = await import('./sdk'));
+    ({ getTelemetryRequestSpan } = await import('./requests'));
     await resetTelemetryForTests();
     Reflect.deleteProperty(globalThis, 'Bun');
     emitWarningSpy = jest.spyOn(process, 'emitWarning').mockImplementation(() => true);

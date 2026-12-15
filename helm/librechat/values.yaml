@@ -328,6 +328,8 @@ channelGateway:
   existingSecretName: ""
   # Set to "" for webhook transport; Socket Mode needs this existing Secret key.
   slackAppTokenKey: SLACK_APP_TOKEN
+  # Existing Secret key holding METRICS_SECRET; the gateway's /metrics answers 401 without it.
+  metricsSecretKey: ""
   resources: {}
   podAnnotations: {}
   # Optional webhook routing. Socket Mode requires no public ingress.

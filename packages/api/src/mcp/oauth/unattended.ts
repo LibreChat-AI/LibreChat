@@ -21,6 +21,20 @@ export interface UnattendedOAuthGuard {
   leave: () => void;
 }
 
+/** Prompt handlers whose callers nobody can sign in for, with how they leave. */
+const refusals = new WeakMap<OAuthStartHandler, () => OAuthPromptUnattendedError | undefined>();
+
+/**
+ * Registers how the callers behind a prompt handler end once a sign-in is required: with the
+ * refusal when none of them can follow it, else with nothing, so the handler's own error stands.
+ */
+export function registerOAuthRefusal(
+  oauthStart: OAuthStartHandler,
+  refuse: () => OAuthPromptUnattendedError | undefined,
+): void {
+  refusals.set(oauthStart, refuse);
+}
+
 /**
  * For a caller nobody can sign in for. A silent token refresh still runs to completion. The
  * first sign-in prompt, from the caller's own flow or from a recovery it is waiting on, ends
@@ -37,12 +51,28 @@ export function guardUnattendedOAuth(
     onSignInRequired?.();
     controller.abort(error);
   };
+  const oauthStart: OAuthStartHandler = async () => {
+    leave();
+    throw error;
+  };
+  registerOAuthRefusal(oauthStart, () => {
+    leave();
+    return error;
+  });
   return {
     signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
     leave,
-    oauthStart: async () => {
-      leave();
-      throw error;
-    },
+    oauthStart,
   };
+}
+
+/**
+ * Once it is known a sign-in is required, the error it ends with for callers nobody can sign in
+ * for: each such caller behind the handler leaves, whether or not the prompt was ever offered
+ * to it. Undefined when any caller behind it can follow a prompt, or none was registered.
+ */
+export function refuseUnattendedOAuth(
+  oauthStart: OAuthStartHandler | undefined,
+): OAuthPromptUnattendedError | undefined {
+  return oauthStart ? refusals.get(oauthStart)?.() : undefined;
 }

@@ -125,6 +125,7 @@ import * as mcp from './types/mcpServers';
 import * as qt from './types/queuedTurns';
 import * as sch from './types/schedules';
 import * as m from './types/mutations';
+import * as ex from './types/exhibits';
 import * as ag from './types/agents';
 import * as q from './types/queries';
 import * as sk from './types/skills';
@@ -340,6 +341,17 @@ export function configureDiscordApplication(
 ): Promise<DiscordApplicationSummary> {
   return request.put(endpoints.discordApplications(), input);
 }
+export function removeDiscordApplication(
+  applicationId: string,
+  revision: string,
+): Promise<{ applicationId: string }> {
+  return request.deleteWithOptions(
+    endpoints.discordApplications() + '/' + encodeURIComponent(applicationId),
+    {
+      data: { revision },
+    },
+  );
+}
 export function getDiscordCommands(
   applicationId: string,
   revision: string,
@@ -405,6 +417,11 @@ export function connectDiscordGuild(input: {
   installationId?: string;
 }): Promise<{ url: string; flowId: string; expiresInSeconds: number }> {
   return request.post(endpoints.discordConnect(), input);
+}
+
+/** Ends an authorization the browser never opened, so its flow and cookie go now. */
+export function cancelDiscordConnect(flowId: string): Promise<void> {
+  return request.delete(endpoints.discordAttempt(flowId));
 }
 
 export function connectSlackWorkspace(
@@ -2066,6 +2083,63 @@ export function updateSkill(variables: sk.TUpdateSkillVariables): Promise<sk.TUp
 
 export function deleteSkill(id: string): Promise<sk.TDeleteSkillResponse> {
   return request.delete(endpoints.getSkill(id));
+}
+
+/* Artifact library */
+export function listArtifacts(params?: ex.TArtifactListParams): Promise<ex.TArtifactList> {
+  return request.get(endpoints.artifacts(params));
+}
+
+export function createArtifact(payload: ex.TCreateArtifact): Promise<ex.TArtifactDetail> {
+  return request.post(endpoints.artifacts(), payload);
+}
+
+export function getArtifact(id: string): Promise<ex.TArtifactView> {
+  return request.get(endpoints.artifact(id));
+}
+
+export function updateArtifact(id: string, payload: ex.TUpdateArtifact): Promise<ex.TArtifact> {
+  return request.patch(endpoints.artifact(id), payload);
+}
+
+export function archiveArtifact(id: string, archived: boolean): Promise<ex.TArtifact> {
+  const url = endpoints.artifactArchive(id);
+  return archived ? request.post(url) : request.delete(url);
+}
+
+export function deleteArtifact(id: string): Promise<void> {
+  return request.delete(endpoints.artifact(id));
+}
+
+export function listArtifactVersions(
+  id: string,
+  params?: ex.TArtifactVersionListParams,
+): Promise<ex.TArtifactVersionList> {
+  return request.get(endpoints.artifactVersions(id, params));
+}
+
+export function publishArtifact(
+  id: string,
+  payload: ex.TPublishArtifact,
+): Promise<ex.TArtifactDetail> {
+  return request.post(endpoints.artifactVersions(id), payload);
+}
+
+export function getArtifactVersion(id: string, number: number): Promise<ex.TArtifactDetail> {
+  return request.get(endpoints.artifactVersion(id, number));
+}
+
+/** `null` clears the label. */
+export function labelArtifactVersion(
+  id: string,
+  number: number,
+  label: string | null,
+): Promise<ex.TArtifactVersion> {
+  return request.patch(endpoints.artifactVersion(id, number), { label });
+}
+
+export function getArtifactFile(id: string, number: number, path: string): Promise<Blob> {
+  return request.get(endpoints.artifactFile(id, number, path), { responseType: 'blob' });
 }
 
 export function listSkillFiles(skillId: string): Promise<sk.TListSkillFilesResponse> {

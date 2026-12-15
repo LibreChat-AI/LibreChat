@@ -96,6 +96,13 @@ export type ContentPartsSlotProps = {
   foldLiveActivity?: boolean;
 };
 
+/** Draws a message's content parts for a host; `contentPartsRenderer(slots)` builds one. */
+export type ContentPartsRenderer = {
+  (props: ContentPartsSlotProps): ReactNode;
+  /** It draws UI resources at their markers, so copying a reply leaves the markers out. */
+  drawsResources?: boolean;
+};
+
 /** Where the calling message is rendered: a public share link, or the reader's own chat. */
 export type MessagePartsShare = {
   isSharedConvo?: boolean;
@@ -305,7 +312,7 @@ export interface MessagePartsHost {
    * it with `contentPartsRenderer(slots)`. Without it the package's renderer draws them with no
    * slots.
    */
-  renderContentParts?: (props: ContentPartsSlotProps) => ReactNode;
+  renderContentParts?: ContentPartsRenderer;
   /** Renders an agent's avatar; `undefined` when the agent is unknown. */
   renderAgentIcon: (agent: AgentDisplay | undefined) => ReactNode;
   /** Renders an agent's bare inline avatar, without the message icon around it. */

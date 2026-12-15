@@ -115,6 +115,8 @@ export * from './messages';
 export * from './schedules';
 export * from './schedules/service';
 export * from './skills';
+/* Standalone artifacts */
+export * from './exhibit';
 export * from './favorites';
 /* User */
 export * from './user';

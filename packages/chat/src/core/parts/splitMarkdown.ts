@@ -17,7 +17,7 @@ export type MarkdownBlock = {
   mermaidCount: number;
 };
 
-type MdastNode = {
+export type MdastNode = {
   type: string;
   name?: string;
   lang?: string | null;
@@ -95,7 +95,7 @@ const countWithin = (
  * supersub, single-dollar math) never cross a top-level block, so they are
  * intentionally omitted.
  */
-const parseToMdast = (content: string): MdastNode =>
+export const parseToMdast = (content: string): MdastNode =>
   fromMarkdown(content, {
     extensions: [gfm(), directive(), math({ singleDollarTextMath: false })],
     mdastExtensions: [gfmFromMarkdown(), directiveFromMarkdown(), mathFromMarkdown()],

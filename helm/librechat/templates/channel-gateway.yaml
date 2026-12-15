@@ -96,6 +96,13 @@ spec:
                   key: {{ . | quote }}
             {{- end }}
             {{- end }}
+            {{- with $gateway.metricsSecretKey }}
+            - name: METRICS_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secret | quote }}
+                  key: {{ . | quote }}
+            {{- end }}
           startupProbe:
             httpGet:
               path: /livez

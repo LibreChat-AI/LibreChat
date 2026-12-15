@@ -18,6 +18,7 @@ const permissionTypes: Partial<Record<ResourceType, PermissionTypes>> = {
   [ResourceType.MCPSERVER]: PermissionTypes.MCP_SERVERS,
   [ResourceType.REMOTE_AGENT]: PermissionTypes.REMOTE_AGENTS,
   [ResourceType.SKILL]: PermissionTypes.SKILLS,
+  [ResourceType.ARTIFACT]: PermissionTypes.ARTIFACTS,
   [ResourceType.SHARED_LINK]: PermissionTypes.SHARED_LINKS,
 };
 

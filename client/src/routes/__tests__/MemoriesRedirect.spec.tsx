@@ -8,7 +8,7 @@ import SettingsRedirect from '../SettingsRedirect';
 describe('SettingsRedirect', () => {
   it.each([
     ['/workspace/memories', { tab: SettingsTabValues.MEMORIES }],
-    ['/settings/connections', { tab: SettingsTabValues.ACCOUNT, section: 'connections' }],
+    ['/settings/connections', { tab: SettingsTabValues.INTEGRATIONS, section: 'integrations' }],
   ] as const)('opens Settings at the requested destination from %s', (path, target) => {
     const store = createStore();
     const set = jest.spyOn(store, 'set');

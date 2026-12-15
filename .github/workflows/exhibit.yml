@@ -1,0 +1,42 @@
+name: Artifact Isolation
+
+on:
+  pull_request:
+    paths:
+      - 'packages/api/src/exhibit/origin/**'
+      - 'client/public/exhibit/**'
+      - 'client/src/exhibit/**'
+      - 'client/src/components/Exhibit/**'
+      - 'client/vite.exhibit.config.ts'
+      - 'e2e/exhibit/**'
+      - 'e2e/playwright.config.exhibit.ts'
+      - '.github/workflows/exhibit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  browsers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build:data-provider && npm run build:client-package
+      - run: npx playwright install --with-deps chromium firefox webkit
+      - run: npm run e2e:exhibit
+      - run: npm run e2e:exhibit:capture
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: artifact-captures
+          path: e2e/exhibit/.captures
+          include-hidden-files: true

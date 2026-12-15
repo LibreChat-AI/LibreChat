@@ -1978,6 +1978,12 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         },
         {
           setConvoCodeApprovalMode,
+          recordRunCodeApprovalMode: (mode) =>
+            GenerationJobManager.updateMetadata(
+              streamId,
+              { codeApprovalMode: mode },
+              job.createdAt,
+            ),
           onPersistenceError: (error) =>
             logger.warn(
               '[ResumeAgentController] Could not save code approval mode',

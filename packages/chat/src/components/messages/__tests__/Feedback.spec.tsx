@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import * as Ariakit from '@ariakit/react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
@@ -16,7 +16,8 @@ function InMenu({ children }: { children: ReactNode }) {
   const store = Ariakit.useMenuStore({ defaultOpen: true });
   return (
     <Ariakit.MenuProvider store={store}>
-      <Ariakit.Menu aria-label="More options" portal={false}>
+      {/* jsdom counts focus moving into the portaled panel as leaving this menu, which closes it. */}
+      <Ariakit.Menu aria-label="More options" portal={false} hideOnInteractOutside={false}>
         {children}
       </Ariakit.Menu>
     </Ariakit.MenuProvider>
@@ -64,6 +65,24 @@ describe('Feedback', () => {
     expect(
       await screen.findByRole('dialog', { name: 'Provide additional feedback' }),
     ).toBeVisible();
+  });
+
+  it('returns focus to the rating it came from when a rating given here is cleared', async () => {
+    render(
+      <InMenu>
+        <Feedback handleFeedback={handleFeedback} />
+      </InMenu>,
+    );
+
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Love this' }));
+    const panel = await screen.findByRole('menu', { name: 'Love this' });
+    fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Accurate and Reliable' }));
+    const rated = await screen.findByRole('menuitemcheckbox', { name: 'Love this' });
+    await waitFor(() => expect(rated).toHaveFocus());
+
+    fireEvent.click(rated);
+    expect(handleFeedback).toHaveBeenLastCalledWith({ feedback: undefined }, expect.anything());
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Love this' })).toHaveFocus());
   });
 
   it('shows a saved rating as one checked row instead of a panel', () => {

@@ -95,6 +95,30 @@ describe.each(['standalone', 'replica set'])('Discord guild grants on %s', (topo
       await expect(grants.read(applicationId, '33')).resolves.toMatchObject({ state: 'active' });
     }));
 
+  it('connects a server again while a takeover has not moved it yet', () =>
+    tenant(async () => {
+      const first = command();
+      await grants.connect(first);
+      await expect(grants.connect(first)).resolves.toMatchObject({ ok: true });
+      const next = randomUUID();
+      jest.spyOn(createGuildModel(db), 'updateMany').mockRejectedValueOnce(new Error('offline'));
+      const takeover = {
+        applicationId,
+        actorId: installer,
+        expectedRevision: revision,
+        operationId: next,
+        credentials,
+        claimTtlMs: 60000,
+      };
+      await expect(apps.configure(takeover)).rejects.toThrow('offline');
+      const again = { ...command(), applicationRevision: next };
+      await grants.connect(again);
+      await expect(
+        createGuildModel(db).countDocuments({ applicationId, guildId: '33' }),
+      ).resolves.toBe(1);
+      await expect(apps.read(applicationId)).resolves.not.toHaveProperty('moving');
+    }));
+
   it('fences reconnect, disconnect, concurrent callbacks and retries', () =>
     tenant(async () => {
       const a = command();

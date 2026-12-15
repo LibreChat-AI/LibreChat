@@ -6,6 +6,8 @@ module.exports = {
   coverageReporters: ['text', 'cobertura'],
   maxWorkers,
   restoreMocks: true,
+  // The workbench's own test drives a browser, under `npm run measure:test`.
+  testPathIgnorePatterns: ['/node_modules/', '/packages/chat/workbench/'],
   // sse.js, react-dnd, some of @librechat/client's dependencies, the markdown pipeline (unified,
   // remark, rehype, micromark, mdast, hast) and the code highlighter ship ES modules only, so jest
   // transforms them like the package's own sources.

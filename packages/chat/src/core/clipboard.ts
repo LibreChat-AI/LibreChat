@@ -7,6 +7,7 @@ import {
   STANDALONE_PATTERN,
   INVALID_CITATION_REGEX,
 } from './markdown/citations';
+import { withoutResourceMarkers } from './markdown/resources';
 import { parseWakeupMessage } from './parts/wakeup';
 
 /*
@@ -77,6 +78,12 @@ const refTypeMap: Record<string, string> = {
 /** What a copy is built from: a message's text or content parts and the search results it cites. */
 export type ClipboardSource = Partial<Pick<TMessage, 'text' | 'content'>> & {
   searchResults?: { [key: string]: SearchResultData };
+  /**
+   * The surface draws UI resources at their markers, so the copy leaves those markers out of the
+   * content parts. A message's bare `text` keeps them: that is how a prompt is stored, and a
+   * marker its author typed is shown as typed.
+   */
+  resources?: boolean;
 };
 
 function getPartText(part: StoredContentPart): string {
@@ -87,7 +94,7 @@ function getPartText(part: StoredContentPart): string {
   return typeof part.text === 'string' ? part.text : (part.text?.value ?? '');
 }
 
-function getMessageParts({ text, content }: Partial<Pick<TMessage, 'text' | 'content'>>): string[] {
+function getMessageParts({ text, content, resources }: ClipboardSource): string[] {
   if (!Array.isArray(content) || content.length === 0) {
     const messageText = text ?? '';
     return messageText.length > 0 ? [messageText] : [];
@@ -95,7 +102,8 @@ function getMessageParts({ text, content }: Partial<Pick<TMessage, 'text' | 'con
 
   const parts: string[] = [];
   for (const part of content) {
-    const partText = getPartText(part);
+    const written = getPartText(part);
+    const partText = resources === true ? withoutResourceMarkers(written) : written;
     if (partText.length > 0) {
       parts.push(partText);
     }
@@ -122,8 +130,9 @@ export function buildClipboardContent({
   text,
   content,
   searchResults,
+  resources,
 }: ClipboardSource): ClipboardContent {
-  const parts = getMessageParts({ text, content });
+  const parts = getMessageParts({ text, content, resources });
 
   if (!searchResults || Object.keys(searchResults).length === 0) {
     return parts.map((part) => ({

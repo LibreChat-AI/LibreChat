@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { ExternalLink, Plus } from 'lucide-react';
 import { useMutation } from '@tanstack/react-query';
@@ -6,14 +6,12 @@ import { dataService, MutationKeys, apiBaseUrl } from 'librechat-data-provider';
 import {
   Alert,
   Button,
-  Label,
   OGDialog,
   OGDialogClose,
   OGDialogTrigger,
   OGDialogTemplate,
 } from '@librechat/client';
 import type { DiscordGuildSummary } from 'librechat-data-provider';
-import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import { rememberInstall, installDestination, discordAuthorizeURL } from '~/utils/redirect';
 import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
@@ -35,11 +33,16 @@ export default function Connect({
   onRefresh: () => void;
 }) {
   const localize = useLocalize();
-  const id = useId();
   const { user } = useAuthContext();
   const { data: config } = useGetStartupConfig();
   const [open, setOpen] = useState(false);
   const [storageFailed, setStorageFailed] = useState(false);
+  /** Set once the link opens in Discord, where the authorization still needs this flow. */
+  const handedOff = useRef(false);
+  /** Bumped on every open and close, so a request answering after its dialog closed is cancelled. */
+  const session = useRef(0);
+  /** The flow whose link is shown, cancelled when the dialog goes away without opening it. */
+  const flow = useRef<string | null>(null);
   const label = localize(
     guild ? 'com_ui_slack_workspaces_reconnect' : 'com_ui_discord_connect_server',
   );
@@ -50,13 +53,27 @@ export default function Connect({
   const connect = useMutation({
     mutationKey: [MutationKeys.discordGuildInstall],
     mutationFn: async () => {
-      const { url } = await dataService.connectDiscordGuild(input);
+      const started = session.current;
+      const { url, flowId } = await dataService.connectDiscordGuild(input);
+      if (session.current !== started) {
+        void dataService.cancelDiscordConnect(flowId).catch(() => {});
+        throw new Error('Discord connect dialog closed');
+      }
       const target = discordAuthorizeURL(url);
       if (!target) throw new Error('Invalid Discord authorization URL');
-      return target;
+      flow.current = flowId;
+      return { url: target, flowId };
     },
   });
   const { reset, mutate } = connect;
+  useEffect(
+    () => () => {
+      session.current++;
+      if (flow.current && !handedOff.current)
+        void dataService.cancelDiscordConnect(flow.current).catch(() => {});
+    },
+    [],
+  );
   useEffect(() => {
     if (!open) return;
     window.addEventListener('focus', onRefresh);
@@ -111,6 +128,12 @@ export default function Connect({
     <OGDialog
       open={open}
       onOpenChange={(next) => {
+        const flowId = connect.data?.flowId;
+        if (!next && flowId && !handedOff.current)
+          void dataService.cancelDiscordConnect(flowId).catch(() => {});
+        handedOff.current = false;
+        flow.current = null;
+        session.current++;
         setOpen(next);
         setStorageFailed(false);
         reset();
@@ -132,19 +155,6 @@ export default function Connect({
         main={
           <div className="flex flex-col gap-2">
             {connect.isLoading && <Loading label="com_ui_discord_opening" />}
-            {connect.data && (
-              <>
-                <Label htmlFor={id} className="w-fit">
-                  {localize('com_ui_discord_invite_link')}
-                </Label>
-                <SharedLinkCopyButton
-                  sharedLink={connect.data}
-                  id={id}
-                  align="start"
-                  copyLabel={localize('com_ui_discord_copy_invite')}
-                />
-              </>
-            )}
             {failure && <Alert variant="error">{failure}</Alert>}
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               <OGDialogClose asChild>
@@ -154,7 +164,18 @@ export default function Connect({
               </OGDialogClose>
               {connect.data && (
                 <Button asChild variant="submit">
-                  <a href={connect.data} target="_blank" rel="noopener noreferrer">
+                  <a
+                    href={connect.data.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    // Any press counts, so a middle-click or a new tab from the menu does too.
+                    onPointerDown={() => {
+                      handedOff.current = true;
+                    }}
+                    onClick={() => {
+                      handedOff.current = true;
+                    }}
+                  >
                     {localize('com_ui_discord_open_in_discord')}
                     <ExternalLink className="size-4" aria-hidden="true" />
                   </a>

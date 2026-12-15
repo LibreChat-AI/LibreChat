@@ -25,13 +25,22 @@ import {
   type OAuthTestServer,
   type OAuthTestServerOptions,
 } from './helpers/oauthTestServer';
+import {
+  mcpFailure,
+  endMCPLoad,
+  getMCPLoad,
+  noteMCPLoadFailure,
+} from '~/agents/authority/readiness';
+import { createOAuthCallback, getMCPOAuthLeaseId, shouldAwaitOAuthSignIn } from '~/mcp/oauth';
 import { resetHardenedOAuthFetchDispatchers } from '~/mcp/oauth/hardenedFetch';
+import { createTriggerExecutionContext } from '~/agents/authority/context';
+import { checkMCPLoad, resolveEventMCPStrict } from '~/agents/remote/mcp';
 import { persistMCPAuthorizationTransaction } from '~/mcp/authorization';
 import { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
-import { createOAuthCallback, getMCPOAuthLeaseId } from '~/mcp/oauth';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { MCPTokenStorage, MCPOAuthHandler } from '~/mcp/oauth';
 import { createScheduleMCPPreflight } from '~/schedules/mcp';
+import { getMCPRequestContext } from '~/mcp/request';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
@@ -1467,6 +1476,20 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
       return { promise, resolve };
     }
 
+    /** The registry, as far as opening a connection to the test server asks it. */
+    function allowServer(): void {
+      const registrySpy = jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
+        isAppServerConfig: jest.fn().mockResolvedValue(false),
+        isHiddenFromPrincipal: jest.fn().mockResolvedValue(false),
+        resolveAllowlists: jest.fn().mockResolvedValue({
+          allowedDomains: [new URL(server.url).host],
+          allowedAddresses: [new URL(server.url).host],
+          useSSRFProtection: true,
+        }),
+      } as unknown as MCPServersRegistry);
+      restore.push(() => registrySpy.mockRestore());
+    }
+
     /** A live connection whose access token the resource has since revoked. */
     async function connectThenRevoke(options: OAuthTestServerOptions = {}) {
       server = await createOAuthMCPServer({
@@ -1555,16 +1578,7 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
 
     it('does not start a sign-in or wait for one when it opens a connection', async () => {
       server = await createOAuthMCPServer({ requireResourceParameter: true });
-      const registrySpy = jest.spyOn(MCPServersRegistry, 'getInstance').mockReturnValue({
-        isAppServerConfig: jest.fn().mockResolvedValue(false),
-        isHiddenFromPrincipal: jest.fn().mockResolvedValue(false),
-        resolveAllowlists: jest.fn().mockResolvedValue({
-          allowedDomains: [new URL(server.url).host],
-          allowedAddresses: [new URL(server.url).host],
-          useSSRFProtection: true,
-        }),
-      } as unknown as MCPServersRegistry);
-      restore.push(() => registrySpy.mockRestore());
+      allowServer();
       const neverPublished = jest.fn();
 
       await expect(
@@ -1588,10 +1602,170 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
           oauthStart: neverPublished,
           unattended: true,
         }),
-      ).rejects.toThrow('OAuth authentication failed');
+      ).rejects.toMatchObject(reauthRequired);
 
       /** Unguarded, this call publishes the prompt and waits out the OAuth handling timeout. */
       expect(neverPublished).not.toHaveBeenCalled();
+    });
+
+    describe('when it opens a connection and returns on sign-in, as a tool load does', () => {
+      const flowId = MCPOAuthHandler.generateFlowId(USER_ID, SERVER_NAME);
+
+      async function signInRequired() {
+        server = await createOAuthMCPServer({ requireResourceParameter: true });
+        allowServer();
+        const flowManager = createFlowManager();
+        const manager = new MCPManager();
+        const open = (options: Pick<t.UserMCPConnectionOptions, 'unattended' | 'oauthStart'>) =>
+          manager.getUserConnection({
+            serverName: SERVER_NAME,
+            user,
+            serverConfig: {
+              type: 'streamable-http',
+              url: server.url,
+              initTimeout: 15000,
+              requiresOAuth: true,
+            },
+            flowManager,
+            tokenMethods: {
+              findToken: tokenStore.findToken,
+              createToken: tokenStore.createToken,
+              replaceTokenIfCurrent: jest.fn(),
+              updateToken: tokenStore.updateToken,
+              deleteTokens: tokenStore.deleteTokens,
+            },
+            returnOnOAuth: true,
+            ...options,
+          });
+        /** The owner's own run, attended: shown the prompt, which stays open for them. */
+        const ownerPrompt = async () => {
+          const shown = deferred();
+          const owner = open({
+            oauthStart: async (_url, startOptions) => {
+              startOptions?.onPublished?.();
+              shown.resolve();
+            },
+          }).catch(() => undefined);
+          await shown.promise;
+          await owner;
+          expect((await flowManager.getFlowState(flowId, 'mcp_oauth'))?.status).toBe('PENDING');
+        };
+        return { open, flowManager, ownerPrompt };
+      }
+
+      it('needs sign-in when no sign-in is open for the server', async () => {
+        const { open } = await signInRequired();
+        const neverPublished = jest.fn();
+        const error = await open({ unattended: true, oauthStart: neverPublished }).catch(
+          (reason: unknown) => reason,
+        );
+        expect(error).toMatchObject(reauthRequired);
+        expect(mcpFailure({ error })).toEqual({ status: 'mcp_reauth_required' });
+        expect(neverPublished).not.toHaveBeenCalled();
+      });
+
+      it("needs sign-in while the owner's sign-in is open", async () => {
+        const { open, ownerPrompt } = await signInRequired();
+        await ownerPrompt();
+        const error = await open({ unattended: true }).catch((reason: unknown) => reason);
+        expect(error).toMatchObject(reauthRequired);
+        expect(mcpFailure({ error })).toEqual({ status: 'mcp_reauth_required' });
+      });
+
+      it("needs sign-in when the owner's sign-in ends as the caller reaches it", async () => {
+        const { open, flowManager, ownerPrompt } = await signInRequired();
+        await ownerPrompt();
+        // The owner's wait ends right after the caller's connection first finds their prompt open.
+        const read = flowManager.getFlowState.bind(flowManager);
+        let reads = 0;
+        jest.spyOn(flowManager, 'getFlowState').mockImplementation(async (id, type) => {
+          const state = await read(id, type);
+          if (id === flowId && state?.status === 'PENDING' && ++reads === 1) {
+            await flowManager.failFlow(flowId, 'mcp_oauth', 'sign-in wait timed out');
+          }
+          return state;
+        });
+
+        const error = await open({ unattended: true }).catch((reason: unknown) => reason);
+
+        expect(reads).toBeGreaterThan(0);
+        expect(error).toMatchObject(reauthRequired);
+        expect(mcpFailure({ error })).toEqual({ status: 'mcp_reauth_required' });
+      });
+
+      describe('for a run started by an event an API key posted', () => {
+        const agentId = 'agent_a';
+
+        /** The tool load of such a run, opening the server as its trusted context says to. */
+        async function eventRun(
+          mcpStrict: boolean,
+          open: Awaited<ReturnType<typeof signInRequired>>['open'],
+        ) {
+          const req = {
+            user: { id: USER_ID },
+            _isAgentTrigger: true,
+            body: {
+              agent_id: agentId,
+              clientRequestId: 'trigger_abc',
+              agentTrigger: {
+                event: {
+                  id: 'event-1',
+                  type: 'review.submitted',
+                  occurredAt: 1_000,
+                  source: { type: 'remote_api_key', id: 'key-1' },
+                },
+              },
+            },
+          };
+          const run = createTriggerExecutionContext(req);
+          const deps = { getAgentApiKeyById: async () => ({ mcpStrict }) };
+          await resolveEventMCPStrict(req, null, deps, run);
+          const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+          const prompted = jest.fn();
+          const error = await open({ unattended: run?.unattended, oauthStart: prompted }).catch(
+            (reason: unknown) => reason,
+          );
+          noteMCPLoadFailure(context, SERVER_NAME, { error });
+          endMCPLoad(context, agentId, [{ server: SERVER_NAME, listed: false }]);
+          // The run has a generation stream, which is what an attended run is prompted on.
+          const waits = shouldAwaitOAuthSignIn({
+            streamId: 'stream-1',
+            unattended: run?.unattended,
+            pending: 1,
+          });
+          return { req, prompted, waits };
+        }
+
+        const needsSignIn = { server: SERVER_NAME, agentId, status: 'mcp_reauth_required' };
+
+        it.each([
+          ['no sign-in is open', false],
+          ["the owner's sign-in is open", true],
+        ])('goes on without the server, named on the run, when %s', async (_label, opened) => {
+          const { open, ownerPrompt } = await signInRequired();
+          if (opened) await ownerPrompt();
+
+          const { req, prompted, waits } = await eventRun(false, open);
+
+          expect(prompted).not.toHaveBeenCalled();
+          expect(waits).toBe(false);
+          expect(checkMCPLoad(req)).toEqual([{ ...needsSignIn, skipped: true }]);
+          expect(getMCPLoad(req)).toEqual([{ ...needsSignIn, skipped: true }]);
+        });
+
+        it('is refused before it starts when its key is strict', async () => {
+          const { open } = await signInRequired();
+
+          const { req, prompted, waits } = await eventRun(true, open);
+
+          expect(prompted).not.toHaveBeenCalled();
+          expect(waits).toBe(false);
+          expect(() => checkMCPLoad(req)).toThrow(
+            expect.objectContaining({ code: 'mcp_reauth_required', outcomes: [needsSignIn] }),
+          );
+          expect(getMCPLoad(req)).toEqual([needsSignIn]);
+        });
+      });
     });
 
     it('fails a rejected tool call that only a person could recover', async () => {

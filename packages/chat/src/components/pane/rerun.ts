@@ -46,7 +46,21 @@ export function regeneration(
   };
 }
 
-const agentOf = (message: TMessage | undefined): string | undefined =>
+/**
+ * The fields of a continued reply, as LibreChat's chat view sends one: its regeneration, marked as
+ * continuing the reply it names. The server answers the replayed prompt again and stores the
+ * answer beside the reply that was cut off. `undefined` when no prompt is behind the message.
+ */
+export function continuation(
+  messages: TMessage[],
+  messageId: string | undefined,
+): Partial<TPayload> | undefined {
+  const rerun = regeneration(messages, messageId);
+  return rerun && { ...rerun, isEdited: true, isContinued: true };
+}
+
+/** The agent that wrote a reply; nothing for a prompt, or a reply that names another endpoint. */
+export const agentOf = (message: TMessage | undefined): string | undefined =>
   message != null &&
   message.isCreatedByUser !== true &&
   message.endpoint === EModelEndpoint.agents &&
@@ -67,6 +81,26 @@ export function replyAgent(messages: TMessage[], messageId?: string): string | u
     const agent = agentOf(messages[index]);
     if (agent) {
       return agent;
+    }
+  }
+  return undefined;
+}
+
+/** The name the latest reply by `author` was stored under, for its next one until that is stored
+ *  too. */
+export function replySender(
+  messages: TMessage[],
+  author: { endpoint: string; model: string },
+): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (
+      message.isCreatedByUser !== true &&
+      message.endpoint === author.endpoint &&
+      message.model === author.model &&
+      message.sender
+    ) {
+      return message.sender;
     }
   }
   return undefined;

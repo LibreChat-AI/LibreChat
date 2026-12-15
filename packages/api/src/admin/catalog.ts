@@ -247,7 +247,9 @@ function withoutFetchFallbacks(config: AppConfig): AppConfig {
         if (!fetchesWithServerKey(endpoint)) {
           return endpoint;
         }
-        const { default: _fallback, ...models } = endpoint.models ?? {};
+        /** `filter` would intersect the raw catalog with the list removed here; it is applied to
+         *  the served list below instead. */
+        const { default: _fallback, filter: _filter, ...models } = endpoint.models ?? {};
         return { ...endpoint, models: { ...models, fetch: true } };
       }),
     } as AppConfig['endpoints'],
@@ -424,8 +426,13 @@ export function createAdminConfigCatalogHandlers(deps: AdminConfigCatalogDeps): 
         continue;
       }
       const fetched = loaded ?? [];
+      let served = fetched.length > 0 ? fetched : (list ?? []);
+      if (fetched.length > 0 && endpoint.models?.filter) {
+        const offered = new Set(fetched);
+        served = (list ?? []).filter((model) => offered.has(model));
+      }
       models[name] = {
-        served: fetched.length > 0 ? fetched : (list ?? []),
+        served,
         ...(list && { configured: list }),
         defaults: fetched,
       };

@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef } from 'react';
-import axios from 'axios';
 import { useForm } from 'react-hook-form';
 import { useMutation } from '@tanstack/react-query';
 import { dataService, MutationKeys } from 'librechat-data-provider';
@@ -10,6 +9,7 @@ import type {
 } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
+import { failureCode, failureMessage } from './failure';
 import { useLocalize } from '~/hooks';
 
 type Fields = { applicationId: string; name: string; botToken: string; clientSecret: string };
@@ -69,16 +69,15 @@ export default function Application({
       try {
         await dataService.configureDiscordApplication(value);
       } catch (error) {
-        const code = axios.isAxiosError<{ error?: { code?: string } }>(error)
-          ? error.response?.data?.error?.code
-          : undefined;
+        const code = failureCode(error);
         if (code === 'changed' || code === 'application_changed') await onConflict();
-        throw new Error(code === 'unsupported_installation' ? code : 'configuration_failed');
+        throw new Error(code ?? 'configuration_failed');
       }
     },
     onSuccess: onSaved,
   });
   if (!verified) return null;
+  const failed = save.error instanceof Error ? save.error.message : undefined;
   return (
     <form
       id={formId}
@@ -173,9 +172,9 @@ export default function Application({
       {save.isError && (
         <Alert variant="error">
           {localize(
-            save.error instanceof Error && save.error.message === 'unsupported_installation'
+            failed === 'unsupported_installation'
               ? 'com_ui_discord_code_grant_required'
-              : 'com_ui_discord_save_error',
+              : failureMessage(failed, 'com_ui_discord_save_error'),
           )}
         </Alert>
       )}

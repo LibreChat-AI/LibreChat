@@ -7,6 +7,7 @@ import type { ReviewInteraction } from './review';
 import type { SlackChannels } from './providers';
 import { eventTimestampUs, normalizeEvent, parseEnvelope, parseWebhookRequest } from './events';
 import { ServiceError } from './transport';
+import { ingressReaders } from './config';
 import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
 import { SlackHTTPServer } from './http';
@@ -77,6 +78,7 @@ export class GatewayApp {
         (this.config.SLACK_TRANSPORT !== 'socket_mode' ||
           (this.connected && this.socketAppId !== undefined)),
       capacity: 64,
+      readers: ingressReaders(this.config),
       log,
       match: (path) => {
         const route = path.match(/^\/slack\/(events|interactions)\/([^/]+)\/([^/]+)$/);

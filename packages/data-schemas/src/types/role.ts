@@ -100,6 +100,13 @@ export interface IRole extends Document {
       [Permissions.SHARE_GROUPS]?: boolean;
       [Permissions.SHARE_PUBLIC]?: boolean;
     };
+    [PermissionTypes.ARTIFACTS]?: {
+      [Permissions.USE]?: boolean;
+      [Permissions.CREATE]?: boolean;
+      [Permissions.SHARE]?: boolean;
+      [Permissions.SHARE_GROUPS]?: boolean;
+      [Permissions.SHARE_PUBLIC]?: boolean;
+    };
     [PermissionTypes.SHARED_LINKS]?: {
       [Permissions.CREATE]?: boolean;
       [Permissions.SHARE]?: boolean;

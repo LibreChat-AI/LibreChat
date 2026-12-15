@@ -76,7 +76,7 @@ function Page({ pending, unknown }: { pending?: Pending; unknown: boolean }) {
         status: active ? 'success' : 'warning',
         duration: 8000,
       });
-      navigate(activityHref('tab=connections'), { replace: true });
+      navigate(activityHref(`tab=connections&provider=${provider}`), { replace: true });
     }
     return (
       <>

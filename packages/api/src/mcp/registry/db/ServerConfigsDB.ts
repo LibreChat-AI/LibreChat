@@ -12,21 +12,24 @@ import type { ParsedServerConfig, AddServerResult } from '~/mcp/types';
 import type { ResolvedPrincipal } from '~/types/principal';
 import {
   getUserApiKeyVariable,
+  userApiKeyHeader,
   preserveOmittedOAuthBindingFields,
   getChangedOAuthSecretBindingFields,
 } from '~/mcp/registry/binding';
+import {
+  filterUserApiKeyHeaders,
+  getApiKeyHeaderName,
+  isGeneratedUserApiKeyVariable,
+} from '~/mcp/headers';
 import { MCPCommittedWriteError, MCPOAuthSecretReentryRequiredError } from '~/mcp/errors';
 import { requireApiKeyReentryForRebinding } from '~/mcp/registry/reentry';
 import { normalizeLegacyHeaderMaps } from '~/mcp/registry/compat';
 import { AccessControlService } from '~/acl/accessControlService';
-import { isGeneratedUserApiKeyVariable } from '~/mcp/headers';
 
 /**
  * Regex patterns for credential/env placeholders that should not be allowed in user-provided configs.
  * These would substitute server credentials or the CALLING user's data, creating exfiltration risks
  * when MCP servers are shared between users.
- *
- * Safe placeholders like {{MCP_API_KEY}} are allowed as they resolve from the user's own plugin auth.
  */
 const DANGEROUS_CREDENTIAL_PATTERNS = [
   /\$\{[^}]+\}/g,
@@ -60,7 +63,7 @@ function sanitizeCredentialPlaceholders(
     }
     sanitized[key] = sanitizedValue;
   }
-  return sanitized;
+  return filterUserApiKeyHeaders(sanitized);
 }
 
 /**
@@ -670,58 +673,35 @@ export class ServerConfigsDB implements IServerConfigsRepositoryInterface {
     config: ParsedServerConfig,
     existingConfig?: ParsedServerConfig,
   ): ParsedServerConfig {
-    if (!config.apiKey || config.apiKey.source !== 'user') {
-      return config;
+    const { customUserVars, ...rest } = config;
+    const vars =
+      customUserVars &&
+      Object.fromEntries(
+        Object.entries(customUserVars).filter(([name]) => !isGeneratedUserApiKeyVariable(name)),
+      );
+    if (config.apiKey?.source !== 'user') {
+      return vars ? { ...rest, customUserVars: vars } : rest;
     }
-
-    const result = { ...config };
-    const headerName =
-      result.apiKey!.authorization_type === 'custom'
-        ? result.apiKey!.custom_header || 'X-Api-Key'
-        : 'Authorization';
 
     const variable = getUserApiKeyVariable(config, existingConfig);
-    const placeholder = `{{${variable}}}`;
-    let headerValue: string;
-    if (result.apiKey!.authorization_type === 'basic') {
-      headerValue = `Basic ${placeholder}`;
-    } else if (result.apiKey!.authorization_type === 'bearer') {
-      headerValue = `Bearer ${placeholder}`;
-    } else {
-      headerValue = placeholder;
-    }
-
-    const customUserVars: NonNullable<ParsedServerConfig['customUserVars']> = {
-      ...result.customUserVars,
-    };
-    for (const name of Object.keys(customUserVars)) {
-      if (isGeneratedUserApiKeyVariable(name)) {
-        delete customUserVars[name];
-      }
-    }
-    result.customUserVars = {
-      ...customUserVars,
-      [variable]: {
-        title: 'API Key',
-        description: 'Your API key for this MCP server',
+    const headerName = getApiKeyHeaderName(config.apiKey);
+    const { name, value } = userApiKeyHeader(config, variable);
+    const { key: _removed, ...apiKey } = config.apiKey;
+    const headers = 'headers' in config ? config.headers : undefined;
+    return {
+      ...rest,
+      apiKey,
+      customUserVars: {
+        ...vars,
+        [variable]: { title: 'API Key', description: 'Your API key for this MCP server' },
       },
-    };
-
-    /** Cast to access headers property (not available on Stdio type) */
-    const resultWithHeaders = result as ParsedServerConfig & {
-      headers?: Record<string, string>;
-    };
-    resultWithHeaders.headers = {
-      ...resultWithHeaders.headers,
-      [headerName]: headerValue,
-    };
-
-    // Remove key field since it's user-provided (destructure to omit, not set to undefined)
-
-    const { key: _removed, ...apiKeyWithoutKey } = result.apiKey!;
-    result.apiKey = apiKeyWithoutKey;
-
-    return result;
+      headers: {
+        ...Object.fromEntries(
+          Object.entries(headers ?? {}).filter(([key]) => key.toLowerCase() !== name),
+        ),
+        [headerName]: value,
+      },
+    } as ParsedServerConfig;
   }
 
   /**

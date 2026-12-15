@@ -173,7 +173,11 @@ describe('legacy MCP grants', () => {
       );
       await db
         .collection('users')
-        .updateOne({ _id: author }, { $set: { role: 'USER' } }, { upsert: true });
+        .updateOne(
+          { _id: author },
+          { $set: { role: 'USER' }, $setOnInsert: { email: `${author}@example.com` } },
+          { upsert: true },
+        );
       await db.collection('aclentries').insertMany([
         ...Object.values(insertedIds).map((resourceId) => ({
           resourceId,
@@ -252,7 +256,11 @@ describe('legacy MCP grants', () => {
       const name = `docs-${new Types.ObjectId().toString()}`;
       const tool = `search${Constants.mcp_delimiter}${name}`;
       const users = db.collection('users');
-      await users.updateOne({ _id: author }, { $set: { role: 'USER' } }, { upsert: true });
+      await users.updateOne(
+        { _id: author },
+        { $set: { role: 'USER' }, $setOnInsert: { email: `${author}@example.com` } },
+        { upsert: true },
+      );
       const server = await db.collection('mcpservers').insertOne({ serverName: name });
       await db.collection('aclentries').insertOne({
         resourceId: server.insertedId,

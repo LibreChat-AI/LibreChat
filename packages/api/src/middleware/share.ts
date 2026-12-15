@@ -62,6 +62,7 @@ const resourceToPermissionType: Record<ResourceType, PermissionTypes | undefined
   [ResourceType.MCPSERVER]: PermissionTypes.MCP_SERVERS,
   [ResourceType.REMOTE_AGENT]: PermissionTypes.REMOTE_AGENTS,
   [ResourceType.SKILL]: PermissionTypes.SKILLS,
+  [ResourceType.ARTIFACT]: PermissionTypes.ARTIFACTS,
   [ResourceType.SHARED_LINK]: PermissionTypes.SHARED_LINKS,
   /** Connections are shared by whoever manages events (MANAGE_EVENTS); roles carry no share bit. */
   [ResourceType.EVENT_CONNECTION]: PermissionTypes.AGENT_EVENTS,

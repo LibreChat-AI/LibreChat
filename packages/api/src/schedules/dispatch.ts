@@ -271,7 +271,8 @@ export function createFixedDispatchOutcome(
         streamId,
         {
           scheduleOutcome: outcome.status,
-          // scheduleOutcomeError may hold durable MCP authorization receipts.
+          // Both stores keep an MCP authorization receipt already held here over a plain message.
+          ...(outcome.error && { scheduleOutcomeError: outcome.error }),
         },
         createdAt,
       );

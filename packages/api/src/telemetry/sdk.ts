@@ -13,6 +13,7 @@ import type { Span, Attributes } from '@opentelemetry/api';
 import type { RequestOptions } from 'node:http';
 import type { TelemetryConfig, TelemetryStatus } from './config';
 import { isChatTelemetryCandidate, isSearchTelemetryCandidate } from '../protection/telemetry';
+import { deferRequestSpan, setTelemetryRequestSpan } from './requests';
 import { startMemoryTelemetry, stopMemoryTelemetry } from './memory';
 import { emitTelemetryWarning, getErrorMessage } from './warnings';
 import { attachLogsTransport, detachLogsTransport } from './logs';
@@ -49,17 +50,19 @@ let startPromise: Promise<void> | undefined;
 let shutdownPromise: Promise<void> | undefined;
 let status: TelemetryStatus = 'stopped';
 let shutdownTaskRegistered = false;
-let requestSpans = new WeakMap<IncomingMessage, Span>();
 
 function isBunRuntime(): boolean {
   return Reflect.get(globalThis, 'Bun') != null;
 }
 
 function shouldIgnoreIncomingRequest(request: IncomingMessage, healthPath: string): boolean {
+  if (isChatTelemetryCandidate(request.method, request.url)) {
+    deferRequestSpan(request);
+    return true;
+  }
   return (
     request.url === healthPath ||
     request.url?.startsWith(`${healthPath}?`) === true ||
-    isChatTelemetryCandidate(request.method, request.url) ||
     isSearchTelemetryCandidate(request.method, request.url)
   );
 }
@@ -313,7 +316,7 @@ function createInstrumentations(config: TelemetryConfig): NodeSDKConfiguration['
       },
       requestHook: (span: Span, request: object) => {
         if (request instanceof IncomingMessage) {
-          requestSpans.set(request, span);
+          setTelemetryRequestSpan(request, span);
         }
       },
       startIncomingSpanHook: (request: IncomingMessage) =>
@@ -361,10 +364,6 @@ function createSdk(config: TelemetryConfig): NodeSDK {
   }
 
   return new NodeSDK(sdkConfig);
-}
-
-export function getTelemetryRequestSpan(request: IncomingMessage): Span | undefined {
-  return requestSpans.get(request);
 }
 
 /**
@@ -545,7 +544,6 @@ export async function resetTelemetryForTests(): Promise<void> {
     startPromise = undefined;
     shutdownPromise = undefined;
     status = 'stopped';
-    requestSpans = new WeakMap<IncomingMessage, Span>();
     shutdownTaskRegistered = false;
   }
 }

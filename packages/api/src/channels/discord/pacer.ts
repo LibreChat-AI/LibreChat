@@ -19,6 +19,8 @@ import { withKeyLock } from '~/utils/keylock';
 
 type Policy = DiscordChannelConfig['pacer'];
 const retention = 24 * 60 * 60_000;
+/** An interaction token lives 15 minutes; its pacing state is useless after that. */
+const webhookRetention = 16 * 60_000;
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const increment = `
 local raw = redis.call('GET', KEYS[1])
@@ -49,6 +51,7 @@ function route(url: string, init: RequestInit) {
   if (bot) kind = 'bot';
   else if (webhook) kind = 'webhook';
   return {
+    kind,
     credential,
     method,
     bot,
@@ -212,6 +215,24 @@ export function createDiscordPacer(deps: {
   return async (url: string, init: RequestInit = {}, applicationId?: string): Promise<Response> => {
     init.signal?.throwIfAborted();
     const scope = route(url, init);
+    // Rows keyed by one interaction token expire with it; the global and route-wide rows are
+    // shared with other routes and keep their own lifetime.
+    const ttl = (key: string, value: number) =>
+      key === 'global/' + scope.global || key.startsWith('shared-route/')
+        ? value
+        : Math.min(value, webhookRetention);
+    const store: DiscordPaceStore =
+      scope.kind === 'webhook'
+        ? {
+            ...deps.mongo,
+            increment: (key, field, now, life) =>
+              deps.mongo.increment(key, field, now, ttl(key, life)),
+            observeBucket: (key, bucket, observedAt, life, now) =>
+              deps.mongo.observeBucket(key, bucket, observedAt, ttl(key, life), now),
+            write: (key, version, next, life, now) =>
+              deps.mongo.write(key, version, next, ttl(key, life), now),
+          }
+        : deps.mongo;
     const read = scope.bot && ['GET', 'HEAD'].includes(scope.method);
     const resourceKey = read ? digest(scope.major) : undefined;
     const started = performance.now();
@@ -264,7 +285,7 @@ export function createDiscordPacer(deps: {
         for (;;) {
           signal.throwIfAborted();
           const [now, [guard, known, all, common]] = await detachOnAbort(
-            Promise.all([deps.mongo.now(), rates.readMany([lease, mapping, global, hint])]),
+            Promise.all([store.now(), store.readMany([lease, mapping, global, hint])]),
             signal,
           );
           if (guard?.openings && (guard.pausedUntil ?? 0) > now) {
@@ -282,7 +303,7 @@ export function createDiscordPacer(deps: {
                   healthTime(guard) ?? now,
                 );
                 if (recorded !== false)
-                  await change(deps.mongo, lease, now, (row) =>
+                  await change(store, lease, now, (row) =>
                     row.openings && healthTime(row) === healthTime(guard)
                       ? {
                           ...row,
@@ -344,7 +365,7 @@ export function createDiscordPacer(deps: {
           if (!parallel && guard && readers.length && !writer) {
             // Reserve the next exclusive turn. Existing readers finish and later readers wait.
             const until = now + Math.max(1, deadline - performance.now());
-            waiting = await deps.mongo.write(
+            waiting = await store.write(
               lease,
               guard.version,
               { ...guard, version: randomUUID(), writer: { permit, until } },
@@ -369,7 +390,7 @@ export function createDiscordPacer(deps: {
           const hinted =
             common?.bucket && common.bucket !== alias ? shared(common.bucket) : undefined;
           if (hinted) keys.push(hinted);
-          const floors = await detachOnAbort(rates.readMany(keys), signal);
+          const floors = await detachOnAbort(store.readMany(keys), signal);
           const [local, resource] = floors;
           const previous = alias !== scope.alias ? floors[2] : undefined;
           const previousShared = alias !== scope.alias ? floors[3] : undefined;
@@ -416,7 +437,7 @@ export function createDiscordPacer(deps: {
             leasedUntil: active ? Math.max(...active.map((r) => r.until)) : untilLease,
           };
           signal.throwIfAborted();
-          if (await deps.mongo.write(lease, guard?.version, next, retention, now)) {
+          if (await store.write(lease, guard?.version, next, retention, now)) {
             before = guard;
             claimed = next;
             waiting = false;
@@ -425,7 +446,7 @@ export function createDiscordPacer(deps: {
         }
       } finally {
         if (waiting)
-          await change(deps.mongo, lease, await deps.mongo.now(), (row) =>
+          await change(store, lease, await store.now(), (row) =>
             row.writer?.permit === permit
               ? { ...row, writer: undefined, leasedUntil: row.permit ? row.leasedUntil : 0 }
               : null,
@@ -467,7 +488,7 @@ export function createDiscordPacer(deps: {
         ) {
           received?.(response);
         }
-        const now = await deps.mongo.now();
+        const now = await store.now();
         const status = response.status;
         const details = (await body) ?? {};
         let health: { token: string; invalid: boolean; at: number } | undefined;
@@ -487,7 +508,7 @@ export function createDiscordPacer(deps: {
             (!target || !authenticated || (claimed.healthKnown && target === claimed.healthTarget));
           const account = async (initial?: DiscordPaceState) => {
             const accepted = await change(
-              deps.mongo,
+              store,
               lease,
               now,
               (row) => {
@@ -576,7 +597,7 @@ export function createDiscordPacer(deps: {
           await Promise.all(
             [...floors].map(([key, ms]) =>
               change(
-                rates,
+                store,
                 key,
                 now,
                 (row) => ({ ...row, pausedUntil: Math.max(row.pausedUntil ?? 0, now + ms) }),
@@ -590,15 +611,15 @@ export function createDiscordPacer(deps: {
         const ttl = Math.max(retention, pause + 1000);
         if (learned) {
           await Promise.all([
-            rates.observeBucket(mapping, learned, observedAt, ttl, now),
-            rates.observeBucket(hint, learned, observedAt, ttl, now),
+            store.observeBucket(mapping, learned, observedAt, ttl, now),
+            store.observeBucket(hint, learned, observedAt, ttl, now),
           ]);
         } else if (pause && alias !== scope.alias) {
-          await rates.observeBucket(mapping, alias, observedAt, ttl, now);
+          await store.observeBucket(mapping, alias, observedAt, ttl, now);
         }
         let settled = false;
         if (reconcileRelease) {
-          settled = await rates.write(
+          settled = await store.write(
             lease,
             claimed.version,
             { ...released(claimed, permit), version: randomUUID() },
@@ -618,7 +639,7 @@ export function createDiscordPacer(deps: {
         }
         if (!settled)
           await change(
-            deps.mongo,
+            store,
             lease,
             now,
             (row) => {
@@ -655,8 +676,8 @@ export function createDiscordPacer(deps: {
       } finally {
         if (!completed && !response) {
           try {
-            const now = await deps.mongo.now();
-            await change(deps.mongo, lease, now, (row) =>
+            const now = await store.now();
+            await change(store, lease, now, (row) =>
               !owns(row, permit)
                 ? null
                 : {

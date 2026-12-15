@@ -6,6 +6,7 @@ import {
   agentPermissionsSchema,
   promptPermissionsSchema,
   skillPermissionsSchema,
+  artifactPermissionsSchema,
   memoryPermissionsSchema,
   runCodePermissionsSchema,
   bookmarkPermissionsSchema,
@@ -110,6 +111,12 @@ const defaultRolesSchema = z.object({
         [Permissions.SHARE_PUBLIC]: z.boolean().default(true),
       }),
       [PermissionTypes.SKILLS]: skillPermissionsSchema.extend({
+        [Permissions.USE]: z.boolean().default(true),
+        [Permissions.CREATE]: z.boolean().default(true),
+        [Permissions.SHARE]: z.boolean().default(true),
+        [Permissions.SHARE_PUBLIC]: z.boolean().default(true),
+      }),
+      [PermissionTypes.ARTIFACTS]: artifactPermissionsSchema.extend({
         [Permissions.USE]: z.boolean().default(true),
         [Permissions.CREATE]: z.boolean().default(true),
         [Permissions.SHARE]: z.boolean().default(true),
@@ -223,6 +230,13 @@ export const roleDefaults = defaultRolesSchema.parse({
         [Permissions.SHARE_GROUPS]: true,
         [Permissions.SHARE_PUBLIC]: true,
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_GROUPS]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+      },
       [PermissionTypes.SHARED_LINKS]: {
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: true,
@@ -291,6 +305,13 @@ export const roleDefaults = defaultRolesSchema.parse({
         [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.SKILLS]: {
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      },
+      [PermissionTypes.ARTIFACTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,

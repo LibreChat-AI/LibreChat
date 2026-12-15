@@ -16,7 +16,9 @@
  * It fails, and writes nothing, when a class the packages use compiles differently here than in
  * LibreChat's own stylesheet, which is how a component comes to lean on the app's Tailwind setup.
  *
- *   node scripts/css-chat.mts [--out <file>] [--source <directory>]
+ *   node scripts/css-chat.mts [--out <file>] [--source <directory>] [--draft]
+ *
+ * `--draft` leaves that comparison out, for a page that recompiles on every save.
  */
 
 import postcss from 'postcss';
@@ -230,6 +232,7 @@ function option(name: string): string | undefined {
 async function main(): Promise<void> {
   const out = resolve(option('--out') ?? join(CHAT, 'dist/standalone.css'));
   const extra = option('--source');
+  const draft = process.argv.includes('--draft');
   const directories = [join(CHAT, 'src'), join(CLIENT, 'src'), ...(extra ? [resolve(extra)] : [])];
 
   const scratch = await mkdtemp(join(tmpdir(), 'librechat-css-'));
@@ -238,13 +241,13 @@ async function main(): Promise<void> {
   try {
     [compiled, reference] = await Promise.all([
       compile(published(directories), join(CHAT, 'standalone.css')),
-      app(directories, scratch),
+      draft ? '' : app(directories, scratch),
     ]);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
 
-  const found = differences(utilities(compiled), utilities(reference));
+  const found = draft ? [] : differences(utilities(compiled), utilities(reference));
   if (found.length > 0) {
     throw new Error(
       `${found.length} rule(s) for classes the packages use compile differently from ` +

@@ -449,8 +449,9 @@ test('bulk revoke confirms the active count and leaves rows created after the sn
     return ids;
   });
   try {
+    // The three confirmed active links go, and so does the approval awaiting confirmation (302).
     expect((await del('/links/discord').send({ expectedActiveCount: 3 }).expect(200)).body).toEqual(
-      { provider: 'discord', revokedCount: 3 },
+      { provider: 'discord', revokedCount: 4 },
     );
   } finally {
     spy.mockRestore();

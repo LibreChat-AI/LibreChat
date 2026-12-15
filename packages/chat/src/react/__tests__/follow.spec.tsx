@@ -391,21 +391,36 @@ describe('useFollowChat', () => {
 
   it('follows a run whose stream opens a moment after the caller learns of it', async () => {
     const { transport, streams, setStatus } = createTransport(idle);
-    const { result } = setup({ transport, live: true });
-    await waitFor(() => expect(transport.reconnectToStream).toHaveBeenCalledTimes(1));
-    expect(streams).toHaveLength(0);
+    let release: (messages: TMessage[]) => void = () => undefined;
+    const loadMessages = jest.fn(
+      () =>
+        new Promise<TMessage[]>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const { result } = setup({ transport, loadMessages, live: true });
+    await settle();
 
-    /** The run was announced first; its generation opens now. */
-    setStatus(running);
+    loadMessages.mockResolvedValue([brief]);
+    /** Before the first look ends, so that its retry is timed by the fake clock. */
     jest.useFakeTimers();
     try {
       await act(async () => {
-        await jest.advanceTimersByTimeAsync(getReconnectDelay(1));
+        release([brief]);
+        await jest.advanceTimersByTimeAsync(getReconnectDelay(1) - 1);
       });
+      expect(transport.reconnectToStream).toHaveBeenCalledTimes(1);
+      expect(streams).toHaveLength(0);
+
+      /** The run was announced first; its generation opens now. */
+      setStatus(running);
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(1);
+      });
+      expect(streams).toHaveLength(1);
     } finally {
       jest.useRealTimers();
     }
-    await waitFor(() => expect(streams).toHaveLength(1));
     act(() => streams[0].push(snapshot('Late start')));
     await settle();
 

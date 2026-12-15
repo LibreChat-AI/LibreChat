@@ -131,15 +131,14 @@ const ScrollingInputsContext = createContext<ScrollingInputs>(createContextValue
 
 /** The hook's report of content added above the reader, as the mounting thread makes it. */
 let insertAbove: (height: number) => void = () => undefined;
+let cancelGlide: () => void = () => undefined;
 
 function ScrollingHarness({ messagesTree }: { messagesTree?: TMessage[] | null }) {
   const inputs = useContext(ScrollingInputsContext);
-  const { contentRef, scrollableRef, messagesEndRef, debouncedHandleScroll, handleInsertAbove } =
-    useMessageScrolling({
-      ...inputs,
-      messagesTree,
-    });
-  insertAbove = handleInsertAbove;
+  const scrolling = useMessageScrolling({ ...inputs, messagesTree });
+  const { contentRef, scrollableRef, messagesEndRef, debouncedHandleScroll } = scrolling;
+  insertAbove = scrolling.handleInsertAbove;
+  cancelGlide = scrolling.cancelGlide;
 
   return (
     <div ref={scrollableRef} onScroll={debouncedHandleScroll} data-testid="scrollable">
@@ -576,6 +575,51 @@ describe('useMessageScrolling resize reconciliation', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+
+  it('leaves the reader where they are once the glide is cancelled', () => {
+    jest.useFakeTimers();
+    try {
+      const view = renderScrolling({
+        contextOverrides: { isSubmitting: false },
+        messagesTree: [message],
+      });
+      const scrollable = screen.getByTestId('scrollable');
+      const scrollTo = jest.fn();
+      Object.defineProperties(scrollable, {
+        scrollTo: { value: scrollTo },
+        scrollHeight: { value: 1000 },
+        clientHeight: { value: 200 },
+      });
+      view.rerender(
+        <ScrollingInputsContext.Provider value={createContextValue({ isSubmitting: true })}>
+          <ScrollingHarness messagesTree={[message]} />
+        </ScrollingInputsContext.Provider>,
+      );
+      expect(scrollTo).toHaveBeenCalledWith({ top: 800, behavior: 'smooth' });
+
+      scrollable.scrollTop = 40;
+      act(() => cancelGlide());
+      act(() => {
+        jest.advanceTimersByTime(glideWindow);
+        MockResizeObserver.last()?.trigger();
+      });
+      expect(scrollable.scrollTop).toBe(40);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps a reader on the end there when there is no glide to cancel', () => {
+    renderScrolling({ messagesTree: [message] });
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperties(scrollable, {
+      scrollHeight: { value: 1000 },
+      clientHeight: { value: 200 },
+    });
+    act(() => cancelGlide());
+    act(() => MockResizeObserver.last()?.trigger());
+    expect(scrollable.scrollTop).toBe(800);
   });
 
   /**

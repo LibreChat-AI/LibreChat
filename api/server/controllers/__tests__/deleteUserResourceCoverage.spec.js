@@ -19,6 +19,7 @@ const HANDLED_RESOURCE_TYPES = {
   [ResourceType.PROMPTGROUP]: 'deleteUserPrompts',
   [ResourceType.MCPSERVER]: 'deleteUserMCPServers',
   [ResourceType.SKILL]: 'deleteUserSkills',
+  [ResourceType.ARTIFACT]: 'deleteUserArtifacts',
   [ResourceType.SHARED_LINK]: 'deleteAllSharedLinksWithCleanup',
   // Event connections are tenant credentials others subscribe through, so deleting a user keeps
   // them: the principal cleanup removes that user's grants, and a connection left without an
