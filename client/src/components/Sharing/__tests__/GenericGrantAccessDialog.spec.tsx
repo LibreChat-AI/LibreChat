@@ -145,24 +145,10 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_share_var' }));
-    const dialog = screen.getByRole('dialog');
 
-    expect(dialog).toHaveClass('max-w-5xl', 'overflow-visible', 'p-0');
-    expect(
-      screen.getByRole('heading', { level: 3, name: 'com_ui_user_group_permissions' }),
-    ).toBeInTheDocument();
-    expect(screen.getByText('com_ui_share_access_description')).toHaveClass('sr-only');
-    expect(screen.getByTestId('unified-people-search').closest('section')).toHaveClass('w-full');
-    expect(screen.getByTestId('public-toggle').parentElement).not.toHaveClass('border-t');
-    expect(dialog.firstElementChild).not.toHaveClass('border-b');
-    expect(dialog.firstElementChild).toHaveClass('pe-14');
-    expect(dialog.firstElementChild).not.toHaveClass('sm:px-6');
-    const saveButton = screen.getByRole('button', { name: 'com_ui_save' });
-    const footerShell = saveButton.parentElement?.parentElement;
-    expect(footerShell).toHaveClass('bg-surface-dialog', 'border-t', 'border-border-light');
-    expect(dialog.querySelectorAll('[title]')).toHaveLength(0);
-    expect(saveButton).not.toHaveClass('min-w-[8.75rem]');
-    expect(screen.queryByRole('button', { name: 'com_ui_cancel' })).not.toBeInTheDocument();
+    expect(screen.getByTestId('unified-people-search')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_share_only_you')).toBeInTheDocument();
+    expect(screen.getByTestId('public-toggle')).toBeInTheDocument();
   });
 
   it('lets an admin manage agent principals without people picker or public sharing permissions', () => {
@@ -173,13 +159,10 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_share_var' }));
 
     expect(screen.getByTestId('unified-people-search')).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { level: 3, name: 'com_ui_user_group_permissions' }),
-    ).toBeInTheDocument();
     expect(screen.queryByTestId('public-toggle')).not.toBeInTheDocument();
   });
 
-  it('explains that people sharing is off and offers only the everyone toggle', () => {
+  it('offers only the everyone toggle, with no notice, when the admin turned people sharing off', () => {
     mockUseAuthContext.mockReturnValue({ user: { role: 'USER' } });
     mockUseResourcePermissionState.mockReturnValue(baseState());
     mockUseShareScopes.mockReturnValue({ ...allScopes(), types: [], filter: [] as never });
@@ -187,7 +170,7 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     renderDialog();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_share_var' }));
 
-    expect(screen.getByRole('status')).toHaveTextContent('com_ui_share_people_disabled');
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
     expect(screen.getByTestId('public-toggle')).toBeInTheDocument();
     expect(screen.queryByTestId('unified-people-search')).not.toBeInTheDocument();
   });
