@@ -61,8 +61,10 @@ test('the handoff dialog exposes only destination settings and preserves subagen
   expect(screen.getByRole('region', { name: 'com_ui_agent_handoffs' })).toBeVisible();
   expect(screen.queryByRole('region', { name: 'com_ui_agent_subagents' })).not.toBeInTheDocument();
   const subagents = mockGetValues('subagents');
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_handoff_remove' }));
-  expect(mockGetValues('edges')).toEqual([]);
+  fireEvent.change(screen.getByLabelText('com_ui_agent_handoff_when'), {
+    target: { value: 'Statistics' },
+  });
+  expect(mockGetValues('edges')).toEqual([expect.objectContaining({ description: 'Statistics' })]);
   expect(mockGetValues('subagents')).toEqual(subagents);
 });
 

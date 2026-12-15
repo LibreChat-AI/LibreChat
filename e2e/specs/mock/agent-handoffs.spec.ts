@@ -50,6 +50,10 @@ type MCPToolsResponse = {
   servers?: Record<string, { tools?: Array<{ pluginKey: string }> }>;
 };
 
+/** One checkbox heads each handoff, so they count the handoffs. */
+const handoffRows = (scope: Locator) =>
+  scope.getByRole('checkbox', { name: /^Remove handoff to / });
+
 const handoffMarker = (label: string, routes: HandoffRoute[]) =>
   `E2E_HANDOFF:${Buffer.from(JSON.stringify({ label, routes })).toString('base64url')}`;
 
@@ -227,16 +231,14 @@ test.describe('agent handoffs', () => {
       await page.locator('input[placeholder="Search agent"]:visible').fill(specialistName);
       await expect(page.locator('input[placeholder="Search agent"]:visible')).toBeFocused();
       await page.getByRole('option', { name: specialistName }).click();
-      await expect(handoffs.getByText('1 / 10', { exact: true })).toBeVisible();
-      await handoffs.getByRole('button', { name: 'Expand' }).click();
-      await handoffs.getByLabel('Handoff description').fill(HANDOFF_DESCRIPTION);
+      await expect(handoffRows(handoffs)).toHaveCount(1);
+      await handoffs.getByLabel('When', { exact: true }).fill(HANDOFF_DESCRIPTION);
+      await handoffs.getByRole('switch', { name: 'Pass content', exact: true }).click();
       await handoffs.getByLabel('Passthrough content').fill(HANDOFF_PROMPT);
-      await handoffs
-        .getByLabel("Content parameter name (default: 'instructions')")
-        .fill(HANDOFF_PROMPT_KEY);
+      await handoffs.getByLabel('Parameter name', { exact: true }).fill(HANDOFF_PROMPT_KEY);
       await handoffs.getByRole('combobox', { name: 'Add agent' }).click();
       await page.getByRole('option', { name: bareSpecialistName }).click();
-      await expect(handoffs.getByText('2 / 10', { exact: true })).toBeVisible();
+      await expect(handoffRows(handoffs)).toHaveCount(2);
 
       const router = await createConfiguredAgent(routerForm);
       routerId = router.id;
@@ -268,21 +270,20 @@ test.describe('agent handoffs', () => {
       await reopenedForm.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name: routerName }).click();
       const reopenedHandoffs = await openOrchestration(page, reopenedForm);
-      await expect(reopenedHandoffs.getByText('2 / 10', { exact: true })).toBeVisible();
+      await expect(handoffRows(reopenedHandoffs)).toHaveCount(2);
       const reopenedDestinations = reopenedHandoffs.getByRole('combobox', {
         name: 'Select agent',
       });
       await expect(reopenedDestinations).toHaveCount(2);
       await expect(reopenedDestinations.first()).toContainText(specialistName);
       await expect(reopenedDestinations.last()).toContainText(bareSpecialistName);
-      await reopenedHandoffs.getByRole('button', { name: 'Expand' }).first().click();
-      await expect(reopenedHandoffs.getByLabel('Handoff description')).toHaveValue(
+      await expect(reopenedHandoffs.getByLabel('When', { exact: true }).first()).toHaveValue(
         HANDOFF_DESCRIPTION,
       );
       await expect(reopenedHandoffs.getByLabel('Passthrough content')).toHaveValue(HANDOFF_PROMPT);
-      await expect(
-        reopenedHandoffs.getByLabel("Content parameter name (default: 'instructions')"),
-      ).toHaveValue(HANDOFF_PROMPT_KEY);
+      await expect(reopenedHandoffs.getByLabel('Parameter name', { exact: true })).toHaveValue(
+        HANDOFF_PROMPT_KEY,
+      );
 
       await closeOrchestration(page);
       await reopenedForm.getByRole('button', { name: 'Select Agent' }).click();
@@ -398,21 +399,21 @@ test.describe('agent handoffs', () => {
       await addAgent.click();
       await expect(page.getByRole('option', { name: firstName })).toHaveCount(0);
       await page.getByRole('option', { name: secondName }).click();
-      await expect(handoffs.getByText('2 / 10', { exact: true })).toBeVisible();
+      await expect(handoffRows(handoffs)).toHaveCount(2);
 
-      const expandButtons = handoffs.getByRole('button', { name: 'Expand' });
-      await expandButtons.first().click();
-      await expandButtons.first().click();
-      await handoffs
-        .getByLabel('Handoff description')
-        .nth(1)
-        .fill('The surviving expanded handoff');
+      await handoffs.getByLabel('When', { exact: true }).nth(1).fill('The surviving handoff');
 
-      await handoffs.getByRole('button', { name: `Remove handoff to ${firstName}` }).click();
-      await expect(handoffs.getByText('1 / 10', { exact: true })).toBeVisible();
-      await expect(handoffs.getByText(secondName, { exact: true })).toBeVisible();
-      await expect(handoffs.getByLabel('Handoff description')).toHaveValue(
-        'The surviving expanded handoff',
+      await handoffs.getByRole('checkbox', { name: `Remove handoff to ${firstName}` }).click();
+      await page
+        .getByTestId('item-dialog')
+        .getByRole('button', { name: 'Remove 1 handoff', exact: true })
+        .click();
+      await expect(handoffRows(handoffs)).toHaveCount(1);
+      await expect(handoffs.getByRole('combobox', { name: 'Select agent' })).toContainText(
+        secondName,
+      );
+      await expect(handoffs.getByLabel('When', { exact: true })).toHaveValue(
+        'The surviving handoff',
       );
 
       const destination = handoffs.getByRole('combobox', { name: 'Select agent' });
@@ -442,7 +443,7 @@ test.describe('agent handoffs', () => {
           from: router.id,
           to: first.id,
           edgeType: 'handoff',
-          description: 'The surviving expanded handoff',
+          description: 'The surviving handoff',
         },
         {
           from: router.id,
@@ -456,10 +457,10 @@ test.describe('agent handoffs', () => {
       await page.getByRole('option', { name: routerName }).click();
       await expect(editForm.getByLabel('Agent name')).toHaveValue(routerName);
       let editableHandoffs = await openOrchestration(page, editForm);
-      await expect(editableHandoffs.getByText('2 / 10', { exact: true })).toBeVisible();
-      await editableHandoffs.getByRole('button', { name: 'Expand' }).first().click();
+      await expect(handoffRows(editableHandoffs)).toHaveCount(2);
       await editableHandoffs
-        .getByLabel('Handoff description')
+        .getByLabel('When', { exact: true })
+        .first()
         .fill('The updated persisted handoff');
       const secondDestination = editableHandoffs
         .getByRole('combobox', { name: 'Select agent' })
@@ -507,15 +508,14 @@ test.describe('agent handoffs', () => {
       await editForm.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name: routerName }).click();
       editableHandoffs = await openOrchestration(page, editForm);
-      await expect(editableHandoffs.getByText('2 / 10', { exact: true })).toBeVisible();
+      await expect(handoffRows(editableHandoffs)).toHaveCount(2);
       await expect(
         editableHandoffs.getByRole('combobox', { name: 'Select agent' }).first(),
       ).toContainText(firstName);
       await expect(
         editableHandoffs.getByRole('combobox', { name: 'Select agent' }).nth(1),
       ).toContainText(secondName);
-      await editableHandoffs.getByRole('button', { name: 'Expand' }).first().click();
-      await expect(editableHandoffs.getByLabel('Handoff description')).toHaveValue(
+      await expect(editableHandoffs.getByLabel('When', { exact: true }).first()).toHaveValue(
         'The updated persisted handoff',
       );
 
@@ -591,7 +591,7 @@ test.describe('agent handoffs', () => {
         await page.getByRole('option', { name: targetName }).click();
       }
 
-      await expect(handoffs.getByText('10 / 10', { exact: true })).toBeVisible();
+      await expect(handoffRows(handoffs)).toHaveCount(10);
       await expect(
         handoffs.getByText('Maximum 10 handoff agents reached.', { exact: true }),
       ).toBeVisible();
@@ -627,7 +627,7 @@ test.describe('agent handoffs', () => {
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
       await page.getByRole('option', { name: routerName }).click();
       const configuredHandoffs = await openOrchestration(page, form);
-      await expect(configuredHandoffs.getByText('1 / 10', { exact: true })).toBeVisible();
+      await expect(handoffRows(configuredHandoffs)).toHaveCount(1);
 
       await closeOrchestration(page);
       await form.getByRole('combobox', { name: 'Agent', exact: true }).click();
@@ -651,9 +651,7 @@ test.describe('agent handoffs', () => {
       form = page.getByRole('form', { name: 'Agent configuration form' });
       await expect(form.getByLabel('Agent name')).toHaveValue(routerName, { timeout: 30000 });
       const handoffs = await openOrchestration(page, form);
-      await expect(handoffs.getByText('0 / 10', { exact: true })).toBeVisible({
-        timeout: 30000,
-      });
+      await expect(handoffRows(handoffs)).toHaveCount(0, { timeout: 30000 });
       await expect(handoffs.getByText(targetName, { exact: true })).toHaveCount(0);
 
       const persisted = await fetchJson<AgentDetail>(
