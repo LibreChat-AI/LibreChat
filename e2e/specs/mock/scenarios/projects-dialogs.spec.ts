@@ -122,13 +122,26 @@ test.describe('project dialogs', () => {
     page,
   }) => {
     const project = await createProject(page, 'E2E Edit Dialog');
-    await page.goto('/projects', { timeout: 10000 });
-    const card = page.locator('main [role="listitem"] > div').filter({ hasText: project.name });
-    await expect(card).toBeVisible();
-
-    const trigger = card.getByRole('button', { name: 'More options', exact: true });
+    await page.goto('/c/new', { timeout: 10000 });
+    const openSidebar = page
+      .getByRole('main')
+      .getByRole('button', { name: 'Open sidebar', exact: true });
+    if (await openSidebar.isVisible()) {
+      await openSidebar.click();
+      await expect(page.getByTestId('close-sidebar-button')).toBeFocused();
+    }
+    const projects = page
+      .getByRole('button', { name: 'Projects', exact: true })
+      .and(page.locator('[aria-expanded]'));
+    if ((await projects.getAttribute('aria-expanded')) === 'false') {
+      await projects.click();
+    }
+    const row = page.locator('li').filter({
+      has: page.getByRole('button', { name: project.name, exact: true }),
+    });
+    const trigger = row.getByRole('button', { name: 'More options', exact: true });
     await trigger.click();
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
 
     const dialog = page.getByRole('dialog', { name: 'Edit project' });
     await expect(dialog).toBeVisible();
@@ -140,18 +153,18 @@ test.describe('project dialogs', () => {
     await nameInput.fill(renamed);
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(dialog).toBeHidden();
-    await expect(
-      page.locator('main [role="listitem"] > div').filter({ hasText: renamed }),
-    ).toBeVisible();
+    const renamedRow = page.locator('li').filter({
+      has: page.getByRole('button', { name: renamed, exact: true }),
+    });
+    await expect(renamedRow).toBeVisible();
 
     // Second open: Escape closes the dialog without saving and leaves nothing open.
-    const renamedCard = page.locator('main [role="listitem"] > div').filter({ hasText: renamed });
-    const renamedTrigger = renamedCard.getByRole('button', {
+    const renamedTrigger = renamedRow.getByRole('button', {
       name: 'More options',
       exact: true,
     });
     await renamedTrigger.click();
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
@@ -178,10 +191,25 @@ test.describe('project dialogs', () => {
         await fulfillJson(route, 500, { error: 'save failed' });
       },
     );
-    await page.goto('/projects', { timeout: 10000 });
-    const card = page.locator('main [role="listitem"] > div').filter({ hasText: project.name });
-    await card.getByRole('button', { name: 'More options', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await page.goto('/c/new', { timeout: 10000 });
+    const openSidebar = page
+      .getByRole('main')
+      .getByRole('button', { name: 'Open sidebar', exact: true });
+    if (await openSidebar.isVisible()) {
+      await openSidebar.click();
+      await expect(page.getByTestId('close-sidebar-button')).toBeFocused();
+    }
+    const projects = page
+      .getByRole('button', { name: 'Projects', exact: true })
+      .and(page.locator('[aria-expanded]'));
+    if ((await projects.getAttribute('aria-expanded')) === 'false') {
+      await projects.click();
+    }
+    const row = page.locator('li').filter({
+      has: page.getByRole('button', { name: project.name, exact: true }),
+    });
+    await row.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
 
     const dialog = page.getByRole('dialog', { name: 'Edit project' });
     const nameInput = dialog.getByRole('textbox', { name: 'Project name', exact: true });
@@ -338,7 +366,7 @@ test.describe('project dialogs', () => {
 
     await page.goto('/projects', { timeout: 10000 });
     await expect(
-      page.locator('main [role="listitem"] > div').filter({ hasText: project.name }),
+      page.locator('main [role="listitem"][aria-posinset]').filter({ hasText: project.name }),
     ).toBeVisible();
     expect(await surfaceColor(page)).toBe(landing);
   });
