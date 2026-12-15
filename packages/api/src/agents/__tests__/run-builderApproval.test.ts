@@ -210,6 +210,10 @@ describe.each(WRITE_TOOLS)('createRun with the Agent Builder %s tool', (writeToo
     expect(approvalHooks(configured.config)).toBe(0);
     expect(configured.config.humanInTheLoop).toBeUndefined();
     expect(configured.config.eagerEventToolExecution).toMatchObject({ enabled: true });
+    /** Never from arguments that are still arriving: these publish. */
+    expect(configured.config.eagerEventToolExecution).toMatchObject({
+      excludeToolNames: expect.arrayContaining(['create_artifact', 'update_artifact']),
+    });
     expect(configured.config.graphConfig.compileOptions).toBeUndefined();
   });
 

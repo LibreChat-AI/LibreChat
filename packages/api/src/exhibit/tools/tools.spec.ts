@@ -3,24 +3,36 @@ import { Readable } from 'node:stream';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels, AppService, logger } from '@librechat/data-schemas';
 import {
+  Permissions,
   SystemRoles,
   ResourceType,
   AccessRoleIds,
   PrincipalType,
+  PermissionTypes,
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
-import type { AllMethods, AppConfig } from '@librechat/data-schemas';
+import type {
+  ToolExecuteBatchRequest,
+  ToolExecuteResult,
+  LCToolRegistry,
+  LCTool,
+} from '@librechat/agents';
+import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { UpdateArtifactArgs, ReadArtifactArgs } from './schema';
 import type { ArtifactToolDeps, ArtifactToolRun } from './run';
 import type { ArtifactService } from '../service';
+import type { ServerRequest } from '~/types';
 import type { DraftJob } from '../draft';
 import { createArtifactSchema, updateArtifactSchema, listArtifactsSchema } from './schema';
+import { registerArtifactTools, createArtifactToolResolver } from './register';
+import { createToolExecuteHandler } from '~/agents/handlers';
 import { createArtifact, updateArtifact } from './write';
 import { readArtifact, listArtifacts } from './read';
 import { createArtifactService } from '../service';
 import { createArtifactAccess } from '../access';
 import { createArtifactStore } from '../store';
+import { ARTIFACT_TOOL_NAMES } from './names';
 import { prepareDraft } from '../draft';
 
 const KB = 1024;
@@ -92,6 +104,7 @@ beforeEach(async () => {
   await Promise.all([
     mongoose.models.Artifact.createIndexes(),
     mongoose.models.ArtifactVersion.createIndexes(),
+    mongoose.models.Role.createIndexes(),
   ]);
 });
 
@@ -531,5 +544,199 @@ describe('an outage', () => {
     const run = { ...as(user), signal: stop.signal };
     await expect(updateArtifact(deps, run, change(artifact_id))).rejects.toThrow();
     expect(errors).not.toHaveBeenCalled();
+  });
+});
+
+describe('an agent that has the marker', () => {
+  const origin = { url: 'https://artifacts.example.com' };
+  const NAMES = [
+    'create_artifact',
+    'update_artifact',
+    'read_artifact',
+    'list_artifacts',
+    'artifact_guide',
+  ];
+  let isCapable: boolean;
+
+  beforeEach(() => {
+    settings = { enabled: true, origin };
+    isCapable = true;
+  });
+
+  const member = (id = newUser(), role: string = SystemRoles.USER) => ({ id, role }) as IUser;
+  const offer = async (user: IUser, toolDefinitions: LCTool[] = []) => {
+    const toolRegistry = new Map(toolDefinitions.map((tool) => [tool.name, tool]));
+    const added = await registerArtifactTools({
+      user,
+      toolRegistry,
+      toolDefinitions,
+      getRoleByName: db.getRoleByName,
+      logger: deps.logger,
+    });
+    return { toolRegistry, ...added };
+  };
+  const load = (toolRegistry: LCToolRegistry, user: IUser, names: string[]) => {
+    const resolve = createArtifactToolResolver({
+      ...deps,
+      getRoleByName: db.getRoleByName,
+      checkCapability: async () => isCapable,
+    });
+    const req = {
+      user,
+      config: { ...config, exhibits: exhibitsConfigSchema.parse(settings) },
+    } as ServerRequest;
+    const agent = { id: 'agent_1', model: 'some-model' };
+    return Promise.all(
+      names.map((tool) => resolve({ tool, req, agent, toolRegistry })?.() ?? null),
+    );
+  };
+  /** One call through the executor that every run uses. */
+  const execute = async (
+    user: IUser,
+    call: { id: string; name: string; args: Record<string, unknown> },
+    ids: { run_id: string; thread_id: string; requestBody?: Record<string, string> } = {
+      run_id: 'message',
+      thread_id: 'chat',
+    },
+  ) => {
+    const { toolRegistry } = await offer(user);
+    const handler = createToolExecuteHandler({
+      loadTools: async (names) => ({
+        loadedTools: (await load(toolRegistry, user, names)).filter((tool) => tool !== null),
+      }),
+    });
+    const results = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
+      const { run_id, thread_id } = ids;
+      const batch: ToolExecuteBatchRequest = {
+        toolCalls: [call],
+        configurable: ids,
+        metadata: { run_id, thread_id },
+        resolve,
+        reject,
+      };
+      void handler.handle('on_tool_execute', batch);
+    });
+    return results[0];
+  };
+  const answerOf = async (...args: Parameters<typeof execute>) =>
+    JSON.parse(String((await execute(...args)).content));
+  const page = (content = PAGE) => ({
+    title: 'Sales',
+    kind: 'html',
+    files: [{ path: 'index.html', content }],
+  });
+
+  it('is offered all tools, and only for direct calls', async () => {
+    const { toolDefinitions, toolNames, toolRegistry } = await offer(member());
+    expect(toolNames).toEqual(NAMES);
+    expect([...toolRegistry.keys()]).toEqual(NAMES);
+    expect(toolDefinitions.map((tool) => tool.allowed_callers)).toEqual(
+      NAMES.map(() => ['direct']),
+    );
+    expect([...ARTIFACT_TOOL_NAMES].sort()).toEqual([...NAMES].sort());
+  });
+
+  it('creates an artifact and says where it came from', async () => {
+    const user = member();
+    const { artifact_id } = await answerOf(user, {
+      id: 'call_1',
+      name: 'create_artifact',
+      args: page(),
+    });
+    const [row] = await mongoose.models.ArtifactVersion.find({ artifactId: artifact_id }).lean();
+    expect(row.origin).toMatchObject({
+      by: 'model',
+      model: 'some-model',
+      agentId: 'agent_1',
+      messageId: 'message',
+      conversationId: 'chat',
+      toolCallId: 'call_1',
+    });
+  });
+
+  it('knows a call that a resumed run executes again', async () => {
+    const user = member();
+    const call = { id: 'call_1', name: 'create_artifact', args: page() };
+    const first = await answerOf(user, call);
+    expect(await answerOf(user, call)).toMatchObject({ artifact_id: first.artifact_id });
+    expect(await mongoose.models.Artifact.countDocuments()).toBe(1);
+  });
+
+  it('takes a call for a new one when the provider only reused its id', async () => {
+    const user = member();
+    const call = { id: 'call_0', name: 'create_artifact', args: page() };
+    const other = { ...call, args: page('<p>Another page</p>') };
+    const ids = { run_id: 'next', thread_id: 'chat' };
+    const answers = [
+      await answerOf(user, call),
+      await answerOf(user, other),
+      await answerOf(user, call, ids),
+      await answerOf(member(), call),
+    ];
+    expect(new Set(answers.map(({ artifact_id }) => artifact_id)).size).toBe(4);
+  });
+
+  it('files what a subagent makes under the chat of the person', async () => {
+    const user = member();
+    const ids = {
+      run_id: 'child-run',
+      thread_id: 'child-thread',
+      requestBody: { messageId: 'message', conversationId: 'chat' },
+    };
+    const call = { id: 'call_1', name: 'create_artifact', args: page() };
+    const { artifact_id } = await answerOf(user, call, ids);
+    const [row] = await mongoose.models.ArtifactVersion.find({ artifactId: artifact_id }).lean();
+    expect(row.origin).toMatchObject({ messageId: 'message', conversationId: 'chat' });
+  });
+
+  it.each([
+    ['the capability is off', () => (isCapable = false)],
+    ['the library is off', () => (settings = { enabled: false, origin })],
+    ['there is no origin', () => (settings = { enabled: true })],
+  ])('cannot run a tool it was offered once %s', async (_case, turnOff) => {
+    const user = member();
+    const { toolRegistry } = await offer(user);
+    expect((await load(toolRegistry, user, NAMES)).filter(Boolean)).toHaveLength(NAMES.length);
+    turnOff();
+    expect((await load(toolRegistry, user, NAMES)).filter(Boolean)).toHaveLength(0);
+  });
+
+  it('follows the role, also when it changes during the run', async () => {
+    const user = member();
+    const { toolRegistry } = await offer(user);
+    const allow = (USE: boolean, CREATE: boolean) =>
+      db.updateAccessPermissions(SystemRoles.USER, {
+        [PermissionTypes.ARTIFACTS]: { [Permissions.USE]: USE, [Permissions.CREATE]: CREATE },
+      });
+    const runnable = async () =>
+      (await load(toolRegistry, user, NAMES)).flatMap((tool) => tool?.name ?? []);
+
+    await allow(true, false);
+    expect((await offer(user)).toolNames).toEqual(NAMES.slice(1));
+    expect(await runnable()).toEqual(NAMES.slice(1));
+    await allow(false, true);
+    expect((await offer(user)).toolNames).toEqual([]);
+    expect(await runnable()).toEqual([]);
+  });
+
+  it('offers nothing when the role cannot be read', async () => {
+    const getRoleByName = () => Promise.reject(new Error('mongodb://secret'));
+    const offered = await registerArtifactTools({
+      user: member(),
+      getRoleByName,
+      logger: deps.logger,
+    });
+    expect(offered).toEqual({ toolDefinitions: [], toolNames: [] });
+    expect(JSON.stringify(errors.mock.calls)).not.toContain('secret');
+  });
+
+  it('leaves a tool of the same name to its owner', async () => {
+    const user = member();
+    const theirs: LCTool = { name: 'list_artifacts', description: 'Lists builds' };
+    const { toolNames, toolRegistry } = await offer(user, [theirs]);
+    expect(toolNames).toEqual(NAMES.filter((name) => name !== 'list_artifacts'));
+    expect(toolRegistry.get('list_artifacts')).toBe(theirs);
+    expect(await load(toolRegistry, user, ['list_artifacts'])).toEqual([null]);
+    expect(await load(new Map(), user, NAMES)).toEqual(NAMES.map(() => null));
   });
 });

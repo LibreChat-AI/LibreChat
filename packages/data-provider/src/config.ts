@@ -999,6 +999,9 @@ export enum AgentCapabilities {
   /** Agent Builder tools; off unless listed in `endpoints.agents.capabilities`. Read-only
    * unless `endpoints.agents.builder` lists write operations. */
   agent_builder = 'agent_builder',
+  /** Tools for the artifact library; off unless listed in `endpoints.agents.capabilities`. Also
+   * needs `exhibits.enabled` and `exhibits.origin.url`. */
+  artifact_tools = 'artifact_tools',
 }
 
 export const baseEndpointSchema = z.object({
