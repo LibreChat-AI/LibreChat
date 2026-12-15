@@ -175,7 +175,25 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     ) {
       return;
     }
-    if (!(await deps.canInstall(req, listing.kind))) {
+    /** The update route's gates: the kinds switch and a listing the user may still install from. */
+    if (!getMarketplaceConfig(req.config?.config?.marketplace).kinds.includes(listing.kind)) {
+      return;
+    }
+    const visible = await deps.db.getInstallableListing(
+      row.listingId,
+      {
+        userId: row.userId,
+        principals: deps.getUserPrincipals
+          ? principalsOf(deps.getUserPrincipals, {
+              id: row.userId,
+              role: req.user?.role,
+              idOnTheSource: (req.user as { idOnTheSource?: string } | undefined)?.idOnTheSource,
+            })
+          : async () => [],
+      },
+      { metadata: true },
+    );
+    if (!visible.ok || !(await deps.canInstall(req, listing.kind))) {
       return;
     }
     const outcome = await service.resume(

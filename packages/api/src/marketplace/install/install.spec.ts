@@ -1587,7 +1587,10 @@ describe('marketplace install', () => {
     const half = await request(app()).get(`/api/marketplace/listings/${id}/install`);
     expect(half.body).toMatchObject({ version: 1, updateIncomplete: true, updateAvailable: true });
 
-    const repairAs = async (editable: boolean) => {
+    const repairAs = async (
+      editable: boolean,
+      marketplace: Record<string, unknown> = { enabled: true },
+    ) => {
       await runAsSystem(() =>
         mongoose.models.Install.updateOne(
           { listingId: id },
@@ -1604,14 +1607,16 @@ describe('marketplace install', () => {
         buildRequest: async () =>
           ({
             user: { id: VIEWER.toString(), role: 'MARKET', tenantId: TENANT },
-            config: { config: { marketplace: { enabled: true } } },
+            config: { config: { marketplace } },
           }) as never,
         isBanned: async () => false,
         canInstall: async () => true,
       }).runOnce();
     };
-    /** A copy the user can no longer edit is not touched by the resume. */
+    /** A copy the user can no longer edit, or a kind switched off since, is not touched by the resume. */
     await repairAs(false);
+    expect(await paths()).toEqual(['mine.md', 'references/guide.md']);
+    await repairAs(true, { enabled: true, kinds: ['prompt'] });
     expect(await paths()).toEqual(['mine.md', 'references/guide.md']);
 
     await repairAs(true);
@@ -3593,7 +3598,10 @@ describe('marketplace agent install', () => {
     const release = jest
       .spyOn(methods, 'releaseSkillActivations')
       .mockRejectedValueOnce(new Error('release failed'));
+    invalidated.length = 0;
     await post(`/listings/${id}/install/update`).expect(500);
+    /** The cached user is refreshed even when the release stopped part way. */
+    expect(invalidated).toContain(VIEWER.toString());
     release.mockRestore();
     await post(`/listings/${id}/install/update`).expect(200);
 

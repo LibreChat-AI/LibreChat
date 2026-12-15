@@ -279,9 +279,14 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
    */
   async function releaseOutside(context: InstallContext, kept: string[]): Promise<void> {
     assertHeld(context);
-    const changed = await deps.releaseSkillActivations(context.user.id, [context.targetId], kept);
-    if (changed) {
-      await deps.invalidateUserDoc(context.user.id);
+    let changed: boolean | undefined;
+    try {
+      changed = await deps.releaseSkillActivations(context.user.id, [context.targetId], kept);
+    } finally {
+      /** A release that stopped part way may have switched some skills off. */
+      if (changed !== false) {
+        await deps.invalidateUserDoc(context.user.id);
+      }
     }
   }
 
