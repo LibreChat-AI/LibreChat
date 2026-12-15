@@ -3530,6 +3530,7 @@ class GenerationJobManagerClass {
         mcpRequestBody: jobData.mcpRequestBody,
         eventProject: jobData.eventProject,
         ephemeralRun: jobData.ephemeralRun,
+        codeApprovalMode: jobData.codeApprovalMode,
         userSubmittedPaths: jobData.userSubmittedPaths,
         userSubmittedMessageFieldPaths: jobData.userSubmittedMessageFieldPaths,
         sender: jobData.sender,

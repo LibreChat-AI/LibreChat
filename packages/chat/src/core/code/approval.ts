@@ -41,6 +41,9 @@ export interface CodeApprovalModeInputs {
   codeEnvironmentMode?: CodeEnvironmentMode;
   statefulCodeSessions?: CodeSessionsConfig;
   reachable: ReachableAgents;
+  /** The mode a run this view attached to is deciding its gated calls under, while it is live. It
+   *  describes that run and grants nothing, so it can only narrow what a later turn carries. */
+  running?: CodeApprovalMode;
   /** The reader's last pick in this browser, used when the conversation carries no mode. */
   preferred?: CodeApprovalMode;
 }
@@ -156,12 +159,26 @@ export function selectCodeApprovalMode({
   return available && modes.includes(requested) ? requested : 'ask';
 }
 
-/** The whole approval derivation from a plain snapshot of `useCodeApprovalMode`'s inputs. */
+/**
+ * The mode a turn sent or queued while `running` is shown should carry: never more than the reader
+ * was shown, and never more than they chose, since a run can report a mode nobody granted it.
+ */
+function narrowCodeApprovalMode(
+  chosen: CodeApprovalMode,
+  running?: CodeApprovalMode,
+): CodeApprovalMode {
+  if (running == null) return chosen;
+  return CODE_APPROVAL_MODES.find((mode) => mode === chosen || mode === running) ?? 'ask';
+}
+
+/** The whole approval derivation for a turn, from a plain snapshot of `useCodeApprovalMode`'s
+ *  inputs. */
 export function resolveCodeApprovalModes({
   conversation,
   codeEnvironmentMode,
   statefulCodeSessions,
   reachable,
+  running,
   preferred,
 }: CodeApprovalModeInputs): CodeApprovalModes {
   const environments = resolveCodeApprovalEnvironments({
@@ -184,7 +201,10 @@ export function resolveCodeApprovalModes({
   });
   /** A conversation that carries no mode of its own opens on the reader's last
    *  pick in this browser. The remembered value is a preference, not a grant. */
-  const requested = conversation?.codeApprovalMode ?? preferred ?? 'ask';
+  const requested = narrowCodeApprovalMode(
+    conversation?.codeApprovalMode ?? preferred ?? 'ask',
+    running,
+  );
   const selected = selectCodeApprovalMode({ ...availability, modes, requested });
   return { available: availability.available, modes, selected };
 }

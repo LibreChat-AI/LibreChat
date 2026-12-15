@@ -14,6 +14,7 @@ const {
   projectAssistantPendingAction,
   getGenerationElapsedMs,
   isTemporaryGeneration,
+  getRunningCodeApprovalMode,
   getJoblessStatus,
   createMessageFilterPii,
   createPrivateTextIngress,
@@ -72,7 +73,7 @@ const {
   getServerGenerationProtocol,
   negotiateExistingGenerationProtocol,
 } = require('~/server/controllers/agents/protocol');
-const { getFiles } = require('~/models');
+const { getFiles, getConvoCodeApprovalMode } = require('~/models');
 const stop = require('~/server/services/Agents/stop');
 const responses = require('./responses');
 const {
@@ -580,9 +581,16 @@ const chatStatus = async (req, res) => {
     }
   }
 
+  const codeApprovalMode = await getRunningCodeApprovalMode({
+    job,
+    active: isActive,
+    read: getConvoCodeApprovalMode,
+  });
   resumeState = authorizeAssistantResume(req, job, resumeState);
   res.json({
     active: isActive,
+    // What the run's next gated call is decided under, so an attaching client shows that mode.
+    codeApprovalMode,
     terminalOutcome: GenerationJobManager.getJobTerminalOutcome(job),
     generationProtocolVersion,
     ...(unrecoveredSteers && { unrecoveredSteers }),

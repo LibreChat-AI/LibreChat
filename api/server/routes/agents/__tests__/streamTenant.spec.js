@@ -19,6 +19,7 @@ const mockGenerationJobManager = {
 const mockCaptureAgentCheckpointGeneration = jest.fn();
 const mockDeleteAgentCheckpoint = jest.fn();
 const mockSaveMessage = jest.fn();
+const mockGetConvoCodeApprovalMode = jest.fn();
 const mockLoadPlainAppConfig = jest.fn().mockResolvedValue({});
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -43,6 +44,7 @@ jest.mock('~/models', () => ({
   initializeMessageBudget: jest.fn(),
   initializeChannelStorageConfig: jest.fn(),
   saveMessage: (...args) => mockSaveMessage(...args),
+  getConvoCodeApprovalMode: (...args) => mockGetConvoCodeApprovalMode(...args),
 }));
 
 let mockUserId = 'user-123';
@@ -754,6 +756,46 @@ describe('SSE stream tenant isolation', () => {
         }
       },
     );
+
+    describe('code approval mode', () => {
+      const status = async ({ stored = {}, ...job } = {}) => {
+        mockGetConvoCodeApprovalMode.mockResolvedValue(stored);
+        mockGenerationJobManager.getJob.mockResolvedValue({
+          streamId: 'conv-123',
+          status: 'running',
+          createdAt: 1000,
+          ...job,
+          metadata: {
+            userId: 'user-123',
+            conversationId: 'conv-123',
+            codeApprovalMode: 'ask',
+            ...job.metadata,
+          },
+        });
+        mockGenerationJobManager.getResumeState.mockResolvedValue({ runSteps: [] });
+        const res = await request(app).get('/agents/chat/status/conv-123');
+        expect(res.status).toBe(200);
+        return res.body;
+      };
+
+      it('reports the mode the running turn is gated under', async () => {
+        expect(await status()).toMatchObject({ active: true, codeApprovalMode: 'ask' });
+        expect(mockGetConvoCodeApprovalMode).toHaveBeenCalledWith('user-123', 'conv-123');
+      });
+
+      it('reports the mode the owner picked while it ran', async () => {
+        const stored = { mode: 'fullAccess', changedAt: 1001 };
+        expect(await status({ stored })).toMatchObject({ codeApprovalMode: 'fullAccess' });
+      });
+
+      it('says nothing for a settled run or one that recorded no mode', async () => {
+        expect(await status({ status: 'complete' })).not.toHaveProperty('codeApprovalMode');
+        expect(await status({ metadata: { codeApprovalMode: undefined } })).not.toHaveProperty(
+          'codeApprovalMode',
+        );
+        expect(mockGetConvoCodeApprovalMode).not.toHaveBeenCalled();
+      });
+    });
 
     it('echoes v2 for a clean jobless status after the server rollout gate', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(null);

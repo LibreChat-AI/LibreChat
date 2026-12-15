@@ -19,10 +19,12 @@ export type { StreamStatusResponse } from '@librechat/chat';
 export const streamStatusQueryKey = (conversationId: string) => ['streamStatus', conversationId];
 
 export const fetchStreamStatus = async (conversationId: string): Promise<StreamStatusResponse> => {
-  return request.get<StreamStatusResponse>(
+  const askedAt = Date.now();
+  const status = await request.get<StreamStatusResponse>(
     withGenerationProtocolQuery(`${apiBaseUrl()}/api/agents/chat/status/${conversationId}`),
     { headers: generationProtocolHeaders() },
   );
+  return { ...status, askedAt };
 };
 
 export function useStreamStatus(
