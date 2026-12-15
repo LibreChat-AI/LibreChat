@@ -52,6 +52,7 @@ function renderSection(builtinId: string, defaultValues: Partial<AgentForm> = {}
       knowledgeFiles={[]}
       codeFiles={[]}
       description="com_agents_memory_info"
+      onClose={jest.fn()}
     />,
     { wrapper: Wrapper },
   );

@@ -1,7 +1,13 @@
-import { Radio } from '@librechat/client';
 import { ExternalLink } from 'lucide-react';
+import { Radio, Button } from '@librechat/client';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { Tools, MemoryScope, ArtifactModes, AgentCapabilities } from 'librechat-data-provider';
+import {
+  Tools,
+  AuthType,
+  MemoryScope,
+  ArtifactModes,
+  AgentCapabilities,
+} from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentForm, ExtendedFile } from '~/common';
 import type { BuiltinId } from '../../items/types';
@@ -23,6 +29,7 @@ interface Props {
   knowledgeFiles: Array<[string, ExtendedFile]>;
   codeFiles: Array<[string, ExtendedFile]>;
   description?: string;
+  onClose: () => void;
 }
 
 const ARTIFACTS_CUSTOM_DOCS_URL =
@@ -140,10 +147,24 @@ function MemoryConfig({ value, onChange }: MemoryConfigProps) {
   );
 }
 
-function WebSearchConfig() {
+/** The keys sit in the dialog itself, which then ends in Revoke and Save; with nothing for
+ *  the user to provide it ends in Done like every other capability. */
+function WebSearchConfig({ onClose }: { onClose: () => void }) {
+  const localize = useLocalize();
   const { data } = useVerifyAgentToolAuth({ toolId: Tools.web_search }, { retry: 1 });
+  const userProvided = data?.authTypes?.some(([, type]) => type === AuthType.USER_PROVIDED);
+  if (!userProvided) {
+    return (
+      <div className="flex">
+        <Button type="button" className="ms-auto" onClick={onClose}>
+          {localize('com_ui_done')}
+        </Button>
+      </div>
+    );
+  }
   return (
     <SearchAction
+      onDone={onClose}
       authTypes={data?.authTypes}
       isToolAuthenticated={data?.authenticated}
       searchProvider={data?.searchProvider}
@@ -160,6 +181,7 @@ export default function BuiltinSection({
   knowledgeFiles,
   codeFiles,
   description,
+  onClose,
 }: Props) {
   const localize = useLocalize();
   const { control, setValue } = useFormContext<AgentForm>();
@@ -180,7 +202,7 @@ export default function BuiltinSection({
       </div>
     );
   } else if (builtinId === 'web_search') {
-    body = <WebSearchConfig />;
+    body = <WebSearchConfig onClose={onClose} />;
   } else if (builtinId === 'file_search') {
     body = <FileSearch agent_id={agentId} files={knowledgeFiles} showHeader={false} />;
   } else if (builtinId === 'artifacts') {

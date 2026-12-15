@@ -8,6 +8,7 @@ import {
   SearchCategories,
 } from 'librechat-data-provider';
 import type { UseFormRegister, UseFormHandleSubmit, UseFormSetValue } from 'react-hook-form';
+import type { FormEvent } from 'react';
 import type { SearchApiKeyFormData } from '~/hooks/Plugins/useAuthSearchTool';
 import type { DropdownOption } from './InputSection';
 import { useGetStartupConfig } from '~/data-provider';
@@ -29,6 +30,8 @@ type ApiKeyDialogProps = {
   searchProvider?: SearchProviders;
   scraperProvider?: ScraperProviders;
   rerankerType?: RerankerTypes;
+  /** Renders the key form in place, with its own Revoke and Save, instead of as a dialog. */
+  inline?: boolean;
 };
 
 export default function ApiKeyDialog(props: ApiKeyDialogProps) {
@@ -62,6 +65,7 @@ function ApiKeyDialogContent({
   searchProvider,
   scraperProvider,
   rerankerType,
+  inline = false,
 }: ApiKeyDialogProps) {
   const localize = useLocalize();
   const { data: config } = useGetStartupConfig();
@@ -308,6 +312,83 @@ function ApiKeyDialogContent({
     onSubmit(visibleData);
   };
 
+  /** The form renders in a portal, but React still bubbles its submit to the agent form
+   *  around the dialog, which would save the whole agent along with the keys. */
+  const submitKeys = (event: FormEvent<HTMLFormElement>) => {
+    event.stopPropagation();
+    return handleSubmit(handleVisibleSubmit)(event);
+  };
+
+  const renderSections = (layout: 'stack' | 'rows') => (
+    <>
+      {/* Provider Section */}
+      {providerAuthType !== AuthType.SYSTEM_DEFINED && (
+        <InputSection
+          title={localize('com_ui_web_search_provider')}
+          selectedKey={selectedProvider}
+          onSelectionChange={handleProviderChange}
+          dropdownOptions={providerOptions}
+          showDropdown={!config?.webSearch?.searchProvider}
+          register={register}
+          dropdownOpen={dropdownOpen.provider}
+          setDropdownOpen={(open) => setDropdownOpen((prev) => ({ ...prev, provider: open }))}
+          dropdownKey="provider"
+          layout={layout}
+        />
+      )}
+
+      {/* Scraper Section */}
+      {scraperAuthType !== AuthType.SYSTEM_DEFINED && (
+        <InputSection
+          title={localize('com_ui_web_search_scraper')}
+          selectedKey={selectedScraper}
+          onSelectionChange={handleScraperChange}
+          dropdownOptions={scraperOptions}
+          showDropdown={!config?.webSearch?.scraperProvider}
+          register={register}
+          dropdownOpen={dropdownOpen.scraper}
+          setDropdownOpen={(open) => setDropdownOpen((prev) => ({ ...prev, scraper: open }))}
+          dropdownKey="scraper"
+          layout={layout}
+        />
+      )}
+
+      {/* Reranker Section */}
+      {rerankerAuthType !== AuthType.SYSTEM_DEFINED && (
+        <InputSection
+          title={localize('com_ui_web_search_reranker')}
+          selectedKey={selectedReranker}
+          onSelectionChange={handleRerankerChange}
+          dropdownOptions={rerankerOptions}
+          showDropdown={!config?.webSearch?.rerankerType}
+          register={register}
+          dropdownOpen={dropdownOpen.reranker}
+          setDropdownOpen={(open) => setDropdownOpen((prev) => ({ ...prev, reranker: open }))}
+          dropdownKey="reranker"
+          layout={layout}
+        />
+      )}
+    </>
+  );
+
+  if (inline) {
+    return (
+      <form onSubmit={submitKeys} className="flex flex-col gap-5">
+        {renderSections('rows')}
+        <div className="flex items-center gap-2">
+          {isToolAuthenticated && (
+            <Button type="button" variant="outline" onClick={onRevoke}>
+              {localize('com_ui_revoke_keys')}
+            </Button>
+          )}
+          <Button type="submit" variant="submit" className="ms-auto">
+            {localize('com_ui_save')}
+          </Button>
+        </div>
+      </form>
+    );
+  }
+
   return (
     <OGDialog
       open={isOpen}
@@ -321,58 +402,7 @@ function ApiKeyDialogContent({
         main={
           <>
             <div className="mb-4 text-center font-medium">{localize('com_ui_web_search')}</div>
-            <form onSubmit={handleSubmit(handleVisibleSubmit)}>
-              {/* Provider Section */}
-              {providerAuthType !== AuthType.SYSTEM_DEFINED && (
-                <InputSection
-                  title={localize('com_ui_web_search_provider')}
-                  selectedKey={selectedProvider}
-                  onSelectionChange={handleProviderChange}
-                  dropdownOptions={providerOptions}
-                  showDropdown={!config?.webSearch?.searchProvider}
-                  register={register}
-                  dropdownOpen={dropdownOpen.provider}
-                  setDropdownOpen={(open) =>
-                    setDropdownOpen((prev) => ({ ...prev, provider: open }))
-                  }
-                  dropdownKey="provider"
-                />
-              )}
-
-              {/* Scraper Section */}
-              {scraperAuthType !== AuthType.SYSTEM_DEFINED && (
-                <InputSection
-                  title={localize('com_ui_web_search_scraper')}
-                  selectedKey={selectedScraper}
-                  onSelectionChange={handleScraperChange}
-                  dropdownOptions={scraperOptions}
-                  showDropdown={!config?.webSearch?.scraperProvider}
-                  register={register}
-                  dropdownOpen={dropdownOpen.scraper}
-                  setDropdownOpen={(open) =>
-                    setDropdownOpen((prev) => ({ ...prev, scraper: open }))
-                  }
-                  dropdownKey="scraper"
-                />
-              )}
-
-              {/* Reranker Section */}
-              {rerankerAuthType !== AuthType.SYSTEM_DEFINED && (
-                <InputSection
-                  title={localize('com_ui_web_search_reranker')}
-                  selectedKey={selectedReranker}
-                  onSelectionChange={handleRerankerChange}
-                  dropdownOptions={rerankerOptions}
-                  showDropdown={!config?.webSearch?.rerankerType}
-                  register={register}
-                  dropdownOpen={dropdownOpen.reranker}
-                  setDropdownOpen={(open) =>
-                    setDropdownOpen((prev) => ({ ...prev, reranker: open }))
-                  }
-                  dropdownKey="reranker"
-                />
-              )}
-            </form>
+            <form onSubmit={submitKeys}>{renderSections('stack')}</form>
           </>
         }
         selection={{
