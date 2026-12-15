@@ -1,7 +1,7 @@
 import { useMemo, useContext, createContext } from 'react';
-import { X, PlusCircle } from 'lucide-react';
+import { PlusCircle } from 'lucide-react';
+import { ControlCombobox } from '@librechat/client';
 import { EModelEndpoint } from 'librechat-data-provider';
-import { Button, ControlCombobox } from '@librechat/client';
 import type { Agent, TMessage, ModelSpecHandoffTarget } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { OptionWithIcon } from '~/common';
@@ -17,15 +17,6 @@ const AGENT_MESSAGE = { endpoint: EModelEndpoint.agents, isCreatedByUser: false 
 export const agentIcon = (agent?: Agent | ModelSpecHandoffTarget | false): ReactNode => (
   <MessageIcon message={AGENT_MESSAGE} agent={agent} />
 );
-
-/** Fixed-size circular agent avatar for list rows. */
-export function AgentGlyph({ agent }: { agent?: Agent | ModelSpecHandoffTarget }) {
-  return (
-    <div className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full">
-      {agentIcon(agent)}
-    </div>
-  );
-}
 
 interface UseSelectableAgentsParams {
   currentAgentId: string;
@@ -140,77 +131,5 @@ export function AgentSelectInline({
       className="h-9 min-w-0 flex-1"
       containerClassName="min-w-0 flex-1 px-0"
     />
-  );
-}
-
-interface RemoveButtonProps {
-  onClick: () => void;
-  label: string;
-}
-
-/** Ghost remove (×) button shared by agent rows. */
-export function RemoveButton({ onClick, label }: RemoveButtonProps) {
-  return (
-    <Button
-      variant="quiet"
-      size="snug"
-      className="hover:bg-surface-secondary size-auto shrink-0"
-      onClick={onClick}
-      aria-label={label}
-    >
-      <X size={16} aria-hidden="true" />
-    </Button>
-  );
-}
-
-interface AgentRowProps {
-  children: ReactNode;
-  onRemove: () => void;
-  removeLabel: string;
-}
-
-/** Borderless row laying out an editable control plus a remove button. */
-export function AgentRow({ children, onRemove, removeLabel }: AgentRowProps) {
-  return (
-    <div className="flex items-center gap-1">
-      {children}
-      <RemoveButton onClick={onRemove} label={removeLabel} />
-    </div>
-  );
-}
-
-interface StaticAgentRowProps {
-  agent?: Agent | ModelSpecHandoffTarget;
-  name: string;
-  onRemove: () => void;
-  removeLabel: string;
-}
-
-/** Borderless display row for a selected agent (avatar, name, remove). */
-export function StaticAgentRow({ agent, name, onRemove, removeLabel }: StaticAgentRowProps) {
-  return (
-    <div className="hover:bg-surface-secondary flex items-center gap-2 rounded-lg px-1 py-1 transition">
-      <AgentGlyph agent={agent} />
-      <span className="text-text-primary min-w-0 flex-1 truncate text-sm">{name}</span>
-      <RemoveButton onClick={onRemove} label={removeLabel} />
-    </div>
-  );
-}
-
-interface ListMetaProps {
-  label: string;
-  count: number;
-  max: number;
-}
-
-/** "Agents  2 / 10" sub-header used above an agent list. */
-export function ListMeta({ label, count, max }: ListMetaProps) {
-  return (
-    <div className="flex items-center justify-between gap-2">
-      <span className="text-text-secondary text-xs font-medium">{label}</span>
-      <span className="text-text-tertiary text-3xs font-medium whitespace-nowrap tabular-nums">
-        {count} / {max}
-      </span>
-    </div>
   );
 }

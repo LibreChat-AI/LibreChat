@@ -1,11 +1,12 @@
 /**
  * @jest-environment jsdom
  */
+import { useState } from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { UseFormReturn } from 'react-hook-form';
-import type { ReactNode } from 'react';
 import type { AgentForm } from '~/common';
+import { FooterSlotContext } from '../../Tools/ItemDialog/slot';
 import AgentSubagents from '../AgentSubagents';
 
 let mockSelectAgent: ((agentId: string) => void) | undefined;
@@ -13,6 +14,7 @@ let mockGetValues: UseFormReturn<AgentForm>['getValues'] | undefined;
 const mockSubmit = jest.fn();
 
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
   Switch: ({
     checked,
     onCheckedChange,
@@ -41,19 +43,7 @@ jest.mock('../AgentList', () => ({
     mockSelectAgent = onSelect;
     return null;
   },
-  ListMeta: () => null,
-  StaticAgentRow: () => null,
   useSelectableAgents: () => ({ options: [], getAgent: () => undefined }),
-}));
-
-jest.mock('../OrchestrationPattern', () => ({
-  __esModule: true,
-  default: ({ children, trailing }: { children: ReactNode; trailing: ReactNode }) => (
-    <>
-      {trailing}
-      {children}
-    </>
-  ),
 }));
 
 jest.mock('../ui', () => ({
@@ -100,24 +90,52 @@ describe('AgentSubagents', () => {
       },
     });
     mockGetValues = methods.getValues;
+    const [slot, setSlot] = useState<HTMLDivElement | null>(null);
 
     return (
       <form aria-label="agent form" onSubmit={methods.handleSubmit(mockSubmit)}>
-        <Controller
-          name="subagents"
-          control={methods.control}
-          render={({ field }) => (
-            <AgentSubagents
-              field={field}
-              currentAgentId="parent"
-              maxSubagents={10}
-              fileSharingEnabled={fileSharingEnabled}
-            />
-          )}
-        />
+        <div ref={setSlot} />
+        <FooterSlotContext.Provider value={slot}>
+          <Controller
+            name="subagents"
+            control={methods.control}
+            render={({ field }) => (
+              <AgentSubagents
+                field={field}
+                currentAgentId="parent"
+                maxSubagents={10}
+                fileSharingEnabled={fileSharingEnabled}
+              />
+            )}
+          />
+        </FooterSlotContext.Provider>
       </form>
     );
   }
+
+  it('removes only the marked agents from the dialog footer', () => {
+    render(
+      <Harness initialSubagents={{ enabled: true, allowSelf: true, agent_ids: ['a', 'b', 'c'] }} />,
+    );
+    expect(
+      screen.queryByRole('button', { name: 'com_ui_agent_subagents_remove_marked' }),
+    ).toBeNull();
+    const marks = screen.getAllByRole('checkbox', { name: 'com_ui_agent_subagents_remove' });
+    fireEvent.click(marks[0]);
+    fireEvent.click(marks[2]);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_subagents_remove_marked' }));
+    expect(mockGetValues?.('subagents')?.agent_ids).toEqual(['b']);
+  });
+
+  it('turning subagents off takes the marked removal away instead of re-enabling them', () => {
+    render(<Harness initialSubagents={{ enabled: true, agent_ids: ['a', 'b'] }} />);
+    fireEvent.click(screen.getAllByRole('checkbox', { name: 'com_ui_agent_subagents_remove' })[0]);
+    fireEvent.click(screen.getByRole('switch', { name: 'com_ui_agent_subagents_enable' }));
+    expect(
+      screen.queryByRole('button', { name: 'com_ui_agent_subagents_remove_marked' }),
+    ).toBeNull();
+    expect(mockGetValues?.('subagents')?.enabled).toBe(false);
+  });
 
   it('commits a selected agent before an immediate form submit', async () => {
     render(<Harness />);

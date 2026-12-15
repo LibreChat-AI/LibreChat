@@ -28,6 +28,8 @@ const CAPABILITIES: ReadonlyArray<BuiltinItem['id']> = [
   AgentCapabilities.agent_builder,
 ];
 const FILES: ReadonlyArray<BuiltinItem['id']> = [AgentCapabilities.file_search];
+/** Graph teams are managed inside the Subagents dialog, and take a row of their own only
+ *  when the deployment offers graphs without plain subagents. */
 const ORCHESTRATION: ReadonlyArray<BuiltinItem['id']> = [
   AgentCapabilities.subagents,
   AgentCapabilities.subagent_graphs,
@@ -129,7 +131,12 @@ export default function Groups({
   const on = useMemo(() => new Set(selected.map(itemKey)), [selected]);
   const capabilities = pick(catalog, CAPABILITIES);
   const fileItems = contextEnabled ? [...pick(catalog, FILES), CONTEXT_ITEM] : pick(catalog, FILES);
-  const orchestration = pick(catalog, ORCHESTRATION);
+  const graphsOnly = !catalog.some(
+    (item) => item.kind === 'builtin' && item.id === AgentCapabilities.subagents,
+  );
+  const orchestration = pick(catalog, ORCHESTRATION).filter(
+    (item) => graphsOnly || item.id !== AgentCapabilities.subagent_graphs,
+  );
   const unsaved = isEphemeralAgent(agentId);
 
   const subtitle = (item: AgentItem): string => {
@@ -156,8 +163,14 @@ export default function Groups({
       return localize('com_agents_row_files', { count });
     }
     if (item.id === 'subagents') {
+      /** Graph teams live in this row's dialog and run without plain subagents on. */
+      const teams = isSubagentGraphsEnabled(subagents, agentsConfig?.capabilities)
+        ? (subagents?.graphs?.length ?? 0)
+        : 0;
       if (subagents?.enabled !== true) {
-        return localize('com_ui_off');
+        return teams > 0
+          ? localize('com_agents_row_teams', { count: teams })
+          : localize('com_ui_off');
       }
       const count = subagents.agent_ids?.length ?? 0;
       if (subagents.allowSelf === false) {
