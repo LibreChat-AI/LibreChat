@@ -2470,6 +2470,7 @@ Please follow these instructions when using tools from the respective MCP server
                       },
                     ),
                   limits,
+                  user,
                 ),
               isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery,
             );
