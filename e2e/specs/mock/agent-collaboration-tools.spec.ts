@@ -103,8 +103,9 @@ test('subagents and handoffs have separate native tools, settings, and persisten
     await expect(subagents).toBeVisible();
     await handoffs.getByRole('button', { name: 'Manage', exact: true }).click();
     await dialog
-      .getByRole('button', { name: `Remove handoff to ${child.name}`, exact: true })
+      .getByRole('checkbox', { name: `Remove handoff to ${child.name}`, exact: true })
       .click();
+    await dialog.getByRole('button', { name: 'Remove 1 handoff', exact: true }).click();
     await dialog.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(handoffs).toContainText('None');
     await expect(subagents).not.toContainText('Off');
