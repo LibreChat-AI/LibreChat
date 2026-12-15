@@ -41,6 +41,7 @@ import { setups } from './setups';
 import Webhooks from './Webhooks';
 import Detail from './Detail';
 import { cn } from '~/utils';
+import './langfuse.css';
 
 type Key =
   | IntegrationDialog
@@ -66,7 +67,11 @@ interface Entry {
 
 function LangfuseIcon() {
   return (
-    <span aria-hidden="true" className="langfuse-mark inline-block size-5 shrink-0 bg-current" />
+    <span
+      aria-hidden="true"
+      data-langfuse-mark
+      className="inline-block size-5 shrink-0 bg-current"
+    />
   );
 }
 
