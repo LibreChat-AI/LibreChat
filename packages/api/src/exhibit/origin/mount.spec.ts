@@ -23,6 +23,8 @@ import { createViewTokens } from './token';
 
 const HOST = 'artifacts.example.com';
 const LARGE = 'é'.repeat(64 * 1024);
+/** Not valid UTF-8, so it would change if it were read as text. */
+const IMAGE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe, 0x00, 0xc3]);
 const env = { DOMAIN_CLIENT: 'https://chat.example.com', CREDS_KEY: 'c3'.repeat(32) };
 const tokens = createViewTokens({ current: env.CREDS_KEY });
 const limits = {
@@ -112,6 +114,7 @@ function create(tenantId: string): Promise<ArtifactSnapshot> {
     const files = [
       { path: 'index.html', content: '<!doctype html><h1>Hi</h1>' },
       { path: 'large.txt', content: LARGE },
+      { path: 'image.png', content: IMAGE },
     ];
     const result = await db.createArtifact(
       { author, title: 'Report', kind: 'html', files, entry: 'index.html' },
@@ -149,6 +152,7 @@ describe('createArtifactMount', () => {
     );
     expect((await get(app, made, 'files/index.html')).text).toContain('<h1>Hi</h1>');
     expect((await get(app, made, 'files/large.txt')).text).toBe(LARGE);
+    expect((await get(app, made, 'files/image.png')).body).toEqual(IMAGE);
     expect(errors).not.toHaveBeenCalled();
   });
 
@@ -164,7 +168,7 @@ describe('createArtifactMount', () => {
   });
 
   it('answers 500 without details when storage fails', async () => {
-    const read = async (): Promise<string> => {
+    const read = async (): Promise<Buffer> => {
       throw new Error('PRIVATE-STORAGE-DETAIL');
     };
     const [app, made] = await Promise.all([start(undefined, { store: { read } }), create('acme')]);

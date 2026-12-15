@@ -42,7 +42,10 @@ export function createArtifactMount(
 ): (app: Application, config?: AppConfig) => Promise<void> {
   const { db, store, env, logger } = deps;
 
-  async function loadContent(grant: ViewGrant, file: ServedArtifactFile): Promise<string | null> {
+  async function loadContent(
+    grant: ViewGrant,
+    file: ServedArtifactFile,
+  ): Promise<string | Buffer | null> {
     const found = await db.getServedContent(grant.artifactId, file);
     if (!found) {
       return null;
