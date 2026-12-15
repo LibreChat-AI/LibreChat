@@ -11,7 +11,7 @@ import type {
   IntegrationAccount,
   IntegrationFeature,
 } from 'librechat-data-provider';
-import type { IntegrationAccounts } from '@librechat/data-schemas';
+import type { IntegrationDefaultResult, IntegrationAccounts } from '@librechat/data-schemas';
 import type {
   PullRequestOAuthStore,
   PullRequestGrant,
@@ -322,7 +322,8 @@ export function createIntegrationService({
     if (row == null) return null;
     if (row.expiresAt != null && new Date(row.expiresAt).getTime() <= now()) return null;
     const record = pullRequestGrants.parse(await decryptV2(row.token));
-    if (pullRequestGrants.isRefused(record) || !isLive(record, 0)) return null;
+    if (pullRequestGrants.isRefused(record)) return null;
+    if (record.refreshToken == null && !isLive(record, 0)) return null;
     if (record.generation !== (await legacyGeneration(userId))) return null;
     return { scope, record };
   }
@@ -334,12 +335,12 @@ export function createIntegrationService({
     gh: GitHubIntegration,
     held: Held[],
     { scope, record }: NonNullable<Awaited<ReturnType<typeof legacyGrant>>>,
-  ): Promise<boolean> {
+  ): Promise<'linked' | 'same' | 'limit'> {
     const { account, scopes } = await fetchGitHubProfile(fetchFn, gh, record.accessToken);
     const same = held.find(
       (h) => h.account.host === gh.host && h.account.account.id === account.id,
     );
-    if (same != null && same.credential.type !== PULL_REQUEST_OAUTH_TYPE) return false;
+    if (same != null && same.credential.type !== PULL_REQUEST_OAUTH_TYPE) return 'same';
     const fallback = record.refreshToken != null ? 'github_app' : 'oauth_app';
     const result = await accounts.upsert(
       {
@@ -363,8 +364,9 @@ export function createIntegrationService({
       },
       { limit: gh.maxAccounts },
     );
-    if (result.ok) await ensureDefaults(userId, result.value, ['pulls']);
-    return result.ok;
+    if (!result.ok) return 'limit';
+    await ensureDefaults(userId, result.value, ['pulls']);
+    return 'linked';
   }
 
   async function ensureDefaults(
@@ -539,8 +541,18 @@ export function createIntegrationService({
         lineage: randomUUID(),
         flowId: state.flowId,
       };
-      if ((await write(userId, account.id, record, gh)) == null) {
+      const stored = await write(userId, account.id, record, gh).catch(() => null);
+      if (stored == null) {
         if (result.created) await accounts.remove(userId, account.id);
+        else if (prior != null) {
+          const { client, clientId, scopes, features, status, reason } = prior.account;
+          const was = { client, clientId: clientId ?? null, scopes, features, status };
+          await accounts.update(userId, account.id, {
+            ...was,
+            reason: reason ?? null,
+            credential: prior.credential,
+          });
+        }
         throw new Error('The grant could not be stored');
       }
       reading.delete(`${userId}\0${account.id}`);
@@ -554,7 +566,9 @@ export function createIntegrationService({
       return account;
     },
 
-    token,
+    token(userId: string, id: string, gh: GitHubIntegration): Promise<IntegrationTokenResult> {
+      return token(userId, id, gh);
+    },
 
     /** The owner's accounts, after linking an existing pull request grant. */
     async list(userId: string, gh: GitHubIntegration | null): Promise<IntegrationAccountView[]> {
@@ -570,12 +584,16 @@ export function createIntegrationService({
         if (gh != null && legacy != null) {
           const lineage = legacy.record.lineage;
           const key = `${userId}\0${lineage}`;
-          if (!unlinked.has(key) && !held.some((h) => h.credential.lineage === lineage)) {
-            linked = await link(userId, gh, held, legacy).catch((error: unknown) => {
-              if (error instanceof TokenRejectedError) return false;
+          /** An expired token is linked once the pull request flow has refreshed it. */
+          const ready = isLive(legacy.record, 0) && !unlinked.has(key);
+          if (ready && !held.some((h) => h.credential.lineage === lineage)) {
+            const outcome = await link(userId, gh, held, legacy).catch((error: unknown) => {
+              if (error instanceof TokenRejectedError) return 'same' as const;
               throw error;
             });
-            if (!linked) skip(key);
+            linked = outcome === 'linked';
+            /** A full account list frees up on disconnect, so only lasting outcomes are cached. */
+            if (outcome === 'same') skip(key);
           }
         }
       } catch (error) {
@@ -644,9 +662,13 @@ export function createIntegrationService({
     },
 
     /** Only an account with the feature on can serve it by default. */
-    async setDefault(userId: string, id: string, feature: IntegrationFeature) {
+    async setDefault(
+      userId: string,
+      id: string,
+      feature: IntegrationFeature,
+    ): Promise<IntegrationDefaultResult> {
       const account = await accounts.get(userId, id);
-      if (account?.features[feature] !== true) return { ok: false as const };
+      if (account?.features[feature] !== true) return { ok: false, error: { code: 'missing' } };
       return accounts.setDefault(userId, id, feature);
     },
   };
