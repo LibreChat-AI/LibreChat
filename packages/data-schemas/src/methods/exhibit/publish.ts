@@ -1,0 +1,371 @@
+import { nanoid } from 'nanoid';
+import type { Model, QueryFilter, Types } from 'mongoose';
+import type {
+  PublishArtifactInput,
+  CreateArtifactInput,
+  LeanArtifactVersion,
+  ArtifactSnapshot,
+  IArtifactVersion,
+  LeanArtifactBlob,
+  ArtifactLimits,
+  ArtifactResult,
+  IArtifactBlob,
+  IArtifactFile,
+  LeanArtifact,
+  IArtifact,
+} from '~/types/exhibit';
+import type { AddedFile, Manifest } from './manifest';
+import type { ExhibitReadMethods } from './read';
+import { buildManifest, parseDescription, parseTitle } from './manifest';
+import { getSafeErrorFields } from '~/utils/errors';
+import logger from '~/config/winston';
+
+/** How long the collector leaves content alone after a writer stored or reused it. */
+export const BLOB_LEASE_MS: number = 60 * 60 * 1000;
+/** A writer older than this gives up before its version row could outlive the lease. */
+export const WRITER_LIMIT_MS: number = 30 * 60 * 1000;
+/** Delay before content of a dropped version is examined, so the drop itself has finished. */
+export const BLOB_RECHECK_MS: number = 10 * 60 * 1000;
+
+const LEASE_ATTEMPTS = 3;
+const LEASE_RETRY_MS = 50;
+
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Everything decided before the first write. */
+interface Draft {
+  artifact: LeanArtifact;
+  manifest: Manifest;
+  user: Types.ObjectId;
+  title?: string;
+  /** Set when files are carried over from a version other than the live one. */
+  restoredFrom?: number;
+}
+
+export interface ExhibitPublishMethods {
+  /** Creates an artifact with its first version. The caller grants ownership afterwards. */
+  createArtifact: (
+    input: CreateArtifactInput,
+    limits: ArtifactLimits,
+  ) => Promise<ArtifactResult<ArtifactSnapshot>>;
+  publishArtifact: (
+    input: PublishArtifactInput,
+    limits: ArtifactLimits,
+  ) => Promise<ArtifactResult<ArtifactSnapshot>>;
+  /** Hides an artifact and blocks every publish in progress. Content is removed separately. */
+  tombstoneArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
+}
+
+export function createExhibitPublishMethods(
+  mongoose: typeof import('mongoose'),
+  reads: Pick<ExhibitReadMethods, 'getArtifact' | 'getArtifactVersion' | 'getArtifactSnapshot'>,
+): ExhibitPublishMethods {
+  /** Matches only while `artifact` is still at the version the writer started from. */
+  const unmoved = (artifact: LeanArtifact): QueryFilter<IArtifact> => ({
+    _id: artifact._id,
+    currentVersion: artifact.currentVersion,
+    deletingAt: { $exists: false },
+  });
+
+  async function conflict(artifactId: string): Promise<ArtifactResult<never>> {
+    const current = await reads.getArtifactSnapshot(artifactId);
+    return {
+      ok: false,
+      error: current ? { code: 'version_conflict', current } : { code: 'not_found' },
+    };
+  }
+
+  /**
+   * Takes a version number for this writer. Numbers are never reused, so a writer
+   * that dies later leaves a gap instead of a row that blocks the next one.
+   */
+  async function reserveNumber(artifact: LeanArtifact): Promise<number | null> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const reserved = await Artifact.findOneAndUpdate(
+      unmoved(artifact),
+      { $inc: { lastNumber: 1 } },
+      { returnDocument: 'after', timestamps: false, projection: { lastNumber: 1 } },
+    ).lean<Pick<IArtifact, 'lastNumber'>>();
+    return reserved?.lastNumber ?? null;
+  }
+
+  /** Reuses content this artifact already stores, inserts the rest, and leases all of it. */
+  async function storeFiles(
+    artifact: LeanArtifact,
+    files: AddedFile[],
+    leaseUntil: Date,
+  ): Promise<IArtifactFile[]> {
+    if (files.length === 0) {
+      return [];
+    }
+    const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
+    const { artifactId } = artifact;
+    const contents = new Map(files.map((file) => [file.sha256, file]));
+    const blobIds = new Map<string, Types.ObjectId>();
+    if (artifact.currentVersion > 0) {
+      const match = { artifactId, sha256: { $in: [...contents.keys()] }, state: 'ready' as const };
+      const leased = await ArtifactBlob.updateMany(match, { $max: { checkAt: leaseUntil } });
+      const reusable =
+        leased.matchedCount === 0
+          ? []
+          : await ArtifactBlob.find({ ...match, checkAt: { $gte: leaseUntil } })
+              .select('sha256')
+              .lean<Pick<LeanArtifactBlob, '_id' | 'sha256'>[]>();
+      for (const { _id, sha256 } of reusable) {
+        blobIds.set(sha256, _id);
+        contents.delete(sha256);
+      }
+    }
+    if (contents.size > 0) {
+      const rows = Array.from(contents.values(), ({ sha256, size, content }) => {
+        const _id = new mongoose.Types.ObjectId();
+        blobIds.set(sha256, _id);
+        return { _id, artifactId, sha256, size, content, state: 'ready', checkAt: leaseUntil };
+      });
+      await ArtifactBlob.insertMany(rows);
+    }
+    return files.map(({ path, size, sha256 }) => {
+      const blobId = blobIds.get(sha256);
+      if (!blobId) {
+        throw new Error('[exhibit] Stored content has no row');
+      }
+      return { path, size, sha256, blobId };
+    });
+  }
+
+  /**
+   * Files carried over from the live version are protected by that version's row
+   * until the pointer moves. An older version can be pruned meanwhile, so its
+   * content is leased; a miss means it is being examined right now or is gone.
+   */
+  async function leaseRestored(draft: Draft, leaseUntil: Date): Promise<boolean> {
+    const { artifact, manifest, restoredFrom } = draft;
+    if (restoredFrom === undefined || manifest.kept.length === 0) {
+      return true;
+    }
+    const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
+    const ids = new Set(manifest.kept.map((file) => file.blobId.toString()));
+    for (let attempt = 1; attempt <= LEASE_ATTEMPTS; attempt++) {
+      const leased = await ArtifactBlob.updateMany(
+        { _id: { $in: [...ids] }, artifactId: artifact.artifactId, state: 'ready' },
+        { $max: { checkAt: leaseUntil } },
+      );
+      if (leased.matchedCount === ids.size) {
+        return true;
+      }
+      if (attempt < LEASE_ATTEMPTS) {
+        await wait(LEASE_RETRY_MS * attempt);
+      }
+    }
+    return false;
+  }
+
+  /** Deletes version rows, first making their content due for examination. */
+  async function dropVersions(filter: QueryFilter<IArtifactVersion>): Promise<void> {
+    const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+    const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
+    const blobIds = await ArtifactVersion.distinct('files.blobId', filter);
+    if (blobIds.length > 0) {
+      await ArtifactBlob.updateMany(
+        { _id: { $in: blobIds } },
+        { $max: { checkAt: new Date(Date.now() + BLOB_RECHECK_MS) } },
+      );
+    }
+    await ArtifactVersion.deleteMany(filter);
+  }
+
+  /**
+   * Removes rows below `number` that never became live. `currentVersion` only
+   * increases, so an unpublished row below a number that has been live belongs to
+   * a writer that can no longer win.
+   */
+  async function dropDead(artifactId: string, number: number): Promise<void> {
+    const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+    const dead = { artifactId, published: false, number: { $lt: number } };
+    if (await ArtifactVersion.exists(dead)) {
+      await dropVersions(dead);
+    }
+  }
+
+  /**
+   * Decides what happened when moving the pointer failed without an answer.
+   * `null` means still undecided: the write could yet arrive, so nothing may be undone.
+   */
+  async function resolveMove(artifact: LeanArtifact, number: number): Promise<boolean | null> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+    const { artifactId } = artifact;
+    const current = await Artifact.findOne({ _id: artifact._id })
+      .select('currentVersion deletingAt')
+      .lean<Pick<IArtifact, 'currentVersion' | 'deletingAt'>>();
+    if (current?.currentVersion === number) {
+      return true;
+    }
+    if (await ArtifactVersion.exists({ artifactId, number, published: true })) {
+      return true;
+    }
+    const undecided =
+      current && !current.deletingAt && current.currentVersion === artifact.currentVersion;
+    return undecided ? null : false;
+  }
+
+  /** Makes `number` the live version if the writer's base is still live. */
+  async function movePointer(draft: Draft, number: number): Promise<boolean> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const { artifact, title } = draft;
+    try {
+      const moved = await Artifact.updateOne(unmoved(artifact), {
+        $set: { currentVersion: number, ...(title !== undefined && { title }) },
+        ...(title !== undefined && { $inc: { revision: 1 } }),
+      });
+      return moved.matchedCount === 1;
+    } catch (error) {
+      const outcome = await resolveMove(artifact, number);
+      if (outcome === null) {
+        throw error;
+      }
+      return outcome;
+    }
+  }
+
+  async function commit(draft: Draft): Promise<ArtifactResult<ArtifactSnapshot>> {
+    const { artifact, manifest, user } = draft;
+    const { artifactId, currentVersion: base } = artifact;
+    const number = await reserveNumber(artifact);
+    if (number === null) {
+      return conflict(artifactId);
+    }
+
+    const startedAt = Date.now();
+    const leaseUntil = new Date(startedAt + BLOB_LEASE_MS);
+    if (!(await leaseRestored(draft, leaseUntil))) {
+      return { ok: false, error: { code: 'version_not_found' } };
+    }
+    const stored = await storeFiles(artifact, manifest.added, leaseUntil);
+    if (Date.now() - startedAt > WRITER_LIMIT_MS) {
+      throw new Error('[exhibit] Publish took too long to complete safely');
+    }
+
+    const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+    const files = [...manifest.kept, ...stored].sort((a, b) => (a.path < b.path ? -1 : 1));
+    /** The reservation proved the base was live, so recording that is right even if this writer loses. */
+    await Promise.all([
+      ArtifactVersion.create({
+        artifactId,
+        number,
+        files,
+        entry: manifest.entry,
+        fileCount: files.length,
+        totalSize: manifest.totalSize,
+        published: false,
+        createdBy: { user },
+      }),
+      base > 0 &&
+        ArtifactVersion.updateOne(
+          { artifactId, number: base, published: false },
+          { $set: { published: true } },
+        ),
+    ]);
+
+    if (!(await movePointer(draft, number))) {
+      await dropVersions({ artifactId, number, published: false });
+      return conflict(artifactId);
+    }
+
+    const [snapshot] = await Promise.all([
+      reads.getArtifactSnapshot(artifactId, number),
+      dropDead(artifactId, number).catch((error) =>
+        logger.error('[exhibit] Version cleanup failed after publish', getSafeErrorFields(error)),
+      ),
+    ]);
+    return snapshot ? { ok: true, value: snapshot } : { ok: false, error: { code: 'not_found' } };
+  }
+
+  async function tombstoneArtifact(artifactId: string): Promise<LeanArtifact | null> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    return Artifact.findOneAndUpdate(
+      { artifactId, deletingAt: { $exists: false } },
+      { $set: { deletingAt: new Date(), title: '' }, $unset: { description: 1 } },
+      { returnDocument: 'after' },
+    ).lean<LeanArtifact>();
+  }
+
+  async function createArtifact(
+    input: CreateArtifactInput,
+    limits: ArtifactLimits,
+  ): Promise<ArtifactResult<ArtifactSnapshot>> {
+    const { author, kind, files, entry } = input;
+    const title = parseTitle(input.title);
+    if (!title.ok) {
+      return title;
+    }
+    const description = parseDescription(input.description ?? '');
+    if (!description.ok) {
+      return description;
+    }
+    const manifest = buildManifest({ kind, files, entry, limits });
+    if (!manifest.ok) {
+      return manifest;
+    }
+
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const artifactId = `artifact_${nanoid()}`;
+    const created = await Artifact.create({
+      artifactId,
+      author,
+      kind,
+      title: title.value,
+      ...(description.value && { description: description.value }),
+    });
+    try {
+      return await commit({
+        artifact: created.toObject(),
+        manifest: manifest.value,
+        user: author,
+      });
+    } catch (error) {
+      await tombstoneArtifact(artifactId).catch((cleanupError) =>
+        logger.error('[exhibit] Failed create left a row', getSafeErrorFields(cleanupError)),
+      );
+      throw error;
+    }
+  }
+
+  async function publishArtifact(
+    input: PublishArtifactInput,
+    limits: ArtifactLimits,
+  ): Promise<ArtifactResult<ArtifactSnapshot>> {
+    const { artifactId, baseVersion, from = baseVersion, user, files, remove, entry } = input;
+    const title = input.title === undefined ? undefined : parseTitle(input.title);
+    if (title && !title.ok) {
+      return title;
+    }
+    const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+    const [artifact, source] = await Promise.all([
+      reads.getArtifact(artifactId),
+      ArtifactVersion.findOne({ artifactId, number: from }).lean<LeanArtifactVersion>(),
+    ]);
+    if (!artifact) {
+      return { ok: false, error: { code: 'not_found' } };
+    }
+    if (artifact.currentVersion !== baseVersion) {
+      return conflict(artifactId);
+    }
+    if (!source || !(source.published || source.number === baseVersion)) {
+      return { ok: false, error: { code: 'version_not_found' } };
+    }
+    const manifest = buildManifest({ kind: artifact.kind, source, files, remove, entry, limits });
+    if (!manifest.ok) {
+      return manifest;
+    }
+    return commit({
+      user,
+      artifact,
+      manifest: manifest.value,
+      title: title?.value,
+      restoredFrom: from === baseVersion ? undefined : from,
+    });
+  }
+
+  return { createArtifact, publishArtifact, tombstoneArtifact };
+}

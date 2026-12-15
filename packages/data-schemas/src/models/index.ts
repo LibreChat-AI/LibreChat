@@ -3,6 +3,11 @@ import {
   createChannelFeedbackEventModel,
   createChannelFeedbackModel,
 } from './channelFeedback';
+import {
+  createArtifactBlobModel,
+  createArtifactModel,
+  createArtifactVersionModel,
+} from './exhibit';
 import { createAgentQueuedTurnModel, createAgentQueuedTurnSequenceModel } from './queuedTurn';
 import { createChannelRunModel, createChannelLaneModel } from './channelRun';
 import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
@@ -116,6 +121,9 @@ export function createModels(mongoose: typeof import('mongoose')): {
   SkillUploadIntent: ReturnType<typeof createSkillUploadIntentModel>;
   SkillSyncCredential: ReturnType<typeof createSkillSyncCredentialModel>;
   SkillSyncStatus: ReturnType<typeof createSkillSyncStatusModel>;
+  Artifact: ReturnType<typeof createArtifactModel>;
+  ArtifactVersion: ReturnType<typeof createArtifactVersionModel>;
+  ArtifactBlob: ReturnType<typeof createArtifactBlobModel>;
   ConversationTag: ReturnType<typeof createConversationTagModel>;
   SharedLink: ReturnType<typeof createSharedLinkModel>;
   ToolCall: ReturnType<typeof createToolCallModel>;
@@ -187,6 +195,9 @@ export function createModels(mongoose: typeof import('mongoose')): {
     SkillUploadIntent: createSkillUploadIntentModel(mongoose),
     SkillSyncCredential: createSkillSyncCredentialModel(mongoose),
     SkillSyncStatus: createSkillSyncStatusModel(mongoose),
+    Artifact: createArtifactModel(mongoose),
+    ArtifactVersion: createArtifactVersionModel(mongoose),
+    ArtifactBlob: createArtifactBlobModel(mongoose),
     ConversationTag: createConversationTagModel(mongoose),
     SharedLink: createSharedLinkModel(mongoose),
     ToolCall: createToolCallModel(mongoose),
