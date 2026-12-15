@@ -511,14 +511,15 @@ function Conversation({
               )}
               {isGenerating && (
                 <Spinner
-                  size={34}
-                  strokeWidth={1.9}
+                  size={showIcon ? 34 : 16}
+                  strokeWidth={showIcon ? 1.9 : 3.3}
                   bgOpacity={0.14}
                   className={cn(
-                    'pointer-events-none absolute size-[2.125rem]',
-                    workspace && showIcon
-                      ? 'inset-0 m-auto'
-                      : '-inset-s-[0.4375rem] -top-[0.4375rem]',
+                    'pointer-events-none absolute',
+                    !showIcon && 'inset-0 m-auto size-4',
+                    showIcon && 'size-[2.125rem]',
+                    showIcon &&
+                      (workspace ? 'inset-0 m-auto' : '-inset-s-[0.4375rem] -top-[0.4375rem]'),
                   )}
                 />
               )}
