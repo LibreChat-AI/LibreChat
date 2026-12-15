@@ -12,6 +12,7 @@ import {
 } from '../../core/dimensions';
 import {
   ConversationFilesContext,
+  ProtectedImageContext,
   useMediaBase,
   useMediaContext,
   useProtectedImage,
@@ -149,6 +150,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   const { filesByName, attachmentsByName } = useMediaContext();
   const conversationFiles = useContext(ConversationFilesContext);
   const base = useMediaBase();
+  const canLoadProtectedImage = useContext(ProtectedImageContext) != null;
   const sandbox = resolveSandboxLink(href, filesByName, conversationFiles, messageId);
 
   const {
@@ -175,18 +177,32 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
   const imageLabels: string[] = [];
   const imageOccurrences = new Map<string, number>();
   const extract = (child: React.ReactNode): React.ReactNode => {
-    if (!React.isValidElement<{ src?: string; alt?: string; children?: React.ReactNode }>(child))
+    if (
+      !React.isValidElement<{
+        src?: string;
+        alt?: string;
+        node?: Element;
+        children?: React.ReactNode;
+      }>(child)
+    )
       return child;
     if (
       child.type === img &&
-      resolveMarkdownImage(child.props.src, base, attachmentsByName).remote
+      resolveMarkdownImage(child.props.src, base, attachmentsByName, canLoadProtectedImage).remote
     ) {
       const alt = child.props.alt?.trim();
       if (alt) imageLabels.push(alt);
-      const source = child.props.src ?? '';
-      const occurrence = imageOccurrences.get(source) ?? 0;
-      imageOccurrences.set(source, occurrence + 1);
-      images.push(React.cloneElement(child, { key: `${source}:${occurrence}` }));
+      const offset = child.props.node?.position?.start.offset;
+      let key: string;
+      if (offset != null) {
+        key = `markdown:${offset}`;
+      } else {
+        const source = child.props.src ?? '';
+        const occurrence = imageOccurrences.get(source) ?? 0;
+        imageOccurrences.set(source, occurrence + 1);
+        key = `source:${source}:${occurrence}`;
+      }
+      images.push(React.cloneElement(child, { key }));
       return null;
     }
     if (child.props.children == null) return child;
@@ -419,6 +435,7 @@ function resolveMarkdownImage(
   source: string | undefined,
   base: string,
   attachmentsByName: MediaSources['attachmentsByName'],
+  canLoadProtectedImage: boolean,
 ) {
   const named = resolveInlineMedia(source, attachmentsByName);
   const attachment = named ?? findAttachmentByPath(source, attachmentsByName, base);
@@ -428,7 +445,7 @@ function resolveMarkdownImage(
     resolved,
     attachment: attachment as (TFile & TAttachmentMetadata) | undefined,
     remote:
-      attachment || getProtectedImagePath(resolved, base)
+      attachment || (canLoadProtectedImage && getProtectedImagePath(resolved, base))
         ? undefined
         : remoteImageURL(resolved, resolved !== path ? base : undefined),
   };
@@ -447,6 +464,7 @@ export const img: React.ElementType = memo(function MarkdownImage({
   const localize = useLocalize();
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const baseURL = useMediaBase();
+  const canLoadProtectedImage = useContext(ProtectedImageContext) != null;
   /** A model writing `![DTI](5_dti.png)` is naming a file its run produced,
    *  not a path the browser can fetch. Resolving the reference against the
    *  turn's attachments is what turns those into the chart instead of a
@@ -454,8 +472,8 @@ export const img: React.ElementType = memo(function MarkdownImage({
   const { attachmentsByName } = useMediaContext();
 
   const { resolved, attachment, remote } = useMemo(
-    () => resolveMarkdownImage(src, baseURL, attachmentsByName),
-    [src, baseURL, attachmentsByName],
+    () => resolveMarkdownImage(src, baseURL, attachmentsByName, canLoadProtectedImage),
+    [src, baseURL, attachmentsByName, canLoadProtectedImage],
   );
   const [allowed, setAllowed] = useState<string>();
   const restoreFocus = useRef(false);

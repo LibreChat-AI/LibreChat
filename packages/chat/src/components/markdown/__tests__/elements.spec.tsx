@@ -322,6 +322,19 @@ describe('markdown images, blocks and tables', () => {
     }
   });
 
+  it('requires consent for a protected-looking path when a cross-origin base has no loader', () => {
+    const base = document.createElement('base');
+    base.href = 'https://external.example/';
+    document.head.append(base);
+    try {
+      draw('![Logo](/images/abcde0123456789abcde0123/logo.png)');
+      expect(screen.getByRole('button', { name: /Logo/ })).toBeInTheDocument();
+      expect(screen.queryByRole('img', { name: 'Logo' })).not.toBeInTheDocument();
+    } finally {
+      base.remove();
+    }
+  });
+
   it('renders linked-image consent as a separate button', () => {
     draw('[**![Badge](https://external.example/badge.png) View the report**](https://example.com)');
     const button = screen.getByRole('button', { name: /Badge/ });
