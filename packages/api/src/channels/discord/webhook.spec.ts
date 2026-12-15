@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { createDiscordWebhookPause, createDiscordPaceStore } from '@librechat/data-schemas';
+import { createDiscordProviderClient } from './client';
 import { createDiscordWebhookClient } from './webhook';
 import { createDiscordPacer } from './pacer';
 
@@ -126,6 +127,48 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     const replies = await Promise.all(paths.map(read));
     expect(replies.map((r) => r.status)).toEqual([204, 204]);
   });
+  it('verifies an application whose token Discord has not paced yet within each timeout', async () => {
+    const fetch = createDiscordPacer({
+      mongo: createDiscordPaceStore(db),
+      redis: null,
+      policy: async () => ({ pacer: discordChannelConfigSchema.shape.pacer.parse({}) }),
+      fetch: request,
+      health: async () => true,
+    });
+    const [applicationId, botUserId] = ['123456789012345678', '123456789012345679'];
+    const bodies = new Map<string, object>([
+      [
+        'https://discord.com/api/v10/applications/@me',
+        {
+          id: applicationId,
+          name: 'Bot',
+          bot: { id: botUserId, bot: true },
+          verify_key: 'a'.repeat(64),
+          bot_require_code_grant: true,
+        },
+      ],
+      ['https://discord.com/api/v10/users/@me', { id: botUserId, bot: true }],
+    ]);
+    request.mockImplementation(async (url, init) => {
+      await sleep(650, undefined, { signal: init?.signal ?? undefined });
+      return Response.json(bodies.get(String(url)), {
+        headers: { 'X-RateLimit-Bucket': String(url) },
+      });
+    });
+    const client = createDiscordProviderClient({
+      config: {
+        redirectUri: 'https://chat.example/api/channels/discord/oauth/callback',
+        requestTimeoutMs: 1000,
+        maxResponseBytes: 8192,
+        botPermissions: '274877975552',
+      },
+      fetch,
+    });
+    await expect(
+      client.verifyApplication({ applicationId, botToken: 'unpaced-bot-token', fresh: true }),
+    ).resolves.toMatchObject({ ok: true, value: { applicationId, botUserId } });
+  });
+
   it('serializes a learned shared bucket and an exclusive write across pacer instances', async () => {
     const store = createDiscordPaceStore(db);
     let reserved!: () => void;
