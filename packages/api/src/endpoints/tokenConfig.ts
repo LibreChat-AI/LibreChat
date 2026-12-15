@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import {
   Providers,
   isGeminiNeon,
+  isGeminiArgon,
   isGeminiCarbon,
   isGeminiHydrogen,
   ErrorTypes,
@@ -194,7 +195,11 @@ export function createTokenConfigController(
         !!billing.googleLocation &&
         billing.googleLocation !== 'global' &&
         result.modelsConfig.google?.some(
-          (model) => isGeminiCarbon(model) || isGeminiNeon(model) || isGeminiHydrogen(model),
+          (model) =>
+            isGeminiCarbon(model) ||
+            isGeminiArgon(model) ||
+            isGeminiNeon(model) ||
+            isGeminiHydrogen(model),
         );
       const map = await resolveTokenConfigMap(
         {
