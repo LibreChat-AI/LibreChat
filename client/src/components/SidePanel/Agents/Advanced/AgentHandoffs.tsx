@@ -28,7 +28,7 @@ const AgentHandoffs: React.FC<AgentHandoffsProps> = ({ field, currentAgentId }) 
   const localize = useLocalize();
   const baseId = useId();
   const [marked, setMarked] = useState<Set<number>>(new Set());
-  /** Handoffs whose Pass content was switched on before any content was written. */
+  /** Handoffs whose Pass content was switched on or edited, so clearing the content keeps it on. */
   const [passing, setPassing] = useState<Set<number>>(new Set());
   const edges = useMemo(() => (field.value ?? []).filter(isHandoffEdge), [field.value]);
   const setEdges = (next: GraphEdge[]) => {
@@ -197,11 +197,14 @@ const AgentHandoffs: React.FC<AgentHandoffsProps> = ({ field, currentAgentId }) 
                   aria-label={localize('com_ui_agent_handoff_prompt')}
                   placeholder={localize('com_ui_agent_handoff_prompt_placeholder')}
                   value={typeof edge.prompt === 'string' ? edge.prompt : ''}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    if (!passing.has(idx)) {
+                      setPassingAt(idx, true);
+                    }
                     updateHandoffDetailsAt(idx, {
                       prompt: e.target.value === '' ? undefined : e.target.value,
-                    })
-                  }
+                    });
+                  }}
                   className="h-16 resize-none"
                 />
                 <Field label={localize('com_ui_agent_handoff_param')} htmlFor={`${id}-key`}>

@@ -83,3 +83,14 @@ test('offers a retry when configured targets fail to load', () => {
   fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
   expect(mockHandoffQuery.refetch).toHaveBeenCalled();
 });
+
+test('clearing a saved prompt keeps Pass content on so it can be rewritten', () => {
+  render(<Harness edges={[{ from: 'parent', to: 'child', prompt: 'Old' }]} />);
+  const prompt = screen.getByRole('textbox', { name: 'com_ui_agent_handoff_prompt' });
+  fireEvent.change(prompt, { target: { value: '' } });
+  expect(screen.getByRole('textbox', { name: 'com_ui_agent_handoff_prompt' })).toBeInTheDocument();
+  fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_agent_handoff_prompt' }), {
+    target: { value: 'New' },
+  });
+  expect(mockGetValues('edges')).toEqual([{ from: 'parent', to: 'child', prompt: 'New' }]);
+});
