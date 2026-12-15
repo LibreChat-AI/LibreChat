@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { AuthMethod } from '@librechat/data-schemas';
-import { accountLoginFailureStatus } from '~/auth/ban';
+import { accountLoginFailureStatus } from '../auth/ban';
 
 /**
  * Chooses the credential check a password sign-in route runs: the directory when LDAP is
