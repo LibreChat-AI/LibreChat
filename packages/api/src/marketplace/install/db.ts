@@ -24,6 +24,8 @@ export interface InstallRow {
   error?: { code: string };
   /** On a skill dependency's row: the agent copy ids that need it switched on. */
   activatedBy?: string[];
+  /** The version an update is writing onto the copy, until the row moves to it. */
+  updating?: { versionId: string };
   /** On a parent row: the version id each dependency was shown to the user at. */
   dependencies?: Array<{ listingId: string; versionId: string }>;
 }
@@ -108,6 +110,8 @@ export interface InstallDb {
     agentId: string;
     key: string;
   }) => Promise<'created' | 'joined' | null>;
+  /** Records the version an update is about to write; false when the row is no longer live. */
+  markInstallUpdating: (params: { id: string; versionId: string }) => Promise<boolean>;
   deleteInstall: (id: string) => Promise<boolean>;
   /** Marks the listing's install count as owed a recount, before a row enters or leaves the counted states. */
   markInstallsDirty: (listingId: string) => Promise<void>;
@@ -124,6 +128,7 @@ export interface RepairRow extends InstallRow {
 export interface RepairDb {
   getListingVersion: (listingId: string, versionId: string) => Promise<InstallableVersion | null>;
   claimStaleInstall: (params: { before: Date; maxAttempts: number }) => Promise<RepairRow | null>;
+  claimStaleUpdate: (params: { before: Date }) => Promise<RepairRow | null>;
   releaseInstallAttempt: (id: string) => Promise<void>;
   touchInstall: (id: string) => Promise<void>;
   listExhaustedInstalls: (params: {

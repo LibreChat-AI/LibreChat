@@ -191,6 +191,16 @@ export interface ListingInstallMethods {
     agentIds: string[],
     skillIds?: string[],
   ) => Promise<boolean>;
+  /**
+   * Records, before the copy is written, the version an update is applying, so an interruption is
+   * visible and resumable. Applies only while the row is live; returns whether it was written.
+   */
+  markInstallUpdating: (params: { id: Id; versionId: Id }) => Promise<boolean>;
+  /**
+   * System work: claims the oldest live row whose update marker outlived its worker, bumping its
+   * `updatedAt` so one failing row is retried once per window rather than every sweep.
+   */
+  claimStaleUpdate: (params: { before: Date }) => Promise<InstallRow | null>;
   /** Bumps a pending row's `updatedAt`, so a sweep that could not finish it moves on to later rows. */
   touchInstall: (id: Id) => Promise<void>;
   /**
@@ -443,10 +453,12 @@ export function createListingInstallMethods(
             ...(params.error && { error: params.error }),
             ...(dependencies && { dependencies }),
           },
-          ...((!params.error || map === null) && {
+          ...((!params.error || map === null || params.versionId) && {
             $unset: {
               ...(!params.error && { error: '' }),
               ...(map === null && { dependencies: '' }),
+              /** The row moving to a version settles any update that was writing it. */
+              ...(params.versionId && { updating: '' }),
             },
           }),
         },
@@ -621,6 +633,29 @@ export function createListingInstallMethods(
     return row && toRecord(row);
   }
 
+  async function markInstallUpdating(params: { id: Id; versionId: Id }): Promise<boolean> {
+    const { matchedCount } = await Install().updateOne(
+      { _id: params.id, state: { $in: ['active', 'needs_auth'] } },
+      { $set: { updating: { versionId: params.versionId.toString() } } },
+    );
+    return matchedCount > 0;
+  }
+
+  async function claimStaleUpdate(params: { before: Date }): Promise<InstallRow | null> {
+    const row = await Install()
+      .findOneAndUpdate(
+        {
+          state: { $in: ['active', 'needs_auth'] },
+          'updating.versionId': { $exists: true },
+          updatedAt: { $lt: params.before },
+        },
+        { $set: { updatedAt: new Date() } },
+        { new: true, sort: { updatedAt: 1 } },
+      )
+      .lean<IInstall>();
+    return row && toRecord(row);
+  }
+
   async function releaseInstallAttempt(id: Id): Promise<void> {
     await Install().updateOne(
       { _id: id, state: 'pending', attempts: { $gt: 0 } },
@@ -697,6 +732,8 @@ export function createListingInstallMethods(
     setInstallsDisabled,
     orphanListingInstalls,
     claimStaleInstall,
+    markInstallUpdating,
+    claimStaleUpdate,
     releaseInstallAttempt,
     claimSkillActivation,
     releaseSkillActivations: (userId, agentIds, skillIds) =>

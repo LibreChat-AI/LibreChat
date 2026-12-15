@@ -203,7 +203,7 @@ const createAgent = (
     },
   });
 
-const installers = () =>
+const installers = (save: typeof saveSkillFile = saveSkillFile) =>
   createInstallerRegistry([
     createMCPServerInstaller({
       listingMCP,
@@ -227,7 +227,7 @@ const installers = () =>
     createSkillInstaller({
       ...methods,
       grantPermission,
-      saveSkillFile,
+      saveSkillFile: save,
       removeSkillFile: async (_req, file) =>
         methods.deleteSkillFile(file.skillId as string, file.relativePath, file.file_id),
       invalidateUserDoc: async (userId) => {
@@ -1522,6 +1522,97 @@ describe('marketplace install', () => {
     }>();
     expect(copy?.name).toBe('reviewer');
     expect(await count('SkillFile', { skillId: installed.body.targetId })).toBe(1);
+  });
+
+  it('reports a skill update that stopped after one file as incomplete, and the repair sweep finishes it', async () => {
+    const id = await seedSkill();
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-r' });
+    const skillId = installed.body.targetId;
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      saveSkillFile({
+        skillId,
+        relativePath: 'mine.md',
+        content: 'mine',
+        mimeType: 'text/plain',
+        executable: false,
+      }),
+    );
+    for (const sha256 of ['def', 'ghi']) {
+      await mongoose.models.ListingBlob.updateOne(
+        { sha256, tenantId: TENANT },
+        { $setOnInsert: { bytes: 3, content: sha256 } },
+        { upsert: true },
+      );
+    }
+    const version = await nextVersion(id, {
+      ...skillPayload,
+      body: 'Be very careful.',
+      files: [
+        { path: 'references/guide.md', executable: false },
+        { path: 'references/extra.md', executable: false },
+      ],
+    });
+    await mongoose.models.ListingVersion.updateOne(
+      { _id: version._id },
+      {
+        kind: 'skill',
+        files: [
+          { path: 'references/guide.md', size: 3, sha256: 'def', storageKey: 'listingblob:def' },
+          { path: 'references/extra.md', size: 3, sha256: 'ghi', storageKey: 'listingblob:ghi' },
+        ],
+      },
+    );
+    let saved = 0;
+    const dying = installers(async (input) => {
+      saved += 1;
+      if (saved > 1) {
+        throw new Error('stopped');
+      }
+      return saveSkillFile(input);
+    });
+
+    await request(app(dying)).post(`/api/marketplace/listings/${id}/install/update`).send({});
+
+    const paths = async () =>
+      (await mongoose.models.SkillFile.find({ skillId }).lean<Array<{ relativePath: string }>>())
+        .map((file) => file.relativePath)
+        .sort();
+    expect(await paths()).toEqual(['mine.md', 'references/guide.md']);
+    expect((await mongoose.models.Skill.findById(skillId).lean<{ body: string }>())?.body).toBe(
+      'Be careful.',
+    );
+    const half = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+    expect(half.body).toMatchObject({ version: 1, updateIncomplete: true, updateAvailable: true });
+
+    await runAsSystem(() =>
+      mongoose.models.Install.updateOne(
+        { listingId: id },
+        { $set: { updatedAt: new Date(Date.now() - 3_600_000) } },
+        { timestamps: false },
+      ),
+    );
+    await createInstallRepair({
+      db: methods,
+      installers: installers(),
+      lock,
+      checkPermission: async () => true,
+      getRoleByName: methods.getRoleByName,
+      buildRequest: async () =>
+        ({
+          user: { id: VIEWER.toString(), role: 'MARKET', tenantId: TENANT },
+          config: { config: { marketplace: { enabled: true } } },
+        }) as never,
+      isBanned: async () => false,
+      canInstall: async () => true,
+    }).runOnce();
+
+    expect(await paths()).toEqual(['references/extra.md', 'references/guide.md']);
+    expect((await mongoose.models.Skill.findById(skillId).lean<{ body: string }>())?.body).toBe(
+      'Be very careful.',
+    );
+    const done = await request(app()).get(`/api/marketplace/listings/${id}/install`);
+    expect(done.body).toMatchObject({ version: 2, updateAvailable: false });
+    expect(done.body.updateIncomplete).toBeUndefined();
   });
 });
 

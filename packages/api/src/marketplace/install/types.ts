@@ -41,6 +41,11 @@ export interface InstallContext {
   /** Whether the caller still holds the install lock; an installer stops writing once it is lost. */
   held?: () => boolean;
   /**
+   * Called once by a `resumable` installer just before its first write to an existing copy, so the
+   * update is on record before the copy can mix versions. Absent where nothing is recorded.
+   */
+  begin?: () => Promise<void>;
+  /**
    * Runs another listing's install for the same user through the install service, idempotently,
    * and returns where it ended. Offered to installers whose listing `requires` others.
    */
@@ -88,6 +93,8 @@ export interface MarketplaceInstaller {
   create(context: InstallContext): Promise<InstallOutcome>;
   /** Writes the context's version onto the copy. */
   update(context: InstallContext): Promise<InstallOutcome>;
+  /** An update is recorded before it writes and repeated by the repair sweep if it stops part way; `update` must be idempotent. */
+  resumable?: boolean;
   /** Deletes the copy through the normal delete path, or revokes the user's grant. */
   remove(target: InstallTarget): Promise<void>;
   /**

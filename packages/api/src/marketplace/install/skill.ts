@@ -187,7 +187,11 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
   /** Deployment skills have no Skill document, so their overrides are never orphans. */
   const isDeployment = (id: string): boolean =>
     deps.getDeploymentSkillIds().some((deployed) => deployed.toString() === id);
-  async function writeFiles(context: InstallContext, replace: boolean): Promise<InstallOutcome> {
+  async function writeFiles(
+    context: InstallContext,
+    replace: boolean,
+    begin?: () => Promise<void>,
+  ): Promise<InstallOutcome> {
     const executables = new Set(
       (context.version.payload as SkillPayload).files
         .filter((entry) => entry.executable)
@@ -222,6 +226,9 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
         return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
       }
       pending.push({ ...file, content });
+    }
+    if (pending.length > 0) {
+      await begin?.();
     }
     for (const file of pending) {
       assertHeld(context);
@@ -307,10 +314,19 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
     if (first > attempts) {
       return { ok: false, code: ListingErrorCodes.NAME_CONFLICT };
     }
-    const written = await writeFiles(context, true);
+    /** The update is recorded once, just before the first write, so a refused version leaves no marker. */
+    let begun = false;
+    const begin = async (): Promise<void> => {
+      if (!begun) {
+        begun = true;
+        await context.begin?.();
+      }
+    };
+    const written = await writeFiles(context, true, begin);
     if (!written.ok) {
       return written;
     }
+    await begin();
     /** The copy is the version's files: any other file is gone from the version. */
     const kept = new Set(version.files.map((file) => file.path));
     for (const file of await deps.listSkillFiles(targetId)) {
@@ -369,6 +385,8 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
   return {
     kind: 'skill',
     resourceType: ResourceType.SKILL,
+    /** `sync` writes files before the body and is idempotent, so the repair sweep can repeat it. */
+    resumable: true,
     async exists({ targetId }) {
       return (await deps.getSkillById(targetId, true)) != null;
     },

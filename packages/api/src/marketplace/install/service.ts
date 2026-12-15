@@ -131,6 +131,7 @@ export function toInstall(row: Row, version?: number, latest?: number): TListing
     targetId: row.targetId,
     ...(version !== undefined && { version }),
     ...(row.error && { error: { code: row.error.code } }),
+    ...(row.updating && installed && { updateIncomplete: true }),
     ...(latest !== undefined && { latestVersion: latest }),
     updateAvailable:
       installed &&
@@ -181,6 +182,13 @@ export interface InstallService {
     /** Whether the caller still holds the install lock; a lost lease stops the writes. */
     held?: () => boolean,
   ) => Promise<Row['state']>;
+  /** Repeats an update that stopped part way, for the repair sweep; the row moves to `version` when it lands. */
+  resume: (
+    context: SettleContext,
+    row: Row,
+    version: InstallContext['version'],
+    held: () => boolean,
+  ) => Promise<{ ok: true } | { ok: false; code: ListingErrorCode }>;
 }
 
 /** Dependency failures that pass on their own, so the agent waits for the repair sweep instead of going without. */
@@ -597,8 +605,73 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     return describe(status.install ?? row, status.version, status.latest?.version);
   }
 
+  /**
+   * Writes `version` onto the row's copy and moves the row to it. A `resumable` installer records
+   * the update before its first write, so a stop part way leaves a marker instead of a silent mix.
+   * The version is recorded only once every write has landed, so a retry or the repair sweep applies it again.
+   */
+  async function applyUpdate(
+    settleBase: SettleContext,
+    installer: MarketplaceInstaller,
+    row: Row,
+    version: InstallContext['version'],
+    held: () => boolean,
+  ): Promise<{ ok: true } | { ok: false; code: ListingErrorCode }> {
+    const outcome = await installer
+      .update({
+        ...settleBase,
+        targetId: row.targetId,
+        installDependency: (id, min) => dependency(settleBase, row, id, min),
+        held,
+        version,
+        ...(installer.resumable && {
+          begin: async () => {
+            if (!(await db.markInstallUpdating({ id: row._id, versionId: version.id }))) {
+              throw new InstallPendingError('install row moved');
+            }
+          },
+        }),
+      })
+      .catch((error) => {
+        if (error instanceof InstallPendingError) {
+          return { ok: false, code: ListingErrorCodes.INSTALL_CONFLICT } as const;
+        }
+        throw error;
+      });
+    if (!outcome.ok) {
+      return { ok: false, code: outcome.code as ListingErrorCode };
+    }
+    if (!held()) {
+      return { ok: false, code: ListingErrorCodes.INSTALL_CONFLICT };
+    }
+    /** A takedown that landed meanwhile is the takedown's to finish: the row is not moved to the removed version. */
+    if ((await db.getListing(row.listingId, { primary: true }))?.state === 'removed') {
+      return { ok: false, code: ListingErrorCodes.REMOVED };
+    }
+    /** An update moves an active copy to `needs_auth` when it needs credentials, and back when it no longer does. */
+    let state = row.state;
+    if (row.state === 'active' && outcome.needsAuth) {
+      state = 'needs_auth';
+    } else if (row.state === 'needs_auth' && !outcome.needsAuth) {
+      state = 'active';
+    }
+    /** Recorded only while this worker holds the lease: a successor's update is not overwritten. */
+    if (!held()) {
+      return { ok: false, code: ListingErrorCodes.INSTALL_CONFLICT };
+    }
+    const moved = await db.setInstallState({
+      id: row._id,
+      state,
+      from: [row.state],
+      versionId: version.id,
+    });
+    return moved ? { ok: true } : { ok: false, code: ListingErrorCodes.INSTALL_CONFLICT };
+  }
+
   const service: InstallService = {
     settle,
+    resume: (base, row, version, held) =>
+      applyUpdate(base, deps.installers.get(base.kind) as MarketplaceInstaller, row, version, held),
 
     async install(caller, listingId, key, reviewed, dependencies) {
       const found = await db.getInstallableListing(listingId, {
@@ -745,61 +818,14 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         if (!held()) {
           return fail(ListingErrorCodes.INSTALL_CONFLICT);
         }
-        const settleBase = base(caller, listingId, listing.kind, dependencies);
-        const outcome = await installer
-          .update({
-            ...settleBase,
-            targetId: target,
-            installDependency: (id, min) => dependency(settleBase, row, id, min),
-            held,
-            version: {
-              id: version._id.toString(),
-              version: version.version,
-              payload: version.payload,
-              files,
-            },
-          })
-          .catch((error) => {
-            if (error instanceof InstallPendingError) {
-              return { ok: false, code: ListingErrorCodes.INSTALL_CONFLICT } as const;
-            }
-            throw error;
-          });
-        if (!outcome.ok) {
-          return fail(outcome.code as ListingErrorCode);
-        }
-        if (!held()) {
-          return fail(ListingErrorCodes.INSTALL_CONFLICT);
-        }
-        /**
-         * The version is recorded only once every write has landed, so an update that dies midway
-         * leaves the row on the old version and a retry applies the new one again. A takedown that
-         * landed meanwhile is the takedown's to finish: the row is not moved to the removed version.
-         */
-        if ((await db.getListing(listingId, { primary: true }))?.state === 'removed') {
-          return fail(ListingErrorCodes.REMOVED);
-        }
-        /** An update moves an active copy to `needs_auth` when it needs credentials, and back when it no longer does. */
-        let state = row.state;
-        if (row.state === 'active' && outcome.needsAuth) {
-          state = 'needs_auth';
-        } else if (row.state === 'needs_auth' && !outcome.needsAuth) {
-          state = 'active';
-        }
-        /** Recorded only while this worker holds the lease: a successor's update is not overwritten. */
-        if (!held()) {
-          return fail(ListingErrorCodes.INSTALL_CONFLICT);
-        }
-        const moved = await db.setInstallState({
-          id: row._id,
-          state,
-          from: [row.state],
-          versionId: version._id.toString(),
-        });
-        if (!moved) {
-          return fail(ListingErrorCodes.INSTALL_CONFLICT);
-        }
-        return { ok: true, value: await view(row) };
+        const applied = await applyUpdate(
+          base(caller, listingId, listing.kind, dependencies),
+          installer,
+          row,
+          { id: version._id.toString(), version: version.version, payload: version.payload, files },
+          held,
+        );
+        return applied.ok ? { ok: true, value: await view(row) } : fail(applied.code);
       };
       return locked(lockKey(caller, listingId), caller.config.install.lockMs, run, async () =>
         fail(ListingErrorCodes.INSTALL_CONFLICT),

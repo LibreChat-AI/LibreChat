@@ -93,6 +93,8 @@ export interface TListingInstall {
   error?: { code: string };
   latestVersion?: number;
   updateAvailable: boolean;
+  /** An update stopped part way: the copy mixes versions until it is retried or the repair sweep finishes it. */
+  updateIncomplete?: boolean;
   /** MCP installs: the marketplace server's name, the identity the client connects to. */
   serverName?: string;
   /** What the listing's latest version needs installed first, for the install dialog. */
