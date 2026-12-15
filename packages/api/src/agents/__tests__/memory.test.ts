@@ -773,4 +773,124 @@ describe('processMemory - GPT-5+ handling', () => {
       }),
     );
   });
+
+  it('should omit delete_memory from background processMemory when toolApproval requires approval for it', async () => {
+    await processMemory({
+      res: mockRes as Response,
+      userId: 'test-user',
+      setMemory: mockSetMemory,
+      deleteMemory: mockDeleteMemory,
+      messages: [],
+      memory: 'Test memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      instructions: 'Test instructions',
+      appConfig: {
+        endpoints: {
+          agents: {
+            toolApproval: {
+              enabled: true,
+              mode: 'bypass',
+              ask: ['delete_memory'],
+            },
+          },
+        },
+      } as never,
+    });
+
+    const { Run } = jest.requireMock('@librechat/agents');
+    expect(Run.create).toHaveBeenCalledTimes(1);
+    const runConfig = Run.create.mock.calls[0][0];
+    const toolNames = runConfig.graphConfig.tools.map((t: { name: string }) => t.name);
+    expect(toolNames).toEqual(['set_memory']);
+  });
+
+  it('should omit delete_memory from background processMemory when toolApproval denies it', async () => {
+    await processMemory({
+      res: mockRes as Response,
+      userId: 'test-user',
+      setMemory: mockSetMemory,
+      deleteMemory: mockDeleteMemory,
+      messages: [],
+      memory: 'Test memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      instructions: 'Test instructions',
+      appConfig: {
+        endpoints: {
+          agents: {
+            toolApproval: {
+              enabled: true,
+              mode: 'bypass',
+              deny: ['delete_memory'],
+            },
+          },
+        },
+      } as never,
+    });
+
+    const { Run } = jest.requireMock('@librechat/agents');
+    expect(Run.create).toHaveBeenCalledTimes(1);
+    const runConfig = Run.create.mock.calls[0][0];
+    const toolNames = runConfig.graphConfig.tools.map((t: { name: string }) => t.name);
+    expect(toolNames).toEqual(['set_memory']);
+  });
+
+  it('should skip background processMemory entirely when all memory tools require approval', async () => {
+    const result = await processMemory({
+      res: mockRes as Response,
+      userId: 'test-user',
+      setMemory: mockSetMemory,
+      deleteMemory: mockDeleteMemory,
+      messages: [],
+      memory: 'Test memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      instructions: 'Test instructions',
+      appConfig: {
+        endpoints: {
+          agents: {
+            toolApproval: {
+              enabled: true,
+              mode: 'default',
+            },
+          },
+        },
+      } as never,
+    });
+
+    const { Run } = jest.requireMock('@librechat/agents');
+    expect(result).toEqual([]);
+    expect(Run.create).not.toHaveBeenCalled();
+  });
+
+  it('should keep both memory tools in background processMemory when toolApproval is disabled', async () => {
+    await processMemory({
+      res: mockRes as Response,
+      userId: 'test-user',
+      setMemory: mockSetMemory,
+      deleteMemory: mockDeleteMemory,
+      messages: [],
+      memory: 'Test memory',
+      messageId: 'msg-123',
+      conversationId: 'conv-123',
+      instructions: 'Test instructions',
+      appConfig: {
+        endpoints: {
+          agents: {
+            toolApproval: {
+              enabled: false,
+              ask: ['delete_memory'],
+            },
+          },
+        },
+      } as never,
+    });
+
+    const { Run } = jest.requireMock('@librechat/agents');
+    expect(Run.create).toHaveBeenCalledTimes(1);
+    const runConfig = Run.create.mock.calls[0][0];
+    const toolNames = runConfig.graphConfig.tools.map((t: { name: string }) => t.name);
+    expect(toolNames).toEqual(['set_memory', 'delete_memory']);
+  });
 });
