@@ -10,6 +10,7 @@ import {
 } from './readiness';
 import { OAuthPromptUnattendedError } from '~/mcp/oauth/unattended';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
+import { MCPOAuthDeferredError } from '~/mcp/errors';
 
 describe('mcpFailure', () => {
   it.each([
@@ -27,6 +28,20 @@ describe('mcpFailure', () => {
     expect(mcpFailure({ error: new OAuthPromptUnattendedError() })).toEqual({
       status: 'mcp_reauth_required',
     });
+  });
+
+  it('judges a connection that stopped for the user to authorize as needing sign-in', () => {
+    const error = new MCPOAuthDeferredError('OAuth flow initiated - return early');
+    expect(mcpFailure({ error })).toEqual({ status: 'mcp_reauth_required' });
+
+    /** The reconnect notes it before its result says so, and the first cause stands. */
+    const context = {};
+    noteMCPLoadFailure(context, 'Notes', { error });
+    noteMCPReinit(context, 'Notes', { availableTools: null, failureReason: 'oauth_required' });
+    endMCPLoad(context, 'agent', [{ server: 'Notes', listed: false }], ['Notes']);
+    expect(readMCPLoad(context)).toEqual([
+      { server: 'Notes', agentId: 'agent', status: 'mcp_reauth_required' },
+    ]);
   });
 
   it('judges a missing upstream provider as configuration, with the unattended diagnosis', () => {

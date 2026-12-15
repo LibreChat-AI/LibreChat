@@ -3117,7 +3117,13 @@ export async function initializeAgent(
   ({ toolDefinitions, toolRegistry } = registerMCPSignInTools({
     signIns: [
       ...(loadedSignIns ?? []),
-      ...unattendedMCPSignIns(omittedSignInServers(params.req, agent.id, requestedToolNames)),
+      /** Read from the agent's own selection: `agent.tools` no longer names a skipped server. */
+      ...unattendedMCPSignIns(
+        omittedSignInServers(params.req, agent.id, [
+          ...(inputAgent.tools ?? []),
+          ...extraAllowedToolNames,
+        ]),
+      ),
     ],
     toolDefinitions,
     toolRegistry,

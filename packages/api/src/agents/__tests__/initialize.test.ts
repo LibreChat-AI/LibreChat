@@ -8659,6 +8659,39 @@ describe("initializeAgent: under a schedule's grant", () => {
     expect((await run()).catalog).toBe(true);
   });
 
+  it('tells the model about the servers it goes without until their owner signs in', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.id = 'root';
+    agent.tools = [...selected];
+    loadTools.mockResolvedValue({ toolDefinitions: [] });
+    const fixture = await executionFixture('invoke', readTool);
+    const servers = ['warehouse', 'archive'];
+    await fixture.factory.attach(
+      getMCPRequestContext(req, res)!,
+      fixture.identity,
+      'invoke',
+      false,
+      { without: { skip: servers, servers, signIn: servers } },
+    );
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([agent.provider]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+    const asked = loadTools.mock.calls.flatMap(([call]) => call.tools as string[]);
+    expect(asked.filter((name) => name.includes('_mcp_'))).toEqual([]);
+    /** The owner allowed nothing on the archive server, so the model is not told of it. */
+    const names = (result.toolDefinitions ?? []).map((tool) => tool.name);
+    expect(names.filter((name) => name.includes('_mcp_'))).toEqual(['sign_in_mcp_warehouse']);
+  });
+
   it('loads everything the agent selects for a request with no grant', async () => {
     const [tools] = await initialize(false);
     expect(tools).toEqual(expect.arrayContaining(selected));

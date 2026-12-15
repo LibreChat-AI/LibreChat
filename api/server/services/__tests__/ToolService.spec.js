@@ -191,7 +191,7 @@ const {
 } = require('../ToolService');
 const { createOnSearchResults } = require('~/server/services/Tools/search');
 const { reinitMCPServer } = require('~/server/services/Tools/mcp');
-const { PENDING_STALE_MS } = require('@librechat/api');
+const { noteMCPLoadFailure, MCPOAuthDeferredError, PENDING_STALE_MS } = require('@librechat/api');
 
 /** Role document shape `checkAccess` reads; all three role-gated tools granted. */
 function buildRole(overrides = {}) {
@@ -1831,9 +1831,14 @@ describe('ToolService - Action Capability Gating', () => {
             },
           };
         });
-        reinitMCPServer.mockImplementation(async ({ returnOnOAuth, oauthStart }) => {
+        reinitMCPServer.mockImplementation(async (options) => {
+          const { returnOnOAuth, oauthStart, requestScopedConnections } = options;
           await oauthStart('https://auth.example.com/sheets');
           if (returnOnOAuth !== false || ++waits !== signsIn) {
+            /** As the real reconnect does, before its result says why it ended. */
+            noteMCPLoadFailure(requestScopedConnections, serverName, {
+              error: new MCPOAuthDeferredError('OAuth flow initiated - return early'),
+            });
             return { availableTools: null, oauthRequired: true, failureReason: 'oauth_required' };
           }
           connected = true;

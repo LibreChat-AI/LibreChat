@@ -5,6 +5,7 @@ import type {
   MCPReinitializeFailureReason,
 } from 'librechat-data-provider';
 import {
+  MCPOAuthDeferredError,
   MCPAuthenticationRejectedError,
   MCPOAuthSecretReentryRequiredError,
   isOAuthAuthenticationError,
@@ -45,6 +46,7 @@ export function mcpFailure(cause: MCPFailureCause): MCPFailure {
   }
   if (
     reauth === true ||
+    error instanceof MCPOAuthDeferredError ||
     error instanceof OAuthPromptUnattendedError ||
     error instanceof MCPAuthenticationRejectedError ||
     error instanceof OpenIDReauthRequiredError ||
