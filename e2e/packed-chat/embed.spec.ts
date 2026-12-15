@@ -236,6 +236,8 @@ test('rows of the host work from the keyboard in the menu and the history', asyn
   await page.keyboard.press('Enter');
   const row = page.getByRole('menuitem', { name: 'Create an agent' });
   await expect(page.getByRole('menuitemradio', { name: 'Sales analyst' })).toBeVisible();
+  /* The menu is on screen before it takes the focus, and a key pressed until then misses it. */
+  await expect(page.getByRole('menuitemradio', { name: 'General help' })).toBeFocused();
   await page.keyboard.press('End');
   await expect(row).toBeFocused();
   await page.keyboard.press('Enter');
