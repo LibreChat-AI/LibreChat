@@ -1441,7 +1441,6 @@ const revertAgentVersionHandler = async (req, res) => {
           configServers,
         });
       },
-      listAgentIdsForServer: db.getAgentIdsByMCPServerName,
       getPermissions: (resourceType, resourceIds) =>
         getResourcePermissionsMap({
           userId: req.user.id,

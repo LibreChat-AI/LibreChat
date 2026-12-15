@@ -30,7 +30,10 @@ export interface AgentToolAuthorization {
     canUseServers: (user?: { id: string; role?: string }) => Promise<boolean>;
   };
   availableTools: Record<string, unknown>;
+  /** Tools already on the agent, kept while the registry is down or an agent alone conveys them. */
   existingTools?: string[];
+  /** The tools go to a new agent, so `existingTools` need direct server access like any other. */
+  copied?: boolean;
   configServers?: Record<string, ParsedServerConfig>;
   resolvedServerNames?: Set<string>;
   resolvedServerGrants?: Map<string, AgentMCPGrant>;
@@ -63,6 +66,7 @@ export async function authorizeAgentTools(
     mcpPermissionContext,
     availableTools,
     existingTools,
+    copied,
     configServers,
     resolvedServerNames,
     resolvedServerGrants,
@@ -136,6 +140,12 @@ export async function authorizeAgentTools(
     if (shadowed.has(name)) {
       logger.warn(
         `[filterAuthorizedTools] Rejected MCP tool "${tool}" — server "${name}" is shadowed by a name collision; rename one server to use it`,
+      );
+      continue;
+    }
+    if (configs[name].consumeOnly && (copied || !existing?.has(tool))) {
+      logger.warn(
+        `[filterAuthorizedTools] Rejected MCP tool "${tool}" — user ${userId} reaches server "${name}" only through an agent`,
       );
       continue;
     }
