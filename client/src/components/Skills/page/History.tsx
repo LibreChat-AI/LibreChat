@@ -118,11 +118,13 @@ function Revisions({ skill, hour12 }: { skill: TSkill; hour12: boolean }) {
     );
   } else if (revisions.length === 0) {
     content = (
-      <p className="text-text-secondary py-2 text-sm">{localize('com_ui_skill_history_empty')}</p>
+      <p className="text-text-secondary py-2 text-center text-sm">
+        {localize('com_ui_skill_history_empty')}
+      </p>
     );
   } else {
     content = (
-      <ul className="bg-surface-secondary rounded-theme-surface-lg flex flex-col gap-1 p-2">
+      <ul className="-mx-2 flex flex-col gap-1 [contain:inline-size]">
         {revisions.map((revision) => (
           <Revision
             key={revision._id}
