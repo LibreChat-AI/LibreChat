@@ -57,7 +57,7 @@ const slots: ContentPartsSlots = {
   ),
 };
 
-function serve() {
+function serve(messages: TMessage[] = saved) {
   const routes: Partial<Record<string, unknown>> = {
     'GET /api/config': {},
     'GET /api/convos': {
@@ -65,7 +65,7 @@ function serve() {
       nextCursor: null,
     },
     'GET /api/agents': { data: [{ id: 'agent_analyst', name: 'Analyst' }], has_more: false },
-    [`GET /api/messages/${id}`]: saved,
+    [`GET /api/messages/${id}`]: messages,
     [`GET /api/agents/chat/status/${id}`]: { active: false },
     'POST /api/agents/chat/agents': {
       streamId: id,
@@ -181,6 +181,17 @@ describe('ChatPanel with renderResource', () => {
       'data-message',
       'reply-2',
     );
+  });
+
+  it('offers no copy of a reply made of resources alone', async () => {
+    const alone = answer(0, '\\ui{chart}', [returned('reply-0', 'chart')]);
+    serve([ask(0, 'Sales by region?'), alone, ask(1, 'Again?'), answer(1, 'No.')]);
+    await open({ slots });
+    await screen.findByRole('figure', { name: 'chart' });
+    const button = (messageId: string) =>
+      within(row(messageId)).getByRole('button', { name: /^com_ui_copy_to_clipboard$/ });
+    expect(button('reply-1')).toBeEnabled();
+    expect(button('reply-0')).toBeDisabled();
   });
 
   it('keeps the markers, on screen and in a copy, without the slot', async () => {

@@ -1974,6 +1974,8 @@
   "com_ui_change_project": "Change project",
   "com_ui_change_version": "Change Version",
   "com_ui_chat": "Chat",
+  "com_ui_chat_connection_lost": "The connection to this reply was lost. Retry to catch up with it.",
+  "com_ui_chat_rerun_failed": "Could not get a new reply. Please try again.",
   "com_ui_chat_options": "Chat options",
   "com_ui_chat_options_link_active": "Chat options, link active",
   "com_ui_chat_list": "Chat list",

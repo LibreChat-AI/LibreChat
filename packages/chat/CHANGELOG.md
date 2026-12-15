@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- `onEvent` tells what came of each turn: `accepted`, `refused` or `unconfirmed`, and then `finished`, `failed` or `stopped`, also for a reply the reader left for another chat. Every `turn` event and `conversation` `created` carry the same `turnId`. None holds any text. A listener that reads fields without checking `type` first no longer compiles.
+- A message the server refused is reported beside the composer alone, no longer together with "Could not load this chat". A reply whose connection dropped and a refused Regenerate or Continue have messages of their own, and Retry asks for that reply again.
+- When the connection drops before a turn began, its text is kept until it is known whether the server ran it. If it did not, Retry puts the text back in the composer or the editor.
+- A reply made only of resources the host draws no longer offers a Copy that copies nothing.
+
 ## 0.1.0-next.7
 
 - A controller can `send` a turn, also into another chat or before a panel is mounted. The promise settles once the server runs the turn and tells a refused turn from one that may have been delivered. `setDraft` and `focus` reach the composer.

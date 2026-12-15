@@ -2,7 +2,7 @@
  * @jest-environment jsdom
  */
 import { StrictMode } from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import type { ChatController, ChatControllerOptions } from '../controller';
 import type { Answer } from '../../../__fixtures__/server';
@@ -136,6 +136,17 @@ describe('a turn the host sends', () => {
         conversationId: 'new-chat',
         previousId: null,
         origin: 'host',
+        turnId: 'new-chat:3000',
+      },
+      {
+        type: 'turn',
+        phase: 'accepted',
+        trigger: 'send',
+        origin: 'host',
+        draft: 'set',
+        target,
+        conversationId: 'new-chat',
+        turnId: 'new-chat:3000',
       },
     ]);
   });
@@ -362,8 +373,112 @@ describe('the composer', () => {
     submit();
     await waitFor(() => expect(Stream.opened).toHaveLength(1));
     await act(async () => void Stream.opened[0].dispatchEvent(new Event('error')));
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_conversation_load_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_chat_connection_lost');
     expect(field()).toHaveValue('');
+  });
+
+  describe('when the connection drops before a turn it sent began', () => {
+    const drop = () => act(async () => void Stream.opened[0].dispatchEvent(new Event('error')));
+    const retry = async () =>
+      fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+    const told = () =>
+      events.flatMap((event) => (event.type === 'turn' && 'trigger' in event ? event.phase : []));
+
+    it.each([
+      ['a new chat', undefined],
+      ['a saved chat', id],
+    ])('puts its text back once the server turns out not to have run it in %s', async (_, open) => {
+      routes['POST /api/agents/chat/openAI'] = started(open ?? 'new-chat');
+      if (!open) routes['GET /api/messages/new-chat'] = undefined;
+      const chat = create();
+      render(panel(chat));
+      if (open) act(() => void chat.open(open));
+      await ready(chat);
+      type('Hello');
+      submit();
+      await waitFor(() => expect(Stream.opened).toHaveLength(1));
+      await drop();
+      expect(field()).toHaveValue('');
+      await retry();
+      await waitFor(() => expect(field()).toHaveValue('Hello'));
+      expect(screen.queryAllByTestId('message-body').map((body) => body.textContent)).not.toContain(
+        'Hello',
+      );
+      expect(chat.getSnapshot().conversationId).toBe(open ?? null);
+      expect(told()).toEqual(['unconfirmed']);
+    });
+
+    it('keeps its text stored until the server turns out to run it', async () => {
+      const drafts = new Map<string, string>();
+      const chat = create({
+        drafts: {
+          getItem: (key) => drafts.get(key) ?? null,
+          setItem: (key, text) => void drafts.set(key, text),
+          removeItem: (key) => void drafts.delete(key),
+        },
+      });
+      render(panel(chat));
+      await ready(chat);
+      type('Hello');
+      submit();
+      await waitFor(() => expect(Stream.opened).toHaveLength(1));
+      await drop();
+      expect([...drafts.values()]).toEqual(['Hello']);
+      routes['GET /api/agents/chat/status/new-chat'] = {
+        body: { active: true, streamId: 'new-chat', createdAt: 3000, status: 'running' },
+      };
+      await retry();
+      await waitFor(() => expect(Stream.opened).toHaveLength(2));
+      await frames(runs('new-chat', 'Hello'));
+      await waitFor(() => expect(chat.getSnapshot().conversationId).toBe('new-chat'));
+      expect(field()).toHaveValue('');
+      expect([...drafts.values()]).toEqual([]);
+      expect(told()).toEqual(['unconfirmed']);
+    });
+
+    it('opens the editor again on an edit the server did not run', async () => {
+      routes['POST /api/agents/chat/openAI'] = started(id);
+      const chat = create();
+      render(panel(chat));
+      act(() => void chat.open(id));
+      await ready(chat);
+      fireEvent.click(await screen.findByRole('button', { name: 'com_ui_edit' }));
+      const editor = () => screen.getByRole('region', { name: 'com_ui_edit_message' });
+      fireEvent.change(within(editor()).getByRole('textbox'), {
+        target: { value: 'Which region shrank?' },
+      });
+      fireEvent.click(within(editor()).getByRole('button', { name: 'com_ui_update_rerun' }));
+      await waitFor(() => expect(Stream.opened).toHaveLength(1));
+      await drop();
+      expect(screen.queryByRole('region', { name: 'com_ui_edit_message' })).toBeNull();
+      await retry();
+      await waitFor(() =>
+        expect(within(editor()).getByRole('textbox')).toHaveValue('Which region shrank?'),
+      );
+    });
+  });
+
+  it('names a first turn that failed before it began once the server has saved it', async () => {
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    const asked = { ...prompt, messageId: 'asked', conversationId: 'new-chat', text: 'Hello' };
+    routes['GET /api/messages/new-chat'] = {
+      body: [
+        asked,
+        { ...reply, conversationId: 'new-chat', parentMessageId: 'asked', error: true, text: 'No' },
+      ],
+    };
+    type('Hello');
+    submit();
+    await waitFor(() => expect(Stream.opened).toHaveLength(1));
+    await act(async () => Stream.opened[0].fail({ error: 'No' }));
+    await waitFor(() => expect(chat.getSnapshot().conversationId).toBe('new-chat'));
+    await waitFor(() =>
+      expect(events).toContainEqual(
+        expect.objectContaining({ reason: 'created', conversationId: 'new-chat' }),
+      ),
+    );
   });
 
   it('puts back the text of a turn the server refused after starting it', async () => {
@@ -376,6 +491,21 @@ describe('the composer', () => {
     await act(async () => Stream.opened[0].fail({ code: 'agent_not_found' }));
     await waitFor(() => expect(field()).toHaveValue('Hello'));
     expect(screen.getByRole('alert')).toHaveTextContent('com_ui_composer_send_failed');
+  });
+
+  it('keeps text set while a chat still loads, when there is no field to type in', async () => {
+    let load = () => {};
+    const held = new Promise<void>((resolve) => (load = resolve));
+    routes[`GET /api/messages/${id}`] = { body: [prompt, reply], held };
+    const chat = create();
+    render(panel(chat));
+    act(() => void chat.open(id));
+    expect(screen.queryByRole('textbox')).toBeNull();
+    act(() => chat.setDraft('While it loads'));
+    await act(async () => load());
+    await ready(chat);
+    expect(await screen.findByText('North led.')).toBeVisible();
+    expect(field()).toHaveValue('While it loads');
   });
 
   it('keeps unsent text across panels, and each chat its own', async () => {

@@ -34,9 +34,13 @@ const saved = (conversationId, title, agent) => [
 let chats;
 let turns;
 let count;
+/** What the server keeps of the last turn in each chat once it is over. */
+let outcomes = new Map();
+
 function reset() {
   count = 0;
   turns = new Map();
+  outcomes = new Map();
   chats = new Map([
     saved('embed-analysis', 'Quarterly analysis', agents[0]),
     saved('embed-retired', 'Old notes', { id: 'agent_retired', name: 'Retired helper' }),
@@ -127,7 +131,13 @@ function follow(res, id) {
 }
 
 function finish() {
-  for (const [id, { prompt, reply, readers }] of turns) {
+  for (const [id, { prompt, reply, readers, createdAt }] of turns) {
+    outcomes.set(id, {
+      createdAt,
+      status: 'complete',
+      userMessageId: prompt.messageId,
+      responseMessageId: reply.messageId,
+    });
     const chat = chats.get(id);
     chat.messages.push(reply);
     for (const res of readers) {
@@ -193,6 +203,7 @@ export async function handleWorkspace(req, res, url) {
       const running = turns.get(id);
       json(res, 200, {
         active: running != null,
+        terminalOutcome: outcomes.get(id),
         ...(running && {
           streamId: id,
           createdAt: running.createdAt,

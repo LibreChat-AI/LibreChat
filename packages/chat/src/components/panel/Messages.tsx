@@ -16,6 +16,7 @@ import type {
 import type { Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import type { MessageAction, MessageActions, RowActions } from '../pane/actions';
 import type { ThreadRow } from '../../core/thread';
+import type { TurnResult } from '../pane/send';
 import {
   createUnsent,
   useRowActions,
@@ -31,6 +32,7 @@ import { ConversationFilesProvider } from '../../react/parts/media';
 import useClipboardCopy from '../../react/messages/clipboard';
 import { MessageToolbar } from '../messages/HoverButtons';
 import useAttachments from '../messages/useAttachments';
+import { useMessagePartsHost } from '../../react/host';
 import { siblingIdxFamily } from '../../react/thread';
 import ScrollButton from '../messages/ScrollButton';
 import { hasParallelLanes } from '../../core/lanes';
@@ -146,15 +148,19 @@ function Actions({
           : undefined,
       rerun:
         submit && offered.has('edit')
-          ? (text, parentMessageId, source) =>
-              new Promise((resolve) => {
-                void submit(text, parentMessageId, source, (result) =>
-                  resolve(landed(result)),
-                ).then(
-                  (result) => landed(result) && refresh(),
-                  () => resolve(false),
-                );
-              })
+          ? (text, parentMessageId, source, back) => {
+              let last: TurnResult | undefined;
+              const told = (result: TurnResult) => {
+                /* The same answer comes as soon as it is known, and again when the turn is over. */
+                if (result === last) return;
+                last = result;
+                if (!landed(result)) back();
+              };
+              void submit(text, parentMessageId, source, told).then(
+                (result) => landed(result) && refresh(),
+                back,
+              );
+            }
           : undefined,
       unsent,
       save:
@@ -380,9 +386,12 @@ const Row = memo(function Row({
   );
   const source = useMemo(() => getMessageClipboardSource(message), [message]);
   const copy = useClipboardCopy({ text: source.text, content: source.content, searchResults });
+  /* What the host draws in place of a reply's markers is not text, so a reply of markers alone
+     has nothing to copy. */
+  const resources = useMessagePartsHost().renderContentParts?.drawsResources === true;
   const copyable = useMemo(
-    () => hasCopyableText({ text: source.text, content: source.content, searchResults }),
-    [source, searchResults],
+    () => hasCopyableText({ text: source.text, content: source.content, searchResults, resources }),
+    [source, searchResults, resources],
   );
   const getCanCopy = useCallback(() => copyable, [copyable]);
   const regenerate = actions?.regenerate;
