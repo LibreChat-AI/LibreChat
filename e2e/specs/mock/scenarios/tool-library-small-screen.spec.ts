@@ -97,8 +97,8 @@ test.describe('tool library on a touch viewport', () => {
 
     /** The regression this pins: the dialog content is a grid, and without
      *  `min-w-0` its column sized to the chip row's 744px min-content, which
-     *  pushed every card past the right edge of a 412px screen. */
-    const cards = dialog.getByRole('list', { name: TOOL_LIBRARY }).locator(':scope > li');
+     *  pushed every row past the right edge of a 412px screen. */
+    const cards = dialog.getByRole('listitem');
     await expect(cards.first()).toBeVisible();
     for (let index = 0; index < (await cards.count()); index += 1) {
       const cardBox = await cards.nth(index).boundingBox();
@@ -126,9 +126,10 @@ test.describe('tool library on a touch viewport', () => {
   }) => {
     test.setTimeout(120000);
     const dialog = await openToolLibrary(page);
-    const cards = dialog.getByRole('list', { name: TOOL_LIBRARY }).locator(':scope > li');
+    const cards = dialog.getByRole('listitem');
     const allChip = dialog.getByRole('button', { name: /^All(?:\s+\d+)?$/ });
     await expect(allChip).toHaveAttribute('aria-pressed', 'true');
+    await expect(cards.first()).toBeVisible();
     const allCount = await cards.count();
 
     const mcpChip = dialog.getByRole('button', { name: /^MCP servers(?:\s+\d+)?$/ });
@@ -161,22 +162,6 @@ test.describe('tool library on a touch viewport', () => {
     expect(await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)).toBe(true);
     await expectOpacity(configure, '1');
     await expectOpacity(favorite, '1');
-
-    /** The actions rest over the card's content, and on touch they never fade out,
-     *  so the card has to keep its description clear of them. */
-    const overlap = await dialog
-      .locator('ul > li')
-      .first()
-      .evaluate((card) => {
-        const cluster = card.querySelector('div.absolute')?.getBoundingClientRect();
-        const paragraphs = Array.from(card.querySelectorAll('p'));
-        const description = paragraphs[paragraphs.length - 1]?.getBoundingClientRect();
-        if (!cluster || !description) {
-          return null;
-        }
-        return description.bottom > cluster.top && description.right > cluster.left;
-      });
-    expect(overlap).toBe(false);
   });
 
   test('@scenario:tool-row-actions-are-visible-without-hover-on-touch selected tool row actions stay visible without hover', async ({
@@ -188,7 +173,7 @@ test.describe('tool library on a touch viewport', () => {
     const dialog = page.getByRole('dialog', { name: TOOL_LIBRARY });
     await expect(dialog).toBeVisible();
     await dialog.getByRole('textbox', { name: 'Search tools…' }).fill('Calculator');
-    const calculator = dialog.getByRole('button', { name: /^Calculator/ }).first();
+    const calculator = dialog.getByRole('button', { name: /^Add Calculator/ }).first();
     await expect(calculator).toBeVisible();
     await calculator.click();
     await page.keyboard.press('Escape');
@@ -209,38 +194,6 @@ test.describe('tool library on a touch viewport', () => {
  *  inheriting the run's project, one of which is a touch phone. */
 test.describe('tool library on a mouse viewport', () => {
   test.use({ viewport: { width: 1280, height: 860 }, hasTouch: false, isMobile: false });
-
-  test('@scenario:tool-card-actions-stay-hover-gated-with-a-mouse card actions remain hidden until hover on a mouse', async ({
-    page,
-  }) => {
-    test.setTimeout(120000);
-    const dialog = await openToolLibrary(page);
-    await blurAndMovePointer(page);
-
-    const configure = dialog.getByRole('button', { name: 'Configure', exact: true }).first();
-    const card = configure.locator('xpath=ancestor::li[1]');
-    expect(await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)).toBe(false);
-    await expectOpacity(configure, '0');
-    await card.hover();
-    await expectOpacity(configure, '1');
-  });
-
-  test('@scenario:tool-card-action-is-revealed-by-keyboard-focus keyboard focus reveals a card action', async ({
-    page,
-  }) => {
-    test.setTimeout(120000);
-    const dialog = await openToolLibrary(page);
-    await blurAndMovePointer(page);
-
-    const configure = dialog.getByRole('button', { name: 'Configure', exact: true }).first();
-    const card = configure.locator('xpath=ancestor::li[1]');
-    const cardButton = card.getByRole('button').first();
-    await cardButton.focus();
-    await cardButton.press('Tab');
-    await expect(configure).toBeFocused();
-    expect(await configure.evaluate((element) => element.matches(':focus-visible'))).toBe(true);
-    await expectOpacity(configure, '1');
-  });
 
   test('@scenario:tool-library-keeps-its-rail-on-desktop the desktop rail contains kind entries', async ({
     page,

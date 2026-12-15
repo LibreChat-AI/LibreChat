@@ -20,7 +20,7 @@ async function openOrchestrationItem(page: Page, name: 'Handoffs' | 'Subagents')
   await expect(library).toBeVisible();
   const card = library
     .getByRole('listitem')
-    .filter({ has: page.getByRole('button', { name: new RegExp(`^${name}`) }) });
+    .filter({ has: page.getByRole('button', { name: new RegExp(`^Add ${name}`) }) });
   await card.hover();
   await card.getByRole('button', { name: /^(Configure|Tool details)$/ }).click();
   const dialog = page.getByRole('dialog').filter({ hasNotText: 'Tool Library' }).last();

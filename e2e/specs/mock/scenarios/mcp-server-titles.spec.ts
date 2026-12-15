@@ -16,7 +16,7 @@ async function openToolLibrary(page: Page): Promise<{ form: Locator; library: Lo
 
 /** A card is a toggle button whose accessible name starts with the item's label. */
 function card(library: Locator, label: string): Locator {
-  return library.getByRole('button', { name: new RegExp(`^${label}`) });
+  return library.getByRole('button', { name: new RegExp(`^Add ${label}`) });
 }
 
 function search(library: Locator): Locator {

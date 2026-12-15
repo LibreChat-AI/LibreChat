@@ -20,7 +20,7 @@ interface ToolCardProps {
   status?: ItemStatus;
 }
 
-function useDisplayStrings(item: AgentItem): { name: string; description: string } {
+export function useDisplayStrings(item: AgentItem): { name: string; description: string } {
   const localize = useLocalize();
   if (item.kind === 'builtin') {
     return {
@@ -31,7 +31,7 @@ function useDisplayStrings(item: AgentItem): { name: string; description: string
   return { name: item.name, description: item.description ?? '' };
 }
 
-const KIND_LABEL_KEYS: Record<AgentItem['kind'], TranslationKeys> = {
+export const KIND_LABEL_KEYS: Record<AgentItem['kind'], TranslationKeys> = {
   builtin: 'com_ui_tools_kind_official',
   tool: 'com_ui_tools_kind_tools',
   skill: 'com_ui_tools_kind_skills',
