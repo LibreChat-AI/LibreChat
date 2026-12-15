@@ -101,7 +101,7 @@ type ConnectionCreationGuard = {
 };
 
 type ConnectionMutationFence = {
-  assertCurrent: (mode?: 'adopt') => void;
+  assertCurrent: (result?: MCPConnection) => void;
   release: () => void;
 };
 
@@ -384,14 +384,17 @@ export abstract class UserConnectionManager {
     };
     this.registerConnectionCreation(key, guard);
     return {
-      assertCurrent: (mode) => {
+      assertCurrent: (result) => {
         if (guard.cancelledBy === 'lifecycle') {
           guard.cancelledBy = null;
         }
         if (
           guard.cancelledBy === 'publication' &&
-          mode === 'adopt' &&
+          result &&
           pending &&
+          this.userConnections
+            .get(userId)
+            ?.get(getMCPConnectionPoolKey(serverName, capabilityProfile)) === result &&
           sameCustomUserVars(pending.customUserVars, customUserVars)
         ) {
           return;
@@ -778,7 +781,7 @@ export abstract class UserConnectionManager {
           );
           const connection = await pending.promise;
           opts.signal?.throwIfAborted();
-          mutationFence.assertCurrent('adopt');
+          mutationFence.assertCurrent(connection);
           if (pending.directBearerRecoveryState.attempted) {
             directBearerRecoveryState.attempted = true;
           }

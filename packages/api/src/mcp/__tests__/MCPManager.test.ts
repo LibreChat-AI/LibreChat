@@ -8024,6 +8024,60 @@ describe('MCPManager', () => {
       },
     );
 
+    it('does not hand a delayed publication waiter a replacement that was retired again', async () => {
+      const generation = jest
+        .spyOn(toolsChanged, 'getMCPToolsChangedGeneration')
+        .mockResolvedValue('before');
+      mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+      const config: t.ParsedServerConfig = {
+        type: 'streamable-http',
+        url: 'https://mcp.example.com/mcp',
+        source: 'user',
+        dbId: 'server-1',
+      };
+      const opts = { serverName, user: mockUser, serverConfig: config };
+      const factory = jest
+        .mocked(MCPConnectionFactory.create)
+        .mockResolvedValue(newUserConnection());
+      const manager = await MCPManager.createInstance(newMCPServersConfig());
+      await manager.getUserConnection(opts);
+
+      const read = Promise.withResolvers<string>();
+      const started = Promise.withResolvers<void>();
+      generation.mockImplementationOnce(() => {
+        started.resolve();
+        return read.promise;
+      });
+      const replacement = newUserConnection();
+      factory.mockResolvedValue(replacement);
+      const leader = manager.getUserConnection(opts);
+      await started.promise;
+
+      const joined = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const add = OAuthLifecycleRelay.prototype.add;
+      jest.spyOn(OAuthLifecycleRelay.prototype, 'add').mockImplementationOnce(async function (
+        this: OAuthLifecycleRelay,
+        waiter,
+      ) {
+        joined.resolve();
+        await resume.promise;
+        return add.call(this, waiter);
+      });
+      const waiting = manager.getUserConnection(opts);
+      const outcome = expect(waiting).rejects.toThrow('Connection creation was cancelled');
+      await joined.promise;
+      read.resolve('after');
+      try {
+        await expect(leader).resolves.toBe(replacement);
+        await manager.disconnectUserConnection(userId, serverName, { reason: 'lifecycle' });
+        expect(replacement.dispose).toHaveBeenCalledTimes(1);
+      } finally {
+        resume.resolve();
+      }
+      await outcome;
+    });
+
     it('tears down idle users with a lifecycle teardown', async () => {
       mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
       (mockRegistryInstance.getServerConfig as jest.Mock).mockResolvedValue({
