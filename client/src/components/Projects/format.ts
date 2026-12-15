@@ -262,6 +262,28 @@ export function formatProjectActivity(
 }
 
 /**
+ * Formats a file's added date ("Dec 2" in the current year, "Sep 4, 2025" in earlier years).
+ */
+export function formatProjectAddedDate(
+  value: string | undefined,
+  locale?: string,
+  now: Date = new Date(),
+): FormattedActivity | null {
+  const resolved = resolveProjectTimestamp(value);
+  if (!resolved) {
+    return null;
+  }
+  const options: Intl.DateTimeFormatOptions =
+    resolved.date.getFullYear() === now.getFullYear()
+      ? { month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' };
+  return {
+    raw: resolved.raw,
+    label: formatDateWithFallback(resolved.date, locale, options),
+  };
+}
+
+/**
  * Formats a project conversation's timestamp, returning an empty string when
  * only absent, malformed, or epoch sentinel values are present.
  */
