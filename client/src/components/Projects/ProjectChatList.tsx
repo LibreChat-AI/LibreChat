@@ -12,9 +12,9 @@ import { ErrorCard, OverflowTooltip, Refresh, useRefresh } from '~/components/ui
 import { formatProjectRelativeDate, resolveProjectTimestamp } from './format';
 import { useLocalize, useNavigateToConvo } from '~/hooks';
 import ProjectChatOptions from './ProjectChatOptions';
-import { cn, rowActionCellClasses } from '~/utils';
 import { useActiveJobs } from '~/data-provider';
 import { useRelativeClock } from './clock';
+import { cn } from '~/utils';
 
 type ChatSortField = 'updatedAt' | 'createdAt';
 
@@ -156,7 +156,7 @@ const ConversationRow = memo(
           </span>
         </Button>
         {conversationId ? (
-          <div className={rowActionCellClasses}>
+          <div className="me-2 flex shrink-0 items-center justify-center">
             <ProjectChatOptions
               conversation={conversation}
               isMenuOpen={isMenuOpen}
