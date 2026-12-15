@@ -225,7 +225,6 @@ router.post(
   middleware.passkeyLimiter,
   middleware.checkBan,
   authenticatePasskey,
-  middleware.checkBan,
   setBalanceConfig,
   loginController,
 );

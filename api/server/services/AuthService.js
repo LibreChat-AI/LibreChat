@@ -6,7 +6,12 @@ const {
   DEFAULT_SESSION_EXPIRY,
   DEFAULT_REFRESH_TOKEN_EXPIRY,
 } = require('@librechat/data-schemas');
-const { ErrorTypes, errorsToString, SESSION_HINT_COOKIE } = require('librechat-data-provider');
+const {
+  ErrorTypes,
+  errorsToString,
+  ViolationTypes,
+  SESSION_HINT_COOKIE,
+} = require('librechat-data-provider');
 const {
   math,
   isEnabled,
@@ -56,6 +61,7 @@ const {
   deleteUserById,
   generateRefreshToken,
 } = require('~/models');
+const { getLogStores } = require('~/cache');
 const { registerSchema } = require('~/strategies/validators');
 const { getAppConfig } = require('~/server/services/Config');
 const { sendEmail } = require('~/server/utils');
@@ -405,6 +411,18 @@ const requestPasswordReset = async (req) => {
   }
 
   const user = await findUser({ email }, 'email _id role tenantId');
+  if (user && isEnabled(process.env.BAN_VIOLATIONS)) {
+    const store = getLogStores(ViolationTypes.BAN);
+    const ban = store.opts.ttl > 0 ? await store.get(user._id.toString()) : null;
+    if (
+      ban &&
+      (!ban.expiresAt ||
+        !Number.isFinite(Number(ban.expiresAt)) ||
+        Number(ban.expiresAt) > Date.now())
+    ) {
+      return { message: genericResetMessage };
+    }
+  }
   let appConfig = baseConfig;
   if (user) {
     try {

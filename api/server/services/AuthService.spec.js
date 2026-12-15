@@ -152,6 +152,11 @@ jest.mock('~/strategies/validators', () => ({
     })),
   },
 }));
+const mockReadBan = jest.fn();
+jest.mock('~/cache', () => ({
+  getLogStores: () => ({ get: mockReadBan, opts: { ttl: 60_000 } }),
+}));
+
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/utils', () => ({ sendEmail: jest.fn() }));
 
@@ -1023,6 +1028,24 @@ describe('requestPasswordReset', () => {
     resolveAppConfigForUser.mockResolvedValue({
       registration: { allowedDomains: ['example.com'] },
     });
+  });
+
+  it('returns the generic response without issuing a reset for a banned account', async () => {
+    const enabled = process.env.BAN_VIOLATIONS;
+    process.env.BAN_VIOLATIONS = 'true';
+    try {
+      findUser.mockResolvedValue({ _id: 'banned-user', email: 'user@example.com' });
+      mockReadBan.mockResolvedValueOnce({ expiresAt: Date.now() + 60_000 });
+      const result = await requestPasswordReset({ body: { email: 'user@example.com' } });
+      expect(result.message).toContain('If an account with that email exists');
+      expect(mockReadBan).toHaveBeenCalledWith('banned-user');
+      expect(createToken).not.toHaveBeenCalled();
+      expect(deleteTokens).not.toHaveBeenCalled();
+      expect(sendEmail).not.toHaveBeenCalled();
+    } finally {
+      if (enabled === undefined) delete process.env.BAN_VIOLATIONS;
+      else process.env.BAN_VIOLATIONS = enabled;
+    }
   });
 
   it.each([false, true])(

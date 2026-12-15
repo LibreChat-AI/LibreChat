@@ -137,14 +137,15 @@ const checkBan = async (req, res, next = () => {}) => {
       banned = true;
       cacheWrites.push(banCache.set(cacheKey, record, remaining));
     }
-    await Promise.all(expired);
+    await Promise.all([
+      Promise.all(expired),
+      Promise.all(cacheWrites).catch((err) =>
+        logger.warn('[checkBan] Failed to write ban cache:', err),
+      ),
+    ]);
     if (!banned) {
       return next();
     }
-    await Promise.all(cacheWrites).catch((err) =>
-      logger.warn('[checkBan] Failed to write ban cache:', err),
-    );
-
     req.banned = true;
     return await banResponse(req, res);
   } catch (error) {
