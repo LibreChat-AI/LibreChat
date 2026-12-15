@@ -387,6 +387,20 @@ describe('browser feedback export', () => {
     expect(tenant.requests.map(({ method }) => method)).toEqual(['POST', 'DELETE']);
   });
 
+  it('deletes a sent score after the deployment stopped exporting protected feedback', async () => {
+    const row = await message();
+    const stopped: AppConfig = {
+      ...config,
+      filters: { feedback: { pii: { action: 'audit' } } },
+    };
+    await submit(row, async () => config);
+    await submit(row, async () => stopped, stopped);
+    await submit({ ...row, feedback: undefined }, async () => stopped, stopped);
+    for (const sink of [central, tenant]) {
+      expect(sink.requests.map(({ method }) => method)).toEqual(['POST', 'DELETE']);
+    }
+  });
+
   it('does not follow a score redirect outside the recorded project', async () => {
     const row = { ...(await message()), langfuseCentralTraceExportEnabled: false };
     tenant.setStatus(307, `${central.url}${path}`);
