@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { ErrorTypes, EModelEndpoint, mapModelToAzureConfig } from 'librechat-data-provider';
 import type {
   InitializeResultBase,
@@ -5,12 +6,45 @@ import type {
   ProviderInitializeParams,
   UserKeyValues,
 } from '~/types';
-import { mergeHeaders, isUserProvided, checkUserKeyExpiry, getAzureCredentials } from '~/utils';
+import {
+  mergeHeaders,
+  isUserProvided,
+  constructAzureURL,
+  checkUserKeyExpiry,
+  getAzureCredentials,
+  constructAzureInstanceBasePath,
+} from '~/utils';
 import { resolveModelTransportTimeouts } from '~/agents/config';
 import { getOpenAIEndpointParameters } from './parameters';
 import { resolveEndpointRuntime } from '~/types';
 import { validateEndpointURL } from '~/auth';
 import { getOpenAIConfig } from './config';
+
+const userAzureCredentials = z.object({
+  azureOpenAIApiKey: z.string().min(1),
+  azureOpenAIApiInstanceName: z
+    .string()
+    .regex(
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.(?:openai|cognitiveservices|services\.ai)\.azure\.(?:com|us|cn))?$/i,
+    )
+    .optional(),
+  azureOpenAIApiDeploymentName: z
+    .string()
+    .regex(/^[a-z0-9_-][a-z0-9_.-]*$/i)
+    .optional(),
+  azureOpenAIApiVersion: z
+    .string()
+    .regex(/^[a-z0-9][a-z0-9-]*$/i)
+    .optional(),
+});
+
+function parseUserAzureCredentials(value: string) {
+  try {
+    return userAzureCredentials.parse(JSON.parse(value));
+  } catch {
+    throw new Error(JSON.stringify({ type: ErrorTypes.NO_USER_KEY }));
+  }
+}
 
 /**
  * Admin-configured base URL for a built-in OpenAI-family endpoint, or `undefined`
@@ -139,10 +173,31 @@ export async function initializeOpenAI(
     }
   } else if (isAzureOpenAI) {
     clientOptions.azure =
-      userProvidesKey && userValues?.apiKey ? JSON.parse(userValues.apiKey) : getAzureCredentials();
+      userProvidesKey && userValues?.apiKey
+        ? parseUserAzureCredentials(userValues.apiKey)
+        : getAzureCredentials();
     apiKey = clientOptions.azure ? clientOptions.azure.azureOpenAIApiKey : undefined;
-    /** Env-var Azure path has no per-model headers; still honor global `all` headers. */
-    if (globalHeaders) {
+    if (userProvidesKey && clientOptions.azure) {
+      const options = clientOptions.azure;
+      const reverseProxyUrl = clientOptions.reverseProxyUrl;
+      const instance = options.azureOpenAIApiInstanceName;
+      if (reverseProxyUrl && (userProvidesURL || reverseProxyUrl.includes('${'))) {
+        clientOptions.reverseProxyUrl = constructAzureURL({
+          baseURL: reverseProxyUrl,
+          azureOptions: options,
+        });
+        clientOptions.baseURLIsUserProvided = true;
+      } else if (!reverseProxyUrl && instance) {
+        clientOptions.reverseProxyUrl =
+          constructAzureInstanceBasePath(options) ?? `https://${instance}.openai.azure.com`;
+        clientOptions.baseURLIsUserProvided = true;
+      }
+    }
+    // A caller-owned Azure instance must not receive operator headers.
+    if (
+      globalHeaders &&
+      (!userProvidesKey || (configuredBaseURL && !configuredBaseURL.includes('${')))
+    ) {
       clientOptions.headers = { ...globalHeaders };
     }
   } else {
