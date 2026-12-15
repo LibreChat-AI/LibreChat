@@ -218,8 +218,9 @@ export function createExhibitPublishMethods(
 
   /**
    * Decides what happened when moving the pointer failed without an answer, and returns
-   * the artifact if it did move. `undefined` means still undecided: the write could yet
-   * arrive, so nothing may be undone.
+   * the artifact if it did move. `undefined` means undecided, so nothing may be undone:
+   * either the write could yet arrive, or a later publish already removed the row, which
+   * happens both to a version that was live and to one that never was.
    */
   async function resolveMove(
     artifact: LeanArtifact,
@@ -232,11 +233,14 @@ export function createExhibitPublishMethods(
       return current;
     }
     const { artifactId } = artifact;
-    if (await ArtifactVersion.exists({ artifactId, number, published: true })) {
+    const version = await ArtifactVersion.findOne({ artifactId, number })
+      .select('published')
+      .lean<Pick<IArtifactVersion, 'published'>>();
+    if (version?.published) {
       return current;
     }
-    const undecided = !current.deletingAt && current.currentVersion === artifact.currentVersion;
-    return undecided ? undefined : null;
+    const undecided = !version || current.currentVersion === artifact.currentVersion;
+    return undecided && !current.deletingAt ? undefined : null;
   }
 
   /** Makes `number` the live version if the writer's base is still live; `null` if it is not. */

@@ -360,11 +360,34 @@ describe('publishArtifact', () => {
 
   it('reports a conflict when the answer was lost and another writer had won', async () => {
     const { artifact } = await create();
-    loseMoveAnswer(async () => unwrap(await publish(artifact.artifactId, 1, 'rival')));
+    loseMoveAnswer(async () => {
+      /** The winner's cleanup fails, so the losing row is still there to be read. */
+      jest.spyOn(ArtifactVersion, 'exists').mockImplementationOnce(fails);
+      unwrap(await publish(artifact.artifactId, 1, 'rival'));
+    });
     expect(await publish(artifact.artifactId, 1, 'late')).toMatchObject({
       ok: false,
       error: { code: 'version_conflict', current: { version: { number: 3 } } },
     });
+    expect(await numbers(artifact.artifactId)).toEqual([1, 3]);
+    expect((await contents(await read(artifact.artifactId)))['index.html']).toBe('rival');
+  });
+
+  it('claims no conflict when the answer was lost and the version is already pruned', async () => {
+    const { artifact } = await create();
+    const { artifactId } = artifact;
+    loseMoveAnswer(async () => {
+      await Artifact.updateOne({ artifactId }, { $set: { currentVersion: 2 } });
+      unwrap(await publish(artifactId, 2, 'three', {}, { versions: 1 }));
+    });
+    await expect(publish(artifactId, 1, 'two')).rejects.toThrow('down');
+    expect(await numbers(artifactId)).toEqual([3]);
+  });
+
+  it('claims no outcome when the answer was lost and a winner removed the losing row', async () => {
+    const { artifact } = await create();
+    loseMoveAnswer(async () => unwrap(await publish(artifact.artifactId, 1, 'rival')));
+    await expect(publish(artifact.artifactId, 1, 'late')).rejects.toThrow('down');
     expect(await numbers(artifact.artifactId)).toEqual([1, 3]);
     expect((await contents(await read(artifact.artifactId)))['index.html']).toBe('rival');
   });
