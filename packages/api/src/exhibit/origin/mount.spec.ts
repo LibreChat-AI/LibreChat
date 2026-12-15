@@ -20,6 +20,7 @@ import type { OriginMountDeps } from './mount';
 import { createArtifactStore } from '../store';
 import { createArtifactMount } from './mount';
 import { createViewTokens } from './token';
+import { createViewLinks } from './link';
 
 const HOST = 'artifacts.example.com';
 const LARGE = 'é'.repeat(64 * 1024);
@@ -165,6 +166,27 @@ describe('createArtifactMount', () => {
       db.tombstoneArtifact(made.artifact.artifactId),
     );
     expect((await get(app, made, 'files/index.html')).status).toBe(404);
+  });
+
+  it('serves the address that a person is given, and gives none where it serves nothing', async () => {
+    const url = 'https://{artifact}.example.com';
+    const [app, config, made] = await Promise.all([
+      start({ url }),
+      configure({ url }),
+      create('acme'),
+    ]);
+    const { artifactId, tenantId } = made.artifact;
+    const grant = { artifactId, tenantId, version: 1 };
+    const links = createViewLinks(env);
+    const link = new URL(links(grant, config)?.url ?? '');
+    const page = await request(app).get(link.pathname).set('Host', link.host);
+    expect(page.status).toBe(200);
+    expect(page.headers['content-security-policy']).toContain(link.origin);
+
+    for (const origin of [undefined, { url: env.DOMAIN_CLIENT }]) {
+      expect(links(grant, await configure(origin))).toBeNull();
+    }
+    expect(createViewLinks({ DOMAIN_CLIENT: env.DOMAIN_CLIENT })(grant, config)).toBeNull();
   });
 
   it('answers 500 without details when storage fails', async () => {

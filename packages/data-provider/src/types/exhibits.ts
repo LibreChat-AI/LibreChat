@@ -76,6 +76,9 @@ export type TArtifactDetail = { artifact: TArtifact; version: TArtifactVersion }
 /** `version` is null for a caller who may see the artifact but not its content. */
 export type TArtifactView = { artifact: TArtifact; version: TArtifactVersion | null };
 
+/** Where a version can be seen. Whoever has `url` can read that version until it expires. */
+export type TArtifactAddress = TArtifactDetail & { url: string; expiresAt: string };
+
 export type TArtifactListParams = {
   scope?: 'mine' | 'shared';
   archived?: boolean;
@@ -114,6 +117,8 @@ export type TArtifactErrorCode =
   | 'version_not_found'
   | 'version_conflict'
   | 'revision_conflict'
+  /** This server has no address to show artifacts from. */
+  | 'view_unavailable'
   | 'server_error';
 
 export type TArtifactError = {

@@ -5,6 +5,7 @@ const {
   createArtifactService,
   createArtifactSweeper,
   createArtifactHandlers,
+  createViewLinks,
   createDraftChecker,
   draftWorkerPath,
   getLocalStorageRegion,
@@ -36,7 +37,11 @@ const artifactService = createArtifactService({
   check: createArtifactAccess({ db, hasCapability }),
 });
 
-const artifactHandlers = createArtifactHandlers({ service: artifactService, logger });
+const artifactHandlers = createArtifactHandlers({
+  logger,
+  service: artifactService,
+  links: createViewLinks(process.env),
+});
 
 /** What the artifact tools of agents are built from. Starts no process before the first check. */
 const artifactTools = {

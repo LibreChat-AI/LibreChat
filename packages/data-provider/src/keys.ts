@@ -129,6 +129,7 @@ export enum QueryKeys {
   artifactVersions = 'artifactVersions',
   artifactVersion = 'artifactVersion',
   artifactFile = 'artifactFile',
+  artifactView = 'artifactView',
   /* Skill tree (phase 2 — filesystem-style node view) */
   skillTree = 'skillTree',
   skillNodeContent = 'skillNodeContent',

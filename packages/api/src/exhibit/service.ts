@@ -460,12 +460,20 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     id: string,
     number: number,
   ): Outcome<TArtifactDetail> {
-    const snapshot = await db.getArtifactSnapshot(id, number);
-    if (!snapshot) {
+    const artifact = await db.getArtifact(id);
+    if (!artifact) {
       return fail('not_found');
     }
-    const access = await check(user, snapshot.artifact._id.toString(), 'content');
-    return access.ok ? { ok: true, value: toDetail(snapshot, access.permissions) } : access;
+    const [access, version] = await Promise.all([
+      check(user, artifact._id.toString(), 'content'),
+      db.getArtifactVersion(artifact, number),
+    ]);
+    if (!access.ok) {
+      return access;
+    }
+    return version
+      ? { ok: true, value: toDetail({ artifact, version }, access.permissions) }
+      : fail('version_not_found');
   }
 
   async function label(

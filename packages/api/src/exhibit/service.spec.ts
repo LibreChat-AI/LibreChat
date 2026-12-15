@@ -120,6 +120,7 @@ beforeAll(async () => {
   });
   const { requireEnabled, ...handlers } = createArtifactHandlers({
     logger: { error: errors },
+    links: () => null,
     service,
   });
 
@@ -260,7 +261,11 @@ describe('life of an artifact', () => {
     const rest = await call(user, 'get', `${url}/versions?before=${first.body.nextBefore}`);
     expect(rest.body).toMatchObject({ data: [{ number: 1 }], nextBefore: null });
     expect((await call(user, 'get', `${url}/versions/1`)).body.version.number).toBe(1);
-    expect((await call(user, 'get', `${url}/versions/9`)).body).toEqual(notFound);
+    expect((await call(user, 'get', `${url}/versions/9`)).body).toEqual({
+      error: { code: 'version_not_found' },
+    });
+    const stranger = new mongoose.Types.ObjectId().toString();
+    expect((await call(stranger, 'get', `${url}/versions/9`)).body).toEqual(notFound);
   });
 
   it('lets one of several writers win and gives the others the live version', async () => {

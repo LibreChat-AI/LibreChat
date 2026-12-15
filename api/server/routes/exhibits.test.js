@@ -31,6 +31,9 @@ jest.mock('~/server/services/Config', () => ({
   }),
 }));
 
+/** Who may show artifacts in a frame. Without it no address is given out. */
+process.env.DOMAIN_CLIENT = 'https://chat.example.com';
+
 const db = require('~/models');
 
 const page = { title: 'Report', kind: 'html', files: [{ path: 'index.html', content: 'Hi' }] };
@@ -93,6 +96,7 @@ describe('/api/artifacts', () => {
       ['get', `${url}/versions`],
       ['post', `${url}/versions`, { baseVersion: 1 }],
       ['get', `${url}/versions/1`],
+      ['get', `${url}/versions/1/view`],
       ['patch', `${url}/versions/1`, { label: 'Final' }],
       ['get', `${url}/versions/1/files/index.html`],
     ];
@@ -133,6 +137,34 @@ describe('/api/artifacts', () => {
     expect(grants[0].principalId.toString()).toBe(user);
     const file = await call('get', `/${artifactId}/versions/1/files/index.html`);
     expect(file.body.toString()).toBe('Hi');
+  });
+
+  it('gives the address of a version only to people who may read it', async () => {
+    const origin = { url: 'https://artifacts.example.com' };
+    const url = `/${(await call('post', '', page)).body.artifact.artifactId}/versions`;
+    const unavailable = await call('get', `${url}/1/view`);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body).toEqual({ error: { code: 'view_unavailable' } });
+
+    mockExhibits = exhibitsConfigSchema.parse({ enabled: true, origin });
+    const { status, headers, body } = await call('get', `${url}/1/view`);
+    expect(status).toBe(200);
+    expect(headers['cache-control']).toBe('no-store');
+    expect(body.url).toMatch(
+      /^https:\/\/artifacts\.example\.com\/exhibit\/[\w-]+\.[\w-]{43}\/view$/,
+    );
+    expect(new Date(body.expiresAt).getTime()).toBeGreaterThan(Date.now());
+    expect(body).toMatchObject({ artifact: { title: 'Report' }, version: { number: 1 } });
+    expect((await call('get', `${url}/2/view`)).status).toBe(404);
+
+    const owner = user;
+    user = new mongoose.Types.ObjectId().toString();
+    const refused = await call('get', `${url}/1/view`);
+    expect(refused.status).toBe(404);
+    expect(refused.text).not.toContain('exhibit/');
+    user = owner;
+    await allow({ [Permissions.USE]: false, [Permissions.CREATE]: true });
+    expect((await call('get', `${url}/1/view`)).status).toBe(403);
   });
 
   it('needs the role permission to use artifacts, and a second one only to create them', async () => {

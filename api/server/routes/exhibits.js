@@ -37,6 +37,7 @@ router.delete('/:id/archive', handlers.unarchive);
 router.get('/:id/versions', handlers.listVersions);
 router.post('/:id/versions', limitWrites, handlers.publish);
 router.get('/:id/versions/:number', handlers.getVersion);
+router.get('/:id/versions/:number/view', handlers.view);
 router.patch('/:id/versions/:number', limitWrites, handlers.label);
 router.get('/:id/versions/:number/files/*path', handlers.getFile);
 
