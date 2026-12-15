@@ -198,6 +198,7 @@ import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
+import { isEnabled, isUserProvided } from '~/utils/common';
 import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
@@ -207,7 +208,6 @@ import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
-import { isEnabled, isUserProvided } from '~/utils/common';
 
 /** Expected shape of JSON tool search results */
 interface ToolSearchJsonResult {
