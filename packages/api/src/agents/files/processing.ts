@@ -41,11 +41,16 @@ export function createHostEditProcessor(workerPath: string): {
     slots.delete(slot);
   };
 
-  /** Resolves once the process is gone, so that its memory never outlives its admission. */
+  /**
+   * Resolves once the process is gone, so that its memory never outlives its admission. Until then
+   * the slot stays in the set, where `close` finds it, and counts as active, so no job gets it.
+   */
   const stop = (slot: EditWorkerSlot): Promise<void> => {
     const { worker } = slot;
-    remove(slot);
+    slot.active = true;
+    clearTimeout(slot.idleTimer);
     if (worker.pid === undefined || worker.exitCode !== null || worker.signalCode !== null) {
+      remove(slot);
       return Promise.resolve();
     }
     return new Promise((resolve) => {

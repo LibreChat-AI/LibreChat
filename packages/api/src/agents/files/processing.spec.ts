@@ -314,6 +314,31 @@ describe('worker lifecycle', () => {
     }
   });
 
+  it('closes only after processes that were already stopping are gone', async () => {
+    const processor = createHostEditProcessor(fixture);
+    const startup = jest.spyOn(
+      jest.requireActual<typeof import('node:child_process')>('node:child_process'),
+      'fork',
+    );
+    const controller = new AbortController();
+    try {
+      const pending = processor.apply('wait', [edit], patient, controller.signal);
+      const ended = await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      controller.abort();
+      await Promise.all(
+        [processor.close(), processor.close()].map(async (closing) => {
+          await closing;
+          const [{ value: worker }] = startup.mock.results;
+          expect(worker.exitCode ?? worker.signalCode).not.toBeNull();
+        }),
+      );
+      await ended;
+    } finally {
+      startup.mockRestore();
+      await processor.close();
+    }
+  });
+
   it('hands over none of the environment of the server', async () => {
     process.env.EDIT_WORKER_SECRET = 'secret';
     const processor = createHostEditProcessor(fixture);
