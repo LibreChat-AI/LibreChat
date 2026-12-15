@@ -27,6 +27,18 @@ const disabledCache = {
   clear: async () => undefined,
 };
 
+class BanLogStore extends Keyv {
+  async delete(key) {
+    try {
+      return await super.delete(key);
+    } catch {
+      // Keyv also deletes expired values from get(). Cleanup is best effort.
+      logger.warn('[BAN] Failed to remove an expired ban record');
+      return false;
+    }
+  }
+}
+
 const roleCacheBase = standardCache(CacheKeys.ROLES);
 const namespaces = {
   [ViolationTypes.GENERAL]: new Keyv({ store: logFile, namespace: 'violations' }),
@@ -45,7 +57,7 @@ const namespaces = {
   [ViolationTypes.VERIFY_EMAIL_LIMIT]: violationCache(ViolationTypes.VERIFY_EMAIL_LIMIT),
   [ViolationTypes.RESET_PASSWORD_LIMIT]: violationCache(ViolationTypes.RESET_PASSWORD_LIMIT),
   [ViolationTypes.ILLEGAL_MODEL_REQUEST]: violationCache(ViolationTypes.ILLEGAL_MODEL_REQUEST),
-  [ViolationTypes.BAN]: new Keyv({
+  [ViolationTypes.BAN]: new BanLogStore({
     store: keyvMongo,
     namespace: CacheKeys.BANS,
     throwOnErrors: true,

@@ -10,11 +10,16 @@ export function isActiveBan(record: unknown, now: number = Date.now()): boolean 
   return (getBanDeadline(record) ?? 0) > now;
 }
 
+export function enforcesStoredBans(enabled: boolean, duration?: number): boolean {
+  return enabled && (duration == null || duration > 0);
+}
+
 export async function checkStoredAccountBan(
   id: string,
-  { enabled, getBan }: { enabled: boolean; getBan: (id: string) => Promise<unknown> },
+  store: { opts?: { ttl?: number }; get: (id: string) => Promise<unknown> },
+  enabled: boolean,
 ): Promise<boolean> {
-  return enabled && isActiveBan(await getBan(id));
+  return enforcesStoredBans(enabled, store.opts?.ttl) && isActiveBan(await store.get(id));
 }
 
 export type BanSubject = {

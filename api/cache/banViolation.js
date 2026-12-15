@@ -73,16 +73,19 @@ const banViolation = async (req, res, errorMessage) => {
 
   req.ip = removePorts(req);
   const banIp = getBanIp(req);
-  logger.info(
-    `[BAN] Banning user ${user_id} ${req.ip ? `@ ${req.ip} ` : ''}for ${
-      duration / 1000 / 60
-    } minutes`,
-  );
-
   const expiresAt = Date.now() + duration;
-  await banLogs.set(user_id, { type, violation_count, duration, expiresAt }, duration);
+  try {
+    await banLogs.set(user_id, { type, violation_count, duration, expiresAt }, duration);
+  } catch {
+    logger.error('[BAN] Failed to persist the account ban');
+    return;
+  }
   if (banIp) {
-    await banLogs.set(banIp, { type, user_id, violation_count, duration, expiresAt }, duration);
+    try {
+      await banLogs.set(banIp, { type, user_id, violation_count, duration, expiresAt }, duration);
+    } catch {
+      logger.error('[BAN] Failed to persist the IP ban');
+    }
   }
 
   errorMessage.ban = true;
