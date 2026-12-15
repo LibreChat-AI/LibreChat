@@ -43,7 +43,7 @@ function EntryImpl({
   const line = status?.label ?? (description || localize(KIND_LABEL_KEYS[item.kind]));
 
   return (
-    <div className="hover:bg-surface-hover -mx-2 flex min-h-12 items-center gap-3 rounded-lg px-2 py-1">
+    <div className="hover:bg-surface-tertiary -mx-2 flex min-h-12 items-center gap-3 rounded-lg px-2 py-1">
       <ItemIcon item={item} />
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-center gap-1">
