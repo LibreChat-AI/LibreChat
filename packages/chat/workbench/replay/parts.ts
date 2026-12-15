@@ -38,7 +38,7 @@ export const tool = ({ id, name, args, output, status }: Call): StoredContentPar
 const start = Date.parse('2026-11-24T12:00:00.000Z');
 
 type Turn = { prompt: string; reply: StoredContentPart[] } & Partial<
-  Pick<TMessage, 'unfinished' | 'finish_reason'>
+  Pick<TMessage, 'attachments' | 'unfinished' | 'finish_reason'>
 >;
 
 /** A saved conversation of these turns, one prompt and one reply each, a minute apart. */

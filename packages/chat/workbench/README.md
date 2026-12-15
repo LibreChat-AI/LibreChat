@@ -40,6 +40,8 @@ The address names the view, so a link reproduces it.
 - `long` is a chat of 200 turns.
 - `reopened` joins a reply half way.
 - `failed` holds a stopped, a cancelled and a failed turn.
+- `resources` draws a chart, a table and a button where a saved reply names them, then sends a turn
+  that places two in a carousel and one from the saved reply.
 - `cards` is not a chat: it draws tool, reasoning and error cards in each state they can end in.
 
 The panel runs its real backend. Its requests are answered in the page, so nothing reaches a

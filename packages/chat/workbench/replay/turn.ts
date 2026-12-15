@@ -110,6 +110,20 @@ function recordPart(part: StoredContentPart, runId: string, index: number): Beat
   ];
 }
 
+/** What a call returned beside its output, which the server writes once the call is over. */
+function recordAttachments(part: StoredContentPart, reply: TMessage): Beat[] {
+  if (part.type !== ContentTypes.TOOL_CALL || !('id' in part.tool_call)) return [];
+  const { id } = part.tool_call;
+  const { messageId } = reply;
+  const conversationId = reply.conversationId ?? '';
+  return (reply.attachments ?? [])
+    .filter(({ toolCallId }) => toolCallId === id)
+    .map((attachment) => ({
+      wait: TOKEN_MS,
+      frame: { event: 'attachment', data: { ...attachment, messageId, conversationId } },
+    }));
+}
+
 /** A stored turn as the frames its server would have written, so one fixture serves both. */
 export function recordTurn(prompt: TMessage, reply: TMessage): Beat[] {
   const created: ChatFrame = {
@@ -126,7 +140,10 @@ export function recordTurn(prompt: TMessage, reply: TMessage): Beat[] {
   };
   return [
     { wait: TOKEN_MS, frame: created },
-    ...(reply.content ?? []).flatMap((part, index) => recordPart(part, reply.messageId, index)),
+    ...(reply.content ?? []).flatMap((part, index) => [
+      ...recordPart(part, reply.messageId, index),
+      ...recordAttachments(part, reply),
+    ]),
     { wait: TOKEN_MS, frame: final },
   ];
 }

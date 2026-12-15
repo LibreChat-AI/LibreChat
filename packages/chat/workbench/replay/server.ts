@@ -111,8 +111,10 @@ export class ReplayServer {
   }
 
   private begin(text: string, parentMessageId: string | null): Run {
-    const { id, reply } = this.scenario;
-    const [prompt, answer] = converse(`${id}-live-${this.turns++}`, [{ prompt: text, reply }]);
+    const { id, reply, attachments } = this.scenario;
+    const [prompt, answer] = converse(`${id}-live-${this.turns++}`, [
+      { prompt: text, reply, attachments },
+    ]);
     const run: Run = {
       created: 3000 + this.turns,
       prompt: { ...prompt, conversationId: id, parentMessageId },

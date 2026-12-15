@@ -1,6 +1,15 @@
-import type { ChatPanelProps } from '@librechat/chat/host';
+import type { ChatPanelProps, ResourceSlotProps } from '@librechat/chat/host';
 import type { ToolInfoProps } from '@librechat/chat/components';
 import { extendPartRenderers } from '@librechat/chat/components';
+import { mime } from './replay/resources';
+
+const action = {
+  border: '1px solid currentColor',
+  borderRadius: 6,
+  padding: '2px 10px',
+  fontSize: 13,
+  cursor: 'pointer',
+};
 
 type Row = Record<string, string | number>;
 
@@ -14,7 +23,7 @@ function parse(output: string | null | undefined): Row[] {
 }
 
 /** A body the host gives one tool, inside the package's own card. */
-function Table({ output }: ToolInfoProps) {
+function Table({ output }: Pick<ToolInfoProps, 'output'>) {
   const rows = parse(output);
   if (rows.length === 0) return <p className="host-note">{output || 'No rows'}</p>;
   const columns = Object.keys(rows[0]);
@@ -59,8 +68,28 @@ function Chart({ output }: { output: string | null | undefined }) {
   );
 }
 
+/** A control that hands the reader to the host page. Its look is inline, so it is the host's own
+ *  under either order of the cascade layers. */
+function Action({ body }: { body: string | undefined }) {
+  const { label }: { label?: string } = JSON.parse(body ?? '{}');
+  return (
+    <button type="button" style={action}>
+      {label}
+    </button>
+  );
+}
+
+/** Draws the MIME types this host trusts, where a reply names one, and nothing for the rest. */
+function renderResource({ resource }: ResourceSlotProps) {
+  if (resource.mimeType === mime.chart) return <Chart output={resource.text} />;
+  if (resource.mimeType === mime.table) return <Table output={resource.text} />;
+  if (resource.mimeType === mime.action) return <Action body={resource.text} />;
+  return null;
+}
+
 /** One object for the life of the page: the panel reads a new one as a change to every row. */
 export const slots: ChatPanelProps['slots'] = {
+  renderResource,
   renderers: extendPartRenderers({
     toolInfo: { run_select_query: Table },
     tools: { draw_chart: ({ toolCall }) => <Chart output={toolCall.output} /> },
