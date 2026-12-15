@@ -547,6 +547,13 @@ const backend = createChatBackend({ baseUrl, headers });
 
 `ChatRoot` scopes stores, translations, drag and drop, theme and portals to its `.librechat` root.
 
+To try a change before it reaches `next`, run `npm install --save-exact @librechat/chat@dev`. Each
+version bump merged to the `dev` branch is published there within minutes: `X.Y.Z-dev.N` is an
+early build of `X.Y.Z-next.N`, with the same changelog section and compatibility row. It passes
+the same packaging checks, but it can still break or change before `next`, which stays the tested
+prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` also matches
+`next` releases.
+
 ### Supported public API
 
 | Entry                            | Supported exports                                          |
