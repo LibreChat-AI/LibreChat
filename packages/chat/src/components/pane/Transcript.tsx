@@ -7,8 +7,8 @@ import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatState } from '../../core/chat';
 import type { Carried } from './rerun';
+import { regeneration, continuation, replyAgent, carry } from './rerun';
 import { mergeAttachments } from '../../core/attachments';
-import { regeneration, replyAgent, carry } from './rerun';
 import { createEventApplier } from '../../core/apply';
 import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
@@ -26,6 +26,9 @@ export type ChatTranscriptState = {
   /** Regenerates the reply `messageId` names, or the reply to the prompt it names, as a new
    *  branch beside it. Resolves `false` when the chat could not take a turn now. */
   regenerate?: (messageId: string) => Promise<boolean>;
+  /** Continues the cut-off reply `messageId` names, as a new branch beside it. Resolves `false`
+   *  when the chat could not take a turn now. */
+  continue?: (messageId: string) => Promise<boolean>;
   /** Writes fields of a held message, as a saved edit or rating changes it. */
   update?: (messageId: string, fields: Partial<TMessage>) => Promise<void>;
   stop?: () => void;
@@ -263,9 +266,10 @@ function Recovery({
           isContinued: false,
           isTemporary: false,
         };
-        if (trigger === 'regenerate-message') {
-          const rerun = regeneration(messages, messageId);
-          if (!rerun) throw new Error('No prompt to regenerate');
+        if (trigger !== 'submit-message') {
+          const replay = trigger === 'continue-message' ? continuation : regeneration;
+          const rerun = replay(messages, messageId);
+          if (!rerun) throw new Error('No prompt to replay');
           return { payload: { ...turn, ...rerun } };
         }
         if (!input) throw new Error('No turn to send');
@@ -350,6 +354,14 @@ function Recovery({
     await chat.regenerate({ messageId });
     return accepted.current;
   }
+  async function proceed(messageId: string): Promise<boolean> {
+    if (!chat || !idle) {
+      return false;
+    }
+    accepted.current = false;
+    await chat.continue({ messageId });
+    return accepted.current;
+  }
   const update = chat
     ? (messageId: string, fields: Partial<TMessage>) =>
         chat.setMessages((current) =>
@@ -369,6 +381,7 @@ function Recovery({
       approvals={backend.resume != null}
       send={backend.sendMessages ? send : undefined}
       regenerate={backend.sendMessages ? regenerate : undefined}
+      proceed={backend.sendMessages ? proceed : undefined}
       update={update}
       stop={stop}
     >
@@ -387,6 +400,7 @@ function Live({
   retry,
   send,
   regenerate,
+  proceed,
   update,
   approvals,
   stop,
@@ -399,6 +413,7 @@ function Live({
   retry: () => void;
   send?: ChatTranscriptState['send'];
   regenerate?: ChatTranscriptState['regenerate'];
+  proceed?: ChatTranscriptState['continue'];
   update?: ChatTranscriptState['update'];
   approvals: boolean;
   stop?: ChatTranscriptState['stop'];
@@ -425,7 +440,15 @@ function Live({
             ? { ...message, attachments: mergeAttachments(message.attachments, live) }
             : message;
         });
-  const content = children({ messages, recovering, send, regenerate, update, stop });
+  const content = children({
+    messages,
+    recovering,
+    send,
+    regenerate,
+    continue: proceed,
+    update,
+    stop,
+  });
   return (
     <>
       {approvals ? <Approvals chat={chat}>{content}</Approvals> : content}

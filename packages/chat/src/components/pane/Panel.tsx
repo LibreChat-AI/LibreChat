@@ -72,8 +72,8 @@ export type ChatPanelProps = ChatBackendOptions & {
   enterToSend?: boolean;
   /**
    * The actions each message offers, as LibreChat's chat view does: copy, edit and rerun a prompt,
-   * regenerate and rate a reply, and step between the branches a rerun made. Absent or `true`
-   * offers them all; `false` draws read-only rows; `{ edit: false }` turns one off.
+   * regenerate, continue and rate a reply, and step between the branches a rerun made. Absent or
+   * `true` offers them all; `false` draws read-only rows; `{ edit: false }` turns one off.
    */
   messageActions?: MessageActions;
 };
@@ -160,10 +160,13 @@ function Panel({
   const enabled = messageActions !== false;
   const flags: Partial<Record<MessageAction, boolean>> =
     typeof messageActions === 'object' ? messageActions : {};
-  const { copy, edit, regenerate, feedback, siblings } = flags;
+  const { copy, edit, regenerate, continue: proceed, feedback, siblings } = flags;
   const offered = useMemo(
-    () => resolveMessageActions(enabled && { copy, edit, regenerate, feedback, siblings }),
-    [enabled, copy, edit, regenerate, feedback, siblings],
+    () =>
+      resolveMessageActions(
+        enabled && { copy, edit, regenerate, continue: proceed, feedback, siblings },
+      ),
+    [enabled, copy, edit, regenerate, proceed, feedback, siblings],
   );
   /** A turn the server took may have started a conversation or moved one to the top. */
   const refreshHistory = useCallback(
@@ -279,7 +282,7 @@ function Conversation({
   onSent: () => void;
 }): ReactElement {
   const localize = useLocalize();
-  const { messages, recovering, send, regenerate, update, stop } = state;
+  const { messages, recovering, send, regenerate, continue: proceed, update, stop } = state;
   const [ratings, setRatings] = useState(noRatings);
   const rows = useThreadRows(messages, conversationId) ?? noRows;
   const tail = rows[rows.length - 1]?.message.messageId;
@@ -318,6 +321,10 @@ function Conversation({
       regenerate:
         regenerate && offered.has('regenerate')
           ? (messageId) => void regenerate(messageId).then((accepted) => accepted && onSent())
+          : undefined,
+      continue:
+        proceed && offered.has('continue')
+          ? (messageId) => void proceed(messageId).then((accepted) => accepted && onSent())
           : undefined,
       rerun:
         send && offered.has('edit')
@@ -365,6 +372,7 @@ function Conversation({
     tail,
     getMessages,
     regenerate,
+    proceed,
     send,
     update,
     rates,
@@ -554,6 +562,8 @@ function Row({
   const getCanCopy = useCallback(() => copyable, [copyable]);
   const regenerate = actions?.regenerate;
   const onRegenerate = useCallback(() => regenerate?.(messageId), [regenerate, messageId]);
+  const proceed = actions?.continue;
+  const onContinue = useCallback(() => proceed?.(messageId), [proceed, messageId]);
   const rate = actions?.rate;
   const onFeedback = useCallback(
     ({ feedback }: { feedback: TFeedback | undefined }) => rate?.(message, feedback),
@@ -575,7 +585,7 @@ function Row({
         getCanCopy={getCanCopy}
         conversation={actions.conversation}
         regenerate={onRegenerate}
-        handleContinue={noContinue}
+        handleContinue={onContinue}
         latestMessageId={actions.tail}
         isLast={isLast}
         handleFeedback={rate ? onFeedback : undefined}
@@ -616,9 +626,6 @@ function Row({
     />
   );
 }
-
-/** Continue is not offered in the panel; the toolbar withholds it. */
-const noContinue = (): void => undefined;
 
 function StoredFiles({ files }: { files: TMessage['files'] }): ReactElement {
   const { useAttachmentDownload } = useFilesHost();

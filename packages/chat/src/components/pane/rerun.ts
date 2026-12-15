@@ -46,6 +46,19 @@ export function regeneration(
   };
 }
 
+/**
+ * The fields of a continued reply, as LibreChat's chat view sends one: its regeneration, marked as
+ * continuing the reply it names. The server answers the replayed prompt again and stores the
+ * answer beside the reply that was cut off. `undefined` when no prompt is behind the message.
+ */
+export function continuation(
+  messages: TMessage[],
+  messageId: string | undefined,
+): Partial<TPayload> | undefined {
+  const rerun = regeneration(messages, messageId);
+  return rerun && { ...rerun, isEdited: true, isContinued: true };
+}
+
 const agentOf = (message: TMessage | undefined): string | undefined =>
   message != null &&
   message.isCreatedByUser !== true &&

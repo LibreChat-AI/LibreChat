@@ -1111,6 +1111,8 @@ test.describe('gallery', () => {
         await expect(scope).toHaveAttribute('data-theme', 'fernleaf');
       await expect(page.getByText('Which regions grew fastest last quarter?')).toBeVisible();
       await expect(page.getByText('East is the only region that shrank.')).toBeVisible();
+      /* The stored reply stopped at the output limit, so its toolbar offers to continue it. */
+      await expect(page.getByRole('button', { name: 'Continue', exact: true })).toBeVisible();
       const painted = await paint(page);
       expect(painted.host).toEqual({ font: 'Georgia, serif', color: 'rgb(123, 45, 67)' });
       expect(painted.font).not.toContain('Georgia');

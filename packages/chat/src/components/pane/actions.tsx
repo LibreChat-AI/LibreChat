@@ -11,7 +11,7 @@ import { EditorSurface } from '../messages/Editor';
 import Container from '../parts/Container';
 
 /** A per-message action of the panel's rows. */
-export type MessageAction = 'copy' | 'edit' | 'regenerate' | 'feedback' | 'siblings';
+export type MessageAction = 'copy' | 'edit' | 'regenerate' | 'continue' | 'feedback' | 'siblings';
 
 /**
  * The per-message actions the panel's rows offer. Absent or `true`: every action LibreChat's chat
@@ -20,7 +20,14 @@ export type MessageAction = 'copy' | 'edit' | 'regenerate' | 'feedback' | 'sibli
  */
 export type MessageActions = boolean | Partial<Record<MessageAction, boolean>>;
 
-const every: readonly MessageAction[] = ['copy', 'edit', 'regenerate', 'feedback', 'siblings'];
+const every: readonly MessageAction[] = [
+  'copy',
+  'edit',
+  'regenerate',
+  'continue',
+  'feedback',
+  'siblings',
+];
 
 /** The actions a `messageActions` value turns on. */
 export function resolveMessageActions(actions: MessageActions = true): ReadonlySet<MessageAction> {
@@ -33,14 +40,15 @@ export function resolveMessageActions(actions: MessageActions = true): ReadonlyS
   return new Set(every.filter((action) => actions[action] !== false));
 }
 
-/** The toolbar controls a row leaves out, for the actions turned off and those the panel lacks. */
+/** The toolbar controls a row leaves out, for the actions turned off and those it cannot run. */
 export function withheldControls(
   offered: ReadonlySet<MessageAction>,
   editable: boolean,
 ): ReadonlySet<ToolbarAction> {
-  const withheld = new Set<ToolbarAction>(['continue']);
+  const withheld = new Set<ToolbarAction>();
   if (!offered.has('copy')) withheld.add('copy');
   if (!offered.has('regenerate')) withheld.add('regenerate');
+  if (!offered.has('continue')) withheld.add('continue');
   if (!offered.has('edit') || !editable) withheld.add('edit');
   return withheld;
 }
@@ -59,6 +67,8 @@ export type RowActions = {
   /** Every message the transcript holds, read when an action needs them. */
   getMessages: () => TMessage[];
   regenerate?: (messageId: string) => void;
+  /** Continues a reply that ended before it was finished. */
+  continue?: (messageId: string) => void;
   /** Sends `text` as a new prompt under `parentMessageId`, carrying what `source` held. */
   rerun?: (text: string, parentMessageId: string, source: Carried) => void;
   /** Saves new text for a prompt; rejects when the server refused it. */
