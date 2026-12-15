@@ -810,6 +810,23 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         $unset: { promotedRank: '' },
       },
     );
+    /**
+     * Drop authored payloads and file manifests on the erased listings' versions while retaining
+     * `payloadHash`, capabilities and review metadata so removed-hash checks still match and
+     * unreferenced blobs are collected by the sweep.
+     */
+    const Version = mongoose.models.ListingVersion as Model<IListingVersionDocument> | undefined;
+    if (Version) {
+      const owned = await Listing.find({ ownerId: user }, { _id: 1 })
+        .read('primary')
+        .lean<Array<{ _id: Types.ObjectId }>>();
+      if (owned.length > 0) {
+        await Version.updateMany(
+          { listingId: { $in: owned.map((row) => row._id) } },
+          { $unset: { payload: '', files: '' } },
+        );
+      }
+    }
     const Report = mongoose.models.ListingReport as Model<IListingReportDocument> | undefined;
     if (Report) {
       const reported = await Report.distinct('listingId', { reporterId: user }).read('primary');

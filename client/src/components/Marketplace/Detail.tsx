@@ -291,7 +291,7 @@ function Body({ detail }: { detail: TListingDetail }) {
             <div className="flex flex-col gap-4">
               <Payload
                 kind={listing.kind}
-                payload={version.payload}
+                payload={version.payload ?? {}}
                 tools={version.approvedTools}
                 summary={listing.card.summary}
               />
