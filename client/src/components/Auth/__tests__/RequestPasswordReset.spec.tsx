@@ -142,6 +142,16 @@ describe('RequestPasswordReset', () => {
     },
   );
 
+  it('moves focus to the result once the request is sent, so it is announced', async () => {
+    mockMutate.mockImplementation((_data, options) => options?.onSuccess?.());
+    setup();
+
+    await userEvent.type(screen.getByRole('textbox', { name: 'Email' }), 'user@example.com');
+    await userEvent.click(screen.getByRole('button', { name: 'Continue with password reset' }));
+
+    expect(await screen.findByRole('heading', { name: 'Check your email' })).toHaveFocus();
+  });
+
   it('rejects emails above the supported upper bound and invalid email addresses', async () => {
     const overLimitEmail = buildResetEmail(AUTH_EMAIL_MAX_LENGTH + 1);
     setup();
