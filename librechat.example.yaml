@@ -16,14 +16,14 @@ cache: true
 #       redis: true
 #       oidc: true
 
-# Upgrade every replica before enabling regional role caching, then restart all
-# replicas together with the same setting. Mixed settings use different cache keys.
-# To disable it again, stop all replicas, clear the ROLES namespace in each backing
-# Redis store, then restart with roleCache.enabled set to false.
-# Enable change streams on the roles collection before starting watchers; cold role
-# reads and watchers use the primary database. Cached entries expire even if events
-# are missed. Set changeStreamsEnabled: false to retain TTL-only caching during a
-# source outage. These settings take effect on restart.
+# Role entries expire and use generation fencing by default. For a rolling
+# upgrade from a version with unfenced roles, first enable roleCache on every
+# old replica and restart them with changeStreamsEnabled: false. Otherwise
+# drain the old fleet before admitting requests on the new version. Do not
+# mix unfenced readers and writers with the upgraded fleet.
+# Before rolling back to an unfenced deployment, stop its API replicas and
+# clear only the ROLES cache namespace in each backing cache.
+# Enable change streams on the roles collection before starting the watcher.
 # roleCache:
 #   enabled: true
 #   changeStreamsEnabled: true
@@ -1016,11 +1016,8 @@ actions:
 
 # Definition of custom endpoints
 endpoints:
-  # agents:
-    # Per-run token count reuse. Set either limit to 0 to disable it.
-    # tokenCountCache:
-    #   maxEntries: 512
-    #   maxCodeUnits: 4194304
+  # Per-run token count reuse. Set either limit to 0 to disable it.
+  # agents: { tokenCountCache: { maxEntries: 512, maxCodeUnits: 4194304 } }
   # (optional) How long the admin config catalog reuses a scope's model lists while its endpoint
   # config is unchanged, in milliseconds. Defaults to 120000 (two minutes), at most 3600000 (one
   # hour); 0 resolves them on every read (a fetched list may still come from the two-minute
