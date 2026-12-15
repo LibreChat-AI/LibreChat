@@ -75,18 +75,20 @@ async function openServerDialog(page: Page, agentName: string): Promise<Locator>
   await library.getByRole('button', { name: 'Configure', exact: true }).first().click();
 
   const dialog = page.getByRole('dialog', { name: /e2e-memory|E2E Memory/i });
-  await expect(dialog.getByRole('button', { name: 'slow_echo', exact: true })).toBeVisible({
+  await expect(dialog.getByRole('checkbox', { name: 'slow_echo', exact: true })).toBeVisible({
     timeout: 20000,
   });
   return dialog;
 }
 
 /** The per-tool toggles share the row with the tool's select button. */
-function rowToggle(dialog: Locator, tool: string, label: string): Locator {
-  return dialog
-    .getByRole('button', { name: tool, exact: true })
-    .locator('..')
-    .getByRole('button', { name: label, exact: true });
+/** Expands one tool's settings and returns its switch for an option. */
+async function toolSwitch(dialog: Locator, tool: string, label: string): Promise<Locator> {
+  const expand = dialog.getByRole('button', { name: `Tool details: ${tool}`, exact: true });
+  if ((await expand.getAttribute('aria-expanded')) !== 'true') {
+    await expand.click();
+  }
+  return dialog.getByRole('switch', { name: label, exact: true });
 }
 
 /** Resolves the icon color, border color, and the first opaque background
@@ -165,21 +167,18 @@ test.describe('MCP tool option colors', () => {
     const dialog = await openServerDialog(page, agent!.name!);
 
     await expectPressed(dialog.getByRole('button', { name: 'Undefer all tools', exact: true }));
-    await expectPressed(rowToggle(dialog, 'slow_echo', 'Defer loading'));
-    await expectPressed(rowToggle(dialog, 'slow_echo', 'Background'));
-
-    const defer = await paint(rowToggle(dialog, 'slow_echo', 'Defer loading'));
-    const background = await paint(rowToggle(dialog, 'slow_echo', 'Background'));
-    expect(defer.color).not.toBe(background.color);
+    await expect(await toolSwitch(dialog, 'slow_echo', 'Defer loading')).toBeChecked();
+    await expect(dialog.getByRole('switch', { name: 'Background', exact: true })).toBeChecked();
   });
 
   test('an option left off stays neutral @scenario:unpressed-mcp-option-stays-neutral', async ({
     page,
   }) => {
     const dialog = await openServerDialog(page, agent!.name!);
-    const pressed = await paint(rowToggle(dialog, 'slow_echo', 'Background'));
+    const pressed = await paint(
+      dialog.getByRole('button', { name: 'Undefer all tools', exact: true }),
+    );
 
-    await expectUnpressed(rowToggle(dialog, 'recall_fact', 'Background'), pressed.color);
     await expectUnpressed(
       dialog.getByRole('button', { name: 'Mark all as background', exact: true }),
       pressed.color,
@@ -190,35 +189,28 @@ test.describe('MCP tool option colors', () => {
     page,
   }) => {
     const dialog = await openServerDialog(page, agent!.name!);
-
-    for (const toggle of [
-      rowToggle(dialog, 'slow_echo', 'Defer loading'),
-      rowToggle(dialog, 'slow_echo', 'Background'),
-      dialog.getByRole('button', { name: 'Undefer all tools', exact: true }),
-    ]) {
-      const rest = await paint(toggle);
-      await toggle.hover();
-      await expect.poll(async () => (await paint(toggle)).background).not.toBe(rest.background);
-      /** The hover surface fades in; the resting value is what a user sees. */
-      await expect
-        .poll(async () => (await paint(toggle)).ratio, { timeout: 5000 })
-        .toBeGreaterThanOrEqual(MARK_MIN);
-      const hovered = await paint(toggle);
-      expect(hovered.color).toBe(rest.color);
-    }
+    const toggle = dialog.getByRole('button', { name: 'Undefer all tools', exact: true });
+    const rest = await paint(toggle);
+    await toggle.hover();
+    await expect.poll(async () => (await paint(toggle)).background).not.toBe(rest.background);
+    /** The hover surface fades in; the resting value is what a user sees. */
+    await expect
+      .poll(async () => (await paint(toggle)).ratio, { timeout: 5000 })
+      .toBeGreaterThanOrEqual(MARK_MIN);
+    expect((await paint(toggle)).color).toBe(rest.color);
   });
 
   test('keyboard toggling flips the option treatment @scenario:keyboard-toggle-flips-mcp-option-treatment', async ({
     page,
   }) => {
     const dialog = await openServerDialog(page, agent!.name!);
-    const pressedColor = (await paint(rowToggle(dialog, 'slow_echo', 'Background'))).color;
-    const toggle = rowToggle(dialog, 'recall_fact', 'Background');
+    /** The bulk toggle names what it will do next, so it is found by what both names share. */
+    const toggle = dialog.getByRole('button', { name: /all as background$/ });
 
     await toggle.focus();
     await page.keyboard.press('Space');
     await expectPressed(toggle);
-    await expect.poll(async () => (await paint(toggle)).color).toBe(pressedColor);
+    const pressedColor = (await paint(toggle)).color;
 
     await page.keyboard.press('Space');
     await expectUnpressed(toggle, pressedColor);

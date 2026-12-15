@@ -1,9 +1,10 @@
-import { useState } from 'react';
-import { Button } from '@librechat/client';
-import { Check, Clock, Code2, Captions, Info, Zap } from 'lucide-react';
+import { useId, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
+import { Button, Checkbox, InfoHoverCard, Label, Switch } from '@librechat/client';
 import type { AgentToolType, AgentToolApprovalMode } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import ApprovalOption from './ApprovalOption';
-import OptionToggle from './OptionToggle';
+import { Collapse } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -15,7 +16,7 @@ interface MCPToolItemProps {
   isBackground: boolean;
   isIntent: boolean;
   /** Intent labels never reach a programmatic-only tool (no card renders for
-   *  calls made from code), so the toggle is shown inert with an explanation. */
+   *  calls made from code), so the switch is shown inert with an explanation. */
   intentDisabled: boolean;
   deferredToolsEnabled: boolean;
   programmaticToolsEnabled: boolean;
@@ -34,7 +35,40 @@ interface MCPToolItemProps {
   onApprovalModeChange?: (mode?: AgentToolApprovalMode) => void;
 }
 
-const iconButton = 'size-6 rounded-md';
+/** One per-tool setting: its name, what it does behind an Info, and a switch at the end. */
+function Option({
+  label,
+  info,
+  checked,
+  disabled = false,
+  onToggle,
+}: {
+  label: TranslationKeys;
+  info: TranslationKeys;
+  checked: boolean;
+  disabled?: boolean;
+  onToggle: () => void;
+}) {
+  const localize = useLocalize();
+  const id = useId();
+  return (
+    <div className="flex min-h-8 items-center justify-between gap-3">
+      <div className="flex min-w-0 items-center gap-1.5">
+        <Label htmlFor={id} variant="row" className="w-auto min-w-0">
+          {localize(label)}
+        </Label>
+        <InfoHoverCard text={localize(info)} />
+      </div>
+      <Switch
+        id={id}
+        checked={checked}
+        disabled={disabled}
+        onCheckedChange={onToggle}
+        aria-label={localize(label)}
+      />
+    </div>
+  );
+}
 
 export default function MCPToolItem({
   tool,
@@ -62,130 +96,110 @@ export default function MCPToolItem({
 }: MCPToolItemProps) {
   const localize = useLocalize();
   const [expanded, setExpanded] = useState(false);
+  const nameId = useId();
+  const checkboxId = useId();
+  const detailsId = useId();
 
   const description = tool.metadata.description?.trim();
-  const detailsId = `mcp-tool-details-${tool.tool_id}`;
 
   return (
-    <div className="overflow-hidden rounded-lg">
-      <div className="hover:bg-surface-secondary flex items-center gap-1 rounded-lg pe-1 transition-colors">
-        <button
-          type="button"
-          onClick={onToggleSelect}
-          aria-pressed={isSelected}
-          aria-label={tool.metadata.name}
-          className={cn(
-            'flex min-w-0 flex-1 items-center gap-2.5 rounded-lg p-2 text-start',
-            'focus-visible:ring-ring-primary focus:outline-hidden focus-visible:ring-2',
-          )}
+    <div>
+      <div className="flex min-h-11 items-center gap-3">
+        <Checkbox
+          id={checkboxId}
+          checked={isSelected}
+          onCheckedChange={onToggleSelect}
+          aria-labelledby={nameId}
+        />
+        <Label
+          id={nameId}
+          htmlFor={checkboxId}
+          variant="row"
+          className="min-w-0 flex-1 cursor-pointer truncate"
         >
-          <span
-            aria-hidden="true"
+          {tool.metadata.name}
+        </Label>
+        <Button
+          type="button"
+          variant="quiet"
+          size="icon-sm"
+          onClick={() => setExpanded((value) => !value)}
+          aria-expanded={expanded}
+          aria-controls={detailsId}
+          aria-label={`${localize('com_ui_tools_info')}: ${tool.metadata.name}`}
+          className="shrink-0"
+        >
+          <ChevronDown
             className={cn(
-              'border-border-medium flex size-4 shrink-0 items-center justify-center rounded border transition-colors',
-              isSelected && 'bg-surface-inverted text-text-inverted',
+              'size-4 transition-transform motion-reduce:transition-none',
+              expanded && 'rotate-180',
             )}
-          >
-            {isSelected && <Check className="size-4" />}
-          </span>
-          <span className="text-text-primary min-w-0 flex-1 truncate text-sm">
-            {tool.metadata.name}
-          </span>
-        </button>
-        <div className="flex shrink-0 items-center gap-0.5">
+            aria-hidden="true"
+          />
+        </Button>
+      </div>
+      <Collapse open={expanded}>
+        <div id={detailsId} className="flex flex-col gap-1 ps-7 pb-2">
+          <p className="text-text-secondary max-h-44 overflow-y-auto pb-1 text-xs leading-relaxed whitespace-pre-wrap">
+            {description || localize('com_ui_mcp_no_description')}
+          </p>
+          {onApprovalModeChange && (
+            <div className="flex min-h-8 items-center justify-between gap-3">
+              <Label variant="row" className="w-auto min-w-0">
+                {localize('com_ui_tool_approval_mode')}
+              </Label>
+              <ApprovalOption
+                constraint={approvalConstraint}
+                agentId={approvalAgentId}
+                toolName={tool.tool_id}
+                mode={approvalMode}
+                onChange={onApprovalModeChange}
+                disabled={!approvalsEnabled}
+              />
+            </div>
+          )}
           {deferredToolsEnabled && (
-            <OptionToggle
-              icon={Clock}
-              pressed={isDeferred}
-              label={localize('com_ui_mcp_defer_loading')}
-              tooltip={localize('com_ui_mcp_click_to_defer')}
-              activeClass="border-series-4 text-series-4 hover:text-series-4"
+            <Option
+              label="com_ui_mcp_defer_loading"
+              info="com_ui_mcp_click_to_defer"
+              checked={isDeferred}
               onToggle={onToggleDefer}
             />
           )}
+          {backgroundToolsEnabled && (
+            <Option
+              label="com_ui_mcp_background"
+              info="com_ui_mcp_click_to_background"
+              checked={isBackground}
+              onToggle={onToggleBackground}
+            />
+          )}
           {programmaticToolsEnabled && (
-            <OptionToggle
-              icon={Code2}
-              pressed={isProgrammatic}
-              label={localize('com_ui_mcp_programmatic')}
-              tooltip={localize(
+            <Option
+              label="com_ui_mcp_programmatic"
+              info={
                 programmaticToolsAvailable
                   ? 'com_ui_mcp_click_to_programmatic'
-                  : 'com_ui_mcp_programmatic_requires_code',
-              )}
-              activeClass="border-series-6 text-series-6 hover:text-series-6"
+                  : 'com_ui_mcp_programmatic_requires_code'
+              }
+              checked={isProgrammatic}
               disabled={!programmaticToolsAvailable && !isProgrammatic}
               onToggle={onToggleProgrammatic}
             />
           )}
-          {backgroundToolsEnabled && (
-            <OptionToggle
-              icon={Zap}
-              pressed={isBackground}
-              label={localize('com_ui_mcp_background')}
-              tooltip={localize('com_ui_mcp_click_to_background')}
-              activeClass="border-series-1 text-series-1 hover:text-series-1"
-              onToggle={onToggleBackground}
-            />
-          )}
           {toolIntentsEnabled && (
-            <OptionToggle
-              icon={Captions}
-              pressed={isIntent}
+            <Option
+              label="com_ui_mcp_intent"
+              info={
+                intentDisabled ? 'com_ui_mcp_intent_programmatic' : 'com_ui_mcp_click_to_intent'
+              }
+              checked={isIntent}
               disabled={intentDisabled}
-              label={localize('com_ui_mcp_intent')}
-              tooltip={localize(
-                intentDisabled ? 'com_ui_mcp_intent_programmatic' : 'com_ui_mcp_click_to_intent',
-              )}
-              activeClass="border-series-3 text-series-3 hover:text-series-3"
               onToggle={onToggleIntent}
             />
           )}
-          {onApprovalModeChange && (
-            <ApprovalOption
-              constraint={approvalConstraint}
-              agentId={approvalAgentId}
-              toolName={tool.tool_id}
-              mode={approvalMode}
-              onChange={onApprovalModeChange}
-              disabled={!approvalsEnabled}
-            />
-          )}
-          <Button
-            variant="quiet"
-            size="icon"
-            onClick={() => setExpanded((value) => !value)}
-            aria-expanded={expanded}
-            aria-controls={detailsId}
-            aria-label={localize('com_ui_tools_info')}
-            className={cn(iconButton, expanded && 'text-text-primary')}
-          >
-            <Info className="size-4" aria-hidden="true" />
-          </Button>
         </div>
-      </div>
-      {/* Auto-height reveal via grid-template-rows 0fr -> 1fr so the panel — and
-          the auto-sized dialog around it — grow/shrink smoothly instead of jumping. */}
-      <div
-        id={detailsId}
-        className={cn(
-          'resize-rows grid motion-reduce:transition-none',
-          expanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]',
-        )}
-      >
-        <div className="min-h-0 overflow-hidden">
-          <div
-            className={cn(
-              'border-border-light border-t px-3 py-3 transition-opacity duration-200 ease-out motion-reduce:transition-none',
-              expanded ? 'opacity-100' : 'opacity-0',
-            )}
-          >
-            <p className="text-text-secondary max-h-44 overflow-y-auto text-xs leading-relaxed whitespace-pre-wrap">
-              {description || localize('com_ui_mcp_no_description')}
-            </p>
-          </div>
-        </div>
-      </div>
+      </Collapse>
     </div>
   );
 }
