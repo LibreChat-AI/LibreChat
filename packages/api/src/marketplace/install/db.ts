@@ -3,6 +3,7 @@ import type {
   ListingKind,
   ResourceType,
   TListingCard,
+  ListingCapability,
 } from 'librechat-data-provider';
 
 /** Anything that prints as an id, so a driver id type fits without being named here. */
@@ -36,8 +37,10 @@ export interface InstallPrincipal {
 export interface InstallableVersion {
   _id: Ref;
   version: number;
+  /** Absent from a `metadata` read. */
   payload: Record<string, unknown>;
   files?: Array<{ path: string; sha256: string }>;
+  capabilities?: ListingCapability[];
   /** Listings this version needs installed first. */
   requires?: Array<{ listingId: Ref; minVersion: number }>;
 }
@@ -69,7 +72,8 @@ export interface InstallDb {
   getInstallableListing: (
     id: string,
     viewer: { userId: string; principals: () => Promise<InstallPrincipal[]> },
-    options?: { primary?: boolean },
+    /** `metadata` reads the version without its payload and files. */
+    options?: { primary?: boolean; metadata?: boolean },
   ) => Promise<InstallableResult>;
   beginInstall: (input: {
     userId: string;

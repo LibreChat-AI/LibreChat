@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ListingCapability } from './marketplace';
 import { AGENT_DEPENDENCIES_CEILING } from './marketplace';
 
 /** Where an install is: `pending` while its copy is being made, `failed` carries an error code. */
@@ -59,6 +60,10 @@ export interface TListingRequirement {
   state: RequirementState;
   /** The version an install of the dependency would apply, sent back as the one the user reviewed. */
   versionId?: string;
+  /** What the dependency's version may do, shown before the user confirms; absent when it cannot be seen. */
+  capabilities?: ListingCapability[];
+  /** A skill the install switches on for the user, beyond the agent itself. */
+  activates?: boolean;
 }
 
 /** The caller's install of one listing and whether a newer approved version is waiting. */

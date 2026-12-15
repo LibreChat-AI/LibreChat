@@ -127,6 +127,10 @@ export type Dependency = {
   name?: string;
   /** Present once the server reports it; a kind that does not yet leaves it out. */
   status?: 'installed' | 'installable' | 'unavailable';
+  /** A skill the install switches on for the user. */
+  activates?: boolean;
+  /** What the dependency's version may do. */
+  capabilities?: ListingCapability[];
 };
 
 /** `requires` as the version carries it, reading the optional name and status when present. */

@@ -2,7 +2,12 @@ import express from 'express';
 import request from 'supertest';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { Permissions, PermissionTypes, ResourceType } from 'librechat-data-provider';
+import {
+  Permissions,
+  ResourceType,
+  PermissionTypes,
+  ListingErrorCodes,
+} from 'librechat-data-provider';
 import {
   logger,
   createModels,
@@ -462,7 +467,12 @@ describe('marketplace install', () => {
     ]);
     const third = await post(`/listings/${id}/install`, { idempotencyKey: 'key-1' });
 
-    expect([first.status, second.status, third.status]).toEqual([200, 200, 200]);
+    /** A request that finds the other one still holding the lock, with no row yet, is told to retry. */
+    expect([first.status, second.status]).toContain(200);
+    expect([first.status, second.status].every((status) => status === 200 || status === 409)).toBe(
+      true,
+    );
+    expect(third.status).toBe(200);
     expect(third.body).toMatchObject({ installed: true, state: 'active', version: 1 });
     expect(await count('PromptGroup')).toBe(1);
     expect(await count('Prompt')).toBe(1);
@@ -589,6 +599,39 @@ describe('marketplace install', () => {
       activatedBy?: string[];
     }>();
     expect(row?.activatedBy ?? []).toHaveLength(0);
+  });
+
+  it('describes what each dependency may do and that its skill is turned on, from version metadata only', async () => {
+    const skill = await seedSkill();
+    const id = await seedListing(
+      'agent',
+      'helper',
+      {
+        ...agentPayload(new Types.ObjectId().toString()),
+        tools: ['calculator'],
+        mcpServers: [],
+        skills: [{ listingId: skill, minVersion: 1 }],
+      },
+      { requires: [{ listingId: skill, minVersion: 1 }] },
+    );
+
+    const status = await request(app()).get(`/api/marketplace/listings/${id}/install`).expect(200);
+
+    expect(status.body.requirements).toEqual([
+      expect.objectContaining({
+        listingId: skill,
+        state: 'installable',
+        activates: true,
+        capabilities: expect.any(Array),
+      }),
+    ]);
+    const viewer = { userId: VIEWER.toString(), principals: async () => [] };
+    const found = await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.getInstallableListing(skill, viewer, { metadata: true }),
+    );
+    expect(found.ok && found.value.version).toMatchObject({ version: 1 });
+    expect(found.ok && found.value.version.payload).toBeUndefined();
+    expect(found.ok && found.value.version.files).toBeUndefined();
   });
 
   it('does not count overrides of deleted skills toward the skill-state limit', async () => {
@@ -900,7 +943,9 @@ describe('marketplace install', () => {
       post(`/listings/${id.toUpperCase()}/install`, { idempotencyKey: 'k-case' }),
     ]);
 
-    expect(results.map((res) => res.status)).toEqual([200, 200]);
+    /** One spelling installs; the other is the same install, answered or told to retry while it runs. */
+    expect(results.map((res) => res.status)).toContain(200);
+    expect(results.every((res) => res.status === 200 || res.status === 409)).toBe(true);
     expect(await count('PromptGroup')).toBe(1);
     expect(await installsOf(id)).toBe(1);
   });
@@ -2190,6 +2235,19 @@ describe('marketplace agent install', () => {
     expect(stored[0].metadata.api_key).toBeUndefined();
     const row = await mongoose.models.Install.findOne({ listingId: id }).lean<{ state: string }>();
     expect(row?.state).toBe('needs_auth');
+  });
+
+  it('answers a retryable conflict when another request holds the install with no row yet', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const key = installLockKey({ id: VIEWER.toString(), tenantId: TENANT }, id);
+    const held = await lock.acquire(key, 60_000);
+
+    const busy = await post(`/listings/${id}/install`, { idempotencyKey: 'k-busy' });
+    await lock.release(key, held!);
+
+    expect(busy.status).toBe(409);
+    expect(busy.body).toEqual({ code: ListingErrorCodes.INSTALL_CONFLICT });
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-busy' }).expect(200);
   });
 
   it('keeps the copy pending while a dependency is still installing elsewhere', async () => {
