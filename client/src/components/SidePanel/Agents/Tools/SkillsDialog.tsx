@@ -299,7 +299,12 @@ export default function SkillsDialog({ open, onOpenChange, agentId }: SkillsDial
             />
           </div>
         </div>
-        <ItemDialog item={detailItem} agentId={agentId} onClose={() => setDetailItem(null)} />
+        <ItemDialog
+          item={detailItem}
+          agentId={agentId}
+          onClose={() => setDetailItem(null)}
+          nested={true}
+        />
         <CreateSkillDialog
           isOpen={createOpen}
           setIsOpen={setCreateOpen}

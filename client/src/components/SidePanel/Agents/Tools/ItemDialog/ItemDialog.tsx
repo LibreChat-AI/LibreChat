@@ -14,9 +14,11 @@ interface Props {
   onClose: () => void;
   /** Takes the item off the agent. Given only where the dialog is the one place to do so. */
   onRemove?: () => void;
+  /** Opened from inside another dialog (the skills picker), which owns the agent's settings. */
+  nested?: boolean;
 }
 
-export default function ItemDialog({ item, agentId, onClose, onRemove }: Props) {
+export default function ItemDialog({ item, agentId, onClose, onRemove, nested = false }: Props) {
   const localize = useLocalize();
   const [portalElement, setPortalElement] = useState<HTMLDivElement | null>(null);
   const [footerSlot, setFooterSlot] = useState<HTMLDivElement | null>(null);
@@ -66,7 +68,7 @@ export default function ItemDialog({ item, agentId, onClose, onRemove }: Props) 
             >
               <AgentPickerPortalContext.Provider value={portalElement}>
                 <FooterSlotContext.Provider value={footerSlot}>
-                  <ItemDialogBody item={item} agentId={agentId} onClose={onClose} />
+                  <ItemDialogBody item={item} agentId={agentId} onClose={onClose} nested={nested} />
                 </FooterSlotContext.Provider>
               </AgentPickerPortalContext.Provider>
             </div>

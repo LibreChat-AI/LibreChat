@@ -76,6 +76,8 @@ jest.mock('../ToolRow', () => ({
   ),
 }));
 
+jest.mock('../SkillsRow', () => ({ __esModule: true, default: () => null }));
+
 jest.mock('../SkillsSection', () => ({
   __esModule: true,
   default: ({
@@ -452,6 +454,18 @@ describe('ToolsSection in the panel', () => {
     render(<ToolsSection agentId="a" />, { wrapper });
     expect(screen.getByText('Subagents')).toBeInTheDocument();
     expect(screen.queryByText('Graph teams')).not.toBeInTheDocument();
+  });
+
+  test('skill picks kept for a later Selected are not listed while skills are Off', () => {
+    mockSelected = [skillItem];
+    mockFormValues = { skills: ['s1'], skills_enabled: false };
+    const { unmount } = render(<ToolsSection agentId="a" />, { wrapper });
+    expect(screen.queryByText('Skill')).not.toBeInTheDocument();
+    unmount();
+
+    mockFormValues = { skills: ['s1'], skills_enabled: true, skills_scope: 'selected' };
+    render(<ToolsSection agentId="a" />, { wrapper });
+    expect(screen.getByText('Skill')).toBeInTheDocument();
   });
 
   test('a tool is removed from its own dialog, the only place left to remove it', () => {

@@ -30,6 +30,7 @@ import FilesDialog from '../Files/Dialog';
 import { useApplyToggle } from './toggle';
 import SkillsDialog from './SkillsDialog';
 import Groups from '../Builder/Groups';
+import SkillsRow from './SkillsRow';
 import ToolRow from './ToolRow';
 
 interface Props {
@@ -327,7 +328,11 @@ export default function ToolsSection({ agentId }: Props) {
         <Groups
           catalog={catalog}
           selected={selected}
-          tools={toolItems.filter((item) => item.kind !== 'builtin')}
+          tools={[
+            ...toolItems.filter((item) => item.kind !== 'builtin'),
+            /** All and Off keep the earlier picks for a later Selected, but they grant nothing. */
+            ...(showSkills && skillsMode === SkillsScope.selected ? skillItems : []),
+          ]}
           files={{ knowledge: knowledgeFiles.length, context: contextFiles.length }}
           agentId={agentId}
           onAdd={() => setOpen(true)}
@@ -349,14 +354,7 @@ export default function ToolsSection({ agentId }: Props) {
             }
           }}
         >
-          {showSkills && (
-            <SkillsSection
-              items={skillItems}
-              onAdd={() => setSkillsOpen(true)}
-              onInfo={setDialogItem}
-              onRemove={handleQuickRemove}
-            />
-          )}
+          {showSkills && <SkillsRow onAdd={() => setSkillsOpen(true)} />}
         </Groups>
         {dialogs}
       </>
