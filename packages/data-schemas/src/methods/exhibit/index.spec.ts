@@ -62,19 +62,33 @@ function fails(): never {
   throw down;
 }
 
-/** The next pointer move runs `settle` on the server side, then its answer is lost. */
-function loseMoveAnswer(settle?: () => Promise<unknown>): void {
-  const updateOne = Artifact.updateOne.bind(Artifact);
-  jest.spyOn(Artifact, 'updateOne').mockImplementationOnce((...args) => {
-    const query = updateOne(...args);
-    const run = settle ?? query.exec.bind(query);
-    query.exec = async () => {
-      await run();
-      throw down;
-    };
-    return query;
+type AnyQuery = mongoose.Query<unknown, unknown> & { op?: string };
+
+/** Replaces the next query that matches; `run` sends the original one. */
+function intercept(
+  matches: (query: AnyQuery) => boolean,
+  action: (run: () => Promise<unknown>) => Promise<unknown>,
+): void {
+  const exec = mongoose.Query.prototype.exec;
+  let done = false;
+  jest.spyOn(mongoose.Query.prototype, 'exec').mockImplementation(async function (this: AnyQuery) {
+    if (done || !matches(this)) {
+      return exec.call(this);
+    }
+    done = true;
+    return action(() => exec.call(this));
   });
 }
+
+const movesPointer = (query: AnyQuery): boolean =>
+  query.op === 'findOneAndUpdate' && query.get('currentVersion') !== undefined;
+
+/** The next pointer move runs `settle` on the server side, then its answer is lost. */
+const loseMoveAnswer = (settle?: () => Promise<unknown>): void =>
+  intercept(movesPointer, async (run) => {
+    await (settle ?? run)();
+    throw down;
+  });
 
 function unwrap<T>(result: ArtifactResult<T>): T {
   if (!result.ok) {
@@ -228,7 +242,7 @@ describe('publishArtifact', () => {
       mongoose.set('debug', false);
     }
     /** Other models may still be building indexes in the background. */
-    expect(commands.filter((method) => method !== 'createIndex')).toHaveLength(12);
+    expect(commands.filter((method) => method !== 'createIndex')).toHaveLength(10);
   });
 
   it('does not reuse content across artifacts', async () => {
@@ -296,7 +310,7 @@ describe('publishArtifact', () => {
       'marking the base',
       () => jest.spyOn(ArtifactVersion, 'updateOne').mockImplementationOnce(fails),
     ],
-    ['moving the pointer', () => jest.spyOn(Artifact, 'updateOne').mockImplementationOnce(fails)],
+    ['moving the pointer', () => intercept(movesPointer, async () => fails())],
   ])('is not blocked by an earlier writer that died while %s', async (_step, crash) => {
     const { artifact } = await create();
     crash();
@@ -310,7 +324,7 @@ describe('publishArtifact', () => {
 
   it('never shows the row of a writer that died', async () => {
     const { artifact } = await create();
-    jest.spyOn(Artifact, 'updateOne').mockImplementationOnce(fails);
+    intercept(movesPointer, async () => fails());
     await expect(publish(artifact.artifactId, 1, 'lost')).rejects.toThrow('down');
     expect(await numbers(artifact.artifactId)).toEqual([1, 2]);
 
@@ -333,9 +347,11 @@ describe('publishArtifact', () => {
 
   it('reports success when the answer was lost and a later version is already live', async () => {
     const { artifact } = await create();
-    const updateOne = Artifact.updateOne.bind(Artifact);
     loseMoveAnswer(async () => {
-      await updateOne({ artifactId: artifact.artifactId }, { $set: { currentVersion: 2 } });
+      await Artifact.updateOne(
+        { artifactId: artifact.artifactId },
+        { $set: { currentVersion: 2 } },
+      );
       unwrap(await publish(artifact.artifactId, 2, 'three'));
     });
     expect(unwrap(await publish(artifact.artifactId, 1, 'two')).version.number).toBe(2);
@@ -412,20 +428,47 @@ describe('restoring and pruning', () => {
     ['drops a version', 'deleteMany', true],
   ])('keeps enough versions when a second cleanup runs before it %s', async (_, op, published) => {
     const artifactId = await chain(3);
-    const exec = mongoose.Query.prototype.exec;
     let paused = false;
-    jest.spyOn(mongoose.Query.prototype, 'exec').mockImplementation(async function (
-      this: mongoose.Query<unknown, unknown> & { op?: string },
-    ) {
-      if (!paused && this.op === op && this.getFilter().published === published) {
+    intercept(
+      (query) => query.op === op && query.getFilter().published === published,
+      async (run) => {
         paused = true;
         unwrap(await publish(artifactId, 4, 'v5', {}, { versions: 3 }));
-      }
-      return exec.call(this);
-    });
+        return run();
+      },
+    );
     unwrap(await publish(artifactId, 3, 'v4', {}, { versions: 3 }));
     expect(paused).toBe(true);
     expect(await numbers(artifactId)).toEqual([3, 4, 5]);
+  });
+
+  it('returns the published version even if the next publish has already pruned it', async () => {
+    const artifactId = await chain(1);
+    intercept(movesPointer, async (run) => {
+      const moved = await run();
+      unwrap(await publish(artifactId, 2, 'v3', {}, { versions: 1 }));
+      return moved;
+    });
+    const { artifact, version } = unwrap(await publish(artifactId, 1, 'v2', {}, { versions: 1 }));
+    expect(artifact.currentVersion).toBe(2);
+    expect(version).toMatchObject({ number: 2, entry: 'index.html', files: expect.any(Array) });
+    expect(await numbers(artifactId)).toEqual([3]);
+  });
+
+  it('leaves a version whose label is cleared during cleanup to the next one', async () => {
+    const artifactId = await chain(2);
+    unwrap(await methods.labelArtifactVersion({ artifactId, number: 1, label: 'kept' }, limits));
+    intercept(
+      (query) => query.op === 'deleteMany',
+      async (run) => {
+        await methods.labelArtifactVersion({ artifactId, number: 1, label: null }, limits);
+        return run();
+      },
+    );
+    unwrap(await publish(artifactId, 2, 'v3', {}, { versions: 1 }));
+    expect(await numbers(artifactId)).toEqual([1, 3]);
+    unwrap(await publish(artifactId, 3, 'v4', {}, { versions: 1 }));
+    expect(await numbers(artifactId)).toEqual([4]);
   });
 
   it('keeps the newest versions and every labelled one', async () => {
@@ -718,6 +761,8 @@ describe('lists', () => {
     expect(await titles({ author })).toEqual(['mine']);
     expect(await titles({ author: other })).toEqual([]);
     expect(await titles({ excludeAuthor: author })).toEqual([]);
+    expect(await titles({ author, excludeAuthor: author })).toEqual([]);
+    expect(await titles({ author, excludeAuthor: other })).toEqual(await titles({ author }));
     expect(await titles({ accessibleIds: [] })).toEqual([]);
   });
 

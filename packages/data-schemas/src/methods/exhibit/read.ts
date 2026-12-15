@@ -140,8 +140,9 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
       ...visibleArtifact,
       _id: { $in: accessibleIds },
       archivedAt: { $exists: archived },
-      ...(author && { author }),
-      ...(excludeAuthor && { author: { $ne: excludeAuthor } }),
+      ...((author || excludeAuthor) && {
+        author: { ...(author && { $eq: author }), ...(excludeAuthor && { $ne: excludeAuthor }) },
+      }),
     };
     const cursor = params.cursor ? decodeCursor(params.cursor) : null;
     if (cursor) {

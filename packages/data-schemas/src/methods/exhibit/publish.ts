@@ -162,18 +162,26 @@ export function createExhibitPublishMethods(
     return false;
   }
 
-  /** Deletes version rows, first making their content due for examination. */
+  /**
+   * Deletes version rows, first making their content due for examination. The rows are
+   * settled up front: one that starts to match `filter` halfway would otherwise be
+   * deleted with content nobody scheduled.
+   */
   async function dropVersions(filter: QueryFilter<IArtifactVersion>): Promise<void> {
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
-    const blobIds = await ArtifactVersion.distinct('files.blobId', filter);
-    if (blobIds.length > 0) {
-      await ArtifactBlob.updateMany(
-        { _id: { $in: blobIds } },
-        { $max: { checkAt: new Date(Date.now() + BLOB_RECHECK_MS) } },
-      );
+    const rows = await ArtifactVersion.find(filter)
+      .select('files.blobId')
+      .lean<Pick<LeanArtifactVersion, '_id' | 'files'>[]>();
+    if (rows.length === 0) {
+      return;
     }
-    await ArtifactVersion.deleteMany(filter);
+    const blobIds = new Set(rows.flatMap((row) => row.files.map((file) => file.blobId.toString())));
+    await ArtifactBlob.updateMany(
+      { _id: { $in: [...blobIds] } },
+      { $max: { checkAt: new Date(Date.now() + BLOB_RECHECK_MS) } },
+    );
+    await ArtifactVersion.deleteMany({ ...filter, _id: { $in: rows.map((row) => row._id) } });
   }
 
   /**
@@ -209,40 +217,44 @@ export function createExhibitPublishMethods(
   }
 
   /**
-   * Decides what happened when moving the pointer failed without an answer.
-   * `null` means still undecided: the write could yet arrive, so nothing may be undone.
+   * Decides what happened when moving the pointer failed without an answer, and returns
+   * the artifact if it did move. `undefined` means still undecided: the write could yet
+   * arrive, so nothing may be undone.
    */
-  async function resolveMove(artifact: LeanArtifact, number: number): Promise<boolean | null> {
+  async function resolveMove(
+    artifact: LeanArtifact,
+    number: number,
+  ): Promise<LeanArtifact | null | undefined> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+    const current = await Artifact.findOne({ _id: artifact._id }).lean<LeanArtifact>();
+    if (!current || current.currentVersion === number) {
+      return current;
+    }
     const { artifactId } = artifact;
-    const current = await Artifact.findOne({ _id: artifact._id })
-      .select('currentVersion deletingAt')
-      .lean<Pick<IArtifact, 'currentVersion' | 'deletingAt'>>();
-    if (current?.currentVersion === number) {
-      return true;
-    }
     if (await ArtifactVersion.exists({ artifactId, number, published: true })) {
-      return true;
+      return current;
     }
-    const undecided =
-      current && !current.deletingAt && current.currentVersion === artifact.currentVersion;
-    return undecided ? null : false;
+    const undecided = !current.deletingAt && current.currentVersion === artifact.currentVersion;
+    return undecided ? undefined : null;
   }
 
-  /** Makes `number` the live version if the writer's base is still live. */
-  async function movePointer(draft: Draft, number: number): Promise<boolean> {
+  /** Makes `number` the live version if the writer's base is still live; `null` if it is not. */
+  async function movePointer(draft: Draft, number: number): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     const { artifact, title } = draft;
     try {
-      const moved = await Artifact.updateOne(unmoved(artifact), {
-        $set: { currentVersion: number, ...(title !== undefined && { title }) },
-        ...(title !== undefined && { $inc: { revision: 1 } }),
-      });
-      return moved.matchedCount === 1;
+      return await Artifact.findOneAndUpdate(
+        unmoved(artifact),
+        {
+          $set: { currentVersion: number, ...(title !== undefined && { title }) },
+          ...(title !== undefined && { $inc: { revision: 1 } }),
+        },
+        { returnDocument: 'after' },
+      ).lean<LeanArtifact>();
     } catch (error) {
       const outcome = await resolveMove(artifact, number);
-      if (outcome === null) {
+      if (outcome === undefined) {
         throw error;
       }
       return outcome;
@@ -273,7 +285,7 @@ export function createExhibitPublishMethods(
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
     const files = [...manifest.kept, ...stored].sort((a, b) => (a.path < b.path ? -1 : 1));
     /** The reservation proved the base was live, so recording that is right even if this writer loses. */
-    await Promise.all([
+    const [version] = await Promise.all([
       ArtifactVersion.create({
         artifactId,
         number,
@@ -292,18 +304,19 @@ export function createExhibitPublishMethods(
         ),
     ]);
 
-    if (!(await movePointer(draft, number))) {
+    const moved = await movePointer(draft, number);
+    if (!moved) {
       await dropVersions({ artifactId, number, published: false });
       return conflict(artifactId);
     }
 
-    const [snapshot] = await Promise.all([
-      reads.getArtifactSnapshot(artifactId, number),
-      tidy(artifactId, number, limits.versions).catch((error) =>
-        logger.error('[exhibit] Version cleanup failed after publish', getSafeErrorFields(error)),
-      ),
-    ]);
-    return snapshot ? { ok: true, value: snapshot } : { ok: false, error: { code: 'not_found' } };
+    try {
+      await tidy(artifactId, number, limits.versions);
+    } catch (error) {
+      logger.error('[exhibit] Version cleanup failed after publish', getSafeErrorFields(error));
+    }
+    /** Not read back: a later publish may already have pruned this version. */
+    return { ok: true, value: { artifact: moved, version: version.toObject() } };
   }
 
   async function tombstoneArtifact(artifactId: string): Promise<LeanArtifact | null> {
