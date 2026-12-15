@@ -14,6 +14,8 @@ const HOURS = 3_600_000;
 
 export interface ExhibitServer {
   url: string;
+  /** The same gallery on a host that shares a site, and so a browser cache, with the artifacts. */
+  siblingUrl: string;
   close: () => Promise<void>;
 }
 
@@ -39,9 +41,11 @@ export async function startExhibitServer({
   });
   const module: typeof OriginModule = await vite.ssrLoadModule('/src/exhibit/origin/index.ts');
   const url = `http://localhost:${port}`;
+  const siblingUrl = `http://chat.artifacts.localhost:${port}`;
   const origin = module.resolveArtifactOrigin({
     url: `http://artifacts.localhost:${port}`,
-    appUrls: [url],
+    appUrls: [url, siblingUrl],
+    frameAncestors: [url, siblingUrl],
   });
   const tokens = module.createViewTokens({ current: KEY });
   if (!origin.ok || !tokens) {
@@ -95,6 +99,7 @@ export async function startExhibitServer({
   });
   return {
     url,
+    siblingUrl,
     close: async () => {
       server.closeAllConnections();
       await Promise.all([new Promise((resolve) => server.close(resolve)), vite.close()]);

@@ -90,6 +90,7 @@ describe('createOriginHandler', () => {
       'access-control-allow-origin': '*',
       'cross-origin-resource-policy': 'cross-origin',
       'cache-control': 'private, max-age=3600, immutable',
+      vary: 'Sec-Fetch-Dest',
     });
     expect(response.headers).not.toHaveProperty('x-frame-options');
     expect(response.headers).not.toHaveProperty('set-cookie');

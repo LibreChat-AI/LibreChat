@@ -176,7 +176,11 @@ export function createOriginHandler(deps: OriginHandlerDeps): RequestHandler {
     /** The artifact has no origin of its own, so it needs this to read its own files. */
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    /** Opened in a tab of its own, a page has no frame around it and could navigate anywhere. */
+    /**
+     * Opened in a tab of its own, a page has no frame around it and could navigate anywhere.
+     * `Vary` keeps a browser from answering the tab with what a frame has put in its cache.
+     */
+    res.vary('Sec-Fetch-Dest');
     const isTab = req.get('Sec-Fetch-Dest') === 'document';
     if ((req.method !== 'GET' && req.method !== 'HEAD') || isTab) {
       return notFound(res);

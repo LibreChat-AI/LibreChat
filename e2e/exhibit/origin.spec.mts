@@ -45,6 +45,14 @@ test.beforeAll(async () => {
       links: page(
         '<a id="out" href="https://example.com/a?b=c">out</a> <a id="script" href="javascript:document.title=1">script</a> <a id="in" href="next.html" target="_blank">in</a>',
       ),
+      drawing: {
+        ...page(''),
+        entry: 'drawing.svg',
+        files: {
+          'drawing.svg':
+            '<svg xmlns="http://www.w3.org/2000/svg"><text y="20">drawing</text><script>document.documentElement.dataset.ran = 1</script></svg>',
+        },
+      },
       top: page(`<script>try { top.location = '${listener.url}/hit/top'; } catch {}</script>`),
       ...Object.fromEntries(
         ROUTES.map((route) => [
@@ -137,6 +145,30 @@ test('does not open in a tab of its own', async ({ page: tab, request }) => {
   for (const address of [url, url.replace(/view$/, 'files/index.html')]) {
     const response = await tab.goto(address);
     expect(response?.status()).toBe(404);
+  }
+});
+
+test('does not open in a tab from the cache of a frame', async ({ page: tab }) => {
+  const cases = [
+    { id: 'dashboard', name: 'index.html', content: '.tile' },
+    { id: 'drawing', name: 'drawing.svg', content: 'text' },
+  ];
+  for (const { id, name, content } of cases) {
+    for (const reopen of ['address', 'link']) {
+      await tab.goto(`${server.siblingUrl}/?case=${id}`);
+      const artifact = tab.frameLocator('section iframe').frameLocator('iframe');
+      await expect(artifact.locator(content).first()).toBeVisible();
+      const file = tab.frames().find((frame) => frame.url().endsWith(`/files/${name}`));
+      const address = file?.url() ?? '';
+      expect(address).not.toBe('');
+      if (reopen === 'address') {
+        await tab.goto(address);
+      } else {
+        await tab.evaluate((href) => location.assign(href), address);
+        await tab.waitForURL(address);
+      }
+      await expect(tab.locator('body')).toHaveText('Not found');
+    }
   }
 });
 
