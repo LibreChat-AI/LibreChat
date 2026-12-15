@@ -954,23 +954,27 @@ describe('mcp-sandbox proxy', () => {
       });
     });
 
-    it.each(['ui/notifications/initialized', 'notifications/cancelled'])(
-      'preserves %s ahead of best-effort notifications under load',
-      (method) => {
-        const sandbox = loadSandbox();
-        sandbox.deliverResource();
-        sandbox.attest();
-        sandbox.holdProof();
-        sandbox.fromInner(APP_NOTIFICATION);
-        sandbox.fromInner({ ...APP_NOTIFICATION, method });
-        for (let i = 0; i < 55; i++) {
-          const method = i % 2 === 0 ? 'notifications/message' : 'notifications/tools/list_changed';
-          sandbox.fromInner({ ...APP_NOTIFICATION, method });
-        }
-        sandbox.fromInner({ ...APP_NOTIFICATION, id: 101 });
-        sandbox.attest();
-        expect(sandbox.parentPosts.some(({ msg }) => msg.method === method)).toBe(true);
-        expect(sandbox.parentPosts.some(({ msg }) => msg.id === 101)).toBe(true);
+    describe.each(['notifications/message', 'notifications/tools/list_changed'])(
+      'when the proof queue fills with %s',
+      (floodMethod) => {
+        it.each(['ui/notifications/initialized', 'notifications/cancelled'])(
+          'preserves %s and admits a request',
+          (method) => {
+            const sandbox = loadSandbox();
+            sandbox.deliverResource();
+            sandbox.attest();
+            sandbox.holdProof();
+            sandbox.fromInner(APP_NOTIFICATION);
+            sandbox.fromInner({ ...APP_NOTIFICATION, method });
+            for (let i = 0; i < 55; i++) {
+              sandbox.fromInner({ ...APP_NOTIFICATION, method: floodMethod });
+            }
+            sandbox.fromInner({ ...APP_NOTIFICATION, id: 101 });
+            sandbox.attest();
+            expect(sandbox.parentPosts.some(({ msg }) => msg.method === method)).toBe(true);
+            expect(sandbox.parentPosts.some(({ msg }) => msg.id === 101)).toBe(true);
+          },
+        );
       },
     );
 
