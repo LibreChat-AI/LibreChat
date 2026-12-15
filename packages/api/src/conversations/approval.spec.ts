@@ -251,12 +251,7 @@ describe('the mode a client attaching to a run is told', () => {
     },
   });
   const running = (run: ReturnType<typeof runOf>) =>
-    getRunningCodeApprovalMode(run, {
-      read: store.getConvoCodeApprovalMode,
-      onReadError: (error) => {
-        throw error;
-      },
-    });
+    getRunningCodeApprovalMode({ job: run, active: true, read: store.getConvoCodeApprovalMode });
 
   it('is ask for a turn sent without a mode, whatever the conversation stored before it', async () => {
     const userId = new mongoose.Types.ObjectId().toString();

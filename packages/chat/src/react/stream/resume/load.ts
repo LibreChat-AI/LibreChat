@@ -337,7 +337,7 @@ export function useResumeOnLoad(
         conversationId,
         createdAt: streamStatus.createdAt,
         mode: streamStatus.codeApprovalMode,
-        readAt: streamStatusUpdatedAt,
+        askedAt: streamStatus.askedAt,
       });
       updateActiveGenerationCreatedAt(
         conversationId,

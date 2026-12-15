@@ -15,7 +15,6 @@ const {
   getGenerationElapsedMs,
   isTemporaryGeneration,
   getRunningCodeApprovalMode,
-  getSafeErrorMetadata,
   getJoblessStatus,
   createMessageFilterPii,
   createPrivateTextIngress,
@@ -582,16 +581,11 @@ const chatStatus = async (req, res) => {
     }
   }
 
-  const codeApprovalMode = isActive
-    ? await getRunningCodeApprovalMode(job, {
-        read: getConvoCodeApprovalMode,
-        onReadError: (error) =>
-          logger.warn(
-            '[AgentStream] Could not read the code approval mode',
-            getSafeErrorMetadata(error),
-          ),
-      })
-    : undefined;
+  const codeApprovalMode = await getRunningCodeApprovalMode({
+    job,
+    active: isActive,
+    read: getConvoCodeApprovalMode,
+  });
   resumeState = authorizeAssistantResume(req, job, resumeState);
   res.json({
     active: isActive,

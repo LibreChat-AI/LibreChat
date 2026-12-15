@@ -1,4 +1,5 @@
 import { Constants } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
 import {
   CODE_APPROVAL_MODES,
   CodeApprovalModeError,
@@ -23,6 +24,7 @@ import {
   isCodeSessionToolName,
 } from '~/agents/tools';
 import { isWorktreeLifecycleTool, WORKTREE_LIFECYCLE_TOOLS } from '~/code/worktree-tools';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { isSkillFilePath } from '~/agents/skills';
 
 const BYOM_FILE_WRITE_TOOLS = new Set<string>([
@@ -580,27 +582,30 @@ export function getUnrequestedCodeApprovalMode(
 /**
  * The mode a live run's next gated call is decided under, for a client attaching to the run: the
  * one its job records, or a later choice by its owner when the run follows them. Undefined for a
- * job an older replica started, which records none.
+ * run that is not live, and for a job an older replica started, which records none.
  */
-export async function getRunningCodeApprovalMode(
+export async function getRunningCodeApprovalMode({
+  job,
+  active,
+  read,
+}: {
   job: {
     createdAt: number;
     metadata: ResumedRunProvenance &
       Pick<GenerationJobMetadata, 'userId' | 'conversationId' | 'codeApprovalMode'>;
-  },
-  deps: {
-    read: (userId: string, conversationId: string) => Promise<StoredCodeApprovalModeChange>;
-    onReadError: (error: unknown) => void;
-  },
-): Promise<CodeApprovalMode | undefined> {
+  };
+  active: boolean;
+  read: (userId: string, conversationId: string) => Promise<StoredCodeApprovalModeChange>;
+}): Promise<CodeApprovalMode | undefined> {
+  if (!active) return undefined;
   const { userId, conversationId, codeApprovalMode: started } = job.metadata;
   if (started == null || !userId || !conversationId || isUnattendedRun(job.metadata)) {
     return started;
   }
   try {
-    return getModeChosenSince(await deps.read(userId, conversationId), job.createdAt) ?? started;
+    return getModeChosenSince(await read(userId, conversationId), job.createdAt) ?? started;
   } catch (error) {
-    deps.onReadError(error);
+    logger.warn('[hitl] Could not read the code approval mode', getSafeErrorMetadata(error));
     return started;
   }
 }

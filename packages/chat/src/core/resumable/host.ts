@@ -65,6 +65,9 @@ export interface StreamStatusResponse {
   /** The code approval mode the active run's next gated call is decided under, which the
    *  conversation's stored mode does not say. Absent from an older server. */
   codeApprovalMode?: CodeApprovalMode;
+  /** When this client asked, on its own clock. Set by the host as it sends the request: the
+   *  response can be older than something the reader did before it arrived. */
+  askedAt?: number;
   /** The run's temporary state as the server recorded it at admission, so a rebuilt
    *  submission keeps a hidden chat out of history and titling after a reload. */
   isTemporary?: boolean;

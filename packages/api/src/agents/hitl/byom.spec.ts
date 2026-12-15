@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 import type { CodeApprovalMode, CodeEnvironmentPermissionDecision } from 'librechat-data-provider';
 import type { AttachedCodeEnvironmentPolicySettings } from './byom';
@@ -179,7 +180,7 @@ describe('the mode a run reports to a client that attaches to it', () => {
 
   const job = (
     metadata: Partial<GenerationJobMetadata> = {},
-  ): Parameters<typeof getRunningCodeApprovalMode>[0] => ({
+  ): Parameters<typeof getRunningCodeApprovalMode>[0]['job'] => ({
     createdAt: 1_000,
     metadata: {
       userId: 'owner',
@@ -188,38 +189,37 @@ describe('the mode a run reports to a client that attaches to it', () => {
       ...metadata,
     },
   });
-  const onReadError = jest.fn();
-  beforeEach(() => onReadError.mockClear());
+  const running = (
+    read: Parameters<typeof getRunningCodeApprovalMode>[0]['read'],
+    metadata?: Partial<GenerationJobMetadata>,
+    active = true,
+  ) => getRunningCodeApprovalMode({ job: job(metadata), active, read });
 
   test('follows a later choice of the owner and ignores one stored before the run', async () => {
     const read = jest.fn().mockResolvedValue({ mode: 'fullAccess', changedAt: 1_000 });
-    await expect(getRunningCodeApprovalMode(job(), { read, onReadError })).resolves.toBe(
-      'fullAccess',
-    );
+    await expect(running(read)).resolves.toBe('fullAccess');
     expect(read).toHaveBeenCalledWith('owner', 'conversation');
     for (const stored of [{ mode: 'fullAccess', changedAt: 999 }, { mode: 'fullAccess' }, {}]) {
       read.mockResolvedValue(stored);
-      await expect(getRunningCodeApprovalMode(job(), { read, onReadError })).resolves.toBe('ask');
+      await expect(running(read)).resolves.toBe('ask');
     }
   });
 
-  test('an unattended run and an older job report without reading the conversation', async () => {
+  test('a settled run, an unattended run and an older job report without reading the conversation', async () => {
     const read = jest.fn();
-    const deps = { read, onReadError };
-    await expect(getRunningCodeApprovalMode(job({ scheduleId: 'schedule-1' }), deps)).resolves.toBe(
-      'ask',
-    );
-    await expect(
-      getRunningCodeApprovalMode(job({ codeApprovalMode: undefined }), deps),
-    ).resolves.toBeUndefined();
+    await expect(running(read, { scheduleId: 'schedule-1' })).resolves.toBe('ask');
+    await expect(running(read, { codeApprovalMode: undefined })).resolves.toBeUndefined();
+    await expect(running(read, {}, false)).resolves.toBeUndefined();
     expect(read).not.toHaveBeenCalled();
   });
 
   test('a conversation that cannot be read still reports the recorded mode', async () => {
-    const error = new Error('unavailable');
-    const read = jest.fn().mockRejectedValue(error);
-    await expect(getRunningCodeApprovalMode(job(), { read, onReadError })).resolves.toBe('ask');
-    expect(onReadError).toHaveBeenCalledWith(error);
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const read = jest.fn().mockRejectedValue(new Error('unavailable: private detail'));
+    await expect(running(read)).resolves.toBe('ask');
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private detail');
+    warn.mockRestore();
   });
 });
 

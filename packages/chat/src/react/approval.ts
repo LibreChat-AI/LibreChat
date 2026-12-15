@@ -24,8 +24,14 @@ export const approvalPanelOpenFamily: Family<boolean> = atomFamily((_conversatio
   atom(false),
 );
 
-/** What this view knows about the mode of a run it attached to, or its reader's own pick since. */
-export type RunApproval = { createdAt: number; mode: CodeApprovalMode } | { pickedAt: number };
+/** A mode the reader picked for a conversation, compared by identity. */
+export type ApprovalPick = { conversationId: string; mode: CodeApprovalMode };
+
+/** What this view knows about the mode of a run it attached to, or its reader's own pick since.
+ *  `savedAt` is absent while the pick's save is in flight. */
+export type RunApproval =
+  | { createdAt: number; mode: CodeApprovalMode }
+  | { pick: ApprovalPick; savedAt?: number };
 
 /**
  * The code approval mode of the run a view attached to, per conversation. Only an attached run
@@ -43,22 +49,38 @@ export const liveApprovalModeFamily: Family<
 > = atomFamily((conversationId: string) =>
   atom((get) => {
     const run = get(runApprovalFamily(conversationId));
-    if (run == null || 'pickedAt' in run) return undefined;
+    if (run == null || 'pick' in run) return undefined;
     return run.createdAt === get(activeGenerationCreatedAtByConvoId(conversationId))
       ? run.mode
       : undefined;
   }),
 );
 
-/** Records what the status read at `readAt` said about a run, unless the reader picked since. */
+/** Marks a pick's save as settled, unless a later pick replaced it. */
+export const settleApprovalPickAtom: WritableAtom<null, [ApprovalPick], void> = atom(
+  null,
+  (get, set, pick) => {
+    const entry = runApprovalFamily(pick.conversationId);
+    const current = get(entry);
+    if (current == null || !('pick' in current) || current.pick !== pick) return;
+    set(entry, { pick, savedAt: Date.now() });
+  },
+);
+
+/** Records what a status asked for at `askedAt` said about a run. A pick stands unless the status
+ *  was asked for after the pick's save settled: any earlier one may have missed it. */
 export const attachRunApprovalAtom: WritableAtom<
   null,
-  [{ conversationId: string; createdAt: number; mode?: CodeApprovalMode; readAt: number }],
+  [{ conversationId: string; createdAt: number; mode?: CodeApprovalMode; askedAt?: number }],
   void
-> = atom(null, (get, set, { conversationId, createdAt, mode, readAt }) => {
+> = atom(null, (get, set, { conversationId, createdAt, mode, askedAt }) => {
   const entry = runApprovalFamily(conversationId);
   const current = get(entry);
-  if (current != null && 'pickedAt' in current && current.pickedAt >= readAt) return;
+  const missed =
+    current != null &&
+    'pick' in current &&
+    (askedAt == null || current.savedAt == null || askedAt <= current.savedAt);
+  if (missed) return;
   set(entry, mode == null ? null : { createdAt, mode });
 });
 
