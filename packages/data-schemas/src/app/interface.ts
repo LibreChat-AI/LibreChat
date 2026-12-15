@@ -100,7 +100,6 @@ export async function loadDefaultInterface({
     messageAuthor: interfaceConfig?.messageAuthor ?? defaults.messageAuthor,
     conversationIcons: interfaceConfig?.conversationIcons ?? defaults.conversationIcons,
     autoSubmitFromUrl: interfaceConfig?.autoSubmitFromUrl ?? defaults.autoSubmitFromUrl,
-    autoSubmitFromUrlOptIn: interfaceConfig?.autoSubmitFromUrl === true,
     colorModeFromUrl: interfaceConfig?.colorModeFromUrl ?? defaults.colorModeFromUrl,
     buildInfo: interfaceConfig?.buildInfo ?? defaults.buildInfo,
     mascot: interfaceConfig?.mascot ?? defaults.mascot,

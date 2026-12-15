@@ -2,7 +2,7 @@ import { useCallback, useMemo } from 'react';
 import { useAtom, useStore, useSetAtom } from 'jotai';
 import { useQueryClient } from '@tanstack/react-query';
 import { useRecoilValue, useRecoilCallback } from 'recoil';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { filesFamily, isSubmittingFamily, submissionByIndex } from '@librechat/chat/react';
 import {
   Constants,
@@ -101,6 +101,9 @@ function restoreRememberedTarget(
 const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const queuedPrompt =
+    location?.pathname === `/c/${Constants.NEW_CONVO}` ? location.state?.queuedPrompt : undefined;
   const { data: startupConfig } = useGetStartupConfig();
   const getConversation = useGetConversation(index);
   const applyModelSpecEffects = useApplyModelSpecEffects();
@@ -278,6 +281,12 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           return;
         }
 
+        const queueState =
+          conversation.conversationId === Constants.NEW_CONVO &&
+          typeof queuedPrompt === 'string' &&
+          queuedPrompt === searchParams.get('prompt')
+            ? { queuedPrompt }
+            : undefined;
         const getParams = (nextConversation: TConversation) => {
           const nextParams = new URLSearchParams(searchParams);
           nextParams.delete('projectId');
@@ -308,7 +317,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           if (!disableFocus) {
             requestChatFocus();
           }
-          navigate(path);
+          navigate(path, queueState ? { state: queueState } : undefined);
           return;
         }
 
@@ -316,7 +325,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         if (!disableFocus) {
           requestChatFocus();
         }
-        navigate(path, { replace: true });
+        navigate(path, { replace: true, ...(queueState && { state: queueState }) });
       },
     [
       index,
@@ -327,6 +336,7 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
       queryClient,
       hasAgentAccess,
       searchParams,
+      queuedPrompt,
     ],
   );
 

@@ -256,7 +256,7 @@ function mountComposer(
   });
   queryClient.setQueryData([QueryKeys.files], []);
   queryClient.setQueryData(startupConfigKey(true), {
-    interface: { autoSubmitFromUrlOptIn: true },
+    autoSubmitFromUrlOptIn: true,
     modelSpecs: { list: [] },
   });
   queryClient.setQueryData(startupConfigKey(false), { modelSpecs: { list: [] } });

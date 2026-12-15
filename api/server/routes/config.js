@@ -335,6 +335,7 @@ router.get('/', async function (req, res) {
       socialLogins: appConfig?.registration?.socialLogins ?? defaultSocialLogins,
       projects: appConfig?.projects,
       interface: withSafePolicyLinks(appConfig?.interfaceConfig),
+      autoSubmitFromUrlOptIn: appConfig?.interfaceConfig?.autoSubmitFromUrl === true,
       titleGenerationTiming: resolveTitleTiming({
         appConfig,
         endpoint: EModelEndpoint.agents,

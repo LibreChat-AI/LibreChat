@@ -137,7 +137,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { interface: { autoSubmitFromUrlOptIn: true }, modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         if (k === 'endpoints') {
           return {};
@@ -202,7 +202,8 @@ describe('useQueryParams', () => {
     startupConfig: {
       modelSpecs?: Partial<NonNullable<TStartupConfig['modelSpecs']>>;
       interface?: Partial<NonNullable<TStartupConfig['interface']>>;
-    } | null = { interface: { autoSubmitFromUrlOptIn: true }, modelSpecs: { list: [] } },
+      autoSubmitFromUrlOptIn?: boolean;
+    } | null = { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } },
     options: {
       conversation?: Partial<TConversation>;
       queryClient?: Record<string, unknown>;
@@ -346,7 +347,7 @@ describe('useQueryParams', () => {
     (useLocation as jest.Mock).mockReturnValue({ pathname: '/c/saved-chat', key: 'origin' });
     const hook = mountQuery(
       { endpoint: 'MyProvider', model: 'valid-model', q: 'recover this chat', submit: 'true' },
-      { interface: { autoSubmitFromUrlOptIn: true }, modelSpecs: { list: [] } },
+      { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } },
       {
         conversation: {
           conversationId: 'saved-chat',
@@ -386,7 +387,7 @@ describe('useQueryParams', () => {
   it('stages a non-auto-submit prompt even when the selected target cannot load', () => {
     const hook = mountQuery(
       { q: 'keep this prompt' },
-      { interface: { autoSubmitFromUrlOptIn: true }, modelSpecs: { list: [] } },
+      { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } },
       { targetReady: false },
     );
     expect(hook.textAreaRef.current.value).toBe('keep this prompt');
@@ -397,7 +398,7 @@ describe('useQueryParams', () => {
   it('does not apply URL settings until route hydration finishes', () => {
     const hook = mountQuery(
       { endpoint: 'MyProvider', model: 'valid-model', q: 'after hydration', submit: 'true' },
-      { interface: { autoSubmitFromUrlOptIn: true }, modelSpecs: { list: [] } },
+      { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } },
       { routePending: true, targetReady: false },
     );
     expect(hook.mockNewConversation).not.toHaveBeenCalled();
@@ -470,7 +471,7 @@ describe('useQueryParams', () => {
     const hook = mountQuery(
       { spec: 'helper', q: 'hi', submit: 'true' },
       {
-        interface: { autoSubmitFromUrlOptIn: true },
+        autoSubmitFromUrlOptIn: true,
         modelSpecs: {
           list: [
             {
@@ -541,7 +542,7 @@ describe('useQueryParams', () => {
     const hook = mountQuery(
       { spec: 'helper', q: 'hi', submit: 'true' },
       {
-        interface: { autoSubmitFromUrlOptIn: true },
+        autoSubmitFromUrlOptIn: true,
         modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] },
       },
     );
@@ -564,7 +565,7 @@ describe('useQueryParams', () => {
     const hook = mountQuery(
       { spec: 'helper', q: 'hi', submit: 'true' },
       {
-        interface: { autoSubmitFromUrlOptIn: true },
+        autoSubmitFromUrlOptIn: true,
         modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] },
       },
     );
@@ -588,7 +589,7 @@ describe('useQueryParams', () => {
       const hook = mountQuery(
         { spec: 'helper', q: 'hi', submit: 'true' },
         {
-          interface: { autoSubmitFromUrlOptIn: true },
+          autoSubmitFromUrlOptIn: true,
           modelSpecs: { list: [{ name: 'helper', label: 'Helper', preset }] },
         },
       );
@@ -610,7 +611,7 @@ describe('useQueryParams', () => {
     const hook = mountQuery(
       { spec: 'helper', temperature: '0.1', q: 'hi', submit: 'true' },
       {
-        interface: { autoSubmitFromUrlOptIn: true },
+        autoSubmitFromUrlOptIn: true,
         modelSpecs: {
           list: [
             {
@@ -831,7 +832,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { interface: { autoSubmitFromUrlOptIn: true }, modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         return null;
       }),
@@ -886,7 +887,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { interface: { autoSubmitFromUrlOptIn: true }, modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         return null;
       }),
@@ -929,7 +930,7 @@ describe('useQueryParams', () => {
     const mockGetQueryData = jest.fn().mockImplementation((key) => {
       const k = Array.isArray(key) ? key[0] : key;
       if (k === 'startupConfig') {
-        return { interface: { autoSubmitFromUrlOptIn: true }, modelSpecs: { list: [] } };
+        return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
       }
       if (k === 'endpoints') {
         return {};
@@ -1024,7 +1025,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { interface: { autoSubmitFromUrlOptIn: true }, modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         if (k === 'endpoints') {
           return {};
@@ -1082,7 +1083,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { interface: { autoSubmitFromUrlOptIn: true }, modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         return null;
       }),
@@ -1133,7 +1134,7 @@ describe('useQueryParams', () => {
       getQueryData: jest.fn().mockImplementation((key) => {
         const k = Array.isArray(key) ? key[0] : key;
         if (k === 'startupConfig') {
-          return { interface: { autoSubmitFromUrlOptIn: true }, modelSpecs: { list: [] } };
+          return { autoSubmitFromUrlOptIn: true, modelSpecs: { list: [] } };
         }
         return null;
       }),

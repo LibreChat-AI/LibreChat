@@ -733,8 +733,7 @@ export default function useQueryParams({
 
       const queuedSend =
         location.pathname === '/c/new' && location.state?.queuedPrompt === decodedPrompt;
-      const autoSubmitAllowed =
-        queuedSend || startupConfig.interface?.autoSubmitFromUrlOptIn === true;
+      const autoSubmitAllowed = queuedSend || startupConfig.autoSubmitFromUrlOptIn === true;
       const willAutoSubmit = shouldAutoSubmit && autoSubmitAllowed;
 
       if (!willAutoSubmit) {
