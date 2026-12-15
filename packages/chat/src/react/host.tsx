@@ -17,6 +17,7 @@ import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query
 import type { TShowToast } from '@librechat/client';
 import type { PluggableList } from 'unified';
 import type { ErrorEnvironment, ErrorSource } from '../core/errors';
+import type { LibraryArtifact } from '../core/parts/exhibit';
 import type { CurrencyConfig } from '../core/usage/format';
 import type { ApprovalResumeHost } from './approval';
 import type { AskCardMode } from './parts/ask';
@@ -260,6 +261,17 @@ export type ErrorActionsProps = {
   messageId?: string;
 };
 
+/** The host's panel for artifacts of the library, as the rows that open it drive it. */
+export type ExhibitPanel = {
+  /** The artifact on display, if any. */
+  current: string | null;
+  /** Shows an artifact because the reader asked for it. */
+  open: (artifact: LibraryArtifact) => void;
+  close: () => void;
+  /** Told when a call of the reply being written has published; the host decides what to show. */
+  offer: (artifact: LibraryArtifact) => void;
+};
+
 /** What a part asks the host's markdown renderer to draw. */
 export type MessagePartsMarkdownProps = {
   /** The markdown source. */
@@ -346,6 +358,12 @@ export interface MessagePartsHost {
   useToolArtifactClaim: (
     artifactId: string,
   ) => [string | null, Dispatch<SetStateAction<string | null>>];
+  /**
+   * A hook: the panel that shows artifacts of the library, or `null` where none can be opened,
+   * such as a share link. Its functions are stable across renders. Without it a published artifact
+   * is named in the reply and cannot be opened.
+   */
+  useExhibitPanel?: () => ExhibitPanel | null;
   /** Whether a steer in a conversation is being escalated to an interrupt. */
   useSteerEscalating: (conversationId: string) => boolean;
   /** The conversation a pane is showing, or `null`. */

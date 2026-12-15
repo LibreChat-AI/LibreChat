@@ -1,0 +1,148 @@
+import { createStore } from 'jotai';
+import { MemoryRouter } from 'react-router-dom';
+import { ContentTypes } from 'librechat-data-provider';
+import { ContentParts } from '@librechat/chat/components';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { activeRunFamily, activeSubagentPanel } from '@librechat/chat/react';
+import type { StoredContentPart } from 'librechat-data-provider';
+import type { LibraryArtifact } from '@librechat/chat/react';
+import { ExhibitSlotContext, exhibitAtom, offerExhibitAtom } from '../state';
+import { AppStores, ChatSurfaceHarness } from 'test/harness';
+import '~/Providers/MessagePartsHostContext';
+
+const artifact: LibraryArtifact = {
+  artifactId: 'artifact_a',
+  version: 1,
+  kind: 'html',
+  title: 'Report',
+};
+const other: LibraryArtifact = { ...artifact, artifactId: 'artifact_b' };
+
+type Store = ReturnType<typeof createStore>;
+
+describe('what a reply being written has published', () => {
+  let store: Store;
+  beforeEach(() => {
+    store = createStore();
+    store.set(activeRunFamily(0), 'run-1');
+  });
+  const offer = (next: LibraryArtifact, mayOpen = true) =>
+    store.set(offerExhibitAtom, next, mayOpen);
+  const shown = () => store.get(exhibitAtom);
+
+  it('opens by itself once in a run, and not again after it was closed', () => {
+    offer(artifact);
+    expect(shown()).toEqual({ ...artifact, quiet: true });
+    store.set(exhibitAtom, null);
+    offer(artifact);
+    offer(other);
+    expect(shown()).toBeNull();
+
+    store.set(activeRunFamily(0), 'run-2');
+    offer(other);
+    expect(shown()).toMatchObject(other);
+  });
+
+  it('moves on from the version before, and leaves a reader of an older one there', () => {
+    store.set(exhibitAtom, artifact);
+    offer({ ...artifact, version: 2 });
+    expect(shown()).toMatchObject({ version: 2 });
+    offer({ ...artifact, version: 4 });
+    expect(shown()).toMatchObject({ version: 2 });
+    offer(artifact);
+    expect(shown()).toMatchObject({ version: 2 });
+  });
+
+  it('does not open where it may not, for a later version, or without a run', () => {
+    offer(artifact, false);
+    offer({ ...artifact, version: 2 });
+    store.set(activeRunFamily(0), null);
+    offer(artifact);
+    expect(shown()).toBeNull();
+  });
+
+  it('takes the place of nothing else', () => {
+    store.set(exhibitAtom, other);
+    offer(artifact);
+    expect(shown()).toEqual(other);
+    store.set(exhibitAtom, null);
+    store.set(activeSubagentPanel, {
+      host: 'conversation',
+      parentConversationId: 'parent',
+      parentMessageId: 'message',
+      toolCallId: 'call',
+      partIndex: 0,
+      subagentType: 'researcher',
+      initialProgress: 1,
+      isSubmitting: false,
+    });
+    offer(artifact);
+    expect(shown()).toBeNull();
+  });
+});
+
+describe('the row of an artifact in a reply', () => {
+  const call: StoredContentPart = {
+    type: ContentTypes.TOOL_CALL,
+    tool_call: {
+      id: 'call',
+      name: 'create_artifact',
+      args: '{"title":"Report"}',
+      output: '{"artifact_id":"artifact_a","version":1,"kind":"html","title":"Report"}',
+      type: 'tool_call',
+      progress: 1,
+    },
+  };
+  let store: Store;
+  const draw = (hasSlot: boolean, isSubmitting = false) =>
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient()}>
+          <AppStores>
+            <ChatSurfaceHarness
+              seed={(created) => {
+                store = created;
+                store.set(activeRunFamily(0), 'run-1');
+              }}
+            >
+              <ExhibitSlotContext.Provider value={hasSlot}>
+                <ContentParts
+                  messageId="reply"
+                  content={[call]}
+                  isCreatedByUser={false}
+                  showThinking={false}
+                  isSubmitting={isSubmitting}
+                  isLatestMessage
+                  isLast
+                />
+              </ExhibitSlotContext.Provider>
+            </ChatSurfaceHarness>
+          </AppStores>
+        </QueryClientProvider>
+      </MemoryRouter>,
+    );
+  const link = () => screen.getByRole('button', { name: /Version 1/ });
+
+  it('opens and closes the panel of the chat', () => {
+    draw(true);
+    expect(store.get(exhibitAtom)).toBeNull();
+    fireEvent.click(link());
+    expect(store.get(exhibitAtom)).toEqual(artifact);
+    expect(link()).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(link());
+    expect(store.get(exhibitAtom)).toBeNull();
+  });
+
+  it('opens the panel by itself while the reply is written', () => {
+    draw(true, true);
+    expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true });
+  });
+
+  it('opens nothing where the page has no panel, such as a share link', () => {
+    draw(false, true);
+    expect(screen.getByText('Open this in the original chat.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Version 1/ })).not.toBeInTheDocument();
+    expect(store.get(exhibitAtom)).toBeNull();
+  });
+});

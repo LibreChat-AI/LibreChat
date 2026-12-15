@@ -47,6 +47,7 @@ The address names the view, so a link reproduces it.
 - `resources` draws a chart, a table and a button where a saved reply names them, then sends a turn
   that places two in a carousel and one from the saved reply.
 - `cards` is not a chat: it draws tool, reasoning and error cards in each state they can end in.
+- `artifacts` draws the rows of the artifact tools in each state, and the row that opens an artifact.
 
 The panel runs its real backend. Its requests are answered in the page, so nothing reaches a
 network. To draw a running LibreChat instead:

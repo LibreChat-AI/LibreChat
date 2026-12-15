@@ -19,6 +19,7 @@ export {
   MessagePartsHostProvider,
   setDefaultMessagePartsHost,
 } from './react/host';
+export type { LibraryArtifact } from './core/parts/exhibit';
 export type {
   MessagePartsHost,
   MessagePartsUser,
@@ -35,6 +36,7 @@ export type {
   MarkdownMermaidProps,
   MarkdownExtensions,
   MessagePartsUserTextPreferences,
+  ExhibitPanel,
   ToolCallChrome,
   ToolCallLocalize,
   SetKeyDialogProps,

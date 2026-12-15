@@ -20,6 +20,7 @@ import type { ActiveSubagentPanel, SideChat } from '@librechat/chat/react';
 import useArtifactsRegistryLifetime from '~/hooks/Artifacts/useArtifactsRegistryLifetime';
 import { useSessionSubagentSelection } from '~/components/Chat/Session/foreground';
 import { MessageSurfaceContext } from '~/components/Chat/Messages/ui/surface';
+import { ExhibitSlotContext, exhibitAtom } from '~/components/Exhibit/state';
 import useArtifactsLiveReply from '~/hooks/Artifacts/useArtifactsLiveReply';
 import DragDropWrapper from '~/components/Chat/Input/Files/DragDropWrapper';
 import UndockedArtifacts from '~/components/Artifacts/UndockedArtifacts';
@@ -36,6 +37,7 @@ import { migrateStoredFileDeletions } from '~/utils';
 import store from '~/store';
 
 const Artifacts = lazyWithRecovery(() => import('~/components/Artifacts/Artifacts'));
+const ExhibitPanel = lazyWithRecovery(() => import('~/components/Exhibit/Panel'));
 /** The panel draws message rows, so the app's message hosts load with it. */
 const SubagentThreadPanel = lazyWithRecovery(() =>
   Promise.all([
@@ -105,6 +107,13 @@ export default function Presentation({
       ),
     [setSideChat],
   );
+  const exhibit = useAtomValue(exhibitAtom);
+  const setExhibit = useSetAtom(exhibitAtom);
+  const closeExhibit = useCallback(() => setExhibit(null), [setExhibit]);
+  const showExhibitVersion = useCallback(
+    (version: number) => setExhibit((current) => current && { ...current, version }),
+    [setExhibit],
+  );
   const previousConversationIdRef = useRef<string | null>(null);
 
   const latestMessageId = useLatestMessageId(0);
@@ -130,6 +139,8 @@ export default function Presentation({
   }, [conversationId, setSelectedSubagent, setSideChat]);
 
   useEffect(() => () => setSideChat(null), [setSideChat]);
+  /** Stays from one conversation to the next, and leaves with the chat: it names what a person sees. */
+  useEffect(() => closeExhibit, [closeExhibit]);
 
   /**
    * One panel at a time: a child's activity opened after the side chat takes its place, and
@@ -140,8 +151,9 @@ export default function Presentation({
     if (selectedSubagent != null) {
       withdrawSideChatRequest(null);
       setSideChat(null);
+      closeExhibit();
     }
-  }, [selectedSubagent, setSideChat, withdrawSideChatRequest]);
+  }, [selectedSubagent, setSideChat, closeExhibit, withdrawSideChatRequest]);
 
   const { data: startupConfig, isSuccess: hasStartupConfig } = useGetStartupConfig();
 
@@ -179,11 +191,34 @@ export default function Presentation({
       return;
     }
     setSelectedSubagent(null);
+    closeExhibit();
     if (!undocked.current) {
       resetCurrentArtifactId();
       setArtifactsVisible(false);
     }
-  }, [sideChatId, setSelectedSubagent, resetCurrentArtifactId, setArtifactsVisible]);
+  }, [sideChatId, setSelectedSubagent, closeExhibit, resetCurrentArtifactId, setArtifactsVisible]);
+
+  /** The same for an artifact of the library. Keyed on which one: another version asks nothing. */
+  const exhibitId = exhibit?.artifactId;
+  useEffect(() => {
+    if (exhibitId == null) {
+      return;
+    }
+    setSelectedSubagent(null);
+    withdrawSideChatRequest(null);
+    setSideChat(null);
+    if (!undocked.current) {
+      resetCurrentArtifactId();
+      setArtifactsVisible(false);
+    }
+  }, [
+    exhibitId,
+    setSideChat,
+    setSelectedSubagent,
+    setArtifactsVisible,
+    resetCurrentArtifactId,
+    withdrawSideChatRequest,
+  ]);
 
   const artifactsElement = useMemo(() => {
     if (
@@ -221,8 +256,9 @@ export default function Presentation({
     if (artifactShown) {
       withdrawSideChatRequest(null);
       setSideChat(null);
+      closeExhibit();
     }
-  }, [artifactShown, currentArtifactId, setSideChat, withdrawSideChatRequest]);
+  }, [artifactShown, currentArtifactId, setSideChat, closeExhibit, withdrawSideChatRequest]);
 
   const subagentElement = useMemo(() => {
     if (
@@ -281,9 +317,25 @@ export default function Presentation({
     );
   }, [closeSideChat, isSideChatSubmitting, sideChat, takeSideChatDraft, takeSideChatText]);
 
+  const exhibitElement = useMemo(
+    () =>
+      exhibit && (
+        <Suspense fallback={null}>
+          <ExhibitPanel
+            key={exhibit.artifactId}
+            {...exhibit}
+            onShow={showExhibitVersion}
+            onClose={closeExhibit}
+          />
+        </Suspense>
+      ),
+    [exhibit, showExhibitVersion, closeExhibit],
+  );
+
   /* Undocked, the pane renders into its own window: the side panel gives its
    * width back to the conversation instead of holding an empty column. */
-  const panelElement = (isUndocked ? null : artifactsElement) ?? subagentElement ?? sideChatElement;
+  const panelElement =
+    exhibitElement ?? (isUndocked ? null : artifactsElement) ?? subagentElement ?? sideChatElement;
 
   return (
     <DragDropWrapper className="bg-surface-canvas relative flex w-full grow overflow-hidden">
@@ -300,16 +352,18 @@ export default function Presentation({
                 draws the rail there, so the list of what is running stays put while a panel
                 opens. */}
             <SessionRailLayout>
-              <SidePanelGroup panel={panelElement}>
-                {/* A size container: the composer caps its width against this column
+              <ExhibitSlotContext.Provider value>
+                <SidePanelGroup panel={panelElement}>
+                  {/* A size container: the composer caps its width against this column
                     (`cqw`), so it keeps clear of the edges when the sidebar or a side panel
                     narrows the column, which a viewport unit cannot see. */}
-                <main className="@container flex h-full flex-col overflow-y-auto" role="main">
-                  <MessageSurfaceContext.Provider value="bg-surface-canvas">
-                    {children}
-                  </MessageSurfaceContext.Provider>
-                </main>
-              </SidePanelGroup>
+                  <main className="@container flex h-full flex-col overflow-y-auto" role="main">
+                    <MessageSurfaceContext.Provider value="bg-surface-canvas">
+                      {children}
+                    </MessageSurfaceContext.Provider>
+                  </main>
+                </SidePanelGroup>
+              </ExhibitSlotContext.Provider>
             </SessionRailLayout>
           </ParentSubagentsProvider>
           {isUndocked && artifactsElement != null && (

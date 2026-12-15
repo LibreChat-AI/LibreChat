@@ -30,10 +30,20 @@ export interface PanelProps {
   kind: TArtifactKind;
   onShow: (version: number) => void;
   onClose: () => void;
+  /** See `Viewer`. */
+  quiet?: boolean;
 }
 
 /** A standalone artifact with its versions, as far as the person may see and change them. */
-export default function Panel({ artifactId, version, title, kind, onShow, onClose }: PanelProps) {
+export default function Panel({
+  artifactId,
+  version,
+  title,
+  kind,
+  onShow,
+  onClose,
+  quiet,
+}: PanelProps) {
   const { data, error, refetch } = useArtifactAddressQuery(artifactId, version);
   /** Keeps the title and the versions in place while another version loads. */
   const [known, setKnown] = useState(data?.artifact);
@@ -64,6 +74,7 @@ export default function Panel({ artifactId, version, title, kind, onShow, onClos
       address={address}
       artifactId={artifactId}
       onClose={onClose}
+      quiet={quiet}
       onRenew={load}
       actions={
         known && (

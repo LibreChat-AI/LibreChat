@@ -5,6 +5,7 @@ import type { Phase } from './report.mts';
 import type { Speed } from './view.mts';
 import { converse, saved, text, think, tool } from './replay/parts';
 import { beside, placed } from './replay/resources';
+import { Artifacts } from './scenes/Artifacts';
 import { Cards } from './scenes/Cards';
 
 /** A conversation, opened in the stock panel. */
@@ -219,4 +220,5 @@ export const catalog: Record<string, Scenario> = {
     send: true,
   },
   cards: { draw: Cards, looks: true },
+  artifacts: { draw: Artifacts, looks: true },
 };

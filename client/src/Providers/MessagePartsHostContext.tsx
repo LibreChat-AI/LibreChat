@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useContext, useMemo } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { dataService } from 'librechat-data-provider';
@@ -10,7 +10,7 @@ import {
   liveAppliedSteerIdsAtom,
   escalatingSteerFamily,
 } from '@librechat/chat/react';
-import type { ToolCallChrome } from '@librechat/chat/react';
+import type { ExhibitPanel, LibraryArtifact, ToolCallChrome } from '@librechat/chat/react';
 import type { TOptions } from 'i18next';
 import type {
   MessagePartArtifactPanel,
@@ -38,6 +38,12 @@ import {
   useOptionalMessagesOperations,
 } from '~/Providers';
 import {
+  exhibitAtom,
+  exhibitIdAtom,
+  offerExhibitAtom,
+  ExhibitSlotContext,
+} from '~/components/Exhibit/state';
+import {
   useAppErrorEnvironment,
   useAppAgentBuilderAccess,
 } from '~/components/Messages/Content/Error/host';
@@ -49,9 +55,11 @@ import { ptcTraceByToolCallId, ptcTraceKey } from '~/hooks/SSE/ptc';
 import useTranscriptAgent from '~/hooks/Agents/useTranscriptAgent';
 import { sandboxStartingByToolCallId } from '~/hooks/SSE/sandbox';
 import { useFileDownload } from '~/data-provider/Files/queries';
+import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import { useMCPIconMap, useMCPServerNames } from '~/hooks/MCP';
 import useLoadedSkill from '~/hooks/Skills/useLoadedSkill';
 import useBalanceDisplay from '~/hooks/useBalanceDisplay';
+import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { chatDirectionAtom } from '~/store/chatDirection';
 import { showThinkingAtom } from '~/store/showThinking';
 import { reportBoundaryError } from '~/lib/rum/logs';
@@ -129,6 +137,25 @@ function useAppArtifactPanel(artifactId: string): MessagePartArtifactPanel {
     [],
   );
   return { currentArtifactId, registered, register, open, close, consumeJustResolved };
+}
+
+/** Only a chat has a place for the panel. Elsewhere, such as on a share link, there is none. */
+function useAppExhibitPanel(): ExhibitPanel | null {
+  const hasSlot = useContext(ExhibitSlotContext);
+  const current = useAtomValue(exhibitIdAtom);
+  const open = useSetAtom(exhibitAtom);
+  const take = useSetAtom(offerExhibitAtom);
+  /** There the panel covers the chat, so it opens only when asked for. */
+  const isSheet = useScaledMaxWidth(ARTIFACTS_SHEET_MAX_WIDTH);
+  const close = useCallback(() => open(null), [open]);
+  const offer = useCallback(
+    (artifact: LibraryArtifact) => take(artifact, !isSheet),
+    [take, isSheet],
+  );
+  return useMemo(
+    () => (hasSlot ? { current, open, close, offer } : null),
+    [hasSlot, current, open, close, offer],
+  );
 }
 
 function useAppLiveAppliedSteer(steerId: string): [boolean, (steerId: string) => void] {
@@ -211,6 +238,7 @@ export const appMessagePartsHost: MessagePartsHost = {
     ),
   useToolArtifactClaim: useAppToolArtifactClaim,
   useArtifactPanel: useAppArtifactPanel,
+  useExhibitPanel: useAppExhibitPanel,
   usePendingSteers: (conversationId) => useAtomValue(pendingSteersByConvoId(conversationId)),
   useSteerEscalating: (conversationId) => useAtomValue(escalatingSteerFamily(conversationId)),
   usePaneConversationId: (index) => useRecoilValue(store.conversationIdByIndex(index)),

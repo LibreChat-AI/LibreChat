@@ -202,3 +202,26 @@ describe('getLiveActivity reasoning preview', () => {
     expect(preview('先检查引用。然后比较')).toBe('先检查引用。');
   });
 });
+
+describe('the line of an artifact call', () => {
+  const named = (key: TranslationKeys, values?: TOptions): string =>
+    values ? `${key}:${String(values[0])}` : key;
+  const text = (call: Record<string, unknown>) =>
+    getLiveActivity([toPart(call, 'artifact')], named, []).text;
+
+  it('names the artifact as soon as its title has arrived', () => {
+    const call = { name: 'create_artifact', progress: 0.1 };
+    expect(text({ ...call, args: '{"title":"Report","files":[{"pa' })).toBe(
+      'com_ui_exhibit_creating:Report',
+    );
+    expect(text({ ...call, args: '' })).toBe('com_ui_exhibit_creating:com_ui_exhibit_untitled');
+  });
+
+  it('says what was published, and that a refusal is a failure', () => {
+    const output = '{"artifact_id":"artifact_a","version":2,"kind":"html","title":"Report"}';
+    expect(text({ name: 'update_artifact', output })).toBe('com_ui_exhibit_updated:Report');
+    expect(
+      text({ name: 'update_artifact', output: '{"saved":false,"error":{"code":"busy"}}' }),
+    ).toBe('com_ui_failed_subject:com_ui_tool_name_update_artifact');
+  });
+});

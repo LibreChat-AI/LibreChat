@@ -212,3 +212,43 @@ describe('readLink', () => {
     expect(readLink(value)).toBe(expected);
   });
 });
+
+describe('the focus', () => {
+  const page = (isOpen: boolean, quiet = false) => (
+    <>
+      <input aria-label="Message" />
+      <input aria-label="Elsewhere" />
+      {isOpen && (
+        <Viewer
+          artifactId="one"
+          version={1}
+          title="Sales report"
+          kind="document"
+          address={{ status: 'loading' }}
+          onClose={closed}
+          onRenew={async () => undefined}
+          quiet={quiet}
+        />
+      )}
+    </>
+  );
+
+  it('stays with the person when the panel opens by itself', () => {
+    const { rerender } = render(page(false));
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    rerender(page(true, true));
+    expect(message).toHaveFocus();
+  });
+
+  it('is not taken back from a person who has gone elsewhere', () => {
+    const { rerender } = render(page(false));
+    screen.getByLabelText('Message').focus();
+    rerender(page(true));
+    expect(screen.getByRole('heading', { name: 'Sales report' })).toHaveFocus();
+    const elsewhere = screen.getByLabelText('Elsewhere');
+    elsewhere.focus();
+    rerender(page(false));
+    expect(elsewhere).toHaveFocus();
+  });
+});
