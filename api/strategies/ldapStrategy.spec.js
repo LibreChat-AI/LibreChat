@@ -11,7 +11,6 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
-  checkStoredAccountBan: jest.requireActual('@librechat/api').checkStoredAccountBan,
   findLdapUser: jest.requireActual('@librechat/api').findLdapUser,
   provisionLdapUser: jest.requireActual('@librechat/api').provisionLdapUser,
   isEnabled: jest.fn(() => false),
@@ -20,6 +19,8 @@ jest.mock('@librechat/api', () => ({
   resolveAppConfigForUser: jest.fn(async (_getAppConfig, _user) => ({})),
   resolvePreAuthAppConfig: jest.requireActual('@librechat/api').resolvePreAuthAppConfig,
 }));
+
+jest.mock('~/cache/accountBan', () => jest.fn().mockResolvedValue(false));
 
 jest.mock('~/models', () => ({
   findUser: jest.fn(),

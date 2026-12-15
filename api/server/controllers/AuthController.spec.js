@@ -3276,6 +3276,22 @@ describe('registrationController - invite consumption', () => {
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain('leak@example.com');
   });
 
+  it('preserves the generic reset response when the ban store is unavailable', async () => {
+    const {
+      PasswordResetBanLookupError,
+      PASSWORD_RESET_REQUEST_MESSAGE,
+    } = require('@librechat/api');
+    requestPasswordReset.mockRejectedValue(
+      new PasswordResetBanLookupError(new Error('database unavailable')),
+    );
+    const res = buildRes();
+
+    await resetPasswordRequestController({ body: { email: 'known@example.com' } }, res);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({ message: PASSWORD_RESET_REQUEST_MESSAGE });
+  });
+
   it('never forwards the creation signal to the client', async () => {
     registerUser.mockResolvedValue({ status: 200, message: 'ok', userCreated: true });
     const res = buildRes();

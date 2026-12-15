@@ -1,5 +1,8 @@
 import { Keyv } from 'keyv';
 import { logger } from '@librechat/data-schemas';
+import { ErrorTypes } from 'librechat-data-provider';
+import type { UserDocumentId } from './verification';
+import { isEnabled } from '~/utils/common';
 
 export class BanLogStore extends Keyv {
   override async delete(key: string | string[]): Promise<boolean> {
@@ -25,22 +28,72 @@ export function isActiveBan(record: unknown, now: number = Date.now()): boolean 
   return (getBanDeadline(record) ?? 0) > now;
 }
 
-export async function checkStoredAccountBan(
-  id: string,
-  store: { get: (id: string) => Promise<unknown> },
-  enabled: boolean,
-): Promise<boolean> {
-  return enabled && isActiveBan(await store.get(id));
+export interface BanLookup {
+  get: (id: string) => Promise<unknown>;
 }
 
-export type BanSubject = {
-  key: string | null;
-  id: string | null;
+export async function checkStoredAccountBan(
+  id: UserDocumentId,
+  getStore: () => BanLookup,
+): Promise<boolean> {
+  return isEnabled(process.env.BAN_VIOLATIONS) && isActiveBan(await getStore().get(id.toString()));
+}
+
+export function accountLoginFailureStatus(info: unknown): 403 | 404 {
+  return info != null &&
+    typeof info === 'object' &&
+    'message' in info &&
+    info.message === ErrorTypes.AUTH_BANNED
+    ? 403
+    : 404;
+}
+
+type BanCache = BanLookup & {
+  set: (key: string, record: unknown, ttl: number) => Promise<unknown>;
+};
+
+type BanLog = BanLookup & {
+  delete: (key: string) => Promise<unknown>;
+};
+
+type BanSubject = {
+  key: string;
+  id: string;
   record: unknown;
 };
 
+export async function checkRequestBans({
+  ip,
+  userId,
+  cache,
+  getLog,
+}: {
+  ip?: string;
+  userId?: UserDocumentId;
+  cache: BanCache;
+  getLog: () => BanLog;
+}): Promise<boolean> {
+  const subjects = [];
+  if (ip) subjects.push({ key: `ip:${ip}`, id: ip });
+  if (userId) subjects.push({ key: `user:${userId}`, id: userId.toString() });
+  if (!subjects.length) return false;
+
+  const cached = await Promise.all(subjects.map(({ key }) => cache.get(key)));
+  if (cached.some(Boolean)) return true;
+
+  const log = getLog();
+  const bans = await Promise.all(
+    subjects.map(async (subject) => ({ ...subject, record: await log.get(subject.id) })),
+  );
+  return reconcileBans(bans, {
+    expire: (key) => log.delete(key),
+    cache: (key, record, ttl) => cache.set(key, record, ttl),
+    onCacheError: (error) => logger.warn('[checkBan] Failed to write ban cache:', error),
+  });
+}
+
 /** Persist only subject-local cache entries. Await cleanup and writes before returning. */
-export async function reconcileBans(
+async function reconcileBans(
   subjects: readonly BanSubject[],
   {
     expire,
@@ -56,7 +109,6 @@ export async function reconcileBans(
   const writes: Promise<unknown>[] = [];
   let banned = false;
   for (const { key, id, record } of subjects) {
-    if (key == null || id == null) continue;
     const expiresAt = getBanDeadline(record);
     if (expiresAt == null) continue;
     if (expiresAt <= now) {
@@ -70,4 +122,37 @@ export async function reconcileBans(
   }
   await Promise.all(writes);
   return banned;
+}
+
+interface ViolationBan {
+  type: string;
+  user_id: string;
+  violation_count: number;
+  ban?: boolean;
+  ban_duration?: number;
+}
+
+export async function persistViolationBan(
+  violation: ViolationBan,
+  store: BanCache,
+  duration: number,
+  ip?: string,
+): Promise<void> {
+  const { type, user_id, violation_count } = violation;
+  const record = { type, violation_count, duration, expiresAt: Date.now() + duration };
+  try {
+    await store.set(user_id, record, duration);
+  } catch {
+    logger.error('[BAN] Failed to persist the account ban');
+    return;
+  }
+  if (ip) {
+    try {
+      await store.set(ip, { ...record, user_id }, duration);
+    } catch {
+      logger.error('[BAN] Failed to persist the IP ban');
+    }
+  }
+  violation.ban = true;
+  violation.ban_duration = duration;
 }

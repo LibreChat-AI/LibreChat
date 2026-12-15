@@ -1,5 +1,5 @@
 const passport = require('passport');
-const { ErrorTypes } = require('librechat-data-provider');
+const { accountLoginFailureStatus } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 
 const requireLocalAuth = (req, res, next) => {
@@ -8,12 +8,9 @@ const requireLocalAuth = (req, res, next) => {
       logger.error('[requireLocalAuth] Error at passport.authenticate:', err);
       return next(err);
     }
-    if (!user && info?.message === ErrorTypes.AUTH_BANNED) {
-      return res.status(403).send(info);
-    }
     if (!user) {
       logger.debug('[requireLocalAuth] Error: No user');
-      return res.status(404).send(info);
+      return res.status(accountLoginFailureStatus(info)).send(info);
     }
     if (info && info.message) {
       logger.debug('[requireLocalAuth] Error: ' + info.message);

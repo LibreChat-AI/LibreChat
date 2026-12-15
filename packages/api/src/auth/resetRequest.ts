@@ -1,9 +1,35 @@
 import { logger } from '@librechat/data-schemas';
+import type { Response } from 'express';
 import type { UserDocumentId } from './verification';
+import type { ServerRequest } from '~/types/http';
 import { getSafeErrorMetadata } from '../utils/errors';
 
 export const PASSWORD_RESET_REQUEST_MESSAGE: string =
   'If an account with that email exists, a password reset link has been sent to it.';
+
+export class PasswordResetBanLookupError extends Error {
+  constructor(cause: unknown) {
+    super('Password reset ban lookup failed', { cause });
+    this.name = 'PasswordResetBanLookupError';
+  }
+}
+
+export function createPasswordResetRequestController(
+  requestReset: (req: ServerRequest) => Promise<{ message: string } | Error>,
+): (req: ServerRequest, res: Response) => Promise<Response> {
+  return async (req: ServerRequest, res: Response) => {
+    try {
+      const result = await requestReset(req);
+      return res.status(result instanceof Error ? 400 : 200).json(result);
+    } catch (error) {
+      logger.error('[resetPasswordRequestController]', getSafeErrorMetadata(error));
+      if (error instanceof PasswordResetBanLookupError) {
+        return res.status(200).json({ message: PASSWORD_RESET_REQUEST_MESSAGE });
+      }
+      return res.status(400).json({ message: 'Something went wrong' });
+    }
+  };
+}
 
 interface PasswordResetRecipient {
   _id: UserDocumentId;
@@ -61,8 +87,7 @@ export async function issuePasswordReset(
       return { message: PASSWORD_RESET_REQUEST_MESSAGE };
     }
   } catch (error) {
-    logger.error('[requestPasswordReset] Failed to check account ban', getSafeErrorMetadata(error));
-    return { message: PASSWORD_RESET_REQUEST_MESSAGE };
+    throw new PasswordResetBanLookupError(error);
   }
 
   await Promise.all([

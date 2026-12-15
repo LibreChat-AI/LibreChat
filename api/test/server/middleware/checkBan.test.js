@@ -39,7 +39,7 @@ jest.mock('@librechat/api', () => ({
     }
     return false;
   },
-  reconcileBans: jest.requireActual('@librechat/api').reconcileBans,
+  checkRequestBans: jest.requireActual('@librechat/api').checkRequestBans,
   keyvMongo: {},
   getBanIp: jest.requireActual('@librechat/api').getBanIp,
   removePorts: jest.fn((req) => req.ip),

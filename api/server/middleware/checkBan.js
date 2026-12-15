@@ -2,7 +2,7 @@ const { Keyv } = require('keyv');
 const uap = require('ua-parser-js');
 const { logger } = require('@librechat/data-schemas');
 const { ErrorTypes, ViolationTypes } = require('librechat-data-provider');
-const { isEnabled, keyvMongo, removePorts, getBanIp, reconcileBans } = require('@librechat/api');
+const { isEnabled, keyvMongo, removePorts, getBanIp, checkRequestBans } = require('@librechat/api');
 const { getLogStores } = require('~/cache');
 const { isOAuthNavigation, redirectOAuthFailure } = require('./oauthNavigation');
 const denyRequest = require('./denyRequest');
@@ -80,46 +80,12 @@ const checkBan = async (req, res, next = () => {}) => {
     }
 
     req.ip = removePorts(req);
-    const banIp = getBanIp(req);
-    // Account bans are checked only after the request has established that identity.
-    const userId = req.user?.id ?? req.user?._id?.toString() ?? null;
-
-    if (!userId && !banIp) {
-      return next();
-    }
-
-    const ipKey = banIp ? `ip:${banIp}` : null;
-    const userKey = userId ? `user:${userId}` : null;
-
-    const [cachedIPBan, cachedUserBan] = await Promise.all([
-      ipKey ? banCache.get(ipKey) : undefined,
-      userKey ? banCache.get(userKey) : undefined,
-    ]);
-
-    if (cachedIPBan || cachedUserBan) {
-      req.banned = true;
-      return await banResponse(req, res);
-    }
-
-    const banLogs = getLogStores(ViolationTypes.BAN);
-    // A zero default duration stops new timed bans; already persisted bans still expire on
-    // their own schedule.
-    const [ipBan, userBan] = await Promise.all([
-      banIp ? banLogs.get(banIp) : undefined,
-      userId ? banLogs.get(userId) : undefined,
-    ]);
-
-    const banned = await reconcileBans(
-      [
-        { key: ipKey, id: banIp, record: ipBan },
-        { key: userKey, id: userId, record: userBan },
-      ],
-      {
-        expire: (key) => banLogs.delete(key),
-        cache: (key, record, ttl) => banCache.set(key, record, ttl),
-        onCacheError: (err) => logger.warn('[checkBan] Failed to write ban cache:', err),
-      },
-    );
+    const banned = await checkRequestBans({
+      ip: getBanIp(req),
+      userId: req.user?.id ?? req.user?._id,
+      cache: banCache,
+      getLog: () => getLogStores(ViolationTypes.BAN),
+    });
     if (!banned) {
       return next();
     }

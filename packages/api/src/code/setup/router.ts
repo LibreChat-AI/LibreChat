@@ -25,13 +25,13 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { SetupRegistry, SetupService } from './service';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { SetupConfig } from './policy';
+import type { BanLookup } from '~/auth/ban';
 import { isCodeApiJwtAuthEnabled, assertCodeApiJwtSigningReady } from '~/auth/codeapi';
 import { createSetupPolicy, readSetupConfig, SetupPolicyError } from './policy';
 import { readCodeBridgeSecret, revokeCodeBridgeWorker } from '../bridge';
 import { createSetupBridge, SetupBridgeError } from './bridge';
 import { createSetupService, SetupError } from './service';
 import { checkStoredAccountBan } from '~/auth/ban';
-import { isEnabled } from '~/utils/common';
 
 interface SetupRouterDependencies {
   backend: BrowserSetupBackend;
@@ -41,7 +41,7 @@ interface SetupRouterDependencies {
   requireJwtAuth: RequestHandler;
   requireSameOrigin: RequestHandler;
   checkBan: RequestHandler;
-  banStore: Parameters<typeof checkStoredAccountBan>[1];
+  banStore: BanLookup;
 }
 
 type MachineBody = {
@@ -129,8 +129,7 @@ export function createCodeSetupRouter(deps: SetupRouterDependencies): Router {
       principalAuthEnabled: isCodeApiJwtAuthEnabled,
       principalAuthReady: assertCodeApiJwtSigningReady,
       getUser: deps.backend.getUser,
-      userIsBanned: (id) =>
-        checkStoredAccountBan(id, deps.banStore, isEnabled(process.env.BAN_VIOLATIONS)),
+      userIsBanned: (id) => checkStoredAccountBan(id, () => deps.banStore),
     });
     const service = createSetupService({
       store,

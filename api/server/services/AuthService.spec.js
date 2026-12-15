@@ -1049,17 +1049,19 @@ describe('requestPasswordReset', () => {
     }
   });
 
-  it('preserves the generic response when an account ban lookup fails', async () => {
+  it('propagates a ban lookup failure without issuing a reset', async () => {
     const enabled = process.env.BAN_VIOLATIONS;
     process.env.BAN_VIOLATIONS = 'true';
     try {
       findUser.mockResolvedValueOnce({ _id: 'known-user', email: 'user@example.com' });
-      mockReadBan.mockRejectedValueOnce(new Error('database unavailable'));
-      const known = await requestPasswordReset({ body: { email: 'user@example.com' } });
-      findUser.mockResolvedValueOnce(null);
-      const unknown = await requestPasswordReset({ body: { email: 'nobody@example.com' } });
-      expect(known).toEqual(unknown);
-      expect(known.message).toContain('If an account with that email exists');
+      const cause = new Error('database unavailable');
+      mockReadBan.mockRejectedValueOnce(cause);
+      await expect(
+        requestPasswordReset({ body: { email: 'user@example.com' } }),
+      ).rejects.toMatchObject({
+        name: 'PasswordResetBanLookupError',
+        cause,
+      });
       expect(createToken).not.toHaveBeenCalled();
       expect(sendEmail).not.toHaveBeenCalled();
     } finally {
