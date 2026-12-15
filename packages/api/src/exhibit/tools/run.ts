@@ -1,0 +1,46 @@
+import type { ArtifactService, ArtifactCaller, ArtifactCall } from '../service';
+import type { DraftChecker } from '../checker';
+import { getContentFilterError } from '~/middleware/contentFilter';
+import { formatError, formatFailure } from './format';
+import { getSafeErrorMetadata } from '~/utils/errors';
+
+export interface ArtifactToolDeps {
+  service: Pick<ArtifactService, 'create' | 'publish' | 'open' | 'list'>;
+  checker: Pick<DraftChecker, 'run'>;
+  logger: { error: (...args: unknown[]) => void };
+}
+
+/** One tool call: always on behalf of the person in the chat, never of an agent's author. */
+export interface ArtifactToolRun {
+  caller: ArtifactCaller;
+  call: ArtifactCall;
+  signal?: AbortSignal;
+}
+
+const UNKNOWN_OUTCOME =
+  'Something failed on the server. The change may have been saved. Read the artifact before you send it again.';
+
+/**
+ * Every tool answers with text. An outage answers without details, which go to the log. After one
+ * a writer cannot know whether its change was stored, so it does not say that nothing was saved.
+ */
+export async function answer(
+  { logger, signal }: Pick<ArtifactToolDeps, 'logger'> & Pick<ArtifactToolRun, 'signal'>,
+  writes: boolean,
+  run: () => Promise<string>,
+): Promise<string> {
+  try {
+    return await run();
+  } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
+    if (getContentFilterError(error)) {
+      return writes
+        ? formatFailure({ code: 'blocked_content' })
+        : formatError({ code: 'blocked_content' });
+    }
+    logger.error('[exhibit] Artifact tool failed', getSafeErrorMetadata(error));
+    return formatError({ code: 'unavailable', ...(writes && { message: UNKNOWN_OUTCOME }) });
+  }
+}

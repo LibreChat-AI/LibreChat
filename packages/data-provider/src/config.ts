@@ -6221,6 +6221,16 @@ export const exhibitsConfigSchema = z
       })
       .strict()
       .optional(),
+    /** What one call of an agent's artifact tools may carry, in KB. Files on disk are not affected. */
+    tools: z
+      .object({
+        /** Text a model may write in one call. It is generated token by token, and held in memory. */
+        inlineLimit: z.number().int().min(1).max(2_048).default(128),
+        /** Text of one file that a read returns at a time. */
+        readLimit: z.number().int().min(1).max(1_024).default(64),
+      })
+      .strict()
+      .default({ inlineLimit: 128, readLimit: 64 }),
     /** Background removal of content that deleted artifacts and pruned versions left behind. */
     sweep: z
       .object({

@@ -180,10 +180,10 @@ function failed(error: ArtifactFailure, permissions: number): ArtifactFailed {
 
 const BY_PERSON: ArtifactOrigin = { by: 'person' };
 
-const settingsOf = ({ config }: ArtifactCaller): TExhibitsConfig =>
+export const settingsOf = ({ config }: ArtifactCaller): TExhibitsConfig =>
   config[EXHIBITS_CONFIG_KEY] ?? exhibitsConfigSchema.parse({});
 
-function limitsOf(caller: ArtifactCaller): ArtifactLimits {
+export function limitsOf(caller: ArtifactCaller): ArtifactLimits {
   const settings = settingsOf(caller);
   return {
     fileSize: Math.floor(settings.fileSizeLimit * MB),
