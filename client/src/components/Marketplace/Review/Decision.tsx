@@ -18,8 +18,13 @@ export function useDecision(versionId: string, onDone: () => void) {
   const setNotes = (decision: Verdict, value: string) =>
     setDrafts((current) => ({ ...current, [decision]: value }));
   const mutation = useReviewDecisionMutation({
-    onSuccess: (_, vars) => {
+    onSuccess: (data, vars) => {
       onDone();
+      /** Approved, but the server still runs the previous config until a retry applies it. */
+      if (data.activation === 'pending') {
+        showToast({ status: 'warning', message: localize('com_marketplace_approved_pending') });
+        return;
+      }
       showToast({
         status: 'success',
         message: localize(
