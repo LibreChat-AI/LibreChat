@@ -727,7 +727,12 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
        * Not moved and not already past this version: the listing left every state an approval
        * lands in (a takedown removed it) between the check above and the write.
        */
-      if (!row || row.erased === true || (row.latestVersion ?? 0) < version.version) {
+      if (
+        !row ||
+        row.erased === true ||
+        row.state === 'removed' ||
+        (row.latestVersion ?? 0) < version.version
+      ) {
         await release();
         return { ok: false, code: 'listing_unavailable' };
       }

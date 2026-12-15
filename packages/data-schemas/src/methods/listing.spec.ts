@@ -347,6 +347,58 @@ describe('approveListingVersion', () => {
     });
   });
 
+  it('does not report an older approval as landed when a takedown removes the listing meanwhile', async () => {
+    await inTenant('t1', async () => {
+      const card = { name: 'Weekly digest', summary: '', category: '', tags: [] };
+      const created = await listings.createListing({
+        kind: 'prompt',
+        slug: 'weekly-digest',
+        ownerId: OWNER,
+        source: { type: ResourceType.PROMPTGROUP, id: new Types.ObjectId() },
+        card,
+      });
+      if (!created.ok) {
+        throw new Error('listing not created');
+      }
+      const listingId = created.listing._id;
+      const cut = (changelog: string) =>
+        listings.createListingVersion({
+          listingId,
+          kind: 'prompt',
+          payload: { changelog },
+          payloadHash: changelog,
+          requires: [],
+          capabilities: [],
+          changelog,
+          card,
+          scan: { blocked: false, warnings: [], scannerVersion: 1 },
+        });
+      const first = await cut('v1');
+      const second = await cut('v2');
+      await listings.approveListingVersion({ listingId, versionId: second._id });
+      /** The takedown lands right after the approval renews its claim, before the listing write. */
+      const Version = mongoose.models.ListingVersion;
+      const renew = Version.updateOne.bind(Version);
+      const spy = jest.spyOn(Version, 'updateOne').mockImplementationOnce(((
+        ...args: Parameters<typeof renew>
+      ) => {
+        const query = renew(...args);
+        const run = query.exec.bind(query);
+        query.exec = async () => {
+          const result = await run();
+          await Listing.updateOne({ _id: listingId }, { $set: { state: 'removed' } });
+          return result;
+        };
+        return query;
+      }) as never);
+
+      const result = await listings.approveListingVersion({ listingId, versionId: first._id });
+      spy.mockRestore();
+
+      expect(result).toEqual({ ok: false, code: 'listing_unavailable' });
+    });
+  });
+
   it('finishes an approval whose listing never moved to the approved version', async () => {
     await inTenant('t1', async () => {
       const card = { name: 'Standup notes', summary: '', category: '', tags: [] };
