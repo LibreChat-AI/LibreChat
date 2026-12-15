@@ -257,7 +257,7 @@ describe('ChatPanel message actions', () => {
     expect(screen.getByRole('button', { name: 'com_nav_stop_generating' })).toBeVisible();
 
     await act(async () => start.settle());
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_conversation_load_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_chat_rerun_failed');
     expect(screen.getByText(prompt.text)).toBeVisible();
     expect(within(replyById()).getByRole('button', { name: 'com_ui_regenerate' })).toBeVisible();
   });
@@ -460,7 +460,7 @@ describe('ChatPanel message actions', () => {
     expect(screen.getByRole('button', { name: 'com_nav_stop_generating' })).toBeVisible();
 
     await act(async () => start.settle());
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_conversation_load_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_chat_rerun_failed');
     expect(within(replyById()).getByRole('button', { name: 'com_ui_continue' })).toBeVisible();
   });
 

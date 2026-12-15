@@ -53,7 +53,11 @@ export function ChatPanelThread({ children }: { children: ReactNode }): ReactEle
     (): Watcher => ({
       report: (phase) => link.report(phase, key),
       start: link.start,
-      settle: (result) => link.settle(result, key),
+      send: (turn) => link.send(turn, key),
+      settle: (result, named) => link.settle(result, key, named),
+      follow: link.follow,
+      lose: link.lose,
+      end: link.end,
       fail: recheck,
     }),
     [link, key, recheck],

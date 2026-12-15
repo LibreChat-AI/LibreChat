@@ -158,6 +158,21 @@ test('the host sends one turn into a chat it opens, and hears of it while the re
   await fixture(page, 'finish');
   await expect(page.getByTestId('status')).toHaveText('ready ready');
   expect(sent).toHaveLength(1);
+  await expect(page.getByTestId('turns')).toHaveText(
+    'accepted embed-analysis, finished embed-analysis',
+  );
+});
+
+test('the host hears how a reply ended after the reader left its chat', async ({ page }) => {
+  await page.getByRole('button', { name: 'Ask in analysis' }).click();
+  await expect(page.getByTestId('turns')).toHaveText('accepted embed-analysis');
+  await page.getByRole('button', { name: 'Start over' }).click();
+  await expect(page.getByTestId('chat-id')).toHaveText('none');
+  await fixture(page, 'finish');
+  await expect(page.getByTestId('turns')).toHaveText(
+    'accepted embed-analysis, finished embed-analysis after leaving',
+    { timeout: 15000 },
+  );
 });
 
 test('a suggestion fills the composer, and unsent text survives the frame and a reload', async ({

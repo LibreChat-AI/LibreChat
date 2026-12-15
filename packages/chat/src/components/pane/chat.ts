@@ -38,6 +38,8 @@ export function useChatLink(
   controller: ChatController,
   sessionKey: string,
   onEvent?: (event: ChatPanelEvent) => void,
+  /** Reads how a reply nobody follows any more is doing. */
+  ask?: ChatBackend['getStatus'],
 ): { link: ChatLink; view: ChatView } {
   const link = useMemo(() => linkChat(controller, sessionKey), [controller, sessionKey]);
   const listener = useRef(onEvent);
@@ -47,6 +49,9 @@ export function useChatLink(
   const view = useSyncExternalStore(link.subscribe, link.getView, link.getView);
   /* In the layout phase, so the transcript below can report from its first effect. */
   useLayoutEffect(() => link.attach((event) => listener.current?.(event)), [link]);
+  /* Without a listener nobody hears the answer, so the server is not asked. */
+  const wanted = onEvent && ask;
+  useLayoutEffect(() => link.watch(wanted), [link, wanted]);
   /* A page can be closed without the panel going first. */
   useEffect(() => {
     window.addEventListener('pagehide', link.flush);

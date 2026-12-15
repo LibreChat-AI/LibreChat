@@ -27,7 +27,12 @@ export type {
 } from './components/pane/controller';
 export type { ChatSubmitOptions, ChatSubmitResult } from './components/pane/send';
 export type { ChatTarget } from './components/pane/target';
-export type { ChatPanelEvent } from './components/pane/events';
+export type {
+  ChatPanelEvent,
+  ChatTurnStart,
+  ChatTurnEnding,
+  ChatTurnTrigger,
+} from './components/pane/events';
 export type { ChatTargetOption } from './components/pane/Agents';
 export { ChatPanelRoot } from './components/panel/Root';
 export type { ChatPanelRootProps } from './components/panel/Root';

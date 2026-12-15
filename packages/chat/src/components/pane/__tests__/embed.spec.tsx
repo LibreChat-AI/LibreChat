@@ -144,11 +144,12 @@ const final = {
   },
 };
 const kinds = () =>
-  events.map((event) =>
-    event.type === 'conversation'
+  events.flatMap((event) => {
+    if (event.type === 'turn') return [];
+    return event.type === 'conversation'
       ? `${event.reason} ${event.conversationId} by ${event.origin}`
-      : `${event.type} ${event.reason}`,
-  );
+      : `${event.type} ${event.reason}`;
+  });
 
 describe('a new chat', () => {
   it('sends to the default target without a pick, on its own endpoint', async () => {

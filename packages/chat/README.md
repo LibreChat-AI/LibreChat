@@ -611,7 +611,7 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 | `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                                                                                                                                                                                                                                                                                                                |
 | `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition`                                                                                                                                                                                                                                                                                                                              |
 | `@librechat/chat/host`           | `ChatPanel`, `ChatPanelProps`, and its parts: `ChatPanelRoot`, `ChatPanelHistory`, `ChatPanelMain`, `ChatPanelHeader`, `ChatPanelNew`, `ChatPanelPicker`, `ChatPanelLink`, `ChatPanelThread`, `ChatPanelLanding`, `ChatPanelMessages`, `ChatPanelComposer`, with `ChatPanelRootProps`, `ChatPanelPickerProps`, `ChatPanelLinkProps`, `ChatPanelMessagesProps`, `ChatPanelComposerProps` |
-| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelEvent`                                                                                                                                                                                        |
+| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnTrigger`                                                                                                                                  |
 | `@librechat/chat/host`           | `ResourceSlotProps`, `UIResource`                                                                                                                                                                                                                                                                                                                                                       |
 | `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                             |
 | `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                                     |
@@ -740,7 +740,7 @@ scrolls inside it.
 | `messageActions`   | Which actions each message offers: `true`, `false`, or one flag per action below       | Every action LibreChat's view shows     |
 | `chat`             | The panel's chat, from `createChatController`, as below                                | The panel's own, starting on a new chat |
 | `extendBackend`    | Replaces calls of the panel's backend, as below                                        | The stock calls                         |
-| `onEvent`          | Told when a chat opens, is created or cleared, and when the target changes             | Nothing                                 |
+| `onEvent`          | Told when a chat opens, a turn starts or ends, and when the target changes             | Nothing                                 |
 | `showScrollButton` | `false` removes the button that returns a reader who scrolled up to the newest message | On                                      |
 
 ### Your own layout
@@ -901,6 +901,7 @@ The promise settles as soon as the server runs the turn, not when the reply ends
 | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `accepted: true`       | The turn runs in `conversationId`                                                                                                                 |
 | `refused`              | The server said no, or the request could not be made. It can be sent again                                                                        |
+| `stopped`              | The reader stopped it before it ran. Nothing of it was saved                                                                                      |
 | `target_unavailable`   | The agent is gone. Nothing is sent to another target by itself                                                                                    |
 | `unconfirmed`          | No answer, a server error, a connection that dropped before the reply began, or the panel went first. The turn may run, so look at the chat first |
 | `busy`                 | A turn is running, paused or waiting in this chat. Nothing is queued                                                                              |
@@ -912,13 +913,47 @@ The promise settles as soon as the server runs the turn, not when the reply ends
 storage and each chat keeps its own, also after a reload:
 `createChatController({ drafts: sessionStorage })`. The keys are
 `librechat:draft:v1:<sessionKey>:<conversationId>`, with `new` for a new chat and both parts
-URI-encoded. Text leaves the storage when the server runs its turn. Another account never sees it, but
+URI-encoded. Text leaves the storage when the server runs its turn. After a connection that
+dropped before the reply began, it is kept until that is known, and Retry puts it back in the field if
+the turn never ran. Another account never sees it, but
 it stays in the storage; to erase it at sign-out, remove the keys that start with that `sessionKey`.
 
 **Events** arrive one at a time, after the change is on screen. `conversation` has the reason
 `opened`, `created` or `cleared`, the old and new ids, and whether the reader or the host did it.
 `target` has the reason `user`, `host` or `fallback`; store the choice on `user` alone, so an agent
 that comes back is used again. Later versions may add types, so ignore the ones you do not know.
+
+`turn` says what came of each turn that was sent, and then how its reply ended:
+
+```tsx
+onEvent={(event) => {
+  if (event.type !== 'turn') return;
+  track(`chat_${event.phase}`, event); // Holds no text: ids, names of tools and codes only.
+}}
+```
+
+| `phase`                              | When                             | What it carries                                                   |
+| ------------------------------------ | -------------------------------- | ----------------------------------------------------------------- |
+| `accepted`, `refused`, `unconfirmed` | Once for each turn that went out | `trigger`, `origin`, `draft`, `target`, and `code` when refused   |
+| `finished`, `failed`, `stopped`      | At most once for each reply      | `responseId`, `durationMs`, `tools`, `resumed`, `left` and `code` |
+
+- `trigger` is `send`, `edit` (a prompt edited and sent again), `regenerate` or `continue`. For a
+  `send`, `draft` tells text the reader `typed` from text the host `set`, and from host text the
+  reader `edited`.
+- Both kinds carry the same `turnId`, which also names the turn in another tab and after a reload. In
+  a new chat `conversation` `created` comes first, with that `turnId` too. The result of `chat.send`
+  comes after the turn's event.
+- A reply that outlives its place on screen still ends. When the reader opens another chat, or the
+  connection drops, the panel asks the server how the reply is doing, less and less often, and tells
+  the ending with `left: true`. It needs a mounted panel with an `onEvent` for that. `resumed: true` marks a reply the
+  panel found running.
+- A new chat whose first turn was refused has no id, in the event and in the snapshot, because the
+  server has no such chat. Where the server did save the failed turn, `conversation` `created` follows
+  with the id. To write something of your own to a chat, such as a tag, wait for `finished`: at
+  `created` the server may not have stored the chat yet.
+- A reply can end without an event: the page was closed, or the server no longer knows how it ended.
+- `code` is one of LibreChat's own error codes, or `target_unavailable`, or `stopped` for a turn the
+  reader stopped before it ran, or `replaced` for a reply a newer turn took the place of. Other errors have none, because their text can repeat what was asked.
 
 ### Replacing backend calls
 
@@ -941,7 +976,7 @@ const extendBackend = (stock: ChatBackend) => ({
 | `getConversation`, `getAgent`                                                 | Yes. `undefined` switches them off: the last reply then names the target                                     |
 | `getStartupConfig`, `updateMessage`, `updateFeedback`, downloads and previews | Yes, with the same result shape; optional ones may be `undefined`                                            |
 | `loadMessages`                                                                | With care: return the whole message tree, or branches and reruns break                                       |
-| `sendMessages`, `reconnectToStream`, `resume`, `abort`                        | No: the panel's recovery depends on how the stock calls behave. To add fields to a send, use `extendPayload` |
+| `sendMessages`, `reconnectToStream`, `getStatus`, `resume`, `abort`           | No: the panel's recovery depends on how the stock calls behave. To add fields to a send, use `extendPayload` |
 
 ### Message actions
 

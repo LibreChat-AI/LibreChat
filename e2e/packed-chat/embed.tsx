@@ -64,6 +64,7 @@ export function Embed(): ReactElement {
   );
   const [wide, setWide] = useState(false);
   const [events, setEvents] = useState<string[]>([]);
+  const [turns, setTurns] = useState<string[]>([]);
   const [opened, setOpened] = useState('');
   const [sent, setSent] = useState('');
   useEffect(() => {
@@ -74,6 +75,12 @@ export function Embed(): ReactElement {
   function onEvent(event: ChatPanelEvent) {
     if (event.type === 'target' && event.reason === 'user' && event.target) {
       localStorage.setItem(keys.target, JSON.stringify(event.target));
+    }
+    if (event.type === 'turn') {
+      const { phase, turnId = 'unnamed' } = event;
+      const left = 'left' in event && event.left ? ' after leaving' : '';
+      setTurns((current) => [...current, `${phase} ${turnId.split(':')[0]}${left}`]);
+      return;
     }
     setEvents((current) => [...current, `${event.type}:${event.reason}`]);
   }
@@ -144,6 +151,7 @@ export function Embed(): ReactElement {
           {wide ? 'Dock' : 'Expand'}
         </button>
         <output data-testid="events">{events.join(' ')}</output>
+        <output data-testid="turns">{turns.join(', ')}</output>
       </header>
       {/* Two parents, so switching mounts another panel on the same chat. */}
       {wide ? (

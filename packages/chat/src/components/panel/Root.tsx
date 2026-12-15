@@ -129,7 +129,7 @@ function Shared({
   const client = useQueryClient();
   const parent = useMessagePartsHost();
   const [own] = useState(() => createChatController());
-  const { link, view } = useChatLink(chat ?? own, sessionKey, onEvent);
+  const { link, view } = useChatLink(chat ?? own, sessionKey, onEvent, backend.getStatus);
   const scope = backendId(backend);
   const parts = useMemo(
     () => ({ ...parent, renderContentParts: contentPartsRenderer(slots) }),
