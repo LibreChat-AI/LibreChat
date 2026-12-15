@@ -26,6 +26,8 @@ export type Tolerance = {
  */
 const exact: Tolerance = { share: 0, least: 0 };
 const raced: Tolerance = { share: 0.1, least: 3 };
+/** The control that scrolls to the newest message shows for a moment after some joins, not all. */
+const joined: Tolerance = { share: 0.25, least: 5 };
 const paced: Tolerance = { share: 0.5, least: 20, timed: true };
 const loading: Tolerance = { share: 1, least: 150, timed: true };
 const heap: Tolerance = { share: 0.1, least: 2 };
@@ -35,7 +37,8 @@ type Reading = { value: number; tolerance: Tolerance; strict?: boolean };
 
 function phaseReadings(phase: Phase, held: PhaseReport, sent: boolean): [string, Reading][] {
   const opening = phase === 'open';
-  const count = sent && !opening ? exact : raced;
+  let count = phase === 'stream' ? joined : raced;
+  if (sent) count = opening ? raced : exact;
   return [
     [
       `${phase}.settledRows`,

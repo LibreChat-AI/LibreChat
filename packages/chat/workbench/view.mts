@@ -9,6 +9,8 @@ export const themes = ['default', 'reference'] as const;
 export const layers = ['before', 'after'] as const;
 export const speeds = ['real', 'fast', 'instant'] as const;
 export const backends = ['replay', 'live'] as const;
+/** `ChatPanel`, or the same panel put together from the parts the package exports. */
+export const panels = ['stock', 'composed'] as const;
 
 export type FrameName = (typeof frames)[number];
 export type Speed = (typeof speeds)[number];
@@ -22,12 +24,13 @@ export type View = {
   layer: (typeof layers)[number];
   speed: Speed;
   backend: (typeof backends)[number];
+  panel: (typeof panels)[number];
   /** The workbench's own control bar, hidden in screenshots. */
   bar: boolean;
 };
 
 /** One scenario of the page's registry, as the measure command reads it from the page. */
-export type Entry = { name: string; looks: boolean };
+export type Entry = { name: string; looks: boolean; composed: boolean };
 
 const pick = <T extends string>(values: readonly T[], value: string | null): T =>
   values.find((known) => known === value) ?? values[0];
@@ -43,6 +46,7 @@ export function parseView(search: string, scenarios: readonly string[]): View {
     layer: pick(layers, query.get('layer')),
     speed: pick(speeds, query.get('speed')),
     backend: pick(backends, query.get('backend')),
+    panel: pick(panels, query.get('panel')),
     bar: query.get('bar') !== 'off',
   };
 }

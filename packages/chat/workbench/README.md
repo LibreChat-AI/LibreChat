@@ -14,8 +14,13 @@ built the first time.
 
 ## The page
 
-The address names the view, so a link reproduces it. `/` shows one scenario in a host page and
-`/gallery` shows all of them.
+The address names the view, so a link reproduces it.
+
+- `/` shows one scenario in a host page.
+- `/gallery` shows all of them.
+- `/compose` shows one chat twice: `Composed.tsx`, which puts the panel together from the parts the
+  package exports, beside the stock `ChatPanel`. The two must look the same, and `measure` draws
+  `streaming` on both. Edit `Composed.tsx` to try a layout a host might want.
 
 | Parameter  | Values                                                  |
 | ---------- | ------------------------------------------------------- |
@@ -26,6 +31,7 @@ The address names the view, so a link reproduces it. `/` shows one scenario in a
 | `layer`    | `before`, `after`: where the host's cascade layer sorts |
 | `speed`    | `real`, `fast` (a step per frame), `instant`            |
 | `backend`  | `replay`; `live` too when started with `--live`         |
+| `panel`    | `stock`, `composed`                                     |
 | `bar`      | `off` hides the controls                                |
 
 - `empty` is a new chat, and `short` a saved one with the host's table open.

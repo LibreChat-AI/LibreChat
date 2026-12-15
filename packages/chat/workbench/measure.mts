@@ -59,7 +59,7 @@ const looks: Record<string, Partial<View>> = {
   'host-after': { layer: 'after' },
 };
 
-/** Every scenario in every frame, then the looks a host can give those that ask for them. */
+/** Every scenario in every frame, then the looks and the hand-made panel for those that ask. */
 function viewsOf(entries: Entry[]): Record<string, Partial<View>> {
   const views: Record<string, Partial<View>> = {};
   for (const { name: scenario } of entries) {
@@ -69,6 +69,9 @@ function viewsOf(entries: Entry[]): Record<string, Partial<View>> {
     for (const [look, over] of Object.entries(looks)) {
       views[`${scenario}-panel-${look}`] = { ...base, scenario, ...over };
     }
+  }
+  for (const { name: scenario } of entries.filter((entry) => entry.composed)) {
+    views[`${scenario}-panel-composed`] = { ...base, scenario, panel: 'composed' };
   }
   return views;
 }

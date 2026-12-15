@@ -5,6 +5,7 @@ import type { Chat } from './scenarios';
 import type { View } from './view.mts';
 import { ReplayServer } from './replay/server';
 import { listen } from './replay/wire';
+import { Composed } from './Composed';
 import { agent } from './replay/parts';
 import { themeOf } from './themes';
 import { slots } from './slots';
@@ -22,13 +23,16 @@ function Failure({ error }: { error: Error }) {
   );
 }
 
-/** The stock panel on one scenario, with the host's renderers, in the box its parent sizes. */
-export function Panel({ chat, mode, theme, speed, backend }: Omit<View, 'bar'> & { chat: Chat }) {
+type PanelProps = Omit<View, 'bar'> & { chat: Chat };
+
+/** A panel on one scenario, with the host's renderers, in the box its parent sizes. */
+export function Panel({ chat, mode, theme, speed, backend, panel }: PanelProps) {
+  const Shown = panel === 'composed' ? Composed : ChatPanel;
   const root = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<Error>();
   const [origin] = useState(() =>
     listen(
-      chat.id,
+      `${chat.id}-${panel}`,
       new ReplayServer(
         chat,
         speed,
@@ -64,7 +68,7 @@ export function Panel({ chat, mode, theme, speed, backend }: Omit<View, 'bar'> &
   return (
     <div ref={root} style={{ height: '100%' }}>
       {error && <Failure error={error} />}
-      <ChatPanel
+      <Shown
         baseUrl={replayed ? origin : live.baseUrl}
         headers={replayed ? replayHeaders : live.headers}
         sessionKey={backend}
