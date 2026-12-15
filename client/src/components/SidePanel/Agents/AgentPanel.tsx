@@ -17,7 +17,6 @@ import {
   OGDialog,
   MorphIcon,
   EmptyState,
-  OGDialogTitle,
   OGDialogContent,
   TooltipAnchor,
   useToastContext,
@@ -1375,6 +1374,23 @@ export default function AgentPanel() {
     />
   );
 
+  /** The model and its parameters are one step inside the editor, so they open over it in
+   *  a dialog instead of replacing it. */
+  const modelDialog = (editable: boolean) => (
+    <OGDialog
+      open={editable && activePanel === Panel.model}
+      onOpenChange={(open) => {
+        if (!open) {
+          setActivePanel(Panel.builder);
+        }
+      }}
+    >
+      <OGDialogContent className="max-h-[85dvh] w-11/12 max-w-xl overflow-y-auto">
+        {modelPanel}
+      </OGDialogContent>
+    </OGDialog>
+  );
+
   if (workspace) {
     const editable = canEditAgent && selectionReady && !loading;
     /* One page, two panes. The form is the build pane; the preview beside it mirrors what
@@ -1479,25 +1495,7 @@ export default function AgentPanel() {
             )}
           </div>
         </div>
-        {/* The model and its parameters are one step inside the editor, so on a page they
-          open over it instead of replacing it. */}
-        <OGDialog
-          open={editable && activePanel === Panel.model}
-          onOpenChange={(open) => {
-            if (!open) {
-              setActivePanel(Panel.builder);
-            }
-          }}
-        >
-          {/* The view's own title line carries the way out, level with its title. */}
-          <OGDialogContent
-            showCloseButton={false}
-            className="max-h-[85dvh] w-11/12 max-w-5xl overflow-y-auto"
-          >
-            <OGDialogTitle className="sr-only">{localize('com_ui_model_parameters')}</OGDialogTitle>
-            {modelPanel}
-          </OGDialogContent>
-        </OGDialog>
+        {modelDialog(editable)}
       </FormProvider>
     );
   }
@@ -1579,16 +1577,14 @@ export default function AgentPanel() {
               </div>
             </div>
           )}
-          <PanelTransition id={activePanel ?? Panel.builder} skipInitial>
+          <PanelTransition
+            id={activePanel === Panel.model ? Panel.builder : (activePanel ?? Panel.builder)}
+            skipInitial
+          >
             {canEditAgent &&
               selectionReady &&
               !agentQuery.isInitialLoading &&
-              activePanel === Panel.model &&
-              modelPanel}
-            {canEditAgent &&
-              selectionReady &&
-              !agentQuery.isInitialLoading &&
-              activePanel === Panel.builder && (
+              (activePanel === Panel.builder || activePanel === Panel.model) && (
                 <AgentConfig
                   instructionsPromptStatus={instructionsPromptStatus}
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
@@ -1608,6 +1604,7 @@ export default function AgentPanel() {
         </div>
         {footer}
       </form>
+      {modelDialog(canEditAgent && selectionReady && !agentQuery.isInitialLoading)}
     </FormProvider>
   );
 }

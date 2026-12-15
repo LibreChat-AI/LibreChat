@@ -12,7 +12,6 @@ import type {
 } from 'librechat-data-provider';
 import type { UseFormReturn } from 'react-hook-form';
 import type { AgentForm } from '~/common';
-import { WorkspaceContext } from '~/components/Workspace/presentation';
 import ModelPanel from './ModelPanel';
 
 const mockWebSearchAllowed = jest.fn(() => true);
@@ -22,6 +21,7 @@ const mockStartupConfig = jest.fn<Partial<TStartupConfig>, []>(() => ({}));
 
 jest.mock('@librechat/client', () => ({
   Label: ({ children }: React.PropsWithChildren) => <span>{children}</span>,
+  OGDialogTitle: ({ children }: React.PropsWithChildren) => <h2>{children}</h2>,
   InfoHoverCard: ({ text, content }: { text?: string; content?: React.ReactNode }) => (
     <div>{content ?? text}</div>
   ),
@@ -68,14 +68,6 @@ jest.mock('@librechat/client', () => ({
   ),
 }));
 
-/** The packed layout has its own suite; here it only has to be what a full page draws. */
-jest.mock('~/components/SidePanel/Parameters/Packed', () => ({
-  __esModule: true,
-  default: ({ sections }: { sections: Array<{ id: string }> }) => (
-    <div data-testid="parameters-packed">{sections.map((section) => section.id).join(',')}</div>
-  ),
-}));
-
 /** The chat's selector, driven by the form. Its own behavior has its own suite; here it
  *  only has to be the one control this page offers for the provider and the model. */
 jest.mock('./ModelSelect', () => ({
@@ -85,6 +77,11 @@ jest.mock('./ModelSelect', () => ({
       {providers.map((provider) => provider.value).join(',')}
     </button>
   ),
+}));
+
+jest.mock('~/components/SidePanel/Parameters/DynamicTags', () => ({
+  __esModule: true,
+  default: ({ settingKey }: { settingKey: string }) => <div data-testid={`param-${settingKey}`} />,
 }));
 
 jest.mock('~/components/SidePanel/Parameters/components', () => {
@@ -284,27 +281,6 @@ describe('ModelPanel', () => {
     expect(queryByRole('status')).toBeNull();
   });
 
-  it('displays a configured model label in the workspace header while keeping the model id', () => {
-    mockEndpoints.mockReturnValue({
-      custom: { order: 0, modelLabels: { 'custom-model': ' Custom Model ' } },
-    });
-    const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
-    const { getByTestId } = render(
-      <WorkspaceContext.Provider value={true}>
-        <TestForm
-          defaultProvider="custom"
-          defaultModel="custom-model"
-          formRef={formRef}
-          models={{ custom: ['custom-model'] }}
-          modelsReady={true}
-        />
-      </WorkspaceContext.Provider>,
-    );
-
-    expect(getByTestId('parameters-model')).toHaveTextContent('Custom Model');
-    expect(formRef.current?.getValues('model')).toBe('custom-model');
-  });
-
   it('declares the agent text-only from the switch below the model', () => {
     const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
     const { getByRole, getByText } = render(
@@ -359,87 +335,34 @@ describe('ModelPanel', () => {
     );
 
     expect(getByTestId('model-select')).toHaveTextContent('custom,other');
-    expect(container.querySelector('label[for="provider"]')).not.toBeNull();
     expect(container.querySelector('#model')).toBeNull();
-    expect(container.querySelectorAll('label:not([for="agent-text-only"])')).toHaveLength(1);
     expect(queryByTestId('parameters-model')).toBeNull();
   });
 
-  it('shows the parameters alone on a full page, naming the model as context', () => {
-    const { getByRole, getByTestId, queryByTestId } = render(
-      <WorkspaceContext.Provider value={true}>
-        <TestForm
-          defaultProvider="custom"
-          defaultModel="custom-model"
-          models={{ custom: ['custom-model'] }}
-          modelsReady={true}
-        />
-      </WorkspaceContext.Provider>,
-    );
-
-    expect(getByRole('heading', { name: 'com_ui_model_parameters' })).toBeInTheDocument();
-    expect(getByTestId('parameters-model')).toHaveTextContent('custom-model');
-    expect(queryByTestId('model-select')).toBeNull();
-  });
-
-  /** A dialog over a wide page has room a panel does not, so it packs the sections and
-   *  moves the two ways out of it into the title line. */
-  it('packs the parameters on a full page, with Reset and Close in the title line', () => {
+  it('lists the parameters with Reset at their heading, and Done returns to the builder', () => {
     const formRef: React.MutableRefObject<UseFormReturn<AgentForm> | null> = { current: null };
     const setActivePanel = jest.fn();
-    const { container, getByRole, getByTestId } = render(
-      <WorkspaceContext.Provider value={true}>
-        <TestForm
-          defaultProvider={EModelEndpoint.openAI}
-          defaultModel="gpt-4o"
-          defaultModelParameters={{ temperature: 0.5 }}
-          formRef={formRef}
-          models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
-          modelsReady={true}
-          setActivePanel={setActivePanel}
-        />
-      </WorkspaceContext.Provider>,
+    const { getByRole, getByTestId } = render(
+      <TestForm
+        defaultProvider={EModelEndpoint.openAI}
+        defaultModel="gpt-4o"
+        defaultModelParameters={{ temperature: 0.5 }}
+        formRef={formRef}
+        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
+        modelsReady={true}
+        setActivePanel={setActivePanel}
+      />,
     );
 
-    expect(getByTestId('parameters-packed')).toHaveTextContent('sampling');
-    expect(container.querySelector('section')).toBeNull();
-    const header = container.querySelector('header') as HTMLElement;
+    expect(getByTestId('param-temperature')).toBeInTheDocument();
     const reset = getByRole('button', { name: /com_ui_reset_var/ });
-    expect(header).toContainElement(reset);
-    expect(reset).toHaveTextContent('com_ui_reset');
-
     fireEvent.click(reset);
     expect(formRef.current?.getValues('model_parameters')).toEqual({});
     /* A parameter change alone is an edit: leaving asks first and a chat saves it first. */
     expect(formRef.current?.getFieldState('model_parameters').isDirty).toBe(true);
 
-    fireEvent.click(getByRole('button', { name: 'com_ui_close' }));
+    fireEvent.click(getByRole('button', { name: 'com_ui_done' }));
     expect(setActivePanel).toHaveBeenCalledWith('builder');
-  });
-
-  it('keeps the panel layout and its Reset under the parameters in the side panel', () => {
-    const { container, getByRole, queryByTestId } = render(
-      <TestForm
-        defaultProvider={EModelEndpoint.openAI}
-        defaultModel="gpt-4o"
-        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
-        modelsReady={true}
-      />,
-    );
-
-    expect(queryByTestId('parameters-packed')).toBeNull();
-    expect(container.querySelector('section')).not.toBeNull();
-    const reset = getByRole('button', { name: /com_ui_reset_var/ });
-    expect(container.querySelector('header')).not.toContainElement(reset);
-  });
-
-  it('asks for a model on a full page when none has been chosen yet', () => {
-    const { getByTestId } = render(
-      <WorkspaceContext.Provider value={true}>
-        <TestForm models={{}} modelsReady={true} />
-      </WorkspaceContext.Provider>,
-    );
-    expect(getByTestId('parameters-model')).toHaveTextContent('com_ui_select_model');
   });
 
   it.each([
@@ -572,58 +495,6 @@ describe('ModelPanel', () => {
       temperature: 0.5,
       top_p: 0.9,
     });
-  });
-
-  it('gives a numeric parameter one of the two columns', () => {
-    const { getByTestId } = render(
-      <TestForm
-        defaultProvider={EModelEndpoint.openAI}
-        defaultModel="gpt-4o"
-        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
-        modelsReady={true}
-      />,
-    );
-
-    expect(getByTestId('param-maxContextTokens').parentElement).toHaveClass('col-span-1');
-  });
-
-  it('gives a toggle one of the two columns', () => {
-    const { getByTestId } = render(
-      <TestForm
-        defaultProvider={EModelEndpoint.openAI}
-        defaultModel="gpt-4o"
-        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
-        modelsReady={true}
-      />,
-    );
-
-    expect(getByTestId('param-resendFiles').parentElement).toHaveClass('col-span-1');
-  });
-
-  it('gives free text the whole row', () => {
-    const { getByTestId } = render(
-      <TestForm
-        defaultProvider={EModelEndpoint.openAI}
-        defaultModel="gpt-4o"
-        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
-        modelsReady={true}
-      />,
-    );
-
-    expect(getByTestId('param-stop').parentElement).toHaveClass('col-span-2');
-  });
-
-  it('files the parameters under the same headings as the chat panel', () => {
-    const { getByRole } = render(
-      <TestForm
-        defaultProvider={EModelEndpoint.openAI}
-        defaultModel="gpt-4o"
-        models={{ [EModelEndpoint.openAI]: ['gpt-4o'] }}
-        modelsReady={true}
-      />,
-    );
-
-    expect(getByRole('heading', { name: 'com_ui_params_limits' })).toBeInTheDocument();
   });
 
   it('prunes saved model_parameters when every known setting is dropped', async () => {

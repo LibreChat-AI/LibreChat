@@ -23,10 +23,39 @@ import {
 } from './instructionsPromptUtils';
 import { useGetAllPromptGroups, useGetPromptGroupRevisions } from '~/data-provider';
 import { useAgentPanelContext } from '~/Providers/AgentPanelContext';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { PromptSourceBadge } from '~/components/Prompts/display';
 import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import Preview from './Preview';
+
+/** A labelled control of the prompt link: beside its label in a panel with room for both,
+ *  under it on a narrow panel or a page. */
+function useRowClasses() {
+  const workspace = useWorkspace();
+  return workspace
+    ? { workspace, row: 'flex min-w-0 flex-col', slot: 'min-w-0' }
+    : {
+        workspace,
+        row: 'flex min-w-0 flex-col gap-1.5 @xs:flex-row @xs:items-center @xs:justify-between @xs:gap-3',
+        slot: 'min-w-0 @xs:w-[13.5rem]',
+      };
+}
+
+function RowLabel({ id, page, children }: { id: string; page: boolean; children: ReactNode }) {
+  if (page) {
+    return (
+      <Label id={id} variant="section" className="mb-1 block">
+        {children}
+      </Label>
+    );
+  }
+  return (
+    <Label id={id} variant="row" className="shrink-0">
+      {children}
+    </Label>
+  );
+}
 
 export const fieldWrapperClass =
   'flex h-9 items-center rounded-lg border border-border-light bg-surface-secondary px-3 text-sm text-text-secondary';
@@ -107,6 +136,7 @@ function VersionSelect({
   groupState: PreviewLoadState | 'missing';
 }) {
   const localize = useLocalize();
+  const classes = useRowClasses();
   const revisionsQuery = useGetPromptGroupRevisions(groupId, {
     enabled: groupId !== '' && !disabled,
   });
@@ -199,12 +229,16 @@ function VersionSelect({
 
   return (
     <>
-      <div className="flex min-w-0 flex-col">
-        <Label id="instructions-prompt-version-label" variant="section" className="mb-1 block">
+      <div className={classes.row}>
+        <RowLabel id="instructions-prompt-version-label" page={classes.workspace}>
           {localize('com_agents_instructions_prompt_version_label')}
-        </Label>
+        </RowLabel>
         {/* `aria-labelledby`, not `htmlFor`: no state here renders a labelable control. */}
-        <div role="group" aria-labelledby="instructions-prompt-version-label" className="min-w-0">
+        <div
+          role="group"
+          aria-labelledby="instructions-prompt-version-label"
+          className={classes.slot}
+        >
           {content}
         </div>
       </div>
@@ -220,6 +254,7 @@ function VersionSelect({
 
 export default function InstructionsPromptFields() {
   const localize = useLocalize();
+  const classes = useRowClasses();
   const { control, formState } = useFormContext<AgentForm>();
   const { agentsConfig } = useAgentPanelContext();
   const langfuseEnabled = agentsConfig?.linkedInstructions?.langfuse?.enabled === true;
@@ -347,12 +382,18 @@ export default function InstructionsPromptFields() {
         return (
           <div className="flex flex-col gap-2">
             <div className="flex min-w-0 flex-col">
-              <Label id="instructions-prompt-group-label" variant="section" className="mb-1 block">
-                {localize('com_ui_prompt')}
-              </Label>
-              {/* `aria-labelledby`, not `htmlFor`: no state here renders a labelable control. */}
-              <div role="group" aria-labelledby="instructions-prompt-group-label">
-                {groupField}
+              <div className={classes.row}>
+                <RowLabel id="instructions-prompt-group-label" page={classes.workspace}>
+                  {localize('com_ui_prompt')}
+                </RowLabel>
+                {/* `aria-labelledby`, not `htmlFor`: no state here renders a labelable control. */}
+                <div
+                  role="group"
+                  aria-labelledby="instructions-prompt-group-label"
+                  className={classes.slot}
+                >
+                  {groupField}
+                </div>
               </div>
               {error && (
                 <span

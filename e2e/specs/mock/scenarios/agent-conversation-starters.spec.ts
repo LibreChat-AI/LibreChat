@@ -239,7 +239,10 @@ test.describe('agent conversation starters', () => {
       let form = await selectAgentInBuilder(page, name);
       await form.getByPlaceholder(DRAFT_PLACEHOLDER).fill('Typed before opening the model panel');
       await form.getByRole('button', { name: 'Model Parameters', exact: true }).click();
-      await builderForm(page).getByRole('button', { name: 'Back to builder' }).click();
+      await page
+        .getByRole('dialog', { name: 'Model', exact: true })
+        .getByRole('button', { name: 'Done', exact: true })
+        .click();
       form = builderForm(page);
 
       await expect(form.getByPlaceholder(DRAFT_PLACEHOLDER)).toHaveValue(

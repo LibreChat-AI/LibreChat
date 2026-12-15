@@ -104,11 +104,11 @@ test('the builder column reserves its scrollbar band @scenario:builder-column-re
 test('pressing Reset Model Parameters spins its icon once @scenario:reset-model-parameters-spins-its-icon-once', async ({
   page,
 }) => {
-  const form = await openAgentBuilder(page);
+  await openAgentBuilder(page);
   await selectMockModel(page);
-  await openModelParameters(page);
+  const model = await openModelParameters(page);
 
-  const reset = form.getByRole('button', { name: 'Reset Model Parameters' });
+  const reset = model.getByRole('button', { name: 'Reset Model Parameters' });
   const animation = () =>
     reset.locator('svg').evaluate((icon) => {
       const style = getComputedStyle(icon);
