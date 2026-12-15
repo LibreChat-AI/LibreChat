@@ -424,7 +424,6 @@ if (cluster.isMaster) {
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
   // its durable run when the generic approval runtime expires it.
-  configureGenerationStorage();
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
@@ -433,7 +432,6 @@ if (cluster.isMaster) {
     }),
   );
   GenerationJobManager.setInterruptedGenerationHandler(promoteInterruptedRunSteers);
-  GenerationJobManager.initialize();
   // Stop active generations and close their SSE streams while the HTTP server drains.
   registerShutdownTask(
     'generation job manager prepare',
@@ -543,6 +541,8 @@ if (cluster.isMaster) {
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
+    configureGenerationStorage(appConfig);
+    GenerationJobManager.initialize();
     checkDiscordWorkerStreams(
       appConfig?.endpoints?.agents?.channels?.discord?.worker?.placement,
       GenerationJobManager.isRedis,

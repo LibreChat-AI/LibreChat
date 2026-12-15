@@ -1,5 +1,9 @@
+import { logger } from '@librechat/data-schemas';
 import type { Cluster } from 'ioredis';
+import type { SerializableJobData } from '../interfaces/IJobStore';
+import { InMemoryEventTransport } from '../implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '../implementations/InMemoryJobStore';
+import { GenerationJobManagerClass } from '../GenerationJobManager';
 import { RedisJobStore } from '../implementations/RedisJobStore';
 
 jest.mock('~/cache/redisTelemetry', () => ({
@@ -1647,5 +1651,178 @@ describe('retained creation read repair', () => {
     expect(redis.hgetall).toHaveBeenCalledTimes(1);
     expect(redis.sadd).not.toHaveBeenCalled();
     expect(redis.eval).not.toHaveBeenCalled();
+  });
+});
+
+describe('corrupt job hashes and bounded runtime reconciliation (#20191)', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test.each([
+    ['only finalEvent', { finalEvent: '{}' }],
+    ['finalEvent and syncSent without createdAt', { finalEvent: '{}', syncSent: '1' }],
+    ['empty createdAt', { streamId: 'corrupt', createdAt: '' }],
+    ['NaN createdAt', { streamId: 'corrupt', createdAt: 'NaN' }],
+    ['trailing non-digits in createdAt', { streamId: 'corrupt', createdAt: '123abc' }],
+    ['leading zero in createdAt', { streamId: 'corrupt', createdAt: '0123' }],
+    ['exponent in createdAt', { streamId: 'corrupt', createdAt: '1e3' }],
+    ['negative createdAt', { streamId: 'corrupt', createdAt: '-1' }],
+    ['unsafe integer createdAt', { streamId: 'corrupt', createdAt: '99999999999999999999' }],
+  ])('RedisJobStore.getJob returns null and logs warning for %s', async (_label, rawHash) => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
+    const hgetall = jest.fn().mockResolvedValue(rawHash);
+    const redis = { isCluster: false, hgetall } as unknown as Cluster;
+    const store = new RedisJobStore(redis);
+
+    await expect(store.getJob('corrupt-stream-1')).resolves.toBeNull();
+    expect(hgetall).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('corrupt-stream-1'));
+  });
+
+  test('RedisJobStore.getJob accepts valid non-negative safe-integer createdAt including 0', async () => {
+    const hgetall = jest.fn().mockResolvedValue({
+      streamId: 'valid-zero',
+      userId: 'user-1',
+      status: 'complete',
+      createdAt: '0',
+    });
+    const redis = { isCluster: false, hgetall } as unknown as Cluster;
+    const store = new RedisJobStore(redis);
+
+    await expect(store.getJob('valid-zero')).resolves.toMatchObject({
+      streamId: 'valid-zero',
+      createdAt: 0,
+    });
+  });
+
+  test('GenerationJobManager handles corrupt Redis job hash without recursing', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
+    const hgetall = jest.fn().mockResolvedValue({ finalEvent: '{}' });
+    const redis = { isCluster: false, hgetall } as unknown as Cluster;
+    const store = new RedisJobStore(redis);
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: store,
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: false,
+    });
+    manager.initialize();
+    try {
+      const runtime = await (
+        manager as unknown as {
+          getOrCreateRuntimeState: (streamId: string) => Promise<unknown>;
+        }
+      ).getOrCreateRuntimeState('corrupt-redis-stream');
+      expect(runtime).toBeNull();
+      expect(hgetall).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('corrupt-redis-stream'));
+    } finally {
+      await manager.destroy();
+    }
+  });
+
+  test('GenerationJobManager rejects non-finite createdAt from any IJobStore without recursing', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
+    const baseStore = new InMemoryJobStore();
+    const getJobSpy = jest.spyOn(baseStore, 'getJob').mockResolvedValue({
+      streamId: 'nan-stream',
+      userId: 'user-1',
+      status: 'running',
+      createdAt: Number.NaN,
+    } as SerializableJobData);
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: baseStore,
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: false,
+    });
+    manager.initialize();
+    try {
+      const runtime = await (
+        manager as unknown as {
+          getOrCreateRuntimeState: (streamId: string) => Promise<unknown>;
+        }
+      ).getOrCreateRuntimeState('nan-stream');
+      expect(runtime).toBeNull();
+      expect(getJobSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('nan-stream'));
+    } finally {
+      await manager.destroy();
+    }
+  });
+
+  test('GenerationJobManager cleans up runtime and stops if confirmedJobData has invalid createdAt', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
+    const baseStore = new InMemoryJobStore();
+    const getJobSpy = jest
+      .spyOn(baseStore, 'getJob')
+      .mockResolvedValueOnce({
+        streamId: 'corrupt-confirm-stream',
+        userId: 'user-1',
+        status: 'complete',
+        createdAt: 1000,
+      } as SerializableJobData)
+      .mockResolvedValue({
+        streamId: 'corrupt-confirm-stream',
+        userId: 'user-1',
+        status: 'complete',
+        createdAt: Number.NaN,
+      } as SerializableJobData);
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: baseStore,
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: false,
+    });
+    manager.initialize();
+    try {
+      const runtime = await (
+        manager as unknown as {
+          getOrCreateRuntimeState: (streamId: string) => Promise<unknown>;
+        }
+      ).getOrCreateRuntimeState('corrupt-confirm-stream');
+      expect(runtime).toBeNull();
+      expect(getJobSpy).toHaveBeenCalledTimes(2);
+      expect(
+        (manager as unknown as { runtimeState: Map<string, unknown> }).runtimeState.has(
+          'corrupt-confirm-stream',
+        ),
+      ).toBe(false);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('corrupt-confirm-stream'));
+    } finally {
+      await manager.destroy();
+    }
+  });
+
+  test.each([
+    [undefined, 8],
+    [2, 2],
+  ])('bounds reconciliation under generation churn (override: %p)', async (override, attempts) => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation();
+    const store = new InMemoryJobStore();
+    let epoch = 1000;
+    const get = jest.spyOn(store, 'getJob').mockImplementation(async () => ({
+      streamId: 'churn-stream',
+      userId: 'user-1',
+      status: 'complete',
+      createdAt: ++epoch,
+      syncSent: false,
+    }));
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: store,
+      eventTransport: new InMemoryEventTransport(),
+      maxRuntimeReconcileAttempts: override,
+    });
+    manager.initialize();
+    try {
+      await expect(manager.getJob('churn-stream')).resolves.toBeUndefined();
+      expect(get).toHaveBeenCalledTimes(1 + attempts);
+      expect(manager.getRuntimeStats().runtimeStateSize).toBe(0);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('churn-stream'));
+    } finally {
+      await manager.destroy();
+    }
   });
 });

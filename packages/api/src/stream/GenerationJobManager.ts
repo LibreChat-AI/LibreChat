@@ -17,6 +17,7 @@ import {
   parseTextParts,
   isFailedToolOutput,
   reconcileContextUsageFromEvent,
+  streamRuntimeReconcileAttemptsSchema,
 } from 'librechat-data-provider';
 import type {
   TMessageContentParts,
@@ -1109,6 +1110,7 @@ class GenerationJobManagerClass {
 
   /** Whether to cleanup event transport immediately on job completion */
   private _cleanupOnComplete = true;
+  private maxRuntimeReconcileAttempts = streamRuntimeReconcileAttemptsSchema.parse(undefined);
 
   /** Optional host hook; the generic stream runtime does not know what external
    * durable work (scheduled chats, webhooks, etc.) a generation represents. */
@@ -1212,11 +1214,15 @@ class GenerationJobManagerClass {
     eventTransport: IEventTransport;
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
+    maxRuntimeReconcileAttempts?: number;
     generationFence?: Pick<GenerationFenceStorage, 'advance'>;
     conversationClaims?: ConversationClaims;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
   }): void {
+    const attempts = streamRuntimeReconcileAttemptsSchema.parse(
+      services.maxRuntimeReconcileAttempts,
+    );
     assertJobStoreV2(services.jobStore);
     this.cancelFencedRuntimeRetirements();
     const previousStore = this.storeLabel;
@@ -1290,6 +1296,7 @@ class GenerationJobManagerClass {
       typeof services.eventTransport.flushPendingChunks === 'function' &&
       typeof services.jobStore.flushPendingAppends === 'function';
     this._cleanupOnComplete = services.cleanupOnComplete ?? true;
+    this.maxRuntimeReconcileAttempts = attempts;
     this.shuttingDown = false;
     this.syncRunningJobMetrics();
 
@@ -3627,10 +3634,15 @@ class GenerationJobManagerClass {
   private async getOrCreateRuntimeState(
     streamId: string,
     knownJobData?: SerializableJobData | null,
+    attempt = 0,
   ): Promise<RuntimeJobState | null> {
     const jobData =
       knownJobData === undefined ? await this.jobStore.getJob(streamId) : knownJobData;
     if (!jobData) {
+      return null;
+    }
+    if (!Number.isSafeInteger(jobData.createdAt) || jobData.createdAt < 0) {
+      logger.warn(`[GenerationJobManager] Ignoring job with invalid createdAt for ${streamId}`);
       return null;
     }
 
@@ -3739,7 +3751,21 @@ class GenerationJobManagerClass {
       return null;
     }
     if (confirmedJobData.createdAt !== runtime.createdAt) {
-      return this.getOrCreateRuntimeState(streamId, confirmedJobData);
+      if (
+        !Number.isSafeInteger(confirmedJobData.createdAt) ||
+        confirmedJobData.createdAt < 0 ||
+        attempt + 1 >= this.maxRuntimeReconcileAttempts
+      ) {
+        logger.warn(
+          `[GenerationJobManager] Aborting runtime state reconciliation for ${streamId} after ${attempt + 1} attempt(s)`,
+        );
+        this.releaseAbortSubscription(runtime);
+        runtime.abortController.abort();
+        this.stopSubscriberLease(runtime);
+        this.runtimeState.delete(streamId);
+        return null;
+      }
+      return this.getOrCreateRuntimeState(streamId, confirmedJobData, attempt + 1);
     }
     this.reconcileInactiveGeneration(
       streamId,
