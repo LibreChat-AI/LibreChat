@@ -9,6 +9,7 @@ import {
   actionDelimiter,
   openapiToFunction,
   ListingErrorCodes,
+  getMarketplaceConfig,
   validateAndParseOpenAPISpec,
 } from 'librechat-data-provider';
 import type { AgentMCPGrant } from '@librechat/data-schemas';
@@ -299,7 +300,9 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
      * order. Every started install finishes before a failure is raised, so none keeps writing
      * after the parent lets go of its lock.
      */
-    const limit = createConcurrencyLimiter(4);
+    const limit = createConcurrencyLimiter(
+      getMarketplaceConfig(context.req.config?.config?.marketplace).install.dependencyConcurrency,
+    );
     const settled = await Promise.allSettled(
       [...payload.mcpServers, ...payload.skills].map((entry) =>
         limit(async () => ({

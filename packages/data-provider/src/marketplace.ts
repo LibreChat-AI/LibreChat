@@ -218,6 +218,10 @@ export const marketplaceConfigSchema = z
         lockMs: z.number().int().min(1_000).max(600_000).default(60_000),
         /** Install, update and uninstall requests one user may send per minute, across all listings. */
         maxPerMinute: z.number().int().min(1).max(10_000).default(60),
+        /** Dependencies an agent install or update installs at once. */
+        dependencyConcurrency: z.number().int().min(1).max(32).default(4),
+        /** Dependency lookups one install status read runs at once. */
+        statusConcurrency: z.number().int().min(1).max(64).default(8),
       })
       .strict()
       .prefault({}),

@@ -197,9 +197,6 @@ const RETRYABLE = new Set<string>([
   ListingErrorCodes.SERVER_UNAVAILABLE,
 ]);
 
-/** Dependency lookups a status read runs at once. */
-const REQUIREMENT_CONCURRENCY = 8;
-
 export function createInstallService(deps: InstallServiceDeps): InstallService {
   const { db } = deps;
 
@@ -546,7 +543,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     /** Bounded: an agent may name many dependencies, and the detail view polls this. */
     return mapWithConcurrency(
       requires,
-      REQUIREMENT_CONCURRENCY,
+      caller.config.install.statusConcurrency,
       async ({ listingId, minVersion }) => {
         const id = listingId.toString();
         const [found, status] = await Promise.all([
