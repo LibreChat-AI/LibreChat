@@ -7,12 +7,14 @@ import type {
   UserKeyValues,
 } from '~/types';
 import {
+  isEnabled,
   mergeHeaders,
   isUserProvided,
   constructAzureURL,
   checkUserKeyExpiry,
   getAzureCredentials,
   constructAzureInstanceBasePath,
+  sanitizeModelName,
 } from '~/utils';
 import { resolveModelTransportTimeouts } from '~/agents/config';
 import { getOpenAIEndpointParameters } from './parameters';
@@ -42,7 +44,7 @@ function parseUserAzureCredentials(value: string) {
   try {
     return userAzureCredentials.parse(JSON.parse(value));
   } catch {
-    throw new Error(JSON.stringify({ type: ErrorTypes.NO_USER_KEY }));
+    throw new Error(JSON.stringify({ type: ErrorTypes.INVALID_USER_KEY }));
   }
 }
 
@@ -181,10 +183,18 @@ export async function initializeOpenAI(
       const options = clientOptions.azure;
       const reverseProxyUrl = clientOptions.reverseProxyUrl;
       const instance = options.azureOpenAIApiInstanceName;
-      if (reverseProxyUrl && (userProvidesURL || reverseProxyUrl.includes('${'))) {
+      // Validated substitutions cannot escape their path segment. Only a
+      // placeholder in the authority can let the caller choose the host.
+      const authority = reverseProxyUrl?.match(/^https?:\/\/([^/?#]+)/i)?.[1];
+      if (reverseProxyUrl && (userProvidesURL || authority?.includes('${'))) {
         clientOptions.reverseProxyUrl = constructAzureURL({
           baseURL: reverseProxyUrl,
-          azureOptions: options,
+          azureOptions: {
+            ...options,
+            azureOpenAIApiDeploymentName: isEnabled(process.env.AZURE_USE_MODEL_AS_DEPLOYMENT_NAME)
+              ? sanitizeModelName(modelName ?? '')
+              : options.azureOpenAIApiDeploymentName,
+          },
         });
         clientOptions.baseURLIsUserProvided = true;
       } else if (!reverseProxyUrl && instance) {
@@ -196,7 +206,7 @@ export async function initializeOpenAI(
     // A caller-owned Azure instance must not receive operator headers.
     if (
       globalHeaders &&
-      (!userProvidesKey || (configuredBaseURL && !configuredBaseURL.includes('${')))
+      (!userProvidesKey || (clientOptions.reverseProxyUrl && !clientOptions.baseURLIsUserProvided))
     ) {
       clientOptions.headers = { ...globalHeaders };
     }

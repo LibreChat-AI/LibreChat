@@ -228,6 +228,10 @@ describe('initializeOpenAI – user-provided credentials', () => {
   });
   it.each([
     ['https://admin.example', { 'x-operator': 'admin-value' }],
+    [
+      'https://admin.example/openai/deployments/${DEPLOYMENT_NAME}',
+      { 'x-operator': 'admin-value' },
+    ],
     ['https://${INSTANCE_NAME}.openai.azure.com', undefined],
     [undefined, undefined],
   ])('uses operator headers only with a fixed Azure destination (%s)', async (baseURL, headers) => {
