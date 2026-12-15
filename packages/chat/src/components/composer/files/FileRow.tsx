@@ -113,6 +113,7 @@ export default function FileRow({
               isPastedText &&
               (file.progress >= 1 || isInlineablePastedText(file) || file.file != null) &&
               !isPasteActionPending?.(file);
+            const extractionWarning = file.warning ?? file.metadata?.textExtractionWarning;
 
             return (
               /* Sized by its content, not parked in a fixed 70px slot: a 56px
@@ -143,6 +144,13 @@ export default function FileRow({
                       isEditablePaste
                         ? localize('com_ui_pasted_text_edit_chip', { 0: file.filename ?? '' })
                         : undefined
+                    }
+                    subtitle={
+                      extractionWarning != null && extractionWarning !== '' && !isPastedText ? (
+                        <div className="text-text-warning truncate" title={extractionWarning}>
+                          {extractionWarning}
+                        </div>
+                      ) : undefined
                     }
                     subtitleAction={
                       isEditablePaste && onMovePastedTextInline != null

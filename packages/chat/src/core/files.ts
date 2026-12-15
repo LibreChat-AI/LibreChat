@@ -27,6 +27,7 @@ export interface ExtendedFile {
   embedded?: boolean;
   llmDeliveryPath?: TFile['llmDeliveryPath'];
   tool_resource?: string;
+  warning?: string;
   metadata?: TFile['metadata'];
 }
 

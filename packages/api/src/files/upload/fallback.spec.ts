@@ -231,4 +231,49 @@ describe('resolveUploadFallbackText', () => {
       }),
     ).resolves.toBeUndefined();
   });
+
+  it('invokes onWarning with a descriptive message when built-in extraction yields no usable text', async () => {
+    const emptyWarning = jest.fn();
+    await resolveUploadFallbackText({
+      ...route,
+      file: csvUpload('blank.csv', '   \n '),
+      fileId: 'file-1',
+      onWarning: emptyWarning,
+    });
+    expect(emptyWarning).toHaveBeenCalledWith(
+      'No readable text could be extracted from this file. It may be scanned or image-only.',
+    );
+
+    const noDocTextWarning = jest.fn();
+    await resolveUploadFallbackText({
+      ...route,
+      file: { ...csvUpload('scan.pdf', ''), mimetype: 'application/pdf' },
+      fileId: 'file-2',
+      extractors: {
+        parseDocument: async () => {
+          throw new Error('No text found in document');
+        },
+        parseTextNative,
+      },
+      onWarning: noDocTextWarning,
+    });
+    expect(noDocTextWarning).toHaveBeenCalledWith(
+      'No readable text could be extracted from this file. It may be scanned or image-only.',
+    );
+
+    const limitWarning = jest.fn();
+    await resolveUploadFallbackText({
+      ...route,
+      file: csvUpload('huge.csv', 'a'),
+      fileId: 'file-3',
+      extractors: {
+        parseDocument,
+        parseTextNative: async () => ({ text: 'a'.repeat(MAX_STORED_EXTRACTED_TEXT_BYTES + 1) }),
+      },
+      onWarning: limitWarning,
+    });
+    expect(limitWarning).toHaveBeenCalledWith(
+      'Extracted text exceeds the storage limit; no fallback text could be stored.',
+    );
+  });
 });

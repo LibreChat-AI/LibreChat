@@ -273,6 +273,8 @@ export type TFile = {
     routingMimeType?: string;
     /** Copies already placed in attached workspaces; see `TFileWorkspaceImports`. */
     workspaceImports?: TFileWorkspaceImports;
+    /** Safe notice recorded when fallback text extraction fails or yields no readable text. */
+    textExtractionWarning?: string;
   };
   llmDeliveryPath?: 'provider' | 'text' | 'none';
   createdAt?: string | Date;
@@ -299,6 +301,8 @@ export interface TFileWorkspaceImports {
 
 export type TFileUpload = TFile & {
   temp_file_id: string;
+  /** Safe notice returned when fallback text extraction fails or yields no readable text. */
+  warning?: string;
 };
 
 /**
