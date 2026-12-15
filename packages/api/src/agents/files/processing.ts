@@ -1,20 +1,28 @@
 import path from 'node:path';
-import { Worker } from 'node:worker_threads';
+import { fork } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import { hostFileEditLimitsSchema } from 'librechat-data-provider';
 import type { HostFileEditLimits } from 'librechat-data-provider';
+import type { ChildProcess } from 'node:child_process';
 import type { HostEditJob, HostEditReply } from './edit-worker';
 import type { HostEditResult } from './matching';
 import type { TextEdit } from '../edits';
 import { HostEditError } from './matching';
 
 interface EditWorkerSlot {
-  worker: Worker;
+  worker: ChildProcess;
   idleTimer?: NodeJS.Timeout;
   active: boolean;
 }
 
-/** No waiting queue: admitted jobs retain at most one input/output per bounded worker. */
+/** The pure matcher never needs application services or an unbounded heap. */
+const HEAP_MB = 128;
+
+/**
+ * No waiting queue: admitted jobs retain at most one input/output per bounded worker. Workers are
+ * processes because `--max-old-space-size` on the server, which our image sets, replaces the memory
+ * limit of its threads.
+ */
 export function createHostEditProcessor(workerPath: string): {
   apply: (
     content: string,
@@ -33,24 +41,49 @@ export function createHostEditProcessor(workerPath: string): {
     slots.delete(slot);
   };
 
+  /**
+   * Resolves once the process is gone, so that its memory never outlives its admission. Until then
+   * the slot stays in the set, where `close` finds it, and counts as active, so no job gets it.
+   */
+  const stop = (slot: EditWorkerSlot): Promise<void> => {
+    const { worker } = slot;
+    slot.active = true;
+    clearTimeout(slot.idleTimer);
+    if (worker.pid === undefined || worker.exitCode !== null || worker.signalCode !== null) {
+      remove(slot);
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      worker.once('exit', () => resolve());
+      worker.kill('SIGKILL');
+    });
+  };
+
+  /** Unlike a thread, a process would finish its job after the server has exited. */
+  const killAll = (): void => {
+    for (const { worker } of slots) worker.kill('SIGKILL');
+  };
+  process.once('exit', killAll);
+
   const acquire = (): EditWorkerSlot => {
     for (const slot of slots) {
       if (slot.active) continue;
       clearTimeout(slot.idleTimer);
       slot.active = true;
       slot.worker.ref();
+      slot.worker.channel?.ref();
       return slot;
     }
-    const worker = new Worker(workerPath, {
-      execArgv: [],
-      // The pure matcher never needs application services or an unbounded heap.
-      resourceLimits: { maxOldGenerationSizeMb: 128 },
+    const worker = fork(workerPath, [], {
+      env: {},
+      execArgv: [`--max-old-space-size=${HEAP_MB}`, '--max-semi-space-size=8'],
+      serialization: 'advanced',
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
     const slot: EditWorkerSlot = { worker, active: true };
     slots.add(slot);
-    worker.on('error', () => {
-      if (!slot.active) remove(slot);
-    });
+    // Without a listener, an idle process that fails would end this one.
+    worker.on('error', () => undefined);
     worker.on('exit', () => remove(slot));
     return slot;
   };
@@ -113,15 +146,12 @@ export function createHostEditProcessor(workerPath: string): {
           slot.worker.off('error', failed);
           slot.worker.off('exit', exited);
           if (terminate || closed) {
-            await slot.worker.terminate().catch(() => undefined);
-            remove(slot);
+            await stop(slot);
           } else {
             slot.active = false;
             slot.worker.unref();
-            slot.idleTimer = setTimeout(() => {
-              remove(slot);
-              void slot.worker.terminate();
-            }, 30_000);
+            slot.worker.channel?.unref();
+            slot.idleTimer = setTimeout(() => void stop(slot), 30_000);
             slot.idleTimer.unref();
           }
           active--;
@@ -175,7 +205,7 @@ export function createHostEditProcessor(workerPath: string): {
           return;
         }
         try {
-          slot.worker.postMessage(job);
+          slot.worker.send(job);
         } catch {
           failed();
         }
@@ -183,13 +213,8 @@ export function createHostEditProcessor(workerPath: string): {
     },
     async close(): Promise<void> {
       closed = true;
-      await Promise.all(
-        [...slots].map(async (slot) => {
-          clearTimeout(slot.idleTimer);
-          await slot.worker.terminate();
-          remove(slot);
-        }),
-      );
+      process.off('exit', killAll);
+      await Promise.all(Array.from(slots, stop));
     },
   };
 }
