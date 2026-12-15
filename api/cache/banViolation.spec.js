@@ -5,6 +5,7 @@ const { keyvMongo } = require('@librechat/api');
 const { deleteAllUserSessions } = require('~/models');
 const getLogStores = require('./getLogStores');
 const banViolation = require('./banViolation');
+const checkBan = require('~/server/middleware/checkBan');
 
 // Mock deleteAllUserSessions since we're testing ban logic, not session deletion
 jest.mock('~/models', () => ({
@@ -135,6 +136,21 @@ describe('banViolation', () => {
     } finally {
       get.mockRestore();
       remove.mockRestore();
+    }
+  });
+
+  it('fails closed when the authoritative Mongo ban read rejects', async () => {
+    const err = new Error('database unavailable');
+    const get = jest.spyOn(keyvMongo, 'get').mockImplementation(async (key) => {
+      if (key.includes('ban-cache-v2')) return undefined;
+      throw err;
+    });
+    const next = jest.fn();
+    try {
+      await checkBan({ ...req, user: { id: errorMessage.user_id } }, res, next);
+      expect(next).toHaveBeenCalledWith(err);
+    } finally {
+      get.mockRestore();
     }
   });
 

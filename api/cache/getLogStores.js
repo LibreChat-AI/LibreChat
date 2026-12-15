@@ -3,6 +3,7 @@ const { logger } = require('@librechat/data-schemas');
 const { Time, CacheKeys, ViolationTypes } = require('librechat-data-provider');
 const {
   logFile,
+  BanLogStore,
   keyvMongo,
   cacheConfig,
   sessionCache,
@@ -26,18 +27,6 @@ const disabledCache = {
   delete: async () => undefined,
   clear: async () => undefined,
 };
-
-class BanLogStore extends Keyv {
-  async delete(key) {
-    try {
-      return await super.delete(key);
-    } catch {
-      // Keyv also deletes expired values from get(). Cleanup is best effort.
-      logger.warn('[BAN] Failed to remove an expired ban record');
-      return false;
-    }
-  }
-}
 
 const roleCacheBase = standardCache(CacheKeys.ROLES);
 const namespaces = {

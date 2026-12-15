@@ -1,3 +1,18 @@
+import { Keyv } from 'keyv';
+import { logger } from '@librechat/data-schemas';
+
+export class BanLogStore extends Keyv {
+  override async delete(key: string | string[]): Promise<boolean> {
+    try {
+      return await super.delete(key);
+    } catch {
+      // Keyv also deletes expired values from get(). Cleanup is best effort.
+      logger.warn('[BAN] Failed to remove an expired ban record');
+      return false;
+    }
+  }
+}
+
 /** Missing records have no ban. Malformed stored expirations fail closed. */
 export function getBanDeadline(record: unknown): number | undefined {
   if (record == null) return undefined;
@@ -10,16 +25,12 @@ export function isActiveBan(record: unknown, now: number = Date.now()): boolean 
   return (getBanDeadline(record) ?? 0) > now;
 }
 
-export function enforcesStoredBans(enabled: boolean, duration?: number): boolean {
-  return enabled && (duration == null || duration > 0);
-}
-
 export async function checkStoredAccountBan(
   id: string,
-  store: { opts?: { ttl?: number }; get: (id: string) => Promise<unknown> },
+  store: { get: (id: string) => Promise<unknown> },
   enabled: boolean,
 ): Promise<boolean> {
-  return enforcesStoredBans(enabled, store.opts?.ttl) && isActiveBan(await store.get(id));
+  return enabled && isActiveBan(await store.get(id));
 }
 
 export type BanSubject = {
