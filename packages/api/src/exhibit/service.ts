@@ -311,7 +311,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     const { user, config } = caller;
     const { title, description, files } = input;
     const origin = call?.origin ?? BY_PERSON;
-    assertArtifactAllowed(config.filters, { names: [title, origin.reason], description, files });
+    const texts = [description, origin.reason];
+    assertArtifactAllowed(config.filters, { names: [title], texts, files });
     const isFull = (await db.countArtifacts(user.id)) >= settingsOf(caller).maxPerUser;
     /** The artifact this call made before is already counted. */
     if (isFull && !(call?.key && (await db.hasCreatedArtifact(user.id, call.key)))) {
@@ -332,9 +333,12 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     try {
       await grantOwnership(user.id, artifact._id.toString());
     } catch (error) {
-      await discard(artifact.artifactId).catch((cleanupError) =>
-        logger.error('[exhibit] Unowned artifact left', getSafeErrorMetadata(cleanupError)),
-      );
+      /** With a key, a repeat may already have finished the job and given the artifact out. */
+      if (call?.key === undefined) {
+        await discard(artifact.artifactId).catch((cleanupError) =>
+          logger.error('[exhibit] Unowned artifact left', getSafeErrorMetadata(cleanupError)),
+        );
+      }
       throw error;
     }
     return { ok: true, value: toDetail(created.value, OWNER_BITS) };
@@ -371,7 +375,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       return opened;
     }
     const { title, description } = input;
-    assertArtifactAllowed(caller.config.filters, { names: [title], description });
+    assertArtifactAllowed(caller.config.filters, { names: [title], texts: [description] });
     const { permissions } = opened.value;
     const updated = await db.updateArtifact({ ...input, artifactId: id });
     return updated.ok
@@ -415,8 +419,8 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     }
     const { title, label: newLabel, files } = input;
     const origin = call?.origin ?? BY_PERSON;
-    const names = [title, newLabel, origin.reason];
-    assertArtifactAllowed(caller.config.filters, { names, files });
+    const names = [title, newLabel];
+    assertArtifactAllowed(caller.config.filters, { names, texts: [origin.reason], files });
     const { permissions } = opened.value;
     const published = await db.publishArtifact(
       { ...input, artifactId: id, user: caller.user.id, origin, callKey: call?.key },

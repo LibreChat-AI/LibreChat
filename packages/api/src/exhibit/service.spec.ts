@@ -709,13 +709,41 @@ describe('calls of a model', () => {
     expect(rows.map((row) => row.origin)).toEqual([origin, { by: 'person' }]);
   });
 
-  it('applies the content rules to the reason', async () => {
-    filters = {
-      files: { pii: { customPatterns: [{ id: 'key', label: 'test key', regex: 'zebra-[0-9]+' }] } },
-    };
+  it('reads the reason as content, also where the rules leave out names', async () => {
+    const author = caller();
+    const { artifact } = await value(service.create(author, input));
+    const customPatterns = [{ id: 'key', label: 'test key', regex: 'zebra-[0-9]+' }];
     const call = { origin: { ...origin, reason: 'For zebra-4711' } };
-    await expect(service.create(caller(), input, call)).rejects.toThrow(ContentFilterError);
-    expect(await stored()).toBe(0);
+    for (const field of ['content', 'extracted_text'] as const) {
+      filters = { files: { pii: { customPatterns, fields: [field] } } };
+      const filtered = caller(author.user.id);
+      await expect(service.create(filtered, input, call)).rejects.toThrow(ContentFilterError);
+      await expect(
+        service.publish(filtered, artifact.artifactId, { baseVersion: 1, files: [] }, call),
+      ).rejects.toThrow(ContentFilterError);
+    }
+    expect(await mongoose.models.ArtifactVersion.countDocuments()).toBe(1);
+  });
+
+  it('keeps the artifact a repeat has finished when the first attempt fails after it', async () => {
+    const author = caller();
+    const call = { key: 'call', origin };
+    let failFirst: (error: Error) => void = () => undefined;
+    const waiting = new Promise<void>((started) => {
+      grantPermission.mockImplementationOnce(() => {
+        started();
+        return new Promise((_resolve, reject) => {
+          failFirst = reject;
+        });
+      });
+    });
+    const first = service.create(author, input, call);
+    await waiting;
+    const repeated = await value(service.create(author, input, call));
+    failFirst(new Error('down'));
+    await expect(first).rejects.toThrow('down');
+    const opened = await value(service.open(author, repeated.artifact.artifactId, 'edit'));
+    expect(`${(await opened.read(['index.html'])).get('index.html')}`).toBe('one');
   });
 
   it('returns what a repeated create made, even at the limit', async () => {

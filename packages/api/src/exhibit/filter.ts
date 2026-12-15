@@ -14,7 +14,8 @@ import { isBinaryBuffer } from '~/skills/binary';
 export interface ScreenedInput {
   /** Titles and labels. */
   names?: (string | null | undefined)[];
-  description?: string;
+  /** Descriptions and reasons. */
+  texts?: (string | null | undefined)[];
   files?: ArtifactFileInput[];
 }
 
@@ -25,7 +26,7 @@ export interface ScreenedInput {
  */
 export function assertArtifactAllowed(
   filters: FiltersConfig | undefined,
-  { names = [], description, files = [] }: ScreenedInput,
+  { names = [], texts = [], files = [] }: ScreenedInput,
 ): void {
   if (!hasActiveFilePolicy(filters)) {
     return;
@@ -36,8 +37,10 @@ export function assertArtifactAllowed(
       fragments.push(...extractFileContent({ name }));
     }
   }
-  if (description) {
-    fragments.push(...extractFileContent({ content: description, text: description }));
+  for (const text of texts) {
+    if (text) {
+      fragments.push(...extractFileContent({ content: text, text }));
+    }
   }
   for (const { path, content } of files) {
     const field = getBlockedUninspectableFileField(filters, ['content', 'extracted_text']);
