@@ -224,6 +224,9 @@ export function createIntegrationService({
       return fail('reconnect');
     }
     if (record.clientId !== gh.clientId) return fail('reconnect');
+    /** The pull request flow disconnected or signed in again since: that record is no connection. */
+    const shared = credential.type === PULL_REQUEST_OAUTH_TYPE;
+    if (shared && record.generation !== (await legacyGeneration(userId))) return fail('reconnect');
     if (pullRequestGrants.isRefused(record)) {
       await mark(userId, account, 'expired', 'invalid_grant');
       return fail('expired');
@@ -261,13 +264,16 @@ export function createIntegrationService({
       if (error instanceof GrantRejectedError) {
         const { clientId, lineage, generation } = grant;
         const refused = { refused: true as const, clientId, lineage };
-        await write(
+        const ended = await write(
           userId,
           id,
           generation != null ? { ...refused, generation } : refused,
           gh,
           claimed,
         );
+        /** A sign-in that replaced the claimed grant meanwhile stands: answer from it instead. */
+        if (ended == null)
+          return attempt < 2 ? resolve(userId, id, gh, attempt + 1) : fail('pending');
         await mark(userId, account, 'expired', 'invalid_grant');
         return fail('expired');
       }
@@ -624,7 +630,8 @@ export function createIntegrationService({
       const held = await accounts.credential(userId, id);
       if (held == null) return null;
       const { account, credential } = held;
-      const row = await accounts.readToken(userId, id, new Date(now())).catch(() => null);
+      /** A failed read propagates: removing the account without its grant would orphan it. */
+      const row = await accounts.readToken(userId, id, new Date(now()));
       let record: Stored | null = null;
       try {
         record = row != null ? pullRequestGrants.parse(row.token) : null;
