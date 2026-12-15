@@ -134,7 +134,7 @@ export interface ListingInstallMethods {
   /** Marks the listing's install count as owed a recount; written before a row enters or leaves the counted states. */
   markInstallsDirty: (listingId: Id) => Promise<void>;
   /** System work: recounts up to `limit` marked listings, oldest first; see `recountDirtyInstalls`. */
-  recountDirtyInstalls: (limit: number) => Promise<number>;
+  recountDirtyInstalls: (limit: number, before?: Date) => Promise<number>;
   /**
    * Sets one skill override unless it would add an entry past `limit`; returns whether it was written.
    * Overrides of skills that no longer exist do not count: at the limit they are pruned first.
@@ -186,11 +186,7 @@ export interface ListingInstallMethods {
     key: string;
   }) => Promise<'created' | 'joined' | null>;
   /** Releases the skills the agent copies `agentIds` keep switched on; see `releaseSkillActivations`. */
-  releaseSkillActivations: (
-    userId: Id,
-    agentIds: string[],
-    skillIds?: string[],
-  ) => Promise<boolean>;
+  releaseSkillActivations: (userId: Id, agentIds: string[], except?: string[]) => Promise<boolean>;
   /**
    * Records, before the copy is written, the version an update is applying, so an interruption is
    * visible and resumable. Applies only while the row is live; returns whether it was written.
@@ -724,7 +720,7 @@ export function createListingInstallMethods(
     deleteUserInstalls,
     recountListingInstalls: (listingId) => recountInstalls(mongoose, listingId),
     markInstallsDirty: (listingId) => markInstallsDirty(mongoose, [listingId]),
-    recountDirtyInstalls: (limit) => recountDirtyInstalls(mongoose, limit),
+    recountDirtyInstalls: (limit, before) => recountDirtyInstalls(mongoose, limit, before),
     setSkillState,
     unsetSkillState,
     listInstallsAfter,
@@ -736,8 +732,8 @@ export function createListingInstallMethods(
     claimStaleUpdate,
     releaseInstallAttempt,
     claimSkillActivation,
-    releaseSkillActivations: (userId, agentIds, skillIds) =>
-      releaseSkillActivations(mongoose, userId, agentIds, skillIds),
+    releaseSkillActivations: (userId, agentIds, except) =>
+      releaseSkillActivations(mongoose, userId, agentIds, except),
     touchInstall,
     listExhaustedInstalls,
   };

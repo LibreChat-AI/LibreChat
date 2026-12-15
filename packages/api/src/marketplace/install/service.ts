@@ -670,8 +670,23 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
 
   const service: InstallService = {
     settle,
-    resume: (base, row, version, held) =>
-      applyUpdate(base, deps.installers.get(base.kind) as MarketplaceInstaller, row, version, held),
+    async resume(base, row, version, held) {
+      const installer = deps.installers.get(base.kind) as MarketplaceInstaller;
+      /** The same rule as a user's update: a copy the user can no longer edit is left as it is. */
+      if (
+        !installer.sharedTarget &&
+        !(await deps.checkPermission({
+          userId: base.user.id,
+          role: base.req.user?.role,
+          resourceType: row.targetType,
+          resourceId: row.targetId,
+          requiredPermission: PermissionBits.EDIT,
+        }))
+      ) {
+        return { ok: false, code: ListingErrorCodes.FORBIDDEN };
+      }
+      return applyUpdate(base, installer, row, version, held);
+    },
 
     async install(caller, listingId, key, reviewed, dependencies) {
       const found = await db.getInstallableListing(listingId, {

@@ -286,7 +286,9 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
   async function runOnce(): Promise<number> {
     let handled = 0;
     /** Install counts marked by request-path transitions are settled here, a bounded page per sweep. */
-    await runAsSystem(() => deps.db.recountDirtyInstalls(recountBatch)).catch((error) =>
+    /** A marker younger than the install lock may belong to a transition whose row write is still to come. */
+    const settled = new Date(Date.now() - (deps.lockMs ?? getMarketplaceConfig().install.lockMs));
+    await runAsSystem(() => deps.db.recountDirtyInstalls(recountBatch, settled)).catch((error) =>
       logger.warn('[marketplace] install recount failed', getSafeErrorMetadata(error)),
     );
     const exhausted = await runAsSystem(() =>

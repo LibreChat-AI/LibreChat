@@ -164,8 +164,8 @@ export interface AgentInstallDeps {
   releaseSkillActivations: (
     userId: string,
     agentIds: string[],
-    /** Only these skills: an update releases the ones its new version no longer binds. */
-    skillIds?: string[],
+    /** Skills the copy keeps; everything else it holds is released. */
+    except?: string[],
   ) => Promise<boolean>;
   /** The deployment skill ids, which have no Skill document. */
   getDeploymentSkillIds: () => Array<{ toString(): string }>;
@@ -273,14 +273,13 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
   };
   const isDeployment = (id: string): boolean =>
     deps.getDeploymentSkillIds().some((deployed) => deployed.toString() === id);
-  /** Lets go of the skills an updated copy no longer binds; a failure leaves them for the next update. */
-  async function releaseDropped(context: InstallContext, skillIds: string[]): Promise<void> {
+  /**
+   * Lets go of every activation the copy holds outside `kept`. Derived from what it owns, not from
+   * what changed this time, so one that failed before is released by the next update.
+   */
+  async function releaseOutside(context: InstallContext, kept: string[]): Promise<void> {
     assertHeld(context);
-    const changed = await deps.releaseSkillActivations(
-      context.user.id,
-      [context.targetId],
-      skillIds,
-    );
+    const changed = await deps.releaseSkillActivations(context.user.id, [context.targetId], kept);
     if (changed) {
       await deps.invalidateUserDoc(context.user.id);
     }
@@ -770,6 +769,8 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       const resolved = await resolve(context);
       /** A dependency moved past what the user reviewed: they review again rather than get another version. */
       if (resolved.changed) {
+        /** Claims this refused update made go back; the copy keeps what it already binds. */
+        await releaseOutside(context, copy.skills ?? []);
         return { ok: false, code: ListingErrorCodes.VERSION_CHANGED };
       }
       /**
@@ -779,11 +780,10 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       const bound = new Set(copy.skills ?? []);
       const bind = resolved.skills.filter((id) => !bound.has(id));
       const retained = { ...resolved, skills: resolved.skills.filter((id) => bound.has(id)) };
-      /** Skills the copy bound that the new version does not: their activation goes with them. */
-      const dropped = [...bound].filter((id) => !resolved.skills.includes(id));
       const outcome = await refresh(context, copy, added, retained, false, waiting, matched, open);
-      if (outcome.ok && dropped.length > 0) {
-        await releaseDropped(context, dropped);
+      /** Skills the new version no longer binds lose this copy's activation. */
+      if (outcome.ok) {
+        await releaseOutside(context, resolved.skills);
       }
       if (!outcome.ok || bind.length === 0) {
         return outcome;

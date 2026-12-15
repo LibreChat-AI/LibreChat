@@ -921,6 +921,9 @@ describe('marketplace install', () => {
     const id = await seedListing('prompt', 'summarize', promptPayload);
     await post(`/listings/${id}/install`, { idempotencyKey: 'k-count' }).expect(200);
     expect(await storedInstalls(id)).toBe(0);
+    /** A sweep leaves a marker younger than its cutoff: the transition that set it may still be landing. */
+    await runAsSystem(() => methods.recountDirtyInstalls(100, new Date(Date.now() - 60_000)));
+    expect(await storedInstalls(id)).toBe(0);
     expect(await installsOf(id)).toBe(1);
 
     await request(app()).delete(`/api/marketplace/listings/${id}/install`).send({}).expect(200);
@@ -1584,27 +1587,34 @@ describe('marketplace install', () => {
     const half = await request(app()).get(`/api/marketplace/listings/${id}/install`);
     expect(half.body).toMatchObject({ version: 1, updateIncomplete: true, updateAvailable: true });
 
-    await runAsSystem(() =>
-      mongoose.models.Install.updateOne(
-        { listingId: id },
-        { $set: { updatedAt: new Date(Date.now() - 3_600_000) } },
-        { timestamps: false },
-      ),
-    );
-    await createInstallRepair({
-      db: methods,
-      installers: installers(),
-      lock,
-      checkPermission: async () => true,
-      getRoleByName: methods.getRoleByName,
-      buildRequest: async () =>
-        ({
-          user: { id: VIEWER.toString(), role: 'MARKET', tenantId: TENANT },
-          config: { config: { marketplace: { enabled: true } } },
-        }) as never,
-      isBanned: async () => false,
-      canInstall: async () => true,
-    }).runOnce();
+    const repairAs = async (editable: boolean) => {
+      await runAsSystem(() =>
+        mongoose.models.Install.updateOne(
+          { listingId: id },
+          { $set: { updatedAt: new Date(Date.now() - 3_600_000) } },
+          { timestamps: false },
+        ),
+      );
+      await createInstallRepair({
+        db: methods,
+        installers: installers(),
+        lock,
+        checkPermission: async () => editable,
+        getRoleByName: methods.getRoleByName,
+        buildRequest: async () =>
+          ({
+            user: { id: VIEWER.toString(), role: 'MARKET', tenantId: TENANT },
+            config: { config: { marketplace: { enabled: true } } },
+          }) as never,
+        isBanned: async () => false,
+        canInstall: async () => true,
+      }).runOnce();
+    };
+    /** A copy the user can no longer edit is not touched by the resume. */
+    await repairAs(false);
+    expect(await paths()).toEqual(['mine.md', 'references/guide.md']);
+
+    await repairAs(true);
 
     expect(await paths()).toEqual(['references/extra.md', 'references/guide.md']);
     expect((await mongoose.models.Skill.findById(skillId).lean<{ body: string }>())?.body).toBe(
@@ -3514,6 +3524,39 @@ describe('marketplace agent install', () => {
     }
   });
 
+  it('drops the skill claims of an update refused because a dependency moved on', async () => {
+    const shared = await seedSkill('shared-skill');
+    const moved = await seedSkill('moved-skill');
+    const agent = (skills: string[]) => ({
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+      skills: skills.map((listingId) => ({ listingId, minVersion: 1 })),
+    });
+    /** Another agent already holds the shared skill on. */
+    const holder = await seedListing('agent', 'holder', agent([shared]), {
+      requires: [{ listingId: shared, minVersion: 1 }],
+    });
+    await post(`/listings/${holder}/install`, { idempotencyKey: 'k-holder' }).expect(200);
+    const id = await seedListing('agent', 'helper', agent([]));
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-helper' });
+    const reviewed = await mongoose.models.Listing.findById(moved).lean<{
+      latestVersionId: Types.ObjectId;
+    }>();
+    await nextVersion(id, agent([shared, moved]));
+    await nextVersion(moved, skillPayload);
+
+    const refused = await post(`/listings/${id}/install/update`, {
+      dependencies: { [moved]: reviewed!.latestVersionId.toString() },
+    });
+
+    expect(refused.body).toMatchObject({ code: ListingErrorCodes.VERSION_CHANGED });
+    const row = await mongoose.models.Install.findOne({ listingId: shared }).lean<{
+      activatedBy?: string[];
+    }>();
+    expect(row?.activatedBy).not.toContain(installed.body.targetId);
+  });
+
   it('an update unbinds the skills of a dependency the new version drops', async () => {
     const skill = await seedSkill();
     const base = {
@@ -3546,6 +3589,12 @@ describe('marketplace agent install', () => {
       { latestVersionId: version._id, latestVersion: 2 },
     );
 
+    /** The first release fails after the copy dropped the skill; the retried update still lets it go. */
+    const release = jest
+      .spyOn(methods, 'releaseSkillActivations')
+      .mockRejectedValueOnce(new Error('release failed'));
+    await post(`/listings/${id}/install/update`).expect(500);
+    release.mockRestore();
     await post(`/listings/${id}/install/update`).expect(200);
 
     const after = await mongoose.models.Agent.findById(installed.body.targetId).lean<{

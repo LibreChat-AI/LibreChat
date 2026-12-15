@@ -1,5 +1,4 @@
 import { renderHook } from '@testing-library/react';
-import { PermissionTypes } from 'librechat-data-provider';
 import useShowMarketplace from '../useShowMarketplace';
 
 let mockV2 = false;
@@ -12,8 +11,7 @@ jest.mock('~/hooks', () => {
   return {
     AuthContext: createContext({ isAuthenticated: true, user: { role: 'PROMPTS_ONLY' } }),
     /** A role with marketplace access and no agent access. */
-    useHasAccess: ({ permissionType }: { permissionType: string }) =>
-      permissionType !== PermissionTypes.AGENTS,
+    useHasAccess: ({ permissionType }: { permissionType: string }) => permissionType !== 'AGENTS',
   };
 });
 

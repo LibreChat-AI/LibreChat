@@ -95,9 +95,18 @@ export async function markInstallsDirty(
 export async function recountDirtyInstalls(
   mongoose: typeof import('mongoose'),
   limit: number,
+  /**
+   * Only markers set before this. A transition marks its listing and then writes its row within
+   * the install lock, so leaving markers younger than the lock keeps a recount from counting the
+   * old state and clearing the marker before that row write lands.
+   */
+  before?: Date,
 ): Promise<number> {
   const Listing = mongoose.models.Listing as Model<IListing>;
-  const dirty = await Listing.find({ installsDirtyAt: { $exists: true } }, { installsDirtyAt: 1 })
+  const dirty = await Listing.find(
+    { installsDirtyAt: before ? { $lt: before } : { $exists: true } },
+    { installsDirtyAt: 1 },
+  )
     .sort({ installsDirtyAt: 1 })
     .limit(limit)
     .read('primary')
@@ -166,19 +175,22 @@ export async function releaseSkillActivations(
   mongoose: typeof import('mongoose'),
   userId: Id,
   agentIds: string[],
-  /** Only these skills, for a copy that keeps the rest: an update that dropped some. */
-  skillIds?: string[],
+  /**
+   * Skills the copies keep: everything else they hold is released. An update passes its new skill
+   * set, so a release that failed before is retried by the next one whatever the copy binds now.
+   */
+  except?: string[],
 ): Promise<boolean> {
-  if (agentIds.length === 0 || skillIds?.length === 0) {
+  if (agentIds.length === 0) {
     return false;
   }
-  const skills = skillIds?.map(toId).filter((id): id is Types.ObjectId => id !== null);
+  const kept = except?.map(toId).filter((id): id is Types.ObjectId => id !== null);
   const Install = mongoose.models.Install as Model<IInstall>;
   const Agent = mongoose.models.Agent as Model<{ author: Types.ObjectId; skills?: string[] }>;
   const User = mongoose.models.User as Model<{ skillStates?: Record<string, boolean> }>;
   const owners = new Set(agentIds);
   const rows = await Install.find(
-    { userId, activatedBy: { $in: agentIds }, ...(skills && { targetId: { $in: skills } }) },
+    { userId, activatedBy: { $in: agentIds }, ...(kept && { targetId: { $nin: kept } }) },
     { targetId: 1, activatedBy: 1 },
   )
     .read('primary')
