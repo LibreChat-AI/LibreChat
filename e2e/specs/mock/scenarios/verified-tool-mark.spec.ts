@@ -181,9 +181,7 @@ test.describe('native tool verified mark', () => {
     const dialog = await openToolLibrary(page);
     await dialog.getByRole('textbox', { name: 'Search tools…' }).fill(MCP_SERVER_NAME);
 
-    const serverCard = dialog
-      .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) })
-      .first();
+    const serverCard = dialog.getByRole('listitem').filter({ hasText: MCP_SERVER_TITLE }).first();
     await expect(serverCard).toBeVisible();
     await expect(serverCard.locator('svg[aria-label="Native"]')).toHaveCount(0);
   });
