@@ -74,7 +74,7 @@ type PersistedState = {
   conversationId: string;
   label: string;
   retryLabel: string;
-  messageFingerprint: string;
+  messages: unknown;
   uiFingerprint: string;
 };
 type SharePayload = {
@@ -146,10 +146,30 @@ function fingerprintUI(messages: StoredMessage[]) {
     .digest('hex');
 }
 
-function fingerprintMessages(messages: StoredMessage[]) {
-  return createHash('sha256')
-    .update(JSON.stringify(canonicalize(messages)))
-    .digest('hex');
+/** The history once its last answer is saved as finished and holds `text`. The text is on screen
+ *  while it streams, before that final save, so a single read can catch an earlier version. */
+async function getFinishedMessages(
+  page: Page,
+  token: string,
+  conversationId: string,
+  text: string,
+): Promise<StoredMessage[]> {
+  let messages: StoredMessage[] = [];
+  await expect
+    .poll(
+      async () => {
+        messages = await getMessages(page, token, conversationId);
+        const last = messages.at(-1);
+        return (
+          last?.isCreatedByUser === false &&
+          last.unfinished === false &&
+          JSON.stringify(last).includes(text)
+        );
+      },
+      { timeout: 30_000, message: `the answer "${text}" should be saved as finished` },
+    )
+    .toBe(true);
+  return messages;
 }
 
 function writeState(state: PersistedState) {
@@ -772,7 +792,12 @@ test.describe('MCP Apps full integration', () => {
     const conversationPath = new URL(page.url()).pathname;
     const conversationId = conversationPath.split('/').pop();
     expect(conversationId).toMatch(/^[0-9a-fA-F-]{36}$/);
-    const persistedMessages = await getMessages(page, token, conversationId!);
+    const persistedMessages = await getFinishedMessages(
+      page,
+      token,
+      conversationId!,
+      'E2E legacy action complete',
+    );
     const persistedResources = uiResources(persistedMessages);
     expect(persistedResources.map((resource) => resource.uri).sort()).toEqual([
       'ui://e2e/app.html',
@@ -789,7 +814,7 @@ test.describe('MCP Apps full integration', () => {
       conversationId: conversationId!,
       label,
       retryLabel,
-      messageFingerprint: fingerprintMessages(persistedMessages),
+      messages: canonicalize(persistedMessages),
       uiFingerprint: fingerprintUI(persistedMessages),
     });
 
@@ -1044,7 +1069,7 @@ test.describe('MCP Apps full integration', () => {
 
     const token = await getAccessToken(page);
     const persistedMessages = await getMessages(page, token, state.conversationId);
-    expect(fingerprintMessages(persistedMessages)).toBe(state.messageFingerprint);
+    expect(canonicalize(persistedMessages)).toEqual(state.messages);
     expect(fingerprintUI(persistedMessages)).toBe(state.uiFingerprint);
     const persistedText = JSON.stringify(persistedMessages);
     expect(persistedText).toContain(`E2E MCP App result: ${state.label}`);
