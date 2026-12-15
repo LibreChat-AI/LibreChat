@@ -77,7 +77,7 @@ describe('AgentMarketplaceButton', () => {
       </MemoryRouter>,
     );
     const entry = screen.getByTestId('nav-agents-marketplace-button');
-    expect(entry).toHaveAttribute('aria-pressed', 'true');
+    expect(entry).toHaveAttribute('aria-current', 'page');
     fireEvent.click(entry);
     expect(path).toBe('/workspace/marketplace');
   });

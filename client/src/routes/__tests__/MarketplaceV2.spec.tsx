@@ -5,12 +5,22 @@ import { Route, Routes, MemoryRouter } from 'react-router-dom';
 import MarketplaceRoute from '../MarketplaceV2';
 
 const mockStartup = jest.fn();
+let mockRoles: Record<string, object> = { USER: {} };
+const mockRole = { isError: false, isFetching: false, refetch: jest.fn() };
 
-jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => mockStartup() }));
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => mockStartup(),
+  useGetRole: () => mockRole,
+}));
 jest.mock('~/hooks', () => ({ useHasAccess: () => true, useLocalize: () => (key: string) => key }));
 jest.mock('~/hooks/AuthContext', () => ({
-  useAuthContext: () => ({ user: { role: 'USER' }, roles: { USER: {} } }),
+  useAuthContext: () => ({ user: { role: 'USER' }, roles: mockRoles }),
 }));
+jest.mock('~/components/Marketplace/Retry', () => ({ onClick }: { onClick: () => void }) => (
+  <button type="button" onClick={onClick}>
+    {'retry'}
+  </button>
+));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => () => false);
 jest.mock('~/components/SidePanel', () => ({
   SidePanelGroup: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -46,6 +56,30 @@ const renderAt = (path: string) =>
   );
 
 describe('Marketplace route', () => {
+  describe('when the role fails to load', () => {
+    beforeEach(() => {
+      mockRoles = {};
+      mockRole.isError = true;
+    });
+    afterEach(() => {
+      mockRoles = { USER: {} };
+      mockRole.isError = false;
+    });
+
+    it('renders v1 without waiting for the role when the flag is off', () => {
+      mockStartup.mockReturnValue({ data: { marketplaceV2: false }, isLoading: false });
+      renderAt('/workspace/marketplace');
+      expect(screen.getByText('v1 page')).toBeInTheDocument();
+    });
+
+    it('offers a retry instead of loading forever when the flag is on', () => {
+      mockStartup.mockReturnValue({ data: { marketplaceV2: true }, isLoading: false });
+      renderAt('/workspace/marketplace');
+      screen.getByRole('button', { name: 'retry' }).click();
+      expect(mockRole.refetch).toHaveBeenCalled();
+    });
+  });
+
   describe('with the flag on', () => {
     beforeEach(() =>
       mockStartup.mockReturnValue({ data: { marketplaceV2: true }, isLoading: false }),

@@ -2,8 +2,14 @@ import { useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { Search, Sparkles, LayoutGrid, ClipboardCheck } from 'lucide-react';
-import { QueryKeys, LISTING_KINDS, LISTING_SORTS } from 'librechat-data-provider';
 import { Radio, Button, Skeleton, EmptyState, InfoHoverCard } from '@librechat/client';
+import {
+  QueryKeys,
+  Permissions,
+  LISTING_KINDS,
+  LISTING_SORTS,
+  PermissionTypes,
+} from 'librechat-data-provider';
 import type { ListingKind, ListingSort } from 'librechat-data-provider';
 import type React from 'react';
 import type { TranslationKeys } from '~/hooks';
@@ -15,10 +21,10 @@ import {
 } from '~/data-provider';
 import MarketplaceAdminSettings from '~/components/Agents/MarketplaceAdminSettings';
 import { MARKETPLACE_REVIEW_PATH } from '~/components/Workspace/paths';
+import { useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { DEFAULT_APP_TITLE } from '~/utils/documentTitle';
-import { useDocumentTitle, useLocalize } from '~/hooks';
 import SearchBar from '~/components/Agents/SearchBar';
 import AgentGrid from '~/components/Agents/AgentGrid';
 import PageError, { usePageRetry } from './PageError';
@@ -53,6 +59,10 @@ export default function Marketplace() {
   const [seen, setSeen] = useState<string[]>([]);
   const scroller = useRef<HTMLDivElement>(null);
   const { data: config } = useGetStartupConfig();
+  const agents = useHasAccess({
+    permissionType: PermissionTypes.AGENTS,
+    permission: Permissions.USE,
+  });
   const { search } = useLocation();
   const small = useDrawerViewport();
   /** Carried to a listing, so its Back returns to this exact search. */
@@ -89,16 +99,19 @@ export default function Marketplace() {
     () => (filtered ? [] : (promoted.data?.items.slice(0, 3) ?? [])),
     [filtered, promoted.data],
   );
+  /** Rows kept from the previous filters belong to another scope (Mine shows only the caller's), so they are not shown. */
+  const data = list.isPreviousData ? undefined : list.data;
   const items = useMemo(() => {
     const all = [
       ...new Map(
-        (list.data?.pages.flatMap((page) => page.items) ?? []).map((item) => [item.id, item]),
+        (data?.pages.flatMap((page) => page.items) ?? []).map((item) => [item.id, item]),
       ).values(),
     ];
     const railed = new Set(rail.map((item) => item.id));
     return railed.size === 0 ? all : all.filter((item) => !railed.has(item.id));
-  }, [list.data, rail]);
-  const truncated = list.data?.pages.some((page) => page.truncated) === true;
+  }, [data, rail]);
+  const truncated = data?.pages.some((page) => page.truncated) === true;
+  const loading = list.isLoading || list.isPreviousData;
 
   /* Categories are not their own endpoint: the filter offers every one a page has shown. */
   const categories = useMemo(() => {
@@ -142,7 +155,7 @@ export default function Marketplace() {
   };
 
   let results: React.ReactNode;
-  if (list.isError && (!list.data || items.length === 0)) {
+  if (list.isError && (!data || items.length === 0)) {
     results = (
       <PageError
         message="com_marketplace_error_load"
@@ -150,7 +163,7 @@ export default function Marketplace() {
         onRetry={() => list.refetch()}
       />
     );
-  } else if (list.isLoading) {
+  } else if (loading) {
     results = <Skeletons />;
   } else if (items.length === 0 && !list.hasNextPage) {
     results =
@@ -194,8 +207,8 @@ export default function Marketplace() {
   }
 
   const count = items.length + rail.length;
-  /** The v1 list has no shared-only filter, so it would contradict the selected control. */
-  const legacy = kind === 'agent' && !shared;
+  /** The v1 list has no shared-only filter, so it would contradict the selected control; it needs agent access. */
+  const legacy = kind === 'agent' && !shared && agents;
   const moderator = config?.marketplaceModerator === true;
   const heading = 'text-text-primary mb-2 flex items-center gap-1.5 text-sm font-semibold';
 
@@ -270,7 +283,7 @@ export default function Marketplace() {
               update={update}
             />
           </div>
-          {!list.isLoading && !(list.isError && !list.data) && count > 0 && (
+          {!loading && !(list.isError && !data) && count > 0 && (
             <div className="flex items-center gap-1.5">
               <p
                 /* The legacy agents list announces its own count under this id. */

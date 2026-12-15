@@ -3,6 +3,7 @@ import { Alert } from '@librechat/client';
 import { ListingCursorErrorCodes } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { useLocalize } from '~/hooks';
+import { errorCode } from './meta';
 import Retry from './Retry';
 
 /** A failed load, under the rows already loaded when there are any; Retry asks again. */
@@ -38,8 +39,7 @@ type Paged = {
 
 /** The server rejected the cursor itself: no retry of that page can succeed. */
 const rejected = (error: unknown): boolean =>
-  (error as { response?: { data?: { error?: unknown } } } | null)?.response?.data?.error ===
-  ListingCursorErrorCodes.ORDERING_MISMATCH;
+  errorCode(error) === ListingCursorErrorCodes.ORDERING_MISMATCH;
 
 /**
  * React Query 4 cannot tell a failed next page from a failed background refresh, so the page

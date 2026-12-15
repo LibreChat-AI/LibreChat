@@ -74,28 +74,13 @@ export default function AgentMarketplaceButton({
     className: cn('shrink-0', isRow ? 'w-full justify-start' : 'h-9 w-9'),
   } as const;
 
-  /** On a marketplace page the entry is the current destination, marked the way the rail marks
-   *  its sections (`aria-pressed`), which a link cannot carry; it still leads back to browse. */
-  const button = current ? (
-    <Button
-      {...shared}
-      type="button"
-      aria-pressed={true}
-      data-testid="nav-agents-marketplace-button"
-      aria-label={isRow ? undefined : label}
-      onClick={() => (guard ? guard(go) : go())}
-    >
-      {content}
-    </Button>
-  ) : (
-    /** Composed through the shared button so the focus ring, hover fill and theme
-     *  timing come from the primitive rather than being restated: a hand-rolled
-     *  version of this had no focus ring at all. `asChild` keeps it a router Link,
-     *  so modifier- and middle-clicks still open the marketplace in a new tab, and
-     *  those stay on the current page and so must not dismiss. */
+  /** A router Link on every page, so modifier- and middle-clicks still open a new tab; on a
+   *  marketplace page it is the current destination (`aria-current`) and leads back to browse. */
+  const button = (
     <Button asChild {...shared}>
       <Link
         to={MARKETPLACE_PATH}
+        aria-current={current ? 'page' : undefined}
         data-testid="nav-agents-marketplace-button"
         aria-label={isRow ? undefined : label}
         onClick={(event) => {
