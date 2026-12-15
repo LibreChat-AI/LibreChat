@@ -461,6 +461,9 @@ export function useAppBridge({
         const toolName = params.name;
         try {
           const actionSignal = AbortSignal.any([signal, viewAbort.signal]);
+          if (!(await transport.checkView(actionSignal)) || actionSignal.aborted) {
+            return { content: [], isError: true };
+          }
           const allowed = await requestActionRef.current(
             { kind: 'tool', serverName, toolName, argumentsText },
             actionSignal,
@@ -512,6 +515,9 @@ export function useAppBridge({
         }
         try {
           const actionSignal = AbortSignal.any([signal, viewAbort.signal]);
+          if (!(await transport.checkView(actionSignal)) || actionSignal.aborted) {
+            return { isError: true };
+          }
           const allowed = await requestActionRef.current(
             { kind: 'message', serverName, text },
             actionSignal,

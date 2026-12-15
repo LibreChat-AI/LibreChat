@@ -114,7 +114,7 @@
       }
 
       function challenge() {
-        if (!viewPort || (pendingChallenge && Date.now() - challengedAt < ATTEST_TTL_MS)) {
+        if (!viewPort || pendingChallenge) {
           return;
         }
         // Freeze the batch before sending its challenge. Requests arriving during the round trip
@@ -123,17 +123,21 @@
         challengedChecks = pendingChecks;
         pendingToParent = [];
         pendingChecks = [];
+        requestProof();
+      }
+
+      function requestProof() {
         challengedAt = Date.now();
         pendingChallenge = mintNonce();
         viewPort.postMessage({ method: CHALLENGE_METHOD, challenge: pendingChallenge });
       }
 
       function receiveProof(event) {
-        if (
-          !pendingChallenge ||
-          event.data !== pendingChallenge ||
-          Date.now() - challengedAt >= ATTEST_TTL_MS
-        ) {
+        if (!pendingChallenge || event.data !== pendingChallenge) {
+          return;
+        }
+        if (Date.now() - challengedAt >= ATTEST_TTL_MS) {
+          requestProof();
           return;
         }
         pendingChallenge = null;

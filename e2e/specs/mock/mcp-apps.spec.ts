@@ -806,19 +806,17 @@ test.describe('MCP Apps full integration', () => {
       (await readEvents(page)).filter((event) => event.method.startsWith('resources/read:show_')),
     ).toEqual([]);
 
-    // A delivered pagehide signal tears down the inner frame.
+    const target = page.locator('iframe[data-e2e-navigation-target]');
+    const tagTarget = () =>
+      outerFrame.evaluate((frame) => frame.setAttribute('data-e2e-navigation-target', ''));
+    await tagTarget();
+    // The View can disappear while the click is still being handled. Schedule it in the frame.
     await app.getByTestId('detach-view').evaluate<void, void, HTMLButtonElement>((button) => {
-      // The fixture click detaches its own frame. Do not await a browser input action in it.
       window.setTimeout(() => button.click(), 0);
     });
-    const navigatedFrame = page
-      .locator('iframe[title="MCP App: show_app"]')
-      .first()
-      .contentFrame()
-      .locator('iframe');
-    await expect(navigatedFrame).toHaveCount(0);
+    await expect(target).toBeHidden();
 
-    // Drop detach delivery at the outer boundary to test the independent load challenge.
+    // Suppress detach delivery to exercise the independent navigation fallback.
     await page.addInitScript(() => {
       if (location.pathname !== '/api/mcp/sandbox') return;
       let dropped = 0;
@@ -847,9 +845,12 @@ test.describe('MCP Apps full integration', () => {
           .evaluate(() => Reflect.get(window, '__mcpAppDroppedDetaches')),
       )
       .toBe(1);
-    await expect(navigatedFrame).toHaveCount(1);
-    await app.getByTestId('navigate-view').click();
-    await expect(navigatedFrame).toHaveCount(0);
+    await tagTarget();
+    await expect(target).toBeVisible();
+    await app.getByTestId('navigate-view').evaluate<void, void, HTMLButtonElement>((button) => {
+      window.setTimeout(() => button.click(), 0);
+    });
+    await expect(target).toBeHidden();
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
 
     const share = await createShare(page, conversationId!);
