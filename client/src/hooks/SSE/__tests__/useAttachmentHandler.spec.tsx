@@ -82,7 +82,8 @@ function setup() {
     { wrapper },
   );
   return {
-    handle: (data: TAttachment) => act(() => result.current({ data, submission })),
+    handle: (data: TAttachment, replayed?: boolean) =>
+      act(() => result.current({ data, submission, replayed })),
     get list(): TAttachment[] {
       return ref.current[messageId] ?? [];
     },
@@ -147,6 +148,20 @@ describe('useAttachmentHandler upsert-by-file_id', () => {
     ctx.handle(noFileId);
     expect(ctx.list).toHaveLength(2);
   });
+
+  it.each([Tools.ui_resources, Tools.file_search, Tools.memory])(
+    'keeps one %s result when a resumed stream sends it again',
+    (type) => {
+      const ctx = setup();
+      const result = (value: string) =>
+        ({ messageId, toolCallId: 'tc-1', type, [type]: { value } }) as unknown as TAttachment;
+      ctx.handle(result('a'));
+      ctx.handle(result('a'), true);
+      expect(ctx.list).toHaveLength(1);
+      ctx.handle(result('b'), true);
+      expect(ctx.list).toHaveLength(2);
+    },
+  );
 
   it('replaces a re-emitted web-search snapshot instead of stacking it', () => {
     /* The search helper rewrites and re-emits the WHOLE payload after every

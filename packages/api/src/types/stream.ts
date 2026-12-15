@@ -250,9 +250,11 @@ export interface SubscribeWithResumeResult {
   subscription: ResumeSubscription | null;
   resumeState: ResumeState | null;
   /**
-   * Events that arrived between the resume snapshot and the subscribe call.
-   * In-memory mode: drained from earlyEventBuffer (only place they exist).
-   * Redis mode: empty — chunks are persisted to the store and appear in aggregatedContent on next resume.
+   * Events the snapshot does not hold, in order: the attachments the run has already sent, then
+   * events that arrived between the resume snapshot and the subscribe call.
+   * In-memory mode: those are captured as they are emitted (only place they exist).
+   * Redis mode: only approval, steer and label changes — chunks are persisted to the store and
+   * appear in aggregatedContent.
    */
   pendingEvents: ServerSentEvent[];
 }
