@@ -128,6 +128,9 @@ export enum QueryKeys {
   skillNodeContent = 'skillNodeContent',
   /* Tool favorites (starred marketplace items) */
   toolFavorites = 'toolFavorites',
+  /* Artifact library */
+  publishedArtifacts = 'publishedArtifacts',
+  publishedArtifact = 'publishedArtifact',
   /* Per-user skill active/inactive overrides */
   skillStates = 'skillStates',
   /* General user favorites */
@@ -318,4 +321,6 @@ export enum MutationKeys {
   convoUnread = 'convoUnread',
   connectPullRequestAccount = 'connectPullRequestAccount',
   disconnectPullRequestAccount = 'disconnectPullRequestAccount',
+  publishArtifact = 'publishArtifact',
+  unpublishArtifact = 'unpublishArtifact',
 }

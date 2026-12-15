@@ -80,6 +80,10 @@ export enum PermissionTypes {
    * Type for Agent Event Subscriptions Permissions
    */
   AGENT_EVENTS = 'AGENT_EVENTS',
+  /**
+   * Type for Artifact Library Permissions
+   */
+  ARTIFACT_LIBRARY = 'ARTIFACT_LIBRARY',
 }
 
 /**
@@ -107,6 +111,7 @@ export const PERMISSION_TYPE_INTERFACE_FIELDS: Record<PermissionTypes, string> =
   [PermissionTypes.SCHEDULES]: 'schedules',
   [PermissionTypes.PROJECTS]: 'projects',
   [PermissionTypes.AGENT_EVENTS]: 'agentEvents',
+  [PermissionTypes.ARTIFACT_LIBRARY]: 'artifactLibrary',
 };
 
 /** Set of interface config field names that correspond to role permissions. */
@@ -322,6 +327,14 @@ export const sharedLinksPermissionsSchema = z.object({
 });
 export type TSharedLinksPermissions = z.infer<typeof sharedLinksPermissionsSchema>;
 
+/** Off until `interface.artifactLibrary` turns it on: `USE` finds and opens items, `CREATE`
+ * publishes them. */
+export const artifactLibraryPermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(false),
+  [Permissions.CREATE]: z.boolean().default(false),
+});
+export type TArtifactLibraryPermissions = z.infer<typeof artifactLibraryPermissionsSchema>;
+
 // Define a single permissions schema that holds all permission types.
 export const permissionsSchema = z.object({
   [PermissionTypes.PROMPTS]: promptPermissionsSchema,
@@ -343,4 +356,5 @@ export const permissionsSchema = z.object({
   [PermissionTypes.SCHEDULES]: schedulesPermissionsSchema,
   [PermissionTypes.PROJECTS]: projectsPermissionsSchema,
   [PermissionTypes.AGENT_EVENTS]: agentEventsPermissionsSchema,
+  [PermissionTypes.ARTIFACT_LIBRARY]: artifactLibraryPermissionsSchema,
 });

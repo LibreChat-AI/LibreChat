@@ -77,6 +77,15 @@ function hasExplicitConfig(
       return interfaceConfig?.remoteAgents !== undefined;
     case PermissionTypes.AGENT_EVENTS:
       return interfaceConfig?.agentEvents !== undefined;
+    case PermissionTypes.ARTIFACT_LIBRARY: {
+      // `true`/`false` sets both permissions; an object only when it names one, since
+      // `maxBytes` alone is a limit, not permission intent.
+      const library = interfaceConfig?.artifactLibrary;
+      if (typeof library === 'boolean') {
+        return true;
+      }
+      return library != null && (library.use !== undefined || library.create !== undefined);
+    }
     case PermissionTypes.SKILLS:
       return interfaceConfig?.skills !== undefined;
     case PermissionTypes.SHARED_LINKS:
@@ -853,6 +862,27 @@ export async function updateInterfacePermissions(
                 loadedInterface.agentEvents?.create,
                 defaultPerms[PermissionTypes.AGENT_EVENTS]?.[Permissions.CREATE],
                 defaults.agentEvents?.create,
+              ),
+            }
+          : {}),
+      },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
+        [Permissions.USE]: getPermissionValue(
+          getConfigUse(loadedInterface.artifactLibrary),
+          defaultPerms[PermissionTypes.ARTIFACT_LIBRARY]?.[Permissions.USE],
+          getConfigUse(defaults.artifactLibrary),
+        ),
+        ...(typeof interfaceConfig?.artifactLibrary === 'boolean' ||
+        (typeof interfaceConfig?.artifactLibrary === 'object' &&
+          'create' in interfaceConfig.artifactLibrary) ||
+        !existingPermissions?.[PermissionTypes.ARTIFACT_LIBRARY]
+          ? {
+              [Permissions.CREATE]: getPermissionValue(
+                typeof loadedInterface.artifactLibrary === 'boolean'
+                  ? loadedInterface.artifactLibrary
+                  : loadedInterface.artifactLibrary?.create,
+                defaultPerms[PermissionTypes.ARTIFACT_LIBRARY]?.[Permissions.CREATE],
+                getConfigCreate(defaults.artifactLibrary),
               ),
             }
           : {}),

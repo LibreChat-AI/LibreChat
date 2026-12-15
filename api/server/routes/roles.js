@@ -13,6 +13,7 @@ const {
   remoteAgentsPermissionsSchema,
   agentEventsPermissionsSchema,
   skillPermissionsSchema,
+  artifactLibraryPermissionsSchema,
 } = require('librechat-data-provider');
 const { isAuditFailClosed, createRolePermissionsUpdateHandler } = require('@librechat/api');
 const { hasCapability, requireCapability } = require('~/server/middleware/roles/capabilities');
@@ -72,6 +73,11 @@ const permissionConfigs = {
     schema: agentEventsPermissionsSchema,
     permissionType: PermissionTypes.AGENT_EVENTS,
     errorMessage: 'Invalid agent event permissions.',
+  },
+  'artifact-library': {
+    schema: artifactLibraryPermissionsSchema,
+    permissionType: PermissionTypes.ARTIFACT_LIBRARY,
+    errorMessage: 'Invalid artifact library permissions.',
   },
 };
 
@@ -188,5 +194,15 @@ router.put('/:roleName/skills', manageRoles, createPermissionUpdateHandler('skil
  * Update agent event subscription permissions for a specific role
  */
 router.put('/:roleName/agent-events', manageRoles, createPermissionUpdateHandler('agent-events'));
+
+/**
+ * PUT /api/roles/:roleName/artifact-library
+ * Update artifact library permissions for a specific role
+ */
+router.put(
+  '/:roleName/artifact-library',
+  manageRoles,
+  createPermissionUpdateHandler('artifact-library'),
+);
 
 module.exports = router;

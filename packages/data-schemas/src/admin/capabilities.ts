@@ -37,6 +37,8 @@ export const SystemCapabilities = {
   MANAGE_SKILLS: 'manage:skills',
   READ_SHARED_LINKS: 'read:sharedlinks',
   MANAGE_SHARED_LINKS: 'manage:sharedlinks',
+  /** Opens, lists and unpublishes any item of the artifact library, for moderation. */
+  MANAGE_PUBLISHED_ARTIFACTS: 'manage:publishedartifacts',
   /** Reserved — not yet enforced by any middleware. */
   /**
    * Required to list, view, and CSV-export the SystemGrant audit log. Append-only
@@ -193,6 +195,7 @@ export const ResourceCapabilityMap: Record<ResourceType, SystemCapability> = {
   [ResourceType.SHARED_LINK]: SystemCapabilities.MANAGE_SHARED_LINKS,
   [ResourceType.SLACK_BOT]: SystemCapabilities.MANAGE_AGENTS,
   [ResourceType.EVENT_CONNECTION]: SystemCapabilities.MANAGE_EVENTS,
+  [ResourceType.PUBLISHED_ARTIFACT]: SystemCapabilities.MANAGE_PUBLISHED_ARTIFACTS,
 };
 
 /**
@@ -264,6 +267,7 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
       SystemCapabilities.MANAGE_CODE_ENVIRONMENTS,
       SystemCapabilities.MANAGE_SHARED_LINKS,
       SystemCapabilities.READ_SHARED_LINKS,
+      SystemCapabilities.MANAGE_PUBLISHED_ARTIFACTS,
     ],
   },
   {

@@ -38,6 +38,7 @@ type ErasureMethods = Pick<
   | 'deleteAllUserMemories'
   | 'deleteUserPrompts'
   | 'deleteUserSkills'
+  | 'deleteUserPublishedArtifacts'
   | 'findUserErasableMCPServers'
   | 'deleteMCPServersWithAcl'
   | 'findMCPServerOAuthTokenUserIds'
@@ -151,6 +152,8 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteLegacyAssistants: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
   deleteUserSkills: DeleteUserRecords;
+  /** Unpublishes the user's artifact library items, with their versions and access entries. */
+  deleteUserPublishedArtifacts: DeleteUserRecords;
   deleteActions(filter: UserFilter): Promise<unknown>;
   deleteTokens(filter: { userId: string }): Promise<unknown>;
   /** `tenantId` evicts the member's tenant-scoped group cache key outside its tenant context. */
@@ -570,6 +573,7 @@ async function runErasure<File extends ErasureSnapshot>(
   await ownership.deleteAllAgentApiKeys(userId);
   await deps.deleteUserPrompts(userId);
   await deps.deleteUserSkills(userId);
+  await deps.deleteUserPublishedArtifacts(userId);
   await deleteUserMCPServers(userId, deps, tenantId);
   await deps.deleteActions({ user: userId });
   await deps.deleteTokens({ userId });

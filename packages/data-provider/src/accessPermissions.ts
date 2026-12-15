@@ -43,6 +43,8 @@ export enum ResourceType {
   SLACK_BOT = 'slackBot',
   /** An agent events connection: a provider install or webhook source agents subscribe through. */
   EVENT_CONNECTION = 'eventConnection',
+  /** An artifact published to the artifact library. */
+  PUBLISHED_ARTIFACT = 'publishedArtifact',
 }
 
 /**
@@ -88,6 +90,7 @@ export enum AccessRoleIds {
   EVENT_CONNECTION_VIEWER = 'eventConnection_viewer',
   EVENT_CONNECTION_EDITOR = 'eventConnection_editor',
   EVENT_CONNECTION_OWNER = 'eventConnection_owner',
+  PUBLISHED_ARTIFACT_OWNER = 'publishedArtifact_owner',
 }
 
 // ===== ZOD SCHEMAS =====

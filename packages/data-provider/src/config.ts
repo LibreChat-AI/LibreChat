@@ -4575,6 +4575,26 @@ export const interfaceSchema = z
         create: z.boolean().optional(),
       })
       .optional(),
+    /**
+     * Seeds the ARTIFACT_LIBRARY role permissions at startup: who may open the artifact library
+     * and publish to it. `true` or `false` sets both. Absent, the library stays off.
+     */
+    artifactLibrary: z
+      .union([
+        z.boolean(),
+        z.object({
+          use: z.boolean().optional(),
+          create: z.boolean().optional(),
+          /** Largest artifact an item holds, in bytes; 1 MiB when unset. */
+          maxBytes: z
+            .number()
+            .int()
+            .positive()
+            .max(8 * 1024 * 1024)
+            .optional(),
+        }),
+      ])
+      .optional(),
     skills: z
       .union([
         z.boolean(),
@@ -4825,6 +4845,10 @@ export const interfaceSchema = z
       public: false,
     },
     agentEvents: {
+      use: false,
+      create: false,
+    },
+    artifactLibrary: {
       use: false,
       create: false,
     },

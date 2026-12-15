@@ -22,6 +22,7 @@ const RESOURCE_PERMISSION_TYPES: PermissionTypes[] = [
   PermissionTypes.MCP_SERVERS,
   PermissionTypes.REMOTE_AGENTS,
   PermissionTypes.AGENT_EVENTS,
+  PermissionTypes.ARTIFACT_LIBRARY,
 ];
 
 describe('roleDefaults', () => {

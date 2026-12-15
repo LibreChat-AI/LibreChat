@@ -15,6 +15,10 @@ export interface ArtifactsContextValue {
    *  reading config itself: the host already knows, and only the host knows
    *  whether a window it would have to render is available at all. */
   canUndock: boolean;
+  /** Whether this host offers publishing the artifact to the artifact library. Only the chat
+   *  sets it: the host knows the person's library permission and whether the chat is
+   *  temporary, and a shared conversation's viewer is never the author. */
+  canPublish?: boolean;
 }
 
 const ArtifactsContext = createContext<ArtifactsContextValue | undefined>(undefined);

@@ -38,6 +38,7 @@ import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import useArtifacts from '~/hooks/Artifacts/useArtifacts';
 import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { useFocusTrap, useLocalize } from '~/hooks';
+import Publish from '~/components/Library/Publish';
 import DownloadArtifact from './DownloadArtifact';
 import ArtifactVersion from './ArtifactVersion';
 import MermaidExport from './Mermaid/Export';
@@ -52,7 +53,7 @@ export default function Artifacts() {
   const { isSharedConvo } = useShareContext();
   /* A deployment can keep the docked pane: the host resolves
    * `interface.artifactUndocking` and passes the answer in. */
-  const { canUndock } = useArtifactsContext();
+  const { canUndock, canPublish = false } = useArtifactsContext();
   const [detached, setDetached] = useAtom(undockedArtifacts);
   const [paneFocusRequest, setPaneFocusRequest] = useAtom(artifactsPaneFocusRequest);
   const isUndocked = detached != null;
@@ -671,6 +672,11 @@ export default function Artifacts() {
                     }
                   }}
                 />
+              )}
+              {/* Its dialog opens on the main document, which a fullscreen or
+                  undocked pane covers, so publishing is offered docked only. */}
+              {canPublish && !isSharedConvo && overlayPortal == null && (
+                <Publish artifact={currentArtifact} />
               )}
               <CopyButton
                 isCopied={isCopied}

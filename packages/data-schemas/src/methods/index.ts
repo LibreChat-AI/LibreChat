@@ -290,6 +290,16 @@ import {
 } from './mcpAuthority';
 /* Insights */
 import { createInsightsMethods, type InsightsMethods } from './insights';
+/* Artifact library */
+import { createPublishedArtifactMethods } from './publishedArtifact';
+import type { PublishedArtifactMethods } from './publishedArtifact';
+export type {
+  PublishedArtifactItem,
+  PublishedArtifactVersion,
+  CreatePublishedArtifactInput,
+  ListPublishedArtifactsOptions,
+  ListPublishedArtifactsResult,
+} from './publishedArtifact';
 
 export {
   runAfterTransaction,
@@ -408,6 +418,7 @@ export type AllMethods = {
   PrincipalMethods &
   MCPAuthorityMethods &
   InsightsMethods &
+  PublishedArtifactMethods &
   SessionReadStorage;
 
 /** Dependencies injected from the api layer into createMethods */
@@ -694,6 +705,8 @@ export function createMethods(
     ...createMCPAuthorityMethods(mongoose),
     /* Insights */
     ...createInsightsMethods(mongoose),
+    /* Artifact library */
+    ...createPublishedArtifactMethods(mongoose),
   };
 }
 
@@ -800,6 +813,7 @@ export type {
   MCPAuthorityConfigSourceDocument,
   MCPAuthorityCredentialSourceDocument,
   InsightsMethods,
+  PublishedArtifactMethods,
 };
 
 export { recordAgentEventActorReceiptMetric, setAgentEventActorReceiptMetricObserver };

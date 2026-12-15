@@ -302,6 +302,25 @@ export const findAllArtifacts = (message: ArtifactMessage): ArtifactBoundary[] =
   return artifacts;
 };
 
+/**
+ * An artifact's opening line, the text inside it (inside its code fence when it has one, the
+ * text the editor edits and the panel renders), and whether its closing `:::` arrived.
+ */
+export const readArtifact = (
+  artifact: ArtifactBoundary,
+): { openingLine: string; content: string; closed: boolean } | null => {
+  const artifactText = artifact.text.substring(artifact.start, artifact.end);
+  const range = getSearchRange(artifactText);
+  if (!range) {
+    return null;
+  }
+  return {
+    openingLine: artifactText.slice(0, getLineEnd(artifactText, 0)),
+    content: artifactText.substring(range.searchStart, range.searchEnd),
+    closed: findArtifactClose(artifactText, 0) != null,
+  };
+};
+
 export const replaceArtifactContent = (
   originalText: string,
   artifact: ArtifactBoundary,

@@ -27,6 +27,7 @@ import { MyFilesModal } from '~/components/Chat/Input/Files/MyFilesModal';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
 import { ChatFormProvider, ActivePanelProvider } from '~/Providers';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
+import LibraryEntry from '~/components/Library/Entry';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import { createResizeMeasure } from './resize';
 import { useLocalize } from '~/hooks';
@@ -437,6 +438,7 @@ function UnifiedSidebar({
               does not scroll away with the chats. */}
           <div className="shrink-0 px-3 pt-2 empty:hidden">
             <AgentMarketplaceButton layout="row" onNavigate={handleCollapse} />
+            <LibraryEntry layout="row" onNavigate={handleCollapse} />
           </div>
           <nav
             id="chat-history-nav"

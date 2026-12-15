@@ -106,6 +106,7 @@ import type { HandoffDraft, HandoffProposal } from './handoff';
 import type { CodeWorkspaceSelection } from './code/workspace';
 import type { WatchesResponse } from './types/watches';
 import type { TFileConfig } from './file-config';
+import type * as lib from './types/library';
 import type * as tl from './types/tools';
 import type * as t from './types';
 import {
@@ -2320,6 +2321,36 @@ export function updateSkillPermissions(
   variables: m.UpdateSkillPermVars,
 ): Promise<m.UpdatePermResponse> {
   return request.put(endpoints.updateSkillPermissions(variables.roleName), variables.updates);
+}
+
+export function updateArtifactLibraryPermissions(
+  variables: m.UpdateArtifactLibraryPermVars,
+): Promise<m.UpdatePermResponse> {
+  return request.put(
+    endpoints.updateArtifactLibraryPermissions(variables.roleName),
+    variables.updates,
+  );
+}
+
+/* Artifact library */
+export function getPublishedArtifacts(
+  params: lib.PublishedArtifactsParams,
+): Promise<lib.PublishedArtifactsPage> {
+  return request.get(endpoints.publishedArtifacts({ ...params }));
+}
+
+export function getPublishedArtifact(id: string): Promise<lib.PublishedArtifactDetail> {
+  return request.get(endpoints.publishedArtifact(id));
+}
+
+export function publishArtifact(
+  body: lib.PublishArtifactRequest,
+): Promise<lib.PublishedArtifactDetail> {
+  return request.post(endpoints.artifactLibrary(), body);
+}
+
+export function unpublishArtifact(id: string): Promise<{ id: string }> {
+  return request.delete(endpoints.publishedArtifact(id));
 }
 
 /* Tags */

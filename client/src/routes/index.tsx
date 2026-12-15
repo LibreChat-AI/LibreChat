@@ -43,6 +43,16 @@ const loadSkillsView = () =>
     Component: m.default,
   }));
 
+const loadLibrary = () =>
+  importWithRecovery(() => import('~/components/Library/Library')).then((m) => ({
+    Component: m.default,
+  }));
+
+const loadLibraryItem = () =>
+  importWithRecovery(() => import('~/components/Library/Item')).then((m) => ({
+    Component: m.default,
+  }));
+
 const loadWorkspace = () =>
   importWithRecovery(() => import('~/components/Workspace/Workspace')).then((m) => ({
     Component: m.default,
@@ -300,6 +310,14 @@ export const router = createBrowserRouter(
                 {
                   path: 'skills/:skillId/edit',
                   lazy: loadSkillsView,
+                },
+                {
+                  path: 'artifacts',
+                  lazy: loadLibrary,
+                },
+                {
+                  path: 'artifacts/:artifactId',
+                  lazy: loadLibraryItem,
                 },
                 {
                   path: 'projects',

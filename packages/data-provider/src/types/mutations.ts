@@ -226,6 +226,7 @@ export type UpdateAgentPermVars = UpdatePermVars<p.TAgentPermissions>;
 export type UpdatePeoplePickerPermVars = UpdatePermVars<p.TPeoplePickerPermissions>;
 export type UpdateMCPServersPermVars = UpdatePermVars<p.TMcpServersPermissions>;
 export type UpdateSkillPermVars = UpdatePermVars<p.TSkillPermissions>;
+export type UpdateArtifactLibraryPermVars = UpdatePermVars<p.TArtifactLibraryPermissions>;
 
 export type UpdatePermResponse = r.TRole;
 
@@ -303,6 +304,13 @@ export type UpdateMCPServersPermOptions = MutationOptions<
 export type UpdateSkillPermOptions = MutationOptions<
   UpdatePermResponse,
   UpdateSkillPermVars,
+  unknown,
+  types.TError | null | undefined
+>;
+
+export type UpdateArtifactLibraryPermOptions = MutationOptions<
+  UpdatePermResponse,
+  UpdateArtifactLibraryPermVars,
   unknown,
   types.TError | null | undefined
 >;

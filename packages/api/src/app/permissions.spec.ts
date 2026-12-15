@@ -141,6 +141,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
     };
 
     const expectedPermissionsForAdmin = {
@@ -212,6 +216,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
@@ -385,6 +393,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
     };
 
     const expectedPermissionsForAdmin = {
@@ -456,6 +468,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
@@ -581,6 +597,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
     };
 
     const expectedPermissionsForAdmin = {
@@ -649,6 +669,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
@@ -787,6 +811,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
     };
 
     const expectedPermissionsForAdmin = {
@@ -855,6 +883,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
@@ -980,6 +1012,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
     };
 
     const expectedPermissionsForAdmin = {
@@ -1048,6 +1084,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
@@ -1178,6 +1218,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
     };
 
     const expectedPermissionsForAdmin = {
@@ -1234,6 +1278,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
@@ -1381,6 +1429,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
     };
 
     const expectedPermissionsForAdmin = {
@@ -1441,6 +1493,10 @@ describe('updateInterfacePermissions - permissions', () => {
         [Permissions.CREATE]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
+        [Permissions.USE]: false,
+        [Permissions.CREATE]: false,
+      },
+      [PermissionTypes.ARTIFACT_LIBRARY]: {
         [Permissions.USE]: false,
         [Permissions.CREATE]: false,
       },
@@ -3226,6 +3282,52 @@ describe('updateInterfacePermissions - permissions', () => {
       [SystemRoles.ADMIN]: on,
       [SystemRoles.USER]: on,
     });
+  });
+
+  it('seeds the artifact library from interface.artifactLibrary and keeps it off without it', async () => {
+    const seed = async (config: object, existing: object | null = null) => {
+      mockGetRoleByName.mockResolvedValue(existing);
+      mockUpdateAccessPermissions.mockClear();
+      const configDefaults = { interface: {} } as TConfigDefaults;
+      const interfaceConfig = await loadDefaultInterface({ config, configDefaults });
+      await updateInterfacePermissions({
+        appConfig: { config, interfaceConfig } as unknown as AppConfig,
+        getRoleByName: mockGetRoleByName,
+        updateAccessPermissions: mockUpdateAccessPermissions,
+        markRoleMigration: mockMarkRoleMigration,
+      });
+      return Object.fromEntries(
+        mockUpdateAccessPermissions.mock.calls.map((call) => [
+          call[0],
+          call[1][PermissionTypes.ARTIFACT_LIBRARY],
+        ]),
+      );
+    };
+    const both = (use: boolean, create: boolean) => ({
+      [SystemRoles.ADMIN]: { [Permissions.USE]: use, [Permissions.CREATE]: create },
+      [SystemRoles.USER]: { [Permissions.USE]: use, [Permissions.CREATE]: create },
+    });
+
+    expect(await seed({ interface: {} })).toEqual(both(false, false));
+    expect(await seed({ interface: { artifactLibrary: true } })).toEqual(both(true, true));
+    expect(await seed({ interface: { artifactLibrary: { use: true } } })).toEqual(
+      both(true, false),
+    );
+
+    /** A role that holds the type keeps a CREATE the config does not name, and a limit alone
+     * is no permission config. */
+    const existing = {
+      permissions: {
+        [PermissionTypes.ARTIFACT_LIBRARY]: { [Permissions.USE]: true, [Permissions.CREATE]: true },
+      },
+    };
+    expect(await seed({ interface: { artifactLibrary: { use: false } } }, existing)).toEqual({
+      [SystemRoles.ADMIN]: { [Permissions.USE]: false },
+      [SystemRoles.USER]: { [Permissions.USE]: false },
+    });
+    expect(await seed({ interface: { artifactLibrary: { maxBytes: 2048 } } }, existing)).toEqual(
+      {},
+    );
   });
 
   it('does not re-enable a DB-disabled schedules permission when only runtime limits are configured', async () => {
