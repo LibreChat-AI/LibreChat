@@ -3,9 +3,10 @@ import {
   STT_LANGUAGE_LOCALE_REGEX,
   STT_OPENAI_RESERVED_EXTRA_PARAMS,
 } from 'librechat-data-provider';
+import type { IUser } from '@librechat/data-schemas';
 import type { Readable } from 'node:stream';
+import { addConfiguredHeaders, getSafeErrorMetadata } from '~/utils';
 import { resolveConfigSecret } from '~/admin/secrets';
-import { getSafeErrorMetadata } from '~/utils';
 
 const DEFAULT_OPENAI_STT_URL = 'https://api.openai.com/v1/audio/transcriptions';
 
@@ -30,6 +31,7 @@ export interface OpenAISTTRequestData {
 export interface OpenAISTTHeaders {
   'Content-Type': 'multipart/form-data';
   Authorization?: string;
+  [key: string]: string | undefined;
 }
 
 /**
@@ -118,6 +120,7 @@ export function prepareOpenAISTTRequest(
   schema: OpenAISTTSchema,
   audio: Readable | Buffer,
   language?: unknown,
+  user?: Partial<IUser>,
 ): [string, OpenAISTTRequestData, OpenAISTTHeaders] {
   const url = schema?.url || DEFAULT_OPENAI_STT_URL;
   const apiKey = schema?.apiKey ? resolveConfigSecret(schema.apiKey) || '' : '';
@@ -136,10 +139,11 @@ export function prepareOpenAISTTRequest(
   const safeParams = sanitizeSTTExtraParams(schema?.extraParams);
   Object.assign(data, safeParams);
 
-  const headers: OpenAISTTHeaders = {
+  const baseHeaders: Record<string, string> = {
     'Content-Type': 'multipart/form-data',
     ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
   };
+  const headers = addConfiguredHeaders(baseHeaders, schema?.headers, user) as OpenAISTTHeaders;
 
   return [url, data, headers];
 }

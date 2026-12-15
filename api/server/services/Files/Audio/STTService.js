@@ -14,7 +14,6 @@ const {
   resolveConfigSecret,
   getValidatedLanguageCode,
   prepareOpenAISTTRequest,
-  addConfiguredHeaders,
   applySSRFSafeAgentIfDirect,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
@@ -177,14 +176,15 @@ class STTService {
 
   /**
    * Prepares the request for the OpenAI STT provider.
-   * @param {Object} sttSchema - The STT schema for OpenAI (includes optional language and extraParams).
+   * @param {Object} sttSchema - The STT schema for OpenAI (includes optional language, extraParams, and headers).
    * @param {Stream} audioReadStream - The audio data to be transcribed.
    * @param {Object} audioFile - The audio file object (unused in OpenAI provider).
    * @param {string} language - The language code for the transcription.
+   * @param {IUser} [user] - The requesting user, for resolving config header placeholders.
    * @returns {Array} An array containing the URL, data, and headers for the request.
    */
-  openAIProvider(sttSchema, audioReadStream, audioFile, language) {
-    return prepareOpenAISTTRequest(sttSchema, audioReadStream, language);
+  openAIProvider(sttSchema, audioReadStream, audioFile, language, user) {
+    return prepareOpenAISTTRequest(sttSchema, audioReadStream, language, user);
   }
 
   /**
@@ -278,12 +278,10 @@ class STTService {
       audioReadStream,
       audioFile,
       language,
+      user,
     );
 
-    const options = {
-      headers: addConfiguredHeaders(headers, sttSchema?.headers, user),
-      ...requestOptions,
-    };
+    const options = { headers, ...requestOptions };
 
     applyAxiosProxyConfig(options, url);
     applySSRFSafeAgentIfDirect(options, url, allowedAddresses);

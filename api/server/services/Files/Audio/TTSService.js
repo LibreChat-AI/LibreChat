@@ -2,9 +2,9 @@ const axios = require('axios');
 const {
   genAzureEndpoint,
   logAxiosError,
-  addConfiguredHeaders,
   applyAxiosProxyConfig,
   resolveConfigSecret,
+  prepareOpenAITTSRequest,
   applySSRFSafeAgentIfDirect,
   abortOnClose,
   pipeToResponse,
@@ -112,35 +112,13 @@ class TTSService {
    * @param {Object} ttsSchema - The TTS schema for OpenAI.
    * @param {string} input - The input text.
    * @param {string} voice - The selected voice.
+   * @param {boolean} [_stream] - Unused streaming flag.
+   * @param {IUser} [user] - The requesting user, for resolving config header placeholders.
    * @returns {Array} An array containing the URL, data, and headers for the request.
    * @throws {Error} If the selected voice is not available.
    */
-  openAIProvider(ttsSchema, input, voice) {
-    const url = ttsSchema?.url || 'https://api.openai.com/v1/audio/speech';
-
-    if (
-      ttsSchema?.voices &&
-      ttsSchema.voices.length > 0 &&
-      !ttsSchema.voices.includes(voice) &&
-      !ttsSchema.voices.includes('ALL')
-    ) {
-      throw new Error(`Voice ${voice} is not available.`);
-    }
-
-    const data = {
-      input,
-      model: ttsSchema?.model,
-      voice: ttsSchema?.voices && ttsSchema.voices.length > 0 ? voice : undefined,
-      backend: ttsSchema?.backend,
-    };
-
-    const apiKey = resolveConfigSecret(ttsSchema?.apiKey) || '';
-    const headers = {
-      'Content-Type': 'application/json',
-      ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
-    };
-
-    return [url, data, headers];
+  openAIProvider(ttsSchema, input, voice, _stream, user) {
+    return prepareOpenAITTSRequest(ttsSchema, input, voice, user);
   }
 
   /**
@@ -282,15 +260,11 @@ class TTSService {
       throw new Error('Invalid provider');
     }
 
-    const [url, data, headers] = strategy.call(this, ttsSchema, input, voice, stream);
+    const [url, data, headers] = strategy.call(this, ttsSchema, input, voice, stream, user);
 
     [data, headers].forEach(this.removeUndefined.bind(this));
 
-    const options = {
-      headers: addConfiguredHeaders(headers, ttsSchema?.headers, user),
-      responseType: stream ? 'stream' : 'arraybuffer',
-      ...requestOptions,
-    };
+    const options = { headers, responseType: stream ? 'stream' : 'arraybuffer', ...requestOptions };
 
     applyAxiosProxyConfig(options, url);
     applySSRFSafeAgentIfDirect(options, url, allowedAddresses);

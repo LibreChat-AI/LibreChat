@@ -9,9 +9,78 @@ import {
   DEFAULT_TTS_PREFETCH_CHUNKS,
 } from 'librechat-data-provider';
 import type { TMessage, TCustomConfig } from 'librechat-data-provider';
+import type { IUser } from '@librechat/data-schemas';
 import type { Readable } from 'node:stream';
 import type { Response } from 'express';
-import { isClientDisconnect, logAxiosError, pipeSegment, PrefetchCanceledError } from '~/utils';
+import {
+  isClientDisconnect,
+  logAxiosError,
+  pipeSegment,
+  PrefetchCanceledError,
+  addConfiguredHeaders,
+} from '~/utils';
+import { resolveConfigSecret } from '~/admin/secrets';
+
+const DEFAULT_OPENAI_TTS_URL = 'https://api.openai.com/v1/audio/speech';
+
+export interface OpenAITTSSchema {
+  url?: string;
+  headers?: Record<string, string>;
+  apiKey?: string;
+  model?: string;
+  voices?: string[];
+  backend?: string;
+}
+
+export interface OpenAITTSRequestData {
+  input: string;
+  model?: string;
+  voice?: string;
+  backend?: string;
+}
+
+export interface OpenAITTSHeaders {
+  'Content-Type': 'application/json';
+  Authorization?: string;
+  [key: string]: string | undefined;
+}
+
+/**
+ * Prepares the URL, JSON payload, and headers for an OpenAI-compatible TTS request.
+ */
+export function prepareOpenAITTSRequest(
+  schema: OpenAITTSSchema | undefined,
+  input: string,
+  voice?: string,
+  user?: Partial<IUser>,
+): [string, OpenAITTSRequestData, OpenAITTSHeaders] {
+  const url = schema?.url || DEFAULT_OPENAI_TTS_URL;
+
+  if (
+    schema?.voices &&
+    schema.voices.length > 0 &&
+    (!voice || !schema.voices.includes(voice)) &&
+    !schema.voices.includes('ALL')
+  ) {
+    throw new Error(`Voice ${voice} is not available.`);
+  }
+
+  const data: OpenAITTSRequestData = {
+    input,
+    model: schema?.model,
+    voice: schema?.voices && schema.voices.length > 0 ? voice : undefined,
+    backend: schema?.backend,
+  };
+
+  const apiKey = resolveConfigSecret(schema?.apiKey) || '';
+  const baseHeaders: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
+  };
+  const headers = addConfiguredHeaders(baseHeaders, schema?.headers, user) as OpenAITTSHeaders;
+
+  return [url, data, headers];
+}
 
 const MAX_NOT_FOUND_COUNT = 6;
 const MAX_NO_CHANGE_COUNT = 10;

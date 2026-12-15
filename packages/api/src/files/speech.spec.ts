@@ -10,6 +10,7 @@ import {
   capSpeechInput,
   streamSpeechChunks,
   getPublicTTSSettings,
+  prepareOpenAITTSRequest,
   createSpeechChunkProcessor,
   DEFAULT_TTS_MAX_INPUT_CHARS,
   DEFAULT_TTS_PREFETCH_CHUNKS,
@@ -784,5 +785,44 @@ describe('streamSpeechChunks', () => {
     } finally {
       error.mockRestore();
     }
+  });
+});
+
+describe('prepareOpenAITTSRequest', () => {
+  it('merges configured headers with user placeholders beneath provider headers', () => {
+    const [url, data, headers] = prepareOpenAITTSRequest(
+      {
+        url: 'https://gateway.test/v1/audio/speech',
+        apiKey: 'sk-test',
+        model: 'tts-1',
+        voices: ['alloy'],
+        headers: {
+          'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+          authorization: 'Bearer spoofed',
+          'content-type': 'text/plain',
+        },
+      },
+      'hello',
+      'alloy',
+      { id: 'u1', email: 'user@example.com' },
+    );
+
+    expect(url).toBe('https://gateway.test/v1/audio/speech');
+    expect(data).toEqual({ input: 'hello', model: 'tts-1', voice: 'alloy', backend: undefined });
+    expect(headers).toEqual({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer sk-test',
+      'x-end-user': 'user@example.com',
+    });
+  });
+
+  it('rejects an unavailable voice when voices are restricted', () => {
+    expect(() =>
+      prepareOpenAITTSRequest(
+        { apiKey: 'sk-test', model: 'tts-1', voices: ['alloy'] },
+        'hi',
+        'onyx',
+      ),
+    ).toThrow('Voice onyx is not available.');
   });
 });

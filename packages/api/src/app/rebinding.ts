@@ -437,6 +437,38 @@ function findScalarDrops(step: ConfigMergeStep): Drop[] {
   });
 }
 
+function findSpeechHeaderDrops(step: ConfigMergeStep): Drop[] {
+  const drops: Drop[] = [];
+  for (const path of USER_HEADER_SPEECH_PATHS) {
+    const merged = asRecord(getAt(step.merged, path));
+    const mergedHeaders = asRecord(merged?.headers);
+    if (merged == null || mergedHeaders == null) {
+      continue;
+    }
+    const below = asRecord(getAt(step.below, path));
+    const applied = asRecord(getAt(step.applied, path));
+    const belowHeaders = asRecord(below?.headers);
+    const appliedHeaders = asRecord(applied?.headers);
+    let alone: JsonRecord | null | undefined;
+    for (const [key, value] of Object.entries(mergedHeaders)) {
+      const reference = getBindingReference(belowHeaders?.[key], value, appliedHeaders?.[key]);
+      if (reference == null) {
+        continue;
+      }
+      if (reference === 'alone' && alone === undefined) {
+        alone = asRecord(getAt(step.alone(), path));
+      }
+      const expected = reference === 'below' ? below : (alone ?? null);
+      if (!bindingChanged(expected, merged, ['url'])) {
+        continue;
+      }
+      const segments = [...path, 'headers', key];
+      drops.push({ at: segments, segments, path: segments.join('.') });
+    }
+  }
+  return drops;
+}
+
 const CUSTOM_ENDPOINTS: readonly string[] = ['endpoints', 'custom'];
 const CUSTOM_ENDPOINTS_PATH = CUSTOM_ENDPOINTS.join('.');
 
@@ -1662,7 +1694,9 @@ export function withoutStoredSecretBindings<T>(overrides: T): T {
  * (`mergeOverrideLayers`); a web search URL a layer points at another `${VAR}` without entering
  * its key is set back ({@link findWebSearchRestores}). The built-in endpoints and the memory agent take their
  * URLs from the environment, and Langfuse only reaches destinations the deployment configures.
- * Header maps are not covered: their values are not registered secrets.
+ * Other header maps are not covered: their values are not registered secrets. OpenAI speech
+ * `headers` are bound to their provider `url` so moving `url` drops inherited or unbound static
+ * header credentials and restores `url` when headers carry user credentials.
  *
  * A secret a layer supplies whose destination a layer below defines is kept when the layer's
  * own object binds it to exactly the destination the merge sends it to: the admin config API
@@ -1732,6 +1766,7 @@ export function createSecretRebindingGuard(
       ...findCustomEndpointDrops(step),
       ...RECORD_BINDINGS.flatMap((binding) => findRecordDrops(step, binding)),
     ];
+    const speechHeaderDrops = findSpeechHeaderDrops(step);
     const restores = findDestinationRestores(step);
     const webSearchRestores = trusted.has('webSearch') ? [] : findWebSearchRestores(step);
     let result: AppConfig = step.merged;
@@ -1744,6 +1779,10 @@ export function createSecretRebindingGuard(
         path,
         ...(binding != null && !restoredEntries.has(getEntryKey(segments)) && { binding }),
       });
+    }
+    for (const { at, segments, path } of speechHeaderDrops) {
+      result = withSection(result, 'speech', restoreAt(result, at.map(String), undefined));
+      onRebinding?.({ layer: step.layer, kind: 'secret', segments, path });
     }
     if (webSearchRestores.length > 0) {
       result = withSection(result, 'webSearch', withWebSearchRestores(result, webSearchRestores));
