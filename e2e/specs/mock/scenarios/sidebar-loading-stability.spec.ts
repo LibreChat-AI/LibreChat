@@ -466,25 +466,19 @@ test('virtualized conversation rows keep accurate heights, focus, and RTL chevro
     document.documentElement.setAttribute('dir', 'rtl');
   });
   await expect(page.locator('aside button[aria-expanded="false"]').first()).toBeVisible();
-  await page.waitForTimeout(300);
 
-  const rtlChevrons = await page.evaluate(() => {
-    const buttons = Array.from(document.querySelectorAll('aside button[aria-expanded="false"]'));
-    return buttons
-      .map((btn) => {
-        const span = btn.querySelector('span[aria-hidden="true"]');
-        if (!span || !span.className.includes('rtl:rotate-90')) {
-          return null;
-        }
-        return {
-          text: btn.textContent?.trim() ?? '',
-          rotate: getComputedStyle(span).rotate,
-        };
-      })
-      .filter((item): item is { text: string; rotate: string } => item !== null);
-  });
-  expect(rtlChevrons.length).toBeGreaterThanOrEqual(2);
-  for (const chevron of rtlChevrons) {
-    expect(chevron.rotate).toBe('90deg');
-  }
+  /** Changing the direction turns the chevrons over a transition, so they are read until it ends. */
+  const rtlRotations = () =>
+    page.evaluate(() =>
+      Array.from(document.querySelectorAll('aside button[aria-expanded="false"]'))
+        .map((button) => button.querySelector('span[aria-hidden="true"]'))
+        .filter((span) => span?.className.includes('rtl:rotate-90'))
+        .map((span) => (span ? getComputedStyle(span).rotate : '')),
+    );
+  await expect
+    .poll(async () => {
+      const rotations = await rtlRotations();
+      return rotations.length >= 2 ? [...new Set(rotations)] : rotations;
+    })
+    .toEqual(['90deg']);
 });
