@@ -703,8 +703,12 @@ describe('useFileHandling', () => {
           expect.objectContaining({ fileList: [resizedFile] }),
         );
         expect(mockMutate).not.toHaveBeenCalled();
+        expect(mockLocalize).toHaveBeenCalledWith('com_error_files_size_limit', {
+          0: '5',
+          1: 'photo.jpg',
+        });
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'File size limit exceeded: 5 MB',
+          message: 'com_error_files_size_limit',
           status: 'error',
           duration: Infinity,
         });
@@ -851,8 +855,11 @@ describe('useFileHandling', () => {
           'com_error_files_skipped_type',
           expect.anything(),
         );
+        expect(mockLocalize).toHaveBeenCalledWith('com_error_files_unsupported_type', {
+          0: 'application/x-msdownload',
+        });
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'Unsupported file type: application/x-msdownload',
+          message: 'com_error_files_unsupported_type',
           status: 'error',
           duration: Infinity,
         });
@@ -929,8 +936,9 @@ describe('useFileHandling', () => {
           'com_error_files_skipped_type',
           expect.anything(),
         );
+        expect(mockLocalize).toHaveBeenCalledWith('com_error_files_total_size_limit', { 0: '7' });
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'Total file size limit exceeded: 7 MB',
+          message: 'com_error_files_total_size_limit',
           status: 'error',
           duration: Infinity,
         });
@@ -1094,8 +1102,9 @@ describe('useFileHandling', () => {
           'com_error_files_skipped_dupe',
           expect.anything(),
         );
+        expect(mockLocalize).toHaveBeenCalledWith('com_error_files_total_size_limit', { 0: '7' });
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'Total file size limit exceeded: 7 MB',
+          message: 'com_error_files_total_size_limit',
           status: 'error',
           duration: Infinity,
         });
@@ -1206,8 +1215,9 @@ describe('useFileHandling', () => {
 
         expect(accepted).toBe(false);
         expect(mockMutate).not.toHaveBeenCalled();
+        expect(mockLocalize).toHaveBeenCalledWith('com_error_files_total_size_limit', { 0: '7' });
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'Total file size limit exceeded: 7 MB',
+          message: 'com_error_files_total_size_limit',
           status: 'error',
           duration: Infinity,
         });
@@ -1247,8 +1257,9 @@ describe('useFileHandling', () => {
           expect.objectContaining({ fileList: resizedFiles }),
         );
         expect(mockMutate).not.toHaveBeenCalled();
+        expect(mockLocalize).toHaveBeenCalledWith('com_error_files_total_size_limit', { 0: '7' });
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'Total file size limit exceeded: 7 MB',
+          message: 'com_error_files_total_size_limit',
           status: 'error',
           duration: Infinity,
         });
@@ -1495,8 +1506,9 @@ describe('useFileHandling', () => {
         });
 
         expect(mockMutate).toHaveBeenCalledTimes(1);
+        expect(mockLocalize).toHaveBeenCalledWith('com_error_files_total_size_limit', { 0: '7' });
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'Total file size limit exceeded: 7 MB',
+          message: 'com_error_files_total_size_limit',
           status: 'error',
           duration: Infinity,
         });
@@ -1530,8 +1542,9 @@ describe('useFileHandling', () => {
         expect(mockValidateFileSizes).toHaveBeenCalledTimes(2);
         expect(mockValidateFileSizes.mock.calls[1][0].files.size).toBe(1);
         expect(mockMutate).toHaveBeenCalledTimes(1);
+        expect(mockLocalize).toHaveBeenCalledWith('com_error_files_total_size_limit', { 0: '7' });
         expect(mockShowToast).toHaveBeenCalledWith({
-          message: 'Total file size limit exceeded: 7 MB',
+          message: 'com_error_files_total_size_limit',
           status: 'error',
           duration: Infinity,
         });

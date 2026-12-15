@@ -18,7 +18,7 @@ import {
 } from 'librechat-data-provider';
 import type { TError, EModelEndpoint, EndpointFileConfig } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
-import type { SkippedUpload, UploadPartition } from '~/utils';
+import type { FileErrorReporter, SkippedUpload, UploadPartition } from '~/utils';
 import type { ExtendedFile, FileSetter } from '~/common';
 import type { FileSearchUploadContext } from './search';
 import {
@@ -299,7 +299,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     [],
   );
   const { isTemporary } = useChatSettings();
-  const setError = (error: string) => setErrors((prevErrors) => [...prevErrors, error]);
+  const pushError = (message: string) => setErrors((prevErrors) => [...prevErrors, message]);
+  const setError: FileErrorReporter = (key, values) => pushError(localize(key, values));
 
   /** Names the files left out of a batch that is otherwise still uploading. Callers report a batch
    * rejected in full through the existing all-or-nothing errors instead. */
@@ -325,18 +326,16 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       oversized.push(file.name);
     }
     if (duplicates.length > 0) {
-      setError(localize('com_error_files_skipped_dupe', { 0: duplicates.join(', ') }));
+      setError('com_error_files_skipped_dupe', { 0: duplicates.join(', ') });
     }
     if (oversized.length > 0) {
-      setError(
-        localize('com_error_files_skipped_size', {
-          0: `${(endpointFileConfig.fileSizeLimit ?? 0) / megabyte}`,
-          1: oversized.join(', '),
-        }),
-      );
+      setError('com_error_files_skipped_size', {
+        0: `${(endpointFileConfig.fileSizeLimit ?? 0) / megabyte}`,
+        1: oversized.join(', '),
+      });
     }
     if (unsupported.length > 0) {
-      setError(localize('com_error_files_skipped_type', { 0: unsupported.join(', ') }));
+      setError('com_error_files_skipped_type', { 0: unsupported.join(', ') });
     }
   };
   const { addFile, replaceFile, updateFileById, deleteFileById } = useUpdateFiles(fileSetter);
@@ -370,9 +369,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   /** The reason a file was refused only helps if it can be read, so these stay until dismissed. */
   const displayToast = useCallback(() => {
     if (errors.length > 1) {
-      // TODO: this should not be a dynamic localize input!!
       const errorList = Array.from(new Set(errors))
-        .map((e, i) => `${i > 0 ? '• ' : ''}${localize(e as TranslationKeys) || e}\n`)
+        .map((e, i) => `${i > 0 ? '• ' : ''}${e}\n`)
         .join('');
       showToast({
         message: errorList,
@@ -380,17 +378,15 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         duration: Infinity,
       });
     } else if (errors.length === 1) {
-      // TODO: this should not be a dynamic localize input!!
-      const message = localize(errors[0] as TranslationKeys) || errors[0];
       showToast({
-        message,
+        message: errors[0],
         status: 'error',
         duration: Infinity,
       });
     }
 
     setErrors([]);
-  }, [errors, showToast, localize]);
+  }, [errors, showToast]);
 
   const debouncedDisplayToast = useMemo(() => debounce(displayToast, 250), [displayToast]);
 
@@ -480,14 +476,15 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
             [EToolResources.execute_code]: false,
           }));
         }
-        let errorMessage = 'com_error_files_upload';
-
+        const serverMessage = error?.response?.data?.message;
         if (error?.code === 'ERR_CANCELED') {
-          errorMessage = 'com_error_files_upload_canceled';
-        } else if (error?.response?.data?.message) {
-          errorMessage = error.response.data.message;
+          setError('com_error_files_upload_canceled');
+        } else if (serverMessage) {
+          /** The server sends either a translation key or its own plain-text message */
+          pushError(localize(serverMessage as TranslationKeys) || serverMessage);
+        } else {
+          setError('com_error_files_upload');
         }
-        setError(errorMessage);
         uploadLifecycle?.onError?.(file_id);
       },
     },
@@ -1030,11 +1027,11 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
               const unsupported = batch.skipped.find(({ reason }) => reason === 'unsupportedType');
               if (unsupported) {
                 const fileType = inferMimeType(unsupported.file.name, unsupported.file.type);
-                setError(
-                  fileType
-                    ? localize('com_error_files_unsupported_type', { 0: fileType })
-                    : localize('com_error_files_type_unknown', { 0: unsupported.file.name }),
-                );
+                if (fileType) {
+                  setError('com_error_files_unsupported_type', { 0: fileType });
+                } else {
+                  setError('com_error_files_type_unknown', { 0: unsupported.file.name });
+                }
               }
             }
           }
