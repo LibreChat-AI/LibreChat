@@ -32,6 +32,7 @@ const search = require('./search');
 const models = require('./models');
 const convos = require('./convos');
 const pullRequests = require('./pullRequests');
+const integrations = require('./integrations');
 const traces = require('./traces');
 const config = require('./config');
 const agents = require('./agents');
@@ -50,6 +51,7 @@ const insights = require('./insights');
 
 module.exports = {
   pullRequests,
+  integrations,
   insights,
   rum,
   mcp,
