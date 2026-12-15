@@ -112,6 +112,9 @@ export class Probe {
   private readonly frames: number[] = [];
   private readonly tasks: number[] = [];
   private saved: ReadonlySet<string> = new Set();
+  /** The saved rows an earlier commit drew, so that one mounted again is told from a new one. */
+  private readonly drawn = new Set<string>();
+  private readonly mounted = new Set<string>();
   private content = '';
   private started = 0;
   private firstContent: number | null = null;
@@ -222,6 +225,8 @@ export class Probe {
     const rows = new Set<string>();
     this.walk(root, root.alternate, 'shell', '', count, rows);
     count.settledRows += rows.size;
+    for (const row of this.mounted) this.drawn.add(row);
+    this.mounted.clear();
     if (this.firstContent == null) this.seekContent();
   }
 
@@ -261,6 +266,9 @@ export class Probe {
     if (!name || (fiber.flags & PERFORMED_WORK) === 0) return;
     if (before == null) {
       held.mounts += 1;
+      if (part !== 'settled') return;
+      this.mounted.add(row);
+      if (this.drawn.has(row)) rows.add(row);
       return;
     }
     held.renders += 1;

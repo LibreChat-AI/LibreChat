@@ -43,9 +43,9 @@ function phaseReadings(phase: Phase, held: PhaseReport, sent: boolean): [string,
     ],
     [`${phase}.commits`, { value: held.commits, tolerance: phase === 'send' ? raced : count }],
     [`${phase}.reactMs`, { value: held.reactMs, tolerance: opening ? loading : paced }],
-    ...parts.map((part): [string, Reading] => [
-      `${phase}.${part}.renders`,
-      { value: held.parts[part].renders, tolerance: count },
+    ...parts.flatMap((part): [string, Reading][] => [
+      [`${phase}.${part}.mounts`, { value: held.parts[part].mounts, tolerance: count }],
+      [`${phase}.${part}.renders`, { value: held.parts[part].renders, tolerance: count }],
     ]),
   ];
 }

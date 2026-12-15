@@ -17,16 +17,16 @@ built the first time.
 The address names the view, so a link reproduces it. `/` shows one scenario in a host page and
 `/gallery` shows all of them.
 
-| Parameter  | Values                                                      |
-| ---------- | ----------------------------------------------------------- |
-| `scenario` | a name in the list below |
-| `frame`    | `panel` (420 px), `wide`, `page`                            |
-| `mode`     | `light`, `dark`                                             |
-| `theme`    | `default`, `reference`                                      |
-| `layer`    | `before`, `after`: where the host's cascade layer sorts     |
-| `speed`    | `real`, `fast` (a step per frame), `instant`                |
-| `backend`  | `replay`; `live` too when started with `--live`             |
-| `bar`      | `off` hides the controls                                    |
+| Parameter  | Values                                                  |
+| ---------- | ------------------------------------------------------- |
+| `scenario` | a name in the list below                                |
+| `frame`    | `panel` (420 px), `wide`, `page`                        |
+| `mode`     | `light`, `dark`                                         |
+| `theme`    | `default`, `reference`                                  |
+| `layer`    | `before`, `after`: where the host's cascade layer sorts |
+| `speed`    | `real`, `fast` (a step per frame), `instant`            |
+| `backend`  | `replay`; `live` too when started with `--live`         |
+| `bar`      | `off` hides the controls                                |
 
 - `empty` is a new chat, and `short` a saved one with the host's table open.
 - `streaming` sends a turn with reasoning, text, a tool whose body the host draws, and a chart the
@@ -115,7 +115,7 @@ The phases are `open` (until a turn is sent), `send`, `stream` (from the reply's
 `settle` (from its end). Each holds:
 
 - `commits` and `reactMs`, React's own time without layout and paint.
-- `settledRows`: saved messages drawn again. It is 0 in `stream`, and a rise there fails
+- `settledRows`: saved messages drawn again, or mounted again. It is 0 in `stream`, and a rise there fails
   `--compare`.
 - `parts`: components mounted, drawn again and their time, for the `history`, `header`, `composer`,
   `settled` rows, `live` rows and `shell`, which is the rest. The probe knows the first three by

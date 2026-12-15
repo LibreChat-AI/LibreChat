@@ -23,7 +23,7 @@ export type Count = {
 export type PhaseReport = {
   commits: number;
   reactMs: number;
-  /** Saved messages drawn again, counted once per message and commit. */
+  /** Saved messages drawn again or mounted again, counted once per message and commit. */
   settledRows: number;
   parts: Record<Part, Count>;
   /** The components drawn again most often, as `part/Component`. */
