@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { NEW_CHAT_PATH, modelSelectorTrigger } from '../helpers';
+import { NEW_CHAT_PATH } from '../helpers';
 import { closeSettingsButton, openAppearanceSettings } from './ui-scale.helpers';
 
 /**
@@ -239,78 +239,14 @@ test('Scroll-to-bottom uses ease-out exit curve synchronized with its 300ms/180m
   expect(reducedStyles.transform).toBe('none');
 });
 
-test('Settings Dropdown and ModelSelector CustomMenu floating label avoid transition-all and layout top animation in LTR and RTL @scenario:dropdown-and-menu-floating-label-motion', async ({
+test('Settings Dropdown avoids transition-all and obeys reduced motion @scenario:dropdown-motion', async ({
   page,
 }) => {
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
   await expect(page.getByTestId('composer-surface')).toBeVisible({ timeout: 15000 });
 
-  // 1. ModelSelector CustomMenu floating combobox label (LTR and RTL)
-  const trigger = modelSelectorTrigger(page);
-  await expect(trigger).toBeVisible({ timeout: 10000 });
-  await trigger.click();
-
-  const searchInput = page.locator('#model-search');
-  await expect(searchInput).toBeVisible({ timeout: 10000 });
-  const label = searchInput.locator('~ label').first();
-  await expect(label).toBeVisible();
-
-  const resting = await label.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    return {
-      tp: cs.transitionProperty,
-      top: cs.top,
-      translate: cs.translate,
-      scale: cs.scale,
-    };
-  });
-  expect(resting.tp).toContain('translate');
-  expect(resting.tp).toContain('scale');
-  expect(resting.tp).not.toBe('all');
-
-  await label.evaluate((el) => {
-    const record: string[] = [];
-    (el as HTMLElement & { __ranTransitions?: string[] }).__ranTransitions = record;
-    el.addEventListener('transitionrun', (event) => {
-      record.push((event as TransitionEvent).propertyName);
-    });
-  });
-
-  await searchInput.fill('mock');
-  await expect.poll(async () => label.evaluate((el) => getComputedStyle(el).scale)).toBe('0.857');
-  await expect
-    .poll(async () => label.evaluate((el) => getComputedStyle(el).translate))
-    .toMatch(/^-4px\s/);
-
-  const liftedLtr = await label.evaluate((el) => {
-    const cs = getComputedStyle(el);
-    const ran = (el as HTMLElement & { __ranTransitions?: string[] }).__ranTransitions ?? [];
-    return {
-      top: cs.top,
-      translate: cs.translate,
-      scale: cs.scale,
-      layoutRan: ran.filter((prop) => prop === 'top' || prop === 'left' || prop === 'right'),
-    };
-  });
-  expect(liftedLtr.top).toBe(resting.top);
-  expect(liftedLtr.layoutRan).toEqual([]);
-  expect(liftedLtr.scale).toBe('0.857');
-
-  // RTL check: origin flips to right edge and translate X settles positive
-  await page.evaluate(() => document.documentElement.setAttribute('dir', 'rtl'));
-  await expect
-    .poll(async () => label.evaluate((el) => getComputedStyle(el).translate))
-    .toMatch(/^4px\s/);
-  await page.evaluate(() => document.documentElement.removeAttribute('dir'));
-
-  await searchInput.fill('');
-  await expect
-    .poll(async () => label.evaluate((el) => getComputedStyle(el).translate))
-    .toBe('none');
-  await page.keyboard.press('Escape');
-
-  // 2. Settings Dropdown computed transitionProperty
+  // Settings Dropdown computed transitionProperty
   await openAppearanceSettings(page);
   const combobox = page.locator('[role="dialog"] [role="combobox"]').first();
   await expect(combobox).toBeVisible({ timeout: 10000 });

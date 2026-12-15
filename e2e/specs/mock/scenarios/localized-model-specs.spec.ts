@@ -76,13 +76,15 @@ test.describe('localized model specs', () => {
 
     const localizedOption = page.getByRole('option', { name: /Intelligenter Assistent/ });
     await expect(localizedOption).toBeVisible();
-    await expect(localizedOption).toContainText('Ideal für komplexe Denkaufgaben');
+    await localizedOption.hover();
+    await expect(page.getByRole('tooltip')).toContainText('Ideal für komplexe Denkaufgaben');
     await expect(page.getByRole('option', { name: /Plain Assistant/ })).toBeVisible();
 
     const search = page.locator('#model-search');
     await search.fill('Smart');
     await expect(localizedOption).toBeVisible();
-    await expect(localizedOption).toContainText('Ideal für komplexe Denkaufgaben');
+    await localizedOption.hover();
+    await expect(page.getByRole('tooltip')).toContainText('Ideal für komplexe Denkaufgaben');
 
     await localizedOption.click();
     await expect(trigger).toContainText('Intelligenter Assistent');
@@ -107,7 +109,8 @@ test.describe('localized model specs', () => {
     await triggerAfter.click();
     const englishOption = page.getByRole('option', { name: /Smart Assistant/ });
     await expect(englishOption).toBeVisible();
-    await expect(englishOption).toContainText('Best for complex reasoning tasks');
+    await englishOption.hover();
+    await expect(page.getByRole('tooltip')).toContainText('Best for complex reasoning tasks');
     await englishOption.click();
     await expect(triggerAfter).toContainText('Smart Assistant');
     await expect(
