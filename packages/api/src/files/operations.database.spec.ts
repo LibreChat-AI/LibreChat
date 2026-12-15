@@ -586,6 +586,33 @@ it.each(['ETIMEDOUT', 'ECONNRESET', 'ERR_CANCELED'])(
   },
 );
 
+it('finds an image in Trash by the URL its remote storage recorded', async () => {
+  const userId = owner.toString();
+  const blob = `https://account.blob.core.windows.net/files/images/${userId}/photo.png`;
+  const remote = {
+    user: owner,
+    filename: 'photo.png',
+    type: 'image/png',
+    bytes: 11,
+    source: 'azure_blob',
+  };
+  await File.create([
+    { ...remote, file_id: 'remote-trashed', filepath: `${blob}?sv=1`, trashedAt: new Date() },
+    { ...remote, file_id: 'remote-active', filepath: blob.replace('photo', 'other') },
+  ]);
+  await expect(
+    methods.isTrashedImagePath(userId, [`/images/${userId}/photo.png`, blob]),
+  ).resolves.toBe(true);
+  for (const path of [
+    blob.replace('photo', 'other'),
+    blob.replace('account', 'another'),
+    blob + '.bak',
+    `/images/${userId}/photo.png`,
+  ]) {
+    await expect(methods.isTrashedImagePath(userId, [path])).resolves.toBe(false);
+  }
+});
+
 it('preserves a shared legacy image when purging one cache-busted file record', async () => {
   const userId = owner.toString();
   const filepath = `/images/${userId}/chart.png`;
