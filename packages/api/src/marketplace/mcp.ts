@@ -12,7 +12,11 @@ import {
 } from 'librechat-data-provider';
 import type { MCPOptions, TMarketplaceConfigInput } from 'librechat-data-provider';
 import type { PluginAuthMethods } from '@librechat/data-schemas';
-import type { MCPOAuthTeardownOptions, OAuthAclSubject } from '~/mcp/oauth/cleanup';
+import type {
+  OAuthAclSubject,
+  MCPOAuthTeardownOptions,
+  MCPServerOAuthDeletionSnapshot,
+} from '~/mcp/oauth/cleanup';
 import type { AddServerResult, ParsedServerConfig } from '~/mcp/types';
 import type { ApprovalCommit, ApprovedListing } from './approval';
 import type { TakedownStepHandler } from './moderation/jobs';
@@ -25,6 +29,7 @@ import { getServerCustomUserVars, getUserMCPAuthMap } from '~/mcp/auth';
 import { getMissingCustomUserVars, isToolAllowed } from '~/mcp/utils';
 import { inspectedCapabilities } from './kinds/mcpServer';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { mapWithConcurrency } from '~/utils/promise';
 import { createDistributedLock } from '~/cache/lock';
 
 /** Anything that prints as an id, so a driver id type fits without being named here. */
@@ -74,9 +79,33 @@ export interface ListingMCPDb {
     listingId: string,
     options?: { primary?: boolean },
   ) => Promise<ListingMCPServerRow | null>;
-  findMCPServerViewerEntries: (serverId: string) => Promise<OAuthAclSubject[]>;
-  findMCPServerViewerUserIds: (entries: OAuthAclSubject[]) => Promise<string[]>;
-  findMCPServerOAuthTokenUserIds: (serverName: string) => Promise<string[]>;
+  /** View entries other than single users (groups, roles, public): few per server. */
+  findMCPServerSharedViewerEntries: (serverId: string) => Promise<OAuthAclSubject[]>;
+  /** One page of viewer ids (direct or through a group in `entries`), ascending after `after`. */
+  findMCPServerViewerUserIdPage: (params: {
+    serverId: string;
+    entries: OAuthAclSubject[];
+    after?: string;
+    limit: number;
+  }) => Promise<string[]>;
+  /** One page of the users holding an OAuth credential for the server, ascending after `after`. */
+  findMCPServerOAuthTokenUserIdPage: (params: {
+    serverName: string;
+    after?: string;
+    limit: number;
+  }) => Promise<string[]>;
+  /** A takedown's audience pages, keyed by its job so they survive a requeue that resets cursors. */
+  saveMCPAudiencePage: (page: {
+    jobId: string;
+    seq: number;
+    ids?: string[];
+    header?: Record<string, unknown>;
+  }) => Promise<void>;
+  getMCPAudiencePage: (
+    jobId: string,
+    seq: number,
+  ) => Promise<{ ids: string[]; header?: Record<string, unknown> } | null>;
+  deleteMCPAudiencePages: (jobId: string, options?: { after?: number }) => Promise<void>;
   /** The keyed lookup the shared auth-map reader takes. */
   findPluginAuthsByKeys: PluginAuthMethods['findPluginAuthsByKeys'];
   getUserPrincipals: (params: { userId: string }) => Promise<OAuthAclSubject[]>;
@@ -111,7 +140,8 @@ export interface ListingMCPRegistry {
     userId: string,
   ): Promise<unknown>;
   removeServer(serverName: string, storageLocation: 'DB', userId?: string): Promise<boolean>;
-  invalidateServerAccess(serverName: string, userId: string): Promise<void>;
+  /** Drops the users' cached views of the server; the merged view is invalidated once per call. */
+  invalidateServerAccess(serverName: string, userIds: string | readonly string[]): Promise<void>;
   resolveAllowlists(ctx?: {
     userId?: string;
   }): Promise<{ allowedDomains?: string[] | null; allowedAddresses?: string[] | null }>;
@@ -179,6 +209,8 @@ export interface ListingMCPDeps {
   ) => Promise<boolean>;
   /** Serializes server creation and repair per listing across replicas; in-process when omitted. */
   lock?: DistributedLock;
+  /** How many users one audience page holds. */
+  audiencePageSize?: number;
 }
 
 /** The tool names inspection found, as `ParsedServerConfig.tools` lists them. */
@@ -271,19 +303,30 @@ const configNeedsAuth = (
   config: { apiKey?: unknown; oauth?: unknown; requiresOAuth?: boolean } | undefined,
 ): boolean => config?.apiKey != null || config?.oauth != null || config?.requiresOAuth === true;
 
-/** The most user ids a takedown checkpoints per group; later ones are found again by the OAuth token scan. */
-const AUDIENCE_LIMIT = 5000;
+/** How many users one audience page holds, so no step loads a server's whole audience at once. */
+const AUDIENCE_PAGE_SIZE = 500;
 
 /** How many users have their stored credentials reset at once. */
 const CREDENTIAL_RESET_BATCH = 10;
 
-interface Audience {
+/** How many users have their connections fenced at once. */
+const FENCE_CONCURRENCY = 10;
+
+/** What a takedown keeps of the server before removing it, in its audience page 0. */
+interface AudienceHeader {
   serverName: string;
-  viewers: string[];
-  holders: string[];
+  /** How many viewer pages follow, numbered from 1. */
+  pages: number;
+  /** The shared view entries (groups, roles, public), to decide which token holders had access. */
   entries: OAuthAclSubject[];
   /** The server's stored config, kept so a retry after the removal still revokes at the provider. */
   config?: MCPOptions;
+}
+
+/** A takedown's progress: viewer pages done, then the last token holder done. */
+interface AudienceProgress {
+  page: number;
+  holder?: string;
 }
 
 /** The stored config without secrets; marketplace servers carry none, so this is only defensive. */
@@ -303,22 +346,26 @@ function stripSecrets(config: unknown): MCPOptions | undefined {
   return copy as MCPOptions;
 }
 
-/** The audience a takedown saved before it removed the server, or undefined without a valid one. */
-function readAudience(cursor?: string): Audience | undefined {
-  if (!cursor) {
-    return undefined;
-  }
+/** A takedown's saved progress; a reset or unreadable cursor starts from the first page. */
+function readProgress(cursor?: string): AudienceProgress {
   try {
-    const value = JSON.parse(cursor) as Partial<Audience>;
-    return typeof value.serverName === 'string' &&
-      Array.isArray(value.viewers) &&
-      Array.isArray(value.holders) &&
-      Array.isArray(value.entries)
-      ? (value as Audience)
-      : undefined;
+    const value = JSON.parse(cursor ?? '') as Partial<AudienceProgress>;
+    return {
+      page: typeof value.page === 'number' ? value.page : 0,
+      holder: typeof value.holder === 'string' ? value.holder : undefined,
+    };
   } catch {
-    return undefined;
+    return { page: 0 };
   }
+}
+
+/** The header a takedown wrote before removing the server, or undefined without a valid one. */
+function readHeader(header?: Record<string, unknown>): AudienceHeader | undefined {
+  return typeof header?.serverName === 'string' &&
+    typeof header.pages === 'number' &&
+    Array.isArray(header.entries)
+    ? (header as unknown as AudienceHeader)
+    : undefined;
 }
 
 /** The error a worker throws once its listing lock lapsed; the next use repairs the server. */
@@ -351,29 +398,52 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
 
   const serverFor = (listingId: string) => find(listingId);
 
+  const pageSize = deps.audiencePageSize ?? AUDIENCE_PAGE_SIZE;
+
+  /** Calls `each` with every page a reader yields, in id order, until a page comes back empty. */
+  async function eachPage(
+    read: (after?: string) => Promise<string[]>,
+    each: (ids: string[]) => Promise<void>,
+    after?: string,
+  ): Promise<void> {
+    for (let ids = await read(after); ids.length > 0; ids = await read(after)) {
+      await each(ids);
+      after = ids[ids.length - 1];
+    }
+  }
+
+  /** The server's viewers, page by page; `entries` are its shared view entries. */
+  const viewerPages =
+    (serverId: string, entries: OAuthAclSubject[]) =>
+    (after?: string): Promise<string[]> =>
+      deps.db.findMCPServerViewerUserIdPage({ serverId, entries, after, limit: pageSize });
+
+  /** The users holding an OAuth credential for the server, page by page. */
+  const holderPages =
+    (serverName: string) =>
+    (after?: string): Promise<string[]> =>
+      deps.db.findMCPServerOAuthTokenUserIdPage({ serverName, after, limit: pageSize });
+
   /**
    * Moves each user's access generation, drops their cached tools and closes their connection;
    * every step runs even when another fails. With `strict`, a failure is thrown after all ran,
    * so an uninstall keeps its row and can be retried; otherwise it is logged (with the server
    * gone, no replica can open it again).
    */
-  async function fence(
-    userIds: Iterable<string>,
-    serverName: string,
-    strict = false,
-  ): Promise<void> {
-    const results = await Promise.all(
-      [...new Set(userIds)].map((userId) =>
+  async function fence(userIds: string[], serverName: string, strict = false): Promise<void> {
+    const users = [...new Set(userIds)];
+    const [access, perUser] = await Promise.all([
+      Promise.allSettled([deps.getRegistry().invalidateServerAccess(serverName, users)]),
+      mapWithConcurrency(users, FENCE_CONCURRENCY, (userId) =>
         Promise.allSettled([
-          deps.getRegistry().invalidateServerAccess(serverName, userId),
           deps.invalidateCachedTools({ userId, serverName }),
           deps.getMCPManager()?.disconnectUserConnection(userId, serverName),
         ]),
       ),
+    ]);
+    const failure = [...access, ...perUser.flat()].find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
     );
-    const failure = results
-      .flat()
-      .find((result): result is PromiseRejectedResult => result.status === 'rejected');
     if (!failure) {
       return;
     }
@@ -590,14 +660,18 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         await deps.db.addListingVersionCapabilities(versionId, revealed);
       }
       if (target && latest) {
-        const entries = await deps.db.findMCPServerViewerEntries(target.id);
-        const [viewers, holders, stored] = await Promise.all([
-          deps.db.findMCPServerViewerUserIds(entries),
-          deps.db.findMCPServerOAuthTokenUserIds(target.serverName),
+        const [entries, stored] = await Promise.all([
+          deps.db.findMCPServerSharedViewerEntries(target.id),
           existing ? deps.db.findMCPServerByObjectId(target.id) : null,
         ]);
-        const audience = [...viewers, ...holders];
+        /** Viewers then token holders, a page at a time; a user in both is visited twice, harmlessly. */
+        const audience = async (each: (ids: string[]) => Promise<void>) => {
+          await eachPage(viewerPages(target.id, entries), each);
+          await eachPage(holderPages(target.serverName), each);
+        };
         const previous = stored?.config as MCPOptions | undefined;
+        const reset = () =>
+          audience((ids) => resetCredentials(target.serverName, ids, previous, held));
         const next = pinned as unknown as MCPOptions;
         /** A change of where a key or token is sent invalidates what installers stored for the old destination. */
         const rebound =
@@ -605,7 +679,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
           (diffApiKeyBinding(previous, next).length > 0 ||
             getChangedOAuthSecretBindingFields(previous, next).length > 0);
         if (rebound) {
-          await resetCredentials(target.serverName, audience, previous, held);
+          await reset();
         }
         /**
          * Checked again right before the write: the credential reset can outlast the lock, and a
@@ -627,11 +701,11 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
           }
           if (rebound) {
             /** A credential saved while the config moved is dropped too. */
-            await resetCredentials(target.serverName, audience, previous, held);
+            await reset();
           }
           /** Installers reconnect to the new config: their tool caches and live connections go. */
           /** A failed fence fails the commit: the version is not recorded, so the next use repairs and fences again. */
-          await fence(audience, target.serverName, true);
+          await audience((ids) => fence(ids, target.serverName, true));
         }
       }
       /** Only the latest version is recorded; an older one leaves the next use to repair the server. */
@@ -790,63 +864,59 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         resourceType: ResourceType.MCPSERVER,
         resourceId: serverId,
       });
-      await deps.getRegistry().invalidateServerAccess(serverName, userId);
+      /** The fence drops the user's cached view of the server along with their connection. */
       await fence([userId], serverName, true);
     },
 
     /**
      * Removes the server through the registry, which deletes every ACL row on it, tombstones its
-     * name and invalidates the read caches on every replica. Then each installer's shared fence
-     * moves and this process drops their connections, so no replica serves the server again.
-     * The audience is saved on the job step before the server goes, so a retry after a crash
-     * still fences and clears OAuth credentials for it.
+     * name and invalidates the read caches on every replica. Its viewers are first written as
+     * pages keyed by the job, since the removal deletes the grants that name them; after it, each
+     * page is fenced and its OAuth credentials cleared, then the remaining token holders. Pages
+     * survive a requeue that resets the cursor, so a rerun restarts from the first page and
+     * fences again, idempotently. They are deleted once the step is done.
      */
-    async takedown({ listingId, cursor, save }) {
+    async takedown({ jobId, listingId, cursor, save }) {
       /** Under the materialization lock, so a first approval's server cannot appear mid-takedown. */
       await locked(listingId, async () => {
         const listing = await deps.db.getListing(listingId, { primary: true });
         if (listing?.kind !== 'mcpServer') {
           return;
         }
+        const owner = listing.ownerId.toString();
         const server = await find(listingId, true);
-        const saved = server ? undefined : readAudience(cursor);
-        if (!server && !saved) {
-          await deps.db.orphanListingInstalls(listingId);
-          return;
-        }
-        let audience = saved;
-        let stored: { config?: unknown } | null = null;
+        let config: MCPOptions | undefined;
+        let progress = readProgress(cursor);
         if (server) {
-          const entries = await deps.db.findMCPServerViewerEntries(server.id);
-          const [viewers, holders, row] = await Promise.all([
-            deps.db.findMCPServerViewerUserIds(entries),
-            deps.db.findMCPServerOAuthTokenUserIds(server.serverName),
+          const [entries, row] = await Promise.all([
+            deps.db.findMCPServerSharedViewerEntries(server.id),
             deps.db.findMCPServerByObjectId(server.id),
           ]);
-          stored = row;
-          const config = stripSecrets(row?.config);
-          audience = {
+          config = row?.config as MCPOptions | undefined;
+          /** The header goes last: without it, a rerun treats the pages as incomplete. */
+          await deps.db.deleteMCPAudiencePages(jobId);
+          let pages = 0;
+          await eachPage(viewerPages(server.id, entries), async (ids) => {
+            pages += 1;
+            await deps.db.saveMCPAudiencePage({ jobId, seq: pages, ids });
+          });
+          const header: AudienceHeader = {
             serverName: server.serverName,
-            viewers: [...viewers],
-            holders: [...holders],
+            pages,
             entries,
-            config,
+            config: stripSecrets(row?.config),
           };
-          /** Only the checkpoint is capped; this run fences and cleans up the full lists. */
-          const checkpoint: Audience = {
-            serverName: server.serverName,
-            viewers: audience.viewers.slice(0, AUDIENCE_LIMIT),
-            holders: audience.holders.slice(0, AUDIENCE_LIMIT),
-            entries: entries.slice(0, AUDIENCE_LIMIT),
-            config,
-          };
-          if (!(await save(JSON.stringify(checkpoint)))) {
+          await deps.db.saveMCPAudiencePage({
+            jobId,
+            seq: 0,
+            header: header as unknown as Record<string, unknown>,
+          });
+          progress = { page: 0 };
+          if (!(await save(JSON.stringify(progress)))) {
             throw lockLost();
           }
           try {
-            await deps
-              .getRegistry()
-              .removeServer(server.serverName, 'DB', listing.ownerId.toString());
+            await deps.getRegistry().removeServer(server.serverName, 'DB', owner);
           } catch (error) {
             if (!(error instanceof MCPCommittedWriteError)) {
               throw error;
@@ -858,30 +928,52 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
             });
           }
         }
-        if (!audience) {
+        const header = readHeader((await deps.db.getMCPAudiencePage(jobId, 0))?.header);
+        if (!header) {
+          await deps.db.orphanListingInstalls(listingId);
           return;
         }
-        const { serverName, viewers, holders, entries } = audience;
-        await fence([...viewers, ...holders], serverName, true);
-        if (deps.uninstallOAuthMCP) {
-          /** Installers' stored OAuth tokens and client registrations go too; a failure fails the step and retries. */
-          const registry = deps.getRegistry();
+        const { serverName, entries } = header;
+        const registry = deps.getRegistry();
+        /** Installers' stored OAuth tokens and client registrations go too; a failure fails the step and retries. */
+        const clean = async (snapshot: MCPServerOAuthDeletionSnapshot, ownerUserId?: string) => {
+          if (!deps.uninstallOAuthMCP) {
+            return;
+          }
           await cleanupDeletedMCPServerOAuthUsers({
-            ownerUserId: listing.ownerId.toString(),
+            ownerUserId,
             serverName,
-            serverConfig: (stored?.config as MCPOptions | undefined) ?? audience.config,
-            snapshot: {
-              tokenUserIds: holders,
-              aclEntries: entries,
-              viewerUserIds: viewers,
-            },
-            getTokenUserIds: () => deps.db.findMCPServerOAuthTokenUserIds(serverName),
+            serverConfig: config ?? header.config,
+            snapshot,
             getUserPrincipals: (userId) => deps.db.getUserPrincipals({ userId }),
             resolveAllowlists: (userId) => registry.resolveAllowlists({ userId }),
             uninstallOAuthMCP: deps.uninstallOAuthMCP,
           });
+        };
+        const advance = async (next: AudienceProgress) => {
+          if (!(await save(JSON.stringify(next)))) {
+            throw lockLost();
+          }
+        };
+        for (let seq = progress.page + 1; seq <= header.pages; seq++) {
+          const ids = (await deps.db.getMCPAudiencePage(jobId, seq))?.ids ?? [];
+          await fence(ids, serverName, true);
+          await clean({ tokenUserIds: [], aclEntries: entries, viewerUserIds: ids });
+          await advance({ page: seq });
         }
+        /** Holders left once the viewers are cleared: credentials kept by users outside the pages. */
+        await eachPage(
+          holderPages(serverName),
+          async (ids) => {
+            await fence(ids, serverName, true);
+            await clean({ tokenUserIds: ids, aclEntries: entries, viewerUserIds: [] });
+            await advance({ page: header.pages, holder: ids[ids.length - 1] });
+          },
+          progress.holder,
+        );
+        await clean({ tokenUserIds: [], aclEntries: [] }, owner);
         await deps.db.orphanListingInstalls(listingId);
+        await deps.db.deleteMCPAudiencePages(jobId);
       });
     },
   };

@@ -1685,11 +1685,21 @@ export class MCPServersRegistry {
    * namespace, and the aggregate map uses its global path.
    */
   /**
-   * Drops one user's cached view of a DB server after their access to it changed outside the
-   * registry (a marketplace grant or revoke), so the change shows on the next read.
+   * Drops users' cached views of a DB server after their access to it changed outside the
+   * registry (a marketplace grant or revoke), so the change shows on the next read. The merged
+   * view is invalidated once per call, however many users it names.
    */
-  public async invalidateServerAccess(serverName: string, userId: string): Promise<void> {
-    await this.invalidateServerReadCaches(serverName, userId, 'DB');
+  public async invalidateServerAccess(
+    serverName: string,
+    userIds: string | readonly string[],
+  ): Promise<void> {
+    const users = typeof userIds === 'string' ? [userIds] : [...new Set(userIds)];
+    await Promise.all([
+      this.invalidateServerReadCaches(serverName, undefined, 'DB'),
+      ...users.map((userId) =>
+        this.readThroughCache.delete(this.getReadThroughCacheKey(serverName, userId)),
+      ),
+    ]);
   }
 
   private async invalidateServerReadCaches(

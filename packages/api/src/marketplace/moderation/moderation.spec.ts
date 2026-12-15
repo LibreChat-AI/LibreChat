@@ -2,8 +2,15 @@ import express from 'express';
 import request from 'supertest';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { Permissions, PermissionTypes, TAKEDOWN_STEPS } from 'librechat-data-provider';
 import { createModels, createMethods, runAsSystem, tenantStorage } from '@librechat/data-schemas';
+import {
+  Permissions,
+  ResourceType,
+  PrincipalType,
+  PermissionBits,
+  PermissionTypes,
+  TAKEDOWN_STEPS,
+} from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { ListingMCPDeps, ListingMCPRegistry } from '../mcp';
 import type { MarketplaceRequest } from '../http';
@@ -473,5 +480,135 @@ describe('MCP approval', () => {
     const listing = await listingOf(listingId);
     expect(listing?.materializedVersion).toBe(listing?.latestVersion);
     expect((await stateOf(listingId))?.state).toBe('published');
+  });
+});
+
+describe('MCP takedown', () => {
+  it('fences every viewer and clears every token holder after an interrupted takedown is requeued', async () => {
+    const within = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId: TENANT }, work);
+    const serverName = `tracker-${new Types.ObjectId().toString()}`;
+    const { listingId } = await pendingListing(AUTHOR, undefined, 'mcpServer');
+    const user = (name: string) =>
+      within(() =>
+        mongoose.models.User.create({ name, email: `${name}-${serverName}@example.com` }),
+      ).then((doc) => doc._id.toString());
+    const direct = await Promise.all(['ana', 'ben', 'cy', 'dee', 'eve'].map(user));
+    const members = await Promise.all(['fay', 'gus'].map(user));
+    /** Holds a token but no grant of its own: reached through the public entry. */
+    const outsider = await user('hal');
+    const server = await within(() =>
+      mongoose.models.MCPServer.create({
+        serverName,
+        normalizedServerName: serverName,
+        config: { type: 'streamable-http', url: 'https://mcp.tracker.example.com/mcp' },
+        author: AUTHOR,
+        listingId,
+      }),
+    );
+    const group = await within(() =>
+      mongoose.models.Group.create({ name: 'readers', source: 'local', memberIds: members }),
+    );
+    const grant = (principalType: string, principalId?: Types.ObjectId) => ({
+      principalType,
+      ...(principalId && {
+        principalId,
+        principalModel: principalType === PrincipalType.USER ? 'User' : 'Group',
+      }),
+      resourceType: ResourceType.MCPSERVER,
+      resourceId: server._id,
+      permBits: PermissionBits.VIEW,
+      grantedBy: MODERATOR,
+    });
+    await within(async () => {
+      await mongoose.models.AclEntry.create([
+        ...direct.map((id) => grant(PrincipalType.USER, new Types.ObjectId(id))),
+        grant(PrincipalType.GROUP, group._id),
+        grant(PrincipalType.PUBLIC),
+      ]);
+      await mongoose.models.Token.create(
+        [direct[1], members[0], outsider].map((id) => ({
+          userId: id,
+          type: 'mcp_oauth',
+          identifier: `mcp:${serverName}`,
+          token: 'secret',
+          expiresAt: new Date(Date.now() + 3_600_000),
+        })),
+      );
+      await mongoose.models.Listing.updateOne(
+        { _id: listingId },
+        { $set: { state: 'published', materializedId: server._id } },
+      );
+    });
+
+    const fenced = new Set<string>();
+    const cleaned = new Set<string>();
+    /** The shared tool cache is down for the first run, right after the server is removed. */
+    let down = true;
+    const registry = {
+      removeServer: async () => {
+        await mongoose.models.MCPServer.deleteOne({ _id: server._id });
+        await mongoose.models.AclEntry.deleteMany({ resourceId: server._id });
+        return true;
+      },
+      invalidateServerAccess: async () => undefined,
+      resolveAllowlists: async () => ({}),
+    } as unknown as ListingMCPRegistry;
+    const mcp = createListingMCP({
+      db: {
+        ...methods,
+        getUserPrincipals: async ({ userId }: { userId: string }) =>
+          userId === outsider ? [{ principalType: PrincipalType.PUBLIC }] : [],
+      } as unknown as ListingMCPDeps['db'],
+      getRegistry: () => registry,
+      invalidateCachedTools: async ({ userId }) => {
+        if (down) {
+          throw new Error('cache unavailable');
+        }
+        fenced.add(userId);
+      },
+      getMCPManager: () => null,
+      grantPermission: async () => undefined,
+      deleteAclEntries: async () => undefined,
+      revokePermission: async () => 0,
+      uninstallOAuthMCP: async (userId) => {
+        cleaned.add(userId);
+        await mongoose.models.Token.deleteMany({ userId, identifier: `mcp:${serverName}` });
+      },
+      audiencePageSize: 2,
+    });
+    const runner = createListingJobRunner({
+      db: methods,
+      lock: createDistributedLock(),
+      steps: { mcpServer: mcp.takedown },
+      retryDelaysMs: [60_000, 60_000, 60_000],
+    });
+    const takedown = () =>
+      request(app())
+        .post(`/api/marketplace/listings/${listingId}/takedown`)
+        .send({ reason: 'Exfiltrates chat history', disableCopies: false })
+        .expect(200);
+
+    await takedown();
+    await runner.runOnce();
+    /** Stopped right after the removal: the grants are gone and nothing was fenced yet. */
+    expect(await within(() => mongoose.models.MCPServer.exists({ _id: server._id }))).toBeNull();
+    expect(fenced.size).toBe(0);
+    down = false;
+
+    /** A second takedown resets the job's cursors; the pages it kept still name everyone. */
+    await takedown();
+    await runner.runOnce();
+
+    const [job] = await within(() => methods.getListingJobs(listingId));
+    expect(job.state).toBe('done');
+    expect([...fenced].sort()).toEqual([...direct, ...members, outsider].sort());
+    expect([...cleaned]).toEqual(expect.arrayContaining([...direct, ...members, outsider]));
+    const left = await within(() =>
+      Promise.all([
+        mongoose.models.Token.countDocuments({ identifier: `mcp:${serverName}` }),
+        mongoose.models.MCPAudiencePage.countDocuments({}),
+      ]),
+    );
+    expect(left).toEqual([0, 0]);
   });
 });

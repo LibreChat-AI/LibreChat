@@ -13,6 +13,8 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 
 /** What a step sees of its job: the listing, the kind of takedown, and its own progress. */
 export interface TakedownStepContext {
+  /** Stable across requeues of the same listing's takedown, so state keyed by it survives a reset. */
+  jobId: string;
   listingId: string;
   disableCopies: boolean;
   /** The last id this step finished, or undefined on its first run. */
@@ -172,6 +174,7 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
         const handler = deps.steps[step];
         if (handler) {
           await handler({
+            jobId: job.id,
             listingId,
             disableCopies: job.disableCopies === true,
             cursor: job.cursors?.[step],
