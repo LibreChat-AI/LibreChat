@@ -6,6 +6,7 @@ const DEEP_LINK = '/c/redirect-lifecycle-proof?model=test';
 const DEEP_LINK_PATTERN = /\/c\/redirect-lifecycle-proof\?model=test$/;
 /** No query string: the setup credential is handed over out of band, never through the URL. */
 const SETUP_ROUTE_PATTERN = /\/login\/2fa\/setup$/;
+const FULL_LENGTH_CODES = ['9f86d081884c7d659a2feaa0c55ad015', 'a3c4f1e2b5d6978812ab34cd56ef7890'];
 
 const ENROLLED_USER = {
   id: 'user-1',
@@ -65,7 +66,7 @@ test.describe('required two-factor enrollment', () => {
     );
     await page.route('**/api/auth/2fa/setup/confirm', (route) =>
       json(route, {
-        backupCodes: ['confirmed-backup01', 'confirmed-backup02'],
+        backupCodes: FULL_LENGTH_CODES,
         acknowledgementToken: 'acknowledgement-token',
       }),
     );
@@ -103,6 +104,20 @@ test.describe('required two-factor enrollment', () => {
 
     const completeButton = page.getByRole('button', { name: 'Continue', exact: true });
     await expect(page).toHaveURL(SETUP_ROUTE_PATTERN);
+    /** Issued codes are 32 hex characters: each wraps inside its column instead of overlapping. */
+    const codeList = page.getByRole('list').filter({ hasText: FULL_LENGTH_CODES[0] });
+    const codes = codeList.getByRole('listitem');
+    await expect(codes).toHaveText(FULL_LENGTH_CODES);
+    const list = await codeList.boundingBox();
+    const [first, second] = await Promise.all([
+      codes.nth(0).boundingBox(),
+      codes.nth(1).boundingBox(),
+    ]);
+    if (!list || !first || !second) {
+      throw new Error('the backup codes are not laid out');
+    }
+    expect(first.x + first.width).toBeLessThanOrEqual(second.x);
+    expect(second.x + second.width).toBeLessThanOrEqual(list.x + list.width);
     await expect(completeButton).toBeDisabled();
     const downloadPromise = page.waitForEvent('download');
     await page.getByRole('button', { name: 'Download' }).click();
