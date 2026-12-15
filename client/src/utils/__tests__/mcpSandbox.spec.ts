@@ -954,6 +954,25 @@ describe('mcp-sandbox proxy', () => {
       });
     });
 
+    it.each(['ui/notifications/initialized', 'notifications/cancelled'])(
+      'preserves %s ahead of best-effort notifications under load',
+      (method) => {
+        const sandbox = loadSandbox();
+        sandbox.deliverResource();
+        sandbox.attest();
+        sandbox.holdProof();
+        sandbox.fromInner(APP_NOTIFICATION);
+        sandbox.fromInner({ ...APP_NOTIFICATION, method });
+        for (let i = 0; i < 55; i++) {
+          sandbox.fromInner({ ...APP_NOTIFICATION, method: 'notifications/message' });
+        }
+        sandbox.fromInner({ ...APP_NOTIFICATION, id: 'request' });
+        sandbox.attest();
+        expect(sandbox.parentPosts.some(({ msg }) => msg.method === method)).toBe(true);
+        expect(sandbox.parentPosts.some(({ msg }) => msg.id === 'request')).toBe(true);
+      },
+    );
+
     it('retries the same batch when an active document responds late', () => {
       const sandbox = loadSandbox();
       sandbox.deliverResource();

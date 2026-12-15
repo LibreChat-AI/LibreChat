@@ -168,6 +168,14 @@
         }
       }
 
+      function isBestEffortNotification(message) {
+        return (
+          !Object.prototype.hasOwnProperty.call(message, 'id') &&
+          (message.method === 'notifications/message' ||
+            message.method === 'ui/notifications/size-changed')
+        );
+      }
+
       function endView(reason) {
         if (!innerFrame) return;
         const frame = innerFrame;
@@ -277,10 +285,8 @@
         }
         if (viewPort) {
           if (pendingToParent.length >= MAX_PENDING_MESSAGES) {
-            if (!Object.prototype.hasOwnProperty.call(msg, 'id')) return;
-            const notification = pendingToParent.findIndex(
-              (entry) => !Object.prototype.hasOwnProperty.call(entry, 'id'),
-            );
+            if (isBestEffortNotification(msg)) return;
+            const notification = pendingToParent.findIndex(isBestEffortNotification);
             if (notification >= 0) {
               pendingToParent.splice(notification, 1);
             } else {
