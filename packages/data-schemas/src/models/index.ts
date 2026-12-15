@@ -42,6 +42,7 @@ import { createTransactionModel } from './transaction';
 import { createAgentKeyRunModel } from './agentKeyRun';
 import { createPromptGroupModel } from './promptGroup';
 import { createSystemGrantModel } from './systemGrant';
+import { createMCPAudienceModel } from './mcpAudience';
 import { createAgentEventLogModel } from './eventLog';
 import { createAgentEventWatchModel } from './watch';
 import { createPluginAuthModel } from './pluginAuth';
@@ -106,6 +107,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ChannelFeedback: ReturnType<typeof createChannelFeedbackModel>;
   AgentCategory: ReturnType<typeof createAgentCategoryModel>;
   MCPName: ReturnType<typeof createMCPNameModel>;
+  MCPAudiencePage: ReturnType<typeof createMCPAudienceModel>;
   MCPServer: ReturnType<typeof createMCPServerModel>;
   Role: ReturnType<typeof createRoleModel>;
   Action: ReturnType<typeof createActionModel>;
@@ -183,6 +185,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     ChannelFeedback: createChannelFeedbackModel(mongoose),
     AgentCategory: createAgentCategoryModel(mongoose),
     MCPName: createMCPNameModel(mongoose),
+    MCPAudiencePage: createMCPAudienceModel(mongoose),
     MCPServer: createMCPServerModel(mongoose),
     Role: createRoleModel(mongoose),
     Action: createActionModel(mongoose),

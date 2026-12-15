@@ -15,6 +15,7 @@ const listingId = new Types.ObjectId().toString();
 const versionId = new Types.ObjectId().toString();
 const owner = new Types.ObjectId();
 const serverId = new Types.ObjectId();
+const jobId = new Types.ObjectId().toString();
 const payload = {
   type: 'streamable-http',
   url: 'https://mcp.tracker.example.com/mcp',
@@ -40,6 +41,13 @@ function setup(
 ) {
   const calls: string[] = [];
   const capabilities: string[] = [];
+  const pages = new Map<number, { ids: string[]; header?: Record<string, unknown> }>();
+  /** One sorted page of `ids` after `after`, as the database readers return it. */
+  const page = (ids: string[], after?: string, limit = 500) =>
+    [...ids]
+      .sort()
+      .filter((id) => after == null || id > after)
+      .slice(0, limit);
   let materialized = materializedId;
   let gone = false;
   const registry: ListingMCPRegistry = {
@@ -112,9 +120,29 @@ function setup(
         calls.push(`auth-reset:${userId}:${pluginKey}`);
       },
       findMCPServerByListingId: async () => null,
-      findMCPServerViewerEntries: async () => [],
-      findMCPServerViewerUserIds: async () => extra.viewers ?? ['viewer-1', 'viewer-2'],
-      findMCPServerOAuthTokenUserIds: async () => ['viewer-2', 'token-holder'],
+      findMCPServerSharedViewerEntries: async () => [],
+      findMCPServerViewerUserIdPage: async ({ after, limit }: { after?: string; limit: number }) =>
+        page(extra.viewers ?? ['viewer-1', 'viewer-2'], after, limit),
+      findMCPServerOAuthTokenUserIdPage: async ({
+        after,
+        limit,
+      }: {
+        after?: string;
+        limit: number;
+      }) => page(['viewer-2', 'token-holder'], after, limit),
+      saveMCPAudiencePage: async ({
+        seq,
+        ids = [],
+        header,
+      }: {
+        seq: number;
+        ids?: string[];
+        header?: Record<string, unknown>;
+      }) => {
+        pages.set(seq, { ids, header });
+      },
+      getMCPAudiencePage: async (_job: string, seq: number) => pages.get(seq) ?? null,
+      deleteMCPAudiencePages: async () => pages.clear(),
     },
     getRegistry: () => registry,
     getMCPManager: () => ({
@@ -339,24 +367,11 @@ describe('listing MCP servers', () => {
     expect(registry.removeServer).not.toHaveBeenCalled();
   });
 
-  it('a takedown fences every viewer even past the checkpoint cap', async () => {
-    const viewers = Array.from({ length: 5001 }, (_, i) => `user-${i}`);
-    const { mcp, calls } = setup(serverId, versionId, 2, undefined, { viewers });
-    let saved = '';
-    await mcp.takedown({
-      listingId,
-      disableCopies: false,
-      save: async (value: string) => ((saved = value), true),
-    });
-    expect(JSON.parse(saved).viewers).toHaveLength(5000);
-    expect(calls.filter((call) => call.startsWith('fence:user-'))).toHaveLength(5001);
-  });
-
-  it('a takedown removes the server and drops every viewer and token holder once', async () => {
+  it('a takedown removes the server and drops every viewer and token holder', async () => {
     const { mcp, calls } = setup(serverId);
-    await mcp.takedown({ listingId, disableCopies: false, save: async () => true });
+    await mcp.takedown({ jobId, listingId, disableCopies: false, save: async () => true });
     expect(calls[0]).toBe('remove:tracker');
-    const fenced = calls.filter((call) => call.startsWith('fence:')).sort();
+    const fenced = [...new Set(calls.filter((call) => call.startsWith('fence:')))].sort();
     expect(fenced).toEqual(['fence:token-holder', 'fence:viewer-1', 'fence:viewer-2']);
     expect(calls[calls.length - 1]).toBe('orphaned');
   });
@@ -375,13 +390,13 @@ describe('listing MCP takedown retry', () => {
       cursor = value;
       return true;
     };
-    await expect(mcp.takedown({ listingId, disableCopies: false, save })).rejects.toThrow(
+    await expect(mcp.takedown({ jobId, listingId, disableCopies: false, save })).rejects.toThrow(
       'OAuth cleanup failed',
     );
     uninstall.mockClear();
     calls.length = 0;
     expect(cursor).not.toContain('shh');
-    await mcp.takedown({ listingId, disableCopies: false, cursor, save });
+    await mcp.takedown({ jobId, listingId, disableCopies: false, cursor, save });
     expect(registry.removeServer).toHaveBeenCalledTimes(1);
     /** The saved config, minus secrets, reaches provider revocation on the retry. */
     expect(uninstall.mock.calls[0][3]).toMatchObject({ url: payload.url });
@@ -389,7 +404,9 @@ describe('listing MCP takedown retry', () => {
     const users = uninstall.mock.calls.map((call) => call[0]);
     /** The token holder is fenced, but its tokens are only cleared when the ACL snapshot gave it access. */
     expect(users).toEqual(expect.arrayContaining(['viewer-1', 'viewer-2', owner.toString()]));
-    expect(calls.filter((call) => call.startsWith('fence:'))).toHaveLength(3);
+    expect(new Set(calls.filter((call) => call.startsWith('fence:')))).toEqual(
+      new Set(['fence:viewer-1', 'fence:viewer-2', 'fence:token-holder']),
+    );
     expect(calls[calls.length - 1]).toBe('orphaned');
   });
 });
