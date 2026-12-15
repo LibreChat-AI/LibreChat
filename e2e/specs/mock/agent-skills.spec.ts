@@ -141,13 +141,31 @@ async function settleCleanup(tasks: Promise<unknown>[]): Promise<void> {
   }
 }
 
+/** The Skills row's dialog, where the agent's skill mode is set and skills are added. */
+async function openSkillSettings(page: Page, form: Locator): Promise<Locator> {
+  await form
+    .getByRole('listitem')
+    .filter({ has: page.getByText('Skills', { exact: true }) })
+    .getByRole('button', { name: 'Manage', exact: true })
+    .click();
+  const dialog = page.getByRole('dialog', { name: 'Skills for this agent', exact: true });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+async function closeSkillSettings(dialog: Locator): Promise<void> {
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(dialog).toBeHidden();
+}
+
 async function openSkillsDialog(page: Page, form: Locator): Promise<Locator> {
-  const selectedSkillsRadio = form.getByRole('radio', { name: 'Selected', exact: true });
+  const settings = await openSkillSettings(page, form);
+  const selectedSkillsRadio = settings.getByRole('radio', { name: 'Selected', exact: true });
   if ((await selectedSkillsRadio.getAttribute('aria-checked')) !== 'true') {
     await selectedSkillsRadio.click();
     await expect(selectedSkillsRadio).toHaveAttribute('aria-checked', 'true');
   }
-  await form.getByRole('button', { name: /Add skill/ }).click();
+  await settings.getByRole('button', { name: 'Add skill', exact: true }).click();
   const dialog = page
     .getByRole('dialog')
     .filter({ hasText: 'Browse and add skills to your agent.' });
@@ -415,8 +433,8 @@ test.describe('Agent Builder skills', () => {
       await selectAgent(page, form, agentName);
       const deploymentRow = form.locator('li').filter({ hasText: DEPLOYMENT_SKILL_NAME });
       await expect(deploymentRow).toHaveCount(1);
-      await deploymentRow.hover();
-      await deploymentRow.getByRole('button', { name: /^Remove / }).click();
+      await deploymentRow.getByRole('button', { name: 'Manage', exact: true }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Remove from agent' }).click();
       await expect(form.getByText(DEPLOYMENT_SKILL_NAME, { exact: true })).toBeHidden();
 
       const updateResponsePromise = waitForAgentMutation(page, 'PATCH', createdAgentId);
@@ -445,8 +463,8 @@ test.describe('Agent Builder skills', () => {
 
       const finalSkillRow = form.locator('li').filter({ hasText: inlineSkillName });
       await expect(finalSkillRow).toHaveCount(1);
-      await finalSkillRow.hover();
-      await finalSkillRow.getByRole('button', { name: /^Remove / }).click();
+      await finalSkillRow.getByRole('button', { name: 'Manage', exact: true }).click();
+      await page.getByRole('dialog').getByRole('button', { name: 'Remove from agent' }).click();
       await expect(form.getByText(inlineSkillName, { exact: true })).toBeHidden();
 
       /** Emptying the allowlist stays in Selected: the mode is explicit now, so
@@ -521,19 +539,17 @@ test.describe('Agent Builder skills', () => {
       await selectMockModel(page);
       form = page.getByRole('form', { name: 'Agent configuration form' });
 
-      const offSkillsRadio = form.getByRole('radio', { name: 'Off', exact: true });
-      const allSkillsRadio = form.getByRole('radio', { name: 'All', exact: true });
+      let settings = await openSkillSettings(page, form);
+      const offSkillsRadio = settings.getByRole('radio', { name: 'Off', exact: true });
+      const allSkillsRadio = settings.getByRole('radio', { name: 'All', exact: true });
       await expect(offSkillsRadio).toHaveAttribute('aria-checked', 'true');
       await expect(allSkillsRadio).toHaveAttribute('aria-checked', 'false');
       await allSkillsRadio.click();
       await expect(allSkillsRadio).toHaveAttribute('aria-checked', 'true');
       await expect(offSkillsRadio).toHaveAttribute('aria-checked', 'false');
-      const allSkillsSummary = form.getByRole('button', { name: /\d+ skills? available/ });
-      await expect(allSkillsSummary).toBeVisible();
-      await expect(allSkillsSummary).toHaveAttribute('aria-expanded', 'false');
-      // The Selected body stays mounted so mode switches tween; it is inert and
-      // aria-hidden while All is active, so its Add row must not be reachable.
-      await expect(form.getByRole('button', { name: /Add skill/ })).toBeHidden();
+      // Picking skills belongs to Selected, so All offers no Add.
+      await expect(settings.getByRole('button', { name: 'Add skill', exact: true })).toBeHidden();
+      await closeSkillSettings(settings);
 
       const createResponsePromise = waitForAgentMutation(page, 'POST');
       await form.getByRole('button', { name: 'Create', exact: true }).click();
@@ -567,12 +583,13 @@ test.describe('Agent Builder skills', () => {
 
       form = await openAgentBuilder(page);
       await selectAgent(page, form, agentName);
-      await expect(form.getByRole('radio', { name: 'All', exact: true })).toHaveAttribute(
+      settings = await openSkillSettings(page, form);
+      await expect(settings.getByRole('radio', { name: 'All', exact: true })).toHaveAttribute(
         'aria-checked',
         'true',
       );
-      await expect(form.getByRole('button', { name: /\d+ skills? available/ })).toBeVisible();
-      await expect(form.getByRole('button', { name: /Add skill/ })).toBeHidden();
+      await expect(settings.getByRole('button', { name: 'Add skill', exact: true })).toBeHidden();
+      await closeSkillSettings(settings);
 
       futureSkill = await createInlineSkill(page, token, futureSkillName);
       await form.getByRole('button', { name: 'Select Agent' }).click();
@@ -596,10 +613,12 @@ test.describe('Agent Builder skills', () => {
 
       form = await openAgentBuilder(page);
       await selectAgent(page, form, agentName);
-      const persistedOffSkillsRadio = form.getByRole('radio', { name: 'Off', exact: true });
+      settings = await openSkillSettings(page, form);
+      const persistedOffSkillsRadio = settings.getByRole('radio', { name: 'Off', exact: true });
       await persistedOffSkillsRadio.click();
       await expect(persistedOffSkillsRadio).toHaveAttribute('aria-checked', 'true');
-      await expect(form.getByRole('button', { name: /Add skill/ })).toBeHidden();
+      await expect(settings.getByRole('button', { name: 'Add skill', exact: true })).toBeHidden();
+      await closeSkillSettings(settings);
 
       const updateResponsePromise = waitForAgentMutation(page, 'PATCH', createdAgentId);
       await form.getByRole('button', { name: 'Save', exact: true }).click();
@@ -622,11 +641,12 @@ test.describe('Agent Builder skills', () => {
 
       form = await openAgentBuilder(page);
       await selectAgent(page, form, agentName);
-      await expect(form.getByRole('radio', { name: 'Off', exact: true })).toHaveAttribute(
+      settings = await openSkillSettings(page, form);
+      await expect(settings.getByRole('radio', { name: 'Off', exact: true })).toHaveAttribute(
         'aria-checked',
         'true',
       );
-      await expect(form.getByRole('button', { name: /Add skill/ })).toBeHidden();
+      await closeSkillSettings(settings);
 
       await form.getByRole('button', { name: 'Select Agent' }).click();
       const disabledPickerSearch = await openSkillPicker(page);

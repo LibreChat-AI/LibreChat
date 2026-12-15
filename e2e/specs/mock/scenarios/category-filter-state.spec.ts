@@ -23,10 +23,14 @@ async function resolveRole(page: Page, role: string): Promise<string> {
 
 async function openSkillsPicker(page: Page): Promise<Locator> {
   const form = await openAgentBuilder(page);
-  await form.getByRole('radio', { name: 'Selected', exact: true }).click();
-  const addSkill = form.getByRole('button', { name: /Add skill/ }).first();
-  await expect(addSkill).toBeVisible();
-  await addSkill.click();
+  await form
+    .getByRole('listitem')
+    .filter({ has: page.getByText('Skills', { exact: true }) })
+    .getByRole('button', { name: 'Manage', exact: true })
+    .click();
+  const settings = page.getByRole('dialog', { name: 'Skills for this agent', exact: true });
+  await settings.getByRole('radio', { name: 'Selected', exact: true }).click();
+  await settings.getByRole('button', { name: 'Add skill', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Skills', exact: true });
   await expect(dialog).toBeVisible();
   return dialog;

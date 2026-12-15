@@ -76,6 +76,8 @@ jest.mock('../ToolRow', () => ({
   ),
 }));
 
+jest.mock('../SkillsRow', () => ({ __esModule: true, default: () => null }));
+
 jest.mock('../SkillsSection', () => ({
   __esModule: true,
   default: ({
