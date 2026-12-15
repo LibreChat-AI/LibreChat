@@ -967,10 +967,10 @@ describe('mcp-sandbox proxy', () => {
           const method = i % 2 === 0 ? 'notifications/message' : 'notifications/tools/list_changed';
           sandbox.fromInner({ ...APP_NOTIFICATION, method });
         }
-        sandbox.fromInner({ ...APP_NOTIFICATION, id: 'request' });
+        sandbox.fromInner({ ...APP_NOTIFICATION, id: 101 });
         sandbox.attest();
         expect(sandbox.parentPosts.some(({ msg }) => msg.method === method)).toBe(true);
-        expect(sandbox.parentPosts.some(({ msg }) => msg.id === 'request')).toBe(true);
+        expect(sandbox.parentPosts.some(({ msg }) => msg.id === 101)).toBe(true);
       },
     );
 
