@@ -69,7 +69,7 @@ async function addMCPServerTools(page: Page, form: Locator) {
 
   await dialog.getByRole('textbox', { name: 'Search tools…' }).fill(MCP_SERVER_NAME);
   const serverCard = dialog
-    .getByRole('button', { name: new RegExp(`^${MCP_SERVER_TITLE}\\b`) })
+    .getByRole('button', { name: new RegExp(`^Add ${MCP_SERVER_TITLE}\\b`) })
     .first();
   await expect(serverCard).toBeVisible();
 
