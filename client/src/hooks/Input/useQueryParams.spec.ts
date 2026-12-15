@@ -18,7 +18,7 @@ jest.mock('~/store', () => ({
   availableTools: { key: 'availableTools', default: [] },
 }));
 
-import { renderHook, act } from '@testing-library/react';
+import { renderHook, act, waitFor } from '@testing-library/react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRecoilValue } from 'recoil';
@@ -540,23 +540,41 @@ describe('useQueryParams', () => {
 
   it.each([false, true])(
     'stages a queued prompt when history restores it (with prior POP: %s)',
-    (withPriorPop) => {
-      const queuedPromptId = registerQueuedPrompt('same prompt');
-      if (withPriorPop) window.dispatchEvent(new PopStateEvent('popstate'));
-      (useLocation as jest.Mock).mockReturnValue({
-        pathname: '/c/new',
-        key: 'queue-launch',
-        state: { queuedPromptId },
-      });
-      window.dispatchEvent(new PopStateEvent('popstate', { state: { queuedPromptId } }));
-      const hook = mountQuery(
-        { prompt: 'same prompt', submit: 'true' },
-        { interface: { autoSubmitFromUrl: false } },
-      );
-      expect(hook.mockSetValue).toHaveBeenCalledWith('text', 'same prompt', {
-        shouldValidate: true,
-      });
-      expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
+    async (withPriorPop) => {
+      jest.useRealTimers();
+      const { createBrowserRouter } =
+        jest.requireActual<typeof import('react-router-dom')>('react-router-dom');
+      const originalURL = window.location.href;
+      const originalState = window.history.state;
+      window.history.replaceState({ idx: 0 }, '', '/c/history-test');
+      const router = createBrowserRouter([{ path: '*' }]);
+      try {
+        const queuedPromptId = registerQueuedPrompt('same prompt');
+        await router.navigate('/c/new?prompt=same+prompt&submit=true', {
+          state: { queuedPromptId },
+        });
+        if (withPriorPop) {
+          await router.navigate(-1);
+          await waitFor(() => expect(router.state.location.pathname).toBe('/c/history-test'));
+          await router.navigate(1);
+        } else {
+          await router.navigate('/c/another');
+          await router.navigate(-1);
+        }
+        await waitFor(() => expect(router.state.location.pathname).toBe('/c/new'));
+        jest.useFakeTimers();
+        (useLocation as jest.Mock).mockReturnValue(router.state.location);
+        const query = Object.fromEntries(new URLSearchParams(router.state.location.search));
+        const hook = mountQuery(query, { interface: { autoSubmitFromUrl: false } });
+        expect(hook.mockSetValue).toHaveBeenCalledWith('text', 'same prompt', {
+          shouldValidate: true,
+        });
+        expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
+      } finally {
+        router.dispose();
+        window.history.replaceState(originalState, '', originalURL);
+        jest.useFakeTimers();
+      }
     },
   );
 
