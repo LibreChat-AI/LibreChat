@@ -36,7 +36,6 @@ const VIEW_MS = 20_000;
 const RUN_MS = 210_000;
 const KILL_MS = 5_000;
 const BASELINE = join(import.meta.dirname, 'baseline.json');
-const PORT = 4271;
 
 const { values: options } = parseArgs({
   options: {
@@ -150,9 +149,9 @@ function refuse({ saved, phases }: PageReport): string | undefined {
 }
 
 /** The scenarios, read from the page: what they hold needs its bundler to load. */
-async function list({ browser }: Chrome): Promise<Entry[]> {
+async function list({ browser }: Chrome, origin: string): Promise<Entry[]> {
   const page = await browser.newPage();
-  await page.goto(`http://127.0.0.1:${PORT}/${formatView(base)}`);
+  await page.goto(`${origin}${formatView(base)}`);
   const entries = await page.evaluate(() => window.bench.entries);
   await page.close();
   return entries;
@@ -167,10 +166,12 @@ async function main(): Promise<number> {
   prepare();
   const configFile = join(import.meta.dirname, 'vite.config.mts');
   await build({ configFile, logLevel: 'error' });
-  await preview({ configFile, logLevel: 'error', preview: { port: PORT } });
+  const { resolvedUrls } = await preview({ configFile, logLevel: 'error' });
+  const origin = resolvedUrls?.local[0];
+  if (!origin) throw new Error('The built page has no address');
 
   let chrome: Chrome | undefined = await within(launch(), deadline);
-  const views = viewsOf(await within(list(chrome), deadline));
+  const views = viewsOf(await within(list(chrome, origin), deadline));
   const names = Object.keys(views).filter((name) => name.startsWith(options.only ?? ''));
   if (names.length === 0) throw new Error(`No view starts with ${options.only}`);
   for (const name of names) {
@@ -181,7 +182,7 @@ async function main(): Promise<number> {
     try {
       chrome ??= await within(launch(), deadline);
       const held = await within(
-        measure(chrome, `http://127.0.0.1:${PORT}/${query}`, join(out, screenshot)),
+        measure(chrome, `${origin}${query}`, join(out, screenshot)),
         deadline,
       );
       const reason = refuse(held);

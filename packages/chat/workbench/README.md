@@ -69,14 +69,14 @@ reference theme and under the host's styles.
 
 Store a new baseline afterwards. Use invented content only; the repository is public.
 
-### Workarounds
+### How a chat reaches its scenario
 
-Two things predate exports the package has now, and go once the page uses those:
-
-- `drive.ts` opens a chat and sends a turn by clicking the history row, the agent picker and Send,
-  as a reader would. `createChatController` can open the chat instead.
+- `Panel.tsx` gives the panel a controller that opens the scenario's chat with its agent chosen.
+- `drive.ts` does the rest by hand, because the controller has no call for it: it expands a card, and
+  it types the prompt and clicks Send.
 - `replay/wire.ts` answers the page's `fetch` and `XMLHttpRequest` for an address that does not
-  exist, because `ChatPanel` takes a server address. `extendBackend` can answer them without that.
+  exist. `extendBackend` is not used for this: the panel's recovery depends on its stock sending and
+  streaming calls, and this way they run as they ship.
 
 ## The measure command
 
