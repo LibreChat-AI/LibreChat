@@ -124,12 +124,13 @@ export default function SelectedPrincipalsList({
                   <Label
                     htmlFor={insightsId}
                     variant="option"
-                    className="cursor-pointer whitespace-nowrap"
+                    className="min-w-0 cursor-pointer truncate"
                   >
                     {localize('com_ui_insights')}
                   </Label>
                   {automaticInsights && (
                     <InfoHoverCard
+                      className="any-pointer-coarse:me-1.5"
                       text={localize('com_ui_view_agent_insights_admin_description')}
                     />
                   )}
