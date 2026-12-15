@@ -164,11 +164,17 @@ test('asks before it opens a link', async ({ page: tab }) => {
 });
 
 test('does not let a script ask by itself or trap a person in questions', async ({ page: tab }) => {
+  /** The page itself notes whether it was asked. A look from here counts as activity, as a click
+   *  would, and the script, which asks ten times a second, may use it before the look is over. */
+  await tab.addInitScript(() => {
+    setTimeout(() => {
+      const { length } = document.querySelectorAll('[role="dialog"]');
+      document.documentElement.setAttribute('data-asked', String(length));
+    }, 3_000);
+  });
   await open(tab, 'eager');
-  /** The script has asked ten times a second. Nobody has touched the page until this look at it,
-   *  which counts as activity, as a click would. */
-  await tab.waitForTimeout(3_000);
-  expect(await dialog(tab).count()).toBe(0);
+  await tab.waitForTimeout(3_500);
+  await expect(tab.locator('html')).toHaveAttribute('data-asked', '0');
 
   await expect(dialog(tab)).toBeVisible();
   await dialog(tab).getByRole('button', { name: 'Cancel' }).click();
