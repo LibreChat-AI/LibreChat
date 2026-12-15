@@ -9,6 +9,7 @@ import type { PartWithIndex } from '../../core/content';
 import {
   LoneGroupContext,
   SoleToolContext,
+  DisclosureReportContext,
   GeneratedToolLabelContext,
 } from '../../react/parts/disclosure';
 import { useFoldPath, FoldRail, useRailHover, revealFoldHeader, FoldHeaderContext } from './rail';
@@ -390,6 +391,9 @@ export default function ToolCallGroup({
     }
   }, [autoCollapse, userOverride]);
 
+  const report = useContext(DisclosureReportContext);
+  const held = useRef(parts);
+  held.current = parts;
   const handleToggle = useCallback(() => {
     const nextExpanded = !isExpanded;
     setUserOverride(true);
@@ -398,7 +402,8 @@ export default function ToolCallGroup({
     }
     setIsExpanded(nextExpanded);
     onExpansionChange?.({ isExpanded: nextExpanded, userOverride: true });
-  }, [isExpanded, onExpansionChange]);
+    report?.({ kind: 'group', open: nextExpanded, parts: held.current.map(({ part }) => part) });
+  }, [isExpanded, onExpansionChange, report]);
 
   /** The rail stays drawn while the panel animates shut, so a second click on
    *  it must not reopen what the first one closed. */

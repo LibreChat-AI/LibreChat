@@ -1,7 +1,18 @@
-import { memo, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  Suspense,
+  useMemo,
+  useRef,
+  useState,
+  useContext,
+  useCallback,
+  createContext,
+  useLayoutEffect,
+} from 'react';
 import { useSetAtom } from 'jotai';
 import { useLocalize } from '@librechat/client';
 import {
+  Constants,
   ContentTypes,
   getTagByKey,
   EModelEndpoint,
@@ -13,8 +24,9 @@ import type {
   TConversation,
   StoredContentPart,
 } from 'librechat-data-provider';
-import type { Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
+import type { Context, Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import type { MessageAction, MessageActions, RowActions } from '../pane/actions';
+import type { Disclosure } from '../../react/parts/disclosure';
 import type { ThreadRow } from '../../core/thread';
 import type { TurnResult } from '../pane/send';
 import {
@@ -24,10 +36,11 @@ import {
   RowActionsProvider,
   resolveMessageActions,
 } from '../pane/actions';
+import { RowsContext, SpotContext, usePanel, useThread, useWithin } from './context';
 import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutter';
 import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard';
 import useMessageScrolling from '../../react/messages/useMessageScrolling';
-import { RowsContext, usePanel, useThread, useWithin } from './context';
+import { DisclosureReportContext } from '../../react/parts/disclosure';
 import { ConversationFilesProvider } from '../../react/parts/media';
 import useClipboardCopy from '../../react/messages/clipboard';
 import { MessageToolbar } from '../messages/HoverButtons';
@@ -41,6 +54,8 @@ import { LoadingSpinner } from '../pane/ChatPane';
 import { useListedAgent } from '../pane/Agents';
 import ContentRow from '../messages/ContentRow';
 import { erred, landed } from '../pane/send';
+import { toolNames } from '../pane/turns';
+import { ForkProvider } from './Fork';
 import { StoredFiles } from './Files';
 
 export type ChatPanelMessagesProps = {
@@ -53,12 +68,20 @@ export type ChatPanelMessagesProps = {
   /** Shows the control that takes a reader who scrolled up back to the newest message. On by
    *  default. */
   scrollButton?: boolean;
+  /** What each message's toolbar offers beside LibreChat's own actions: `ChatPanelAction` and
+   *  `ChatPanelFork`. Drawn once for each message. */
+  children?: ReactNode;
 };
+
+/** The host's own part of every toolbar. Read by it alone, so a host that renders again renders
+ *  its buttons again and not the toolbars around them. */
+const ExtraContext: Context<ReactNode> = createContext<ReactNode>(null);
 
 /** The chat's messages, each with its toolbar. Nothing while a new chat is empty. */
 export function ChatPanelMessages({
   actions,
   scrollButton = true,
+  children,
 }: ChatPanelMessagesProps): ReactElement | null {
   const { landing } = useThread('ChatPanelMessages');
   if (landing) {
@@ -67,11 +90,31 @@ export function ChatPanelMessages({
   return (
     /* The message list loads on demand, so the column shows the spinner until it arrives. */
     <Suspense fallback={<LoadingSpinner />}>
-      <Actions actions={actions}>
-        <Column scrollButton={scrollButton} />
-      </Actions>
+      <ExtraContext.Provider value={children}>
+        <ForkProvider>
+          <Actions actions={actions}>
+            <Column scrollButton={scrollButton} extended={children != null} />
+          </Actions>
+        </ForkProvider>
+      </ExtraContext.Provider>
     </Suspense>
   );
+}
+
+/** The tool behind a disclosure. A card is known by its call, a group by what it holds. */
+function toolOf({ content }: TMessage, disclosure: Disclosure): string | undefined {
+  if (disclosure.kind === 'reasoning') {
+    return undefined;
+  }
+  if (disclosure.kind === 'group') {
+    const names = toolNames(disclosure.parts);
+    return names.length === 1 ? names[0] : undefined;
+  }
+  const [, id]: (string | undefined)[] = JSON.parse(disclosure.key ?? '[]');
+  const call = content?.find(
+    (part) => id && part?.type === ContentTypes.TOOL_CALL && part.tool_call?.id === id,
+  );
+  return toolNames([call])[0];
 }
 
 const noRatings: ReadonlyMap<string, { feedback: TFeedback | undefined }> = new Map();
@@ -84,12 +127,14 @@ function Actions({
   actions?: MessageActions;
   children: ReactNode;
 }): ReactElement {
-  const { backend, view, refresh } = usePanel('ChatPanelMessages');
+  const { backend, link, view, refresh } = usePanel('ChatPanelMessages');
   const thread = useThread('ChatPanelMessages');
   const { messages } = useWithin(RowsContext, 'ChatPanelMessages', 'ChatPanelThread');
   const { owner, tail, recovering, submit, regenerate, update } = thread;
   const proceed = thread.continue;
   const agentId = view.snapshot.target?.agentId;
+  /** A chat that started here has its id before its messages do, and none until its first turn runs. */
+  const chatId = view.snapshot.conversationId ?? (owner === Constants.NEW_CONVO ? null : owner);
   /** Read by value, so a host writing the prop inline does not rebuild every row's toolbar. */
   const enabled = wanted !== false;
   const flags: Partial<Record<MessageAction, boolean>> = typeof wanted === 'object' ? wanted : {};
@@ -112,14 +157,31 @@ function Actions({
   const getMessages = useCallback(() => latest.current, []);
   const conversation = useMemo(
     (): TConversation => ({
-      conversationId: owner,
+      conversationId: chatId,
       endpoint: EModelEndpoint.agents,
       agent_id: agentId,
       title: null,
       createdAt: '',
       updatedAt: '',
     }),
-    [owner, agentId],
+    [chatId, agentId],
+  );
+  const note = useCallback<RowActions['note']>(
+    ({ messageId }, action, rating) =>
+      link.note({ type: 'action', action, messageId, conversationId: chatId, rating }),
+    [link, chatId],
+  );
+  const disclose = useCallback<RowActions['disclose']>(
+    (message, disclosure) =>
+      link.note({
+        type: 'disclosure',
+        kind: disclosure.kind,
+        open: disclosure.open,
+        tool: toolOf(message, disclosure),
+        messageId: message.messageId,
+        conversationId: chatId,
+      }),
+    [link, chatId],
   );
   const withheld = useMemo(
     () => ({
@@ -172,6 +234,7 @@ function Actions({
                 text,
               });
               await update(message.messageId, { text, privacyRevision: undefined });
+              note(message, 'edit');
             }
           : undefined,
       /* The rating the server stored is held for the row, as LibreChat's view keeps it, so the
@@ -190,10 +253,13 @@ function Actions({
                     text: feedback.text,
                   };
                   setRatings((held) => new Map(held).set(message.messageId, { feedback: stored }));
+                  note(message, 'feedback', feedback?.rating ?? null);
                 })
                 .catch(() => undefined)
           : undefined,
       ratings,
+      note,
+      disclose,
     };
   }, [
     backend,
@@ -212,6 +278,8 @@ function Actions({
     ratings,
     owner,
     refresh,
+    note,
+    disclose,
   ]);
   return <RowActionsProvider value={actions}>{children}</RowActionsProvider>;
 }
@@ -223,7 +291,14 @@ const noVeto = (): void => undefined;
  * The scrolling message column of LibreChat's chat view: its rows, a reader at the end kept there
  * while a reply grows, and the control that takes one who scrolled up back down.
  */
-function Column({ scrollButton }: { scrollButton: boolean }): ReactElement {
+function Column({
+  scrollButton,
+  extended,
+}: {
+  scrollButton: boolean;
+  /** Whether the host adds anything to the toolbars. */
+  extended: boolean;
+}): ReactElement {
   const localize = useLocalize();
   const { owner, recovering, running } = useThread('ChatPanelMessages');
   const { messages, rows } = useWithin(RowsContext, 'ChatPanelMessages', 'ChatPanelThread');
@@ -295,6 +370,7 @@ function Column({ scrollButton }: { scrollButton: boolean }): ReactElement {
                   isSubmitting={recovering && index === last && !row.message.isCreatedByUser}
                   editing={editing === row.message.messageId}
                   setEditing={setEditing}
+                  extended={extended}
                 />
               ))}
             </ConversationFilesProvider>
@@ -317,6 +393,26 @@ function Column({ scrollButton }: { scrollButton: boolean }): ReactElement {
 
 const noActions: ReadonlySet<MessageAction> = new Set();
 
+/** The host's part of one message's toolbar. */
+function Extra({
+  message,
+  conversationId,
+  isLast,
+  live,
+}: {
+  message: TMessage;
+  conversationId: string;
+  isLast: boolean;
+  live: boolean;
+}): ReactElement {
+  const extra = useContext(ExtraContext);
+  const spot = useMemo(
+    () => ({ message, conversationId, isLast, live }),
+    [message, conversationId, isLast, live],
+  );
+  return <SpotContext.Provider value={spot}>{extra}</SpotContext.Provider>;
+}
+
 /**
  * One message as the row LibreChat's chat view draws: its toolbar, and the switch between the
  * branches a rerun made of it, as far as the host's `messageActions` allow.
@@ -330,17 +426,23 @@ const Row = memo(function Row({
   isSubmitting,
   editing,
   setEditing,
+  extended,
 }: {
   row: ThreadRow;
   isLast: boolean;
   isSubmitting: boolean;
   editing: boolean;
   setEditing: Dispatch<SetStateAction<string | null>>;
+  extended: boolean;
 }): ReactElement {
   const { message, siblingCount } = row;
   const localize = useLocalize();
   const actions = useRowActions();
   const offered = actions?.offered ?? noActions;
+  /** What the host is told is read when it is told. A callback that changed with the message would
+   *  draw the toolbar and every card again for each token of a running reply. */
+  const latest = useRef(message);
+  latest.current = message;
   const { attachments, searchResults } = useAttachments({
     messageId: message.messageId,
     attachments: message.attachments,
@@ -367,9 +469,13 @@ const Row = memo(function Row({
   /* The row and its selection atom hold the reversed index (0 is the newest); the switch
      counts from the oldest, as LibreChat's thread rows do. */
   const setReversed = useSetAtom(siblingIdxFamily(row.parentKey));
+  const note = actions?.note;
   const setSiblingIdx = useCallback(
-    (value: number) => setReversed(siblingCount - value - 1),
-    [siblingCount, setReversed],
+    (value: number) => {
+      setReversed(siblingCount - value - 1);
+      note?.(latest.current, 'siblings');
+    },
+    [siblingCount, setReversed, note],
   );
   const switches = offered.has('siblings');
 
@@ -385,7 +491,13 @@ const Row = memo(function Row({
     [messageId, setEditing],
   );
   const source = useMemo(() => getMessageClipboardSource(message), [message]);
-  const copy = useClipboardCopy({ text: source.text, content: source.content, searchResults });
+  const write = useClipboardCopy({ text: source.text, content: source.content, searchResults });
+  const copy = useCallback(
+    (setIsCopied: Dispatch<SetStateAction<boolean>>) => {
+      if (write(setIsCopied)) note?.(latest.current, 'copy');
+    },
+    [write, note],
+  );
   /* What the host draws in place of a reply's markers is not text, so a reply of markers alone
      has nothing to copy. */
   const resources = useMessagePartsHost().renderContentParts?.drawsResources === true;
@@ -410,8 +522,21 @@ const Row = memo(function Row({
     ? localize('com_user_message')
     : agent?.name || message.sender || localize('com_ui_agent');
   const prompt = message.isCreatedByUser === true && message.content == null;
+  const disclose = actions?.disclose;
+  const report = useCallback(
+    (disclosure: Disclosure) => disclose?.(latest.current, disclosure),
+    [disclose],
+  );
+  const chatId = actions?.conversation.conversationId;
+  const extra = useMemo(
+    () =>
+      extended && chatId ? (
+        <Extra message={message} conversationId={chatId} isLast={isLast} live={isSubmitting} />
+      ) : undefined,
+    [extended, message, chatId, isLast, isSubmitting],
+  );
   const toolbar =
-    actions == null || offered.size === 0 ? null : (
+    actions == null || (offered.size === 0 && !extended) ? null : (
       <MessageToolbar
         index={0}
         message={message}
@@ -429,37 +554,40 @@ const Row = memo(function Row({
         isSubmitting={actions.busy}
         readOnly={false}
         withheld={prompt ? actions.withheld.prompt : actions.withheld.reply}
+        extra={extra}
       />
     );
   return (
-    <ContentRow
-      message={shown}
-      conversation={null}
-      index={0}
-      label={label}
-      iconData={iconData}
-      agent={agent}
-      hasConfiguredSender={false}
-      isLast={isLast}
-      isLatestMessage={isLast}
-      isSubmitting={isSubmitting}
-      edit={editing && prompt}
-      enterEdit={enterEdit}
-      siblingIdx={switches ? siblingCount - row.siblingIdx - 1 : undefined}
-      siblingCount={switches ? siblingCount : undefined}
-      setSiblingIdx={switches ? setSiblingIdx : undefined}
-      attachments={attachments}
-      searchResults={searchResults}
-      hasParallelContent={hasParallelLanes(shown.content)}
-      fullWidth={false}
-      toolbar={toolbar}
-      notice={
-        /* The row draws a user's files above the prompt; a reply's stored files follow its body,
-           whether that is text or content parts. */
-        !message.isCreatedByUser && message.files?.length ? (
-          <StoredFiles files={message.files} />
-        ) : undefined
-      }
-    />
+    <DisclosureReportContext.Provider value={report}>
+      <ContentRow
+        message={shown}
+        conversation={null}
+        index={0}
+        label={label}
+        iconData={iconData}
+        agent={agent}
+        hasConfiguredSender={false}
+        isLast={isLast}
+        isLatestMessage={isLast}
+        isSubmitting={isSubmitting}
+        edit={editing && prompt}
+        enterEdit={enterEdit}
+        siblingIdx={switches ? siblingCount - row.siblingIdx - 1 : undefined}
+        siblingCount={switches ? siblingCount : undefined}
+        setSiblingIdx={switches ? setSiblingIdx : undefined}
+        attachments={attachments}
+        searchResults={searchResults}
+        hasParallelContent={hasParallelLanes(shown.content)}
+        fullWidth={false}
+        toolbar={toolbar}
+        notice={
+          /* The row draws a user's files above the prompt; a reply's stored files follow its body,
+             whether that is text or content parts. */
+          !message.isCreatedByUser && message.files?.length ? (
+            <StoredFiles files={message.files} />
+          ) : undefined
+        }
+      />
+    </DisclosureReportContext.Provider>
   );
 });

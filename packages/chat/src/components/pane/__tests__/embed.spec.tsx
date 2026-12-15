@@ -145,7 +145,7 @@ const final = {
 };
 const kinds = () =>
   events.flatMap((event) => {
-    if (event.type === 'turn') return [];
+    if (event.type !== 'conversation' && event.type !== 'target') return [];
     return event.type === 'conversation'
       ? `${event.reason} ${event.conversationId} by ${event.origin}`
       : `${event.type} ${event.reason}`;

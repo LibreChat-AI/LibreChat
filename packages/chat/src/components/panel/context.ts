@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react';
+import type { TMessage } from 'librechat-data-provider';
 import type { Context } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatTranscriptState } from '../pane/Transcript';
@@ -41,6 +42,18 @@ export const RowsContext: Context<RowsValue | null> = createContext<RowsValue | 
 export const PlaceContext: Context<'menu' | 'history' | null> = createContext<
   'menu' | 'history' | null
 >(null);
+
+/** One message, as the host's own actions on it see it. */
+export type Spot = {
+  message: TMessage;
+  conversationId: string;
+  isLast: boolean;
+  /** The reply is still being written. */
+  live: boolean;
+};
+
+/** The message whose toolbar the children of `ChatPanelMessages` are drawn in. */
+export const SpotContext: Context<Spot | null> = createContext<Spot | null>(null);
 
 /** Reads what an enclosing part provides, and names that part when it is missing. */
 export function useWithin<T>(context: Context<T | null>, part: string, within: string): T {

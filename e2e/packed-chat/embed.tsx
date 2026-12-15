@@ -1,6 +1,8 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import {
+  ChatPanelAction,
   ChatPanelComposer,
+  ChatPanelFork,
   ChatPanelHeader,
   ChatPanelHistory,
   ChatPanelLanding,
@@ -65,6 +67,7 @@ export function Embed(): ReactElement {
   const [wide, setWide] = useState(false);
   const [events, setEvents] = useState<string[]>([]);
   const [turns, setTurns] = useState<string[]>([]);
+  const [done, setDone] = useState<string[]>([]);
   const [opened, setOpened] = useState('');
   const [sent, setSent] = useState('');
   useEffect(() => {
@@ -80,6 +83,11 @@ export function Embed(): ReactElement {
       const { phase, turnId = 'unnamed' } = event;
       const left = 'left' in event && event.left ? ' after leaving' : '';
       setTurns((current) => [...current, `${phase} ${turnId.split(':')[0]}${left}`]);
+      return;
+    }
+    if (event.type === 'action' || event.type === 'disclosure') {
+      const what = event.type === 'action' ? event.action : event.kind;
+      setDone((current) => [...current, `${what} ${event.messageId}`]);
       return;
     }
     setEvents((current) => [...current, `${event.type}:${event.reason}`]);
@@ -102,7 +110,10 @@ export function Embed(): ReactElement {
       <ChatPanelMain>
         <ChatPanelHeader>
           <ChatPanelNew />
-          <ChatPanelPicker options={options}>
+          <ChatPanelPicker
+            options={options}
+            describe={({ description }) => ({ description: description ?? undefined })}
+          >
             <ChatPanelLink label="Create an agent" onSelect={note('create')} />
           </ChatPanelPicker>
         </ChatPanelHeader>
@@ -112,7 +123,16 @@ export function Embed(): ReactElement {
               Suggest pricing
             </button>
           </ChatPanelLanding>
-          <ChatPanelMessages />
+          <ChatPanelMessages>
+            <ChatPanelFork />
+            <ChatPanelAction
+              label="Open in report"
+              icon={<svg viewBox="0 0 24 24" fill="currentColor" />}
+              onSelect={({ message, conversationId: id }) =>
+                setDone((current) => [...current, `report ${id} ${message.messageId}`])
+              }
+            />
+          </ChatPanelMessages>
           <ChatPanelComposer />
         </ChatPanelThread>
       </ChatPanelMain>
@@ -151,6 +171,7 @@ export function Embed(): ReactElement {
           {wide ? 'Dock' : 'Expand'}
         </button>
         <output data-testid="events">{events.join(' ')}</output>
+        <output data-testid="done">{done.join(', ')}</output>
         <output data-testid="turns">{turns.join(', ')}</output>
       </header>
       {/* Two parents, so switching mounts another panel on the same chat. */}
