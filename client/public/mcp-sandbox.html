@@ -172,6 +172,7 @@
         return (
           !Object.prototype.hasOwnProperty.call(message, 'id') &&
           (message.method === 'notifications/message' ||
+            message.method === 'notifications/tools/list_changed' ||
             message.method === 'ui/notifications/size-changed')
         );
       }

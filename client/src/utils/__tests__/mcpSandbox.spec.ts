@@ -964,7 +964,8 @@ describe('mcp-sandbox proxy', () => {
         sandbox.fromInner(APP_NOTIFICATION);
         sandbox.fromInner({ ...APP_NOTIFICATION, method });
         for (let i = 0; i < 55; i++) {
-          sandbox.fromInner({ ...APP_NOTIFICATION, method: 'notifications/message' });
+          const method = i % 2 === 0 ? 'notifications/message' : 'notifications/tools/list_changed';
+          sandbox.fromInner({ ...APP_NOTIFICATION, method });
         }
         sandbox.fromInner({ ...APP_NOTIFICATION, id: 'request' });
         sandbox.attest();
