@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { format } from 'date-fns';
+import { useTranslation } from 'react-i18next';
 import type { SkillItem } from '../../items/types';
 import SkillMarkdownRenderer from '~/components/Skills/display/SkillMarkdownRenderer';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -23,6 +23,7 @@ export default function SkillSection({ item }: Props) {
   const localize = useLocalize();
   const workspace = useWorkspace();
   const { user } = useAuthContext();
+  const { i18n } = useTranslation();
   const skill = useGetSkillByIdQuery(item.skill._id);
   const body = useMemo(
     () => parseFrontmatter(skill.data?.body ?? '', NO_KEYS).body.trim(),
@@ -43,7 +44,13 @@ export default function SkillSection({ item }: Props) {
         {item.skill.updatedAt && (
           <span className="text-text-secondary text-xs">
             {localize('com_ui_skill_updated_on', {
-              0: format(new Date(item.skill.updatedAt), 'MMM d'),
+              0: new Date(item.skill.updatedAt).toLocaleDateString(
+                i18n.resolvedLanguage ?? i18n.language,
+                {
+                  month: 'short',
+                  day: 'numeric',
+                },
+              ),
             })}
           </span>
         )}
