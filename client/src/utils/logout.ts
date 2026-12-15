@@ -141,7 +141,8 @@ export const retryLogout = (request: (signal: AbortSignal) => Promise<unknown>):
  * first would lose its new cookies to that response, so a sign-in waits for the retry, up to
  * `timeoutMs`, and then aborts it so that a late response is discarded. The cookies belong to the
  * browser, so the same holds for a retry in another tab, which is why the wait also takes the lock
- * every retry holds. Without locks only this tab's retry is known, and the result is `undefined`
+ * every retry holds: after an abort in another tab it lasts until that tab let go of the lock, or
+ * `timeoutMs` more. Without locks only this tab's retry is known, and the result is `undefined`
  * when there is none, so the caller can continue at once.
  */
 export const waitForLogoutRetry = (
@@ -154,11 +155,19 @@ export const waitForLogoutRetry = (
   }
   return new Promise((resolve) => {
     const queued = new AbortController();
-    const timer = setTimeout(() => {
+    let timer = setTimeout(() => {
       entry?.controller.abort();
+      if (!locks) {
+        resolve();
+        return;
+      }
+      /** Another tab acts on the message in its own time, and its answer can still arrive until
+       * then. Its lock is free once it did; a tab that never reacts holds it this long at most. */
       abortOtherRetries();
-      queued.abort();
-      resolve();
+      timer = setTimeout(() => {
+        queued.abort();
+        resolve();
+      }, timeoutMs);
     }, timeoutMs);
     const others = locks
       ?.request(LOGOUT_RETRY, { signal: queued.signal }, () => undefined)

@@ -123,7 +123,8 @@ describe('logout retry in another tab', () => {
     }
 
     postMessage() {
-      channels.forEach((channel) => channel !== this && channel.listener?.());
+      const others = [...channels].filter((channel) => channel !== this);
+      setTimeout(() => others.forEach((channel) => channel.listener?.()), 20);
     }
 
     close() {
@@ -170,7 +171,14 @@ describe('logout retry in another tab', () => {
     expect(channels.size).toBe(0);
   });
 
-  it('aborts the retry when the wait runs out', async () => {
+  it('gives up on a tab that does not react to the abort', async () => {
+    const [retrying, signing] = [openTab(), openTab()];
+    retrying.retryLogout(() => new Promise(() => undefined));
+
+    await expect(signing.waitForLogoutRetry(50)).resolves.toBeUndefined();
+  });
+
+  it('aborts the retry when the wait runs out, and continues only once it is', async () => {
     const [retrying, signing] = [openTab(), openTab()];
     let signal: AbortSignal | undefined;
     retrying.retryLogout((retrySignal) => {
@@ -178,7 +186,7 @@ describe('logout retry in another tab', () => {
       return hangUntilAborted(retrySignal);
     });
 
-    await signing.waitForLogoutRetry(10);
+    await signing.waitForLogoutRetry(50);
     expect(signal?.aborted).toBe(true);
     await flush();
     await expect(signing.waitForLogoutRetry(60_000)).resolves.toBeUndefined();
