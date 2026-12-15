@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.8
 
 - `onEvent` tells what came of each turn: `accepted`, `refused` or `unconfirmed`, and then `finished`, `failed` or `stopped`, also for a reply the reader left for another chat. Every `turn` event and `conversation` `created` carry the same `turnId`. None holds any text. A listener that reads fields without checking `type` first no longer compiles.
 - `ChatPanelMessages` takes children for each message's toolbar. `ChatPanelAction` is a button of the host's own, after LibreChat's, for the messages `when` picks. `ChatPanelFork` lets the reader branch a chat into a new one from any message; it is off unless a host renders it. `ChatBackend` gains the optional `forkConversation`.
