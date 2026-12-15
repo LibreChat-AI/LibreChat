@@ -1,7 +1,8 @@
-import { Provider } from 'jotai';
+import { Provider, createStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
+import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilters';
 import Chats from './Chats';
 
 let mockHoldSearch = false;
@@ -107,6 +108,26 @@ describe('workspace chats page', () => {
     refetchListing.mockClear();
     mockConversations.mockClear();
     mockConversations.mockReturnValue(listing());
+  });
+
+  it.each(['com_ui_pinned', 'com_ui_shared'])('keeps %s only within the session', (name) => {
+    const store = createStore();
+    const open = () => render(<Provider store={store}>{page()}</Provider>);
+    const tab = () => screen.getByRole('tab', { name });
+    const first = open();
+    fireEvent.click(tab());
+    first.unmount();
+
+    const next = open();
+    expect(tab()).toHaveAttribute('aria-selected', 'true');
+    next.unmount();
+
+    store.set(resetChatFilterSessionAtom);
+    open();
+    expect(screen.getByRole('tab', { name: 'com_ui_all_proper' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
   });
 
   it('starts a chat from a button named New chat', () => {

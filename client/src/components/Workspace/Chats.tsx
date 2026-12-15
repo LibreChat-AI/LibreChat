@@ -2,8 +2,10 @@ import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { Plus } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { Button, FilterInput } from '@librechat/client';
-import { atom, useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import type { ChatTab } from '~/components/Conversations/chatFilters';
 import {
+  chatTabAtom,
   chatSortAtom,
   chatFilterTagsAtom,
   chatFilterStatusAtom,
@@ -19,12 +21,6 @@ import useNewChat from '~/hooks/Conversations/useNewChat';
 import { projectPath } from '~/components/Projects/links';
 import WorkspaceTabs from './Tabs';
 import ChatList from './ChatList';
-
-export type ChatTab = 'all' | 'pinned' | 'shared' | 'archived';
-
-/** The tab beside the archive, kept for the session like the archive view itself. Archived is
- *  read from the shared status, which also tells each row to offer restoring. */
-const chatTabAtom = atom<Exclude<ChatTab, 'archived'>>('all');
 
 export default function Chats() {
   const localize = useLocalize();
