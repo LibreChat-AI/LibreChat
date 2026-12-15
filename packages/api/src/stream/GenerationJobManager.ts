@@ -17,6 +17,7 @@ import {
   parseTextParts,
   isFailedToolOutput,
   reconcileContextUsageFromEvent,
+  streamRuntimeReconcileAttemptsSchema,
 } from 'librechat-data-provider';
 import type {
   TMessageContentParts,
@@ -102,7 +103,6 @@ import { terminalOutcome } from './terminalOutcome';
  * worth of removals plus in-flight arms fit without eviction in practice.
  */
 const PREEMPT_TOMBSTONE_MAX = STEER_QUEUE_MAX_DEPTH * 2;
-const MAX_RUNTIME_RECONCILE_ATTEMPTS = 8;
 import {
   SteeringLifecycle,
   toPendingSteer,
@@ -1110,6 +1110,7 @@ class GenerationJobManagerClass {
 
   /** Whether to cleanup event transport immediately on job completion */
   private _cleanupOnComplete = true;
+  private maxRuntimeReconcileAttempts = streamRuntimeReconcileAttemptsSchema.parse(undefined);
 
   /** Optional host hook; the generic stream runtime does not know what external
    * durable work (scheduled chats, webhooks, etc.) a generation represents. */
@@ -1213,11 +1214,15 @@ class GenerationJobManagerClass {
     eventTransport: IEventTransport;
     isRedis?: boolean;
     cleanupOnComplete?: boolean;
+    maxRuntimeReconcileAttempts?: number;
     generationFence?: Pick<GenerationFenceStorage, 'advance'>;
     conversationClaims?: ConversationClaims;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
   }): void {
+    const attempts = streamRuntimeReconcileAttemptsSchema.parse(
+      services.maxRuntimeReconcileAttempts,
+    );
     assertJobStoreV2(services.jobStore);
     this.cancelFencedRuntimeRetirements();
     const previousStore = this.storeLabel;
@@ -1291,6 +1296,7 @@ class GenerationJobManagerClass {
       typeof services.eventTransport.flushPendingChunks === 'function' &&
       typeof services.jobStore.flushPendingAppends === 'function';
     this._cleanupOnComplete = services.cleanupOnComplete ?? true;
+    this.maxRuntimeReconcileAttempts = attempts;
     this.shuttingDown = false;
     this.syncRunningJobMetrics();
 
@@ -3748,7 +3754,7 @@ class GenerationJobManagerClass {
       if (
         !Number.isSafeInteger(confirmedJobData.createdAt) ||
         confirmedJobData.createdAt < 0 ||
-        attempt + 1 >= MAX_RUNTIME_RECONCILE_ATTEMPTS
+        attempt + 1 >= this.maxRuntimeReconcileAttempts
       ) {
         logger.warn(
           `[GenerationJobManager] Aborting runtime state reconciliation for ${streamId} after ${attempt + 1} attempt(s)`,

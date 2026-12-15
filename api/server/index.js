@@ -189,8 +189,8 @@ const rejectScheduleWritesUntilReady = createScheduleWriteGate({
   retryAfterSeconds: CHAT_START_RETRY_AFTER_SECONDS,
 });
 
-const configureGenerationStreams = () => {
-  configureGenerationStorage();
+const configureGenerationStreams = (appConfig) => {
+  configureGenerationStorage(appConfig);
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
@@ -637,7 +637,7 @@ const startServer = async () => {
   /** Error handler (must be last - Express identifies error middleware by its 4-arg signature) */
   app.use(ErrorController);
 
-  configureGenerationStreams();
+  configureGenerationStreams(appConfig);
   checkDiscordWorkerStreams(
     appConfig?.endpoints?.agents?.channels?.discord?.worker?.placement,
     GenerationJobManager.isRedis,

@@ -1795,11 +1795,14 @@ describe('corrupt job hashes and bounded runtime reconciliation (#20191)', () =>
     }
   });
 
-  test('GenerationJobManager bounds reconciliation recursion under continuous generation churn', async () => {
-    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
-    const baseStore = new InMemoryJobStore();
+  test.each([
+    [undefined, 8],
+    [2, 2],
+  ])('bounds reconciliation under generation churn (override: %p)', async (override, attempts) => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation();
+    const store = new InMemoryJobStore();
     let epoch = 1000;
-    const getJobSpy = jest.spyOn(baseStore, 'getJob').mockImplementation(async () => ({
+    const get = jest.spyOn(store, 'getJob').mockImplementation(async () => ({
       streamId: 'churn-stream',
       userId: 'user-1',
       status: 'complete',
@@ -1808,26 +1811,16 @@ describe('corrupt job hashes and bounded runtime reconciliation (#20191)', () =>
     }));
     const manager = new GenerationJobManagerClass();
     manager.configure({
-      jobStore: baseStore,
+      jobStore: store,
       eventTransport: new InMemoryEventTransport(),
-      isRedis: false,
+      maxRuntimeReconcileAttempts: override,
     });
     manager.initialize();
     try {
-      const runtime = await (
-        manager as unknown as {
-          getOrCreateRuntimeState: (streamId: string) => Promise<unknown>;
-        }
-      ).getOrCreateRuntimeState('churn-stream');
-      expect(runtime).toBeNull();
-      // 1 initial read + 8 confirmation reads (MAX_RUNTIME_RECONCILE_ATTEMPTS = 8)
-      expect(getJobSpy).toHaveBeenCalledTimes(9);
-      expect(
-        (manager as unknown as { runtimeState: Map<string, unknown> }).runtimeState.has(
-          'churn-stream',
-        ),
-      ).toBe(false);
-      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('churn-stream'));
+      await expect(manager.getJob('churn-stream')).resolves.toBeUndefined();
+      expect(get).toHaveBeenCalledTimes(1 + attempts);
+      expect(manager.getRuntimeStats().runtimeStateSize).toBe(0);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('churn-stream'));
     } finally {
       await manager.destroy();
     }

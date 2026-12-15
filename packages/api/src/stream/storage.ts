@@ -25,6 +25,7 @@ export function createApiGenerationStorage(deps: {
   fence: Pick<GenerationFenceStorage, 'advance'>;
   methods: Storage;
   config: () => Promise<AppConfig>;
+  appConfig: Pick<AppConfig, 'config'>;
   keepCompleted?: string;
 }): Parameters<GenerationJobManagerClass['configure']>[0] {
   const { streams, methods } = deps;
@@ -46,5 +47,6 @@ export function createApiGenerationStorage(deps: {
       recordPause: methods.recordFixedSchedulePause,
     }),
     cleanupOnComplete: !isEnabled(deps.keepCompleted),
+    maxRuntimeReconcileAttempts: deps.appConfig.config.server?.streams?.maxRuntimeReconcileAttempts,
   };
 }
