@@ -178,7 +178,7 @@ function VerifyEmail() {
       return (
         <AuthStatus
           mark={<Spinner className="size-6" />}
-          live
+          announce
           title={localize(
             isEmailChange
               ? 'com_auth_email_change_verification_in_progress'

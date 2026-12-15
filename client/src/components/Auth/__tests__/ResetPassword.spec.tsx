@@ -59,9 +59,7 @@ describe('ResetPassword', () => {
       expect(screen.getByText('com_auth_reset_password_incomplete')).toBeInTheDocument(),
     );
     expect(screen.getByRole('button', { name: 'com_auth_sign_in' })).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { name: 'com_auth_reset_password_success' }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'com_auth_reset_password_success' })).toHaveFocus();
     expect(setError).not.toHaveBeenCalled();
   });
 
