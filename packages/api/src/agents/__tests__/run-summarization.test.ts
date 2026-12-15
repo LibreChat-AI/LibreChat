@@ -2403,13 +2403,19 @@ describe('Azure deployment alias', () => {
         },
         EModelEndpoint.azureOpenAI,
       );
+      const inheritedFetch = jest.fn();
+      const sourceConfiguration = {
+        ...configOptions,
+        fetch: inheritedFetch,
+        fetchOptions: { redirect: 'error' as const },
+      };
       const agents = await callAndCapture({
         agents: [
           makeReasoningAgent({
             endpoint: EModelEndpoint.azureOpenAI,
             provider: initialResponses ? Providers.OPENAI : Providers.AZURE,
             model,
-            model_parameters: { ...llmConfig, configuration: configOptions },
+            model_parameters: { ...llmConfig, configuration: sourceConfiguration },
           }),
         ],
         appConfig: makeAppConfig([]),
@@ -2426,6 +2432,8 @@ describe('Azure deployment alias', () => {
         },
       });
       expect(agents[0].summarizationEnabled).toBe(true);
+      const summary = agents[0].summarizationConfig as AgentInputs['summarizationConfig'];
+      expect(summary?.parameters?.configuration).toHaveProperty('fetch', undefined);
       const { requests } = await compactSummary(agents);
       expect(requests).toHaveLength(1);
       expect(requests[0].url.origin + requests[0].url.pathname).toBe(
@@ -2439,7 +2447,7 @@ describe('Azure deployment alias', () => {
       const chatTokenKey = model === 'gpt-6-astra' ? 'max_completion_tokens' : 'max_tokens';
       expect(requests[0].body[useResponsesApi ? 'max_output_tokens' : chatTokenKey]).toBe(1536);
       expect((agents[0].clientOptions as Record<string, unknown>).configuration).toEqual(
-        configOptions,
+        sourceConfiguration,
       );
     },
   );

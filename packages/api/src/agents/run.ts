@@ -1221,6 +1221,10 @@ function resolveAzureSummarization(
       azure: serverless ? undefined : azureOptions,
       reverseProxyUrl: resolvedBaseURL,
       proxy: process.env.PROXY ?? undefined,
+      baseURLIsUserProvided:
+        overrides.baseURL == null &&
+        sourceOptions?.configuration?.fetchOptions?.redirect === 'error',
+      allowedAddresses: appConfig?.endpoints?.allowedAddresses,
       headers:
         serverless || sourceOptions != null
           ? { ...resolvedHeaders, 'api-key': azureOptions.azureOpenAIApiKey }
@@ -1286,7 +1290,7 @@ function resolveAzureSummarization(
         model: llmConfig.modelKwargs?.model ?? llmConfig.model,
       },
       configuration: sourceOptions
-        ? { ...sourceOptions.configuration, ...configOptions }
+        ? { ...sourceOptions.configuration, fetch: undefined, ...configOptions }
         : configOptions,
     },
   };

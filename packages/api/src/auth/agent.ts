@@ -227,34 +227,47 @@ export function createSSRFSafeProxyAgent(
     clientFactory: (origin, options) =>
       new (class extends Pool {
         override async connect(request: Omit<Dispatcher.ConnectOptions, 'origin'>) {
-          const deadline = AbortSignal.timeout(getTunnelHeadersTimeout(timeouts.headersTimeout));
-          const signal = requestSignal ? AbortSignal.any([requestSignal, deadline]) : deadline;
-          signal.throwIfAborted();
-          const target = new URL(`http://${request.path}`);
-          const hostname = target.hostname.replace(/^\[|\]$/g, '');
-          // URL normalizes an explicit :80 away.
-          const port = target.port || '80';
-          const lookup = buildSSRFSafeLookup(allowedAddresses, port);
-          const addresses = await new Promise<LookupResult>((resolve, reject) => {
-            lookup(hostname, { all: true }, (error, result) => {
-              if (error) reject(error);
-              else resolve(result);
-            });
-          });
-          const approved = Array.isArray(addresses)
-            ? addresses.map(({ address }) => address)
-            : [addresses];
-          for (const [index, address] of approved.entries()) {
+          const controller = new AbortController();
+          const abortRequest = () => controller.abort(requestSignal?.reason);
+          if (requestSignal?.aborted) abortRequest();
+          else requestSignal?.addEventListener('abort', abortRequest, { once: true });
+          const timer = setTimeout(
+            () => controller.abort(new DOMException('Proxy tunnel timed out', 'TimeoutError')),
+            getTunnelHeadersTimeout(timeouts.headersTimeout),
+          );
+          timer.unref();
+          const signal = controller.signal;
+          try {
             signal.throwIfAborted();
-            const authority = `${isIP(address) === 6 ? `[${address}]` : address}:${port}`;
-            const headers = { ...(request.headers as Record<string, string>), host: authority };
-            const result = await super.connect({ ...request, path: authority, headers, signal });
-            if (index === approved.length - 1 || ![502, 504].includes(result.statusCode)) {
-              return result;
+            const target = new URL(`http://${request.path}`);
+            const hostname = target.hostname.replace(/^\[|\]$/g, '');
+            // URL normalizes an explicit :80 away.
+            const port = target.port || '80';
+            const lookup = buildSSRFSafeLookup(allowedAddresses, port);
+            const addresses = await new Promise<LookupResult>((resolve, reject) => {
+              lookup(hostname, { all: true }, (error, result) => {
+                if (error) reject(error);
+                else resolve(result);
+              });
+            });
+            const approved = Array.isArray(addresses)
+              ? addresses.map(({ address }) => address)
+              : [addresses];
+            for (const [index, address] of approved.entries()) {
+              signal.throwIfAborted();
+              const authority = `${isIP(address) === 6 ? `[${address}]` : address}:${port}`;
+              const headers = { ...(request.headers as Record<string, string>), host: authority };
+              const result = await super.connect({ ...request, path: authority, headers, signal });
+              if (index === approved.length - 1 || ![502, 504].includes(result.statusCode)) {
+                return result;
+              }
+              result.socket.destroy();
             }
-            result.socket.destroy();
+            throw new Error('The proxy target did not resolve to an address');
+          } finally {
+            clearTimeout(timer);
+            requestSignal?.removeEventListener('abort', abortRequest);
           }
-          throw new Error('The proxy target did not resolve to an address');
         }
       })(origin, { ...options, headersTimeout: getTunnelHeadersTimeout(timeouts.headersTimeout) }),
   });

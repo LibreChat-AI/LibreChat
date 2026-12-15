@@ -159,14 +159,27 @@ describe('createSSRFSafeProxyAgent', () => {
   it.each(['cancel', 'deadline'])('bounds CONNECT retries by the %s signal', async (mode) => {
     const controller = new AbortController();
     let connections = 0;
+    let closed = 0;
+    const sockets = new Set<import('node:stream').Duplex>();
     const proxy = http.createServer();
     proxy.on('connect', (_request, socket) => {
       connections++;
-      if (mode === 'cancel') controller.abort();
-      const reply = setTimeout(() => {
-        socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
-      }, 100);
-      socket.on('close', () => clearTimeout(reply));
+      sockets.add(socket);
+      socket.on('end', () => socket.end());
+      socket.on('close', () => {
+        sockets.delete(socket);
+        closed++;
+      });
+      if (mode === 'cancel') {
+        controller.abort();
+      } else if (connections === 1) {
+        const reply = setTimeout(() => {
+          socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+        }, 100);
+        socket.on('close', () => clearTimeout(reply));
+      }
+      // Drain the socket so the server observes a client-side disconnect while it withholds a reply.
+      socket.resume();
     });
     proxy.listen(0, '127.0.0.1');
     await once(proxy, 'listening');
@@ -192,8 +205,21 @@ describe('createSSRFSafeProxyAgent', () => {
       ).rejects.toThrow();
       // No third tunnel can start. Cancellation stops after the in-flight tunnel.
       expect(connections).toBe(mode === 'cancel' ? 1 : 2);
+      await new Promise<void>((resolve, reject) => {
+        const poll = setInterval(() => {
+          if (closed !== connections) return;
+          clearInterval(poll);
+          clearTimeout(deadline);
+          resolve();
+        }, 5);
+        const deadline = setTimeout(() => {
+          clearInterval(poll);
+          reject(new Error('CONNECT remained open after cancellation'));
+        }, 700);
+      });
     } finally {
       await agent.destroy();
+      for (const socket of sockets) socket.destroy();
       proxy.close();
       await once(proxy, 'close');
     }
