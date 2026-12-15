@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId } from 'react';
 import { useFormContext } from 'react-hook-form';
-import { Checkbox, Dropdown, InfoHoverCard, Input, Switch } from '@librechat/client';
+import { Label, Input, Switch, Checkbox, Dropdown } from '@librechat/client';
 import {
   AgentCapabilities,
   MAX_ADDITIONAL_CODE_WORKSPACES,
@@ -14,7 +14,8 @@ import type { StatefulCodeEnvironment } from 'librechat-data-provider';
 import type { AgentForm } from '~/common';
 import { useAuthContext, useGetAgentsConfig, useLocalize } from '~/hooks';
 import { useCodeEnvironmentStatusQueries } from '~/data-provider';
-import { ESide } from '~/common';
+import { Field } from '../Builder/Row';
+import Group from '../Builder/Group';
 
 const ENVIRONMENT_LABELS = {
   user: 'com_ui_stateful_code_environment_user',
@@ -146,19 +147,18 @@ export default function CodeSettings() {
   }
 
   return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-2">
-          <div className={codeEnabled ? 'text-sm' : 'text-text-tertiary text-sm'}>
-            {localize('com_ui_stateful_sessions')}
-          </div>
-          <InfoHoverCard side={ESide.Top} text={localize('com_nav_info_stateful_sessions')} />
-        </div>
+    <Group
+      title={localize('com_ui_code_sessions')}
+      info={localize('com_nav_info_stateful_sessions')}
+    >
+      <div className="flex min-h-9 items-center justify-between gap-3">
+        <Label htmlFor="stateful-code-sessions" variant="row">
+          {localize('com_ui_stateful_sessions')}
+        </Label>
         <Switch
           id="stateful-code-sessions"
           checked={enabled && codeEnabled === true}
           onCheckedChange={handleChange}
-          className="ms-4"
           data-testid="stateful-code-sessions"
           disabled={codeEnabled !== true}
           aria-label={localize('com_ui_stateful_sessions')}
@@ -189,46 +189,43 @@ export default function CodeSettings() {
           </div>
         ))}
       {enabled && codeEnabled === true && (
-        <div className="space-y-2 ps-1">
+        <div className="flex flex-col gap-3">
           {executionEnvironments.length > 0 && (
             <>
-              <span
+              <Field
                 id={`${labelId}-code-environment`}
-                className="text-text-secondary text-xs font-medium"
+                label={localize('com_ui_code_environment')}
+                info={localize('com_nav_info_code_environment')}
               >
-                {localize('com_ui_code_environment')}
-              </span>
-              <Dropdown
-                variant="field"
-                testId="code-environment-id"
-                aria-labelledby={`${labelId}-code-environment`}
-                value={codeEnvironmentId ?? DEPLOYMENT_DEFAULT_ENVIRONMENT}
-                onChange={(value) => {
-                  setValue('code_workspace_id', '', { shouldDirty: true });
-                  setValue('code_additional_workspace_ids', [], { shouldDirty: true });
-                  setValue(
-                    'code_environment_id',
-                    value === DEPLOYMENT_DEFAULT_ENVIRONMENT ? null : value,
-                    { shouldDirty: true },
-                  );
-                }}
-                options={[
-                  {
-                    value: DEPLOYMENT_DEFAULT_ENVIRONMENT,
-                    label: localize('com_ui_code_environment_deployment_default'),
-                  },
-                  ...executionEnvironments.map((candidate) => ({
-                    value: candidate.id,
-                    label:
-                      candidate.type === 'attached'
-                        ? `${candidate.name} (${localize('com_ui_code_environment_attached')})`
-                        : candidate.name,
-                  })),
-                ]}
-              />
-              <p className="text-text-tertiary text-xs">
-                {localize('com_nav_info_code_environment')}
-              </p>
+                <Dropdown
+                  variant="field"
+                  testId="code-environment-id"
+                  aria-labelledby={`${labelId}-code-environment`}
+                  value={codeEnvironmentId ?? DEPLOYMENT_DEFAULT_ENVIRONMENT}
+                  onChange={(value) => {
+                    setValue('code_workspace_id', '', { shouldDirty: true });
+                    setValue('code_additional_workspace_ids', [], { shouldDirty: true });
+                    setValue(
+                      'code_environment_id',
+                      value === DEPLOYMENT_DEFAULT_ENVIRONMENT ? null : value,
+                      { shouldDirty: true },
+                    );
+                  }}
+                  options={[
+                    {
+                      value: DEPLOYMENT_DEFAULT_ENVIRONMENT,
+                      label: localize('com_ui_code_environment_deployment_default'),
+                    },
+                    ...executionEnvironments.map((candidate) => ({
+                      value: candidate.id,
+                      label:
+                        candidate.type === 'attached'
+                          ? `${candidate.name} (${localize('com_ui_code_environment_attached')})`
+                          : candidate.name,
+                    })),
+                  ]}
+                />
+              </Field>
               {agentsConfig?.statefulCodeSessions?.allowEnvironmentSelection === true &&
                 effectiveExecutionEnvironment?.type === 'attached' && (
                   <div className="space-y-1">
@@ -280,94 +277,88 @@ export default function CodeSettings() {
                 )}
             </>
           )}
-          <span
+          <Field
             id={`${labelId}-stateful-code-environment`}
-            className="text-text-secondary text-xs font-medium"
+            label={localize('com_ui_stateful_code_environment')}
+            info={localize('com_nav_info_stateful_code_environment')}
           >
-            {localize('com_ui_stateful_code_environment')}
-          </span>
-          <Dropdown
-            variant="field"
-            testId="stateful-code-environment"
-            aria-labelledby={`${labelId}-stateful-code-environment`}
-            value={environment}
-            onChange={(value) => {
-              const nextEnvironment = value as StatefulCodeEnvironment;
-              if (allowedEnvironments.includes(nextEnvironment)) {
-                setValue('stateful_code_environment', nextEnvironment, { shouldDirty: true });
-              }
-            }}
-            options={STATEFUL_CODE_ENVIRONMENTS.filter(
-              (candidate) => allowedEnvironments.includes(candidate) || candidate === environment,
-            ).map((candidate) => ({
-              value: candidate,
-              label: localize(ENVIRONMENT_LABELS[candidate]),
-              disabled: !allowedEnvironments.includes(candidate),
-            }))}
-          />
-          <p className="text-text-tertiary text-xs">
-            {localize('com_nav_info_stateful_code_environment')}
-          </p>
+            <Dropdown
+              variant="field"
+              testId="stateful-code-environment"
+              aria-labelledby={`${labelId}-stateful-code-environment`}
+              value={environment}
+              onChange={(value) => {
+                const nextEnvironment = value as StatefulCodeEnvironment;
+                if (allowedEnvironments.includes(nextEnvironment)) {
+                  setValue('stateful_code_environment', nextEnvironment, { shouldDirty: true });
+                }
+              }}
+              options={STATEFUL_CODE_ENVIRONMENTS.filter(
+                (candidate) => allowedEnvironments.includes(candidate) || candidate === environment,
+              ).map((candidate) => ({
+                value: candidate,
+                label: localize(ENVIRONMENT_LABELS[candidate]),
+                disabled: !allowedEnvironments.includes(candidate),
+              }))}
+            />
+          </Field>
           {showGitIdentity && (
-            <div className="space-y-2">
-              <span
+            <div className="flex flex-col gap-2">
+              <Field
                 id={`${labelId}-code-workspace-default`}
-                className="text-text-secondary text-xs font-medium"
+                label={localize('com_ui_code_workspace_default')}
+                info={localize('com_ui_code_workspace_default_description')}
               >
-                {localize('com_ui_code_workspace_default')}
-              </span>
-              <Dropdown
-                variant="field"
-                testId="code-workspace-default"
-                aria-labelledby={`${labelId}-code-workspace-default`}
-                value={workspaceId || '__automatic__'}
-                onChange={(value) => {
-                  if (value !== '__automatic__' && !workspaces.some(({ id }) => id === value))
-                    return;
-                  setValue('code_workspace_id', value === '__automatic__' ? '' : value, {
-                    shouldDirty: true,
-                  });
-                  setValue(
-                    'code_additional_workspace_ids',
-                    value === '__automatic__'
-                      ? []
-                      : additionalWorkspaces.filter((id) => id !== value),
-                    { shouldDirty: true },
-                  );
-                  if (value !== '__automatic__' && effectiveExecutionEnvironment) {
-                    setValue('code_environment_id', effectiveExecutionEnvironment.id, {
+                <Dropdown
+                  variant="field"
+                  testId="code-workspace-default"
+                  aria-labelledby={`${labelId}-code-workspace-default`}
+                  value={workspaceId || '__automatic__'}
+                  onChange={(value) => {
+                    if (value !== '__automatic__' && !workspaces.some(({ id }) => id === value))
+                      return;
+                    setValue('code_workspace_id', value === '__automatic__' ? '' : value, {
                       shouldDirty: true,
                     });
-                  }
-                }}
-                options={[
-                  { value: '__automatic__', label: localize('com_ui_code_workspace_last_used') },
-                  ...(workspaceId &&
-                  (workspaceDiscoveryState !== 'ready' ||
-                    !workspaces.some(({ id }) => id === workspaceId))
-                    ? [
-                        {
-                          value: workspaceId,
-                          label: `${workspaceId} (${localize(
-                            workspaceDiscoveryState === 'ready'
-                              ? 'com_ui_code_workspace_missing'
-                              : WORKSPACE_STATUS_LABELS[workspaceDiscoveryState],
-                          )})`,
-                          disabled: true,
-                        },
-                      ]
-                    : []),
-                  ...workspaces.map(({ id }) => ({ value: id, label: workspaceName(id) })),
-                ]}
-              />
+                    setValue(
+                      'code_additional_workspace_ids',
+                      value === '__automatic__'
+                        ? []
+                        : additionalWorkspaces.filter((id) => id !== value),
+                      { shouldDirty: true },
+                    );
+                    if (value !== '__automatic__' && effectiveExecutionEnvironment) {
+                      setValue('code_environment_id', effectiveExecutionEnvironment.id, {
+                        shouldDirty: true,
+                      });
+                    }
+                  }}
+                  options={[
+                    { value: '__automatic__', label: localize('com_ui_code_workspace_last_used') },
+                    ...(workspaceId &&
+                    (workspaceDiscoveryState !== 'ready' ||
+                      !workspaces.some(({ id }) => id === workspaceId))
+                      ? [
+                          {
+                            value: workspaceId,
+                            label: `${workspaceId} (${localize(
+                              workspaceDiscoveryState === 'ready'
+                                ? 'com_ui_code_workspace_missing'
+                                : WORKSPACE_STATUS_LABELS[workspaceDiscoveryState],
+                            )})`,
+                            disabled: true,
+                          },
+                        ]
+                      : []),
+                    ...workspaces.map(({ id }) => ({ value: id, label: workspaceName(id) })),
+                  ]}
+                />
+              </Field>
               {workspaceDiscoveryState !== 'ready' && (
                 <p className="text-text-tertiary text-xs" role="status">
                   {localize(WORKSPACE_STATUS_LABELS[workspaceDiscoveryState])}
                 </p>
               )}
-              <p className="text-text-tertiary text-xs">
-                {localize('com_ui_code_workspace_default_description')}
-              </p>
               {workspaceId && (allowAdditionalWorkspaces || additionalWorkspaces.length > 0) && (
                 <fieldset className="space-y-1">
                   <legend className="text-text-secondary text-xs font-medium">
@@ -422,66 +413,64 @@ export default function CodeSettings() {
             </div>
           )}
           {showGitIdentity && (
-            <div className="border-border-light space-y-2 border-t pt-3">
-              <span
+            <Group
+              title={localize('com_ui_code_repository')}
+              info={localize('com_nav_info_agent_git_identity')}
+            >
+              <Field
                 id={`${labelId}-repository-instructions`}
-                className="text-text-secondary text-xs font-medium"
+                label={localize('com_ui_repository_instructions')}
+                info={localize('com_ui_repository_instructions_description')}
               >
-                {localize('com_ui_repository_instructions')}
-              </span>
-              <Dropdown
-                variant="field"
-                testId="repository-instructions"
-                aria-labelledby={`${labelId}-repository-instructions`}
-                value={watch('repositoryInstructions') ?? 'prefer'}
-                onChange={(value) => {
-                  if (value === 'prefer' || value === 'defer' || value === 'off')
-                    setValue('repositoryInstructions', value, { shouldDirty: true });
-                }}
-                options={[
-                  { value: 'prefer', label: localize('com_ui_repository_instructions_prefer') },
-                  { value: 'defer', label: localize('com_ui_repository_instructions_defer') },
-                  { value: 'off', label: localize('com_ui_repository_instructions_off') },
-                ]}
-              />
-              <p className="text-text-tertiary text-xs">
-                {localize('com_ui_repository_instructions_description')}
-              </p>
-              <div className="text-text-secondary text-xs font-medium">
-                {localize('com_ui_agent_git_identity')}
-              </div>
-              <Input
-                {...register('git_identity.name', {
-                  validate: validateGitIdentity,
-                  deps: ['git_identity.email'],
-                })}
-                maxLength={128}
-                placeholder={localize('com_ui_agent_git_name')}
-                aria-label={localize('com_ui_agent_git_name')}
-              />
-              <Input
-                {...register('git_identity.email', {
-                  validate: validateGitIdentity,
-                  deps: ['git_identity.name'],
-                })}
-                type="text"
-                inputMode="email"
-                maxLength={254}
-                placeholder={localize('com_ui_agent_git_email')}
-                aria-label={localize('com_ui_agent_git_email')}
-              />
+                <Dropdown
+                  variant="field"
+                  testId="repository-instructions"
+                  aria-labelledby={`${labelId}-repository-instructions`}
+                  value={watch('repositoryInstructions') ?? 'prefer'}
+                  onChange={(value) => {
+                    if (value === 'prefer' || value === 'defer' || value === 'off')
+                      setValue('repositoryInstructions', value, { shouldDirty: true });
+                  }}
+                  options={[
+                    { value: 'prefer', label: localize('com_ui_repository_instructions_prefer') },
+                    { value: 'defer', label: localize('com_ui_repository_instructions_defer') },
+                    { value: 'off', label: localize('com_ui_repository_instructions_off') },
+                  ]}
+                />
+              </Field>
+              <Field htmlFor={`${labelId}-git-name`} label={localize('com_ui_agent_git_name')}>
+                <Input
+                  id={`${labelId}-git-name`}
+                  {...register('git_identity.name', {
+                    validate: validateGitIdentity,
+                    deps: ['git_identity.email'],
+                  })}
+                  maxLength={128}
+                  placeholder={localize('com_ui_agent_git_name')}
+                />
+              </Field>
+              <Field htmlFor={`${labelId}-git-email`} label={localize('com_ui_agent_git_email')}>
+                <Input
+                  id={`${labelId}-git-email`}
+                  {...register('git_identity.email', {
+                    validate: validateGitIdentity,
+                    deps: ['git_identity.name'],
+                  })}
+                  type="text"
+                  inputMode="email"
+                  maxLength={254}
+                  placeholder={localize('com_ui_agent_git_email')}
+                />
+              </Field>
               {(errors.git_identity?.name || errors.git_identity?.email) && (
                 <p className="text-text-destructive text-xs" role="alert">
                   {localize('com_ui_agent_git_identity_both_required')}
                 </p>
               )}
-              <p className="text-text-tertiary text-xs">
-                {localize('com_nav_info_agent_git_identity')}
-              </p>
-            </div>
+            </Group>
           )}
         </div>
       )}
-    </div>
+    </Group>
   );
 }
