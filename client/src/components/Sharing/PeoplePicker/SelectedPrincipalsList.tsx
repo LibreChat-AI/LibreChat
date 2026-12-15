@@ -74,9 +74,12 @@ export default function SelectedPrincipalsList({
         const automaticInsights = share.isAdmin === true;
         const insightsId = `${shareKey}-insights`;
         return (
-          <li key={`${shareKey}-principalList`} className="flex items-center gap-3">
+          <li
+            key={`${shareKey}-principalList`}
+            className="flex flex-wrap items-center gap-x-3 gap-y-2"
+          >
             <PrincipalAvatar principal={share} size="md" />
-            <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-4">
+            <div className="flex min-w-[5.5rem] flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-4">
               <div className="min-w-0 flex-1">
                 <TooltipAnchor
                   description={email ?? displayName}
@@ -118,7 +121,11 @@ export default function SelectedPrincipalsList({
                     }
                     aria-label={localize('com_ui_view_agent_insights')}
                   />
-                  <Label htmlFor={insightsId} variant="option" className="cursor-pointer">
+                  <Label
+                    htmlFor={insightsId}
+                    variant="option"
+                    className="cursor-pointer whitespace-nowrap"
+                  >
                     {localize('com_ui_insights')}
                   </Label>
                   {automaticInsights && (
@@ -129,41 +136,44 @@ export default function SelectedPrincipalsList({
                 </div>
               )}
             </div>
-            {lockOwner ? (
-              <span className="text-text-secondary px-3 py-2 text-sm whitespace-nowrap">
-                {localize('com_ui_role_owner')}
-              </span>
-            ) : (
-              <>
-                {!!share.accessRoleId && !!onRoleChange && (
-                  <RolePicker
-                    locked={locked}
-                    picker={
-                      <AccessRolesPicker
-                        resourceType={resourceType}
-                        selectedRoleId={share.accessRoleId}
-                        disabled={locked}
-                        onRoleChange={(newRole) => {
-                          onRoleChange?.(shareKey, newRole);
-                        }}
-                        className="shrink-0"
-                      />
-                    }
-                  />
-                )}
-                <Button
-                  variant="ghost"
-                  size="icon-button-sm"
-                  onClick={() => onRemoveHandler(shareKey)}
-                  className="shrink-0"
-                  aria-label={localize('com_ui_remove_user', {
-                    0: email && email !== displayName ? `${displayName} (${email})` : displayName,
-                  })}
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </Button>
-              </>
-            )}
+            {/* Wraps under the name on a narrow screen rather than squeezing it. */}
+            <div className="ms-auto flex shrink-0 items-center gap-3">
+              {lockOwner ? (
+                <span className="text-text-secondary px-3 py-2 text-sm whitespace-nowrap">
+                  {localize('com_ui_role_owner')}
+                </span>
+              ) : (
+                <>
+                  {!!share.accessRoleId && !!onRoleChange && (
+                    <RolePicker
+                      locked={locked}
+                      picker={
+                        <AccessRolesPicker
+                          resourceType={resourceType}
+                          selectedRoleId={share.accessRoleId}
+                          disabled={locked}
+                          onRoleChange={(newRole) => {
+                            onRoleChange?.(shareKey, newRole);
+                          }}
+                          className="shrink-0"
+                        />
+                      }
+                    />
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="icon-button-sm"
+                    onClick={() => onRemoveHandler(shareKey)}
+                    className="shrink-0"
+                    aria-label={localize('com_ui_remove_user', {
+                      0: email && email !== displayName ? `${displayName} (${email})` : displayName,
+                    })}
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </Button>
+                </>
+              )}
+            </div>
           </li>
         );
       })}

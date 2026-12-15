@@ -360,13 +360,16 @@ export default function GenericGrantAccessDialog({
     0: config?.getShareMessage(resourceName),
   });
 
-  /** The signed-in user's grant stays in the draft but is not listed while it is the only owner
-   *  grant, so "only you" is the baseline. Any other state shows it, so ownership can be handed
-   *  over, stepped down from, and repaired before saving. */
+  /** The signed-in user's grant stays in the draft but is not listed while it is the draft's only
+   *  ownership path (no other owner grant, no public owner role), so "only you" is the baseline.
+   *  Demoting or removing it then could never be saved, so hiding it loses nothing; any other
+   *  state lists it, so ownership can be handed over, stepped down from and repaired. */
   const isSelf = (share: TPrincipal) =>
     share.type === PrincipalType.USER && user?.id != null && share.id === user.id;
   const isOwner = (share: TPrincipal) => share.accessRoleId === config?.defaultOwnerRoleId;
-  const soleOwner = !allShares.some((share) => !isSelf(share) && isOwner(share));
+  const soleOwner =
+    !(isPublic && publicRole === config?.defaultOwnerRoleId) &&
+    !allShares.some((share) => !isSelf(share) && isOwner(share));
   const listed = allShares.filter((share) => !(isSelf(share) && isOwner(share) && soleOwner));
   /** An email shown as the name needs the wider step to stay readable. */
   const wide = listed.some((share) =>
