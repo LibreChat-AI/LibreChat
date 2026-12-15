@@ -1199,7 +1199,7 @@ endpoints:
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
   #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr"]
   #   # The following capabilities are opt-in and must be added explicitly:
-  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder"
+  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
   #   # (optional) Settings for the Agent Builder tools ("agent_builder" capability).
   #   builder:
@@ -2248,6 +2248,11 @@ endpoints:
 #   maxVersions: 200         # Newest versions kept per artifact. Labelled ones are kept on top
 #   maxLabelled: 100         # Labelled versions per artifact
 #   maxPerUser: 1000         # Artifacts one user may create
+#   # Agents get the artifact tools when "artifact_tools" is in `endpoints.agents.capabilities`,
+#   # `enabled` and `origin.url` are set here, the role may use artifacts, and "artifact_tools" is
+#   # in the agent's tools ("Artifact Library" in the agent panel). They replace the older
+#   # artifacts prompt of that agent. Not ready for users yet: artifacts are saved, but a chat
+#   # cannot open them so far.
 #   tools:                   # Limits of one call of an agent's artifact tools, in KB
 #     inlineLimit: 128       # Text the model may write in one call
 #     readLimit: 64          # Text of a file returned at a time

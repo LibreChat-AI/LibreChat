@@ -9318,3 +9318,93 @@ describe('initializeAgent — inline memory on temporary turns', () => {
     await expect(inlineMemory(turn)).resolves.toEqual({ tools: [], registered: false });
   });
 });
+
+describe('initializeAgent — artifact_tools marker', () => {
+  const V1_PROMPT = 'Artifact guidance';
+
+  async function initialize(
+    artifactToolsEnabled: boolean,
+    options: { create?: boolean; isRoleDown?: boolean; tool_options?: Agent['tool_options'] } = {},
+  ) {
+    const { generateArtifactsPrompt } = jest.requireMock('~/prompts') as {
+      generateArtifactsPrompt: jest.Mock;
+    };
+    generateArtifactsPrompt.mockReturnValueOnce(V1_PROMPT);
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { id: 'user-1', role: 'USER' } as never;
+    db.getRoleByName = jest.fn().mockResolvedValue({
+      permissions: { ARTIFACTS: { USE: true, CREATE: options.create ?? true } },
+    });
+    if (options.isRoleDown) {
+      db.getRoleByName = jest.fn().mockRejectedValue(new Error('down'));
+    }
+    agent.tools = [AgentCapabilities.artifact_tools];
+    agent.tool_options = options.tool_options;
+    agent.artifacts = 'enabled' as never;
+    loadTools.mockResolvedValue({
+      tools: [],
+      toolContextMap: {},
+      toolRegistry: new Map(),
+      toolDefinitions: [],
+      hasDeferredTools: false,
+      deferredToolsEnabled: true,
+      artifactToolsEnabled,
+    });
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+    generateArtifactsPrompt.mockReset();
+    return {
+      tools: new Map((result.toolDefinitions ?? []).map((def) => [def.name, def])),
+      prompt: result.additional_instructions ?? '',
+    };
+  }
+
+  it('adds the tools in place of the v1 prompt', async () => {
+    const { tools, prompt } = await initialize(true);
+    expect([...tools.keys()]).toEqual([
+      'create_artifact',
+      'update_artifact',
+      'read_artifact',
+      'list_artifacts',
+      'artifact_guide',
+    ]);
+    expect(prompt).not.toContain(V1_PROMPT);
+  });
+
+  it('leaves v1 as it was where the tools are not available', async () => {
+    const { tools, prompt } = await initialize(false);
+    expect(tools.size).toBe(0);
+    expect(prompt).toContain(V1_PROMPT);
+  });
+
+  it('keeps v1 when the role cannot be read and no tool is added', async () => {
+    const { tools, prompt } = await initialize(true, { isRoleDown: true });
+    expect(tools.size).toBe(0);
+    expect(prompt).toContain(V1_PROMPT);
+  });
+
+  it('offers no create_artifact to a role that may not create', async () => {
+    const { tools } = await initialize(true, { create: false });
+    expect(tools.has('create_artifact')).toBe(false);
+    expect(tools.has('update_artifact')).toBe(true);
+  });
+
+  it('applies the options of the marker, but never opens the tools to code', async () => {
+    const options = { defer_loading: true, allowed_callers: ['code_execution' as const] };
+    const { tools } = await initialize(true, { tool_options: { artifact_tools: options } });
+    expect(tools.get('update_artifact')).toMatchObject({
+      defer_loading: true,
+      allowed_callers: ['direct'],
+    });
+  });
+});

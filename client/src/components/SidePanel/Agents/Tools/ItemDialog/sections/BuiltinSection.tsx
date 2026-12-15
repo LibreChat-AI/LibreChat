@@ -7,6 +7,7 @@ import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentForm, ExtendedFile } from '~/common';
 import type { BuiltinId } from '../../items/types';
 import OrchestrationHub from '../../../Advanced/OrchestrationHub';
+import { replaceOtherArtifacts } from '../../items/mutations';
 import { useVerifyAgentToolAuth } from '~/data-provider';
 import CodeBackground from '../../../Code/Background';
 import CodeSettings from '../../../Code/Settings';
@@ -166,7 +167,7 @@ export default function BuiltinSection({
   description,
 }: Props) {
   const localize = useLocalize();
-  const { control, setValue } = useFormContext<AgentForm>();
+  const { control, getValues, setValue } = useFormContext<AgentForm>();
 
   const artifactsValue = useWatch({ control, name: AgentCapabilities.artifacts }) ?? '';
   const memoryScope = (useWatch({ control, name: 'memory_scope' }) ?? MemoryScope.user) as string;
@@ -191,7 +192,17 @@ export default function BuiltinSection({
     body = (
       <ArtifactsConfig
         value={artifactsValue}
-        onChange={(next) => setValue(AgentCapabilities.artifacts, next, { shouldDirty: true })}
+        onChange={(value) => {
+          const field = AgentCapabilities.artifacts;
+          const { tools } = replaceOtherArtifacts(
+            { type: 'builtin', field, value },
+            { tools: getValues('tools') },
+          );
+          setValue(field, value, { shouldDirty: true });
+          if (tools) {
+            setValue('tools', tools, { shouldDirty: true });
+          }
+        }}
       />
     );
   } else if (builtinId === 'context') {

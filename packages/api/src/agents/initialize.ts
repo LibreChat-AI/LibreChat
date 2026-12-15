@@ -159,6 +159,7 @@ import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { narrowGrantedTools } from '~/agents/authority/execution';
 import { getGoogleInputTokenLimit } from '~/endpoints/google/llm';
+import { registerArtifactTools } from '~/exhibit/tools/register';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
@@ -1054,6 +1055,8 @@ export interface InitializeAgentParams {
     deferredToolsEnabled?: boolean;
     /** Whether the loader kept the `agent_builder` marker (capability on, role allowed). */
     agentBuilderEnabled?: boolean;
+    /** The same for the `artifact_tools` marker, which also needs an artifact origin. */
+    artifactToolsEnabled?: boolean;
     mcpToolAliases?: MCPToolAlias[];
     actionsEnabled?: boolean;
     /** Action tool names backed by OAuth — excluded from background dispatch. */
@@ -2471,6 +2474,7 @@ export async function initializeAgent(
     hasDeferredTools: loadedHasDeferredTools,
     deferredToolsEnabled,
     agentBuilderEnabled,
+    artifactToolsEnabled,
     mcpToolAliases,
     actionsEnabled,
     oauthActionToolNames,
@@ -2684,6 +2688,7 @@ export async function initializeAgent(
     );
   }
 
+  const markerRequest = params.req as Request | undefined;
   if (agentBuilderEnabled === true) {
     const agentsConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
     const builderConfig = agentsConfig?.builder;
@@ -2694,13 +2699,28 @@ export async function initializeAgent(
       writes: await resolveAgentBuilderWrites({
         config: builderConfig,
         toolApproval: agentsConfig?.toolApproval,
-        req: params.req as Request | undefined,
+        req: markerRequest,
         user,
         getRoleByName: db.getRoleByName,
       }),
     });
     toolDefinitions = builderResult.toolDefinitions;
     recordCapabilityToolNames(AgentCapabilities.agent_builder, builderResult.toolNames);
+  }
+
+  let hasArtifactTools = false;
+  if (artifactToolsEnabled === true && db.getRoleByName) {
+    const artifactResult = await registerArtifactTools({
+      logger,
+      toolRegistry,
+      toolDefinitions,
+      user,
+      req: markerRequest,
+      getRoleByName: db.getRoleByName,
+    });
+    toolDefinitions = artifactResult.toolDefinitions;
+    hasArtifactTools = artifactResult.toolNames.length > 0;
+    recordCapabilityToolNames(AgentCapabilities.artifact_tools, artifactResult.toolNames);
   }
 
   if (skillAuthoringAvailable) {
@@ -2927,7 +2947,8 @@ export async function initializeAgent(
       .join('\n\n');
   }
 
-  if (agent.artifacts) {
+  /** An agent with both gets one way to make artifacts: the tools, whenever it has them. */
+  if (agent.artifacts && !hasArtifactTools) {
     const artifactsPromptResult = generateArtifactsPrompt({
       endpoint: agent.provider,
       artifacts: agent.artifacts,

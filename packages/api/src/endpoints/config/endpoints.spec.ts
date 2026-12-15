@@ -4,6 +4,7 @@ import {
   AgentCapabilities,
   EModelEndpoint,
   PrincipalType,
+  exhibitsConfigSchema,
   defaultAgentCapabilities,
 } from 'librechat-data-provider';
 import type { AppConfig, IConfig } from '@librechat/data-schemas';
@@ -489,6 +490,32 @@ describe('createEndpointsConfigService', () => {
           },
         ],
       });
+    });
+
+    it.each([
+      ['an artifact library', { enabled: true, origin: { url: 'https://artifacts.test' } }, true],
+      ['no artifact library', {}, false],
+    ])('with %s, artifact_tools is advertised: %s', async (_case, exhibits, isAdvertised) => {
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+          [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+        }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            exhibits: exhibitsConfigSchema.parse(exhibits),
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                capabilities: [AgentCapabilities.artifacts, AgentCapabilities.artifact_tools],
+              },
+            },
+          }),
+        ),
+      });
+      const service = createEndpointsConfigService(deps);
+      const capabilities = (await service.getEndpointsConfig(fakeReq()))?.[EModelEndpoint.agents]
+        ?.capabilities;
+      expect(capabilities?.includes(AgentCapabilities.artifact_tools)).toBe(isAdvertised);
+      expect(capabilities).toContain(AgentCapabilities.artifacts);
     });
 
     it.each([undefined, false, true])(

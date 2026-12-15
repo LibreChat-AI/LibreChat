@@ -18,6 +18,7 @@ const systemTools = new Set<string>([
   Tools.web_search,
   Tools.memory,
   AgentCapabilities.agent_builder,
+  AgentCapabilities.artifact_tools,
 ]);
 
 export interface AgentToolAuthorization {
