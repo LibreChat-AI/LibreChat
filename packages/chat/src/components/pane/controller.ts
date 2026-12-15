@@ -132,7 +132,7 @@ const phaseOf = (id: string | null): ChatPhase => (id === null ? READY : LOADING
 
 /**
  * The target of the next turn. A new chat falls back to the default when its choice is gone, since
- * that was only a preference; a saved chat never changes assistants without the reader.
+ * that was only a preference; a saved chat never changes agents without the reader.
  */
 function resolve(
   { conversationId, pick, choice, stored, usable }: State,
