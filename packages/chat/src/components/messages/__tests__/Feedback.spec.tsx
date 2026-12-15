@@ -3,6 +3,7 @@
  */
 import * as Ariakit from '@ariakit/react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import type { TFeedback } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import Feedback from '../Feedback';
@@ -45,6 +46,21 @@ describe('Feedback', () => {
     });
   });
 
+  it('checks the stored reason of a rating loaded with its tag as a bare key', async () => {
+    const stored = { rating: 'thumbsUp', tag: 'accurate_reliable' } as unknown as TFeedback;
+    render(
+      <InMenu>
+        <Feedback handleFeedback={handleFeedback} feedback={stored} />
+      </InMenu>,
+    );
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /^Love this selected$/i }));
+    const panel = await screen.findByRole('menu', { name: 'Love this' });
+    expect(
+      await within(panel).findByRole('menuitem', { name: /^Accurate and Reliable selected$/i }),
+    ).toBeVisible();
+  });
+
   it('asks for a comment when the "other" tag is picked', async () => {
     render(
       <InMenu>
@@ -56,25 +72,26 @@ describe('Feedback', () => {
     const panel = await screen.findByRole('menu', { name: 'Needs improvement' });
     fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Other issue' }));
 
-    expect(
-      await screen.findByRole('dialog', { name: 'Provide additional feedback' }),
-    ).toBeVisible();
+    expect(await screen.findByRole('dialog', { name: 'Feedback' })).toBeVisible();
   });
 
-  it('shows a saved rating as one checked row instead of a panel', () => {
+  it('keeps one row for a saved rating, whose panel adds a note or removes the rating', async () => {
     render(
       <InMenu>
         <Feedback
           handleFeedback={handleFeedback}
-          feedback={{ rating: 'thumbsUp', tag: undefined } as never}
+          feedback={{ rating: 'thumbsUp', tag: { key: 'accurate_reliable' } } as never}
         />
       </InMenu>,
     );
 
-    expect(screen.getByRole('menuitemcheckbox', { name: 'Love this' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
-    expect(screen.queryByRole('menuitem', { name: 'Needs improvement' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: /Needs improvement/ })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: /Love this/ }));
+    const panel = await screen.findByRole('menu', { name: 'Love this' });
+    fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Add details' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Feedback' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove rating' }));
+    expect(handleFeedback).toHaveBeenLastCalledWith({ feedback: undefined });
   });
 });
