@@ -478,7 +478,7 @@ test('virtualized conversation rows keep accurate heights, focus, and RTL chevro
   await expect
     .poll(async () => {
       const rotations = await rtlRotations();
-      return rotations.length >= 2 ? [...new Set(rotations)] : rotations;
+      return { several: rotations.length >= 2, rotations: [...new Set(rotations)] };
     })
-    .toEqual(['90deg']);
+    .toEqual({ several: true, rotations: ['90deg'] });
 });
