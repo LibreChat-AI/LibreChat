@@ -46,7 +46,8 @@ export default function Versions({
     items.push({
       label: localize('com_ui_exhibit_versions_error'),
       hideOnClick: false,
-      onClick: () => void (data ? fetchNextPage() : refetch()),
+      /** Also when it was an older page that failed: the row that loads it is then back. */
+      onClick: () => void refetch(),
     });
   } else if (hasNextPage) {
     items.push({

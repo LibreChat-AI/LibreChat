@@ -165,6 +165,24 @@ it('offers the list of versions again when it could not be loaded', async () => 
   expect(await screen.findByRole('menuitemradio', { name: /^Version 3/ })).toBeChecked();
 });
 
+it('loads the list again, not more of it, when a list that was shown could not be renewed', async () => {
+  open(3);
+  await frame(3);
+  const menu = () => userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
+  await menu();
+  await screen.findByRole('menuitemradio', { name: /^Version 3/ });
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
+
+  list.mockRejectedValueOnce(failure(500));
+  await menu();
+  const retry = await screen.findByRole('menuitem', { name: /could not be loaded/ });
+  list.mockResolvedValueOnce({ data: [version(4), version(3)], nextBefore: 3 });
+  await userEvent.click(retry);
+  expect(await screen.findByRole('menuitemradio', { name: /^Version 4/ })).toBeInTheDocument();
+  expect(list).toHaveBeenLastCalledWith('one', {});
+});
+
 const restore = async () => {
   await userEvent.click(screen.getByRole('button', { name: 'Restore this version' }));
   const dialog = await screen.findByRole('dialog', { name: 'Restore version 2?' });
@@ -240,4 +258,23 @@ it('leads from a version that is no longer kept to the newest one', async () => 
   await userEvent.click(screen.getByRole('button', { name: 'Show the newest version' }));
   await frame(3);
   expect(get).toHaveBeenCalledTimes(1);
+});
+
+it.each<[string, AxiosError, string, boolean]>([
+  ['the network failed', new AxiosError('offline'), 'could not be opened', true],
+  ['access has ended', failure(403, 'forbidden'), 'This artifact is not available', false],
+])('says so when the newest version cannot be found: %s', async (_name, error, text, canRetry) => {
+  view.mockRejectedValueOnce(failure(404, 'version_not_found'));
+  get.mockRejectedValueOnce(error);
+  open(1);
+  await userEvent.click(await screen.findByRole('button', { name: 'Show the newest version' }));
+  await screen.findByText(new RegExp(text));
+  expect(screen.queryByText('This version is no longer kept')).toBeNull();
+  if (!canRetry) {
+    expect(button('Retry')).toBeNull();
+    return;
+  }
+  get.mockResolvedValueOnce({ artifact: artifact(), version: version(newest) });
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await frame(3);
 });

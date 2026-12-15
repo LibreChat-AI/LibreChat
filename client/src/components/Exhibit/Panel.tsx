@@ -1,8 +1,8 @@
 import { useCallback, useState } from 'react';
-import { PermissionBits, ResourceType, dataService } from 'librechat-data-provider';
+import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { TArtifactAddress, TArtifactKind } from 'librechat-data-provider';
 import type { ArtifactAddress } from './Viewer';
-import { useArtifactAddressQuery } from '~/data-provider/Exhibits';
+import { useArtifactAddressQuery, useNewestArtifactQuery } from '~/data-provider/Exhibits';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import { artifactError } from './errors';
 import Versions from './Versions';
@@ -40,15 +40,19 @@ export default function Panel({ artifactId, version, title, kind, onShow, onClos
   if (data && data.artifact !== known) {
     setKnown(data.artifact);
   }
-  const address = addressOf(data, error);
+  const isPruned = artifactError(error)?.code === 'version_not_found';
+  const { error: newestError, refetch: findNewest } = useNewestArtifactQuery(artifactId, version);
+  const address = addressOf(data, (isPruned && newestError) || error);
 
   const load = useCallback(async () => {
-    if (artifactError(error)?.code !== 'version_not_found') {
+    if (!isPruned) {
       return (await refetch()).data?.url;
     }
-    const { artifact } = await dataService.getArtifact(artifactId);
-    onShow(artifact.currentVersion);
-  }, [artifactId, error, onShow, refetch]);
+    const found = await findNewest();
+    if (found.isSuccess) {
+      onShow(found.data.artifact.currentVersion);
+    }
+  }, [isPruned, findNewest, onShow, refetch]);
 
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
   const newest = known?.currentVersion ?? version;
