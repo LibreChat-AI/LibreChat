@@ -199,6 +199,58 @@ const PROCESS_MCP_CONFIG_ERROR =
   'Process-backed MCP servers can only be configured in librechat.yaml';
 const LANGFUSE_HEADERS_CONFIG_ERROR =
   'Langfuse request headers can only be configured in librechat.yaml';
+const SPEECH_HEADERS_CONFIG_ERROR =
+  'Speech request headers can only be configured in librechat.yaml';
+
+const SPEECH_HEADERS_PATHS: readonly (readonly string[])[] = [
+  ['speech', 'tts', 'openai', 'headers'],
+  ['speech', 'stt', 'openai', 'headers'],
+];
+
+/**
+ * Whether `record` carries any key matching `segments` (nested or dotted at any depth,
+ * including descendants beneath the final segment).
+ */
+function hasPathInRecord(record: unknown, segments: readonly string[]): boolean {
+  if (record == null || typeof record !== 'object' || Array.isArray(record)) {
+    return false;
+  }
+  const full = segments.join('.');
+  for (const [key, value] of Object.entries(record as Record<string, unknown>)) {
+    if (key === full || key.startsWith(`${full}.`)) {
+      return true;
+    }
+    for (let i = 1; i < segments.length; i++) {
+      const prefix = segments.slice(0, i).join('.');
+      if (key === prefix && hasPathInRecord(value, segments.slice(i))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isSpeechHeadersFieldPath(fieldPath: string, value?: unknown): boolean {
+  for (const segments of SPEECH_HEADERS_PATHS) {
+    const full = segments.join('.');
+    if (fieldPath === full || fieldPath.startsWith(`${full}.`)) {
+      return true;
+    }
+    for (let i = 1; i < segments.length; i++) {
+      if (
+        fieldPath === segments.slice(0, i).join('.') &&
+        hasPathInRecord(value, segments.slice(i))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function hasSpeechHeadersOverride(rawOverrides: Record<string, unknown>): boolean {
+  return SPEECH_HEADERS_PATHS.some((segments) => hasPathInRecord(rawOverrides, segments));
+}
 
 /**
  * Langfuse export headers carry proxy/gateway credentials, but they are a map
@@ -614,7 +666,7 @@ function filterInterfaceOverride(iface: Record<string, unknown>): {
 /** A failure a field guard answers with 400: a message and a stable code. */
 interface FieldGuardError {
   error: string;
-  code: 'PROCESS_MCP_CONFIG' | 'LANGFUSE_HEADERS_CONFIG' | 'SECRET_PATH';
+  code: 'PROCESS_MCP_CONFIG' | 'LANGFUSE_HEADERS_CONFIG' | 'SPEECH_HEADERS_CONFIG' | 'SECRET_PATH';
 }
 
 /** Why a field write at `fieldPath` is refused outright, checked before anything is read. */
@@ -624,6 +676,9 @@ function getFieldWriteError(fieldPath: string, value: unknown): FieldGuardError 
   }
   if (isLangfuseHeadersFieldPath(fieldPath)) {
     return { error: LANGFUSE_HEADERS_CONFIG_ERROR, code: 'LANGFUSE_HEADERS_CONFIG' };
+  }
+  if (isSpeechHeadersFieldPath(fieldPath, value)) {
+    return { error: SPEECH_HEADERS_CONFIG_ERROR, code: 'SPEECH_HEADERS_CONFIG' };
   }
   if (isConfigSecretDescendantPath(fieldPath)) {
     return {
@@ -3556,6 +3611,10 @@ export function createAdminConfigHandlers(deps: AdminConfigDeps): {
 
       if (hasLangfuseHeadersOverride(rawOverrides)) {
         return errorResponse(res, 400, 'LANGFUSE_HEADERS_CONFIG', LANGFUSE_HEADERS_CONFIG_ERROR);
+      }
+
+      if (hasSpeechHeadersOverride(rawOverrides)) {
+        return errorResponse(res, 400, 'SPEECH_HEADERS_CONFIG', SPEECH_HEADERS_CONFIG_ERROR);
       }
 
       if (priority != null && !isValidPriority(priority)) {

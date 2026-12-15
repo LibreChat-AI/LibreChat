@@ -15,6 +15,7 @@ jest.mock('@librechat/api', () => ({
   contentFilterBlockResponse: jest.fn(() => mockBlockResponse),
   restoreTenantContextFromReq: (req, res, next) => next(),
   rejectNonStringUploadFields: (req, res, next) => next(),
+  handleStreamAudioRouteError: jest.fn(),
 }));
 
 jest.mock('~/server/services/Files/Audio', () => ({

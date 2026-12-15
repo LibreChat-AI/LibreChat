@@ -53,6 +53,14 @@ jest.mock('@librechat/api', () => ({
     source: 'file',
     field,
   })),
+  getBlockedUninspectableSTTErrorField: jest.fn((error, filters) => {
+    const { OpenIDReauthRequiredError } = jest.requireActual('@librechat/api');
+    if (error instanceof OpenIDReauthRequiredError) {
+      return null;
+    }
+    return require('@librechat/api').getBlockedUninspectableFileField(filters, ['transcript']);
+  }),
+  handleSTTServiceError: jest.requireActual('@librechat/api').handleSTTServiceError,
 }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),

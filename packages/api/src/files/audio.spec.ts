@@ -1,6 +1,7 @@
 import fs from 'fs';
 import type { FileObject, ServerRequest, STTService } from '~/types';
 import { UninspectableFileError } from '~/protection/files';
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { processAudioFile } from './audio';
 
 jest.mock('fs', () => {
@@ -94,5 +95,14 @@ describe('processAudioFile transcript inspection coverage', () => {
     await expect(
       processAudioFile({ req: createRequest('block'), file, sttService }),
     ).resolves.toEqual({ text: 'inspectable transcript', bytes: 22 });
+  });
+
+  it('rethrows OpenIDReauthRequiredError without converting it to an uninspectable error', async () => {
+    const reauthError = new OpenIDReauthRequiredError('Please sign in again');
+    const sttService = createSttService(jest.fn().mockRejectedValue(reauthError));
+
+    await expect(processAudioFile({ req: createRequest('block'), file, sttService })).rejects.toBe(
+      reauthError,
+    );
   });
 });

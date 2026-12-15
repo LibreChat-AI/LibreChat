@@ -19,6 +19,7 @@ jest.mock('@librechat/api', () => ({
   pipeToResponse: jest.fn(),
   abortOnClose: jest.requireActual('@librechat/api').abortOnClose,
   createSpeechBudget: jest.requireActual('@librechat/api').createSpeechBudget,
+  handleTTSServiceError: jest.requireActual('@librechat/api').handleTTSServiceError,
 }));
 jest.mock('librechat-data-provider', () => ({
   /** Real constants: `validateTTSInput` comes from the built `@librechat/api`, which reads them. */

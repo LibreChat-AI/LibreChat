@@ -18,6 +18,8 @@ const {
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
   getBlockedUninspectableFileField,
+  getBlockedUninspectableSTTErrorField,
+  handleSTTServiceError,
 } = require('@librechat/api');
 const {
   STTProviders,
@@ -352,9 +354,7 @@ class STTService {
           configuredRequestBudget(req.config, 'speechMs'),
         );
       } catch (error) {
-        const uninspectableField = getBlockedUninspectableFileField(req.config?.filters, [
-          'transcript',
-        ]);
+        const uninspectableField = getBlockedUninspectableSTTErrorField(error, req.config?.filters);
         if (uninspectableField != null) {
           res.status(400).json(contentFilterUninspectableResponse(uninspectableField));
           return;
@@ -379,11 +379,7 @@ class STTService {
       }
       res.json({ text });
     } catch (error) {
-      logger.error(
-        '[STT] An error occurred while processing the audio:',
-        getSafeErrorMetadata(error),
-      );
-      res.sendStatus(500);
+      handleSTTServiceError(error, res);
     } finally {
       try {
         await fs.unlink(req.file.path);

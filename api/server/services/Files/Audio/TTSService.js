@@ -12,6 +12,7 @@ const {
   streamSpeechChunks,
   capSpeechInput,
   createSpeechBudget,
+  handleTTSServiceError,
 } = require('@librechat/api');
 const {
   TTSProviders,
@@ -339,10 +340,7 @@ class TTSService {
           ).then((response) => response.data),
       });
     } catch (error) {
-      logAxiosError({ message: '[TTS] Error creating the audio stream:', error });
-      if (!res.headersSent) {
-        return res.status(500).send('An error occurred');
-      }
+      handleTTSServiceError(error, res, '[TTS] Error creating the audio stream:');
     }
   }
 
