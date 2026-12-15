@@ -5,6 +5,7 @@ import { EModelEndpoint } from 'librechat-data-provider';
 import { Button, Checkbox, DropdownPopup, Label, SharePointIcon } from '@librechat/client';
 import type { Dispatch, SetStateAction, ChangeEvent } from 'react';
 import type { EToolResources } from 'librechat-data-provider';
+import type { SharePointFile } from '~/data-provider/Files/sharepoint';
 import type { ExtendedFile } from '~/common';
 import { useSharePointFileHandlingNoChatContext } from '~/hooks/Files/useSharePointFileHandling';
 import { useFileHandlingNoChatContext } from '~/hooks/Files/useFileHandling';
@@ -80,7 +81,7 @@ export default function Section({
     handleFileChange(event);
   };
 
-  const handlePicked = async (picked: unknown[]) => {
+  const handlePicked = async (picked: SharePointFile[]) => {
     try {
       await handleSharePointFiles(picked);
       if (picked.length > 0) {
