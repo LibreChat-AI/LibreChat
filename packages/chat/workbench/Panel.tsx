@@ -1,9 +1,11 @@
-import { ChatPanel } from '@librechat/chat/host';
 import { useEffect, useRef, useState } from 'react';
+import { EModelEndpoint } from 'librechat-data-provider';
+import { ChatPanel, createChatController } from '@librechat/chat/host';
 import type { Chat } from './scenarios';
 import type { View } from './view.mts';
 import { ReplayServer } from './replay/server';
 import { listen } from './replay/wire';
+import { agent } from './replay/parts';
 import { themeOf } from './themes';
 import { slots } from './slots';
 import { drive } from './drive';
@@ -36,6 +38,16 @@ export function Panel({ chat, mode, theme, speed, backend }: Omit<View, 'bar'> &
     ),
   );
   const replayed = backend === 'replay';
+  const [controller] = useState(() =>
+    createChatController(
+      replayed
+        ? {
+            conversationId: chat.messages.length > 0 ? chat.id : null,
+            defaultTarget: { endpoint: EModelEndpoint.agents, agentId: agent.id },
+          }
+        : undefined,
+    ),
+  );
   useEffect(() => {
     if (!replayed || !root.current) return;
     const stop = new AbortController();
@@ -56,6 +68,7 @@ export function Panel({ chat, mode, theme, speed, backend }: Omit<View, 'bar'> &
         baseUrl={replayed ? origin : live.baseUrl}
         headers={replayed ? replayHeaders : live.headers}
         sessionKey={backend}
+        chat={controller}
         mode={mode}
         theme={themeOf[theme]}
         slots={slots}

@@ -64,36 +64,20 @@ function type(field: HTMLTextAreaElement, value: string): void {
 }
 
 /**
- * Takes a panel to its scenario through its own controls, since it has no prop that opens a
- * conversation: the chat is picked from the history list and the turn is sent from the composer.
- * Once the package exports a controller, this becomes calls to it.
+ * Takes a panel that its controller has opened on the scenario's chat through the rest: the card to
+ * expand, and the turn, which is sent from the composer because the controller sends none.
  */
 export async function drive(
   root: HTMLElement,
-  { title, messages, prompt, send, joinAt, expand }: Chat,
+  { messages, prompt, send, joinAt, expand }: Chat,
   signal: AbortSignal,
 ): Promise<void> {
-  if (messages.length > 0) {
-    const row = await find(root, 'li > button', signal, (row) => row.textContent === title);
-    row.click();
-    await find(root, '.message-render', signal);
-  }
+  if (messages.length > 0) await find(root, '.message-render', signal);
   if (joinAt != null) return;
-  const picker = await find<HTMLButtonElement>(
-    root,
-    '[data-testid="chat-agent-picker"]',
-    signal,
-    (picker) => !picker.disabled,
-  );
-  picker.click();
-  (await find(root, '[role="menuitemradio"]', signal)).click();
-  const closed = (button: HTMLElement) => button.getAttribute('aria-expanded') === 'false';
-  const chosen = await find(root, '[data-testid="chat-agent-picker"]', signal, closed);
-  /* The closed menu hands its focus back to the picker, which then shows its tooltip. */
-  chosen.blur();
+  /* Every row mounts again once the chat behind them is attached, which closes its cards. A turn
+     sent before that would also count what is left of the opening. */
+  await still(root, signal);
   if (expand) {
-    /* Every row mounts again once the chat behind them is attached, which closes its cards. */
-    await still(root, signal);
     const named = (card: HTMLElement) => card.textContent?.includes(expand) === true;
     (await find(root, '.message-render [aria-expanded="false"]', signal, named)).click();
   }

@@ -64,6 +64,10 @@ export class ReplayServer {
       const conversations = this.messages.length > 0 ? [{ conversationId: id, title }] : [];
       return json({ conversations, nextCursor: null });
     }
+    if (route === `GET ${api}/agents/${agent.id}`) return json(agent);
+    if (route === `GET ${api}/convos/${id}` && this.messages.length > 0) {
+      return json({ conversationId: id, title, endpoint: 'agents', agent_id: agent.id });
+    }
     if (route === `GET ${api}/messages/${id}`) {
       return json(this.run ? [...this.messages, this.run.prompt] : this.messages);
     }

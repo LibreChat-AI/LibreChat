@@ -82,6 +82,7 @@ export default defineConfig(({ command }) => ({
     ],
   },
   server: { host: '127.0.0.1', port: 4270, strictPort: true, fs: { allow: [ROOT] } },
-  preview: { host: '127.0.0.1', port: 4271, strictPort: true },
+  /* Any free port, so that two checkouts can measure at once. */
+  preview: { host: '127.0.0.1', port: 0 },
   build: { outDir: join(HERE, '.cache/dist'), emptyOutDir: true, minify: false },
 }));

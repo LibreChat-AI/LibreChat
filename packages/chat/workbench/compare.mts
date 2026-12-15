@@ -39,7 +39,11 @@ function phaseReadings(phase: Phase, held: PhaseReport, sent: boolean): [string,
   return [
     [
       `${phase}.settledRows`,
-      { value: held.settledRows, tolerance: exact, strict: phase === 'stream' },
+      {
+        value: held.settledRows,
+        tolerance: opening ? raced : exact,
+        strict: phase === 'stream',
+      },
     ],
     [`${phase}.commits`, { value: held.commits, tolerance: phase === 'send' ? raced : count }],
     [`${phase}.reactMs`, { value: held.reactMs, tolerance: opening ? loading : paced }],
