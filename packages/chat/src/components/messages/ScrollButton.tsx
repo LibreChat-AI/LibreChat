@@ -13,6 +13,9 @@ export type MessagesScrollButtonProps = {
   messagesEndRef: RefObject<HTMLDivElement>;
   scrollHandler: (event: MouseEvent<HTMLButtonElement>) => void;
   onNearBottomChange: (isNearBottom: boolean) => void;
+  /** Whether the reader is being taken to the end. The control waits for that trip to be over:
+   *  one that outlasts the delay below would fade it in and straight out again. */
+  isGliding?: () => boolean;
 };
 
 const intersectionThreshold = 0.85;
@@ -97,6 +100,7 @@ const ScrollButton: MemoExoticComponent<
   messagesEndRef,
   scrollHandler,
   onNearBottomChange,
+  isGliding,
   overlayHeight = 0,
 }: MessagesScrollButtonProps & { overlayHeight?: number }): ReactElement | null {
   const panelOpen = useAtomValue(composerOverlayCountFamily(conversationId)) > 0;
@@ -118,9 +122,14 @@ const ScrollButton: MemoExoticComponent<
       ([entry]) => {
         onNearBottomChange(entry.isIntersecting);
         clearTimeout(timeoutIdRef.current);
-        timeoutIdRef.current = setTimeout(() => {
+        const settle = () => {
+          if (!entry.isIntersecting && isGliding?.()) {
+            timeoutIdRef.current = setTimeout(settle, visibilityDebounceRate);
+            return;
+          }
           setShowScrollButton(!entry.isIntersecting);
-        }, visibilityDebounceRate);
+        };
+        timeoutIdRef.current = setTimeout(settle, visibilityDebounceRate);
       },
       { root: scrollableRef.current, threshold: intersectionThreshold },
     );
@@ -131,7 +140,7 @@ const ScrollButton: MemoExoticComponent<
       observer.disconnect();
       clearTimeout(timeoutIdRef.current);
     };
-  }, [messagesEndRef, scrollableRef, onNearBottomChange]);
+  }, [messagesEndRef, scrollableRef, onNearBottomChange, isGliding]);
 
   if (phase == null) {
     return null;

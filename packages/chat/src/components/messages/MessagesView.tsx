@@ -146,6 +146,7 @@ export default function MessagesView({
     debouncedHandleScroll,
     handleNearBottomChange,
     handleInsertAbove,
+    isGliding,
   } = useMessageScrolling({
     messagesTree,
     conversationId,
@@ -315,6 +316,7 @@ export default function MessagesView({
           messagesEndRef,
           scrollHandler: handleSmoothToRef,
           onNearBottomChange: handleNearBottom,
+          isGliding,
         })}
 
         {nav}

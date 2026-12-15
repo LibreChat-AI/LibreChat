@@ -163,6 +163,9 @@ function Actions({
   const latest = useRef(messages);
   latest.current = messages;
   const getMessages = useCallback(() => latest.current, []);
+  const end = useRef(tail);
+  end.current = tail;
+  const getTail = useCallback(() => end.current, []);
   const conversation = useMemo(
     (): TConversation => ({
       conversationId: chatId,
@@ -206,7 +209,7 @@ function Actions({
       offered,
       withheld,
       busy: recovering,
-      tail,
+      getTail,
       getMessages,
       regenerate:
         regenerate && offered.has('regenerate')
@@ -275,7 +278,7 @@ function Actions({
     offered,
     withheld,
     recovering,
-    tail,
+    getTail,
     getMessages,
     regenerate,
     proceed,
@@ -308,7 +311,7 @@ function Column({
   extended: boolean;
 }): ReactElement {
   const localize = useLocalize();
-  const { owner, recovering, running } = useThread('ChatPanelMessages');
+  const { owner, running } = useThread('ChatPanelMessages');
   const { messages, rows } = useWithin(RowsContext, 'ChatPanelMessages', 'ChatPanelThread');
   /* The column mounts once per conversation and opens on its end below, so the list's own landing
      is off: it moves every container around the marker, and the host page is one of them. */
@@ -318,6 +321,7 @@ function Column({
     messagesEndRef,
     followBottom,
     cancelGlide,
+    isGliding,
     debouncedHandleScroll,
     handleNearBottomChange,
   } = useMessageScrolling({
@@ -375,7 +379,7 @@ function Column({
                   key={row.message.messageId}
                   row={row}
                   isLast={index === last}
-                  isSubmitting={recovering && index === last && !row.message.isCreatedByUser}
+                  isSubmitting={running && index === last && !row.message.isCreatedByUser}
                   editing={editing === row.message.messageId}
                   setEditing={setEditing}
                   extended={extended}
@@ -394,12 +398,17 @@ function Column({
         messagesEndRef={messagesEndRef}
         scrollHandler={scrollToEnd}
         onNearBottomChange={handleNearBottomChange}
+        isGliding={isGliding}
       />
     </div>
   );
 }
 
 const noActions: ReadonlySet<MessageAction> = new Set();
+
+/** What a row above the newest is told in place of that one's id, which changes twice in each turn
+ *  and would draw every saved row again. */
+const elsewhere = '';
 
 /** The host's part of one message's toolbar. */
 function Extra({
@@ -555,7 +564,8 @@ const Row = memo(function Row({
         conversation={actions.conversation}
         regenerate={onRegenerate}
         handleContinue={onContinue}
-        latestMessageId={actions.tail}
+        latestMessageId={isLast ? messageId : elsewhere}
+        getLatestMessageId={actions.getTail}
         isLast={isLast}
         handleFeedback={rate ? onFeedback : undefined}
         rating={actions.ratings.get(messageId)}
