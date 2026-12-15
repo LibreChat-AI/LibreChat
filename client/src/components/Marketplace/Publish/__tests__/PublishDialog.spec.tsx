@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import PublishDialog from '../PublishDialog';
 
 const mockShareEveryone = { current: true };
+const mockGrant = jest.fn();
 const mockPeoplePicker = { current: true };
 
 jest.mock('~/hooks', () => ({
@@ -18,7 +19,7 @@ jest.mock('~/data-provider', () => ({
   useGetStartupConfig: () => ({ data: { marketplaceV2: true } }),
 }));
 jest.mock('librechat-data-provider/react-query', () => ({
-  useUpdateResourcePermissionsMutation: () => ({ mutateAsync: jest.fn(), isLoading: false }),
+  useUpdateResourcePermissionsMutation: () => ({ mutateAsync: mockGrant, isLoading: false }),
 }));
 jest.mock('~/components/Sharing', () => ({ GenericGrantAccessDialog: () => null }));
 jest.mock('librechat-data-provider', () => {
@@ -207,6 +208,27 @@ describe('PublishDialog', () => {
     await toVisibility();
     expect(screen.getByRole('radio', { name: /visibility_tenant$/ })).toBeInTheDocument();
     expect(Permissions.SHARE_PUBLIC).toBe('SHARE_PUBLIC');
+  });
+
+  it('keeps the dialog open on the failure and a retry when sharing with everyone fails', async () => {
+    mockGrant.mockRejectedValue(new Error('grant failed'));
+    publishListing.mockResolvedValue({
+      listingId: 'l1',
+      slug: 'helper',
+      reviewState: 'approved',
+      listingState: 'published',
+      capabilities: [],
+    });
+    renderDialog();
+    await toVisibility();
+    await userEvent.click(screen.getByRole('radio', { name: /visibility_tenant$/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_submit_listing' }));
+
+    expect(await screen.findByText('com_marketplace_share_failed')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_done' })).not.toBeInTheDocument();
+    mockGrant.mockResolvedValue(undefined);
+    await userEvent.click(screen.getByRole('button', { name: 'com_marketplace_share_retry' }));
+    expect(await screen.findByRole('button', { name: 'com_ui_done' })).toBeEnabled();
   });
 
   it('offers a shared audience only to a role with people-picker access', async () => {

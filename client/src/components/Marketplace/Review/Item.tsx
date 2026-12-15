@@ -6,6 +6,7 @@ import type { Verdict } from './Decision';
 import { useReviewVersionQuery } from '~/data-provider/Marketplace/review';
 import { Section, ContentBody, FindingsList } from './Content';
 import { useDecision, DecisionFields } from './Decision';
+import { CardMeta } from '../Publish/Steps';
 import { cn, formatTimeAgo } from '~/utils';
 import { MUTED, Title } from '../Listings';
 import Capabilities from '../Capabilities';
@@ -95,7 +96,7 @@ function Panel({
         0: version,
       },
     );
-  const missing = verdict === 'reject' && decision.notes.trim() === '';
+  const missing = verdict === 'reject' && decision.notes(verdict).trim() === '';
 
   return (
     <Dialog
@@ -109,8 +110,13 @@ function Panel({
       main={
         <>
           <div hidden={!reviewing} className="flex flex-col gap-5">
-            {card.summary && (
-              <p className="text-text-primary text-sm break-words">{card.summary}</p>
+            {(card.summary || card.category || card.tags.length > 0) && (
+              <div className="flex flex-col gap-1">
+                {card.summary && (
+                  <p className="text-text-primary text-sm break-words">{card.summary}</p>
+                )}
+                <CardMeta category={card.category} tags={card.tags} />
+              </div>
             )}
             <Flags item={item} pending={false} />
             {/* Scan findings come before anything the version asks for or contains. */}
@@ -135,8 +141,8 @@ function Panel({
           {verdict != null && (
             <DecisionFields
               decision={verdict}
-              notes={decision.notes}
-              onChange={decision.setNotes}
+              notes={decision.notes(verdict)}
+              onChange={(notes) => decision.setNotes(verdict, notes)}
               inputRef={notesRef}
             />
           )}

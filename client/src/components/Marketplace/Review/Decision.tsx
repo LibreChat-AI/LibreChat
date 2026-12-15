@@ -6,11 +6,17 @@ import { useLocalize } from '~/hooks';
 
 export type Verdict = 'approve' | 'reject';
 
-/** A decision's note and its submission; a rejection needs a reason the author will read. */
+/**
+ * A decision's notes and its submission, one draft per verdict so switching between them keeps
+ * each: a rejection needs a reason the author reads, an approval's note stays with moderators.
+ */
 export function useDecision(versionId: string, onDone: () => void) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
-  const [notes, setNotes] = useState('');
+  const [drafts, setDrafts] = useState<Record<Verdict, string>>({ approve: '', reject: '' });
+  const notes = (decision: Verdict) => drafts[decision];
+  const setNotes = (decision: Verdict, value: string) =>
+    setDrafts((current) => ({ ...current, [decision]: value }));
   const mutation = useReviewDecisionMutation({
     onSuccess: (_, vars) => {
       onDone();
@@ -25,7 +31,7 @@ export function useDecision(versionId: string, onDone: () => void) {
       showToast({ status: 'error', message: localize(marketplaceErrorKey(error)) }),
   });
   const submit = (decision: Verdict) => {
-    const trimmed = notes.trim();
+    const trimmed = drafts[decision].trim();
     mutation.mutate(
       decision === 'reject'
         ? { versionId, decision, notes: trimmed }
@@ -35,7 +41,7 @@ export function useDecision(versionId: string, onDone: () => void) {
   return { notes, setNotes, submit, pending: mutation.isLoading };
 }
 
-/** The note field of a decision: optional for an approval, required for a rejection. */
+/** The note field of a decision: optional and moderator-only for an approval, required for a rejection. */
 export function DecisionFields({
   decision,
   notes,

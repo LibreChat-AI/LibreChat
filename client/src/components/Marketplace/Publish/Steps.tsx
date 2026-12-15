@@ -132,6 +132,23 @@ export function DetailsStep({
   );
 }
 
+/** A card's category and tags, as browse shows them; nothing when it has neither. */
+export function CardMeta({ category, tags = [] }: { category?: string; tags?: string[] }) {
+  if (!category && tags.length === 0) {
+    return null;
+  }
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+      {category && <span className="text-text-secondary text-xs">{category}</span>}
+      {tags.map((tag) => (
+        <Chip key={tag} tone="surface">
+          {tag}
+        </Chip>
+      ))}
+    </div>
+  );
+}
+
 export function ReviewStep({
   kind,
   draft,
@@ -173,16 +190,7 @@ export function ReviewStep({
       >
         <p className="text-text-primary text-sm font-semibold break-words">{card.name}</p>
         {card.summary && <p className="text-text-secondary text-sm break-words">{card.summary}</p>}
-        {(card.category || card.tags.length > 0) && (
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            {card.category && <span className="text-text-secondary text-xs">{card.category}</span>}
-            {card.tags.map((tag) => (
-              <Chip key={tag} tone="surface">
-                {tag}
-              </Chip>
-            ))}
-          </div>
-        )}
+        <CardMeta category={card.category} tags={card.tags} />
       </section>
       {versionMode && (
         <Field
