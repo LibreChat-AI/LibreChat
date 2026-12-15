@@ -66,6 +66,125 @@ const hangUntilAborted = (signal: AbortSignal): Promise<unknown> =>
     signal.addEventListener('abort', () => reject(new Error('canceled')));
   });
 
+/** Shared and exclusive locks as a browser grants them: in order, and for every tab. */
+function createLocks() {
+  const held = new Set<{ shared: boolean }>();
+  const queue: Array<{ shared: boolean; grant: () => void }> = [];
+  const drain = () => {
+    while (queue.length > 0) {
+      const [next] = queue;
+      const free = held.size === 0 || (next.shared && [...held].every((lock) => lock.shared));
+      if (!free) {
+        return;
+      }
+      queue.shift();
+      next.grant();
+    }
+  };
+  return {
+    request: (_name: string, options: LockOptions, work: () => unknown) =>
+      new Promise<unknown>((resolve, reject) => {
+        const lock = { shared: options.mode === 'shared' };
+        const entry = {
+          ...lock,
+          grant: () => {
+            held.add(lock);
+            void Promise.resolve(work())
+              .then(resolve, reject)
+              .finally(() => {
+                held.delete(lock);
+                drain();
+              });
+          },
+        };
+        queue.push(entry);
+        options.signal?.addEventListener('abort', () => {
+          if (queue.includes(entry)) {
+            queue.splice(queue.indexOf(entry), 1);
+            reject(new Error('AbortError'));
+            drain();
+          }
+        });
+        drain();
+      }),
+  };
+}
+
+describe('logout retry in another tab', () => {
+  const channels = new Set<FakeChannel>();
+  class FakeChannel {
+    private listener?: () => void;
+    constructor() {
+      channels.add(this);
+    }
+
+    addEventListener(_type: string, listener: () => void) {
+      this.listener = listener;
+    }
+
+    postMessage() {
+      channels.forEach((channel) => channel !== this && channel.listener?.());
+    }
+
+    close() {
+      channels.delete(this);
+    }
+  }
+  /** Each tab loads the module for itself; only the browser's locks and channels are shared. */
+  const openTab = (): typeof import('../logout') => {
+    let tab: typeof import('../logout') | undefined;
+    jest.isolateModules(() => {
+      tab = jest.requireActual<typeof import('../logout')>('../logout');
+    });
+    if (!tab) {
+      throw new Error('The tab did not load');
+    }
+    return tab;
+  };
+
+  beforeEach(() => {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: createLocks() });
+    Object.defineProperty(window, 'BroadcastChannel', { configurable: true, value: FakeChannel });
+  });
+
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, 'locks');
+    Reflect.deleteProperty(window, 'BroadcastChannel');
+    channels.clear();
+  });
+
+  it('holds a sign-in until the retry has settled, and no longer', async () => {
+    const [retrying, signing] = [openTab(), openTab()];
+    let answer: () => void = () => undefined;
+    retrying.retryLogout(() => new Promise<void>((resolve) => (answer = resolve)));
+    const signedIn = jest.fn();
+    void signing.waitForLogoutRetry(60_000)?.then(signedIn);
+
+    await flush();
+    expect(signedIn).not.toHaveBeenCalled();
+    answer();
+    await flush();
+    expect(signedIn).toHaveBeenCalledTimes(1);
+
+    await expect(signing.waitForLogoutRetry(60_000)).resolves.toBeUndefined();
+    expect(channels.size).toBe(0);
+  });
+
+  it('aborts the retry when the wait runs out', async () => {
+    const [retrying, signing] = [openTab(), openTab()];
+    let signal: AbortSignal | undefined;
+    retrying.retryLogout((retrySignal) => {
+      signal = retrySignal;
+      return hangUntilAborted(retrySignal);
+    });
+
+    await signing.waitForLogoutRetry(10);
+    expect(signal?.aborted).toBe(true);
+    await flush();
+    await expect(signing.waitForLogoutRetry(60_000)).resolves.toBeUndefined();
+  });
+});
+
 describe('logout retry', () => {
   afterEach(() => {
     clearLogoutPending();
