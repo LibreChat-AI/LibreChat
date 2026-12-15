@@ -20,6 +20,8 @@ export default defineConfig({
     emptyOutDir: true,
     assetsDir: '',
     manifest: 'manifest.json',
+    /** WebKit never asks again for a file it failed to preload, so trying again would not help. */
+    modulePreload: false,
     rolldownOptions: { input: 'src/exhibit/reader/main.tsx' },
   },
 });

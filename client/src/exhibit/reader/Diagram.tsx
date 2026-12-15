@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import type { MermaidConfig } from 'mermaid';
+import { reportFailure } from './failure';
 import { useDarkTheme } from './theme';
 
 const MAX_TEXT = 50_000;
@@ -22,8 +23,8 @@ let queue: Promise<unknown> = Promise.resolve();
 
 function draw(id: string, source: string, dark: boolean): Promise<Drawing> {
   const drawing = queue.then(async (): Promise<Drawing> => {
+    const { default: mermaid } = await import('mermaid');
     try {
-      const { default: mermaid } = await import('mermaid');
       mermaid.initialize(settings(dark));
       const { svg } = await mermaid.render(id, source);
       return { svg };
@@ -34,7 +35,7 @@ function draw(id: string, source: string, dark: boolean): Promise<Drawing> {
       document.getElementById(`d${id}`)?.remove();
     }
   });
-  queue = drawing;
+  queue = drawing.catch(() => undefined);
   return drawing;
 }
 
@@ -49,7 +50,7 @@ export default function Diagram({ source }: { source: string }) {
       if (current) {
         setDrawing(next);
       }
-    });
+    }, reportFailure);
     return () => {
       current = false;
     };

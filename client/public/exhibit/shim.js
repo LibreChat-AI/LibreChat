@@ -32,6 +32,17 @@
     };
   });
 
+  /** The script of our reader page did not arrive, so it cannot say so itself. */
+  addEventListener(
+    'error',
+    ({ target }) => {
+      if (target instanceof Element && target.matches('#reader ~ script')) {
+        parent.postMessage({ method: 'exhibit/failed' }, '*');
+      }
+    },
+    true,
+  );
+
   /** Last in line, so that a page that handles its own links keeps doing so. */
   addEventListener('click', (event) => {
     const link = event

@@ -142,6 +142,24 @@ test('shows a document with table, code, diagram, math and its own image', async
   await expect(state(tab)).toHaveText('asks to open https://example.com/store.png');
 });
 
+for (const { name, id, file, shown } of [
+  { name: 'the document', id: 'document', file: '**/files/report.md', shown: 'h1' },
+  { name: 'a part of the reader', id: 'document', file: '**/reader/rehype-katex*.js', shown: 'h1' },
+  { name: 'the reader', id: 'document', file: '**/reader/main-*.js', shown: 'h1' },
+  { name: 'Mermaid', id: 'diagram', file: '**/reader/mermaid*.js', shown: 'svg' },
+]) {
+  test(`says so when ${name} does not load, and recovers`, async ({ page: tab }) => {
+    await tab.route(file, (route) => route.abort());
+    const reader = await open(tab, id);
+    await expect(state(tab)).toContainText('failed');
+    await expect(reader.locator('[role=alert]')).toHaveCount(0);
+    await tab.unroute(file);
+    await tab.getByRole('button', { name: 'Try again' }).click();
+    await expect(reader.locator(shown).first()).toBeVisible();
+    await expect(state(tab)).toHaveText('shown');
+  });
+}
+
 test('draws a diagram, and shows source and reason when it cannot', async ({ page: tab }) => {
   const reader = await open(tab, 'diagram', 'dark');
   await expect(reader.locator('[data-part=diagram] svg')).toContainText('Order placed');

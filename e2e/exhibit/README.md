@@ -20,7 +20,8 @@ Add `-- --project=chromium` to run them in one browser.
 in the captures.
 
 The word at the top right is what the host page knows: `shown` once the artifact has answered,
-`no answer` after three seconds without one. A page whose script fails also says `shown`.
+`no answer` after three seconds without one. `failed` means that our reader page could not
+show a document or diagram; the button next to it loads it again. A page whose script fails also says `shown`.
 
 ## Captures always end
 
