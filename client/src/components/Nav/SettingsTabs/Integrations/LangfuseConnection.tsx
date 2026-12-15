@@ -493,6 +493,7 @@ export default function LangfuseConnection() {
               onChange={handleDestinationChange}
               options={destinationOptions}
               disabled={destinations.length === 0 || busy}
+              variant="field"
               className="w-full"
               triggerClassName="w-full"
               sameWidth
@@ -506,7 +507,7 @@ export default function LangfuseConnection() {
             {secretConfigured && !isEditingPublicKey && (
               <button
                 type="button"
-                className="border-border-light hover:border-border-medium focus-visible:ring-ring-primary w-full rounded-lg border px-3 py-2 text-start focus-visible:ring-2 focus-visible:outline-hidden"
+                className="border-border-control hover:border-border-medium focus-visible:ring-ring-primary h-theme-field w-full rounded-lg border px-3 text-start focus-visible:ring-2 focus-visible:outline-hidden"
                 aria-label={`${localize('com_ui_edit')} ${localize('com_ui_langfuse_public_key')}`}
                 disabled={busy}
                 onClick={() => setIsEditingPublicKey(true)}
@@ -550,7 +551,7 @@ export default function LangfuseConnection() {
             {secretConfigured && !isEditingSecretKey && (
               <button
                 type="button"
-                className="border-border-light hover:border-border-medium focus-visible:ring-ring-primary w-full rounded-lg border px-3 py-2 text-start focus-visible:ring-2 focus-visible:outline-hidden"
+                className="border-border-control hover:border-border-medium focus-visible:ring-ring-primary h-theme-field w-full rounded-lg border px-3 text-start focus-visible:ring-2 focus-visible:outline-hidden"
                 aria-label={`${localize('com_ui_edit')} ${localize('com_ui_langfuse_secret_key')}`}
                 disabled={busy}
                 onClick={() => setIsEditingSecretKey(true)}
