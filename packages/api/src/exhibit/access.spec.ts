@@ -22,7 +22,7 @@ const user = {
   role: SystemRoles.USER,
   idOnTheSource: null,
 };
-const artifact = new mongoose.Types.ObjectId();
+const artifact = new mongoose.Types.ObjectId().toString();
 const operations: ArtifactOperation[] = ['metadata', 'content', 'edit', 'archive', 'delete'];
 
 beforeAll(async () => {

@@ -1,6 +1,6 @@
 import { SystemCapabilities } from '@librechat/data-schemas';
 import { PermissionBits, ResourceType } from 'librechat-data-provider';
-import type { AllMethods, LeanArtifact } from '@librechat/data-schemas';
+import type { AllMethods } from '@librechat/data-schemas';
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
 
 export type ArtifactOperation = 'metadata' | 'content' | 'edit' | 'archive' | 'delete';
@@ -33,9 +33,10 @@ export interface ArtifactAccessDeps {
   hasCapability: HasCapabilityFn;
 }
 
+/** `id` is the database id that grants refer to, not the public `artifactId`. */
 export type CheckArtifactAccess = (
   user: CapabilityUser,
-  artifactId: LeanArtifact['_id'],
+  id: string,
   operation: ArtifactOperation,
 ) => Promise<ArtifactAccess>;
 
@@ -48,18 +49,14 @@ export function createArtifactAccess({
   db,
   hasCapability,
 }: ArtifactAccessDeps): CheckArtifactAccess {
-  return async (user, artifactId, operation) => {
+  return async (user, id, operation) => {
     const { bit, managed } = rules[operation];
     const principals = await db.getUserPrincipals({
       userId: user.id,
       role: user.role,
       idOnTheSource: user.idOnTheSource,
     });
-    const permissions = await db.getEffectivePermissions(
-      principals,
-      ResourceType.ARTIFACT,
-      artifactId,
-    );
+    const permissions = await db.getEffectivePermissions(principals, ResourceType.ARTIFACT, id);
     if ((permissions & bit) === bit) {
       return { ok: true, permissions };
     }

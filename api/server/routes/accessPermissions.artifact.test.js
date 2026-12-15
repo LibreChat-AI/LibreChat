@@ -125,8 +125,10 @@ describe('artifact grants', () => {
    * does cover grants, so a manager can grant themselves access first. The audit log shows it.
    */
   it('lets a manager change grants but not read content without one, and records the grant', async () => {
-    const reads = () => check(asUser(manager), artifact._id, 'content');
-    expect(await check(asUser(manager), artifact._id, 'metadata')).toMatchObject({ ok: true });
+    const reads = () => check(asUser(manager), artifact._id.toString(), 'content');
+    expect(await check(asUser(manager), artifact._id.toString(), 'metadata')).toMatchObject({
+      ok: true,
+    });
     expect(await reads()).toEqual({ ok: false, error: { code: 'not_found' } });
 
     expect((await share(manager, grantTo(manager))).status).toBe(200);
@@ -154,8 +156,10 @@ describe('artifact grants', () => {
       [PermissionTypes.ARTIFACTS]: { [Permissions.SHARE]: true },
     });
     expect((await share(owner, grantTo(stranger))).status).toBe(200);
-    expect(await check(asUser(stranger), artifact._id, 'content')).toMatchObject({ ok: true });
-    expect(await check(asUser(stranger), artifact._id, 'edit')).toEqual({
+    expect(await check(asUser(stranger), artifact._id.toString(), 'content')).toMatchObject({
+      ok: true,
+    });
+    expect(await check(asUser(stranger), artifact._id.toString(), 'edit')).toEqual({
       ok: false,
       error: { code: 'forbidden' },
     });
