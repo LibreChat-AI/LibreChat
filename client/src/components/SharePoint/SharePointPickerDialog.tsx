@@ -11,6 +11,8 @@ interface SharePointPickerDialogProps {
   isDownloading?: boolean;
   downloadProgress?: SharePointBatchProgress | null;
   maxSelectionCount?: number;
+  /** The menu item that opened the dialog, so focus returns to it on close. */
+  triggerRef?: React.RefObject<HTMLElement | null>;
 }
 
 export default function SharePointPickerDialog({
@@ -21,6 +23,7 @@ export default function SharePointPickerDialog({
   isDownloading = false,
   downloadProgress = null,
   maxSelectionCount,
+  triggerRef,
 }: SharePointPickerDialogProps) {
   const [containerNode, setContainerNode] = useState<HTMLDivElement | null>(null);
   const localize = useLocalize();
@@ -66,7 +69,7 @@ export default function SharePointPickerDialog({
   const progressPercent = hasDeterminateTotal ? Math.round(progressRatio * 100) : null;
 
   return (
-    <OGDialog open={isOpen} onOpenChange={handleOpenChange}>
+    <OGDialog open={isOpen} onOpenChange={handleOpenChange} triggerRef={triggerRef}>
       {/** The content portals the app's scrim itself. This dialog used to render
        *  a second overlay beside it asking for a lighter black, which the
        *  primitive's own overlay painted over — same depth, mounted later — so
