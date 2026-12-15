@@ -51,6 +51,8 @@ export interface IArtifactVersion {
   /** See `isVersionPublished`: the live version may not carry this flag yet. */
   published: boolean;
   createdBy: { user: Types.ObjectId };
+  /** The call that made this version, and the version that was live when it started. */
+  call?: { key: string; base: number };
   tenantId?: string;
   createdAt: Date;
 }
@@ -117,6 +119,11 @@ export interface ArtifactSnapshot {
   version: LeanArtifactVersion;
 }
 
+export interface ArtifactPublication extends ArtifactSnapshot {
+  /** The same call had already made this version live. `artifact` can be at a later one. */
+  replayed?: true;
+}
+
 export interface ArtifactLimits {
   /**
    * Bytes in one added or replaced file. Files carried over from an earlier version
@@ -176,6 +183,11 @@ export interface CreateArtifactInput {
   kind: ArtifactKind;
   files: ArtifactFileInput[];
   entry?: string;
+  /**
+   * Names one call, for callers that may repeat it. A repetition has the same input and returns
+   * what the first one made, or finishes it. The key decides the artifact's id.
+   */
+  callKey?: string;
 }
 
 export interface PublishArtifactInput {
@@ -191,6 +203,8 @@ export interface PublishArtifactInput {
   entry?: string;
   label?: string;
   title?: string;
+  /** See `CreateArtifactInput`. */
+  callKey?: string;
 }
 
 export interface UpdateArtifactInput {

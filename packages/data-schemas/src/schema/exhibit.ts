@@ -56,6 +56,12 @@ export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtif
     createdBy: {
       user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     },
+    call: {
+      type: new Schema<NonNullable<IArtifactVersion['call']>>(
+        { key: { type: String, required: true }, base: { type: Number, required: true } },
+        { _id: false },
+      ),
+    },
     tenantId: { type: String },
   },
   { timestamps: { createdAt: true, updatedAt: false } },
@@ -64,6 +70,11 @@ export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtif
 artifactVersionSchema.index({ artifactId: 1, number: 1, tenantId: 1 }, { unique: true });
 /** Answers the two questions asked after each publish (dead rows, kept count) from the index alone. */
 artifactVersionSchema.index({ artifactId: 1, published: 1, number: 1, tenantId: 1 });
+/** One version per call, however often and on however many servers it runs. */
+artifactVersionSchema.index(
+  { artifactId: 1, 'call.key': 1, tenantId: 1 },
+  { unique: true, partialFilterExpression: { 'call.key': { $exists: true } } },
+);
 /** The collector's reference check. */
 artifactVersionSchema.index({ 'files.blobId': 1 });
 
