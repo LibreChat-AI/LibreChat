@@ -38,8 +38,13 @@ export type Scene = {
   plays?: boolean;
 };
 
-/** `looks` also measures it dark, in the reference theme and under the host's styles. */
-export type Scenario = (Chat | Scene) & { looks?: boolean };
+/**
+ * `looks` also measures it dark, in the reference theme and under the host's styles, and `composed`
+ * on the panel put together by hand.
+ */
+export type Scenario =
+  | (Chat & { looks?: boolean; composed?: boolean })
+  | (Scene & { looks?: boolean });
 
 const revenue = [
   { region: 'North', growth: 12.4 },
@@ -120,7 +125,7 @@ const history = (id: string, turns: number): TMessage[] =>
     id,
     Array.from({ length: turns }, (_, turn) => ({
       prompt: `Question ${turn + 1}: how does week ${turn + 1} compare with the plan?`,
-      reply: kinds[turn % kinds.length](turn),
+      reply: kinds[turn % kinds.length](turn + 1),
     })),
   );
 
@@ -162,6 +167,7 @@ const failed: TMessage[] = converse('failed', [
 export const catalog: Record<string, Scenario> = {
   streaming: {
     id: 'streaming',
+    composed: true,
     title: 'Regional growth',
     messages: history('streaming', 12),
     prompt: question,

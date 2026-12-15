@@ -1,5 +1,5 @@
 import type { View } from './view.mts';
-import { backends, formatView, frames, layers, modes, speeds, themes } from './view.mts';
+import { backends, formatView, frames, layers, modes, panels, speeds, themes } from './view.mts';
 import { catalog } from './scenarios';
 
 const choices = {
@@ -9,6 +9,7 @@ const choices = {
   theme: themes,
   layer: layers,
   speed: speeds,
+  panel: panels,
   ...(__LIVE__ && { backend: backends }),
 };
 
@@ -34,7 +35,9 @@ export function Bar({ view }: { view: View }) {
       <button type="button" onClick={() => location.reload()}>
         replay
       </button>
+      <a href={`/${formatView(view)}`}>page</a>
       <a href={`/gallery${formatView(view)}`}>gallery</a>
+      <a href={`/compose${formatView(view)}`}>compose</a>
     </nav>
   );
 }
