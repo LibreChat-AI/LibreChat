@@ -47,6 +47,15 @@ export function useChatLink(
   const view = useSyncExternalStore(link.subscribe, link.getView, link.getView);
   /* In the layout phase, so the transcript below can report from its first effect. */
   useLayoutEffect(() => link.attach((event) => listener.current?.(event)), [link]);
+  /* A page can be closed without the panel going first. */
+  useEffect(() => {
+    window.addEventListener('pagehide', link.flush);
+    document.addEventListener('visibilitychange', link.flush);
+    return () => {
+      window.removeEventListener('pagehide', link.flush);
+      document.removeEventListener('visibilitychange', link.flush);
+    };
+  }, [link]);
   return { link, view };
 }
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- A controller can `send` a turn, also into another chat or before a panel is mounted. The promise settles once the server runs the turn and tells a refused turn from one that may have been delivered. `setDraft` and `focus` reach the composer.
+- The composer's unsent text outlives the panel, and `drafts` keeps each chat's in a storage such as `sessionStorage`. A turn the server starts and then refuses, such as one to a deleted agent, now puts its text back in the composer.
+- Sending an edited prompt again no longer loses the edit when the server does not run it: the editor opens again with the text and says so.
+- `ChatPanelLanding` draws the host's own content in a new chat, such as a greeting or suggestions.
+
 ## 0.1.0-next.6
 
 - `createChatController` and the `chat` prop let a host open chats, start new ones, choose what they run against and read which chat a `ChatPanel` shows. A controller outlives its panel, so a docked panel and a full-size one can show the same chat in turn.

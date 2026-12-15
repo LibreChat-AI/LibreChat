@@ -58,6 +58,8 @@ const columns: Record<ChatPaneColumn, (props: ChatPaneProps) => ReactNode> = {
 
 type PaneFrameProps = Pick<ChatPaneProps, 'index' | 'heading' | 'header' | 'badge' | 'footer'> & {
   isLanding: boolean;
+  /** The landing page shrinks into a short pane, so what it holds can scroll there. */
+  shrinks?: boolean;
   children: ReactNode;
 };
 
@@ -65,7 +67,7 @@ type PaneFrameProps = Pick<ChatPaneProps, 'index' | 'heading' | 'header' | 'badg
  *  `ChatPane` renders on every frame of a reply, so it calls this and `drawBand` rather than mount
  *  a component for each. */
 function drawFrame(
-  { index = 0, isLanding, heading, header, badge, footer, children }: PaneFrameProps,
+  { index = 0, isLanding, shrinks, heading, header, badge, footer, children }: PaneFrameProps,
   composerLift: number,
 ): ReactElement {
   return (
@@ -87,6 +89,7 @@ function drawFrame(
         className={cn(
           'flex flex-col',
           isLanding && 'relative',
+          isLanding && shrinks && 'min-h-0',
           isLanding
             ? /* The gutter is reserved once per state, wherever the centring happens. A
                  conversation centres the composer inside the band below, against a message

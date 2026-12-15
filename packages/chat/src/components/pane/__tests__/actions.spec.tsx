@@ -550,6 +550,72 @@ describe('ChatPanel message actions', () => {
     expect(within(branches).getByRole('status')).toHaveTextContent('2 / 2');
   });
 
+  it.each([
+    ['the server refuses it', { status: 400, body: {} }],
+    ['the server never answers it', { status: 502, body: {} }],
+  ])('keeps the editor and its text when %s', async (_, answer) => {
+    const start = deferred();
+    const calls = routes({
+      'POST /api/agents/chat/agents': { ...answer, pending: start.pending },
+    });
+    mount();
+    await open();
+    fireEvent.click(within(promptRow()).getByRole('button', { name: 'com_ui_edit' }));
+    fireEvent.change(within(editor()).getByRole('textbox'), {
+      target: { value: 'Which regions shrank?' },
+    });
+    fireEvent.click(within(editor()).getByRole('button', { name: 'com_ui_update_rerun' }));
+    await waitFor(() => expect(calls.some((call) => call.method === 'POST')).toBe(true));
+    await act(async () => start.settle());
+
+    await waitFor(() =>
+      expect(within(editor()).getByRole('alert')).toHaveTextContent('com_ui_composer_send_failed'),
+    );
+    expect(within(editor()).getByRole('textbox')).toHaveValue('Which regions shrank?');
+    fireEvent.keyDown(within(editor()).getByRole('textbox'), { key: 'Escape' });
+    expect(screen.getByText(prompt.text)).toBeVisible();
+  });
+
+  it('closes the editor once the server runs the rerun, before its reply ends', async () => {
+    routes({
+      'POST /api/agents/chat/agents': {
+        body: {
+          streamId: id,
+          conversationId: id,
+          generationCreatedAt: 3000,
+          generationProtocolVersion: 2,
+          status: 'started',
+        },
+      },
+    });
+    mount();
+    await open();
+    fireEvent.click(within(promptRow()).getByRole('button', { name: 'com_ui_edit' }));
+    fireEvent.change(within(editor()).getByRole('textbox'), {
+      target: { value: 'Which regions shrank?' },
+    });
+    fireEvent.click(within(editor()).getByRole('button', { name: 'com_ui_update_rerun' }));
+    await waitFor(() => expect(Stream.opened).toHaveLength(1));
+    await act(async () =>
+      Stream.opened[0].write({
+        created: true,
+        message: { ...prompt, messageId: 'asked', text: 'Which regions shrank?' },
+        turn: { responseMessageId: 'answer' },
+      }),
+    );
+    expect(screen.queryByRole('region', { name: 'com_ui_edit_message' })).toBeNull();
+    expect(screen.getByText('Which regions shrank?')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'com_nav_stop_generating' })).toBeVisible();
+
+    /* The original prompt opens as it is stored, not with the text that was sent. */
+    const branches = within(rowOf('Which regions shrank?')).getByRole('navigation', {
+      name: 'com_ui_sibling_navigation',
+    });
+    fireEvent.click(within(branches).getByRole('button', { name: 'com_ui_previous_sibling' }));
+    expect(await screen.findByText(prompt.text)).toBeVisible();
+    expect(screen.queryByRole('region', { name: 'com_ui_edit_message' })).toBeNull();
+  });
+
   it('closes the editor on Escape and keeps the prompt as it was', async () => {
     routes();
     mount();

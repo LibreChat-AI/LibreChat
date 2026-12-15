@@ -569,14 +569,14 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 
 ### Supported public API
 
-| Entry                            | Supported exports                                                                                                                                                                                                                                                                                                                                                   |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                                                                                                                                                                                                                                                                                            |
-| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition`                                                                                                                                                                                                                                                                                                          |
-| `@librechat/chat/host`           | `ChatPanel`, `ChatPanelProps`, and its parts: `ChatPanelRoot`, `ChatPanelHistory`, `ChatPanelMain`, `ChatPanelHeader`, `ChatPanelNew`, `ChatPanelPicker`, `ChatPanelLink`, `ChatPanelThread`, `ChatPanelMessages`, `ChatPanelComposer`, with `ChatPanelRootProps`, `ChatPanelPickerProps`, `ChatPanelLinkProps`, `ChatPanelMessagesProps`, `ChatPanelComposerProps` |
-| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelEvent`                                                                                                                                                                                                             |
-| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                         |
-| `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                 |
+| Entry                            | Supported exports                                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                                                                                                                                                                                                                                                                                                                |
+| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition`                                                                                                                                                                                                                                                                                                                              |
+| `@librechat/chat/host`           | `ChatPanel`, `ChatPanelProps`, and its parts: `ChatPanelRoot`, `ChatPanelHistory`, `ChatPanelMain`, `ChatPanelHeader`, `ChatPanelNew`, `ChatPanelPicker`, `ChatPanelLink`, `ChatPanelThread`, `ChatPanelLanding`, `ChatPanelMessages`, `ChatPanelComposer`, with `ChatPanelRootProps`, `ChatPanelPickerProps`, `ChatPanelLinkProps`, `ChatPanelMessagesProps`, `ChatPanelComposerProps` |
+| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelEvent`                                                                                                                                                                                        |
+| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                             |
+| `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                                     |
 
 For a chat, use `ChatPanel` or its parts. `ChatPanelRoot` holds a `ChatRoot` of its own, so use
 `ChatRoot` only without a panel, such as around a `Markdown`. `ChatHistory`, `ChatTranscript` and
@@ -706,7 +706,7 @@ scrolls inside it.
 
 ### Your own layout
 
-`ChatPanel` is made of the parts below and nothing else. To move one, leave one out, or put your own
+`ChatPanel` is made of parts and nothing else. To move one, leave one out, or put your own
 elements between them, render the parts yourself. This is `ChatPanel`, written out:
 
 ```tsx
@@ -725,21 +725,22 @@ elements between them, render the parts yourself. This is `ChatPanel`, written o
 </ChatPanelRoot>
 ```
 
-| Part                | What it owns                                                                          | Its props                                                                  |
-| ------------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `ChatPanelRoot`     | The connection, the open chat, theme and translations. One around every other part    | `ChatPanel`'s, without `enterToSend`, `messageActions`, `showScrollButton` |
-| `ChatPanelHistory`  | The reader's chats, loading, failure and retry                                        | `children`: rows after the last chat                                       |
-| `ChatPanelMain`     | The box that takes the height the history leaves, as the page's `main`                | `children`                                                                 |
-| `ChatPanelHeader`   | The band above the messages                                                           | `children`                                                                 |
-| `ChatPanelNew`      | The button that starts a new chat                                                     | None                                                                       |
-| `ChatPanelPicker`   | The menu of what the next turn runs against                                           | `options`: your own choices, above the agents; `children`: rows at its end |
-| `ChatPanelLink`     | One row of your own in the picker's menu or the history, with their look and keyboard | `label`, `icon`, `onSelect`                                                |
-| `ChatPanelThread`   | The open chat: its saved messages, a running reply and its recovery, the branches     | `children`                                                                 |
-| `ChatPanelMessages` | The messages, their toolbars and the scrolling                                        | `actions` and `scrollButton`, as `messageActions` and `showScrollButton`   |
-| `ChatPanelComposer` | The text field, send and stop                                                         | `enterToSend`                                                              |
+| Part                | What it owns                                                                                                                        | Its props                                                                  |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `ChatPanelRoot`     | The connection, the open chat, theme and translations. One around every other part                                                  | `ChatPanel`'s, without `enterToSend`, `messageActions`, `showScrollButton` |
+| `ChatPanelHistory`  | The reader's chats, loading, failure and retry                                                                                      | `children`: rows after the last chat                                       |
+| `ChatPanelMain`     | The box that takes the height the history leaves, as the page's `main`                                                              | `children`                                                                 |
+| `ChatPanelHeader`   | The band above the messages                                                                                                         | `children`                                                                 |
+| `ChatPanelNew`      | The button that starts a new chat                                                                                                   | None                                                                       |
+| `ChatPanelPicker`   | The menu of what the next turn runs against                                                                                         | `options`: your own choices, above the agents; `children`: rows at its end |
+| `ChatPanelLink`     | One row of your own in the picker's menu or the history, with their look and keyboard                                               | `label`, `icon`, `onSelect`                                                |
+| `ChatPanelThread`   | The open chat: its saved messages, a running reply and its recovery, the branches                                                   | `children`                                                                 |
+| `ChatPanelLanding`  | Your own content for a new chat, above the composer, gone once the first turn runs. It scrolls in a short panel. Not in `ChatPanel` | `children`                                                                 |
+| `ChatPanelMessages` | The messages, their toolbars and the scrolling                                                                                      | `actions` and `scrollButton`, as `messageActions` and `showScrollButton`   |
+| `ChatPanelComposer` | The text field, send and stop                                                                                                       | `enterToSend`                                                              |
 
-- A part works anywhere below the root, inside your own elements too. `ChatPanelMessages` and
-  `ChatPanelComposer` go in `ChatPanelThread`. A part outside the one it needs throws an error that
+- A part works anywhere below the root, inside your own elements too. `ChatPanelLanding`,
+  `ChatPanelMessages` and `ChatPanelComposer` go in `ChatPanelThread`. A part outside the one it needs throws an error that
   names it.
 - Render `ChatPanelHistory` only if you want the panel to list chats; without it nothing reads the
   list. The same holds for `ChatPanelPicker` and the list of agents, except that the names of a
@@ -826,6 +827,8 @@ function Workspace() {
 - `getSnapshot()` has `conversationId`, `title`, `target`, `targetStatus`, `status` and `error`. A
   new chat's `conversationId` is `null` until its first turn runs, and the transcript stays mounted
   when it gets one. A chat that no longer exists ends as `status: 'failed'`, `error: 'not_found'`.
+- `send(text, options)` sends one turn, as below. `setDraft(text)` puts text in the composer in place
+  of what is there, and `focus()` focuses it. Both also work before a panel is mounted.
 - A controller outlives its panel. Pass the same one to a docked panel and then to a full-size one,
   and the second opens the same chat and picks up its running reply. It follows one panel at a time,
   the newest. When `sessionKey` changes, it drops the chat and the choice and keeps the default.
@@ -843,6 +846,35 @@ also needs `endpointType: 'custom'`.
 | Saved | A choice made in this chat, else what it stores | `unavailable`: nothing is sent until another choice |
 
 An agent counts as gone when the server answers 403 or 404 for it, not when a request fails.
+
+**Sending a turn.** `chat.send(text)` sends in the open chat. `{ conversationId }` opens that chat
+first and sends once it has loaded, `null` sends in a new one, and `{ target }` also chooses the
+target. With no panel mounted it waits for one. It leaves the text the reader is typing alone.
+
+```tsx
+const result = await chat.send('Summarize this page', { conversationId: null });
+if (!result.accepted && result.code === 'refused') offerRetry();
+```
+
+The promise settles as soon as the server runs the turn, not when the reply ends, and never rejects:
+
+| Result                 | What happened                                                                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accepted: true`       | The turn runs in `conversationId`                                                                                                                 |
+| `refused`              | The server said no, or the request could not be made. It can be sent again                                                                        |
+| `target_unavailable`   | The agent is gone. Nothing is sent to another target by itself                                                                                    |
+| `unconfirmed`          | No answer, a server error, a connection that dropped before the reply began, or the panel went first. The turn may run, so look at the chat first |
+| `busy`                 | A turn is running, paused or waiting in this chat. Nothing is queued                                                                              |
+| `empty`, `no_target`   | There was no text, or nothing to send it to                                                                                                       |
+| `load_failed`          | The chat could not be opened                                                                                                                      |
+| `superseded`, `closed` | Another chat was opened, or the account changed, before it went out                                                                               |
+
+**Unsent text.** A controller keeps the open chat's unsent text while no panel is mounted. Give it a
+storage and each chat keeps its own, also after a reload:
+`createChatController({ drafts: sessionStorage })`. The keys are
+`librechat:draft:v1:<sessionKey>:<conversationId>`, with `new` for a new chat and both parts
+URI-encoded. Text leaves the storage when the server runs its turn. Another account never sees it, but
+it stays in the storage; to erase it at sign-out, remove the keys that start with that `sessionKey`.
 
 **Events** arrive one at a time, after the change is on screen. `conversation` has the reason
 `opened`, `created` or `cleared`, the old and new ids, and whether the reader or the host did it.

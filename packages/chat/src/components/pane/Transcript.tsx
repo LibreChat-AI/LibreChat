@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Button, Spinner, useLocalize } from '@librechat/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Constants, EModelEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
-import type { TAttachment, TMessage, TPayload } from 'librechat-data-provider';
+import { Constants, ErrorTypes, EModelEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
+import type { ChatErrorData, TAttachment, TMessage, TPayload } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
+import type { ChatSubmitResult, TurnResult } from './send';
 import type { ChatLink, ChatPhase } from './controller';
 import type { ChatState } from '../../core/chat';
 import type { ChatTarget } from './target';
@@ -12,11 +13,13 @@ import type { SpecPreset } from './config';
 import type { Carried } from './rerun';
 import { regeneration, continuation, replyAgent, replySender, agentOf, carry } from './rerun';
 import { backendId, messagesKey, statusOf } from './backend';
+import { HEADERS_ERROR } from '../../core/transport/headers';
 import { mergeAttachments } from '../../core/attachments';
 import { createEventApplier } from '../../core/apply';
 import { agentTarget, targetFields } from './target';
 import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
+import { landed } from './send';
 
 export type ChatTranscriptState = {
   messages: TMessage[];
@@ -30,6 +33,14 @@ export type ChatTranscriptState = {
    * Resolves `false` when the chat could not take a turn now.
    */
   send?: (text: string, parentMessageId: string, source?: Carried) => Promise<boolean>;
+  /** The same, saying what came of it and whether the server may have taken it. It resolves when the
+   *  reply ends; `told` hears the result as soon as it is known. */
+  submit?: (
+    text: string,
+    parentMessageId: string,
+    source?: Carried,
+    told?: (result: TurnResult) => void,
+  ) => Promise<TurnResult>;
   /** Regenerates the reply `messageId` names, or the reply to the prompt it names, as a new
    *  branch beside it. Resolves `false` when the chat could not take a turn now. */
   regenerate?: (messageId: string) => Promise<boolean>;
@@ -69,6 +80,8 @@ export type Route = {
 /** What the transcript tells the panel around it. */
 export type Watcher = Pick<ChatLink, 'start'> & {
   report: (phase: ChatPhase) => void;
+  /** What came of the turn sent last, as soon as that is known. */
+  settle: (result: ChatSubmitResult) => void;
   /** A turn sent to this agent failed, which the agent being gone may explain. */
   fail: (agentId: string) => void;
 };
@@ -208,6 +221,37 @@ function choose(
   return agent ? agentTarget(agent) : undefined;
 }
 
+const UNCONFIRMED: ChatSubmitResult = { accepted: false, code: 'unconfirmed' };
+const TAKEN: TurnResult = { accepted: false, code: 'taken' };
+const REFUSED: ChatSubmitResult = { accepted: false, code: 'refused' };
+
+const GONE: ChatSubmitResult = { accepted: false, code: 'target_unavailable' };
+
+/** What a start that failed says about its turn. Only a client error is the server's own no: one
+ *  that failed, or a proxy in front of it, may have started the turn all the same. Without the
+ *  host's headers nothing was sent. */
+function refusal(error: unknown, target: ChatTarget | undefined): ChatSubmitResult {
+  const status = statusOf(error);
+  if (status === undefined) {
+    const unsent = error instanceof Error && 'code' in error && error.code === HEADERS_ERROR;
+    return unsent ? REFUSED : UNCONFIRMED;
+  }
+  if (status < 400 || status >= 500) {
+    return UNCONFIRMED;
+  }
+  return status === 404 && target?.agentId ? GONE : REFUSED;
+}
+
+/** Whether a turn the server had started ended on its agent being gone. */
+function isAgentGone(data: ChatErrorData | null | undefined): boolean {
+  const { code, error }: Exclude<ChatErrorData, string> =
+    typeof data === 'string' ? { error: data } : (data ?? {});
+  return (
+    code === ErrorTypes.AGENT_NOT_FOUND ||
+    (typeof error === 'string' && error.includes(ErrorTypes.AGENT_NOT_FOUND))
+  );
+}
+
 function Recovery({
   backend,
   id,
@@ -228,7 +272,10 @@ function Recovery({
   useEffect(() => {
     host.current = { route, watcher };
   }, [route, watcher]);
-  const accepted = useRef(false);
+  /** What came of the turn sent last. */
+  const outcome = useRef<TurnResult>(UNCONFIRMED);
+  /** Whoever sent the last turn and waits to hear what came of it. */
+  const asked = useRef<((result: TurnResult) => void) | undefined>(undefined);
   /** What the next turn carries over from the prompt it replaces, read when it is prepared. */
   const carried = useRef<Carried | undefined>(undefined);
   const [chat, setChat] = useState<Chat>();
@@ -243,6 +290,20 @@ function Recovery({
     let persisted = seed;
     let disposed = false;
     const lifetime = new AbortController();
+    /** Whether the server is past taking the turn sent last, and runs it. */
+    let began = true;
+    function conclude(result: ChatSubmitResult) {
+      began = true;
+      outcome.current = result;
+      host.current.watcher?.settle(result);
+      asked.current?.(result);
+    }
+    function begin() {
+      identify();
+      if (!began) {
+        conclude({ accepted: true, conversationId: follow.conversationId });
+      }
+    }
     /** The server runs, or has saved, a turn of this chat. A new chat's id alone does not say so: the
      *  server also names one for a first turn it then refuses. */
     function identify() {
@@ -374,8 +435,22 @@ function Recovery({
           mayBeUnsaved = false;
           receivedTerminal = false;
           refreshedWithoutStream = false;
-          const result = await backend.sendMessages(request);
-          if (!disposed) accepted.current = result.status !== 'replaced';
+          const result = await backend.sendMessages(request).catch((error: unknown) => {
+            if (!disposed) outcome.current = refusal(error, turn);
+            throw error;
+          });
+          if (!disposed) {
+            /* A start the server answered is not yet a turn that runs: the first frame says so, and
+               one that never arrives leaves it open. */
+            began = result.status !== 'stream';
+            if (result.status === 'replaced') {
+              conclude(REFUSED);
+            } else if (result.status === 'settled') {
+              outcome.current = { accepted: true, conversationId: result.conversationId };
+            } else {
+              outcome.current = TAKEN;
+            }
+          }
           foreign =
             result.status === 'replaced' ||
             (result.status === 'stream' && result.stream.resumed === true);
@@ -430,14 +505,19 @@ function Recovery({
       },
       applyEvent: applier.applyEvent,
       onEvent(event) {
-        if (event.type === 'created') {
-          identify();
+        if (event.type === 'created' || event.type === 'sync') {
+          begin();
         } else if (event.type === 'final') {
+          if (event.data.earlyAbort !== true) begin();
           receivedTerminal = true;
           mayBeUnsaved =
             event.data.earlyAbort === true ||
             (event.data.reconcile === true && event.data.reconcileReason !== 'generation_replaced');
         } else if (event.type === 'error' && event.status == null) {
+          /* Started, then refused before it ran: nothing is saved, so the composer keeps the text. */
+          if (!began) {
+            conclude(turn?.agentId && isAgentGone(event.data) ? GONE : REFUSED);
+          }
           receivedTerminal = true;
           mayBeUnsaved = true;
         }
@@ -491,31 +571,46 @@ function Recovery({
       chat.connection === 'idle' &&
       chat.status !== 'submitted' &&
       !chat.pendingAction;
+    const submit = async (
+      text: string,
+      parentMessageId: string,
+      source?: Carried,
+      told?: (result: TurnResult) => void,
+    ): Promise<TurnResult> => {
+      if (!idle()) {
+        const busy: ChatSubmitResult = { accepted: false, code: 'busy' };
+        told?.(busy);
+        return busy;
+      }
+      outcome.current = UNCONFIRMED;
+      carried.current = source;
+      asked.current = told;
+      await chat.sendMessage({ parts: [{ type: 'text', text }], metadata: { parentMessageId } });
+      if (asked.current === told) {
+        asked.current = undefined;
+      }
+      told?.(outcome.current);
+      return outcome.current;
+    };
     return {
-      async send(text: string, parentMessageId: string, source?: Carried): Promise<boolean> {
-        if (!idle()) {
-          return false;
-        }
-        accepted.current = false;
-        carried.current = source;
-        await chat.sendMessage({ parts: [{ type: 'text', text }], metadata: { parentMessageId } });
-        return accepted.current;
-      },
+      submit,
+      send: async (text: string, parentMessageId: string, source?: Carried): Promise<boolean> =>
+        landed(await submit(text, parentMessageId, source)),
       async regenerate(messageId: string): Promise<boolean> {
         if (!idle(messageId)) {
           return false;
         }
-        accepted.current = false;
+        outcome.current = UNCONFIRMED;
         await chat.regenerate({ messageId });
-        return accepted.current;
+        return landed(outcome.current);
       },
       async proceed(messageId: string): Promise<boolean> {
         if (!idle(messageId)) {
           return false;
         }
-        accepted.current = false;
+        outcome.current = UNCONFIRMED;
         await chat.continue({ messageId });
-        return accepted.current;
+        return landed(outcome.current);
       },
       update: (messageId: string, fields: Partial<TMessage>) =>
         chat.setMessages((current) =>
@@ -536,6 +631,7 @@ function Recovery({
       approvals={backend.resume != null}
       watcher={watcher}
       send={backend.sendMessages ? controls.send : undefined}
+      submit={backend.sendMessages ? controls.submit : undefined}
       regenerate={backend.sendMessages ? controls.regenerate : undefined}
       proceed={backend.sendMessages ? controls.proceed : undefined}
       update={controls.update}
@@ -584,6 +680,7 @@ function Live({
   failed,
   retry,
   send,
+  submit,
   regenerate,
   proceed,
   update,
@@ -599,6 +696,7 @@ function Live({
   failed: boolean;
   retry: () => void;
   send?: ChatTranscriptState['send'];
+  submit?: ChatTranscriptState['submit'];
   regenerate?: ChatTranscriptState['regenerate'];
   proceed?: ChatTranscriptState['continue'];
   update?: ChatTranscriptState['update'];
@@ -629,6 +727,7 @@ function Live({
     recovering,
     running,
     send,
+    submit,
     regenerate,
     continue: proceed,
     update,

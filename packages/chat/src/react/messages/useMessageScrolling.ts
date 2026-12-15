@@ -43,6 +43,9 @@ export type MessageScrolling = {
   debouncedHandleScroll: () => void;
   /** Reports whether the end marker is in view. */
   handleNearBottomChange: (isNearBottom: boolean) => void;
+  /** Ends a smooth trip to the end that is still under way, so it neither moves the reader nor puts
+   *  them back on the end when its time is up. Does nothing otherwise. */
+  cancelGlide: () => void;
   /** Reports content added above the reader, by its height. */
   handleInsertAbove: (height: number) => void;
 };
@@ -317,6 +320,19 @@ export default function useMessageScrolling({
     scrollEl.addEventListener('scrollend', land, { once: true });
     glideTimerRef.current = setTimeout(land, glideTimeout);
     scrollEl.scrollTo({ top: target, behavior: 'smooth' });
+  }, []);
+
+  const cancelGlide = useCallback(() => {
+    const scrollEl = scrollableRef.current;
+    if (!scrollEl || !isGlidingRef.current) {
+      return;
+    }
+    glideInterruptedRef.current = true;
+    isStuckRef.current = false;
+    /** Writing the position it has reached stops the browser's own animation. */
+    const reached = scrollEl.scrollTop;
+    scrollEl.scrollTop = reached;
+    lastScrollTopRef.current = reached;
   }, []);
 
   const clampScrollToContent = useCallback(() => {
@@ -607,6 +623,7 @@ export default function useMessageScrolling({
     scrollToBottom,
     handleSmoothToRef,
     followBottom,
+    cancelGlide,
     debouncedHandleScroll,
     handleNearBottomChange,
     handleInsertAbove,

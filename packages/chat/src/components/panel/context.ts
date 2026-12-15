@@ -21,7 +21,7 @@ export type PanelValue = {
  *  so neither renders again for a token. */
 export type ThreadValue = Pick<
   ChatTranscriptState,
-  'send' | 'regenerate' | 'continue' | 'update' | 'stop' | 'recovering' | 'running'
+  'send' | 'submit' | 'regenerate' | 'continue' | 'update' | 'stop' | 'recovering' | 'running'
 > & {
   /** A new chat with nothing in it. */
   landing: boolean;

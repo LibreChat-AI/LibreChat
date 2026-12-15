@@ -17,6 +17,7 @@ import type { Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import type { MessageAction, MessageActions, RowActions } from '../pane/actions';
 import type { ThreadRow } from '../../core/thread';
 import {
+  createUnsent,
   useRowActions,
   withheldControls,
   RowActionsProvider,
@@ -37,6 +38,7 @@ import { useChatInterface } from '../pane/config';
 import { LoadingSpinner } from '../pane/ChatPane';
 import { useListedAgent } from '../pane/Agents';
 import ContentRow from '../messages/ContentRow';
+import { landed } from '../pane/send';
 import { StoredFiles } from './Files';
 
 export type ChatPanelMessagesProps = {
@@ -83,7 +85,7 @@ function Actions({
   const { backend, view, refresh } = usePanel('ChatPanelMessages');
   const thread = useThread('ChatPanelMessages');
   const { messages } = useWithin(RowsContext, 'ChatPanelMessages', 'ChatPanelThread');
-  const { owner, tail, recovering, send, regenerate, update } = thread;
+  const { owner, tail, recovering, submit, regenerate, update } = thread;
   const proceed = thread.continue;
   const agentId = view.snapshot.target?.agentId;
   /** Read by value, so a host writing the prop inline does not rebuild every row's toolbar. */
@@ -102,6 +104,7 @@ function Actions({
   const ui = useChatInterface(backend, ratable);
   const rates = ratable && ui !== undefined && ui?.feedback !== false;
   const [ratings, setRatings] = useState(noRatings);
+  const [unsent] = useState(createUnsent);
   const latest = useRef(messages);
   latest.current = messages;
   const getMessages = useCallback(() => latest.current, []);
@@ -118,10 +121,10 @@ function Actions({
   );
   const withheld = useMemo(
     () => ({
-      prompt: withheldControls(offered, send != null || backend.updateMessage != null),
+      prompt: withheldControls(offered, submit != null || backend.updateMessage != null),
       reply: withheldControls(offered, false),
     }),
-    [offered, send, backend],
+    [offered, submit, backend],
   );
   const actions = useMemo((): RowActions => {
     const updateMessage = backend.updateMessage?.bind(backend);
@@ -142,10 +145,18 @@ function Actions({
           ? (messageId) => void proceed(messageId).then((accepted) => accepted && refresh())
           : undefined,
       rerun:
-        send && offered.has('edit')
+        submit && offered.has('edit')
           ? (text, parentMessageId, source) =>
-              void send(text, parentMessageId, source).then((accepted) => accepted && refresh())
+              new Promise((resolve) => {
+                void submit(text, parentMessageId, source, (result) =>
+                  resolve(landed(result)),
+                ).then(
+                  (result) => landed(result) && refresh(),
+                  () => resolve(false),
+                );
+              })
           : undefined,
+      unsent,
       save:
         updateMessage && update && offered.has('edit')
           ? async (message, text) => {
@@ -188,7 +199,8 @@ function Actions({
     getMessages,
     regenerate,
     proceed,
-    send,
+    submit,
+    unsent,
     update,
     rates,
     ratings,
@@ -216,6 +228,7 @@ function Column({ scrollButton }: { scrollButton: boolean }): ReactElement {
     scrollableRef,
     messagesEndRef,
     followBottom,
+    cancelGlide,
     debouncedHandleScroll,
     handleNearBottomChange,
   } = useMessageScrolling({
@@ -230,6 +243,11 @@ function Column({ scrollButton }: { scrollButton: boolean }): ReactElement {
   const scrollToEnd = useCallback(() => followBottom('smooth'), [followBottom]);
   /** The one prompt open in the editor, as LibreChat's view keeps one at a time. */
   const [editing, setEditing] = useState<string | null>(null);
+  /* Sending takes the reader to the end. An edit sent again and refused opens its editor while that
+     trip is under way, and has to stay in view. */
+  useLayoutEffect(() => {
+    if (editing != null) cancelGlide();
+  }, [editing, cancelGlide]);
   useLayoutEffect(() => {
     const node = scrollableRef.current;
     if (!node) return;
@@ -351,7 +369,13 @@ const Row = memo(function Row({
 
   const messageId = message.messageId;
   const enterEdit = useCallback(
-    (cancel?: boolean) => setEditing(cancel === true ? null : messageId),
+    /* `false` opens it again after a rerun the server did not run, unless the reader has opened
+       another prompt since. */
+    (cancel?: boolean) =>
+      setEditing((open) => {
+        if (cancel === true) return open === messageId ? null : open;
+        return cancel === false ? (open ?? messageId) : messageId;
+      }),
     [messageId, setEditing],
   );
   const source = useMemo(() => getMessageClipboardSource(message), [message]);

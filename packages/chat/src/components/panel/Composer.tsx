@@ -13,7 +13,7 @@ export type ChatPanelComposerProps = {
 /** Where the reader writes: it sends under the end of the visible branch, and stops a reply. */
 export function ChatPanelComposer({ enterToSend }: ChatPanelComposerProps): ReactElement {
   const localize = useLocalize();
-  const { view, refresh } = usePanel('ChatPanelComposer');
+  const { link, view, refresh } = usePanel('ChatPanelComposer');
   const { landing, tail, send, stop, recovering } = useThread('ChatPanelComposer');
   const { targetStatus } = view.snapshot;
   return (
@@ -25,6 +25,10 @@ export function ChatPanelComposer({ enterToSend }: ChatPanelComposerProps): Reac
           </p>
         )}
         <ChatComposer
+          draft={link.draft}
+          /* The thread draws this once more when its chat is there, and the focus would be lost. */
+          focus={view.focus && send != null}
+          onFocused={link.focused}
           enterToSend={enterToSend}
           ready={send != null && targetStatus === 'ready' && !recovering}
           onStop={recovering ? stop : undefined}

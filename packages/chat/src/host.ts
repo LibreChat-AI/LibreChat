@@ -25,6 +25,7 @@ export type {
   ChatOpenResult,
   ChatSnapshot,
 } from './components/pane/controller';
+export type { ChatSubmitOptions, ChatSubmitResult } from './components/pane/send';
 export type { ChatTarget } from './components/pane/target';
 export type { ChatPanelEvent } from './components/pane/events';
 export type { ChatTargetOption } from './components/pane/Agents';
@@ -37,6 +38,7 @@ export type { ChatPanelPickerProps } from './components/panel/Picker';
 export { ChatPanelLink } from './components/panel/Link';
 export type { ChatPanelLinkProps } from './components/panel/Link';
 export { ChatPanelThread } from './components/panel/Thread';
+export { ChatPanelLanding } from './components/panel/Landing';
 export { ChatPanelMessages } from './components/panel/Messages';
 export type { ChatPanelMessagesProps } from './components/panel/Messages';
 export { ChatPanelComposer } from './components/panel/Composer';
