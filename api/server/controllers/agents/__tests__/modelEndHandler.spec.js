@@ -6,7 +6,7 @@ jest.mock('@librechat/api', () => {
     getModelRefusalInfo,
     recordModelTruncation,
     getModelEndUsage,
-    getModelEndContextInputTokens,
+    buildModelEndUsageEvent,
     captureResponseAccountingUsage,
     collectGoogleThoughtSignatures,
   } = jest.requireActual('@librechat/api');
@@ -18,7 +18,7 @@ jest.mock('@librechat/api', () => {
     getModelRefusalInfo,
     recordModelTruncation,
     getModelEndUsage,
-    getModelEndContextInputTokens,
+    buildModelEndUsageEvent,
     captureResponseAccountingUsage,
     collectGoogleThoughtSignatures,
   };
