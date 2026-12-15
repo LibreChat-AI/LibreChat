@@ -22,18 +22,6 @@ const HISTORY_DELAY_MS = 3000;
 test('a submit link on a slow-loading chat sends its prompt once @scenario:a-submit-link-on-a-slow-loading-chat-sends-its-prompt', async ({
   page,
 }) => {
-  await page.route(
-    (url) => url.pathname === '/api/config',
-    async (route) => {
-      const response = await route.fetch();
-      const config = await response.json();
-      if (response.ok()) {
-        config.autoSubmitFromUrlOptIn = true;
-      }
-      await route.fulfill({ response, json: config });
-    },
-  );
-
   test.setTimeout(120000);
 
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
@@ -61,6 +49,20 @@ test('a submit link on a slow-loading chat sends its prompt once @scenario:a-sub
       sends.push(request.postData() ?? '');
     }
   });
+
+  // Opt in for the URL under test, after the normal startup and seed turn settle.
+  await page.route(
+    (url) => url.pathname === '/api/config',
+    async (route) => {
+      const response = await route.fetch();
+      if (!response.ok()) {
+        await route.fulfill({ response });
+        return;
+      }
+      const config = await response.json();
+      await route.fulfill({ response, json: { ...config, autoSubmitFromUrlOptIn: true } });
+    },
+  );
 
   const [admission] = await Promise.all([
     page.waitForResponse(isAgentsStream, { timeout: 30000 }),
