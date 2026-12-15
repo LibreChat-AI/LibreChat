@@ -114,17 +114,47 @@ describe('addConfiguredHeaders', () => {
 
   it('returns the provider headers unchanged when none are configured', () => {
     expect(addConfiguredHeaders(providerHeaders, undefined, user)).toBe(providerHeaders);
+    expect(addConfiguredHeaders(providerHeaders, {}, user)).toBe(providerHeaders);
   });
 
-  it('adds configured headers with user placeholders resolved', () => {
-    expect(
-      addConfiguredHeaders(providerHeaders, { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' }, user),
-    ).toEqual({ ...providerHeaders, 'x-end-user': 'user@example.com' });
+  it('adds configured headers with user placeholders and env vars resolved', () => {
+    const originalEnv = process.env.TEST_SPEECH_HEADER_ENV;
+    process.env.TEST_SPEECH_HEADER_ENV = 'gateway-tag';
+    try {
+      expect(
+        addConfiguredHeaders(
+          providerHeaders,
+          {
+            'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+            'x-gateway': '${TEST_SPEECH_HEADER_ENV}',
+          },
+          user,
+        ),
+      ).toEqual({
+        ...providerHeaders,
+        'x-end-user': 'user@example.com',
+        'x-gateway': 'gateway-tag',
+      });
+    } finally {
+      if (originalEnv === undefined) {
+        delete process.env.TEST_SPEECH_HEADER_ENV;
+      } else {
+        process.env.TEST_SPEECH_HEADER_ENV = originalEnv;
+      }
+    }
   });
 
-  it('keeps the provider API key over a configured header of the same name', () => {
+  it('keeps provider headers over configured headers of any case variant', () => {
     expect(
-      addConfiguredHeaders(providerHeaders, { authorization: 'Bearer config-key' }, user),
+      addConfiguredHeaders(
+        providerHeaders,
+        {
+          AUTHORIZATION: 'Bearer config-key-1',
+          authorization: 'Bearer config-key-2',
+          'content-type': 'text/plain',
+        },
+        user,
+      ),
     ).toEqual(providerHeaders);
   });
 

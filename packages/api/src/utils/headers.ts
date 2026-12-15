@@ -56,14 +56,26 @@ export function mergeHeaders(
     return undefined;
   }
 
-  const merged: Record<string, string> = { ...(base ?? {}) };
+  const merged: Record<string, string> = {};
+  const baseKeyByLower = new Map<string, string>();
+  if (base) {
+    for (const [key, value] of Object.entries(base)) {
+      const lower = key.toLowerCase();
+      const existingKey = baseKeyByLower.get(lower);
+      const nextValue =
+        lower === 'anthropic-beta' && existingKey != null
+          ? unionCsv(merged[existingKey], value)
+          : value;
+      if (existingKey != null && existingKey !== key) {
+        delete merged[existingKey];
+      }
+      merged[key] = nextValue;
+      baseKeyByLower.set(lower, key);
+    }
+  }
   if (!override) {
     return merged;
   }
-
-  const baseKeyByLower = new Map<string, string>(
-    Object.keys(merged).map((key) => [key.toLowerCase(), key]),
-  );
 
   for (const [key, value] of Object.entries(override)) {
     const lower = key.toLowerCase();
@@ -93,7 +105,7 @@ export function addConfiguredHeaders(
   configured: Record<string, string> | undefined,
   user?: Partial<IUser>,
 ): Record<string, string> {
-  if (configured == null) {
+  if (configured == null || Object.keys(configured).length === 0) {
     return headers;
   }
   const resolved = resolveHeaders({ headers: configured, user, stripUnresolved: true });

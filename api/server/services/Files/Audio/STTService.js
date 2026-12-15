@@ -281,7 +281,7 @@ class STTService {
     );
 
     const options = {
-      headers: addConfiguredHeaders(headers, sttSchema.headers, user),
+      headers: addConfiguredHeaders(headers, sttSchema?.headers, user),
       ...requestOptions,
     };
 

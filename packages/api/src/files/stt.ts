@@ -13,6 +13,7 @@ export type STTExtraParamValue = string | number | boolean;
 
 export interface OpenAISTTSchema {
   url?: string;
+  headers?: Record<string, string>;
   apiKey?: string;
   model: string;
   language?: string;

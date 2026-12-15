@@ -36,10 +36,10 @@ jest.mock('@librechat/api', () => ({
   })),
   applyAxiosProxyConfig: jest.fn(),
   resolveConfigSecret: jest.fn((value) => value),
-  /* Real OpenAI STT request preparation and language validation logic. */
+  /* Real OpenAI STT request preparation, header merging, and language validation logic. */
   getValidatedLanguageCode: jest.requireActual('@librechat/api').getValidatedLanguageCode,
   prepareOpenAISTTRequest: jest.requireActual('@librechat/api').prepareOpenAISTTRequest,
-  addConfiguredHeaders: jest.fn((headers, configured) => ({ ...configured, ...headers })),
+  addConfiguredHeaders: jest.requireActual('@librechat/api').addConfiguredHeaders,
   applySSRFSafeAgentIfDirect: jest.fn(),
   contentFilterBlockResponse: jest.fn((finding) => ({
     error: 'content_filter_block',
@@ -57,7 +57,6 @@ jest.mock('@librechat/api', () => ({
 }));
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
-  extractEnvVariable: jest.fn(),
 }));
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
@@ -68,7 +67,6 @@ const {
   inspectContent,
   extractFileContent,
   getSafeErrorMetadata,
-  addConfiguredHeaders,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
   getBlockedUninspectableFileField,
@@ -508,36 +506,57 @@ describe('STT transcript content filtering', () => {
     expect(JSON.stringify(logger.error.mock.calls)).not.toContain(rawProviderDetail);
   });
 
-  it('sends the schema headers resolved for the requesting user', async () => {
+  it('resolves schema headers for the requesting user and preserves provider headers', async () => {
     const service = new STTService();
     const user = { id: 'u1', email: 'user@example.com' };
-    service.providerStrategies.test = () => [
-      'https://provider.test/stt',
-      Buffer.from('audio'),
-      { Authorization: 'Bearer key' },
-    ];
+    const req = {
+      user,
+      config: {
+        speech: {
+          stt: {
+            openai: {
+              url: 'https://provider.test/stt',
+              apiKey: 'real-key',
+              model: 'whisper-1',
+              headers: {
+                'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+                authorization: 'Bearer spoofed',
+                'content-type': 'text/plain',
+              },
+            },
+          },
+        },
+      },
+      file: {
+        path: '/tmp/audio.webm',
+        originalname: 'audio.webm',
+        mimetype: 'audio/webm',
+        size: 5,
+      },
+      body: {},
+    };
+    const res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn(),
+      sendStatus: jest.fn(),
+    };
+    const readFileSpy = jest.spyOn(fs, 'readFile').mockResolvedValueOnce(Buffer.from('audio'));
+    const unlinkSpy = jest.spyOn(fs, 'unlink').mockResolvedValueOnce();
     axios.post.mockResolvedValueOnce({ status: 200, data: { text: 'hi' } });
 
-    await service.sttRequest(
-      'test',
-      { headers: { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' } },
-      {
-        audioBuffer: Buffer.from('audio'),
-        audioFile: { mimetype: 'audio/webm' },
-        language: '',
-        user,
-      },
-    );
+    try {
+      await service.processSpeechToText(req, res);
+    } finally {
+      readFileSpy.mockRestore();
+      unlinkSpy.mockRestore();
+    }
 
-    expect(addConfiguredHeaders).toHaveBeenCalledWith(
-      { Authorization: 'Bearer key' },
-      { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' },
-      user,
-    );
     expect(axios.post.mock.calls.at(-1)[2].headers).toEqual({
-      Authorization: 'Bearer key',
-      'x-end-user': '{{LIBRECHAT_USER_EMAIL}}',
+      'Content-Type': 'multipart/form-data',
+      Authorization: 'Bearer real-key',
+      'x-end-user': 'user@example.com',
     });
+    expect(res.json).toHaveBeenCalledWith({ text: 'hi' });
   });
 });
 
