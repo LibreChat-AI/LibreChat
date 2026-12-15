@@ -1166,6 +1166,7 @@ function resolveAzureSummarization(
     requestBody?: t.RequestBody;
     agent?: Partial<Agent>;
   },
+  summaryModelFromCaller: boolean,
   source?: RunAgent,
 ): { provider: string; clientOverrides: SummarizationClientOverrides } | undefined {
   const sourceOptions = source?.model_parameters as Partial<t.OAIClientOptions> | undefined;
@@ -1223,12 +1224,15 @@ function resolveAzureSummarization(
     URL.canParse(sourceURL) &&
     URL.canParse(resolvedTransportURL) &&
     new URL(sourceURL).origin === new URL(resolvedTransportURL).origin;
-  const allowUserInstance = sourceIsGuarded || sourceUsesUserCredentials;
   const modelSelectsDeployment = isEnabled(process.env.AZURE_USE_MODEL_AS_DEPLOYMENT_NAME);
-  const deploymentIsCallerSelected =
-    source != null && (modelSelectsDeployment || sourceUsesUserCredentials || sourceIsGuarded);
+  const deploymentIsCallerSelected = modelSelectsDeployment
+    ? summaryModelFromCaller
+    : sourceUsesUserCredentials;
   const originTemplate = overrides.baseURL
-    ?.replaceAll('${INSTANCE_NAME}', allowUserInstance ? '${INSTANCE_NAME}' : 'configured-instance')
+    ?.replaceAll(
+      '${INSTANCE_NAME}',
+      sourceUsesUserCredentials ? '${INSTANCE_NAME}' : 'configured-instance',
+    )
     .replaceAll(
       '${DEPLOYMENT_NAME}',
       deploymentIsCallerSelected ? '${DEPLOYMENT_NAME}' : 'configured-deployment',
@@ -1587,6 +1591,7 @@ function shapeSummarizationConfig(
         appConfig,
         userParameters,
         headerContext,
+        config?.model == null || (selfAzureModel && agent?.model !== model),
         selfAzureModel ? agent : undefined,
       )
     : undefined;
