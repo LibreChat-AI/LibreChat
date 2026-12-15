@@ -412,10 +412,12 @@ const ChatForm = memo(function ChatForm({
   const navigate = useNavigate();
   /** Keep the user's explicit send decision in navigation state, away from URL inputs. */
   const startQueuedInNewChat = useCallback(
-    (text: string) =>
-      navigate(`/c/new?${new URLSearchParams({ prompt: text, submit: 'true' })}`, {
-        state: { queuedPromptId: registerQueuedPrompt(text) },
-      }),
+    (text: string) => {
+      const params = new URLSearchParams({ prompt: text, submit: 'true' });
+      navigate(`/c/new?${params}`, {
+        state: { queuedPromptId: registerQueuedPrompt(params.get('prompt') ?? '') },
+      });
+    },
     [navigate],
   );
   const { restoreReclaimedSteer, canRestoreToComposer } = useComposerRestore({
