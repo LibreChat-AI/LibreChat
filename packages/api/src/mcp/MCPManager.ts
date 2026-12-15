@@ -15,6 +15,7 @@ import type {
 import type { MCPAppOperationContext, MCPAppValidationContext } from './apps';
 import type { RunGrantInvocation } from '~/agents/authority/execution';
 import type { ScheduledMCPBearerInvocation } from '~/schedules/bearer';
+import type { MCPAppAgent, MCPAppScopeCheck } from './apps/scope';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { GraphTokenResolver } from '~/utils/graph';
@@ -67,6 +68,7 @@ import { assertToolApprovalTransportEpoch, getToolApprovalTransportCallId } from
 import { getMCPAppToolsPublicationGeneration, getMCPToolsChangedGeneration } from './toolsChanged';
 import { mcpOptionsContainGraphTokenPlaceholder, preProcessGraphTokens } from '~/utils/graph';
 import { resolveDirectOpenIDBearerConfig, usesDirectOpenIDBearerRecovery } from './openid';
+import { getToolUiResourceUri, isToolHiddenFromApp, isToolHiddenFromModel } from './apps';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
 import { MCPAppOperationBudget, getMCPAppOperationLimits } from './apps/budget';
 import { hasEmptyStringArg, omitEmptyOptionalToolArgs } from './arguments';
@@ -74,7 +76,7 @@ import { formatToolContent, selectResolvedAppResource } from './parsers';
 import { MCPServersInitializer } from './registry/MCPServersInitializer';
 import { OboTokenResolutionError, resolveOboToken } from '~/mcp/oauth';
 import { MCPServerCatalogRecoveryTracker } from './catalog/recovery';
-import { getToolUiResourceUri, isToolHiddenFromApp } from './apps';
+import { createMCPAppScope, isToolInAppScope } from './apps/scope';
 import { MCPServerInspector } from './registry/MCPServerInspector';
 import { MCPServersRegistry } from './registry/MCPServersRegistry';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
@@ -187,6 +189,8 @@ export class MCPManager extends UserConnectionManager {
   private readonly resourceUriCache = new Map<string, Map<string, { uri: string }>>();
 
   private readonly appHiddenToolCache = new Map<string, Set<string>>();
+  /** Tools a server offers only to its Apps. The agent builder never lists them. */
+  private readonly appOnlyToolCache = new Map<string, Set<string>>();
   private readonly knownToolNamesCache = new Map<string, Set<string>>();
   private readonly toolInputSchemaCache = new Map<string, Map<string, Record<string, unknown>>>();
   /**
@@ -1546,6 +1550,7 @@ Please follow these instructions when using tools from the respective MCP server
         if (keyServerName === serverName && (userId == null || keyUserId === userId)) {
           this.resourceUriCache.delete(key);
           this.appHiddenToolCache.delete(key);
+          this.appOnlyToolCache.delete(key);
           this.knownToolNamesCache.delete(key);
           this.toolInputSchemaCache.delete(key);
           this.toolCacheConnStamp.delete(key);
@@ -1554,6 +1559,7 @@ Please follow these instructions when using tools from the respective MCP server
     } else {
       this.resourceUriCache.clear();
       this.appHiddenToolCache.clear();
+      this.appOnlyToolCache.clear();
       this.knownToolNamesCache.clear();
       this.toolInputSchemaCache.clear();
       this.toolCacheConnStamp.clear();
@@ -1605,6 +1611,7 @@ Please follow these instructions when using tools from the respective MCP server
   ): Promise<{
     serverMap: Map<string, { uri: string }>;
     appHidden: Set<string>;
+    appOnly: Set<string>;
     knownNames: Set<string>;
     toolSchemas: Map<string, Record<string, unknown>>;
     complete: boolean;
@@ -1614,6 +1621,7 @@ Please follow these instructions when using tools from the respective MCP server
     const connectionStamp = this.connStamp(connection);
     const serverMap = new Map<string, { uri: string }>();
     const appHidden = new Set<string>();
+    const appOnly = new Set<string>();
     const knownNames = new Set<string>();
     const toolSchemas = new Map<string, Record<string, unknown>>();
     for (const tool of tools) {
@@ -1623,6 +1631,8 @@ Please follow these instructions when using tools from the respective MCP server
       }
       if (isToolHiddenFromApp(tool)) {
         appHidden.add(tool.name);
+      } else if (isToolHiddenFromModel(tool)) {
+        appOnly.add(tool.name);
       }
       // A malformed `_meta.ui.resourceUri` on one tool only disables that tool's UI metadata,
       // never aborting discovery for the whole server.
@@ -1635,7 +1645,7 @@ Please follow these instructions when using tools from the respective MCP server
         logger.warn(`[MCP] Ignoring invalid UI resource metadata on tool "${tool.name}":`, error);
       }
     }
-    return { serverMap, appHidden, knownNames, toolSchemas, complete, connectionStamp };
+    return { serverMap, appHidden, appOnly, knownNames, toolSchemas, complete, connectionStamp };
   }
 
   private async populateToolCaches(
@@ -1643,7 +1653,7 @@ Please follow these instructions when using tools from the respective MCP server
     cacheKey: string,
     signal?: AbortSignal,
   ): Promise<void> {
-    const { serverMap, appHidden, knownNames, toolSchemas, complete, connectionStamp } =
+    const { serverMap, appHidden, appOnly, knownNames, toolSchemas, complete, connectionStamp } =
       await this.buildToolCaches(connection, signal);
     // These caches validate app tool calls and associate tools with their declared UI resource, so
     // a page missing from a partial `tools/list` is a false denial rather than a missing feature. An incomplete
@@ -1657,6 +1667,7 @@ Please follow these instructions when using tools from the respective MCP server
     }
     this.resourceUriCache.set(cacheKey, serverMap);
     this.appHiddenToolCache.set(cacheKey, appHidden);
+    this.appOnlyToolCache.set(cacheKey, appOnly);
     this.knownToolNamesCache.set(cacheKey, knownNames);
     this.toolInputSchemaCache.set(cacheKey, toolSchemas);
     this.toolCacheConnStamp.set(cacheKey, connectionStamp);
@@ -1757,7 +1768,10 @@ Please follow these instructions when using tools from the respective MCP server
     imageInputMimeTypes,
     scheduledMCPInvocation,
     unattended,
+    agent,
   }: {
+    /** The agent running the tool; it limits an App opened by someone who only has the agent. */
+    agent?: MCPAppAgent;
     /** See {@link t.UserConnectionContext.unattended}. */
     unattended?: boolean;
     scheduledBearerInvocation?: ScheduledMCPBearerInvocation;
@@ -2515,6 +2529,14 @@ Please follow these instructions when using tools from the respective MCP server
                   checkedOutTarget,
                   connection,
                 ),
+                checkedOutTarget.serverConfig.consumeOnly
+                  ? createMCPAppScope({
+                      agent,
+                      serverName,
+                      toolName,
+                      resourceUri: resourceMeta.uri,
+                    })
+                  : undefined,
               )
             : undefined;
         if (resourceMeta && !serverBinding) {
@@ -2918,6 +2940,26 @@ Please follow these instructions when using tools from the respective MCP server
     return { valid: true };
   }
 
+  /**
+   * Someone with the server itself may use all of it from an App. Someone who only has an agent gets
+   * what that agent gives them, so their binding must carry the scope of an agent that still conveys
+   * the server to them.
+   */
+  private getAppScope(context: MCPAppOperationContext): MCPAppScopeCheck | undefined {
+    const { consumeOnly, conveyedBy } = context.connectionTarget.serverConfig;
+    if (!consumeOnly) {
+      return undefined;
+    }
+    const scope = this.appBindingCodec?.readScope(context.serverBinding);
+    if (!scope || !conveyedBy?.some((agentId) => scope.isAgent(agentId))) {
+      throw new McpError(
+        ErrorCode.InvalidRequest,
+        `MCP App on server "${context.serverName}" is not available through this agent. Run the tool again to reopen it.`,
+      );
+    }
+    return scope;
+  }
+
   async readResource({
     uri,
     ...context
@@ -2926,9 +2968,16 @@ Please follow these instructions when using tools from the respective MCP server
   }): Promise<unknown> {
     // The authenticated server remains the authority for its opaque resource URI. LibreChat does
     // not try to invert URI templates or infer a broader client-side authorization namespace.
-    return this.runAppOperation(context, (connection, options) =>
-      connection.client.readResource({ uri }, options),
-    );
+    return this.runAppOperation(context, (connection, options) => {
+      const scope = this.getAppScope(context);
+      if (scope && !scope.isResource(uri)) {
+        throw new McpError(
+          ErrorCode.InvalidRequest,
+          `Resource is not available to this App on server "${context.serverName}".`,
+        );
+      }
+      return connection.client.readResource({ uri }, options);
+    });
   }
 
   async listResources({
@@ -2937,9 +2986,17 @@ Please follow these instructions when using tools from the respective MCP server
   }: MCPAppOperationContext & {
     cursor?: string;
   }): Promise<unknown> {
-    return this.runAppOperation(context, (connection, options) =>
-      connection.client.listResources(cursor != null ? { cursor } : {}, options),
-    );
+    return this.runAppOperation(context, async (connection, options) => {
+      const scope = this.getAppScope(context);
+      const result = await connection.client.listResources(
+        cursor != null ? { cursor } : {},
+        options,
+      );
+      if (!scope) {
+        return result;
+      }
+      return { ...result, resources: result.resources.filter(({ uri }) => scope.isResource(uri)) };
+    });
   }
 
   async listResourceTemplates({
@@ -2948,9 +3005,35 @@ Please follow these instructions when using tools from the respective MCP server
   }: MCPAppOperationContext & {
     cursor?: string;
   }): Promise<unknown> {
-    return this.runAppOperation(context, (connection, options) =>
-      connection.client.listResourceTemplates(cursor != null ? { cursor } : {}, options),
-    );
+    return this.runAppOperation(context, async (connection, options) => {
+      /** A template addresses resources beyond the App's own, which a scoped App cannot read. */
+      if (this.getAppScope(context)) {
+        return { resourceTemplates: [] };
+      }
+      return connection.client.listResourceTemplates(cursor != null ? { cursor } : {}, options);
+    });
+  }
+
+  /**
+   * The agent's own tools, and the App-only tools the server declares for the same App. An agent
+   * cannot select the latter, so they follow the tool that opened the App.
+   */
+  private isScopedAppTool(
+    scope: MCPAppScopeCheck,
+    serverName: string,
+    toolName: string,
+    cacheKey: string,
+  ): boolean {
+    const uri = this.resourceUriCache.get(cacheKey)?.get(toolName)?.uri;
+    if (uri && scope.isResource(uri) && this.appOnlyToolCache.get(cacheKey)?.has(toolName)) {
+      return true;
+    }
+    return isToolInAppScope({
+      scope,
+      serverName,
+      toolName,
+      catalog: this.knownToolNamesCache.get(cacheKey) ?? [],
+    });
   }
 
   /**
@@ -2969,6 +3052,7 @@ Please follow these instructions when using tools from the respective MCP server
     const userId = context.user.id;
     const logPrefix = `[MCP][User: ${userId}][${serverName}]`;
     return this.runAppOperation({ serverName, ...context }, async (connection, options) => {
+      const scope = this.getAppScope({ serverName, ...context });
       const cacheKey = this.cacheScope(serverName, connection, userId);
       if (!this.isToolCacheFresh(cacheKey, connection)) {
         await this.populateToolCaches(connection, cacheKey, options.signal);
@@ -2993,6 +3077,12 @@ Please follow these instructions when using tools from the respective MCP server
         throw new McpError(
           ErrorCode.InvalidRequest,
           `${logPrefix} Tool "${toolName}" is not available to apps (visibility excludes "app").`,
+        );
+      }
+      if (scope && !this.isScopedAppTool(scope, serverName, toolName, cacheKey)) {
+        throw new McpError(
+          ErrorCode.InvalidRequest,
+          `${logPrefix} Tool "${toolName}" is not one of this agent's tools on server "${serverName}".`,
         );
       }
       return connection.client.request(

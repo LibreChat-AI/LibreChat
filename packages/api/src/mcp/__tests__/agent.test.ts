@@ -5,8 +5,8 @@ import {
   requiresEphemeralUserConnection,
   getMissingRuntimeBodyPlaceholderFields,
 } from '../utils';
+import { createAgentMCPTool, getAgentToolKeys } from '../agent';
 import { withMCPAgentContext } from '../request';
-import { createAgentMCPTool } from '../agent';
 import { processMCPEnv } from '~/utils/env';
 
 const config: MCPOptions = {
@@ -16,11 +16,25 @@ const config: MCPOptions = {
 };
 
 describe('MCP executing agent context', () => {
+  it('takes keys from the saved agent and from the registry of its run', () => {
+    expect(
+      getAgentToolKeys(
+        ['a_mcp_srv', { name: 'loaded' }],
+        new Map([
+          ['a_mcp_srv', 1],
+          ['b_mcp_srv', 1],
+        ]),
+      ),
+    ).toEqual(['a_mcp_srv', 'b_mcp_srv']);
+    expect(getAgentToolKeys(undefined, undefined)).toEqual([]);
+  });
+
   it.each(['agent_root', 'agent_child'])(
     'binds construction and invocation for %s in TypeScript',
     async (agentId) => {
       const input = {
         agentId,
+        agentTools: ['select_mcp_analytics'],
         requestBody: { agentId: 'agent_spoofed', conversationId: 'conversation' },
       };
       const callTool = jest.fn().mockResolvedValue(['ok', null]);
@@ -43,6 +57,7 @@ describe('MCP executing agent context', () => {
       expect(callTool).toHaveBeenCalledWith(
         expect.objectContaining({
           requestBody: { agentId, messageId: 'runtime' },
+          agent: { id: agentId, tools: ['select_mcp_analytics'] },
         }),
       );
       expect(input.requestBody.agentId).toBe('agent_spoofed');

@@ -683,7 +683,9 @@ export class MCPServersRegistry {
     effectiveConfig: t.ParsedServerConfig,
   ): Promise<boolean> {
     const baseConfig = await this.getServerConfig(serverName);
-    return baseConfig != null && deepEqual(baseConfig, effectiveConfig);
+    /** Who conveys a server differs per user and says nothing about who owns its connection. */
+    const { conveyedBy: _agents, ...config } = effectiveConfig;
+    return baseConfig != null && deepEqual(baseConfig, config);
   }
 
   /**

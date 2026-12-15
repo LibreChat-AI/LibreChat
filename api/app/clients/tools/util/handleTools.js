@@ -11,6 +11,7 @@ const {
   checkToolRolePermission,
   createSafeUser,
   loadMCPTools,
+  getAgentToolKeys,
   createAuthIdentityContext,
   selectMCPUpstreamTokenProvider,
   mcpToolPattern,
@@ -689,6 +690,7 @@ const loadTools = async ({
         getMCPServerTools(userId, serverName, config, capabilityProfile),
       context: {
         agentId: agent?.id,
+        agentTools: getAgentToolKeys(agent?.tools, options.toolRegistry),
         mcpPermissionContext,
         signal,
         user: safeUser,

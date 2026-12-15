@@ -35,6 +35,7 @@ import { MCPServerInspector } from '~/mcp/registry/MCPServerInspector';
 import { ConnectionsRepository } from '~/mcp/ConnectionsRepository';
 import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { attachScheduledMCPBearer } from '~/schedules/bearer';
+import { createMCPAppBindingCodec } from '~/mcp/apps/binding';
 import { MCPAuthenticationRejectedError } from '~/mcp/errors';
 import { getMCPToolApprovalAuthKind } from '~/mcp/approval';
 import { OAuthLifecycleRelay } from '~/mcp/oauth/pending';
@@ -1793,6 +1794,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager(undefined, undefined, {
         create: jest.fn(() => 'binding'),
         verify: jest.fn(() => true),
+        readScope: jest.fn(),
       });
       jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
       return manager.callTool({
@@ -1875,6 +1877,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager(undefined, undefined, {
         create: jest.fn(() => 'binding'),
         verify: jest.fn(() => true),
+        readScope: jest.fn(),
       });
       const request = jest.fn(async ({ method }: { method: string }) => {
         if (method === 'tools/call') return toolResult;
@@ -2029,6 +2032,7 @@ describe('MCPManager', () => {
       const manager = new MCPManager(undefined, undefined, {
         create: jest.fn(() => 'binding'),
         verify: jest.fn(() => true),
+        readScope: jest.fn(),
       });
       jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
 
@@ -5644,6 +5648,7 @@ describe('MCPManager', () => {
     const appBindingCodec = {
       create: jest.fn(() => 'binding'),
       verify: jest.fn(() => true),
+      readScope: jest.fn(),
     };
     const createAppManager = (configs: t.MCPServers) =>
       MCPManager.createInstance(configs, { appBindingCodec });
@@ -6340,6 +6345,162 @@ describe('MCPManager', () => {
         expect(request).toHaveBeenCalledTimes(2);
       },
     );
+
+    describe('for a user who reaches the server only through an agent', () => {
+      const appUri = 'ui://srv/app';
+      /** Refused by the scope; a binding that fails verification says something else. */
+      const REFUSED = /this agent|this App/;
+      const agentOnly = {
+        source: 'user',
+        dbId: 'db-1',
+        type: 'sse',
+        url: 'https://example.com/mcp',
+        consumeOnly: true,
+        conveyedBy: ['agent_a'],
+      } as t.ParsedServerConfig;
+      const tools = [
+        { name: 'open_app', _meta: { ui: { resourceUri: appUri } } },
+        { name: 'srv_search', _meta: {} },
+        { name: 'unselected', _meta: {} },
+        { name: 'refresh', _meta: { ui: { resourceUri: appUri, visibility: ['app'] } } },
+        {
+          name: 'other_refresh',
+          _meta: { ui: { resourceUri: 'ui://srv/b', visibility: ['app'] } },
+        },
+      ];
+      const request = jest.fn(async ({ method }: { method: string }) => {
+        if (method === 'tools/call') {
+          return { content: [{ type: 'text', text: 'done' }] };
+        }
+        if (method === 'resources/list') {
+          return { resources: [{ uri: appUri }, { uri: 'file://private' }], nextCursor: 'next' };
+        }
+        if (method === 'resources/templates/list') {
+          return { resourceTemplates: [{ uriTemplate: 'file://{path}' }] };
+        }
+        return { contents: [{ uri: appUri, mimeType: 'text/html;profile=mcp-app', text: '<p/>' }] };
+      });
+      const agent = { id: 'agent_a', tools: ['open_app_mcp_srv', 'search_mcp_srv', 'web_search'] };
+
+      const open = async (
+        config: t.ParsedServerConfig,
+        runner: { id: string; tools: string[] } | undefined = agent,
+      ) => {
+        const manager = await MCPManager.createInstance(newMCPServersConfig(), {
+          appBindingCodec: createMCPAppBindingCodec('secret'),
+        });
+        jest.spyOn(manager, 'getConnection').mockResolvedValue(connection(request, tools as never));
+        const [, artifacts] = await manager.callTool({
+          user,
+          serverName: 'srv',
+          serverConfig: config,
+          toolName: 'open_app',
+          provider: 'openai',
+          flowManager,
+          agent: runner,
+          mcpApps: { enabled: true, legacyHtmlEnabled: true },
+        });
+        const serverBinding = artifacts?.ui_resources?.data?.[0]?.serverBinding;
+        if (!serverBinding) {
+          throw new Error('The tool opened no App');
+        }
+        request.mockClear();
+        return {
+          manager,
+          app: (live: t.ParsedServerConfig = config) => ({
+            ...context('srv', live, { serverBinding }),
+          }),
+        };
+      };
+
+      beforeEach(() => {
+        mockAppConnections({ has: jest.fn().mockResolvedValue(false) });
+      });
+
+      it('keeps the App rendering', async () => {
+        const { manager, app } = await open(agentOnly);
+
+        await expect(manager.validateAppBinding(app())).resolves.toEqual({ valid: true });
+        await expect(manager.readResource({ ...app(), uri: appUri })).resolves.toMatchObject({
+          contents: [{ uri: appUri }],
+        });
+      });
+
+      it.each(['open_app', 'srv_search', 'refresh'])(
+        'lets the App call %s, which the agent or the App itself has',
+        async (toolName) => {
+          const { manager, app } = await open(agentOnly);
+
+          await expect(
+            manager.appToolCall({ ...app(), toolName, toolArguments: {} }),
+          ).resolves.toMatchObject({ content: [{ text: 'done' }] });
+        },
+      );
+
+      it.each(['unselected', 'other_refresh'])(
+        'refuses %s, which neither the agent nor the App has',
+        async (toolName) => {
+          const { manager, app } = await open(agentOnly);
+
+          await expect(
+            manager.appToolCall({ ...app(), toolName, toolArguments: {} }),
+          ).rejects.toThrow(REFUSED);
+          expect(request).not.toHaveBeenCalled();
+        },
+      );
+
+      it('limits resources to the one the App was opened with', async () => {
+        const { manager, app } = await open(agentOnly);
+
+        await expect(manager.readResource({ ...app(), uri: 'file://private' })).rejects.toThrow(
+          REFUSED,
+        );
+        expect(request).not.toHaveBeenCalled();
+        await expect(manager.listResources(app())).resolves.toEqual({
+          resources: [{ uri: appUri }],
+          nextCursor: 'next',
+        });
+        await expect(manager.listResourceTemplates(app())).resolves.toEqual({
+          resourceTemplates: [],
+        });
+      });
+
+      it('allows every tool when the agent selected the whole server', async () => {
+        const { manager, app } = await open(agentOnly, {
+          id: 'agent_a',
+          tools: ['sys__all__sys_mcp_srv'],
+        });
+
+        await expect(
+          manager.appToolCall({ ...app(), toolName: 'unselected', toolArguments: {} }),
+        ).resolves.toMatchObject({ content: [{ text: 'done' }] });
+      });
+
+      it('refuses once another agent is the one that gives access', async () => {
+        const { manager, app } = await open(agentOnly);
+        const live = app({ ...agentOnly, conveyedBy: ['agent_b'] });
+
+        await expect(
+          manager.appToolCall({ ...live, toolName: 'open_app', toolArguments: {} }),
+        ).rejects.toThrow(REFUSED);
+        await expect(manager.readResource({ ...live, uri: appUri })).rejects.toThrow(REFUSED);
+      });
+
+      it('refuses an App opened without a scope, and limits nobody who has the server itself', async () => {
+        const direct = { ...agentOnly, consumeOnly: undefined, conveyedBy: undefined };
+        const { manager, app } = await open(direct);
+
+        await expect(
+          manager.appToolCall({ ...app(), toolName: 'unselected', toolArguments: {} }),
+        ).resolves.toMatchObject({ content: [{ text: 'done' }] });
+        await expect(
+          manager.readResource({ ...app(), uri: 'file://private' }),
+        ).resolves.toBeDefined();
+        await expect(
+          manager.appToolCall({ ...app(agentOnly), toolName: 'open_app', toolArguments: {} }),
+        ).rejects.toThrow(REFUSED);
+      });
+    });
   });
 
   describe('getConnection', () => {

@@ -1978,6 +1978,7 @@ describe('ServerConfigsDB', () => {
         const result = await serverConfigsDB.get(created.serverName, userId2);
         expect(result).toBeDefined();
         expect(result?.consumeOnly).toBe(true);
+        expect(result?.conveyedBy).toEqual(['agent-for-user2']);
         expect(result?.title).toBe('Agent Accessible Server');
       });
 
