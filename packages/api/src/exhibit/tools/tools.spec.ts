@@ -1,0 +1,535 @@
+import mongoose from 'mongoose';
+import { Readable } from 'node:stream';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createMethods, createModels, AppService, logger } from '@librechat/data-schemas';
+import {
+  SystemRoles,
+  ResourceType,
+  AccessRoleIds,
+  PrincipalType,
+  exhibitsConfigSchema,
+} from 'librechat-data-provider';
+import type { AllMethods, AppConfig } from '@librechat/data-schemas';
+import type { FiltersConfig } from 'librechat-data-provider';
+import type { UpdateArtifactArgs, ReadArtifactArgs } from './schema';
+import type { ArtifactToolDeps, ArtifactToolRun } from './run';
+import type { ArtifactService } from '../service';
+import type { DraftJob } from '../draft';
+import { createArtifactSchema, updateArtifactSchema, listArtifactsSchema } from './schema';
+import { createArtifact, updateArtifact } from './write';
+import { readArtifact, listArtifacts } from './read';
+import { createArtifactService } from '../service';
+import { createArtifactAccess } from '../access';
+import { createArtifactStore } from '../store';
+import { prepareDraft } from '../draft';
+
+const KB = 1024;
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0xff, 0xfe]);
+const PAGE = '<h1>Sales</h1>\n<script>\nconst total = 1;\n</script>\n';
+
+let server: MongoMemoryServer;
+let db: AllMethods;
+let config: AppConfig;
+let service: ArtifactService;
+let deps: ArtifactToolDeps;
+let settings: Record<string, unknown>;
+let filters: FiltersConfig | undefined;
+let calls = 0;
+const objects = new Map<string, Buffer>();
+const errors = jest.fn();
+const checks = jest.fn(async (job: DraftJob) => prepareDraft(job));
+
+async function grant(type: PrincipalType, principalId: string | null, id: string, role: string) {
+  const found = await db.findRoleByIdentifier(role);
+  if (!found) {
+    throw new Error(`${role} was not seeded`);
+  }
+  const by = principalId ?? new mongoose.Types.ObjectId().toString();
+  await db.grantPermission(type, principalId, ResourceType.ARTIFACT, id, found.permBits, by);
+}
+
+beforeAll(async () => {
+  logger.silent = true;
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createModels(mongoose);
+  db = createMethods(mongoose);
+  config = await AppService({ config: {} });
+  service = createArtifactService({
+    db,
+    logger: { error: errors },
+    grantPermission: ({ principalType, principalId, resourceId, accessRoleId }) =>
+      grant(principalType, principalId, resourceId, accessRoleId),
+    check: createArtifactAccess({ db, hasCapability: async () => false }),
+    store: createArtifactStore({
+      getFileStrategy: () => 'local',
+      getStrategyFunctions: () => ({
+        saveBuffer: async ({ userId, fileName, buffer }) => {
+          const filepath = `/uploads/${userId}/${fileName}`;
+          objects.set(filepath, buffer);
+          return filepath;
+        },
+        getDownloadStream: async (_req, name) => Readable.from([objects.get(name) ?? '']),
+        deleteFile: async (_req, { filepath }) => objects.delete(filepath),
+      }),
+    }),
+  });
+  deps = { service, checker: { run: checks }, logger: { error: errors } };
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+beforeEach(async () => {
+  settings = {};
+  filters = undefined;
+  jest.clearAllMocks();
+  await mongoose.connection.dropDatabase();
+  await db.seedDefaultRoles();
+  /** Dropping the database took the unique indexes along, and they recognise a repeated call. */
+  await Promise.all([
+    mongoose.models.Artifact.createIndexes(),
+    mongoose.models.ArtifactVersion.createIndexes(),
+  ]);
+});
+
+const newUser = () => new mongoose.Types.ObjectId().toString();
+const as = (id: string, key = `call-${calls++}`): ArtifactToolRun => ({
+  caller: {
+    user: { id, role: SystemRoles.USER, idOnTheSource: null },
+    config: { ...config, exhibits: exhibitsConfigSchema.parse(settings), filters },
+  },
+  call: { key, origin: { by: 'model', conversationId: 'chat' } },
+});
+const create = async (run: ArtifactToolRun, input: object = {}) =>
+  JSON.parse(
+    await createArtifact(
+      deps,
+      run,
+      createArtifactSchema.parse({
+        title: 'Sales',
+        kind: 'html',
+        files: [{ path: 'index.html', content: PAGE }],
+        ...input,
+      }),
+    ),
+  );
+const update = async (run: ArtifactToolRun, input: object) =>
+  JSON.parse(await updateArtifact(deps, run, updateArtifactSchema.parse(input)));
+const edit = (old_text: string, new_text: string, path = 'index.html') => ({
+  path,
+  old_text,
+  new_text,
+});
+/** The header and the text of a read. Without text there is only the header. */
+async function read(run: ArtifactToolRun, input: ReadArtifactArgs) {
+  const answer = await readArtifact(deps, run, input);
+  const [header, tag] = answer.split('\n', 2);
+  const start = header.length + (tag?.length ?? 0) + 2;
+  const text = tag && answer.slice(start, answer.lastIndexOf('</untrusted-artifact-'));
+  return { ...JSON.parse(header), text };
+}
+const versions = () => mongoose.models.ArtifactVersion.countDocuments();
+
+async function setup() {
+  const user = newUser();
+  const { artifact_id } = await create(as(user));
+  const row = await db.getArtifact(artifact_id);
+  return { user, artifact_id, row: row?._id.toString() ?? '' };
+}
+
+describe('create_artifact', () => {
+  it('saves the files and does not claim that they work', async () => {
+    const user = newUser();
+    const created = await create(as(user), { description: 'Numbers' });
+    expect(created).toEqual({
+      artifact_id: expect.stringMatching(/^artifact_/),
+      version: 1,
+      kind: 'html',
+      title: 'Sales',
+      entry: 'index.html',
+      files: [{ path: 'index.html', size: PAGE.length }],
+      shared_with: 'owner',
+      render: { status: 'pending', note: expect.stringContaining('Do not say that it works') },
+    });
+    expect(Object.keys(created).slice(0, 3)).toEqual(['artifact_id', 'version', 'kind']);
+    const [row] = await mongoose.models.ArtifactVersion.find().lean();
+    expect(row.origin).toEqual({ by: 'model', conversationId: 'chat' });
+  });
+
+  it('answers a repeated call with the same artifact and its present audience', async () => {
+    const user = newUser();
+    const first = await create(as(user, 'same'));
+    const row = await db.getArtifact(first.artifact_id);
+    await grant(
+      PrincipalType.USER,
+      newUser(),
+      row?._id.toString() ?? '',
+      AccessRoleIds.ARTIFACT_VIEWER,
+    );
+    expect(await create(as(user, 'same'))).toEqual({
+      ...first,
+      shared_with: 'users',
+      replayed: true,
+    });
+    expect(await versions()).toBe(1);
+  });
+
+  it.each([
+    ['syntax_error', { files: [{ path: 'index.html', content: '<script>const = 1</script>' }] }],
+    ['content_too_large', { files: [{ path: 'index.html', content: 'é'.repeat(65 * KB) }] }],
+    [
+      'path_conflict',
+      {
+        files: [
+          { path: 'a.html', content: '' },
+          { path: 'a.html', content: '' },
+        ],
+      },
+    ],
+    [
+      'path_conflict',
+      {
+        files: [
+          { path: 'a.html', content: 'x' },
+          { path: 'A.html', content: 'x' },
+        ],
+      },
+    ],
+    [
+      'entry_required',
+      {
+        files: [
+          { path: 'a.html', content: 'x' },
+          { path: 'b.html', content: 'x' },
+        ],
+      },
+    ],
+    ['invalid_path', { files: [{ path: '../index.html', content: 'x' }] }],
+  ])('refuses with %s and saves nothing', async (code, input) => {
+    const refused = await create(as(newUser()), input);
+    expect(refused).toMatchObject({ saved: false, error: { code } });
+    expect(refused).not.toHaveProperty('live_version');
+    expect(await versions()).toBe(0);
+  });
+
+  it('follows the limits and content rules of the deployment', async () => {
+    settings = { maxPerUser: 1, tools: { inlineLimit: 1 } };
+    const user = newUser();
+    const files = (content: string) => ({ files: [{ path: 'index.html', content }] });
+    expect((await create(as(user), files('x'.repeat(KB + 1)))).error).toMatchObject({
+      code: 'content_too_large',
+      limit: KB,
+      size: KB + 1,
+    });
+    expect(checks).not.toHaveBeenCalled();
+    await create(as(user), files('x'.repeat(KB)));
+    expect((await create(as(user))).error.code).toBe('artifact_limit');
+    filters = {
+      files: { pii: { customPatterns: [{ id: 'key', label: 'key', regex: 'zebra-[0-9]+' }] } },
+    };
+    const blocked = await create(as(newUser()), files('zebra-4711'));
+    expect(blocked).toMatchObject({ saved: false, error: { code: 'blocked_content' } });
+    expect(JSON.stringify(blocked)).not.toContain('4711');
+  });
+});
+
+describe('update_artifact', () => {
+  it('applies edits, replaces, adds and removes files in one version', async () => {
+    const { user, artifact_id } = await setup();
+    const second = await update(as(user), {
+      artifact_id,
+      base_version: 1,
+      title: 'Sales 2',
+      reason: 'New numbers',
+      edits: [edit('= 1', '= 2'), edit('= 2', '= 3')],
+      files: [{ path: 'data.json', content: '{}' }],
+    });
+    expect(second).toMatchObject({
+      version: 2,
+      title: 'Sales 2',
+      previous_version: 1,
+      changed: ['data.json', 'index.html'],
+      removed: [],
+    });
+    expect((await read(as(user), { artifact_id })).text).toBe(PAGE.replace('= 1', '= 3'));
+    const row = await mongoose.models.ArtifactVersion.findOne({ number: 2 }).lean();
+    expect(row.origin).toEqual({ by: 'model', conversationId: 'chat', reason: 'New numbers' });
+    const third = await update(as(user), { artifact_id, base_version: 2, remove: ['data.json'] });
+    expect(third).toMatchObject({ version: 3, changed: [], removed: ['data.json'] });
+    expect(third.files).toHaveLength(1);
+  });
+
+  it('reports every failed edit and keeps the previous version', async () => {
+    const { user, artifact_id } = await setup();
+    const png = { path: 'a.png', content: PNG };
+    await service.publish(as(user).caller, artifact_id, { baseVersion: 1, files: [png] });
+    const edits = [
+      edit('missing', 'x'),
+      edit('Sales', 'Costs'),
+      edit('x', 'y', 'a.png'),
+      edit('x', 'y', 'none.js'),
+    ];
+    const refuse = async (list: object[]) => {
+      const refused = await update(as(user), { artifact_id, base_version: 2, edits: list });
+      expect(refused).toMatchObject({ saved: false, live_version: 2 });
+      expect(refused.error.message).toContain('The previous version is unchanged.');
+      return refused.error.failed.map(({ reason }: { reason: string }) => reason);
+    };
+    expect(await refuse(edits)).toEqual(['not_found', 'binary_file', 'file_not_found']);
+    expect(await refuse([...edits, edit('', 'x')])).toEqual(['empty_old_text']);
+    expect(await versions()).toBe(2);
+  });
+
+  it.each([
+    ['no_changes', {}],
+    ['path_conflict', { edits: [edit('1', '2')], remove: ['index.html'] }],
+    ['path_conflict', { files: [{ path: 'x', content: '' }], remove: ['x'] }],
+    ['content_too_large', { edits: [edit('1', 'x'.repeat(128 * KB))] }],
+    ['file_not_found', { remove: ['none.js'] }],
+    ['syntax_error', { edits: [edit('const total', 'const')] }],
+  ])('refuses with %s', async (code, input) => {
+    const { user, artifact_id } = await setup();
+    const refused = await update(as(user), { artifact_id, base_version: 1, ...input });
+    expect(refused).toMatchObject({ saved: false, error: { code } });
+    expect(await versions()).toBe(1);
+  });
+
+  it('names what changed since an outdated version, and nothing is written', async () => {
+    const { user, artifact_id } = await setup();
+    const files = [{ path: 'app.js', content: 'let a' }];
+    await update(as(user), { artifact_id, base_version: 1, files });
+    await update(as(user), { artifact_id, base_version: 2, edits: [edit('= 1', '= 2')] });
+    const change = { artifact_id, base_version: 1, edits: [edit('= 1', '= 9')] };
+    expect(await update(as(user), change)).toMatchObject({
+      saved: false,
+      live_version: 3,
+      error: {
+        code: 'version_conflict',
+        live_version: 3,
+        changed_paths: ['app.js', 'index.html'],
+        message: expect.stringContaining('Do not resend content based on version 1'),
+      },
+    });
+    await mongoose.models.ArtifactVersion.deleteOne({ number: 1 });
+    const pruned = await update(as(user), change);
+    expect(pruned.error).toMatchObject({ code: 'version_conflict', live_version: 3 });
+    expect(pruned.error).not.toHaveProperty('changed_paths');
+    expect(await versions()).toBe(2);
+  });
+
+  it('never writes for a version that does not exist yet', async () => {
+    const { user, artifact_id } = await setup();
+    const publish = jest.spyOn(service, 'publish');
+    const change = { artifact_id, base_version: 2, title: 'Guess' };
+    const refused = await update(as(user), change);
+    expect(refused).toMatchObject({
+      saved: false,
+      live_version: 1,
+      error: { code: 'version_not_found' },
+    });
+    expect(publish).not.toHaveBeenCalled();
+    publish.mockRestore();
+  });
+
+  it('answers a conflict that only shows when publishing the same way', async () => {
+    const { user, artifact_id } = await setup();
+    checks.mockImplementationOnce(async (job) => {
+      const files = [{ path: 'app.js', content: 'let a' }];
+      await service.publish(as(user).caller, artifact_id, { baseVersion: 1, files });
+      return prepareDraft(job);
+    });
+    const change = { artifact_id, base_version: 1, edits: [edit('= 1', '= 2')] };
+    expect(await update(as(user), change)).toMatchObject({
+      saved: false,
+      live_version: 2,
+      error: { code: 'version_conflict', changed_paths: ['app.js'] },
+    });
+  });
+
+  it('answers a repeated call after later work and after the artifact was shared', async () => {
+    const { user, artifact_id, row } = await setup();
+    const change = { artifact_id, base_version: 1, edits: [edit('= 1', '= 2')] };
+    await update(as(user, 'same'), change);
+    await update(as(user), { artifact_id, base_version: 2, title: 'Later' });
+    await grant(PrincipalType.PUBLIC, null, row, AccessRoleIds.ARTIFACT_VIEWER);
+    expect(await update(as(user, 'same'), change)).toMatchObject({
+      version: 2,
+      previous_version: 1,
+      replayed: true,
+      shared_with: 'everyone',
+    });
+    expect(await versions()).toBe(3);
+  });
+
+  it('asks for the audience before it changes something others see', async () => {
+    const { user, artifact_id, row } = await setup();
+    const editor = newUser();
+    await grant(PrincipalType.USER, editor, row, AccessRoleIds.ARTIFACT_EDITOR);
+    const change = { artifact_id, base_version: 1, title: 'New' };
+    for (const person of [user, editor]) {
+      expect((await update(as(person), change)).error).toMatchObject({
+        code: 'audience_required',
+        shared_with: 'users',
+        message: expect.stringContaining('shared_with: "users"'),
+      });
+    }
+    expect((await update(as(user), { ...change, shared_with: 'owner' })).error).toMatchObject({
+      code: 'audience_changed',
+      shared_with: 'users',
+    });
+    expect(await versions()).toBe(1);
+    const changed = await update(as(editor), { ...change, shared_with: 'users' });
+    expect(changed).toMatchObject({ version: 2, shared_with: 'users' });
+  });
+
+  it('gives a reader and a stranger no way in', async () => {
+    const { artifact_id, row } = await setup();
+    const reader = newUser();
+    await grant(PrincipalType.USER, reader, row, AccessRoleIds.ARTIFACT_VIEWER);
+    const change = { artifact_id, base_version: 1, title: 'Mine', shared_with: 'users' };
+    expect((await update(as(reader), change)).error).toEqual({
+      code: 'forbidden',
+      message: expect.stringContaining('create_artifact'),
+    });
+    const stranger = await update(as(newUser()), change);
+    expect(stranger).toEqual(await update(as(newUser()), { ...change, artifact_id: 'artifact_x' }));
+    expect(stranger).toMatchObject({ saved: false, error: { code: 'not_found' } });
+    expect(checks).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('read_artifact', () => {
+  it('returns text that can be copied into an edit, marked as data', async () => {
+    const { user, artifact_id } = await setup();
+    const { text, ...header } = await read(as(user), { artifact_id });
+    expect(text).toBe(PAGE);
+    expect(header).toMatchObject({
+      version: 1,
+      live_version: 1,
+      shared_with: 'owner',
+      path: 'index.html',
+      total_lines: 4,
+      trust: 'untrusted',
+    });
+    expect(header).not.toHaveProperty('partial');
+    const part = await read(as(user), { artifact_id, path: 'index.html', offset: 2, limit: 1 });
+    expect(part).toMatchObject({ text: '<script>\n', partial: true, next_offset: 3 });
+  });
+
+  it('holds back a large entry until it is asked for, and then shows a window', async () => {
+    settings = { tools: { readLimit: 8 } };
+    const user = newUser();
+    const content = `${'x'.repeat(99)}\n`.repeat(400);
+    const files = [{ path: 'report.md', content }];
+    const { artifact_id } = await create(as(user), { kind: 'document', files });
+    const details = await read(as(user), { artifact_id });
+    expect(details).toMatchObject({ entry: 'report.md', trust: 'untrusted' });
+    expect(details.text).toBeUndefined();
+    const window = await read(as(user), { artifact_id, path: 'report.md' });
+    expect(window).toMatchObject({ lines: [1, 81], total_lines: 400, next_offset: 82 });
+  });
+
+  it('describes a binary file and never prints it', async () => {
+    const { user, artifact_id } = await setup();
+    const png = { path: 'a.png', content: PNG };
+    await service.publish(as(user).caller, artifact_id, { baseVersion: 1, files: [png] });
+    const file = await read(as(user), { artifact_id, path: 'a.png' });
+    expect(file).toMatchObject({ path: 'a.png', binary: true, size: 6, type: 'image/png' });
+    expect(file.text).toBeUndefined();
+    expect(file.files).toContainEqual({ path: 'a.png', size: 6, binary: true });
+  });
+
+  it('reads an older version and names the live one', async () => {
+    const { user, artifact_id } = await setup();
+    await update(as(user), { artifact_id, base_version: 1, edits: [edit('= 1', '= 2')] });
+    const old = await read(as(user), { artifact_id, version: 1 });
+    expect(old).toMatchObject({ version: 1, live_version: 2, text: PAGE });
+    expect((await read(as(user), { artifact_id, version: 7 })).error).toMatchObject({
+      code: 'version_not_found',
+      live_version: 2,
+    });
+    expect((await read(as(user), { artifact_id, path: 'x' })).error.code).toBe('file_not_found');
+    expect((await read(as(newUser()), { artifact_id })).error.code).toBe('not_found');
+  });
+});
+
+describe('list_artifacts', () => {
+  const list = async (run: ArtifactToolRun, input: object = {}) =>
+    JSON.parse(await listArtifacts(deps, run, listArtifactsSchema.parse(input)));
+  const titles = async (run: ArtifactToolRun, input?: object) =>
+    (await list(run, input)).artifacts.map(({ title }: { title: string }) => title);
+
+  it('separates the conversation, own and shared artifacts', async () => {
+    const [user, other] = [newUser(), newUser()];
+    await create(as(user), { title: 'Here' });
+    const elsewhere = as(user);
+    elsewhere.call.origin.conversationId = 'other';
+    await create(elsewhere, { title: 'Elsewhere' });
+    const { artifact_id } = await create(as(other), { title: 'Theirs' });
+    const row = await db.getArtifact(artifact_id);
+    await grant(PrincipalType.USER, user, row?._id.toString() ?? '', AccessRoleIds.ARTIFACT_VIEWER);
+    expect(await titles(as(user))).toEqual(['Theirs', 'Here']);
+    expect(await titles(as(user), { scope: 'mine' })).toEqual(['Elsewhere', 'Here']);
+    expect(await titles(as(user), { scope: 'shared' })).toEqual(['Theirs']);
+    expect(await titles(as(user), { scope: 'mine', query: 'else' })).toEqual(['Elsewhere']);
+    const [shared, own] = (await list(as(user))).artifacts;
+    expect([shared.mine, own.mine]).toEqual([undefined, true]);
+
+    const outside = as(user);
+    outside.call.origin.conversationId = undefined;
+    expect(await titles(outside)).toEqual([]);
+  });
+
+  it('continues with the cursor it gave and refuses another', async () => {
+    const user = newUser();
+    for (let i = 0; i < 21; i++) {
+      await service.create(as(user).caller, {
+        title: `${i}`,
+        kind: 'html',
+        files: [{ path: 'index.html', content: 'x' }],
+      });
+    }
+    const first = await list(as(user), { scope: 'mine' });
+    expect(first.artifacts).toHaveLength(20);
+    const cursor = first.next_cursor;
+    expect(await titles(as(user), { scope: 'mine', cursor })).toEqual(['0']);
+    expect((await list(as(user), { cursor: 'made-up' })).error.code).toBe('invalid_cursor');
+  });
+});
+
+describe('an outage', () => {
+  const change = (artifact_id: string): UpdateArtifactArgs => ({
+    artifact_id,
+    base_version: 1,
+    title: 'New',
+  });
+
+  it('is logged, gives no details, and does not say that nothing was saved', async () => {
+    const { user, artifact_id } = await setup();
+    const broken: ArtifactToolDeps = {
+      ...deps,
+      service: { ...service, publish: () => Promise.reject(new Error('mongodb://secret')) },
+    };
+    const answer = await updateArtifact(broken, as(user), change(artifact_id));
+    expect(JSON.parse(answer)).toEqual({
+      error: { code: 'unavailable', message: expect.stringContaining('may have been saved') },
+    });
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(errors.mock.calls)).not.toContain('secret');
+  });
+
+  it('is told apart from a run that was stopped', async () => {
+    const { user, artifact_id } = await setup();
+    const stop = new AbortController();
+    checks.mockImplementationOnce(async () => {
+      stop.abort();
+      throw stop.signal.reason;
+    });
+    const run = { ...as(user), signal: stop.signal };
+    await expect(updateArtifact(deps, run, change(artifact_id))).rejects.toThrow();
+    expect(errors).not.toHaveBeenCalled();
+  });
+});

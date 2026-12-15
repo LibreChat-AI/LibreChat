@@ -2248,6 +2248,9 @@ endpoints:
 #   maxVersions: 200         # Newest versions kept per artifact. Labelled ones are kept on top
 #   maxLabelled: 100         # Labelled versions per artifact
 #   maxPerUser: 1000         # Artifacts one user may create
+#   tools:                   # Limits of one call of an agent's artifact tools, in KB
+#     inlineLimit: 128       # Text the model may write in one call
+#     readLimit: 64          # Text of a file returned at a time
 #   # The settings below are read from this file only, not from admin overrides.
 #   uploadConcurrency: 5     # Large files of one publish sent to file storage at the same time
 #   origin:                  # Where artifacts are shown, never the address of LibreChat: a model or
