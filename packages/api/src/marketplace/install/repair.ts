@@ -46,6 +46,8 @@ export interface InstallRepairDeps {
   exhaustedBatch?: number;
   /** Listings whose install count is recounted per sweep. */
   recountBatch?: number;
+  /** How long the repair holds a row's install lock; `marketplace.install.lockMs`. */
+  lockMs?: number;
 }
 
 export interface InstallRepair {
@@ -163,6 +165,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
       installLockKey({ id: row.userId, tenantId: row.tenantId }, row.listingId),
       work,
       busy,
+      deps.lockMs,
     );
 
   /** A row out of attempts fails, and the copy an attempt may have left goes first. */
@@ -307,15 +310,16 @@ export function startInstallRepair(
   if (!isMarketplaceEnabled(config)) {
     return null;
   }
-  const { staleMs, maxAttempts, intervalMs, exhaustedBatch, recountBatch } = getMarketplaceConfig(
-    config?.marketplace,
-  ).installRepair;
+  const marketplace = getMarketplaceConfig(config?.marketplace);
+  const { staleMs, maxAttempts, intervalMs, exhaustedBatch, recountBatch } =
+    marketplace.installRepair;
   const repair = createInstallRepair({
     staleMs,
     maxAttempts,
     intervalMs,
     exhaustedBatch,
     recountBatch,
+    lockMs: marketplace.install.lockMs,
     ...deps,
   });
   repair.start();

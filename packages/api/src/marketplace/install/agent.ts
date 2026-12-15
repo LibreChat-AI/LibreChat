@@ -26,10 +26,10 @@ import { checkActions, actionPolicyOf, mcpServerOf } from '../kinds/agent';
 import { getSpecServerTarget } from '~/actions/credentials';
 import { checkActionContent } from '~/agents/actionContent';
 import { filterAttachableTools } from '~/agents/attachable';
+import { createConcurrencyLimiter } from '~/utils/promise';
 import { InstallPendingError, assertHeld } from './types';
 import { MAX_SKILL_STATES } from '~/skills/skillStates';
 import { retainAgentMCPGrants } from '~/agents/grants';
-import { mapWithConcurrency } from '~/utils/promise';
 import { checkAgentContent } from '~/agents/content';
 
 /** The stored copy fields the installer reads. */
@@ -116,7 +116,12 @@ export interface AgentInstallDeps {
   toolFilterDeps: (req: ServerRequest) => AgentToolFilterDeps;
   /** Tenant-scoped file lookup for the content check. */
   getFiles: GetAgentContentFiles;
-  getAgent: (filter: { _id: string }) => Promise<StoredCopy | null>;
+  getAgent: (
+    filter: { _id: string },
+    projection?: Record<string, 0 | 1>,
+    /** `primary` for a lookup that decides whether a copy is created, rebuilt or removed. */
+    options?: { primary?: boolean },
+  ) => Promise<StoredCopy | null>;
   getExistingAgentIds: (ids: string[]) => Promise<string[]>;
   /** The copy's stored actions; secrets are only asked for to learn whether the user set them. */
   getActions: (query: { agentId: string }, includeSensitive?: boolean) => Promise<StoredAction[]>;
@@ -156,7 +161,12 @@ export interface AgentInstallDeps {
    * Releases the skills the agent copies keep switched on: a skill no copy and none of the user's
    * own agents needs goes back off. Answers whether a skill state changed.
    */
-  releaseSkillActivations: (userId: string, agentIds: string[]) => Promise<boolean>;
+  releaseSkillActivations: (
+    userId: string,
+    agentIds: string[],
+    /** Only these skills: an update releases the ones its new version no longer binds. */
+    skillIds?: string[],
+  ) => Promise<boolean>;
   /** The deployment skill ids, which have no Skill document. */
   getDeploymentSkillIds: () => Array<{ toString(): string }>;
 }
@@ -175,6 +185,8 @@ interface Resolved {
   /** The skills this install created, the only ones it switches on. */
   fresh: string[];
   needsAuth: boolean;
+  /** A dependency's version moved past the one the user reviewed. */
+  changed?: boolean;
 }
 
 const notAction = (tool: string) => !isActionTool(tool);
@@ -261,20 +273,49 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
   };
   const isDeployment = (id: string): boolean =>
     deps.getDeploymentSkillIds().some((deployed) => deployed.toString() === id);
+  /** Lets go of the skills an updated copy no longer binds; a failure leaves them for the next update. */
+  async function releaseDropped(context: InstallContext, skillIds: string[]): Promise<void> {
+    assertHeld(context);
+    const changed = await deps.releaseSkillActivations(
+      context.user.id,
+      [context.targetId],
+      skillIds,
+    );
+    if (changed) {
+      await deps.invalidateUserDoc(context.user.id);
+    }
+  }
+
   async function resolve(context: InstallContext): Promise<Resolved> {
     const payload = context.version.payload as AgentPayload;
     const resolved: Resolved = { servers: new Map(), skills: [], fresh: [], needsAuth: false };
     let busy = false;
-    /** Dependencies hold separate listing locks, so a few install at once; results keep payload order. */
-    const results = await mapWithConcurrency(
-      [...payload.mcpServers, ...payload.skills],
-      4,
-      async (entry) => ({
-        entry,
-        result: await context.installDependency(entry.listingId, entry.minVersion),
-      }),
+    /**
+     * Dependencies hold separate listing locks, so a few install at once; results keep payload
+     * order. Every started install finishes before a failure is raised, so none keeps writing
+     * after the parent lets go of its lock.
+     */
+    const limit = createConcurrencyLimiter(4);
+    const settled = await Promise.allSettled(
+      [...payload.mcpServers, ...payload.skills].map((entry) =>
+        limit(async () => ({
+          entry,
+          result: await context.installDependency(entry.listingId, entry.minVersion),
+        })),
+      ),
     );
+    const failure = settled.find(
+      (item): item is PromiseRejectedResult => item.status === 'rejected',
+    );
+    if (failure) {
+      throw failure.reason;
+    }
+    const results = settled.flatMap((item) => (item.status === 'fulfilled' ? [item.value] : []));
     for (const { entry, result } of results) {
+      if (result.state === 'changed') {
+        resolved.changed = true;
+        continue;
+      }
       busy ||= result.state === 'pending';
       if (result.state === 'unavailable' || result.state === 'pending') {
         continue;
@@ -556,7 +597,8 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
     kind: 'agent',
     resourceType: ResourceType.AGENT,
     async exists({ targetId }) {
-      return (await deps.getAgent({ _id: targetId })) != null;
+      /** Decides whether a copy is rebuilt or removed: a lagging secondary must not hide a fresh one. */
+      return (await deps.getAgent({ _id: targetId }, { versions: 0 }, { primary: true })) != null;
     },
     async existing(targetIds) {
       return new Set(await deps.getExistingAgentIds(targetIds));
@@ -573,7 +615,12 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
         return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
       }
       const resolved = await resolve(context);
-      const existing = await deps.getAgent({ _id: targetId });
+      /** A dependency moved past what the user reviewed: they review again rather than get another version. */
+      if (resolved.changed) {
+        return { ok: false, code: ListingErrorCodes.VERSION_CHANGED };
+      }
+      /** Decides whether the copy is created: a lagging secondary must not hide one already made. */
+      const existing = await deps.getAgent({ _id: targetId }, { versions: 0 }, { primary: true });
       let copy = existing;
       if (!copy) {
         assertHeld(context);
@@ -721,6 +768,10 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
         return { ok: false, code: ListingErrorCodes.CONTENT_BLOCKED };
       }
       const resolved = await resolve(context);
+      /** A dependency moved past what the user reviewed: they review again rather than get another version. */
+      if (resolved.changed) {
+        return { ok: false, code: ListingErrorCodes.VERSION_CHANGED };
+      }
       /**
        * Only skills this update installed start on; a newly bound skill the user already had keeps
        * its own state. They are bound only after activation.
@@ -728,7 +779,12 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       const bound = new Set(copy.skills ?? []);
       const bind = resolved.skills.filter((id) => !bound.has(id));
       const retained = { ...resolved, skills: resolved.skills.filter((id) => bound.has(id)) };
+      /** Skills the copy bound that the new version does not: their activation goes with them. */
+      const dropped = [...bound].filter((id) => !resolved.skills.includes(id));
       const outcome = await refresh(context, copy, added, retained, false, waiting, matched, open);
+      if (outcome.ok && dropped.length > 0) {
+        await releaseDropped(context, dropped);
+      }
       if (!outcome.ok || bind.length === 0) {
         return outcome;
       }

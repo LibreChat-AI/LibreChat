@@ -166,16 +166,19 @@ export async function releaseSkillActivations(
   mongoose: typeof import('mongoose'),
   userId: Id,
   agentIds: string[],
+  /** Only these skills, for a copy that keeps the rest: an update that dropped some. */
+  skillIds?: string[],
 ): Promise<boolean> {
-  if (agentIds.length === 0) {
+  if (agentIds.length === 0 || skillIds?.length === 0) {
     return false;
   }
+  const skills = skillIds?.map(toId).filter((id): id is Types.ObjectId => id !== null);
   const Install = mongoose.models.Install as Model<IInstall>;
   const Agent = mongoose.models.Agent as Model<{ author: Types.ObjectId; skills?: string[] }>;
   const User = mongoose.models.User as Model<{ skillStates?: Record<string, boolean> }>;
   const owners = new Set(agentIds);
   const rows = await Install.find(
-    { userId, activatedBy: { $in: agentIds } },
+    { userId, activatedBy: { $in: agentIds }, ...(skills && { targetId: { $in: skills } }) },
     { targetId: 1, activatedBy: 1 },
   )
     .read('primary')

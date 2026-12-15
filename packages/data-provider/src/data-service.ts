@@ -1387,7 +1387,8 @@ export const installListing = (
 export const uninstallListing = (
   id: string,
   body: inst.TUninstallListingRequest = {},
-): Promise<{ ok: true }> => request.deleteWithOptions(endpoints.listingInstall(id), { data: body });
+): Promise<inst.TUninstallListingResponse> =>
+  request.deleteWithOptions(endpoints.listingInstall(id), { data: body });
 
 export const updateListingInstall = (
   id: string,

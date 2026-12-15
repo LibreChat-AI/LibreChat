@@ -1239,6 +1239,8 @@ export interface GetAgent {
   (
     searchParameter: QueryFilter<IAgent>,
     projection: ProjectionType<IAgent>,
+    /** `primary` reads from the primary, for a lookup that decides a write. */
+    options?: { primary?: boolean },
   ): Promise<IAgent | null>;
 }
 
@@ -1539,9 +1541,11 @@ export function createAgentMethods(
   const getAgent: GetAgent = async (
     searchParameter: QueryFilter<IAgent>,
     projection: ProjectionType<IAgent> = { versions: 0 },
+    options?: { primary?: boolean },
   ): Promise<IAgent | null> => {
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    return await Agent.findOne(searchParameter, projection).lean<IAgent>();
+    const query = Agent.findOne(searchParameter, projection);
+    return await (options?.primary ? query.read('primary') : query).lean<IAgent>();
   };
 
   async function getExistingAgentIds(ids: string[]): Promise<string[]> {

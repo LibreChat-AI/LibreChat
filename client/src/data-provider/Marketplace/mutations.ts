@@ -100,8 +100,21 @@ export const useInstallListingMutation = () => {
 export const useUninstallListingMutation = () => {
   const queryClient = useQueryClient();
   return useMutation(
-    ({ id, deleteCopy }: { id: string; kind?: ListingKind; deleteCopy?: boolean }) =>
-      dataService.uninstallListing(id, { deleteCopy: deleteCopy === true }),
+    ({
+      id,
+      deleteCopy,
+      targetId,
+    }: {
+      id: string;
+      kind?: ListingKind;
+      deleteCopy?: boolean;
+      /** The copy the caller saw; the server refuses if a reinstall replaced it since. */
+      targetId?: string;
+    }) =>
+      dataService.uninstallListing(id, {
+        deleteCopy: deleteCopy === true,
+        ...(targetId && { targetId }),
+      }),
     {
       mutationKey: [MutationKeys.uninstallListing],
       onSettled: (_data, _error, { id, kind }) => invalidate(queryClient, id, kind),

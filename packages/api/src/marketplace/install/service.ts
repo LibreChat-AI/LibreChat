@@ -2,6 +2,7 @@ import { Types } from 'mongoose';
 import { logger, COUNTED_INSTALL_STATES } from '@librechat/data-schemas';
 import { ListingErrorCodes, PermissionBits, getMarketplaceConfig } from 'librechat-data-provider';
 import type {
+  UninstallCopy,
   ListingErrorCode,
   TListingInstall,
   TMarketplaceConfig,
@@ -168,8 +169,10 @@ export interface InstallService {
   uninstall: (
     caller: InstallCaller,
     listingId: string,
-    options: { deleteCopy: boolean },
-  ) => Promise<{ ok: true } | { ok: false; error: { code: ListingErrorCode } }>;
+    options: { deleteCopy: boolean; targetId?: string },
+  ) => Promise<
+    { ok: true; copy: UninstallCopy } | { ok: false; error: { code: ListingErrorCode } }
+  >;
   /** Runs one stored install row through the state machine; the repair sweep calls it. */
   settle: (
     context: SettleContext,
@@ -179,6 +182,12 @@ export interface InstallService {
     held?: () => boolean,
   ) => Promise<Row['state']>;
 }
+
+/** Dependency failures that pass on their own, so the agent waits for the repair sweep instead of going without. */
+const RETRYABLE = new Set<string>([
+  ListingErrorCodes.INSTALL_CONFLICT,
+  ListingErrorCodes.SERVER_UNAVAILABLE,
+]);
 
 /** Dependency lookups a status read runs at once. */
 const REQUIREMENT_CONCURRENCY = 8;
@@ -315,6 +324,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           return current;
         }
       }
+      /** The cleanup can outlast the lease; the write then also applies only to this attempt's copy. */
+      if (!held()) {
+        return current;
+      }
       if (counted(current)) {
         await db.markInstallsDirty(row.listingId);
       }
@@ -322,6 +335,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         id: row._id,
         state: 'failed',
         from,
+        fromTargetId: targetId,
         error: { code: outcome.code },
       });
       return 'failed';
@@ -339,6 +353,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       id: row._id,
       state,
       from,
+      fromTargetId: targetId,
       versionId: version.id,
     });
     return state;
@@ -486,10 +501,15 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       ? await service.update(caller, listingId, reviewed)
       : await service.install(caller, listingId, key, reviewed);
     if (!result.ok) {
-      /** A busy lock is temporary: the parent stays pending and the repair sweep retries it. */
-      return {
-        state: result.error.code === ListingErrorCodes.INSTALL_CONFLICT ? 'pending' : 'unavailable',
-      };
+      /** The user reviewed another version: the parent fails with it, so they review again. */
+      if (result.error.code === ListingErrorCodes.VERSION_CHANGED) {
+        return { state: 'changed' };
+      }
+      /** A temporary failure (a busy lock, a server not reachable): the parent stays pending for repair. */
+      return { state: RETRYABLE.has(result.error.code) ? 'pending' : 'unavailable' };
+    }
+    if (result.value.state === 'failed' && RETRYABLE.has(result.value.error?.code ?? '')) {
+      return { state: 'pending' };
     }
     /** The returned install is what counts, not the row read before the call. */
     if (result.value.version !== undefined && result.value.version < minVersion) {
@@ -614,6 +634,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         }
         if (reviewed !== undefined && reviewed !== latest.value.version._id.toString()) {
           return fail(ListingErrorCodes.VERSION_CHANGED);
+        }
+        /** The version read can outlast the lease: a worker that lost it writes no row. */
+        if (!held()) {
+          return fail(ListingErrorCodes.INSTALL_CONFLICT);
         }
         /** The row is read or created under the lock, so no other install of it is mid-flight. */
         const row = await db.beginInstall({
@@ -816,6 +840,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         if (!row) {
           return fail(ListingErrorCodes.NOT_FOUND);
         }
+        /** A request from a stale view names a copy a reinstall has since replaced: it must not remove the new one. */
+        if (options.targetId != null && options.targetId !== row.targetId.toString()) {
+          return fail(ListingErrorCodes.INSTALL_CONFLICT);
+        }
         if (!held()) {
           return fail(ListingErrorCodes.INSTALL_CONFLICT);
         }
@@ -877,7 +905,11 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           await db.markInstallsDirty(row.listingId);
         }
         await db.deleteInstall(row._id);
-        return { ok: true } as const;
+        let copy: UninstallCopy = 'none';
+        if (installer != null && !installer.sharedTarget) {
+          copy = removes ? 'deleted' : 'kept';
+        }
+        return { ok: true, copy } as const;
       };
       return locked(lockKey(caller, listingId), caller.config.install.lockMs, run, async () =>
         fail(ListingErrorCodes.INSTALL_CONFLICT),
