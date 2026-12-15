@@ -4039,6 +4039,9 @@ export function createConversationMethods(
         delete sanitized.lastResponseIsManual;
         delete sanitized.isMarkedUnread;
         delete sanitized.lastSeenAt;
+        /* Pinning is explicit sidebar curation: copied or imported rows start unpinned,
+           and upserts over an existing conversation preserve its pin state. */
+        delete sanitized.pinned;
         delete sanitized.codeApprovalMode;
         delete sanitized.codeApprovalModeChangedAt;
         delete sanitized.initial_agent_id;
