@@ -169,6 +169,11 @@
       }
 
       function endView(reason) {
+        if (!innerFrame) return;
+        const frame = innerFrame;
+        innerFrame = null;
+        attestNonce = null;
+        frame.remove();
         clearTimeout(loadTimer);
         loadProof = null;
         attestedAt = 0;
@@ -187,14 +192,6 @@
         if (readyInterval) {
           clearInterval(readyInterval);
           readyInterval = null;
-        }
-      }
-
-      function releaseInnerFrame() {
-        endView();
-        if (innerFrame) {
-          innerFrame.remove();
-          innerFrame = null;
         }
       }
 
@@ -263,7 +260,7 @@
         // Navigation can change the event source before a queued pagehide is delivered.
         if (msg.method === DETACH_METHOD && attested) {
           attestNonce = null;
-          releaseInnerFrame();
+          endView();
           return;
         }
         if (!frameUsable() || event.source !== innerFrame.contentWindow) {
@@ -280,9 +277,16 @@
         }
         if (viewPort) {
           if (pendingToParent.length >= MAX_PENDING_MESSAGES) {
-            attestNonce = null;
-            endView('overloaded');
-            return;
+            if (!Object.prototype.hasOwnProperty.call(msg, 'id')) return;
+            const notification = pendingToParent.findIndex(
+              (entry) => !Object.prototype.hasOwnProperty.call(entry, 'id'),
+            );
+            if (notification >= 0) {
+              pendingToParent.splice(notification, 1);
+            } else {
+              endView('overloaded');
+              return;
+            }
           }
           pendingToParent.push(msg);
           challenge();
