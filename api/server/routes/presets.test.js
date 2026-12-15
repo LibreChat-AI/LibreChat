@@ -32,6 +32,30 @@ const privatePattern = {
   customPatterns: [{ id: 'private', label: 'private value', regex: 'PRIVATE-[A-Z]+' }],
 };
 
+describe('POST /api/presets', () => {
+  it('returns the saved preset with status 201', async () => {
+    const input = { presetId: 'preset-1', title: 'My preset' };
+    const saved = { ...input, user: 'user-1' };
+    mockSavePreset.mockResolvedValueOnce(saved);
+
+    const response = await request(app).post('/api/presets').send(input).expect(201);
+
+    expect(response.body).toEqual(saved);
+    expect(mockSavePreset).toHaveBeenCalledWith('user-1', input);
+  });
+
+  it('returns a generic 500 response when the database write fails', async () => {
+    mockSavePreset.mockRejectedValueOnce(new Error('internal database diagnostic'));
+
+    const response = await request(app)
+      .post('/api/presets')
+      .send({ presetId: 'preset-1', title: 'My preset' })
+      .expect(500);
+
+    expect(response.text).toBe('There was an error when saving the preset');
+  });
+});
+
 describe('preset content filtering', () => {
   beforeEach(() => {
     mockAppConfig = {};
