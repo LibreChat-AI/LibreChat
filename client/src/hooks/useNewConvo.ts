@@ -317,7 +317,11 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
           if (!disableFocus) {
             requestChatFocus();
           }
-          navigate(path, queueState ? { state: queueState } : undefined);
+          if (queueState) {
+            navigate(path, { state: queueState });
+          } else {
+            navigate(path);
+          }
           return;
         }
 
