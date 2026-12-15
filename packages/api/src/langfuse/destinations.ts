@@ -86,6 +86,12 @@ export type LangfuseScoreDestinationOptions = {
    * from resolution without disturbing tenant or connection destinations.
    */
   centralTraceExportEnabled?: boolean;
+  /**
+   * The score is being deleted from where it was sent. `centralTraceExportEnabled` then decides
+   * alone, as the trace recorded it: a protected-trace mode set since sends nothing there, and
+   * keeping what was already sent would not serve it.
+   */
+  removal?: boolean;
 };
 
 let warnedAmbiguousOrigins = false;
@@ -367,6 +373,7 @@ export async function getScoreDestinations(
   {
     waitForCentralProjectId = true,
     centralTraceExportEnabled = true,
+    removal = false,
   }: LangfuseScoreDestinationOptions = {},
 ): Promise<LangfuseScoreDestination[]> {
   if (
@@ -378,7 +385,9 @@ export async function getScoreDestinations(
   }
 
   const headers = resolveLangfuseHeaders(appConfig?.langfuse?.headers);
-  centralTraceExportEnabled = allowsCentralTrace(appConfig, centralTraceExportEnabled);
+  if (!removal) {
+    centralTraceExportEnabled = allowsCentralTrace(appConfig, centralTraceExportEnabled);
+  }
 
   if (!usesLangfuseMultiTenantRouting()) {
     /** Mirrors `resolveLangfuseExportPlan`: without fanout there is no tenant
