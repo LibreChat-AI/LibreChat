@@ -93,7 +93,8 @@ export default function useMessageScrolling({
   /** Raised wherever a reader gesture lets go of the bottom, so a glide already in
    *  flight knows not to re-pin them when it lands. */
   const glideInterruptedRef = useRef(false);
-  const glideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** Stops waiting for the glide in flight to land, by its event and by its time. */
+  const retireGlideRef = useRef<() => void>();
   /** Seeded below zero rather than at 0 so the first event after mount is read as
    *  "no previous sample" instead of as a jump down from the top. Every
    *  programmatic move writes the position it left the thread at, so this stands
@@ -291,9 +292,7 @@ export default function useMessageScrolling({
 
     isGlidingRef.current = true;
     glideInterruptedRef.current = false;
-    if (glideTimerRef.current != null) {
-      clearTimeout(glideTimerRef.current);
-    }
+    retireGlideRef.current?.();
     const start = scrollEl.scrollTop;
     /** Content that shrank just before left the thread higher than it was last seen. Judged against
      *  that, the scroll event the browser still owes for it reads as the reader letting go. */
@@ -301,17 +300,13 @@ export default function useMessageScrolling({
     /** A jump made just before reports its own end after the glide has set off, from where the
      *  glide started. Taken for the landing, it would call the trip over on its first frame. */
     const arrive = () => {
-      if (scrollEl.scrollTop !== start) {
+      if (scrollEl.scrollTop !== start || glideInterruptedRef.current) {
         land();
       }
     };
     const land = () => {
       isGlidingRef.current = false;
-      scrollEl.removeEventListener('scrollend', arrive);
-      if (glideTimerRef.current != null) {
-        clearTimeout(glideTimerRef.current);
-        glideTimerRef.current = null;
-      }
+      retireGlideRef.current?.();
       /** Scrolling up during the glide is the reader taking over. Re-pinning them
        *  here would hand the thread straight back to the stream on the next resize,
        *  and the timeout fires for the whole glide window even once the animation
@@ -331,7 +326,12 @@ export default function useMessageScrolling({
       lastScrollTopRef.current = scrollEl.scrollTop;
     };
     scrollEl.addEventListener('scrollend', arrive);
-    glideTimerRef.current = setTimeout(land, glideTimeout);
+    const timer = setTimeout(land, glideTimeout);
+    retireGlideRef.current = () => {
+      clearTimeout(timer);
+      scrollEl.removeEventListener('scrollend', arrive);
+      retireGlideRef.current = undefined;
+    };
     scrollEl.scrollTo({ top: target, behavior: 'smooth' });
   }, []);
 
@@ -523,14 +523,7 @@ export default function useMessageScrolling({
     };
   }, [setAbortScroll]);
 
-  useEffect(
-    () => () => {
-      if (glideTimerRef.current != null) {
-        clearTimeout(glideTimerRef.current);
-      }
-    },
-    [],
-  );
+  useEffect(() => () => retireGlideRef.current?.(), []);
 
   useEffect(() => {
     if (!messagesTree || messagesTree.length === 0) {
