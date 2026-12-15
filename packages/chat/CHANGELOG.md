@@ -6,6 +6,7 @@
 - A message the server refused is reported beside the composer alone, no longer together with "Could not load this chat". A reply whose connection dropped and a refused Regenerate or Continue have messages of their own, and Retry asks for that reply again.
 - When the connection drops before a turn began, its text is kept until it is known whether the server ran it. If it did not, Retry puts the text back in the composer or the editor. A turn the reader stops before it runs gives its text back too, and `send` answers it with the new code `stopped`.
 - A reply made only of resources the host draws no longer offers a Copy that copies nothing.
+- A streaming reply shows a file, search result or `ui://` resource that arrives as an event named `attachment`, as a host's own server may send it. Until now it appeared only once the reply was saved. LibreChat's server sends the same data inside a `message` event, which was read before and still is.
 
 ## 0.1.0-next.7
 

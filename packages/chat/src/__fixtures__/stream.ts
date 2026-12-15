@@ -19,6 +19,10 @@ export class Stream extends EventTarget {
   write(...frames: object[]): void {
     this.emit('message', frames);
   }
+  /** Attachments as events of their own name, which is the other form the stream may carry. */
+  attach(...attachments: object[]): void {
+    this.emit('attachment', attachments);
+  }
   /** The server ends the turn with an error. */
   fail(data: object): void {
     this.emit('error', [data]);

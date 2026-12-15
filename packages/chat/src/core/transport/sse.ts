@@ -38,6 +38,15 @@ const emitFrame = (onEvent: EventCallback) => (e: MessageEvent) => {
   }
 };
 
+/** Parses one event named `attachment`, whose data is the attachment itself, not a frame. */
+const emitAttachment = (onEvent: EventCallback) => (e: MessageEvent) => {
+  try {
+    onEvent({ type: 'attachment', data: JSON.parse(e.data) });
+  } catch (error) {
+    console.error(error);
+  }
+};
+
 /**
  * Resolves to the refreshed token, `null` when the refresh failed, or `false` when it answered
  * with a two-factor setup credential and the page is leaving for setup. An access token that
@@ -176,13 +185,7 @@ export function createSSETransport({
       onEvent({ type: 'open' });
     });
 
-    sse.addEventListener('attachment', (e: MessageEvent) => {
-      try {
-        onEvent({ type: 'attachment', data: JSON.parse(e.data) });
-      } catch (error) {
-        console.error(error);
-      }
-    });
+    sse.addEventListener('attachment', emitAttachment(onEvent));
 
     sse.addEventListener('message', emitFrame(onEvent));
 
@@ -279,6 +282,8 @@ export function createSSETransport({
       failureSeen = false;
       dispatch({ type: 'open' });
     });
+
+    sse.addEventListener('attachment', emitAttachment(dispatch));
 
     sse.addEventListener('message', emitFrame(dispatch));
 
