@@ -21,25 +21,29 @@ interface Props {
   id: string;
   /** The listing's name, for the title. */
   name?: string;
+  /** The approved version shown when the dialog opens. */
+  versionId?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
 
 /** Reports a listing: one reason from the list and an optional note. */
-export default function ReportDialog({ id, name, open, onOpenChange }: Props) {
+export default function ReportDialog({ id, name, versionId, open, onOpenChange }: Props) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const field = useId();
   const [reason, setReason] = useState<ListingReportReason | ''>('');
   const [note, setNote] = useState('');
+  const [viewedVersionId, setViewedVersionId] = useState(versionId);
   const [wasOpen, setWasOpen] = useState(open);
   const report = useReportListingMutation();
-  /* A new report starts blank; the dialog keeps its draft through a failed send and its close. */
+  /* A new report starts blank and keeps the version shown when opened; a failed send keeps its draft. */
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
       setReason('');
       setNote('');
+      setViewedVersionId(versionId);
     }
   }
   const { reset } = report;
@@ -58,7 +62,12 @@ export default function ReportDialog({ id, name, open, onOpenChange }: Props) {
     }
     const sent = opening.current;
     report.mutate(
-      { id, reason, note: note.trim() || undefined },
+      {
+        id,
+        reason,
+        note: note.trim() || undefined,
+        ...(viewedVersionId ? { versionId: viewedVersionId } : {}),
+      },
       {
         onSuccess: () => {
           showToast({ message: localize('com_marketplace_report_sent'), status: 'success' });

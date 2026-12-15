@@ -139,13 +139,14 @@ export interface ModerationDb {
   restoreListing: (id: string) => Promise<ModerationResult>;
   setListingPromotion: (
     id: string,
-    promotion: { promoted: true; rank: number } | { promoted: false },
+    promotion: { promoted: true; rank: number; versionId?: string } | { promoted: false },
   ) => Promise<ModerationResult>;
   reportListing: (params: {
     listingId: string;
     reporterId: string;
     reason: string;
     note?: string;
+    versionId?: string;
   }) => Promise<ModerationResult<{ created: boolean }>>;
   takedownListing: (params: {
     listingId: string;

@@ -388,6 +388,79 @@ describe('approveListingVersion', () => {
       expect(retried.ok && retried.listing.state).toBe('published');
     });
   });
+
+  it('refuses baseline-bound approval on a promoted listing and leaves the version pending', async () => {
+    await inTenant('t-auto-promoted', async () => {
+      const card = { name: 'Promoted helper', summary: '', category: '', tags: [] };
+      const created = await listings.createListing({
+        kind: 'prompt',
+        slug: 'promoted-helper',
+        ownerId: OWNER,
+        source: { type: ResourceType.PROMPTGROUP, id: new Types.ObjectId() },
+        card,
+      });
+      if (!created.ok) {
+        throw new Error('listing not created');
+      }
+      const listingId = created.listing._id;
+      const cut = (label: string) =>
+        listings.createListingVersion({
+          listingId,
+          kind: 'prompt',
+          payload: { name: label },
+          payloadHash: label,
+          requires: [],
+          capabilities: [],
+          card,
+          scan: { blocked: false, warnings: [], scannerVersion: 1 },
+        });
+      const v1 = await cut('v1');
+      expect((await listings.approveListingVersion({ listingId, versionId: v1._id })).ok).toBe(
+        true,
+      );
+
+      const v2 = await cut('v2');
+      /** Simulate promotion landing after the initial check, right before the listing write. */
+      const originalUpdate = Listing.updateOne.bind(Listing);
+      const spy = jest
+        .spyOn(Listing, 'updateOne')
+        .mockImplementationOnce(((...args: unknown[]) =>
+          originalUpdate({ _id: listingId }, { $set: { promoted: true } }).then(() =>
+            (originalUpdate as (...params: unknown[]) => Promise<unknown>)(...args),
+          )) as never);
+      try {
+        expect(
+          await listings.approveListingVersion({
+            listingId,
+            versionId: v2._id,
+            baseline: v1._id,
+          }),
+        ).toEqual({ ok: false, code: 'baseline_changed' });
+      } finally {
+        spy.mockRestore();
+      }
+      const storedVersion = await mongoose.models.ListingVersion.findById(v2._id).lean<{
+        review: { state: string };
+      }>();
+      const storedListing = await Listing.findById(listingId).lean();
+      expect(storedVersion?.review.state).toBe('pending');
+      expect(storedListing?.latestVersionId?.toString()).toBe(v1._id.toString());
+
+      /** Retrying baseline-bound approval while already promoted also refuses cleanly. */
+      expect(
+        await listings.approveListingVersion({
+          listingId,
+          versionId: v2._id,
+          baseline: v1._id,
+        }),
+      ).toEqual({ ok: false, code: 'baseline_changed' });
+
+      /** Manual moderator approval (without a baseline) still lands on a promoted listing. */
+      expect((await listings.approveListingVersion({ listingId, versionId: v2._id })).ok).toBe(
+        true,
+      );
+    });
+  });
 });
 
 describe('setListingVersionTools', () => {
@@ -444,13 +517,27 @@ describe('account erasure', () => {
       const published = await make('published');
       await make('draft');
       await make('unlisted');
+      const takenDown = await Listing.create({
+        kind: 'prompt',
+        slug: `erase-removed-${new Types.ObjectId().toString()}`,
+        ownerId: owner,
+        state: 'removed',
+        removedReason: 'policy',
+        card: { name: 'Already removed', summary: '', category: '', tags: [] },
+      });
       expect(await listings.countOwnerListings(owner)).toBe(1);
 
-      expect(await listings.eraseOwnerListings(owner)).toBe(3);
+      expect(await listings.eraseOwnerListings(owner)).toBe(4);
       expect(await listings.countOwnerListings(owner)).toBe(0);
       expect(await Listing.findById(published._id).lean()).toMatchObject({
         state: 'removed',
         removedReason: 'account_erased',
+        erased: true,
+      });
+      expect(await Listing.findById(takenDown._id).lean()).toMatchObject({
+        state: 'removed',
+        removedReason: 'policy',
+        erased: true,
       });
     });
   });

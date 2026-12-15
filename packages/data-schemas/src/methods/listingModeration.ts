@@ -8,7 +8,7 @@ import type {
   IListingReportDocument,
   IListingVersionDocument,
 } from '~/types/marketplace';
-import { LANDING_GRACE_MS, SETTLE_ATTEMPTS } from './listing';
+import { LANDING_GRACE_MS, SETTLE_ATTEMPTS, syncReportCount } from './listing';
 import logger from '~/config/winston';
 
 export type Id = string | Types.ObjectId;
@@ -189,13 +189,14 @@ export interface ListingModerationMethods {
   restoreListing(id: Id): Promise<ModerationResult>;
   setListingPromotion(
     id: Id,
-    promotion: { promoted: true; rank: number } | { promoted: false },
+    promotion: { promoted: true; rank: number; versionId?: Id } | { promoted: false },
   ): Promise<ModerationResult>;
   reportListing(params: {
     listingId: Id;
     reporterId: Id;
     reason: string;
     note?: string;
+    versionId?: Id;
   }): Promise<ModerationResult<{ created: boolean }>>;
   hideListing(id: Id, reason?: string): Promise<boolean>;
   takedownListing(params: {
@@ -761,12 +762,12 @@ export function createListingModerationMethods(
     const from = listed ? 'unlisted' : 'published';
     const to = listed ? 'published' : 'unlisted';
     const by = actor ? toId(actor.userId) : null;
-    /** Relisting publishes, so it needs an approved version; an unlisted draft stays unlisted. */
+    /** Relisting publishes, so it needs an approved version; erased listings and unlisted drafts stay off browse. */
     const result = await Listing().updateOne(
       {
         _id: listingId,
         state: from,
-        ...(listed && { latestVersionId: { $exists: true } }),
+        ...(listed && { latestVersionId: { $exists: true }, erased: { $ne: true } }),
         ...(listed && actor?.moderator === false && { unlistedByModerator: { $ne: true } }),
       },
       listed
@@ -782,12 +783,16 @@ export function createListingModerationMethods(
       return { ok: true, value: undefined };
     }
     const current = await Listing()
-      .findById(listingId, { state: 1, unlistedByModerator: 1 })
+      .findById(listingId, { state: 1, unlistedByModerator: 1, erased: 1 })
       .lean<IListingDocument>();
     if (!current) {
       return { ok: false, code: 'not_found' };
     }
-    const locked = listed && current.state === 'unlisted' && current.unlistedByModerator === true;
+    const locked =
+      listed &&
+      current.state === 'unlisted' &&
+      current.erased !== true &&
+      current.unlistedByModerator === true;
     return {
       ok: false,
       code: locked && actor?.moderator === false ? 'forbidden' : 'invalid_state',
@@ -795,24 +800,27 @@ export function createListingModerationMethods(
   }
 
   /**
-   * Resolves a listing's open reports and resets its count, so a dismissed report neither stays
-   * in the reported list nor counts toward the next ones.
+   * Resolves open reports last updated before the request started and reconciles the count, so a
+   * report arriving mid-dismissal stays open and visible in the queue.
    */
   async function dismissListingReports(id: Id): Promise<ModerationResult> {
+    const started = new Date();
     const listingId = toId(id);
     if (!listingId || !(await Listing().exists({ _id: listingId }))) {
       return { ok: false, code: 'not_found' };
     }
-    await Report().updateMany({ listingId, state: 'open' }, { $set: { state: 'resolved' } });
-    const open = await Report().countDocuments({ listingId, state: 'open' }).read('primary');
-    await Listing().updateOne({ _id: listingId }, { $set: { 'stats.reports': open } });
+    await Report().updateMany(
+      { listingId, state: 'open', updatedAt: { $lte: started } },
+      { $set: { state: 'resolved' } },
+    );
+    await syncReportCount(mongoose, listingId);
     return { ok: true, value: undefined };
   }
 
   /**
-   * Undoes a takedown: copies and installs the takedown disabled are enabled again, the finished
-   * takedown job is cleared, and the listing returns as `unlisted` for its owner to relist. A
-   * takedown still running, or an MCP server listing (its server was removed), is refused.
+   * Undoes a takedown: claims the finished takedown jobs first, then re-enables disabled copies
+   * and installs and returns the listing as `unlisted`. Refuses erased listings, MCP listings, and
+   * any listing whose takedown job is still active or changed since it was read.
    */
   async function restoreListing(id: Id): Promise<ModerationResult> {
     const listingId = toId(id);
@@ -820,23 +828,44 @@ export function createListingModerationMethods(
       return { ok: false, code: 'not_found' };
     }
     const listing = await Listing()
-      .findById(listingId, { state: 1, kind: 1 })
+      .findById(listingId, { state: 1, kind: 1, erased: 1 })
       .read('primary')
       .lean<IListingDocument>();
     if (!listing) {
       return { ok: false, code: 'not_found' };
     }
-    if (listing.state !== 'removed' || listing.kind === 'mcpServer') {
+    if (listing.state !== 'removed' || listing.kind === 'mcpServer' || listing.erased === true) {
       return { ok: false, code: 'invalid_state' };
     }
     const jobs = await Job()
-      .find({ listingId, type: 'takedown' }, { _id: 1, state: 1 })
+      .find({ listingId, type: 'takedown' }, { _id: 1, state: 1, updatedAt: 1 })
       .read('primary')
-      .lean<Array<{ _id: Types.ObjectId; state: string }>>();
+      .lean<Array<{ _id: Types.ObjectId; state: string; updatedAt?: Date }>>();
     if (jobs.some((job) => job.state !== 'done')) {
       return { ok: false, code: 'invalid_state' };
     }
-    /** Idempotent writes first: a failure leaves the listing removed and the restore retryable. */
+    /**
+     * Claim the exact finished jobs before touching copies or installs: matching `updatedAt`
+     * ensures a requeued takedown that finished again under the same job id is never mistaken for
+     * the old one. A crash after this claim leaves a removed listing with no jobs, which a retried
+     * restore finishes.
+     */
+    if (jobs.length > 0) {
+      const cleared = await Job().deleteMany({
+        listingId,
+        type: 'takedown',
+        $or: jobs.map((job) => ({
+          _id: job._id,
+          state: 'done',
+          ...(job.updatedAt !== undefined
+            ? { updatedAt: job.updatedAt }
+            : { updatedAt: { $exists: false } }),
+        })),
+      });
+      if (cleared.deletedCount < jobs.length) {
+        return { ok: false, code: 'invalid_state' };
+      }
+    }
     for (const name of ['PromptGroup', 'Skill', 'Agent']) {
       await (mongoose.models[name] as Model<CopyDocument> | undefined)?.updateMany(
         { 'marketplace.listingId': listingId, 'marketplace.disabled': true },
@@ -845,19 +874,11 @@ export function createListingModerationMethods(
       );
     }
     await Install().updateMany({ listingId, state: 'disabled' }, { $set: { state: 'active' } });
-    /**
-     * Only the finished jobs validated above are cleared, and only while still finished: a takedown
-     * another moderator queued since keeps its job, and the listing stays removed for it to run.
-     */
-    const cleared = await Job().deleteMany({
-      _id: { $in: jobs.map((job) => job._id) },
-      state: 'done',
-    });
-    if (cleared.deletedCount < jobs.length) {
+    if (await Job().exists({ listingId, type: 'takedown' }).read('primary')) {
       return { ok: false, code: 'invalid_state' };
     }
     const result = await Listing().updateOne(
-      { _id: listingId, state: 'removed' },
+      { _id: listingId, state: 'removed', erased: { $ne: true } },
       {
         $set: { state: 'unlisted', unlistedByModerator: true },
         $unset: { removedAt: '', removedReason: '', unlistedBy: '' },
@@ -871,15 +892,29 @@ export function createListingModerationMethods(
   /** Promotes a published tenant-visible listing (the only kind the rail shows) to the rail at `rank` (lower first), or takes it off. */
   async function setListingPromotion(
     id: Id,
-    promotion: { promoted: true; rank: number } | { promoted: false },
+    promotion: { promoted: true; rank: number; versionId?: Id } | { promoted: false },
   ): Promise<ModerationResult> {
     const listingId = toId(id);
     if (!listingId) {
       return { ok: false, code: 'not_found' };
     }
+    let versionId: Types.ObjectId | undefined;
+    if (promotion.promoted && promotion.versionId !== undefined) {
+      const parsed = toId(promotion.versionId);
+      if (!parsed) {
+        const exists = await Listing().exists({ _id: listingId });
+        return { ok: false, code: exists ? 'invalid_state' : 'not_found' };
+      }
+      versionId = parsed;
+    }
     const result = promotion.promoted
       ? await Listing().updateOne(
-          { _id: listingId, state: 'published', visibility: 'tenant' },
+          {
+            _id: listingId,
+            state: 'published',
+            visibility: 'tenant',
+            ...(versionId ? { latestVersionId: versionId } : {}),
+          },
           { $set: { promoted: true, promotedRank: promotion.rank } },
         )
       : await Listing().updateOne(
@@ -902,6 +937,7 @@ export function createListingModerationMethods(
     reporterId: Id;
     reason: string;
     note?: string;
+    versionId?: Id;
   }): Promise<ModerationResult<{ created: boolean }>> {
     const listingId = toId(params.listingId);
     const reporterId = toId(params.reporterId);
@@ -917,30 +953,36 @@ export function createListingModerationMethods(
     if (!listing) {
       return { ok: false, code: 'not_found' };
     }
+    let versionId = listing.latestVersionId;
+    if (params.versionId !== undefined) {
+      const requested = toId(params.versionId);
+      if (!requested) {
+        return { ok: false, code: 'invalid_state' };
+      }
+      const valid = await Version()
+        .exists({ _id: requested, listingId, 'review.state': 'approved' })
+        .read('primary');
+      if (!valid) {
+        return { ok: false, code: 'invalid_state' };
+      }
+      versionId = requested;
+    }
     const result = await Report().updateOne(
       { listingId, reporterId },
       {
-        /** A repeat report is about the version the user sees now. */
+        /** Binds the report to the viewed version when provided, or the listing's current head. */
         $set: {
           reason: params.reason,
           note: params.note ?? '',
           state: 'open',
-          ...(listing.latestVersionId ? { versionId: listing.latestVersionId } : {}),
+          ...(versionId ? { versionId } : {}),
         },
         $setOnInsert: { listingId, reporterId },
       },
       { upsert: true },
     );
     const created = result.upsertedCount > 0;
-    /**
-     * Recounted from the reports rather than incremented, on every report including repeats: a
-     * count lost between the two writes is repaired by the next report, and the count is the
-     * number of distinct reporters.
-     */
-    /** From the primary: a lagging secondary could miss the report just written. */
-    const reports = await Report().countDocuments({ listingId, state: 'open' }).read('primary');
-    /** `$max`: a slower recount from a concurrent report never lowers a newer, higher one. */
-    await Listing().updateOne({ _id: listingId }, { $max: { 'stats.reports': reports } });
+    await syncReportCount(mongoose, listingId);
     return { ok: true, value: { created } };
   }
 

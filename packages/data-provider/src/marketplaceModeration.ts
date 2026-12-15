@@ -33,14 +33,23 @@ export type ListingReportReason = (typeof LISTING_REPORT_REASONS)[number];
 
 const notes = z.string().trim().max(4000);
 
+const versionId = z.string().trim().min(1).max(64);
+
 export const approveVersionRequestSchema = z.object({ notes: notes.optional() }).strict();
 /** A rejection always says why, so the author can act on it. */
 export const rejectVersionRequestSchema = z.object({ notes: notes.min(1) }).strict();
 export const promoteListingRequestSchema = z
-  .object({ rank: z.number().int().min(0).max(1000).optional() })
+  .object({
+    rank: z.number().int().min(0).max(1000).optional(),
+    versionId: versionId.optional(),
+  })
   .strict();
 export const reportListingRequestSchema = z
-  .object({ reason: z.enum(LISTING_REPORT_REASONS), note: z.string().trim().max(2000).optional() })
+  .object({
+    reason: z.enum(LISTING_REPORT_REASONS),
+    note: z.string().trim().max(2000).optional(),
+    versionId: versionId.optional(),
+  })
   .strict();
 export const takedownListingRequestSchema = z
   .object({
