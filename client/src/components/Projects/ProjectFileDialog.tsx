@@ -17,6 +17,7 @@ import type { TChatProjectFile } from 'librechat-data-provider';
 import type { RefObject } from 'react';
 import { getDisplayType } from '~/components/Chat/Messages/Content/FilePreviewDialog';
 import { formatProjectAddedDate } from './format';
+import { restoreDialogFocus } from './focus';
 import { formatFileSize } from '~/utils';
 import { useLocalize } from '~/hooks';
 
@@ -27,6 +28,7 @@ type ProjectFileDialogProps = {
   onRemove: (fileId: string) => Promise<boolean>;
   isRemoving: boolean;
   triggerRef?: RefObject<HTMLElement | null>;
+  fallbackTriggerRef?: RefObject<HTMLElement | null>;
 };
 
 /** File details dialog for an attached project file, with a nested remove confirmation. */
@@ -37,6 +39,7 @@ export default function ProjectFileDialog({
   onRemove,
   isRemoving,
   triggerRef,
+  fallbackTriggerRef,
 }: ProjectFileDialogProps) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
@@ -123,6 +126,9 @@ export default function ProjectFileDialog({
       <OGDialogContent
         showCloseButton={true}
         className="w-11/12 max-w-md"
+        onCloseAutoFocus={(event) =>
+          restoreDialogFocus(event, { deleted: false, triggerRef, fallbackTriggerRef })
+        }
         onEscapeKeyDown={(event) => {
           if (isRemoving || isConfirmOpen) {
             event.preventDefault();

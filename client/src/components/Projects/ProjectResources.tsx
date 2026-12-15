@@ -158,6 +158,7 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
   const { showToast } = useToastContext();
   const inputRef = useRef<HTMLInputElement>(null);
   const pickerMenuRef = useRef<HTMLButtonElement>(null);
+  const addButtonRef = useRef<HTMLButtonElement>(null);
   const fileTriggerRef = useRef<HTMLButtonElement | null>(null);
   const fileMenuId = useId();
   const [isFileMenuOpen, setIsFileMenuOpen] = useState(false);
@@ -486,6 +487,7 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
             setIsOpen={setIsFileMenuOpen}
             trigger={
               <Ariakit.MenuButton
+                ref={addButtonRef}
                 disabled={!hasFileCapacity || uploadFile.isLoading || addFile.isLoading}
                 className="aria-expanded:bg-surface-hover"
                 render={<Button type="button" variant="outline" size="sm" />}
@@ -683,6 +685,7 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
         onRemove={remove}
         isRemoving={removeFile.isLoading}
         triggerRef={fileTriggerRef}
+        fallbackTriggerRef={addButtonRef}
       />
 
       <OGDialog
