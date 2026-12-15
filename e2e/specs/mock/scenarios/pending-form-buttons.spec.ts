@@ -168,7 +168,7 @@ test.describe('pending form and confirmation button geometry', () => {
 
     await page.getByRole('button', { name: 'Project settings', exact: true }).click();
     const settingsDialog = page.getByRole('dialog', { name: 'Project settings' });
-    await settingsDialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await settingsDialog.getByRole('button', { name: 'Delete project', exact: true }).click();
 
     const dialog = page.getByRole('alertdialog');
     await assertStablePendingConfirmation({

@@ -99,7 +99,7 @@ test.describe('project dialogs', () => {
     await expect(name).toBeFocused();
     await expect(name).toHaveValue(project.name);
 
-    await dialog.getByRole('button', { name: 'Delete', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Delete project', exact: true }).click();
     const confirm = page.getByRole('alertdialog');
     await expect(confirm).toBeVisible();
     await expect(confirm).toContainText(`Delete "${project.name}"?`);
