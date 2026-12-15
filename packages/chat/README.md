@@ -405,8 +405,8 @@ const slots = { renderResource };
 - The slot is a function called while rendering, not a component. Return an element, like `Chart`
   above, for anything that holds state. It is not called again as later text streams in.
 - The element stands in a block that takes the column's width, or in a carousel card as tall as it is.
-  It has none of the reply's paragraph or link styles. A plain `table`, heading or list in it starts
-  from the reply's look, as in a tool body, until the host's own CSS styles it.
+  It inherits the reply's font and color, and none of the reply's rules for tables, headings, lists
+  or links.
 - Copying a reply leaves its markers out. A marker inside code is text, on screen and in a copy.
 
 `ContentParts` finds another message's resource through `ConversationFilesProvider`, which
