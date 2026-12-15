@@ -201,10 +201,6 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     const target = { targetId, userId: base.user.id, listingId: row.listingId.toString() };
     const present = await installer.exists(target);
     if (present && row.state !== 'pending') {
-      /** An earlier attempt may have stopped between the row turning active and the count moving. */
-      if (counted(row.state)) {
-        await db.recountListingInstalls(row.listingId);
-      }
       return row.state;
     }
     let current = row.state;
@@ -218,6 +214,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         return current;
       }
       const fresh = new Types.ObjectId().toString();
+      /** The count is marked before the row leaves the counted states; the repair sweep settles it. */
+      if (counted(current)) {
+        await db.markInstallsDirty(row.listingId);
+      }
       const moved = await db.setInstallState({
         id: row._id,
         state: 'pending',
@@ -232,9 +232,6 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       /** A successor that already rebuilt or finished this row owns it now: report its state. */
       if (!moved) {
         return (await db.getInstall(row.userId, row.listingId))?.state ?? current;
-      }
-      if (counted(current)) {
-        await db.recountListingInstalls(row.listingId);
       }
       current = 'pending';
       targetId = fresh;
@@ -314,15 +311,15 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           return current;
         }
       }
-      const prev = await db.setInstallState({
+      if (counted(current)) {
+        await db.markInstallsDirty(row.listingId);
+      }
+      await db.setInstallState({
         id: row._id,
         state: 'failed',
         from,
         error: { code: outcome.code },
       });
-      if (prev && counted(prev.state)) {
-        await db.recountListingInstalls(row.listingId);
-      }
       return 'failed';
     }
     /** The row is settled only while this worker still holds the lease; its successor settles it otherwise. */
@@ -330,15 +327,16 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       return current;
     }
     const state = outcome.needsAuth ? 'needs_auth' : 'active';
-    const prev = await db.setInstallState({
+    /** Marked before the row enters the counted states, so a stop after the write still settles the count. */
+    if (!counted(current)) {
+      await db.markInstallsDirty(row.listingId);
+    }
+    await db.setInstallState({
       id: row._id,
       state,
       from,
       versionId: version.id,
     });
-    if (prev) {
-      await db.recountListingInstalls(row.listingId);
-    }
     return state;
   }
 
@@ -800,8 +798,6 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       const run = async (held: () => boolean) => {
         const row = await db.getInstall(caller.user.id, listingId);
         if (!row) {
-          /** An earlier uninstall may have deleted the row and died before the recount: a retry corrects the count. */
-          await db.recountListingInstalls(listingId);
           return fail(ListingErrorCodes.NOT_FOUND);
         }
         if (!held()) {
@@ -857,17 +853,14 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
             await installer.remove(target);
           }
         }
-        /**
-         * The row goes before the recount, so a failed recount fails the request with the count
-         * stale; a retry finds no row, recounts anyway, and any install or uninstall of the
-         * listing recounts it too.
-         */
         if (!held()) {
           return fail(ListingErrorCodes.INSTALL_CONFLICT);
         }
-        if (await db.deleteInstall(row._id)) {
-          await db.recountListingInstalls(row.listingId);
+        /** Marked before the row goes, so a stop in between still leaves the recount to the repair sweep. */
+        if (counted(row.state)) {
+          await db.markInstallsDirty(row.listingId);
         }
+        await db.deleteInstall(row._id);
         return { ok: true } as const;
       };
       return locked(lockKey(caller, listingId), caller.config.install.lockMs, run, async () =>

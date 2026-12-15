@@ -44,6 +44,8 @@ export interface InstallRepairDeps {
   intervalMs?: number;
   /** Exhausted rows handled per sweep; the rest wait for the next one. */
   exhaustedBatch?: number;
+  /** Listings whose install count is recounted per sweep. */
+  recountBatch?: number;
 }
 
 export interface InstallRepair {
@@ -66,6 +68,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
   const staleMs = deps.staleMs ?? defaults.staleMs;
   const maxAttempts = deps.maxAttempts ?? defaults.maxAttempts;
   const exhaustedBatch = deps.exhaustedBatch ?? defaults.exhaustedBatch;
+  const recountBatch = deps.recountBatch ?? defaults.recountBatch;
   let timer: NodeJS.Timeout | undefined;
   let running = false;
 
@@ -208,6 +211,10 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
 
   async function runOnce(): Promise<number> {
     let handled = 0;
+    /** Install counts marked by request-path transitions are settled here, a bounded page per sweep. */
+    await runAsSystem(() => deps.db.recountDirtyInstalls(recountBatch)).catch((error) =>
+      logger.warn('[marketplace] install recount failed', getSafeErrorMetadata(error)),
+    );
     const exhausted = await runAsSystem(() =>
       deps.db.listExhaustedInstalls({
         before: new Date(Date.now() - staleMs),
@@ -300,10 +307,17 @@ export function startInstallRepair(
   if (!isMarketplaceEnabled(config)) {
     return null;
   }
-  const { staleMs, maxAttempts, intervalMs, exhaustedBatch } = getMarketplaceConfig(
+  const { staleMs, maxAttempts, intervalMs, exhaustedBatch, recountBatch } = getMarketplaceConfig(
     config?.marketplace,
   ).installRepair;
-  const repair = createInstallRepair({ staleMs, maxAttempts, intervalMs, exhaustedBatch, ...deps });
+  const repair = createInstallRepair({
+    staleMs,
+    maxAttempts,
+    intervalMs,
+    exhaustedBatch,
+    recountBatch,
+    ...deps,
+  });
   repair.start();
   return repair;
 }
