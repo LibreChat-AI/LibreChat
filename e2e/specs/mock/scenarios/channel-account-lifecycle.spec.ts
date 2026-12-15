@@ -116,6 +116,9 @@ for (const mode of ['light', 'dark'] as const) {
       await page.screenshot({ path: `${process.env.E2E_CHANNEL_VISUAL_PREFIX}-link-${mode}.png` });
     }
     state = 'unavailable';
+    await page.route('**/api/channels/workspaces', (route) =>
+      route.fulfill({ json: { configured: false, workspaces: [] } }),
+    );
     await page.goto(appURL(baseURL, 'c/new'));
     await openSidebar(page);
     await page.getByTestId('nav-user').filter({ visible: true }).first().click();
@@ -128,6 +131,7 @@ for (const mode of ['light', 'dark'] as const) {
     const manage = page.getByRole('dialog', { name: 'Slack connections' });
     const row = manage.getByRole('listitem');
     await expect(row).toContainText('Unavailable');
+    await expect(manage.getByRole('button', { name: 'Link account' })).toHaveCount(0);
     if (process.env.E2E_CHANNEL_VISUAL_PREFIX) {
       await page.screenshot({
         path: `${process.env.E2E_CHANNEL_VISUAL_PREFIX}-settings-${mode}.png`,
