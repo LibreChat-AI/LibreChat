@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.4
 
 - `ChatPanel` replies now offer LibreChat's Continue when the last reply ended early, such as at the model's output limit. It replays the reply's prompt as a continuation and stores the answer as a branch beside the one that was cut off. It is on by default; `messageActions={{ continue: false }}` turns it off.
 - `ChatTranscript` hands its children an optional `continue(messageId)` beside `regenerate`, for hosts that draw their own rows.
