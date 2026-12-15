@@ -2383,7 +2383,7 @@ describe('Azure deployment alias', () => {
 
   it.each([
     'https://user-instance.openai.azure.com/summary-path',
-    'https://${INSTANCE_NAME}.openai.azure.com/summary-path',
+    'https://${INSTANCE_NAME}.openai.azure.com/summary-path/${INSTANCE_NAME}',
   ])('retains Azure summary DNS and redirect protection for %s', async (baseURL) => {
     const model = 'gpt-4.1';
     const { llmConfig, configOptions } = getOpenAIConfig(
@@ -2418,6 +2418,8 @@ describe('Azure deployment alias', () => {
     expect(summary?.parameters?.configuration).toMatchObject({
       fetchOptions: expect.objectContaining({ redirect: 'error' }),
     });
+    const { requests } = await compactSummary(agents);
+    expect(requests[0].url.href).not.toMatch(/INSTANCE_NAME|DEPLOYMENT_NAME/);
   });
 
   it.each([

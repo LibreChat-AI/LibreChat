@@ -207,7 +207,7 @@ import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
-import { isUserProvided } from '~/utils/common';
+import { isEnabled, isUserProvided } from '~/utils/common';
 
 /** Expected shape of JSON tool search results */
 interface ToolSearchJsonResult {
@@ -1223,11 +1223,17 @@ function resolveAzureSummarization(
     URL.canParse(sourceURL) &&
     URL.canParse(resolvedTransportURL) &&
     new URL(sourceURL).origin === new URL(resolvedTransportURL).origin;
+  const allowUserInstance = sourceIsGuarded || sourceUsesUserCredentials;
+  const modelSelectsDeployment = isEnabled(process.env.AZURE_USE_MODEL_AS_DEPLOYMENT_NAME);
+  const originTemplate = overrides.baseURL
+    ?.replaceAll('${INSTANCE_NAME}', allowUserInstance ? '${INSTANCE_NAME}' : 'configured-instance')
+    .replaceAll(
+      '${DEPLOYMENT_NAME}',
+      modelSelectsDeployment ? '${DEPLOYMENT_NAME}' : 'configured-deployment',
+    );
   const userSelectedOrigin =
     (sourceIsGuarded && (overrides.baseURL == null || sameOrigin === true)) ||
-    ((sourceIsGuarded || sourceUsesUserCredentials) &&
-      overrides.baseURL != null &&
-      !hasFixedAzureOrigin(overrides.baseURL));
+    (originTemplate != null && !hasFixedAzureOrigin(originTemplate));
   const resolvedHeaders = sourceOptions
     ? (sourceOptions.configuration?.defaultHeaders as Record<string, string> | undefined)
     : resolveModelHeaders({
