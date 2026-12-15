@@ -2,9 +2,9 @@ import os from 'node:os';
 import path from 'node:path';
 import mongoose from 'mongoose';
 import { Readable } from 'node:stream';
-import { FileSources } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { promises as fs, createReadStream } from 'node:fs';
+import { FileSources, exhibitsConfigSchema } from 'librechat-data-provider';
 import {
   logger,
   AppService,
@@ -147,7 +147,7 @@ describe('artifact store', () => {
       userId,
     });
     expect(blob.content).toBeUndefined();
-    expect(blob.storage && (await store.read({ storage: blob.storage }))).toBe(LARGE);
+    expect(blob.storage && (await store.read({ storage: blob.storage })).toString()).toBe(LARGE);
   });
 
   it('does not publish when the provider wrote somewhere else', async () => {
@@ -167,7 +167,7 @@ describe('artifact store', () => {
     const { storage } = await firebase.createReserver({ config, userId })('exhibit-1');
     expect(getFileURL).not.toHaveBeenCalled();
 
-    expect(await firebase.read({ storage })).toBe('stored');
+    expect((await firebase.read({ storage })).toString()).toBe('stored');
     expect(getFileURL).toHaveBeenCalledWith(
       expect.objectContaining({ basePath: `uploads/${userId}`, fileName: 'exhibit-1' }),
     );
@@ -218,7 +218,7 @@ describe('artifact sweep', () => {
 
     const { storage } = await blobOf(kept);
     expect(await stored()).toHaveLength(1);
-    expect(storage && (await store.read({ storage }))).toBe(LARGE);
+    expect(storage && (await store.read({ storage })).toString()).toBe(LARGE);
     expect(await Artifact.find().distinct('artifactId')).toEqual([kept.artifact.artifactId]);
     expect(await ArtifactBlob.countDocuments()).toBe(1);
     expect(errors).not.toHaveBeenCalled();
@@ -279,7 +279,11 @@ describe('artifact sweep', () => {
         getRegion: () => undefined,
         logger: { error: errors },
         loadConfig: async () => undefined,
-      })({ exhibits: { sweep: { intervalMs: 60_000, batchSize: 2, concurrency: 5 } } }),
+      })({
+        exhibits: exhibitsConfigSchema.parse({
+          sweep: { intervalMs: 60_000, batchSize: 2, concurrency: 5 },
+        }),
+      }),
     );
     servers.forEach(({ stop }) => stop());
     await Promise.all(servers.map(({ runOnce }) => runOnce()));
@@ -308,7 +312,11 @@ describe('artifact sweep', () => {
       getRegion: () => undefined,
       logger: { error: errors },
       loadConfig: async () => undefined,
-    })({ exhibits: { sweep: { intervalMs: 60_000, batchSize: 100, concurrency: 2 } } });
+    })({
+      exhibits: exhibitsConfigSchema.parse({
+        sweep: { intervalMs: 60_000, batchSize: 100, concurrency: 2 },
+      }),
+    });
     stop();
     await runOnce();
     if (erase) {

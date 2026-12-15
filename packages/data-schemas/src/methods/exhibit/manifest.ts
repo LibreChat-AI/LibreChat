@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type {
   ArtifactInputFailure,
   ArtifactFileInput,
+  ArtifactContent,
   IArtifactVersion,
   ArtifactLimits,
   ArtifactResult,
@@ -19,7 +20,7 @@ const PATH_MAX_LENGTH = 500;
 /** Text up to this size is stored in the database. It decides where content lives, nothing visible. */
 export const INLINE_CONTENT_MAX_BYTES: number = 64 * 1024;
 
-export type AddedFile = Omit<IArtifactFile, 'blobId'> & { content: string };
+export type AddedFile = Omit<IArtifactFile, 'blobId'> & { content: ArtifactContent };
 
 export interface Manifest {
   /** Files carried over unchanged from the source version. */
@@ -137,7 +138,7 @@ export function buildManifest(params: {
     if (keys.has(key)) {
       return fail('duplicate_path', file.path);
     }
-    const size = Buffer.byteLength(file.content, 'utf8');
+    const size = Buffer.byteLength(file.content);
     if (size > limits.fileSize) {
       return fail('file_too_large', file.path);
     }
@@ -148,7 +149,7 @@ export function buildManifest(params: {
       path: file.path,
       content: file.content,
       size,
-      sha256: createHash('sha256').update(file.content, 'utf8').digest('hex'),
+      sha256: createHash('sha256').update(file.content).digest('hex'),
     });
   }
 

@@ -65,6 +65,11 @@ function decodeCursor(cursor: string): { updatedAt: Date; id: string } | null {
   return { updatedAt, id };
 }
 
+/** False for anything `listArtifacts` did not hand out; it would start over at the first page. */
+export function isArtifactCursor(cursor: string): boolean {
+  return decodeCursor(cursor) !== null;
+}
+
 export interface ExhibitReadMethods {
   getArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
   /** Finds an artifact by the id its grants are stored under. */
@@ -78,6 +83,8 @@ export interface ExhibitReadMethods {
   getArtifactSnapshot: (artifactId: string, number?: number) => Promise<ArtifactSnapshot | null>;
   getArtifactBlob: (artifactId: string, blobId: Types.ObjectId) => Promise<LeanArtifactBlob | null>;
   listArtifacts: (params: ListArtifactsParams) => Promise<ListArtifactsResult>;
+  /** Artifacts this user created, archived ones included, whoever owns them now. */
+  countArtifacts: (author: string) => Promise<number>;
   /** Newest first. `before` is the number after which to continue. */
   listArtifactVersions: (
     artifact: Pick<IArtifact, 'artifactId' | 'currentVersion'>,
@@ -197,6 +204,11 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
     };
   }
 
+  async function countArtifacts(author: string): Promise<number> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    return Artifact.countDocuments({ ...visibleArtifact, author });
+  }
+
   async function listArtifactVersions(
     artifact: Pick<IArtifact, 'artifactId' | 'currentVersion'>,
     options: { limit?: number; before?: number } = {},
@@ -220,6 +232,7 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
     getArtifact,
     getArtifactByObjectId,
     listArtifacts,
+    countArtifacts,
     getArtifactBlob,
     getArtifactVersion,
     getArtifactSnapshot,

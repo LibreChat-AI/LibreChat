@@ -3,6 +3,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { PermissionBits, PrincipalType, ResourceType } from 'librechat-data-provider';
 import type {
   ReserveArtifactObject,
+  ArtifactContent,
   PublishArtifactInput,
   LeanArtifactBlob,
   ArtifactSnapshot,
@@ -42,7 +43,7 @@ let ArtifactVersion: mongoose.Model<IArtifactVersion>;
 let ArtifactBlob: mongoose.Model<IArtifactBlob>;
 
 /** An object store that records what it holds. */
-const objects = new Map<string, string>();
+const objects = new Map<string, ArtifactContent>();
 const reserve: ReserveArtifactObject = async (name) => ({
   storage: { source: 'local', filepath: `/uploads/${name}`, userId: author.toString() },
   write: async (content) => {
