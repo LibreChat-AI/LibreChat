@@ -85,10 +85,14 @@ export interface ListingInstallDeps {
 
 export interface ListingInstallMethods {
   /** The listing as the caller may install it: published, visible to them, with its approved version. */
+  /**
+   * The listing a caller may install and its latest approved version. With `metadata` the version
+   * is read without `payload` and `files`, for callers that only show what it is and needs.
+   */
   getInstallableListing: (
     id: Id,
     viewer: { userId: string; principals: () => Promise<Principal[]> },
-    options?: ReadOptions,
+    options?: ReadOptions & { metadata?: boolean },
   ) => Promise<InstallableResult>;
   getInstall: (userId: Id, listingId: Id) => Promise<InstallRow | null>;
   /** One batched read for a page: the installs among `listingIds` the user has, with their copies. */
@@ -216,7 +220,7 @@ export function createListingInstallMethods(
   async function getInstallableListing(
     id: Id,
     viewer: { userId: string; principals: () => Promise<Principal[]> },
-    options?: ReadOptions,
+    options?: ReadOptions & { metadata?: boolean },
   ): Promise<InstallableResult> {
     /** Mongoose applies a read preference only when one is named. */
     const pref = <Q extends { read: (pref: string) => Q }>(query: Q): Q =>
@@ -243,7 +247,9 @@ export function createListingInstallMethods(
       pref(
         Version().findOne(
           { _id: listing.latestVersionId, listingId, 'review.state': 'approved' },
-          { version: 1, payload: 1, capabilities: 1, files: 1, requires: 1 },
+          options?.metadata
+            ? { version: 1, capabilities: 1, requires: 1 }
+            : { version: 1, payload: 1, capabilities: 1, files: 1, requires: 1 },
         ),
       ).lean<InstallableVersion>(),
       open

@@ -65,8 +65,6 @@ export const useListingInstallQuery = (
 ) => {
   const queryClient = useQueryClient();
   const last = useRef<string>();
-  /** A fetch returned the pending row itself, so a later missing row was removed, not yet created. */
-  const seen = useRef(false);
   return useQuery<TListingInstall>(
     [QueryKeys.listingInstall, id],
     () => dataService.getListingInstall(id as string),
@@ -76,27 +74,14 @@ export const useListingInstallQuery = (
         /* Also sees a pending state written by the install mutation, which onSuccess does not. */
         if (data?.state === 'pending') {
           last.current = 'pending';
+          return PENDING_MS;
         }
-        /* A row-less response before any pending row was fetched (the install lock is held) keeps polling. */
-        return data?.state === 'pending' ||
-          (last.current === 'pending' && !data?.state && !seen.current)
-          ? PENDING_MS
-          : false;
+        return false;
       },
       ...config,
       onSuccess: (data) => {
-        if (!data.state && last.current === 'pending') {
-          if (seen.current) {
-            /* The pending row was removed by an uninstall or cleanup: nothing is left to wait for. */
-            last.current = undefined;
-            seen.current = false;
-            void invalidate(queryClient, id as string, kind);
-          }
-          config?.onSuccess?.(data);
-          return;
-        }
-        seen.current = data.state === 'pending';
-        const settled = last.current === 'pending' && !!data.state && data.state !== 'pending';
+        /** A pending install that settled, or whose row went (an uninstall or cleanup), refreshes what it changed. */
+        const settled = last.current === 'pending' && data.state !== 'pending';
         last.current = data.state;
         if (settled) {
           void invalidate(queryClient, id as string, kind);

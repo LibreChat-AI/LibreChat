@@ -19,6 +19,7 @@ import type { DistributedLock } from '~/cache/lock';
 import type { ListingReadDeps } from '../read';
 import type { ServerRequest } from '~/types';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { mapWithConcurrency } from '~/utils/promise';
 import { InstallPendingError } from './types';
 
 /** An install row with plain string ids. */
@@ -178,6 +179,9 @@ export interface InstallService {
     held?: () => boolean,
   ) => Promise<Row['state']>;
 }
+
+/** Dependency lookups a status read runs at once. */
+const REQUIREMENT_CONCURRENCY = 8;
 
 export function createInstallService(deps: InstallServiceDeps): InstallService {
   const { db } = deps;
@@ -511,11 +515,14 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     requires: Array<{ listingId: { toString(): string }; minVersion: number }>,
   ): Promise<TListingRequirement[]> {
     const viewer = { userId: caller.user.id, principals: caller.principals };
-    return Promise.all(
-      requires.map(async ({ listingId, minVersion }) => {
+    /** Bounded: an agent may name many dependencies, and the detail view polls this. */
+    return mapWithConcurrency(
+      requires,
+      REQUIREMENT_CONCURRENCY,
+      async ({ listingId, minVersion }) => {
         const id = listingId.toString();
         const [found, status] = await Promise.all([
-          db.getInstallableListing(id, viewer),
+          db.getInstallableListing(id, viewer, { metadata: true }),
           db.getInstallStatus(caller.user.id, id),
         ]);
         const seen = found.ok
@@ -549,15 +556,19 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           /** The same gates `install` applies, so the label matches what an install would allow. */
           state = 'installable';
         }
+        const kind = found.ok ? found.value.listing.kind : undefined;
         return {
           listingId: id,
           minVersion,
           state,
           ...seen,
+          ...(found.ok && { capabilities: found.value.version.capabilities ?? [] }),
+          /** Installing an agent switches its dependency skills on for the user; the dialog says so. */
+          ...(kind === 'skill' && state !== 'unavailable' && { activates: true }),
           ...(state === 'installable' &&
             found.ok && { versionId: found.value.version._id.toString() }),
         };
-      }),
+      },
     );
   }
 
@@ -629,17 +640,17 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         );
         return { ok: true, value: await view(row) };
       };
-      /** Another request holds the lock: report the row it is working on, `pending` if not yet made. */
+      /**
+       * Another request holds the lock: report the row it is working on. With no row yet there is
+       * nothing to follow, so the caller gets a retryable conflict instead of a pending it would poll.
+       */
       const busy = async (): Promise<InstallResult> => {
         const row = await db.getInstall(caller.user.id, listingId);
-        return {
-          ok: true,
-          /** The row is another request's work: callers must not treat it as created by them. */
-          joined: true,
-          value: row
-            ? await view(row)
-            : { installed: false, state: 'pending', updateAvailable: false },
-        };
+        if (!row) {
+          return fail(ListingErrorCodes.INSTALL_CONFLICT);
+        }
+        /** The row is another request's work: callers must not treat it as created by them. */
+        return { ok: true, joined: true, value: await view(row) };
       };
       return locked(lockKey(caller, listingId), caller.config.install.lockMs, run, busy);
     },
@@ -774,13 +785,18 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     async status(caller, listingId) {
       const [status, found] = await Promise.all([
         db.getInstallStatus(caller.user.id, listingId),
-        db.getInstallableListing(listingId, {
-          userId: caller.user.id,
-          principals: caller.principals,
-        }),
+        db.getInstallableListing(
+          listingId,
+          { userId: caller.user.id, principals: caller.principals },
+          { metadata: true },
+        ),
       ]);
       const needs = found.ok ? (found.value.version.requires ?? []) : [];
-      const listed = needs.length > 0 ? { requirements: await requirements(caller, needs) } : {};
+      /** While the install itself is pending its own result is what the dialog waits for. */
+      const listed =
+        needs.length > 0 && status.install?.state !== 'pending'
+          ? { requirements: await requirements(caller, needs) }
+          : {};
       if (!status.install) {
         return { installed: false, updateAvailable: false, ...listed };
       }
