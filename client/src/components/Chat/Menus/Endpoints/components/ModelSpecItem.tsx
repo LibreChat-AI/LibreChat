@@ -11,6 +11,7 @@ import { useLocale } from '~/Providers/LocaleContext';
 import { cn, getSpecAgentAvatarURL } from '~/utils';
 import SpecDescription from './SpecDescription';
 import SelectedMark from './SelectedMark';
+import keepPinFocus from './refocus';
 import SpecIcon from './SpecIcon';
 
 /**
@@ -105,9 +106,11 @@ export function ModelSpecItem({
       ? resolveLocalizedString(spec.description, lang, '') || undefined
       : undefined;
 
-  const handleFavoriteClick = (e: React.MouseEvent) => {
+  const pinKey = `spec:${spec.name}`;
+  const handleFavoriteClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     toggleFavoriteSpec(spec.name);
+    keepPinFocus(e.currentTarget, pinKey);
   };
 
   return (
@@ -118,6 +121,7 @@ export function ModelSpecItem({
         <MenuItem
           ref={itemRef}
           onClick={() => handleSelectSpec(spec)}
+          data-pin-key={pinKey}
           aria-selected={isSelected || undefined}
           aria-posinset={posInSet}
           aria-setsize={setSize}

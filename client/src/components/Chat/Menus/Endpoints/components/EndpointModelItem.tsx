@@ -13,6 +13,7 @@ import useActiveItem from '../useActiveItem';
 import SelectedMark from './SelectedMark';
 import { getModelName } from '../utils';
 import { useLocalize } from '~/hooks';
+import keepPinFocus from './refocus';
 import { cn } from '~/utils';
 
 interface EndpointModelItemProps {
@@ -62,12 +63,14 @@ function EndpointModelItemComponent({
   const avatarUrl = endpoint?.modelIcons?.[modelId ?? ''] || null;
   const modelName = getModelName(endpoint, modelId) ?? modelId;
 
-  const handleFavoriteClick = (e: React.MouseEvent) => {
+  const pinKey = `${endpoint.value}:${modelId}`;
+  const handleFavoriteClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (!modelId) {
       return;
     }
     onToggleFavorite(modelId);
+    keepPinFocus(e.currentTarget, pinKey);
   };
 
   const isAgent = isAgentsEndpoint(endpoint.value);
@@ -131,6 +134,7 @@ function EndpointModelItemComponent({
         <MenuItem
           ref={itemRef}
           onClick={() => handleSelectModel(endpoint, modelId ?? '')}
+          data-pin-key={pinKey}
           aria-selected={isSelected || undefined}
           aria-posinset={posInSet}
           aria-setsize={setSize}
