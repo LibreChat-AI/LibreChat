@@ -81,6 +81,7 @@
     "b:build": "bun run b:clean && bun run tsdown",
     "build:watch": "tsdown --watch",
     "typecheck": "node ../../scripts/typecheck.mts && node ../../scripts/typecheck.mts -p test/tsconfig.json",
+    "workbench": "node workbench/dev.mts",
     "test": "jest",
     "test:ci": "jest --ci"
   },

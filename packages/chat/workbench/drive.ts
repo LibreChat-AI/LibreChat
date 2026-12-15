@@ -1,0 +1,77 @@
+import type { Scenario } from './scenarios';
+
+const LIMIT_MS = 15_000;
+
+/** Waits for an element of the panel to exist and accept a click. */
+function find<T extends HTMLElement>(
+  root: HTMLElement,
+  selector: string,
+  signal: AbortSignal,
+  accept: (element: T) => boolean = () => true,
+): Promise<T> {
+  const read = () => [...root.querySelectorAll<T>(selector)].find(accept);
+  return new Promise((resolve, reject) => {
+    const observer = new MutationObserver(check);
+    const timer = setTimeout(() => stop(new Error(`The panel never drew ${selector}`)), LIMIT_MS);
+    signal.addEventListener('abort', () => stop(signal.reason), { once: true });
+    function stop(reason: unknown): void {
+      observer.disconnect();
+      clearTimeout(timer);
+      reject(reason);
+    }
+    function check(): void {
+      const element = read();
+      if (!element) return;
+      observer.disconnect();
+      clearTimeout(timer);
+      resolve(element);
+    }
+    observer.observe(root, { subtree: true, childList: true, attributes: true });
+    check();
+  });
+}
+
+/** Types as a reader does: React follows the field's own setter and the input event. */
+function type(field: HTMLTextAreaElement, value: string): void {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(field, value);
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+/**
+ * Takes a panel to its scenario through its own controls, since it has no prop that opens a
+ * conversation: the chat is picked from the history list and the turn is sent from the composer.
+ */
+export async function drive(
+  root: HTMLElement,
+  { title, messages, prompt, send, joinAt }: Scenario,
+  signal: AbortSignal,
+): Promise<void> {
+  if (messages.length > 0) {
+    const row = await find(root, 'li > button', signal, (row) => row.textContent === title);
+    row.click();
+    await find(root, '.message-render', signal);
+  }
+  if (joinAt != null) return;
+  const picker = await find<HTMLButtonElement>(
+    root,
+    '[data-testid="chat-agent-picker"]',
+    signal,
+    (picker) => !picker.disabled,
+  );
+  picker.click();
+  (await find(root, '[role="menuitemradio"]', signal)).click();
+  if (!send) return;
+  /* The composer mounts again once the chat behind it is attached, which drops what was typed
+     before, so the field is filled whenever it is found empty. */
+  const submit = await find<HTMLButtonElement>(
+    root,
+    'button[aria-label="Send message"]',
+    signal,
+    (button) => {
+      const field = root.querySelector('textarea');
+      if (field && field.value === '') type(field, prompt);
+      return !button.disabled;
+    },
+  );
+  submit.click();
+}
