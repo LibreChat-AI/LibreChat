@@ -270,6 +270,8 @@ export const marketplaceConfigSchema = z
         intervalMs: z.number().int().min(1_000).max(3_600_000).default(60_000),
         /** Out-of-attempts installs failed per sweep; the rest wait for the next one. */
         exhaustedBatch: z.number().int().min(1).max(1_000).default(50),
+        /** Listings whose install count is recounted per sweep; the rest wait for the next one. */
+        recountBatch: z.number().int().min(1).max(1_000).default(100),
       })
       .strict()
       .prefault({}),

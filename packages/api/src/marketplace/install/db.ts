@@ -105,7 +105,10 @@ export interface InstallDb {
     key: string;
   }) => Promise<'created' | 'joined' | null>;
   deleteInstall: (id: string) => Promise<boolean>;
-  recountListingInstalls: (listingId: string) => Promise<number>;
+  /** Marks the listing's install count as owed a recount, before a row enters or leaves the counted states. */
+  markInstallsDirty: (listingId: string) => Promise<void>;
+  /** System work: recounts up to `limit` marked listings; returns how many settled. */
+  recountDirtyInstalls: (limit: number) => Promise<number>;
 }
 
 /** A row the repair sweep claims: it also carries the tenant. */

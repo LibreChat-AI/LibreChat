@@ -54,6 +54,8 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
     },
     /** When `stats.installs` last went up; the popular walk's catch-up reads it, never `updatedAt`. */
     installsRaisedAt: { type: Date },
+    /** Set before an install row enters or leaves the counted states; the repair sweep recounts and clears it. */
+    installsDirtyAt: { type: Date },
     promoted: { type: Boolean, default: false },
     promotedRank: { type: Number },
     materializedId: { type: Schema.Types.ObjectId },
@@ -130,6 +132,12 @@ tenantIndex(
   listingSchema,
   { tenantId: 1, installsRaisedAt: 1 },
   { partialFilterExpression: { installsRaisedAt: { $exists: true } } },
+);
+/** Only listings with a recount owed carry the field, so the sweep's index stays small. */
+tenantIndex(
+  listingSchema,
+  { tenantId: 1, installsDirtyAt: 1 },
+  { partialFilterExpression: { installsDirtyAt: { $exists: true } } },
 );
 /** The moderators' reported list, most reported first. */
 tenantIndex(listingSchema, { tenantId: 1, 'stats.reports': -1, _id: 1 });

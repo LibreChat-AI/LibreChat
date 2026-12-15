@@ -362,9 +362,15 @@ const count = (model: string, filter: object = {}) => mongoose.models[model].cou
 /** The request repair builds for a user whose resolved config keeps the marketplace on. */
 const enabledRequest = async (): Promise<never> =>
   ({ config: { config: { marketplace: { enabled: true } } } }) as never;
-const installsOf = async (listingId: string) =>
+/** The stored count, as it reads before the repair sweep settles marked recounts. */
+const storedInstalls = async (listingId: string) =>
   (await mongoose.models.Listing.findById(listingId).lean<{ stats: { installs: number } }>())?.stats
     .installs;
+/** The count once the repair sweep has settled every recount owed. */
+const installsOf = async (listingId: string) => {
+  await runAsSystem(() => methods.recountDirtyInstalls(1_000));
+  return storedInstalls(listingId);
+};
 
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
@@ -868,15 +874,21 @@ describe('marketplace install', () => {
     expect(await count('Install')).toBe(1);
   });
 
-  it('corrects the count when a retried uninstall finds the row already gone', async () => {
+  it('settles the install count in the repair sweep, including a recount a stopped request left owed', async () => {
     const id = await seedListing('prompt', 'summarize', promptPayload);
-    await post(`/listings/${id}/install`, { idempotencyKey: 'k-retry' }).expect(200);
-    /** An earlier uninstall deleted the row and died before its recount. */
-    await mongoose.models.Install.deleteMany({});
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-count' }).expect(200);
+    expect(await storedInstalls(id)).toBe(0);
     expect(await installsOf(id)).toBe(1);
 
-    await request(app()).delete(`/api/marketplace/listings/${id}/install`).send({}).expect(404);
+    await request(app()).delete(`/api/marketplace/listings/${id}/install`).send({}).expect(200);
+    expect(await storedInstalls(id)).toBe(1);
+    expect(await installsOf(id)).toBe(0);
 
+    /** A request that marked the count and stopped before its row write still converges. */
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-stopped' }).expect(200);
+    await installsOf(id);
+    await tenantStorage.run({ tenantId: TENANT }, () => methods.markInstallsDirty(id));
+    await mongoose.models.Install.deleteMany({ listingId: id });
     expect(await installsOf(id)).toBe(0);
   });
 
@@ -989,11 +1001,12 @@ describe('marketplace install', () => {
     expect(await installsOf(id)).toBe(0);
   });
 
-  it('recounts on a retried erasure when the first recount fails', async () => {
+  it('recounts on a retried erasure when the first one stops before deleting the rows', async () => {
     const id = await seedListing('prompt', 'summarize', promptPayload);
     await post(`/listings/${id}/install`, { idempotencyKey: 'key-erase-retry' });
+    await installsOf(id);
     const spy = jest
-      .spyOn(mongoose.models.Listing, 'updateOne')
+      .spyOn(mongoose.models.Listing, 'updateMany')
       .mockRejectedValueOnce(new Error('recount failed'));
 
     await expect(
@@ -2790,16 +2803,14 @@ describe('marketplace agent install', () => {
       },
       { requires: [{ listingId: skill, minVersion: 1 }] },
     );
-    /** The agent row turns active, then the install count write fails. */
-    const recount = methods.recountListingInstalls;
-    const spy = jest
-      .spyOn(methods, 'recountListingInstalls')
-      .mockImplementation(async (listingId) => {
-        if (listingId.toString() === id) {
-          throw new Error('count failed');
-        }
-        return recount(listingId);
-      });
+    /** The dependency skill is switched on, then the agent's install stops before its row turns active. */
+    const mark = methods.markInstallsDirty;
+    const spy = jest.spyOn(methods, 'markInstallsDirty').mockImplementation(async (listingId) => {
+      if (listingId.toString() === id) {
+        throw new Error('count failed');
+      }
+      return mark(listingId);
+    });
     await post(`/listings/${id}/install`, { idempotencyKey: 'k-cut' });
     spy.mockRestore();
     const parent = await mongoose.models.Install.findOne({ listingId: id }).lean<{
@@ -2815,7 +2826,7 @@ describe('marketplace agent install', () => {
           skillStates?: Record<string, boolean>;
         }>()
       )?.skillStates?.[bound!.skills[0]];
-    expect(parent?.state).toBe('active');
+    expect(parent?.state).toBe('pending');
     expect(await stateOf()).toBe(true);
 
     await request(app())

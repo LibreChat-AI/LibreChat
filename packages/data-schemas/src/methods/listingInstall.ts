@@ -5,7 +5,13 @@ import type { Model } from 'mongoose';
 import type { IUser, IInstall, IListing, IPromptGroup, IListingVersion } from '~/types';
 import type { AclPrincipal, ListingPrincipal } from './listingBrowse';
 import type { ReadOptions } from './listing';
-import { COUNTED_INSTALL_STATES, releaseSkillActivations, recountInstalls, toId } from './installs';
+import {
+  toId,
+  recountInstalls,
+  markInstallsDirty,
+  recountDirtyInstalls,
+  releaseSkillActivations,
+} from './installs';
 import { filterExistingSkillIds } from './skill';
 import { toAcl } from './listingBrowse';
 
@@ -121,6 +127,10 @@ export interface ListingInstallMethods {
    * `updatedAt` alone and, on a rise, setting `installsRaisedAt` for the popular walk. Returns the count.
    */
   recountListingInstalls: (listingId: Id) => Promise<number>;
+  /** Marks the listing's install count as owed a recount; written before a row enters or leaves the counted states. */
+  markInstallsDirty: (listingId: Id) => Promise<void>;
+  /** System work: recounts up to `limit` marked listings, oldest first; see `recountDirtyInstalls`. */
+  recountDirtyInstalls: (limit: number) => Promise<number>;
   /**
    * Sets one skill override unless it would add an entry past `limit`; returns whether it was written.
    * Overrides of skills that no longer exist do not count: at the limit they are pruned first.
@@ -442,31 +452,15 @@ export function createListingInstallMethods(
   }
 
   async function deleteUserInstalls(userId: Id): Promise<number> {
-    /** The rows are the record of which listings need a recount, so they survive until it succeeds: they leave the counted states first, are recounted, and only then deleted, which lets a retried erasure find them again. */
-    await Install().updateMany(
-      { userId, state: { $in: [...COUNTED_INSTALL_STATES] } },
-      { $set: { state: 'failed' } },
-    );
     const rows = await Install()
       .find({ userId }, { listingId: 1 })
       .read('primary')
       .lean<Array<Pick<IInstall, '_id' | 'listingId'>>>();
-    const listings = new Map<string, Types.ObjectId>();
-    for (const row of rows) {
-      listings.set(row.listingId.toString(), row.listingId);
-    }
-    /** Every listing is recounted even when one recount fails; the failure is then raised before any row is deleted. */
-    let failure: unknown;
-    for (const listingId of listings.values()) {
-      try {
-        await recountInstalls(mongoose, listingId);
-      } catch (error) {
-        failure ??= error;
-      }
-    }
-    if (failure) {
-      throw failure;
-    }
+    /** The listings are marked before the rows go, so a stop in between still leaves the recount owed. */
+    await markInstallsDirty(
+      mongoose,
+      rows.map((row) => row.listingId),
+    );
     const result = await Install().deleteMany({ _id: { $in: rows.map((row) => row._id) } });
     return result.deletedCount;
   }
@@ -684,6 +678,8 @@ export function createListingInstallMethods(
     deleteInstall,
     deleteUserInstalls,
     recountListingInstalls: (listingId) => recountInstalls(mongoose, listingId),
+    markInstallsDirty: (listingId) => markInstallsDirty(mongoose, [listingId]),
+    recountDirtyInstalls: (limit) => recountDirtyInstalls(mongoose, limit),
     setSkillState,
     unsetSkillState,
     listInstallsAfter,

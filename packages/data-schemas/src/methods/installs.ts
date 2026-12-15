@@ -67,8 +67,65 @@ export async function recountInstalls(
 }
 
 /**
+ * Marks listings whose install count is owed a recount. Written before an install row enters or
+ * leaves the counted states, so a stop after the row write still leaves the marker for the sweep.
+ */
+export async function markInstallsDirty(
+  mongoose: typeof import('mongoose'),
+  listingIds: Id[],
+): Promise<void> {
+  const ids = listingIds.map(toId).filter((id): id is Types.ObjectId => id !== null);
+  if (ids.length === 0) {
+    return;
+  }
+  const Listing = mongoose.models.Listing as Model<IListing>;
+  /** A marker is bookkeeping, not an edit by the owner, so it must not move their "mine" order. */
+  await Listing.updateMany(
+    { _id: { $in: ids } },
+    { $set: { installsDirtyAt: new Date() } },
+    { timestamps: false },
+  );
+}
+
+/**
+ * Recounts up to `limit` marked listings, oldest marker first. A marker is cleared only if it is
+ * still the one read, so a transition marked during the recount is counted on the next sweep.
+ * Every listing is tried; the first failure is raised after the page. Returns how many settled.
+ */
+export async function recountDirtyInstalls(
+  mongoose: typeof import('mongoose'),
+  limit: number,
+): Promise<number> {
+  const Listing = mongoose.models.Listing as Model<IListing>;
+  const dirty = await Listing.find({ installsDirtyAt: { $exists: true } }, { installsDirtyAt: 1 })
+    .sort({ installsDirtyAt: 1 })
+    .limit(limit)
+    .read('primary')
+    .lean<Array<Pick<IListing, 'installsDirtyAt'> & { _id: Types.ObjectId }>>();
+  let settled = 0;
+  let failure: unknown;
+  for (const { _id, installsDirtyAt } of dirty) {
+    try {
+      await recountInstalls(mongoose, _id);
+      await Listing.updateOne(
+        { _id, installsDirtyAt },
+        { $unset: { installsDirtyAt: 1 } },
+        { timestamps: false },
+      );
+      settled += 1;
+    } catch (error) {
+      failure ??= error;
+    }
+  }
+  if (failure) {
+    throw failure;
+  }
+  return settled;
+}
+
+/**
  * Deletes the counted install rows that point at copies deleted outside the marketplace, and
- * recounts their listings. `pending` rows belong to the install flow and are left alone.
+ * marks their listings for a recount. `pending` rows belong to the install flow and are left alone.
  */
 export async function untrackInstalls(
   mongoose: typeof import('mongoose'),
@@ -80,13 +137,8 @@ export async function untrackInstalls(
     return;
   }
   const Install = mongoose.models.Install as Model<IInstall>;
-  /** As in deleteUserInstalls: the rows leave the counted states, are recounted, and only then go, so a retry finds them again. */
-  await Install.updateMany(
-    { targetType, targetId: { $in: ids }, state: { $in: [...COUNTED_INSTALL_STATES] } },
-    { $set: { state: 'failed' } },
-  );
   const rows = await Install.find(
-    { targetType, targetId: { $in: ids }, state: 'failed' },
+    { targetType, targetId: { $in: ids }, state: { $in: [...COUNTED_INSTALL_STATES] } },
     { listingId: 1 },
   )
     .read('primary')
@@ -94,19 +146,12 @@ export async function untrackInstalls(
   if (rows.length === 0) {
     return;
   }
-  const listings = new Map(rows.map((row) => [row.listingId.toString(), row.listingId]));
-  let failure: unknown;
-  for (const listingId of listings.values()) {
-    try {
-      await recountInstalls(mongoose, listingId);
-    } catch (error) {
-      failure ??= error;
-    }
-  }
-  if (failure) {
-    throw failure;
-  }
-  await Install.deleteMany({ _id: { $in: rows.map((row) => row._id) }, state: 'failed' });
+  /** The listings are marked before the rows go, so a stop in between still leaves the recount owed. */
+  await markInstallsDirty(
+    mongoose,
+    rows.map((row) => row.listingId),
+  );
+  await Install.deleteMany({ _id: { $in: rows.map((row) => row._id) } });
 }
 
 /**
