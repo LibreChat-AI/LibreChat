@@ -71,13 +71,11 @@ test('authors and executes a graph team independently of ordinary subagents', as
       .getByRole('dialog', { name: 'Tool Library', exact: true, includeHidden: true })
       .getByRole('button', { name: 'Close', exact: true })
       .click();
-    const graphRow = form
-      .getByRole('listitem')
-      .filter({ has: page.getByText('Subagent Graphs', { exact: true }) });
-    await expect(graphRow).toBeVisible();
+    /** Graph teams have no row of their own; the Subagents row counts them while plain
+     *  subagents stay off. */
     await expect(
       form.getByRole('listitem').filter({ has: page.getByText('Subagents', { exact: true }) }),
-    ).toContainText('Off');
+    ).toContainText('1 team');
     await Promise.all([
       page.waitForResponse(
         (response) =>
@@ -121,10 +119,10 @@ test('authors and executes a graph team independently of ordinary subagents', as
     await reopened.getByRole('combobox', { name: 'Agent', exact: true }).click();
     await page.getByRole('option', { name: parent.name, exact: true }).click();
     await expect(reopened.getByLabel('Agent name')).toHaveValue(parent.name ?? '');
-    /** The graph teams row stays listed; the teams are turned off inside its dialog. */
+    /** The teams are turned off inside the Subagents dialog, below the subagent settings. */
     await reopened
       .getByRole('listitem')
-      .filter({ has: page.getByText('Subagent Graphs', { exact: true }) })
+      .filter({ has: page.getByText('Subagents', { exact: true }) })
       .getByRole('button', { name: 'Manage', exact: true })
       .click();
     await dialog.getByRole('switch', { name: 'Enable graph teams', exact: true }).click();
@@ -185,9 +183,7 @@ test('authors and executes a graph team independently of ordinary subagents', as
       })),
     });
     await expect(
-      reopened
-        .getByRole('listitem')
-        .filter({ has: page.getByText('Subagent Graphs', { exact: true }) }),
+      reopened.getByRole('listitem').filter({ has: page.getByText('Subagents', { exact: true }) }),
     ).toContainText('Off');
   } finally {
     await cleanupAgent(page, parent?.id);

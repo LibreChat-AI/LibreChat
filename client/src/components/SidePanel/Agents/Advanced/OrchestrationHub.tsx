@@ -26,20 +26,26 @@ export default function OrchestrationHub({ currentAgentId, tool }: Orchestration
     if (!agentsConfig?.capabilities.includes(AgentCapabilities.subagents)) {
       return null;
     }
+    /** Graph teams are subagents too, so their list follows in the same dialog. */
     return (
-      <Controller
-        name="subagents"
-        control={control}
-        render={({ field }) => (
-          <AgentSubagents
-            field={field}
-            currentAgentId={currentAgentId}
-            maxSubagents={agentsConfig.maxSubagents ?? MAX_SUBAGENTS}
-            capabilities={agentsConfig.capabilities}
-            fileSharingEnabled={agentsConfig.fileSharing?.enabled === true}
-          />
+      <div className="flex flex-col gap-6">
+        <Controller
+          name="subagents"
+          control={control}
+          render={({ field }) => (
+            <AgentSubagents
+              field={field}
+              currentAgentId={currentAgentId}
+              maxSubagents={agentsConfig.maxSubagents ?? MAX_SUBAGENTS}
+              capabilities={agentsConfig.capabilities}
+              fileSharingEnabled={agentsConfig.fileSharing?.enabled === true}
+            />
+          )}
+        />
+        {agentsConfig.capabilities.includes(AgentCapabilities.subagent_graphs) && (
+          <Graphs currentAgentId={currentAgentId} embedded />
         )}
-      />
+      </div>
     );
   }
 

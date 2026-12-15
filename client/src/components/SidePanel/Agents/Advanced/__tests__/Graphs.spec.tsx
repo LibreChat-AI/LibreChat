@@ -93,18 +93,18 @@ test('a saved team is drawn by its connections, and the draft is redrawn as it i
   const lines = () =>
     screen.getByRole('img', { name: 'com_ui_agent_graphs_drawing' }).querySelectorAll('path');
 
+  /** The saved row reads the flow in words; its drawing is in the team's editor. */
+  const flow =
+    'Planner; com_ui_agent_graphs_then Researcher, com_ui_agent_graphs_self; com_ui_agent_graphs_then Writer';
+  expect(screen.getByText(flow)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_graphs_edit' }));
   const drawing = screen.getByRole('img', { name: 'com_ui_agent_graphs_drawing' });
   for (const name of ['Planner', 'Researcher', 'com_ui_agent_graphs_self', 'Writer']) {
     expect(drawing).toHaveTextContent(name);
   }
   /** Two branches out of the planner and two into the writer: four lines, not a chain of three. */
   expect(lines()).toHaveLength(4);
-  expect(drawing).toHaveAccessibleDescription(
-    'Planner; com_ui_agent_graphs_then Researcher, com_ui_agent_graphs_self; com_ui_agent_graphs_then Writer',
-  );
-
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_graphs_edit' }));
-  expect(lines()).toHaveLength(4);
+  expect(drawing).toHaveAccessibleDescription(flow);
   fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_agent_graphs_remove_edge' })[1]);
   expect(lines()).toHaveLength(2);
   mockAgentsMap = {};
@@ -184,7 +184,8 @@ test('removing one disabled team does not activate any remaining definitions', (
   const otherTeam = { ...team, type: 'other_review', name: 'Other Review' };
   const subagents = { ...initialSubagents, graphsEnabled: false, graphs: [team, otherTeam] };
   render(<Harness subagents={subagents} />);
-  fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_agent_graphs_remove' })[0]);
+  fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_agent_graphs_edit' })[0]);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_graphs_remove' }));
   expect(mockGetValues('subagents')).toEqual({ ...subagents, graphs: [otherTeam] });
 });
 
@@ -286,7 +287,8 @@ test('removing a legacy team never promotes remaining definitions to the new cap
   const other = { ...team, type: 'other' };
   const subagents = { enabled: true, graphs: [team, other] };
   render(<Harness subagents={subagents} />);
-  fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_agent_graphs_remove' })[0]);
+  fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_agent_graphs_edit' })[0]);
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_graphs_remove' }));
   expect(mockGetValues('subagents.graphsEnabled')).toBeUndefined();
   expect(mockGetValues('subagents.graphs')).toEqual([other]);
 });
@@ -590,7 +592,8 @@ test.each(
       graphs: last ? [team] : [team, other],
     };
     render(<Harness subagents={subagents} />);
-    fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_agent_graphs_remove' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_agent_graphs_edit' })[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_agent_graphs_remove' }));
     const saved = mockGetValues('subagents');
     expect(saved).toEqual({
       ...subagents,
