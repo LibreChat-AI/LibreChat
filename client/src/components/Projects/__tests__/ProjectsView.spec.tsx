@@ -183,10 +183,7 @@ describe('ProjectsView', () => {
 
   it('leaves projects another user owns out of the Mine tab', async () => {
     handleProjectsRequest = async () => ({
-      projects: [
-        makeProject(1, { user: 'user-1' }),
-        makeProject(2, { user: 'someone-else' }),
-      ],
+      projects: [makeProject(1, { user: 'user-1' }), makeProject(2, { user: 'someone-else' })],
       nextCursor: null,
     });
 
