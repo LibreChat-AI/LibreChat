@@ -34,6 +34,28 @@ describe('getOpenAIConfig', () => {
     expect(result.configOptions?.fetchOptions?.dispatcher).toBeDefined();
   });
 
+  it('selects a guarded tunnel for a user-selected Azure origin with a configured proxy', async () => {
+    const previousProxy = process.env.PROXY;
+    process.env.PROXY = 'http://127.0.0.1:3128';
+    try {
+      const result = getOpenAIConfig(
+        mockApiKey,
+        {
+          reverseProxyUrl: 'https://user-instance.openai.azure.com',
+          baseURLIsUserProvided: true,
+        },
+        EModelEndpoint.azureOpenAI,
+      );
+      const fetchOptions = result.configOptions?.fetchOptions as RequestInit;
+      expect(fetchOptions.redirect).toBe('error');
+      expect(fetchOptions.dispatcher?.constructor.name).toBe('ProxyAgent');
+      await fetchOptions.dispatcher?.destroy();
+    } finally {
+      if (previousProxy == null) delete process.env.PROXY;
+      else process.env.PROXY = previousProxy;
+    }
+  });
+
   it('should apply model options', () => {
     const modelOptions = {
       model: 'gpt-4',

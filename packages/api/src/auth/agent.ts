@@ -2,6 +2,9 @@ import dns from 'node:dns';
 import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
+import { Pool, ProxyAgent } from 'undici';
+import type { Dispatcher } from 'undici';
+import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { AxiosRequestConfig } from 'axios';
 import type { LookupFunction } from 'node:net';
 import {
@@ -203,6 +206,52 @@ export function createSSRFSafeUndiciConnect(
     ? buildSSRFSafeLookup(allowedAddresses, port)
     : ssrfSafeLookup;
   return { lookup };
+}
+
+/** Resolve the actual CONNECT destination locally. The proxy receives only the
+ * approved address; Undici still verifies TLS against the original hostname. */
+export function createSSRFSafeProxyAgent(
+  proxy: string,
+  allowedAddresses: string[] | undefined,
+  timeouts: DispatcherTimeoutOptions = {},
+): ProxyAgent {
+  const { protocol } = new URL(proxy);
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    throw new Error('DNS-guarded Azure endpoints require an HTTP or HTTPS proxy');
+  }
+  return new ProxyAgent({
+    uri: proxy,
+    ...timeouts,
+    clientFactory: (origin, options) =>
+      new (class extends Pool {
+        override dispatch(
+          request: Dispatcher.DispatchOptions,
+          handler: Dispatcher.DispatchHandler,
+        ) {
+          if (request.method !== 'CONNECT') return super.dispatch(request, handler);
+          const target = new URL(`http://${request.path}`);
+          const hostname = target.hostname.replace(/^\[|\]$/g, '');
+          // URL normalizes an explicit :80 away.
+          const port = target.port || '80';
+          const lookup = buildSSRFSafeLookup(allowedAddresses, port);
+          lookup(hostname, { all: true }, (error, addresses) => {
+            if (error) {
+              handler.onError?.(error);
+              return;
+            }
+            const selected = Array.isArray(addresses) ? addresses[0]?.address : addresses;
+            if (!selected) {
+              handler.onError?.(new Error('The proxy target did not resolve to an address'));
+              return;
+            }
+            const authority = `${isIP(selected) === 6 ? `[${selected}]` : selected}:${port}`;
+            const headers = { ...(request.headers as Record<string, string>), host: authority };
+            super.dispatch({ ...request, path: authority, headers }, handler);
+          });
+          return true;
+        }
+      })(origin, { ...options, ...timeouts }),
+  });
 }
 
 /**

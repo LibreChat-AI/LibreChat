@@ -8,10 +8,13 @@ jest.mock('node:dns', () => {
 
 import dns from 'node:dns';
 import http from 'node:http';
+import { once } from 'node:events';
+import { fetch } from 'undici';
 import type { AxiosRequestConfig } from 'axios';
 import type { LookupFunction } from 'node:net';
 import {
   createSSRFSafeAgents,
+  createSSRFSafeProxyAgent,
   createSSRFSafeUndiciConnect,
   applySSRFSafeAgentIfDirect,
 } from './agent';
@@ -110,6 +113,43 @@ describe('createSSRFSafeAgents', () => {
 
     expect(lookupError).toBeTruthy();
     expect(lookupError!.code).toBe('ESSRF');
+  });
+});
+
+describe('createSSRFSafeProxyAgent', () => {
+  it('tunnels to the checked IP and blocks private resolutions before contacting the proxy', async () => {
+    const targets: string[] = [];
+    const proxy = http.createServer();
+    proxy.on('connect', (req, socket) => {
+      targets.push(req.url ?? '');
+      socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+    });
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    const address = proxy.address();
+    if (address == null || typeof address === 'string') throw new Error('Missing proxy address');
+    const agent = createSSRFSafeProxyAgent(`http://127.0.0.1:${address.port}`, undefined);
+    try {
+      const origin = 'https://user-instance.openai.azure.com';
+      mockDnsAllResult([{ address: '8.8.8.8', family: 4 }]);
+      await expect(fetch(origin, { dispatcher: agent, redirect: 'error' })).rejects.toThrow();
+      expect(targets).toEqual(['8.8.8.8:443']);
+      expect(mockedDnsLookup).toHaveBeenCalledWith(
+        'user-instance.openai.azure.com',
+        { all: true },
+        expect.any(Function),
+      );
+
+      mockDnsAllResult([{ address: '10.1.2.3', family: 4 }]);
+      await expect(fetch(origin, { dispatcher: agent, redirect: 'error' })).rejects.toMatchObject({
+        cause: expect.objectContaining({ code: 'ESSRF' }),
+      });
+      expect(targets).toEqual(['8.8.8.8:443']);
+    } finally {
+      await agent.destroy();
+      proxy.close();
+      await once(proxy, 'close');
+    }
   });
 });
 

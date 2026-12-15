@@ -10,8 +10,12 @@ import {
 } from '~/endpoints/google/llm';
 import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from './llm';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
-import { createSSRFSafeAgents, createSSRFSafeUndiciConnect } from '~/auth';
-import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
+import {
+  createSSRFSafeAgents,
+  createSSRFSafeProxyAgent,
+  createSSRFSafeUndiciConnect,
+} from '~/auth';
+import { getDirectDispatcher, getProxyDispatcher, getProxyUrlForUrl } from '~/utils/proxy';
 import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
 import { constructAzureResponsesURL } from '~/utils/azure';
 import { transformToOpenAIConfig } from './transform';
@@ -286,14 +290,19 @@ export function getOpenAIConfig(
 
   const transportTimeouts = options.transportTimeouts;
   if (shouldProtectUserBaseURL) {
+    const guardedAzureProxy =
+      endpoint === EModelEndpoint.azureOpenAI ? getProxyUrlForUrl(baseURL) : undefined;
+    const dispatcher = guardedAzureProxy
+      ? createSSRFSafeProxyAgent(guardedAzureProxy, options.allowedAddresses, transportTimeouts)
+      : new Agent({
+          ...transportTimeouts,
+          connect: createSSRFSafeUndiciConnect(
+            options.allowedAddresses,
+            getEffectiveURLPort(baseURL),
+          ),
+        });
     mergeFetchOptions(configOptions, {
-      dispatcher: new Agent({
-        ...transportTimeouts,
-        connect: createSSRFSafeUndiciConnect(
-          options.allowedAddresses,
-          getEffectiveURLPort(baseURL),
-        ),
-      }),
+      dispatcher,
       redirect: 'error',
     });
   } else if (transportTimeouts != null) {
@@ -340,7 +349,10 @@ export function getOpenAIConfig(
 
   if (directEndpoint === true && configOptions?.baseURL != null) {
     const directURL = configOptions.baseURL;
-    if (transportTimeouts != null) {
+    if (
+      transportTimeouts != null ||
+      (shouldProtectUserBaseURL && endpoint === EModelEndpoint.azureOpenAI)
+    ) {
       /** Keep the exact URL, but use the same proxy/SSRF/timeout policy as SDK requests. */
       configOptions.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
         undiciFetch(directURL, {
