@@ -1,6 +1,7 @@
 import { Stream } from './stream';
 
-export type Answer = { status?: number; body?: unknown };
+/** `held` keeps the answer back until it settles. */
+export type Answer = { status?: number; body?: unknown; held?: Promise<void> };
 export type Call = { route: string; body?: Record<string, unknown> };
 
 /**
@@ -27,6 +28,7 @@ export function serve(routes: Readonly<Record<string, Answer | undefined>>): {
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
     calls.push({ route, body });
     const answer = routes[route];
+    await answer?.held;
     const status = answer ? (answer.status ?? 200) : 404;
     return {
       ok: status < 400,

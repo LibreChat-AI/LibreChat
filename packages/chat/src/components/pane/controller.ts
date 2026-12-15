@@ -1,7 +1,12 @@
 import { Constants } from 'librechat-data-provider';
+import type { ChatSubmitOptions, ChatSubmitResult, Sender } from './send';
 import type { ChatPanelEvent, Deliver } from './events';
+import type { ComposerDraft } from '../composer/draft';
+import type { DraftStorage } from './drafts';
 import type { ChatTarget } from './target';
+import { isSubmittableMessage } from '../../core/turns/draft';
 import { reportListenerError } from '../../core/listeners';
+import { createDrafts } from './drafts';
 import { sameTarget } from './target';
 
 /** What a chat panel shows, for a host drawing its own header or remembering the last chat. */
@@ -52,6 +57,16 @@ export type ChatController = {
   /** Chooses what the next turn runs against, here and in later new chats; `null` goes back to the
    *  default target. */
   select(target: ChatTarget | null): void;
+  /**
+   * Sends one turn, and settles once the server runs it or it is clear that it will not. It waits
+   * for a panel and for the chat to load, but never behind a running turn. It always resolves, and
+   * leaves the reader's unsent text alone.
+   */
+  send(text: string, options?: ChatSubmitOptions): Promise<ChatSubmitResult>;
+  /** Puts text in the composer, in place of what is there, for the reader to send or change. */
+  setDraft(text: string): void;
+  /** Focuses the composer, as soon as a panel shows it. */
+  focus(): void;
 };
 
 export type ChatControllerOptions = {
@@ -61,6 +76,9 @@ export type ChatControllerOptions = {
   defaultTarget?: ChatTarget;
   /** A remembered choice, used for new chats while it is available. */
   target?: ChatTarget;
+  /** Where each chat's unsent text is kept, such as `sessionStorage`. Absent: only the open chat's,
+   *  in memory. */
+  drafts?: DraftStorage;
 };
 
 /** What a panel draws: the snapshot, and which transcript is mounted for it. */
@@ -75,6 +93,8 @@ export type ChatView = {
   picked: boolean;
   /** What the chat last ran against, which a paused run continues on whatever is chosen since. */
   stored: ChatTarget | null | undefined;
+  /** Whether the composer is to take the focus when it can. */
+  focus: boolean;
 };
 
 /** What the transcript on screen is doing. */
@@ -107,6 +127,16 @@ export type ChatLink = {
   report(phase: ChatPhase, key: number): void;
   /** The transcript is gone while its panel stays: the next one opens the chat from the server. */
   leave(): void;
+  /** What came of the turn the transcript sent last, as soon as that is known. */
+  settle(result: ChatSubmitResult, key: number): void;
+  /** The open chat's unsent text. */
+  draft: ComposerDraft;
+  /** Stores the unsent text now, as when the page may be closing. */
+  flush(): void;
+  /** The composer took the focus. */
+  focused(): void;
+  /** Offers the transcript on screen for the host's sends; returns the withdrawal. */
+  serve(sender: Sender): () => void;
 };
 
 type State = {
@@ -123,6 +153,15 @@ type State = {
   stored: ChatTarget | null | undefined;
   usable: ReadonlyMap<string, boolean>;
   phase: ChatPhase;
+  focus: boolean;
+};
+
+/** A turn the host asked for. */
+type Command = {
+  text: string;
+  settle: (result: ChatSubmitResult) => void;
+  /** The panel it was handed to, after which it is never handed to another. */
+  by?: Attachment;
 };
 
 type Attachment = {
@@ -131,6 +170,7 @@ type Attachment = {
   held?: ChatView;
   /** What this panel's transcript last reported, and for which seat. */
   last?: { key: number; phase: ChatPhase };
+  sender?: Sender;
 };
 
 /** A chat the host asked for and has not heard about. */
@@ -198,6 +238,7 @@ export function createChatController({
   conversationId,
   defaultTarget,
   target: remembered,
+  drafts: storage,
 }: ChatControllerOptions = {}): ChatController {
   const first = normalize(conversationId);
   const listeners = new Set<() => void>();
@@ -208,6 +249,8 @@ export function createChatController({
   let overlap: ReturnType<typeof setTimeout> | undefined;
   let warned = false;
   let openings: Opening[] = [];
+  const drafts = createDrafts(storage);
+  let command: Command | undefined;
   let state: State = {
     session: undefined,
     seat: seat(first),
@@ -218,6 +261,7 @@ export function createChatController({
     stored: undefined,
     usable: new Map(),
     phase: phaseOf(first),
+    focus: false,
   };
   if (first !== null) {
     queue.push({
@@ -252,11 +296,13 @@ export function createChatController({
       same &&
       previous?.seat === from.seat &&
       previous.picked === picked &&
-      previous.stored === from.stored
+      previous.stored === from.stored &&
+      previous.focus === from.focus
     ) {
       return previous;
     }
-    return { snapshot: same ? held : snapshot, seat: from.seat, picked, stored: from.stored };
+    const { seat, stored, focus } = from;
+    return { snapshot: same ? held : snapshot, seat, picked, stored, focus };
   };
   let view = draw(state);
 
@@ -316,7 +362,72 @@ export function createChatController({
     }
     deliverSoon();
     answer();
+    advance();
   };
+
+  const finish = (result: ChatSubmitResult) => {
+    const done = command;
+    command = undefined;
+    done?.settle(result);
+  };
+
+  /** A transcript went before the server answered the turn it sent: nothing will tell what came of
+   *  it, so its text is the reader's again. */
+  const abandon = (panel: Attachment, drove: boolean) => {
+    if (command?.by === panel) {
+      finish({ accepted: false, code: 'unconfirmed' });
+    }
+    if (drove) {
+      drafts.release();
+    }
+    drafts.flush();
+  };
+
+  /** Hands a waiting turn to the transcript on screen, once the chat it is for is there. */
+  function advance() {
+    const { target, targetStatus, status } = view.snapshot;
+    const panel = newest();
+    if (!command || command.by || !panel || status === 'loading') {
+      return;
+    }
+    if (status === 'failed') {
+      finish({ accepted: false, code: 'load_failed' });
+    } else if (status !== 'ready') {
+      finish({ accepted: false, code: 'busy' });
+    } else if (targetStatus === 'none') {
+      finish({ accepted: false, code: 'no_target' });
+    } else if (targetStatus === 'unavailable') {
+      finish({ accepted: false, code: 'target_unavailable' });
+    } else if (targetStatus === 'ready' && panel.sender) {
+      const waiting = command;
+      const { sender } = panel;
+      /* React mounts a panel twice in Strict Mode, and draws a new target after it is chosen: the
+         turn goes out once what was offered here still stands. */
+      queueMicrotask(() => {
+        const stands =
+          newest() === panel && panel.sender === sender && view.snapshot.status === 'ready';
+        if (
+          command !== waiting ||
+          waiting.by ||
+          !stands ||
+          sender.seat !== state.seat.key ||
+          !sameTarget(sender.target, view.snapshot.target) ||
+          !sameTarget(target, view.snapshot.target)
+        ) {
+          return;
+        }
+        waiting.by = panel;
+        const settle = (result: ChatSubmitResult) => {
+          if (command === waiting) {
+            finish(result);
+          }
+        };
+        void sender
+          .run(waiting.text)
+          .then(settle, () => settle({ accepted: false, code: 'unconfirmed' }));
+      });
+    }
+  }
 
   const subscribe = (listener: () => void) => {
     listeners.add(listener);
@@ -331,6 +442,8 @@ export function createChatController({
     if (id !== null && id === previousId && state.phase.status !== 'failed') {
       return;
     }
+    finish({ accepted: false, code: command?.by ? 'unconfirmed' : 'superseded' });
+    drafts.open(id);
     commit(
       {
         seat: seat(id),
@@ -391,6 +504,7 @@ export function createChatController({
     stored: undefined,
     usable: new Map(),
     phase: READY,
+    focus: false,
   });
 
   const warn = () => {
@@ -424,12 +538,15 @@ export function createChatController({
             settle({ opened: false, conversationId: id, code: 'closed' });
           }
           openings = [];
+          finish({ accepted: false, code: 'closed' });
+          drafts.forget();
           commit(blank(session));
         } else {
           /* The older panel keeps the transcript that learned the chat's id; this one opens it. */
           const moved = above ? reseat() : {};
           commit({ session, ...moved, ...(moved.seat && { phase: LOADING }) });
         }
+        drafts.attach(session, state.conversationId);
         return () => {
           const index = attachments.indexOf(attachment);
           if (index < 0) {
@@ -437,6 +554,7 @@ export function createChatController({
           }
           const drove = index === attachments.length - 1;
           attachments.splice(index, 1);
+          abandon(attachment, drove);
           if (attachments.length < 2) {
             clearTimeout(overlap);
           }
@@ -496,9 +614,10 @@ export function createChatController({
             reason: 'created',
             conversationId: id,
             previousId: null,
-            origin: 'user',
+            origin: command?.by ? 'host' : 'user',
           },
         );
+        drafts.rename(id);
       },
       describe(id, { title, target }) {
         if (!current() || state.conversationId !== id) {
@@ -532,12 +651,68 @@ export function createChatController({
         }
       },
       leave() {
-        if (current()) {
+        if (own && current()) {
+          abandon(own, true);
           commit({ ...reseat(), phase: phaseOf(state.conversationId) });
         }
       },
+      settle(result, key) {
+        /* The last chat's transcript can still hear of its turn after another chat opened. */
+        if (key !== state.seat.key) {
+          return;
+        }
+        if (current()) {
+          drafts.settle(result.accepted);
+        }
+        if (command?.by && command.by === own) {
+          finish(result);
+        }
+      },
+      draft: drafts,
+      flush: drafts.flush,
+      focused() {
+        if (current()) {
+          commit({ focus: false });
+        }
+      },
+      serve(sender) {
+        const attachment = own;
+        if (!attachment) {
+          return () => undefined;
+        }
+        attachment.sender = sender;
+        advance();
+        return () => {
+          if (attachment.sender === sender) {
+            attachment.sender = undefined;
+          }
+        };
+      },
     };
   };
+
+  function send(text: string, { conversationId: wanted, target }: ChatSubmitOptions = {}) {
+    const refuse = (code: Exclude<ChatSubmitResult, { accepted: true }>['code']) =>
+      Promise.resolve<ChatSubmitResult>({ accepted: false, code });
+    if (!isSubmittableMessage(text)) {
+      return refuse('empty');
+    }
+    const id = wanted === undefined ? state.conversationId : normalize(wanted);
+    const { status } = state.phase;
+    const fresh = wanted !== undefined && id === null && status !== 'ready';
+    if (id !== state.conversationId || fresh || (wanted !== undefined && status === 'failed')) {
+      open(id, 'host');
+    } else if (command || status === 'running' || status === 'paused') {
+      return refuse('busy');
+    }
+    if (target) {
+      select(target, 'host');
+    }
+    return new Promise<ChatSubmitResult>((settle) => {
+      command = { text, settle };
+      advance();
+    });
+  }
 
   const controller: ChatController = {
     getSnapshot: () => view.snapshot,
@@ -563,6 +738,9 @@ export function createChatController({
       });
     },
     select: (target) => select(target, 'host'),
+    send,
+    setDraft: drafts.setText,
+    focus: () => commit({ focus: true }),
   };
   drivers.set(controller, { link });
   return controller;

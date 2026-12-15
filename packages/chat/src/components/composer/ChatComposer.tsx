@@ -1,10 +1,11 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import { atom, useAtom } from 'jotai';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Composer, useLocalize } from '@librechat/client';
 import type { ComposerStopProps } from '@librechat/client';
 import type { ReactElement } from 'react';
+import type { ComposerDraft } from './draft';
 import { isSubmittableMessage } from '../../core/turns/draft';
 import { resolveComposerKeyDown } from '../../core/shortcuts';
+import { createDraft } from './draft';
 
 const yieldedChords: ReadonlySet<string> = new Set();
 
@@ -16,6 +17,11 @@ export type ChatComposerProps = {
   onSend: (text: string) => Promise<boolean>;
   /** Stops the running turn; with nothing typed, the send control becomes Stop. */
   onStop?: () => void;
+  /** Holds the unsent text, for one that outlives the field. Absent, it lives with the field. */
+  draft?: ComposerDraft;
+  /** Takes the focus, then calls `onFocused`. */
+  focus?: boolean;
+  onFocused?: () => void;
 };
 
 /** Owns the draft and submit interaction; the caller owns the turn and stream. */
@@ -24,10 +30,16 @@ export function ChatComposer({
   enterToSend = true,
   onSend,
   onStop,
+  draft: held,
+  focus = false,
+  onFocused,
 }: ChatComposerProps): ReactElement {
   const localize = useLocalize();
-  const [draft] = useState(() => atom({ text: '', pending: false, failed: false }));
-  const [state, set] = useAtom(draft);
+  const [own] = useState(createDraft);
+  const draft = held ?? own;
+  const text = useSyncExternalStore(draft.subscribe, draft.getText, draft.getText);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
   const active = useRef(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const caret = useRef<number>();
@@ -36,8 +48,14 @@ export function ChatComposer({
     if (position === undefined) return;
     caret.current = undefined;
     field.current?.setSelectionRange(position, position);
-  }, [state.text]);
-  const canSubmit = ready && !state.pending && isSubmittableMessage(state.text);
+  }, [text]);
+  useEffect(() => {
+    if (focus) {
+      field.current?.focus();
+      onFocused?.();
+    }
+  }, [focus, onFocused]);
+  const canSubmit = ready && !pending && isSubmittableMessage(text);
   const stopProps: ComposerStopProps = onStop
     ? { onStop, stopLabel: localize('com_nav_stop_generating') }
     : {};
@@ -45,33 +63,36 @@ export function ChatComposer({
   async function send() {
     if (!canSubmit || active.current) return;
     active.current = true;
-    const { text } = state;
+    const sent = draft.take();
     /* The field empties as the turn starts, so Stop can take Send's place while it runs; a
        rejected turn puts the draft back. */
-    set({ text: '', pending: true, failed: false });
-    try {
-      const accepted = await onSend(text);
-      set({ text: accepted ? '' : text, pending: false, failed: !accepted });
-    } catch {
-      set({ text, pending: false, failed: true });
-    } finally {
-      active.current = false;
-    }
+    setPending(true);
+    setFailed(false);
+    const accepted = await onSend(sent.text).catch(() => false);
+    sent.settle(accepted);
+    setPending(false);
+    setFailed(!accepted);
+    active.current = false;
+  }
+
+  function write(next: string) {
+    draft.setText(next);
+    setFailed(false);
   }
 
   return (
     <>
       <Composer
         ref={field}
-        value={state.text}
-        onChange={(text) => set({ ...state, text, failed: false })}
+        value={text}
+        onChange={write}
         onSubmit={() => void send()}
         canSubmit={canSubmit}
-        readOnly={state.pending}
+        readOnly={pending}
         resolveKeyVerdict={(event, isComposing) => {
           const action = resolveComposerKeyDown(event, {
             isComposing,
-            isSubmitting: state.pending,
+            isSubmitting: pending,
             allowSubmitWhileGenerating: false,
             hasDuringRunModifier: false,
             shortcutsEnabled: false,
@@ -81,12 +102,12 @@ export function ChatComposer({
           });
           if (action === 'newline' && (event.ctrlKey || event.metaKey)) {
             const { selectionStart, selectionEnd, value } = event.currentTarget;
-            const text = `${value.slice(0, selectionStart)}\n${value.slice(selectionEnd)}`;
-            if (text === value) {
+            const next = `${value.slice(0, selectionStart)}\n${value.slice(selectionEnd)}`;
+            if (next === value) {
               event.currentTarget.setSelectionRange(selectionStart + 1, selectionStart + 1);
             } else {
               caret.current = selectionStart + 1;
-              set({ ...state, text, failed: false });
+              write(next);
             }
             return 'block';
           }
@@ -97,7 +118,7 @@ export function ChatComposer({
         submitLabel={localize('com_nav_send_message')}
         {...stopProps}
       />
-      {state.failed && (
+      {failed && (
         <p className="text-status-error px-3 pt-2 text-sm" role="alert">
           {localize('com_ui_composer_send_failed')}
         </p>

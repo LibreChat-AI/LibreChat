@@ -3,6 +3,7 @@ import {
   ChatPanelComposer,
   ChatPanelHeader,
   ChatPanelHistory,
+  ChatPanelLanding,
   ChatPanelLink,
   ChatPanelMain,
   ChatPanelMessages,
@@ -54,6 +55,7 @@ export function Embed(): ReactElement {
       conversationId: localStorage.getItem(keys.chat),
       defaultTarget: general,
       target: remembered(),
+      drafts: sessionStorage,
     }),
   );
   const { conversationId, title, status, targetStatus } = useSyncExternalStore(
@@ -63,6 +65,7 @@ export function Embed(): ReactElement {
   const [wide, setWide] = useState(false);
   const [events, setEvents] = useState<string[]>([]);
   const [opened, setOpened] = useState('');
+  const [sent, setSent] = useState('');
   useEffect(() => {
     if (conversationId) localStorage.setItem(keys.chat, conversationId);
     else localStorage.removeItem(keys.chat);
@@ -97,6 +100,11 @@ export function Embed(): ReactElement {
           </ChatPanelPicker>
         </ChatPanelHeader>
         <ChatPanelThread>
+          <ChatPanelLanding>
+            <button type="button" onClick={() => chat.setDraft('pricing in May')}>
+              Suggest pricing
+            </button>
+          </ChatPanelLanding>
           <ChatPanelMessages />
           <ChatPanelComposer />
         </ChatPanelThread>
@@ -121,6 +129,17 @@ export function Embed(): ReactElement {
           Open analysis
         </button>
         <output data-testid="opened">{opened}</output>
+        <button
+          type="button"
+          onClick={() =>
+            void chat
+              .send('follow-up', { conversationId: 'embed-analysis' })
+              .then((result) => setSent(result.accepted ? result.conversationId : result.code))
+          }
+        >
+          Ask in analysis
+        </button>
+        <output data-testid="sent">{sent}</output>
         <button type="button" onClick={() => setWide(!wide)}>
           {wide ? 'Dock' : 'Expand'}
         </button>

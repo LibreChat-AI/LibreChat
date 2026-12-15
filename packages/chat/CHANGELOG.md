@@ -8,6 +8,9 @@
 - `ChatPanel` is now made of exported parts, from `ChatPanelRoot` to `ChatPanelComposer`. A host that wants another layout, or no history, renders the parts itself, with its own elements between them. `ChatPanelPicker` takes the host's own choices, and `ChatPanelLink` puts a row of the host's own in the picker or the history. `ChatPanel` itself draws the same as before.
 - `ChatPanel` gains `onEvent`, and `extendBackend` to replace single calls of its backend.
 - `open` on a controller returns a promise that tells whether that chat opened, does not exist, could not be read, or was replaced by another.
+- A controller can `send` a turn, also into another chat or before a panel is mounted. The promise settles once the server runs the turn and tells a refused turn from one that may have been delivered. `setDraft` and `focus` reach the composer.
+- The composer's unsent text outlives the panel, and `drafts` keeps each chat's in a storage such as `sessionStorage`. A turn the server starts and then refuses, such as one to a deleted agent, now puts its text back in the composer.
+- `ChatPanelLanding` draws the host's own content in a new chat, such as a greeting or suggestions.
 - A turn that runs against a model spec carries the settings the deployment presets for it, such as an output limit.
 - `ChatBackend` gains two optional methods, `getConversation` and `getAgent`, which read `/api/convos/:id` and `/api/agents/:id`. A backend without them keeps working: a saved chat's target comes from its last reply.
 - `ChatPanel`, its props and the types above are now part of the supported API. `ChatHistory`, `ChatTranscript` and `ChatComposer` are what the parts are built on and are not supported; they leave `@librechat/chat/host` in `0.2.0`. Use `ChatPanelHistory`, `ChatPanelThread` with `ChatPanelMessages`, and `ChatPanelComposer`.

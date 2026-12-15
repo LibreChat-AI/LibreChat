@@ -1,0 +1,42 @@
+import type { ChatTarget } from './target';
+
+/**
+ * What came of `ChatController.send`. `accepted` is the server running the turn, not its reply
+ * being finished. Otherwise no turn runs, except perhaps an `unconfirmed` one: the server may have
+ * taken it, so check the chat before sending again.
+ *
+ * `refused`: the server said no, or the request could not be made. `empty`: no text. `busy`: a turn
+ * is running or waiting. `no_target`, `target_unavailable`: nothing to send to. `load_failed`: the
+ * chat could not be opened. `superseded`: another chat was opened first. `closed`: the account
+ * changed first.
+ */
+export type ChatSubmitResult =
+  | { accepted: true; conversationId: string }
+  | {
+      accepted: false;
+      code:
+        | 'empty'
+        | 'busy'
+        | 'no_target'
+        | 'target_unavailable'
+        | 'load_failed'
+        | 'refused'
+        | 'unconfirmed'
+        | 'superseded'
+        | 'closed';
+    };
+
+export type ChatSubmitOptions = {
+  /** The chat to send in: opened first when it is not the open one; `null` is a new chat. */
+  conversationId?: string | null;
+  /** Chooses the target too, as `select` does. */
+  target?: ChatTarget;
+};
+
+/** The transcript on screen, ready to send for the host. */
+export type Sender = {
+  /** The transcript's seat, and the target its next turn goes to. */
+  seat: number;
+  target: ChatTarget | null;
+  run(text: string): Promise<ChatSubmitResult>;
+};

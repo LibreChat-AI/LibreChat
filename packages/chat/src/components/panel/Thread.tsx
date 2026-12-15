@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { useLocalize } from '@librechat/client';
 import { Constants } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
@@ -52,6 +52,7 @@ export function ChatPanelThread({ children }: { children: ReactNode }): ReactEle
     (): Watcher => ({
       report: (phase) => link.report(phase, key),
       start: link.start,
+      settle: (result) => link.settle(result, key),
       fail: recheck,
     }),
     [link, key, recheck],
@@ -92,7 +93,8 @@ function Conversation({
   children: ReactNode;
 }): ReactElement {
   const localize = useLocalize();
-  const { messages, recovering, running, send, regenerate, update, stop } = state;
+  const { link, view, refresh } = usePanel('ChatPanelThread');
+  const { messages, recovering, running, send, submit, regenerate, update, stop } = state;
   const proceed = state.continue;
   const rows = useThreadRows(messages, id) ?? noRows;
   const tail = rows[rows.length - 1]?.message.messageId;
@@ -110,18 +112,36 @@ function Conversation({
       recovering,
       running,
       send,
+      submit,
       regenerate,
       continue: proceed,
       update,
       stop,
     }),
-    [landing, owner, tail, recovering, running, send, regenerate, proceed, update, stop],
+    [landing, owner, tail, recovering, running, send, submit, regenerate, proceed, update, stop],
   );
+  const { key } = view.seat;
+  const { target } = view.snapshot;
+  /** Takes the turns the host sends, at the end of the visible branch as the composer does. */
+  useEffect(() => {
+    if (!submit) {
+      return;
+    }
+    return link.serve({
+      seat: key,
+      target,
+      async run(text) {
+        const result = await submit(text, tail ?? Constants.NO_PARENT);
+        if (result.accepted) refresh();
+        return result;
+      },
+    });
+  }, [link, submit, key, target, tail, refresh]);
   const shown = useMemo((): RowsValue => ({ messages, rows }), [messages, rows]);
   return (
     <ThreadContext.Provider value={thread}>
       <RowsContext.Provider value={shown}>
-        <PaneFrame isLanding={landing} heading={localize('com_ui_new_chat')}>
+        <PaneFrame shrinks isLanding={landing} heading={localize('com_ui_new_chat')}>
           {children}
         </PaneFrame>
       </RowsContext.Provider>

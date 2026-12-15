@@ -30,7 +30,10 @@ function starts(page: Page) {
 
 test.beforeEach(async ({ page }) => {
   await page.goto('/?theme=embed');
-  await page.evaluate(() => localStorage.clear());
+  await page.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
   await fixture(page, 'reset');
   await page.reload();
 });
@@ -139,6 +142,44 @@ test('the same chat and its running reply move between two panels', async ({ pag
   await expect(page.getByTestId('status')).toHaveText('ready ready');
   await expect(page.getByTestId('chat-id')).toHaveText('embed-new-1');
   await expect(page.getByTestId('events')).toHaveText('conversation:created');
+});
+
+test('the host sends one turn into a chat it opens, and hears of it while the reply runs', async ({
+  page,
+}) => {
+  const sent = starts(page);
+  await page.getByRole('button', { name: 'Ask in analysis' }).click();
+  await expect(page.getByTestId('sent')).toHaveText('embed-analysis');
+  await expect(page.getByTestId('status')).toHaveText('running ready');
+  await expect(page.getByText('Stored answer about Quarterly analysis')).toBeVisible();
+  await expect(page.getByText('Answer 1 from Sales analyst')).toBeVisible();
+  await page.getByRole('button', { name: 'Ask in analysis' }).click();
+  await expect(page.getByTestId('sent')).toHaveText('busy');
+  await fixture(page, 'finish');
+  await expect(page.getByTestId('status')).toHaveText('ready ready');
+  expect(sent).toHaveLength(1);
+});
+
+test('a suggestion fills the composer, and unsent text survives the frame and a reload', async ({
+  page,
+}) => {
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const suggestion = page.getByRole('button', { name: 'Suggest pricing' });
+  await suggestion.click();
+  await expect(field).toHaveValue('pricing in May');
+  await page.getByRole('button', { name: 'Expand' }).click();
+  await expect(page.getByRole('region', { name: 'Full chat' }).getByRole('textbox')).toHaveValue(
+    'pricing in May',
+  );
+  await page.reload();
+  await expect(field).toHaveValue('pricing in May');
+  await field.press('Enter');
+  await expect(page.getByText('Answer 1 from Workspace models standard')).toBeVisible();
+  await expect(suggestion).toHaveCount(0);
+  await fixture(page, 'finish');
+  await page.reload();
+  await expect(page.getByTestId('status')).toHaveText('ready ready');
+  await expect(field).toHaveValue('');
 });
 
 test('rows of the host work from the keyboard in the menu and the history', async ({ page }) => {
