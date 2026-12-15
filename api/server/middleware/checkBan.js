@@ -102,12 +102,8 @@ const checkBan = async (req, res, next = () => {}) => {
     }
 
     const banLogs = getLogStores(ViolationTypes.BAN);
-    const duration = banLogs.opts.ttl;
-
-    if (duration <= 0) {
-      return next();
-    }
-
+    // A zero default duration stops new timed bans; already persisted bans still expire on
+    // their own schedule.
     const [ipBan, userBan] = await Promise.all([
       banIp ? banLogs.get(banIp) : undefined,
       userId ? banLogs.get(userId) : undefined,

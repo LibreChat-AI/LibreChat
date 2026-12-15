@@ -406,11 +406,17 @@ const requestPasswordReset = async (req) => {
   }
 
   const user = await findUser({ email }, 'email _id role tenantId');
-  if (user && (await accountIsBanned(user._id))) {
-    return { message: genericResetMessage };
-  }
   let appConfig = baseConfig;
   if (user) {
+    try {
+      if (await accountIsBanned(user._id)) return { message: genericResetMessage };
+    } catch (error) {
+      logger.error(
+        '[requestPasswordReset] Failed to check account ban:',
+        getSafeErrorMetadata(error),
+      );
+      return { message: genericResetMessage };
+    }
     try {
       appConfig = await resolveAppConfigForUser(getAppConfig, user);
     } catch (err) {

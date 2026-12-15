@@ -123,13 +123,17 @@ describe('checkBan middleware', () => {
       expect(next).toHaveBeenCalledWith();
     });
 
-    it('calls next() when ban duration is <= 0', async () => {
+    it('enforces an active stored ban with zero default duration and a cache miss', async () => {
       mockBanLogs.opts.ttl = 0;
+      mockBanLogsGet.mockResolvedValueOnce({ expiresAt: Date.now() + 60_000 });
       const next = jest.fn();
+      const req = createReq();
 
-      await checkBan(createReq(), createRes(), next);
+      await checkBan(req, createRes(), next);
 
-      expect(next).toHaveBeenCalledWith();
+      expect(mockBanLogsGet).toHaveBeenCalled();
+      expect(req.banned).toBe(true);
+      expect(next).not.toHaveBeenCalled();
     });
 
     it('calls next() when no ban exists in cache or DB', async () => {

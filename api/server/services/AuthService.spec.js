@@ -1049,6 +1049,25 @@ describe('requestPasswordReset', () => {
     }
   });
 
+  it('preserves the generic response when an account ban lookup fails', async () => {
+    const enabled = process.env.BAN_VIOLATIONS;
+    process.env.BAN_VIOLATIONS = 'true';
+    try {
+      findUser.mockResolvedValueOnce({ _id: 'known-user', email: 'user@example.com' });
+      mockReadBan.mockRejectedValueOnce(new Error('database unavailable'));
+      const known = await requestPasswordReset({ body: { email: 'user@example.com' } });
+      findUser.mockResolvedValueOnce(null);
+      const unknown = await requestPasswordReset({ body: { email: 'nobody@example.com' } });
+      expect(known).toEqual(unknown);
+      expect(known.message).toContain('If an account with that email exists');
+      expect(createToken).not.toHaveBeenCalled();
+      expect(sendEmail).not.toHaveBeenCalled();
+    } finally {
+      if (enabled === undefined) delete process.env.BAN_VIOLATIONS;
+      else process.env.BAN_VIOLATIONS = enabled;
+    }
+  });
+
   it.each([false, true])(
     'never returns recovery credentials (email enabled: %s)',
     async (enabled) => {
