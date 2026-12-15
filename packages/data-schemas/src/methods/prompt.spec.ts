@@ -12,6 +12,7 @@ import {
 import type { IPromptGroup, AccessRole as TAccessRole, AclEntry as TAclEntry } from '..';
 import { tenantStorage } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
+import { recountDirtyInstalls } from './installs';
 import { createMethods } from './index';
 
 // Disable console for tests
@@ -804,7 +805,7 @@ describe('Prompt method failure contracts', () => {
     expect(await AclEntry.countDocuments({ resourceId: new ObjectId(groupId) })).toBeGreaterThan(0);
   });
 
-  it('drops the install row and recounts the listing when an installed copy is deleted', async () => {
+  it('drops the install row and owes the listing a recount when an installed copy is deleted', async () => {
     const { groupId } = await createGroupWithPrompt('installed copy');
     const listingId = new ObjectId();
     await mongoose.models.Listing.collection.insertOne({ _id: listingId, stats: { installs: 1 } });
@@ -819,6 +820,8 @@ describe('Prompt method failure contracts', () => {
     });
 
     await methods.deletePromptGroup({ _id: groupId });
+    /** The count is owed a recount; the repair sweep settles it. */
+    await recountDirtyInstalls(mongoose, 10);
 
     expect(await mongoose.models.Install.countDocuments({ listingId })).toBe(0);
     const listing = await mongoose.models.Listing.findOne({ _id: listingId }).lean<{
@@ -843,6 +846,8 @@ describe('Prompt method failure contracts', () => {
     });
 
     await methods.deletePrompt({ promptId, groupId });
+    /** The count is owed a recount; the repair sweep settles it. */
+    await recountDirtyInstalls(mongoose, 10);
 
     expect(await mongoose.models.Install.countDocuments({ listingId })).toBe(0);
     const listing = await mongoose.models.Listing.findOne({ _id: listingId }).lean<{

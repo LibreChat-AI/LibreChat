@@ -29,6 +29,7 @@ jest.mock('librechat-data-provider', () => {
     dataService: {
       ...actual.dataService,
       publishListing: jest.fn(),
+      publishListingVersion: jest.fn(),
       previewListing: jest.fn(),
       previewListingVersion: jest.fn(),
     },
@@ -36,6 +37,7 @@ jest.mock('librechat-data-provider', () => {
 });
 
 const publishListing = dataService.publishListing as jest.Mock;
+const publishVersion = dataService.publishListingVersion as jest.Mock;
 const previewListing = dataService.previewListing as jest.Mock;
 const previewVersion = dataService.previewListingVersion as jest.Mock;
 
@@ -178,6 +180,36 @@ describe('PublishDialog', () => {
     await waitFor(() => expect(previewVersion).toHaveBeenCalledTimes(1));
     expect(previewVersion.mock.calls[0][0]).toBe('l9');
     expect(previewVersion.mock.calls[0][1].card.name).toBeUndefined();
+  });
+
+  it('submits a category typed before the source turned out to be listed, as previewed', async () => {
+    previewListing.mockRejectedValue({
+      response: { data: { code: 'LISTING_ALREADY_LISTED', listingId: 'l9' } },
+    });
+    previewVersion.mockResolvedValue({
+      ...preview(),
+      card: { name: 'Helper', summary: '', category: 'research', tags: [] },
+    });
+    publishVersion.mockResolvedValue({
+      listingId: 'l9',
+      slug: 'helper',
+      versionId: 'v2',
+      version: 2,
+      reviewState: 'pending',
+      listingState: 'published',
+      capabilities: [],
+      warnings: [],
+    });
+    renderDialog();
+    await userEvent.type(await screen.findByLabelText('com_ui_category'), 'research');
+    await userEvent.click(screen.getByRole('button', { name: 'com_ui_continue' }));
+    const submit = await screen.findByRole('button', { name: 'com_marketplace_submit_version' });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await userEvent.click(submit);
+
+    await waitFor(() => expect(publishVersion).toHaveBeenCalledTimes(1));
+    expect(previewVersion.mock.calls[0][1].card.category).toBe('research');
+    expect(publishVersion.mock.calls[0][1].card.category).toBe('research');
   });
 
   it('shows the card the server will store, not the source-derived draft', async () => {

@@ -61,8 +61,12 @@ function Wizard({
   });
   const [changelog, setChangelog] = useState('');
   const [listingId, setListingId] = useState<string>();
-  /** A new version's stored category and tags, prefilled once so they can be kept, edited or cleared. */
-  const [stored, setStored] = useState<{ category: string; tags: string }>();
+  /**
+   * A new version's stored category and tags, prefilled once so they can be kept, edited or
+   * cleared. `null` marks a field the author had already set when the first preview ran: its
+   * stored value is unknown, so it is always sent as typed.
+   */
+  const [stored, setStored] = useState<{ category: string | null; tags: string | null }>();
   const latest = useRef(0);
   const previewed = useRef('');
   const running = useRef(false);
@@ -106,13 +110,12 @@ function Wizard({
     /** On a new version an untouched stored field is left out; a changed one is sent, so '' and [] clear it. */
     const known = existing != null ? stored : undefined;
     const category = draft.category.trim();
-    const tagsChanged = known != null && parsed.tags.join(', ') !== known.tags;
     let tags: string[] | undefined = parsed.tags.length > 0 ? parsed.tags : undefined;
-    if (known != null) {
-      tags = tagsChanged ? parsed.tags : undefined;
+    if (known != null && known.tags !== null) {
+      tags = parsed.tags.join(', ') === known.tags ? undefined : parsed.tags;
     }
     let cardCategory: string | undefined = category || undefined;
-    if (known != null) {
+    if (known != null && known.category !== null) {
       cardCategory = category === known.category ? undefined : category;
     }
     const card = {
@@ -150,16 +153,17 @@ function Wizard({
             running.current = false;
             setPreview(data);
           }
+          /** Only a field this preview did not send shows the stored value; a sent one shows the author's edit. */
           if (existing != null && stored == null && data?.card != null) {
             const held = {
-              category: data.card.category ?? '',
-              tags: (data.card.tags ?? []).join(', '),
+              category: body.card.category === undefined ? (data.card.category ?? '') : null,
+              tags: body.card.tags === undefined ? (data.card.tags ?? []).join(', ') : null,
             };
             setStored(held);
             setDraft((current) => ({
               ...current,
-              category: current.category || held.category,
-              tags: current.tags || held.tags,
+              category: held.category ?? current.category,
+              tags: held.tags ?? current.tags,
             }));
           }
         },
