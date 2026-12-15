@@ -419,7 +419,9 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
           <>
             <ul className="border-border-light text-text-primary grid w-full grid-cols-2 gap-x-6 gap-y-2 rounded-xl border px-6 py-4 text-center font-mono text-sm">
               {backupCodes.map((code) => (
-                <li key={code}>{code}</li>
+                <li key={code} className="min-w-0 break-all">
+                  {code}
+                </li>
               ))}
             </ul>
             <div className="grid w-full grid-cols-2 gap-2">
