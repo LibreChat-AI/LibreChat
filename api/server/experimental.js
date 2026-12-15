@@ -98,6 +98,7 @@ const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { startExpiredFileSweep } = require('./services/Files/process');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
+const { startArtifactSweep } = require('./services/Exhibits');
 const {
   initializeAgentTriggerService,
   enqueueAgentTrigger,
@@ -621,6 +622,7 @@ if (cluster.isMaster) {
     initializeFileStorage(appConfig);
     initializeGitHubSkillSync(appConfig);
     startSkillDeletionSweep(appConfig.skillDeletion);
+    startArtifactSweep(appConfig);
     // Register configured tool-approval policy hooks (mirrors the standard startup path).
     // Honors the `enabled` kill switch; hooks are registered process-wide.
     await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);

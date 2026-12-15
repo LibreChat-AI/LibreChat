@@ -56,19 +56,47 @@ export interface IArtifactVersion {
 }
 
 /**
- * `ready` rows can be referenced by new versions. The collector moves a row to
+ * A `pending` row is waiting for its upload. `ready` rows can be referenced by new versions. The collector moves a row to
  * `condemned` while it checks for references and to `doomed` once it has decided
  * to delete the content; `doomed` is final.
  */
 export type ArtifactBlobState = 'pending' | 'ready' | 'condemned' | 'doomed';
+
+/**
+ * Where content too large for the database is stored. Recorded before the object is
+ * written, so an upload that fails halfway can still be found and removed.
+ */
+export interface ArtifactStorage {
+  source: string;
+  filepath: string;
+  storageKey?: string;
+  storageRegion?: string;
+  /** Owner segment of the object's path: whoever wrote it, even after that account is gone. */
+  userId: string;
+}
+
+export interface ArtifactObject {
+  storage: ArtifactStorage;
+  write: (content: string) => Promise<void>;
+}
+
+/** Picks the place for one object without writing it. Names are never used twice. */
+export type ReserveArtifactObject = (name: string) => Promise<ArtifactObject>;
 
 /** Content of one or more identical files within a single artifact. */
 export interface IArtifactBlob {
   artifactId: string;
   sha256: string;
   size: number;
+  /** Set when the content is stored in this row. */
   content?: string;
+  /** Set when the content is stored elsewhere. */
+  storage?: ArtifactStorage;
   state: ArtifactBlobState;
+  /** Token of the collector deciding about this row. */
+  claim?: string;
+  /** State to return to if the row turns out to be in use. */
+  prior?: 'pending' | 'ready';
   /** Earliest time the collector may examine this row. Absent while nothing can have orphaned it. */
   checkAt?: Date;
   tenantId?: string;
@@ -101,6 +129,8 @@ export interface ArtifactLimits {
   versions: number;
   /** Labelled versions per artifact. */
   labelled: number;
+  /** Files of one publish that are uploaded to file storage at the same time, at least 1. */
+  uploads: number;
 }
 
 export type ArtifactInputCode =

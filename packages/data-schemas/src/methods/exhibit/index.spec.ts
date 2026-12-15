@@ -23,6 +23,7 @@ const limits: ArtifactLimits = {
   files: 200,
   versions: 200,
   labelled: 100,
+  uploads: 5,
 };
 
 const methods = createExhibitMethods(mongoose);

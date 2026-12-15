@@ -1,12 +1,14 @@
 import { nanoid } from 'nanoid';
 import type { Model, QueryFilter, Types } from 'mongoose';
 import type {
+  ReserveArtifactObject,
   PublishArtifactInput,
   CreateArtifactInput,
   LeanArtifactVersion,
   ArtifactSnapshot,
   IArtifactVersion,
   LeanArtifactBlob,
+  ArtifactObject,
   ArtifactLimits,
   ArtifactResult,
   IArtifactBlob,
@@ -16,10 +18,24 @@ import type {
 } from '~/types/exhibit';
 import type { AddedFile, Manifest } from './manifest';
 import type { ExhibitReadMethods } from './read';
-import { buildManifest, parseDescription, parseLabel, parseTitle } from './manifest';
+import {
+  INLINE_CONTENT_MAX_BYTES,
+  parseDescription,
+  buildManifest,
+  parseLabel,
+  parseTitle,
+} from './manifest';
 import { getSafeErrorFields } from '~/utils/errors';
 import { countLabelled } from './read';
 import logger from '~/config/winston';
+
+/*
+ * The times here and in `collect.ts` are constants, not settings. The lease has to outlast
+ * the writer limit plus the longest single upload, and the purge delay has to outlast the
+ * writer limit. Each is written by one server and relied on by another, so the rules also
+ * have to hold between servers that run with different configuration. A value that breaks
+ * them does not slow anything down: it orphans content or removes content still in use.
+ */
 
 /** How long the collector leaves content alone after a writer stored or reused it. */
 export const BLOB_LEASE_MS: number = 60 * 60 * 1000;
@@ -42,17 +58,24 @@ interface Draft {
   title?: string;
   /** Set when files are carried over from a version other than the live one. */
   restoredFrom?: number;
+  reserve?: ReserveArtifactObject;
 }
+
+/** Without a place for large content, a file has to fit in the database. */
+const withStorage = (limits: ArtifactLimits, reserve?: ReserveArtifactObject): ArtifactLimits =>
+  reserve ? limits : { ...limits, fileSize: Math.min(limits.fileSize, INLINE_CONTENT_MAX_BYTES) };
 
 export interface ExhibitPublishMethods {
   /** Creates an artifact with its first version. The caller grants ownership afterwards. */
   createArtifact: (
     input: CreateArtifactInput,
     limits: ArtifactLimits,
+    reserve?: ReserveArtifactObject,
   ) => Promise<ArtifactResult<ArtifactSnapshot>>;
   publishArtifact: (
     input: PublishArtifactInput,
     limits: ArtifactLimits,
+    reserve?: ReserveArtifactObject,
   ) => Promise<ArtifactResult<ArtifactSnapshot>>;
   /** Hides an artifact and blocks every publish in progress. Content is removed separately. */
   tombstoneArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
@@ -91,11 +114,52 @@ export function createExhibitPublishMethods(
     return reserved?.lastNumber ?? null;
   }
 
+  /**
+   * Writes content that does not fit in the database. The rows already name the objects,
+   * so whatever a failure leaves behind is found when their lease runs out. No write starts
+   * after the first failure or after the writer limit: it could land after its row was
+   * collected, and then nothing would name the object any more.
+   */
+  async function upload(
+    objects: Map<Types.ObjectId, { object: ArtifactObject; content: string }>,
+    leaseUntil: Date,
+    uploads: number,
+  ): Promise<void> {
+    if (objects.size === 0) {
+      return;
+    }
+    const queue = [...objects.values()];
+    const lastStart = leaseUntil.getTime() - BLOB_LEASE_MS + WRITER_LIMIT_MS;
+    const work = async (): Promise<void> => {
+      for (let item = queue.shift(); item; item = queue.shift()) {
+        if (Date.now() > lastStart) {
+          throw new Error('[exhibit] Publish took too long to complete safely');
+        }
+        await item.object.write(item.content);
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: uploads }, work));
+    } finally {
+      queue.length = 0;
+    }
+    const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
+    const ready = await ArtifactBlob.updateMany(
+      { _id: { $in: [...objects.keys()] }, state: 'pending' },
+      { $set: { state: 'ready' } },
+    );
+    if (ready.matchedCount !== objects.size) {
+      throw new Error('[exhibit] Uploaded content was collected before it could be used');
+    }
+  }
+
   /** Reuses content this artifact already stores, inserts the rest, and leases all of it. */
   async function storeFiles(
     artifact: LeanArtifact,
     files: AddedFile[],
     leaseUntil: Date,
+    uploads: number,
+    reserve?: ReserveArtifactObject,
   ): Promise<IArtifactFile[]> {
     if (files.length === 0) {
       return [];
@@ -119,12 +183,22 @@ export function createExhibitPublishMethods(
       }
     }
     if (contents.size > 0) {
-      const rows = Array.from(contents.values(), ({ sha256, size, content }) => {
-        const _id = new mongoose.Types.ObjectId();
-        blobIds.set(sha256, _id);
-        return { _id, artifactId, sha256, size, content, state: 'ready', checkAt: leaseUntil };
-      });
+      const objects = new Map<Types.ObjectId, { object: ArtifactObject; content: string }>();
+      const rows = await Promise.all(
+        Array.from(contents.values(), async ({ sha256, size, content }) => {
+          const _id = new mongoose.Types.ObjectId();
+          blobIds.set(sha256, _id);
+          const row = { _id, artifactId, sha256, size, checkAt: leaseUntil };
+          if (!reserve || size <= INLINE_CONTENT_MAX_BYTES) {
+            return { ...row, content, state: 'ready' };
+          }
+          const object = await reserve(`exhibit-${_id.toString()}`);
+          objects.set(_id, { object, content });
+          return { ...row, storage: object.storage, state: 'pending' };
+        }),
+      );
       await ArtifactBlob.insertMany(rows);
+      await upload(objects, leaseUntil, uploads);
     }
     return files.map(({ path, size, sha256 }) => {
       const blobId = blobIds.get(sha256);
@@ -281,7 +355,13 @@ export function createExhibitPublishMethods(
     if (!(await leaseRestored(draft, leaseUntil))) {
       return { ok: false, error: { code: 'version_not_found' } };
     }
-    const stored = await storeFiles(artifact, manifest.added, leaseUntil);
+    const stored = await storeFiles(
+      artifact,
+      manifest.added,
+      leaseUntil,
+      limits.uploads,
+      draft.reserve,
+    );
     if (Date.now() - startedAt > WRITER_LIMIT_MS) {
       throw new Error('[exhibit] Publish took too long to complete safely');
     }
@@ -335,6 +415,7 @@ export function createExhibitPublishMethods(
   async function createArtifact(
     input: CreateArtifactInput,
     limits: ArtifactLimits,
+    reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactSnapshot>> {
     const { author, kind, files, entry } = input;
     const title = parseTitle(input.title);
@@ -345,7 +426,7 @@ export function createExhibitPublishMethods(
     if (!description.ok) {
       return description;
     }
-    const manifest = buildManifest({ kind, files, entry, limits });
+    const manifest = buildManifest({ kind, files, entry, limits: withStorage(limits, reserve) });
     if (!manifest.ok) {
       return manifest;
     }
@@ -361,7 +442,7 @@ export function createExhibitPublishMethods(
     });
     try {
       return await commit(
-        { artifact: created.toObject(), manifest: manifest.value, user: author },
+        { artifact: created.toObject(), manifest: manifest.value, user: author, reserve },
         limits,
       );
     } catch (error) {
@@ -375,6 +456,7 @@ export function createExhibitPublishMethods(
   async function publishArtifact(
     input: PublishArtifactInput,
     limits: ArtifactLimits,
+    reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactSnapshot>> {
     const { artifactId, baseVersion, from = baseVersion, user, files, remove, entry } = input;
     const title = input.title === undefined ? undefined : parseTitle(input.title);
@@ -404,13 +486,21 @@ export function createExhibitPublishMethods(
     if (label && labelled >= limits.labelled) {
       return { ok: false, error: { code: 'too_many_labels' } };
     }
-    const manifest = buildManifest({ kind: artifact.kind, source, files, remove, entry, limits });
+    const manifest = buildManifest({
+      kind: artifact.kind,
+      source,
+      files,
+      remove,
+      entry,
+      limits: withStorage(limits, reserve),
+    });
     if (!manifest.ok) {
       return manifest;
     }
     return commit(
       {
         user,
+        reserve,
         artifact,
         manifest: manifest.value,
         label: label?.value,

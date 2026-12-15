@@ -128,7 +128,6 @@ export function buildManifest(params: {
   if (kept.size + files.length > limits.files) {
     return fail('too_many_files');
   }
-  const maxSize = Math.min(limits.fileSize, INLINE_CONTENT_MAX_BYTES);
   const added: AddedFile[] = [];
   for (const file of files) {
     if (!isSafeArtifactPath(file.path)) {
@@ -139,7 +138,7 @@ export function buildManifest(params: {
       return fail('duplicate_path', file.path);
     }
     const size = Buffer.byteLength(file.content, 'utf8');
-    if (size > maxSize) {
+    if (size > limits.fileSize) {
       return fail('file_too_large', file.path);
     }
     keys.add(key);
