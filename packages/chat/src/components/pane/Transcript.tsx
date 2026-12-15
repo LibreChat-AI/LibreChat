@@ -8,6 +8,7 @@ import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatLink, ChatPhase } from './controller';
 import type { ChatState } from '../../core/chat';
 import type { ChatTarget } from './target';
+import type { SpecPreset } from './config';
 import type { Carried } from './rerun';
 import { regeneration, continuation, replyAgent, replySender, agentOf, carry } from './rerun';
 import { backendId, messagesKey, statusOf } from './backend';
@@ -61,10 +62,13 @@ export type Route = {
   stored?: ChatTarget | null;
   /** The name a reply from an endpoint is stored under, shown while it streams. */
   name?: string;
+  /** Reads what a target's model spec presets, sent with each turn that goes there. */
+  preset?: (spec: string) => Promise<SpecPreset | undefined>;
 };
 
 /** What the transcript tells the panel around it. */
-export type Watcher = Pick<ChatLink, 'report' | 'start'> & {
+export type Watcher = Pick<ChatLink, 'start'> & {
+  report: (phase: ChatPhase) => void;
   /** A turn sent to this agent failed, which the agent being gone may explain. */
   fail: (agentId: string) => void;
 };
@@ -383,12 +387,16 @@ function Recovery({
           return backend.abort(request);
         },
       },
-      prepareRequest({ chatId, input, trigger, messageId, messages }) {
-        const chosen = choose(messages, host.current.route, messageId);
+      async prepareRequest({ chatId, input, trigger, messageId, messages }) {
+        const { route } = host.current;
+        const chosen = choose(messages, route, messageId);
         if (!chosen) throw new Error('No target selected');
         turn = chosen;
         foreign = false;
+        const source = carried.current;
+        carried.current = undefined;
         const base: TPayload = {
+          ...(chosen.spec && (await route?.preset?.(chosen.spec))),
           ...targetFields(chosen),
           conversationId: chatId === Constants.NEW_CONVO ? null : chatId,
           isContinued: false,
@@ -401,8 +409,6 @@ function Recovery({
           return { payload: { ...base, ...rerun } };
         }
         if (!input) throw new Error('No turn to send');
-        const source = carried.current;
-        carried.current = undefined;
         return {
           payload: {
             ...base,

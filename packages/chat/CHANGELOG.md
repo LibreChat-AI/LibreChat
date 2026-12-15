@@ -5,7 +5,10 @@
 - `createChatController` and the `chat` prop let a host open chats, start new ones, choose what they run against and read which chat a `ChatPanel` shows. A controller outlives its panel, so a docked panel and a full-size one can show the same chat in turn.
 - A chat can run against a model spec or a plain endpoint, not only a saved agent. `defaultTarget` is where new chats go when nothing is chosen, and a new chat whose remembered agent is gone moves to it.
 - **Behavior change:** a saved chat opens on the target it last ran against, so its next turn needs no pick. Until now the panel sent it to whichever agent was picked before, and to none without a pick. A pick made in the open chat still wins. When the stored agent is gone the panel says so and waits for another choice.
-- `ChatPanel` gains `picker` for the host's own menu choices, `onEvent`, `history={false}`, and `extendBackend` to replace single calls of its backend.
+- `ChatPanel` is now made of exported parts, from `ChatPanelRoot` to `ChatPanelComposer`. A host that wants another layout, or no history, renders the parts itself, with its own elements between them. `ChatPanelPicker` takes the host's own choices, and `ChatPanelLink` puts a row of the host's own in the picker or the history. `ChatPanel` itself draws the same as before.
+- `ChatPanel` gains `onEvent`, and `extendBackend` to replace single calls of its backend.
+- `open` on a controller returns a promise that tells whether that chat opened, does not exist, could not be read, or was replaced by another.
+- A turn that runs against a model spec carries the settings the deployment presets for it, such as an output limit.
 - `ChatBackend` gains two optional methods, `getConversation` and `getAgent`, which read `/api/convos/:id` and `/api/agents/:id`. A backend without them keeps working: a saved chat's target comes from its last reply.
 - `ChatPanel`, its props and the types above are now part of the supported API.
 

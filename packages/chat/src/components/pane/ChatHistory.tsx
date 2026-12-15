@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { QueryKeys } from 'librechat-data-provider';
 import { Button, useLocalize } from '@librechat/client';
 import { useInfiniteQuery } from '@tanstack/react-query';
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
 import { backendId } from './backend';
 
@@ -13,6 +13,8 @@ export type ChatHistoryProps = {
   conversationId?: string;
   disabled?: boolean;
   onSelect: (conversationId: string) => void;
+  /** Rows after the last chat. */
+  children?: ReactNode;
 };
 
 /** Authenticated conversation picker for use inside ChatRoot. Navigation stays with the host. */
@@ -26,6 +28,7 @@ function History({
   conversationId,
   disabled,
   onSelect,
+  children,
 }: ChatHistoryProps): ReactElement {
   const localize = useLocalize();
   const history = useInfiniteQuery({
@@ -89,6 +92,7 @@ function History({
           {localize(pageFailed ? 'com_ui_retry' : 'com_ui_load_more')}
         </Button>
       )}
+      {children}
     </section>
   );
 }

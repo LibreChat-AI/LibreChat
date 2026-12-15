@@ -39,7 +39,7 @@ export type ChatPaneProps = {
   renderMascot?: (bandRef: RefObject<HTMLDivElement>) => ReactNode;
 };
 
-function LoadingSpinner(): ReactElement {
+export function LoadingSpinner(): ReactElement {
   return (
     <div className="relative flex-1 overflow-hidden overflow-y-auto">
       <div className="text-text-primary relative flex h-full items-center justify-center">
@@ -56,33 +56,21 @@ const columns: Record<ChatPaneColumn, (props: ChatPaneProps) => ReactNode> = {
   messages: ({ messages }) => <Suspense fallback={<LoadingSpinner />}>{messages}</Suspense>,
 };
 
-/**
- * A chat pane's layout: the hidden page heading, the header, and a column holding the
- * messages (or the welcome screen) above the composer band. Every surface arrives as a slot,
- * so the app decides what fills it and the pane owns only how they sit together.
- */
-export default function ChatPane(props: ChatPaneProps): ReactElement {
-  const {
-    index = 0,
-    view,
-    heading,
-    header,
-    badge,
-    renderColumn,
-    starters,
-    composer,
-    readOnlyNote,
-    composerFooter,
-    bandFooter,
-    footer,
-    renderMascot,
-  } = props;
-  const { isLanding } = view;
+/** The pane's heading and header, above the column that holds its messages and composer. */
+export function PaneFrame({
+  index = 0,
+  isLanding,
+  heading,
+  header,
+  badge,
+  footer,
+  children,
+}: Pick<ChatPaneProps, 'index' | 'heading' | 'header' | 'badge' | 'footer'> & {
+  isLanding: boolean;
+  children: ReactNode;
+}): ReactElement {
   /** Room an open composer popover needs below the composer; see the atom. */
   const composerLift = useAtomValue(composerLiftFamily(index));
-  const bandRef = useRef<HTMLDivElement>(null);
-  const column = columns[view.column](props);
-
   return (
     <>
       <h1 className="sr-only">{heading}</h1>
@@ -114,43 +102,100 @@ export default function ChatPane(props: ChatPaneProps): ReactElement {
           !isLanding && badge != null && 'pt-9',
         )}
       >
-        {renderColumn ? renderColumn(column, { isLanding }) : column}
-        {/* The named, opaque band belongs to a conversation: the name is what the
-            ask_user_question popover and chat-card morph into, and the background keeps the
-            travelling card from showing through below the composer. The named surface is a
-            stacking context; keep it above positioned tool glyphs so they cannot paint through
-            the approval preview. The welcome screen has neither interaction, and leaving the
-            name on a transparent band there let the first reply's Markdown lose its paragraphs
-            through the transition. So it takes neither, and whatever sits behind the column,
-            a welcome backdrop or the plain page surface, shows through. */}
-        <div
-          ref={bandRef}
-          data-composer-band=""
-          className={cn(
-            'relative z-10 w-full',
-            isLanding
-              ? 'bg-transparent'
-              : 'bg-surface-canvas scrollbar-gutter-spacer [view-transition-name:chat-form]',
-            isLanding && 'max-w-3xl xl:max-w-4xl',
-          )}
-        >
-          {isLanding && starters}
-          {readOnlyNote != null ? (
-            <div
-              className="text-text-secondary mx-auto w-full max-w-3xl px-4 py-3 text-center text-sm xl:max-w-4xl"
-              role="note"
-            >
-              {readOnlyNote}
-            </div>
-          ) : (
-            composer
-          )}
-          {composerFooter}
-          {bandFooter}
-        </div>
-        {renderMascot?.(bandRef)}
+        {children}
       </div>
       {footer}
     </>
+  );
+}
+
+/**
+ * The band the composer sits in. The named, opaque band belongs to a conversation: the name is what
+ * the ask_user_question popover and chat-card morph into, and the background keeps the
+ * travelling card from showing through below the composer. The named surface is a
+ * stacking context; keep it above positioned tool glyphs so they cannot paint through
+ * the approval preview. The welcome screen has neither interaction, and leaving the
+ * name on a transparent band there let the first reply's Markdown lose its paragraphs
+ * through the transition. So it takes neither, and whatever sits behind the column,
+ * a welcome backdrop or the plain page surface, shows through.
+ */
+export function PaneBand({
+  isLanding,
+  bandRef,
+  children,
+}: {
+  isLanding: boolean;
+  bandRef?: RefObject<HTMLDivElement>;
+  children: ReactNode;
+}): ReactElement {
+  return (
+    <div
+      ref={bandRef}
+      data-composer-band=""
+      className={cn(
+        'relative z-10 w-full',
+        isLanding
+          ? 'bg-transparent'
+          : 'bg-surface-canvas scrollbar-gutter-spacer [view-transition-name:chat-form]',
+        isLanding && 'max-w-3xl xl:max-w-4xl',
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * A chat pane's layout: the hidden page heading, the header, and a column holding the
+ * messages (or the welcome screen) above the composer band. Every surface arrives as a slot,
+ * so the app decides what fills it and the pane owns only how they sit together.
+ */
+export default function ChatPane(props: ChatPaneProps): ReactElement {
+  const {
+    index,
+    view,
+    heading,
+    header,
+    badge,
+    renderColumn,
+    starters,
+    composer,
+    readOnlyNote,
+    composerFooter,
+    bandFooter,
+    footer,
+    renderMascot,
+  } = props;
+  const { isLanding } = view;
+  const bandRef = useRef<HTMLDivElement>(null);
+  const column = columns[view.column](props);
+
+  return (
+    <PaneFrame
+      index={index}
+      isLanding={isLanding}
+      heading={heading}
+      header={header}
+      badge={badge}
+      footer={footer}
+    >
+      {renderColumn ? renderColumn(column, { isLanding }) : column}
+      <PaneBand isLanding={isLanding} bandRef={bandRef}>
+        {isLanding && starters}
+        {readOnlyNote != null ? (
+          <div
+            className="text-text-secondary mx-auto w-full max-w-3xl px-4 py-3 text-center text-sm xl:max-w-4xl"
+            role="note"
+          >
+            {readOnlyNote}
+          </div>
+        ) : (
+          composer
+        )}
+        {composerFooter}
+        {bandFooter}
+      </PaneBand>
+      {renderMascot?.(bandRef)}
+    </PaneFrame>
   );
 }

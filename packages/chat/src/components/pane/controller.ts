@@ -26,6 +26,19 @@ export type ChatSnapshot = {
 };
 
 /**
+ * What came of `ChatController.open`, for the chat it was asked for. `not_found`: it does not exist,
+ * or not for this reader. `unavailable`: it could not be read now, and can be opened again.
+ * `superseded`: another chat was opened first. `closed`: the account changed first.
+ */
+export type ChatOpenResult =
+  | { opened: true; conversationId: string | null }
+  | {
+      opened: false;
+      conversationId: string;
+      code: 'not_found' | 'unavailable' | 'superseded' | 'closed';
+    };
+
+/**
  * One panel's chat, held by the host and passed to `ChatPanel` as `chat`. It outlives the panel: a
  * panel mounted again opens the chat the last one showed. Create one per signed-in session.
  */
@@ -33,8 +46,9 @@ export type ChatController = {
   getSnapshot(): ChatSnapshot;
   /** Calls `listener` after each change of the snapshot; returns the unsubscribe. */
   subscribe(listener: () => void): () => void;
-  /** Opens a saved chat; `null` starts a fresh one, even from a fresh one. */
-  open(conversationId: string | null): void;
+  /** Opens a saved chat; `null` starts a fresh one, even from a fresh one. It settles once a panel
+   *  has loaded the chat, or it is clear that none will, and never rejects. */
+  open(conversationId: string | null): Promise<ChatOpenResult>;
   /** Chooses what the next turn runs against, here and in later new chats; `null` goes back to the
    *  default target. */
   select(target: ChatTarget | null): void;
@@ -89,7 +103,8 @@ export type ChatLink = {
   ): void;
   /** Whether the reader can use an agent. */
   judge(agentId: string, usable: boolean): void;
-  report(phase: ChatPhase): void;
+  /** What the transcript mounted for the seat `key` is doing. */
+  report(phase: ChatPhase, key: number): void;
 };
 
 type State = {
@@ -115,6 +130,9 @@ type Attachment = {
   /** What this panel's transcript last reported, and for which seat. */
   last?: { key: number; phase: ChatPhase };
 };
+
+/** A chat the host asked for and has not heard about. */
+type Opening = { id: string; settle: (result: ChatOpenResult) => void };
 
 type Driver = { link(session: string): ChatLink };
 
@@ -187,6 +205,7 @@ export function createChatController({
   let draining = false;
   let overlap: ReturnType<typeof setTimeout> | undefined;
   let warned = false;
+  let openings: Opening[] = [];
   let state: State = {
     session: undefined,
     seat: seat(first),
@@ -263,6 +282,22 @@ export function createChatController({
     }
   };
 
+  /** Answers the host about the chats it opened, as far as the state now says. */
+  const answer = () => {
+    const { conversationId: open, phase } = state;
+    const waiting = openings;
+    openings = waiting.filter(({ id }) => id === open && phase.status === 'loading');
+    for (const { id, settle } of waiting) {
+      if (id !== open) {
+        settle({ opened: false, conversationId: id, code: 'superseded' });
+      } else if (phase.status === 'failed') {
+        settle({ opened: false, conversationId: id, code: phase.error ?? 'unavailable' });
+      } else if (phase.status !== 'loading') {
+        settle({ opened: true, conversationId: id });
+      }
+    }
+  };
+
   const commit = (next: Partial<State>, ...events: ChatPanelEvent[]) => {
     state = { ...state, ...next };
     queue.push(...events);
@@ -278,6 +313,7 @@ export function createChatController({
       }
     }
     deliverSoon();
+    answer();
   };
 
   const subscribe = (listener: () => void) => {
@@ -382,6 +418,10 @@ export function createChatController({
         attachments.push(attachment);
         if (state.session !== undefined && state.session !== session) {
           queue = [];
+          for (const { id, settle } of openings) {
+            settle({ opened: false, conversationId: id, code: 'closed' });
+          }
+          openings = [];
           commit(blank(session));
         } else {
           /* The older panel keeps the transcript that learned the chat's id; this one opens it. */
@@ -479,12 +519,13 @@ export function createChatController({
           commit(next);
         }
       },
-      report(phase) {
+      report(phase, key) {
         if (!own) {
           return;
         }
-        own.last = { key: own.held?.seat.key ?? state.seat.key, phase };
-        if (current()) {
+        own.last = { key, phase };
+        /* The transcript of the last chat can still speak before the next one takes its place. */
+        if (current() && key === state.seat.key) {
           commit({ phase });
         }
       },
@@ -503,7 +544,17 @@ export function createChatController({
         }
       });
     },
-    open: (id) => open(id, 'host'),
+    open(requested) {
+      const id = normalize(requested);
+      open(id, 'host');
+      if (id === null) {
+        return Promise.resolve({ opened: true, conversationId: null });
+      }
+      return new Promise((settle) => {
+        openings.push({ id, settle });
+        answer();
+      });
+    },
     select: (target) => select(target, 'host'),
   };
   drivers.set(controller, { link });

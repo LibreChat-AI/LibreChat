@@ -4,11 +4,13 @@
 import { Fragment, StrictMode } from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
+import type { Answer, Call } from '../../../__fixtures__/server';
 import type { ChatController } from '../controller';
 import type { ChatPanelEvent } from '../events';
 import type { ChatPanelProps } from '../Panel';
 import type { ChatTarget } from '../target';
 import { Stream } from '../../../__fixtures__/stream';
+import { serve } from '../../../__fixtures__/server';
 import { createChatController } from '../controller';
 import { ChatPanel } from '../Panel';
 
@@ -39,12 +41,10 @@ const reply: TMessage = {
   text: 'North led.',
 };
 
-type Answer = { status?: number; body?: unknown };
-type Call = { route: string; body?: Record<string, unknown> };
 let routes: Record<string, Answer | undefined>;
 let calls: Call[];
+let close: () => void;
 let events: ChatPanelEvent[];
-const real = { fetch: globalThis.fetch, xhr: globalThis.XMLHttpRequest };
 
 const begun = (conversationId: string): Answer => ({
   body: {
@@ -57,13 +57,21 @@ const begun = (conversationId: string): Answer => ({
 });
 
 beforeEach(() => {
-  Stream.opened = [];
-  calls = [];
   events = [];
   localStorage.clear();
   routes = {
     'GET /api/config': {
-      body: { modelSpecs: { list: [{ name: 'general', label: 'General help' }] } },
+      body: {
+        modelSpecs: {
+          list: [
+            {
+              name: 'general',
+              label: 'General help',
+              preset: { endpoint: 'Team models', model: 'small', maxOutputTokens: 900 },
+            },
+          ],
+        },
+      },
     },
     'GET /api/convos': {
       body: { conversations: [{ conversationId: id, title: 'Regions' }], nextCursor: null },
@@ -77,35 +85,10 @@ beforeEach(() => {
     'POST /api/agents/chat/agents': begun('new-chat'),
     'POST /api/agents/chat/Team%20models': begun('new-chat'),
   };
-  const fetch = async (input: string, init?: RequestInit) => {
-    const route = `${init?.method ?? 'GET'} ${new URL(input).pathname}`;
-    const sent = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-    calls.push({ route, body: sent });
-    const answer = routes[route];
-    const status = answer ? (answer.status ?? 200) : 404;
-    return {
-      ok: status < 400,
-      status,
-      headers: new Headers({ 'content-type': 'application/json' }),
-      json: async () => answer?.body ?? {},
-    };
-  };
-  Object.defineProperty(globalThis, 'fetch', { value: fetch, configurable: true });
-  Object.defineProperty(globalThis, 'XMLHttpRequest', {
-    value: Stream,
-    configurable: true,
-    writable: true,
-  });
+  ({ calls, close } = serve(routes));
 });
 
-afterEach(() => {
-  Object.defineProperty(globalThis, 'fetch', { value: real.fetch, configurable: true });
-  Object.defineProperty(globalThis, 'XMLHttpRequest', {
-    value: real.xhr,
-    configurable: true,
-    writable: true,
-  });
-});
+afterEach(() => close());
 
 const panel = (props: Partial<ChatPanelProps> = {}) => (
   <ChatPanel
@@ -176,8 +159,18 @@ describe('a new chat', () => {
     );
     const { route, body } = await send('Hello');
     expect(route).toBe('POST /api/agents/chat/Team%20models');
-    expect(body).toMatchObject({ ...spec, text: 'Hello' });
+    /* The spec's own settings go along; the target's fields win over them. */
+    expect(body).toMatchObject({ ...spec, maxOutputTokens: 900, text: 'Hello' });
     expect(body).not.toHaveProperty('agent_id');
+  });
+
+  it('sends without the settings of a spec when the config cannot be read', async () => {
+    routes['GET /api/config'] = { status: 500 };
+    const chat = createChatController({ defaultTarget: spec });
+    render(panel({ chat }));
+    const { body } = await send('Hello');
+    expect(body).toMatchObject({ ...spec, text: 'Hello' });
+    expect(body).not.toHaveProperty('maxOutputTokens');
   });
 
   it('reports its id once, when the turn runs, and keeps the transcript mounted', async () => {
@@ -430,25 +423,13 @@ describe('a saved chat', () => {
     render(panel({ chat }));
     fireEvent.click(await screen.findByRole('button', { name: 'Regions' }));
     await screen.findByText('North led.');
-    act(() => chat.open(null));
+    act(() => void chat.open(null));
     expect(screen.queryByText('North led.')).toBeNull();
     await waitFor(() => expect(kinds()).toEqual([`opened ${id} by user`, 'cleared null by host']));
   });
 });
 
 describe('the host', () => {
-  it('lists its own choices above the agents, and hears of a pick', async () => {
-    const chat = createChatController();
-    render(panel({ chat, picker: { options: [{ target: spec, label: 'Plain chat' }] } }));
-    fireEvent.click(picker());
-    await screen.findByRole('menuitemradio', { name: agent.name });
-    const items = screen.getAllByRole('menuitemradio').map(({ textContent }) => textContent);
-    expect(items).toEqual(['Plain chat', agent.name]);
-    fireEvent.click(screen.getByRole('menuitemradio', { name: 'Plain chat' }));
-    await waitFor(() => expect(picker()).toHaveAccessibleName('com_ui_select_agent, Plain chat'));
-    expect(events).toEqual([{ type: 'target', target: spec, reason: 'user' }]);
-  });
-
   it('replaces one call and keeps the others', async () => {
     const replaced = jest.fn(async () => ({
       conversations: [],
@@ -463,13 +444,6 @@ describe('the host', () => {
     view.rerender(panel({ chat, extendBackend: () => ({}) }));
     expect(extendBackend).toHaveBeenCalledTimes(1);
     expect(screen.getByText('North led.')).toBeVisible();
-  });
-
-  it('can draw its own history', async () => {
-    render(panel({ history: false }));
-    await screen.findByTestId('chat-agent-picker');
-    expect(screen.queryByRole('region', { name: 'com_ui_chats' })).toBeNull();
-    expect(calls.map(({ route }) => route)).not.toContain('GET /api/convos');
   });
 
   it('gets each event once in Strict Mode', async () => {

@@ -27,6 +27,8 @@ export type AgentPickerProps = {
   options?: readonly ChatTargetOption[];
   /** `known` is whether the choice came from the reader's agents. */
   onChange: (target: ChatTarget, known: boolean) => void;
+  /** Rows at the end of the menu, as Ariakit menu items. */
+  children?: ReactNode;
 };
 
 /** One choice a host adds to the panel's picker. */
@@ -34,12 +36,6 @@ export type ChatTargetOption = {
   target: ChatTarget;
   label: string;
   icon?: ReactNode;
-};
-
-/** What a host adds to the panel's picker. */
-export type ChatPicker = {
-  /** Listed above the reader's agents. */
-  options?: readonly ChatTargetOption[];
 };
 
 type AgentListProps = { backend: Pick<ChatBackend, 'listAgents'>; sessionKey: string };
@@ -139,6 +135,7 @@ export function AgentPicker({
   value,
   options: added = noOptions,
   onChange,
+  children,
 }: AgentPickerProps): ReactElement {
   const localize = useLocalize();
   const menuId = useId();
@@ -232,6 +229,13 @@ export function AgentPicker({
           }
         />
       }
-    />
+    >
+      {children && (
+        <>
+          <Ariakit.MenuSeparator className="border-border-medium my-1 h-px" />
+          {children}
+        </>
+      )}
+    </DropdownPopup>
   );
 }
