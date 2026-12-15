@@ -8,12 +8,16 @@ import {
   capGoogleMaxOutputTokens,
   stripGeminiFlashBlockedParams,
 } from '~/endpoints/google/llm';
+import {
+  createSSRFSafeAgents,
+  createSSRFSafeProxyAgent,
+  createSSRFSafeUndiciConnect,
+} from '~/auth';
+import { getDirectDispatcher, getProxyDispatcher, getProxyUrlForUrl } from '~/utils/proxy';
 import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from './llm';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
-import { createSSRFSafeAgents, createSSRFSafeUndiciConnect } from '~/auth';
-import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
+import { constructAzureResponsesURL, constructAzureURL } from '~/utils/azure';
 import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
-import { constructAzureResponsesURL } from '~/utils/azure';
 import { transformToOpenAIConfig } from './transform';
 import { createFetch } from '~/utils/generators';
 
@@ -284,13 +288,23 @@ export function getOpenAIConfig(
   }
 
   const transportTimeouts = options.transportTimeouts;
-  if (shouldProtectUserBaseURL) {
+  const transportBaseURL =
+    shouldProtectUserBaseURL && azure
+      ? constructAzureURL({ baseURL, azureOptions: azure })
+      : baseURL;
+  const guardedAzureProxy =
+    shouldProtectUserBaseURL && endpoint === EModelEndpoint.azureOpenAI
+      ? getProxyUrlForUrl(transportBaseURL ?? undefined)
+      : undefined;
+  if (guardedAzureProxy) {
+    mergeFetchOptions(configOptions, { redirect: 'error' });
+  } else if (shouldProtectUserBaseURL) {
     mergeFetchOptions(configOptions, {
       dispatcher: new Agent({
         ...transportTimeouts,
         connect: createSSRFSafeUndiciConnect(
           options.allowedAddresses,
-          getEffectiveURLPort(baseURL),
+          getEffectiveURLPort(transportBaseURL ?? baseURL),
         ),
       }),
       redirect: 'error',
@@ -337,9 +351,34 @@ export function getOpenAIConfig(
     configOptions.organization = process.env.OPENAI_ORGANIZATION;
   }
 
-  if (directEndpoint === true && configOptions?.baseURL != null) {
+  if (guardedAzureProxy) {
+    configOptions.fetch = (async (...[input, init]: Parameters<typeof undiciFetch>) => {
+      const signal =
+        init?.signal ?? (typeof input === 'object' && 'signal' in input ? input.signal : undefined);
+      const dispatcher = createSSRFSafeProxyAgent(
+        guardedAzureProxy,
+        options.allowedAddresses,
+        transportTimeouts,
+        signal,
+      );
+      try {
+        const target = directEndpoint && configOptions.baseURL ? configOptions.baseURL : input;
+        return await undiciFetch(target, {
+          ...init,
+          dispatcher,
+          redirect: 'error',
+        });
+      } finally {
+        // Closing an Undici dispatcher waits for the response body to finish.
+        void dispatcher.close().catch(() => dispatcher.destroy());
+      }
+    }) as unknown as Fetch;
+  } else if (directEndpoint === true && configOptions?.baseURL != null) {
     const directURL = configOptions.baseURL;
-    if (transportTimeouts != null) {
+    if (
+      transportTimeouts != null ||
+      (shouldProtectUserBaseURL && endpoint === EModelEndpoint.azureOpenAI)
+    ) {
       /** Keep the exact URL, but use the same proxy/SSRF/timeout policy as SDK requests. */
       configOptions.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
         undiciFetch(directURL, {

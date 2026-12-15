@@ -175,6 +175,7 @@ import { createAgentToolApprovalSession, bindRunToolApprovalSession } from './hi
 import { resolveConfigHeaders, resolveModelHeaders, mergeHeaders } from '~/utils/headers';
 import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from './sdk';
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
+import { getBuiltInBaseURL, hasFixedAzureOrigin } from '~/endpoints/openai/initialize';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { formatRunDateContext, splitConversationContext } from './contextUpdates';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
@@ -188,7 +189,6 @@ import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
-import { getBuiltInBaseURL } from '~/endpoints/openai/initialize';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { shareDeferredDefinitions } from '~/agents/deferral';
@@ -198,6 +198,7 @@ import { getPluginHookSource } from '~/agents/hooks/source';
 import { getOpenAIConfig } from '~/endpoints/openai/config';
 import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
+import { isEnabled, isUserProvided } from '~/utils/common';
 import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
@@ -207,7 +208,6 @@ import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
 import { frameDynamicInstructions } from './tail';
-import { isUserProvided } from '~/utils/common';
 
 /** Expected shape of JSON tool search results */
 interface ToolSearchJsonResult {
@@ -1166,6 +1166,7 @@ function resolveAzureSummarization(
     requestBody?: t.RequestBody;
     agent?: Partial<Agent>;
   },
+  summaryModelFromCaller: boolean,
   source?: RunAgent,
 ): { provider: string; clientOverrides: SummarizationClientOverrides } | undefined {
   const sourceOptions = source?.model_parameters as Partial<t.OAIClientOptions> | undefined;
@@ -1206,6 +1207,44 @@ function resolveAzureSummarization(
     );
     return undefined;
   }
+  const resolvedTransportURL = resolvedBaseURL
+    ? constructAzureURL({ baseURL: resolvedBaseURL, azureOptions })
+    : undefined;
+  const sourceURL = baseURL ? constructAzureURL({ baseURL, azureOptions }) : undefined;
+  const sourceIsGuarded = sourceOptions?.configuration?.fetchOptions?.redirect === 'error';
+  const sourceModelGroup =
+    source?.model == null
+      ? undefined
+      : appConfig?.endpoints?.[EModelEndpoint.azureOpenAI]?.modelGroupMap[source.model];
+  const sourceUsesUserCredentials =
+    source != null && isUserProvided(process.env.AZURE_API_KEY) && !sourceModelGroup;
+  const sameOrigin =
+    sourceURL &&
+    resolvedTransportURL &&
+    URL.canParse(sourceURL) &&
+    URL.canParse(resolvedTransportURL) &&
+    new URL(sourceURL).origin === new URL(resolvedTransportURL).origin;
+  const modelSelectsDeployment = isEnabled(process.env.AZURE_USE_MODEL_AS_DEPLOYMENT_NAME);
+  const deploymentFromCallerURL =
+    sourceIsGuarded &&
+    !sourceModelGroup &&
+    isUserProvided(process.env.AZURE_OPENAI_BASEURL) &&
+    !process.env.AZURE_OPENAI_API_DEPLOYMENT_NAME?.trim();
+  const deploymentIsCallerSelected = modelSelectsDeployment
+    ? summaryModelFromCaller
+    : sourceUsesUserCredentials || deploymentFromCallerURL;
+  const originTemplate = overrides.baseURL
+    ?.replaceAll(
+      '${INSTANCE_NAME}',
+      sourceUsesUserCredentials ? '${INSTANCE_NAME}' : 'configured-instance',
+    )
+    .replaceAll(
+      '${DEPLOYMENT_NAME}',
+      deploymentIsCallerSelected ? '${DEPLOYMENT_NAME}' : 'configured-deployment',
+    );
+  const userSelectedOrigin =
+    (sourceIsGuarded && (overrides.baseURL == null || sameOrigin === true)) ||
+    (originTemplate != null && !hasFixedAzureOrigin(originTemplate));
   const resolvedHeaders = sourceOptions
     ? (sourceOptions.configuration?.defaultHeaders as Record<string, string> | undefined)
     : resolveModelHeaders({
@@ -1221,6 +1260,8 @@ function resolveAzureSummarization(
       azure: serverless ? undefined : azureOptions,
       reverseProxyUrl: resolvedBaseURL,
       proxy: process.env.PROXY ?? undefined,
+      baseURLIsUserProvided: userSelectedOrigin,
+      allowedAddresses: appConfig?.endpoints?.allowedAddresses,
       headers:
         serverless || sourceOptions != null
           ? { ...resolvedHeaders, 'api-key': azureOptions.azureOpenAIApiKey }
@@ -1286,7 +1327,7 @@ function resolveAzureSummarization(
         model: llmConfig.modelKwargs?.model ?? llmConfig.model,
       },
       configuration: sourceOptions
-        ? { ...sourceOptions.configuration, ...configOptions }
+        ? { ...sourceOptions.configuration, fetch: undefined, ...configOptions }
         : configOptions,
     },
   };
@@ -1555,6 +1596,7 @@ function shapeSummarizationConfig(
         appConfig,
         userParameters,
         headerContext,
+        config?.model == null || (selfAzureModel && agent?.model !== model),
         selfAzureModel ? agent : undefined,
       )
     : undefined;
