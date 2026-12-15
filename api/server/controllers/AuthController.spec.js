@@ -3290,6 +3290,10 @@ describe('registrationController - invite consumption', () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({ message: PASSWORD_RESET_REQUEST_MESSAGE });
+    expect(logger.error).toHaveBeenCalledWith(
+      '[resetPasswordRequestController] Failed to check account ban',
+      { type: 'Error' },
+    );
   });
 
   it('never forwards the creation signal to the client', async () => {

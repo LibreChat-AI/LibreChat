@@ -32,6 +32,7 @@ import { readCodeBridgeSecret, revokeCodeBridgeWorker } from '../bridge';
 import { createSetupBridge, SetupBridgeError } from './bridge';
 import { createSetupService, SetupError } from './service';
 import { checkStoredAccountBan } from '~/auth/ban';
+import { isEnabled } from '~/utils/common';
 
 interface SetupRouterDependencies {
   backend: BrowserSetupBackend;
@@ -129,7 +130,8 @@ export function createCodeSetupRouter(deps: SetupRouterDependencies): Router {
       principalAuthEnabled: isCodeApiJwtAuthEnabled,
       principalAuthReady: assertCodeApiJwtSigningReady,
       getUser: deps.backend.getUser,
-      userIsBanned: (id) => checkStoredAccountBan(id, () => deps.banStore),
+      userIsBanned: (id) =>
+        checkStoredAccountBan(id, () => deps.banStore, isEnabled(process.env.BAN_VIOLATIONS)),
     });
     const service = createSetupService({
       store,

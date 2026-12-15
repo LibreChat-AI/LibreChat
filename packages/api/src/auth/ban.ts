@@ -2,7 +2,6 @@ import { Keyv } from 'keyv';
 import { logger } from '@librechat/data-schemas';
 import { ErrorTypes } from 'librechat-data-provider';
 import type { UserDocumentId } from './verification';
-import { isEnabled } from '~/utils/common';
 
 export class BanLogStore extends Keyv {
   override async delete(key: string | string[]): Promise<boolean> {
@@ -35,8 +34,9 @@ export interface BanLookup {
 export async function checkStoredAccountBan(
   id: UserDocumentId,
   getStore: () => BanLookup,
+  enabled: boolean,
 ): Promise<boolean> {
-  return isEnabled(process.env.BAN_VIOLATIONS) && isActiveBan(await getStore().get(id.toString()));
+  return enabled && isActiveBan(await getStore().get(id.toString()));
 }
 
 export function accountLoginFailureStatus(info: unknown): 403 | 404 {

@@ -22,10 +22,14 @@ export function createPasswordResetRequestController(
       const result = await requestReset(req);
       return res.status(result instanceof Error ? 400 : 200).json(result);
     } catch (error) {
-      logger.error('[resetPasswordRequestController]', getSafeErrorMetadata(error));
       if (error instanceof PasswordResetBanLookupError) {
+        logger.error(
+          '[resetPasswordRequestController] Failed to check account ban',
+          getSafeErrorMetadata(error.cause),
+        );
         return res.status(200).json({ message: PASSWORD_RESET_REQUEST_MESSAGE });
       }
+      logger.error('[resetPasswordRequestController]', getSafeErrorMetadata(error));
       return res.status(400).json({ message: 'Something went wrong' });
     }
   };
