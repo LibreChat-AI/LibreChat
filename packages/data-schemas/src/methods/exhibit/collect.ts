@@ -8,9 +8,16 @@ import type {
   IArtifact,
 } from '~/types/exhibit';
 
-/** How long one collector may take to decide about a blob before another may start over. */
+/**
+ * How long one collector may take to decide about a blob before another may start over.
+ * Fixed because the decision is three small queries, whatever the installation: less time
+ * would let collectors keep interrupting each other, and more only delays a crashed one.
+ */
 export const BLOB_CLAIM_MS: number = 2 * 60 * 1000;
-/** Wait before retrying an object the storage provider refused to delete. */
+/**
+ * Wait before retrying an object the storage provider refused to delete. Fixed because
+ * nothing waits for it: the content is already unreachable, and the retry only frees space.
+ */
 export const BLOB_RETRY_MS: number = 60 * 60 * 1000;
 /** Longer than any writer runs, so a publish in progress when deletion started has ended. */
 export const PURGE_DELAY_MS: number = 35 * 60 * 1000;

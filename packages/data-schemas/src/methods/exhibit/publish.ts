@@ -29,6 +29,14 @@ import { getSafeErrorFields } from '~/utils/errors';
 import { countLabelled } from './read';
 import logger from '~/config/winston';
 
+/*
+ * The times here and in `collect.ts` are constants, not settings. The lease has to outlast
+ * the writer limit plus the longest single upload, and the purge delay has to outlast the
+ * writer limit. Each is written by one server and relied on by another, so the rules also
+ * have to hold between servers that run with different configuration. A value that breaks
+ * them does not slow anything down: it orphans content or removes content still in use.
+ */
+
 /** How long the collector leaves content alone after a writer stored or reused it. */
 export const BLOB_LEASE_MS: number = 60 * 60 * 1000;
 /** A writer older than this gives up before its version row could outlive the lease. */
