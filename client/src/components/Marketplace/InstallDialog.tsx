@@ -334,6 +334,9 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
               <p className="text-text-primary text-sm break-words">{changelog}</p>
             </Section>
           )}
+          {intent === 'update' && listing.kind === 'skill' && (
+            <Alert variant="warning">{localize('com_marketplace_update_removes_files')}</Alert>
+          )}
           <Section title={localize('com_marketplace_capabilities')}>
             <Capabilities capabilities={version?.capabilities ?? []} />
           </Section>

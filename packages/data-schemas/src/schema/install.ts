@@ -15,6 +15,8 @@ const installSchema: Schema<IInstallDocument> = new Schema<IInstallDocument>(
     error: { type: new Schema({ code: { type: String, maxlength: 64 } }, { _id: false }) },
     idempotencyKey: { type: String, required: true, maxlength: 128 },
     attempts: { type: Number, default: 1, min: 0 },
+    /** Set before an update writes the copy and cleared with the version move; the repair sweep finishes an update that stopped between. */
+    updating: { type: new Schema({ versionId: { type: String, maxlength: 64 } }, { _id: false }) },
     /** On a skill dependency's row: the agent copy ids that need it switched on. */
     activatedBy: { type: [String], default: undefined },
     /** On a parent row: the version id each dependency was shown to the user at, kept for the repair sweep. */
@@ -49,6 +51,12 @@ tenantIndex(installSchema, { tenantId: 1, state: 1, updatedAt: 1 });
 installSchema.index(
   { state: 1, updatedAt: 1 },
   { partialFilterExpression: { state: { $eq: 'pending' } } },
+);
+
+/** The repair sweep also claims rows whose update stopped part way, across tenants. */
+installSchema.index(
+  { 'updating.versionId': 1, updatedAt: 1 },
+  { partialFilterExpression: { 'updating.versionId': { $exists: true } } },
 );
 
 export default installSchema;

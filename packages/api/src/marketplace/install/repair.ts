@@ -154,6 +154,51 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     );
   }
 
+  /** Finishes an update whose worker stopped part way: the same gates as a repair, then the version it recorded. */
+  async function resume(row: Row, held: () => boolean): Promise<void> {
+    const versionId = row.updating?.versionId;
+    if (!versionId || (row.state !== 'active' && row.state !== 'needs_auth')) {
+      return;
+    }
+    const [listing, version, req] = await Promise.all([
+      deps.db.getListing(row.listingId),
+      deps.db.getListingVersion(row.listingId, versionId),
+      deps.buildRequest(row),
+    ]);
+    if (!listing || listing.state === 'removed' || !version || !req) {
+      return;
+    }
+    if (
+      !isMarketplaceEnabled(req.config?.config) ||
+      req.user?.agentTriggerDeletionStartedAt != null ||
+      (await deps.isBanned(req))
+    ) {
+      return;
+    }
+    if (!(await deps.canInstall(req, listing.kind))) {
+      return;
+    }
+    const outcome = await service.resume(
+      {
+        req,
+        kind: listing.kind,
+        listingId: row.listingId,
+        user: { id: row.userId, name: req.user?.name, tenantId: row.tenantId },
+      },
+      row,
+      {
+        id: version._id.toString(),
+        version: version.version,
+        payload: version.payload,
+        files: (version.files ?? []).map(({ path, sha256 }) => ({ path, sha256 })),
+      },
+      held,
+    );
+    if (!outcome.ok) {
+      logger.warn('[marketplace] install update resume incomplete', { code: outcome.code });
+    }
+  }
+
   /** Runs `work` under the install's lock; a row someone else is working on is skipped, and `busy` runs. */
   const exclusive = (
     row: Row,
@@ -212,6 +257,32 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     });
   }
 
+  /** Updates that stopped between their first write and the version move, a bounded batch per sweep. */
+  async function resumeUpdates(): Promise<number> {
+    let resumed = 0;
+    for (; resumed < exhaustedBatch; resumed += 1) {
+      const row = await runAsSystem(() =>
+        deps.db.claimStaleUpdate({ before: new Date(Date.now() - staleMs) }),
+      );
+      if (!row) {
+        break;
+      }
+      try {
+        await tenantStorage.run({ tenantId: row.tenantId }, () =>
+          exclusive(row, async (held) => {
+            const current = await deps.db.getInstall(row.userId, row.listingId);
+            if (current?.updating) {
+              await resume(current, held);
+            }
+          }),
+        );
+      } catch (error) {
+        logger.warn('[marketplace] install update resume failed', getSafeErrorMetadata(error));
+      }
+    }
+    return resumed;
+  }
+
   async function runOnce(): Promise<number> {
     let handled = 0;
     /** Install counts marked by request-path transitions are settled here, a bounded page per sweep. */
@@ -246,7 +317,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
         deps.db.claimStaleInstall({ before: new Date(Date.now() - staleMs), maxAttempts }),
       );
       if (!row) {
-        return handled;
+        return handled + (await resumeUpdates());
       }
       handled += 1;
       try {
