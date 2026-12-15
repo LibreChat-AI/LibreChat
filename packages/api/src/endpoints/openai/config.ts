@@ -178,10 +178,9 @@ export function getOpenAIConfig(
     /**
      * Transform handles addParams/dropParams - it knows about OpenAI params.
      * `getGoogleConfig` already stripped Flash-blocked params from `llmConfig`,
-     * but the transform re-applies `addParams` raw, which would undo that; strip
-     * them from the forwarded `addParams` too so the model does not receive
-     * params it rejects. `defaultParams` is applied inside `getGoogleConfig`
-     * (and only read here for tool detection), so it needs no sanitizing.
+     * but the transform re-applies `addParams`, `defaultParams` and
+     * `inferenceParameters` raw, which would undo that; strip them from all three
+     * so the model does not receive params it rejects.
      * The transform drops `thinkingConfig`, so a selected thinking level reaches
      * the gateway as `reasoning_effort` instead.
      */
@@ -200,8 +199,8 @@ export function getOpenAIConfig(
     const transformed = transformToOpenAIConfig({
       addParams: googleAddParams,
       dropParams,
-      defaultParams,
-      inferenceParameters,
+      defaultParams: stripGeminiFlashBlockedParams(defaultParams, resolvedModel),
+      inferenceParameters: stripGeminiFlashBlockedParams(inferenceParameters, resolvedModel),
       tools: googleResult.tools,
       llmConfig: googleResult.llmConfig,
       fromEndpoint: EModelEndpoint.google,
