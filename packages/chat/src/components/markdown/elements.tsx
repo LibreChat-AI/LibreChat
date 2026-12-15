@@ -15,6 +15,7 @@ import {
   useMediaBase,
   useMediaContext,
   useProtectedImage,
+  getProtectedImagePath,
 } from '../../react/parts/media';
 import {
   resolveInlineMedia,
@@ -182,7 +183,7 @@ export const a: React.ElementType = memo(function MarkdownAnchor({ href, childre
     ) {
       const alt = child.props.alt?.trim();
       if (alt) imageLabels.push(alt);
-      const source = JSON.stringify([child.props.src, child.props.alt]);
+      const source = child.props.src ?? '';
       const occurrence = imageOccurrences.get(source) ?? 0;
       imageOccurrences.set(source, occurrence + 1);
       images.push(React.cloneElement(child, { key: `${source}:${occurrence}` }));
@@ -426,7 +427,10 @@ function resolveMarkdownImage(
   return {
     resolved,
     attachment: attachment as (TFile & TAttachmentMetadata) | undefined,
-    remote: attachment ? undefined : remoteImageURL(resolved, resolved !== path ? base : undefined),
+    remote:
+      attachment || getProtectedImagePath(resolved, base)
+        ? undefined
+        : remoteImageURL(resolved, resolved !== path ? base : undefined),
   };
 }
 
@@ -498,11 +502,15 @@ export const img: React.ElementType = memo(function MarkdownImage({
     [fixedSrc],
   );
 
-  const handleError = useCallback(() => {
-    if (fixedSrc) {
-      setFailedSrc(fixedSrc);
-    }
-  }, [fixedSrc]);
+  const handleError = useCallback(
+    (event: React.SyntheticEvent<HTMLImageElement>) => {
+      if (fixedSrc) {
+        restoreFocus.current = remote != null && event.currentTarget === document.activeElement;
+        setFailedSrc(fixedSrc);
+      }
+    },
+    [fixedSrc, remote],
+  );
 
   if (blocked) {
     const label = localize('com_ui_image_load_external_from', { 0: new URL(remote).hostname });

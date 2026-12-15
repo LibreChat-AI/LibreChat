@@ -11,6 +11,8 @@ import {
   ConversationFilesContext,
   ConversationFilesProvider,
   MediaContext,
+  MediaBaseContext,
+  ProtectedImageContext,
 } from '../../../react/parts/media';
 import {
   buildFilesByName,
@@ -330,7 +332,10 @@ describe('markdown images, blocks and tables', () => {
     );
     button.focus();
     fireEvent.click(button);
-    expect(screen.getByRole('img', { name: 'Badge' })).toHaveFocus();
+    const image = screen.getByRole('img', { name: 'Badge' });
+    expect(image).toHaveFocus();
+    fireEvent.error(image);
+    expect(screen.getByTestId('markdown-image-fallback')).toHaveFocus();
   });
 
   it('uses the image description as the label for an image-only link', () => {
@@ -339,6 +344,27 @@ describe('markdown images, blocks and tables', () => {
       'href',
       'https://example.com',
     );
+  });
+
+  it('uses the authenticated loader for absolute protected media on an embedded backend', async () => {
+    const src = '/images/abcde0123456789abcde0123/chart.png';
+    const backend = 'https://librechat.example';
+    const load = jest.fn().mockRejectedValue(new Error('test image unavailable'));
+    const MarkdownImg = markdownElements.img;
+    render(
+      <MediaBaseContext.Provider value={backend}>
+        <ProtectedImageContext.Provider value={load}>
+          <MarkdownImg src={`${backend}${src}`} alt="Chart" />
+          <MarkdownImg src={`${backend}/untrusted.png`} alt="Remote" />
+          <MarkdownImg src="/logo.png" alt="Same origin" />
+        </ProtectedImageContext.Provider>
+      </MediaBaseContext.Provider>,
+    );
+    expect(load).toHaveBeenCalledWith(src, expect.any(AbortSignal));
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /Remote/ })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Same origin' })).toHaveAttribute('src', '/logo.png');
+    await screen.findByTestId('markdown-image-fallback');
   });
 
   it('prompts again when streaming changes the external URL', () => {
