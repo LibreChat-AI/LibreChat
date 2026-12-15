@@ -22,6 +22,7 @@ const {
   startUploadSseStream,
   sendUploadPolicyError,
   resolveUploadErrorMessage,
+  sendUploadErrorResponse,
   rejectRetiredUpload,
   toUpdatableAgent,
   verifyAgentUploadPermission,
@@ -813,25 +814,7 @@ const handleFileUpload = async (req, res) => {
       logger.error('[/files] Error deleting file:', getSafeErrorMetadata(cleanupError));
     }
 
-    const userErrorStatusCode = error?.userErrorStatusCode;
-    const errorStatusCode =
-      Number.isInteger(userErrorStatusCode) &&
-      userErrorStatusCode >= 400 &&
-      userErrorStatusCode <= 599
-        ? userErrorStatusCode
-        : 500;
-
-    if (sseStream) {
-      sseStream.sendError({
-        message,
-        code: errorStatusCode,
-        temp_file_id: metadata.temp_file_id,
-        tool_resource: metadata.tool_resource,
-        display_to_user: true,
-      });
-    } else {
-      res.status(errorStatusCode).json({ message });
-    }
+    sendUploadErrorResponse({ error, res, sseStream, message, metadata });
   } finally {
     if (cleanup) {
       try {

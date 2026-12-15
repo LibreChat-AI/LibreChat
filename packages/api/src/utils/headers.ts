@@ -97,6 +97,31 @@ export function mergeHeaders(
 }
 
 /**
+ * Removes configured header keys that collide case-insensitively with provider-managed `headers`
+ * (keeping `anthropic-beta`, which `mergeHeaders` unions).
+ */
+export function filterUnshadowedHeaders(
+  headers: Record<string, string>,
+  configured: Record<string, string | undefined> | undefined,
+): Record<string, string> | undefined {
+  if (configured == null || Object.keys(configured).length === 0) {
+    return undefined;
+  }
+  const providerNames = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(configured)) {
+    if (value === undefined) {
+      continue;
+    }
+    const lower = key.toLowerCase();
+    if (!providerNames.has(lower) || lower === 'anthropic-beta') {
+      filtered[key] = value;
+    }
+  }
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
+/**
  * Adds admin-configured headers, with user placeholders resolved, beneath a provider request's
  * own `headers`: on a (case-insensitive) name collision the provider header, e.g. the API key,
  * wins. Colliding configured headers are excluded before template resolution so a shadowed
@@ -108,18 +133,8 @@ export function addConfiguredHeaders(
   configured: Record<string, string> | undefined,
   user?: Partial<IUser>,
 ): Record<string, string> {
-  if (configured == null || Object.keys(configured).length === 0) {
-    return headers;
-  }
-  const providerNames = new Set(Object.keys(headers).map((name) => name.toLowerCase()));
-  const filtered: Record<string, string> = {};
-  for (const [key, value] of Object.entries(configured)) {
-    const lower = key.toLowerCase();
-    if (!providerNames.has(lower) || lower === 'anthropic-beta') {
-      filtered[key] = value;
-    }
-  }
-  if (Object.keys(filtered).length === 0) {
+  const filtered = filterUnshadowedHeaders(headers, configured);
+  if (filtered == null) {
     return headers;
   }
   const resolved = resolveHeaders({ headers: filtered, user, stripUnresolved: true });

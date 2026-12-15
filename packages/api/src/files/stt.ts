@@ -5,6 +5,9 @@ import {
 } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
 import type { Readable } from 'node:stream';
+import type { Response } from 'express';
+import { OpenIDReauthRequiredError, sendOpenIDReauthResponse } from '~/utils/oidc';
+import { getBlockedUninspectableFileField } from '~/protection/files';
 import { addConfiguredHeaders, getSafeErrorMetadata } from '~/utils';
 import { resolveConfigSecret } from '~/admin/secrets';
 
@@ -146,4 +149,27 @@ export function prepareOpenAISTTRequest(
   const headers = addConfiguredHeaders(baseHeaders, schema?.headers, user) as OpenAISTTHeaders;
 
   return [url, data, headers];
+}
+
+/**
+ * Returns the blocked uninspectable field for an STT failure, or `null` when the error
+ * is an OpenID reauthentication failure that must surface as 401 rather than a 400 filter block.
+ */
+export function getBlockedUninspectableSTTErrorField(
+  error: unknown,
+  filters?: Parameters<typeof getBlockedUninspectableFileField>[0],
+): string | null {
+  if (error instanceof OpenIDReauthRequiredError) {
+    return null;
+  }
+  return getBlockedUninspectableFileField(filters, ['transcript']);
+}
+
+/** Sends a 401 reauth response for OpenID token errors or logs and replies 500 for STT failures. */
+export function handleSTTServiceError(error: unknown, res: Response): void {
+  if (sendOpenIDReauthResponse(error, res)) {
+    return;
+  }
+  logger.error('[STT] An error occurred while processing the audio:', getSafeErrorMetadata(error));
+  res.sendStatus(500);
 }

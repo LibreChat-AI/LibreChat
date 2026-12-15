@@ -19,6 +19,7 @@ import {
   PrefetchCanceledError,
   addConfiguredHeaders,
 } from '~/utils';
+import { sendOpenIDReauthResponse } from '~/utils/oidc';
 import { resolveConfigSecret } from '~/admin/secrets';
 
 const DEFAULT_OPENAI_TTS_URL = 'https://api.openai.com/v1/audio/speech';
@@ -80,6 +81,30 @@ export function prepareOpenAITTSRequest(
   const headers = addConfiguredHeaders(baseHeaders, schema?.headers, user) as OpenAITTSHeaders;
 
   return [url, data, headers];
+}
+
+/** Sends a 401 reauth response for OpenID token errors or logs and replies 500 for TTS failures. */
+export function handleTTSServiceError(error: unknown, res: Response, message: string): void {
+  if (sendOpenIDReauthResponse(error, res)) {
+    return;
+  }
+  logAxiosError({ message, error });
+  if (!res.headersSent) {
+    res.status(500).send('An error occurred');
+  }
+}
+
+/** Sends a 401 reauth response or logs and replies 500 JSON for streamAudio route failures. */
+export function handleStreamAudioRouteError(error: unknown, res: Response, userId?: string): void {
+  if (sendOpenIDReauthResponse(error, res)) {
+    return;
+  }
+  logger.error(
+    `[streamAudio] user: ${userId ?? 'UNDEFINED_USER'} | Failed to stream audio: ${error}`,
+  );
+  if (!res.headersSent) {
+    res.status(500).json({ error: 'Failed to stream audio' });
+  }
 }
 
 const MAX_NOT_FOUND_COUNT = 6;
@@ -258,6 +283,9 @@ export async function streamSpeech({
           const audio = await synthesize(chunk.text);
           await pipeSegment(audio, res, { end: chunk.isFinished });
         } catch (error) {
+          if (sendOpenIDReauthResponse(error, res)) {
+            return;
+          }
           logAxiosError({
             message: `[TTS] Error processing an audio stream update of ${chunk.text.length} characters:`,
             error,
@@ -473,6 +501,9 @@ export async function streamSpeechChunks({
 
         startChunk(index + concurrency);
       } catch (innerError) {
+        if (sendOpenIDReauthResponse(innerError, res)) {
+          return;
+        }
         logAxiosError({
           message: `[TTS] Error processing manual update of ${chunk.text.length} characters:`,
           error: innerError,
