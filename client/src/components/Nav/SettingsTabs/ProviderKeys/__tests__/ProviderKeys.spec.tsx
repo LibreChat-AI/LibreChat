@@ -59,9 +59,10 @@ describe('ProviderKeys', () => {
     const button = screen.getByRole('button', { name: /set.*key/i });
     await user.click(button);
     const dialog = screen.getByRole('dialog', { name: /Azure OpenAI archived files/ });
-    expect(within(dialog).getByText(/does not enable chat generation/)).toBeVisible();
+    await user.hover(within(dialog).getByRole('button', { name: 'More info' }));
+    expect(await screen.findByText(/does not enable chat generation/)).toBeVisible();
     await user.type(within(dialog).getByLabelText('API Key'), 'fixture-key');
-    const submit = within(dialog).getByRole('button', { name: 'Submit' });
+    const submit = within(dialog).getByRole('button', { name: 'Save' });
     await user.click(submit);
     expect(save).not.toHaveBeenCalled();
     await user.type(within(dialog).getByLabelText('API base URL'), 'https://archive.test/openai');

@@ -63,34 +63,37 @@ describe('ModelSpecItem', () => {
     expect(screen.getByTestId('spec-icon')).toBeInTheDocument();
   });
 
-  it('renders localized label and description for the active language', () => {
+  it('shows the localized description on hover instead of inside the row', async () => {
     const localizedSpec: TModelSpec = {
       ...baseSpec,
       label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
       description: { en: 'Best for reasoning', de: 'Ideal zum Nachdenken' },
     };
-    const { rerender } = render(
+    render(
       <LocaleProvider locale="de-DE">
         <ModelSpecItem spec={localizedSpec} isSelected={false} />
       </LocaleProvider>,
     );
-    expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
-    expect(screen.getByText('Ideal zum Nachdenken')).toBeInTheDocument();
-
-    rerender(
-      <LocaleProvider locale="fr-FR">
-        <ModelSpecItem spec={localizedSpec} isSelected={false} />
-      </LocaleProvider>,
+    const row = screen.getByRole('menuitem');
+    expect(row).toHaveTextContent('Intelligenter Assistent');
+    expect(row).not.toHaveTextContent('Ideal zum Nachdenken');
+    fireEvent.mouseEnter(row);
+    fireEvent.mouseMove(row, { screenX: 1 });
+    expect(await screen.findByRole('tooltip', {}, { timeout: 3000 })).toHaveTextContent(
+      'Ideal zum Nachdenken',
     );
-    expect(screen.getByText('Smart Assistant')).toBeInTheDocument();
-    expect(screen.getByText('Best for reasoning')).toBeInTheDocument();
   });
 
-  it('renders description when provided', () => {
-    render(
-      <ModelSpecItem spec={{ ...baseSpec, description: 'Fast and cheap' }} isSelected={false} />,
+  it('keeps a description with images in the row, where its images survive sanitizing', () => {
+    const spec: TModelSpec = {
+      ...baseSpec,
+      description: '<span>Powered by <img src="/assets/claude.png" alt="Claude" /></span>',
+    };
+    render(<ModelSpecItem spec={spec} isSelected={false} />);
+    expect(screen.getByRole('menuitem').querySelector('img')).toHaveAttribute(
+      'src',
+      '/assets/claude.png',
     );
-    expect(screen.getByText('Fast and cheap')).toBeInTheDocument();
   });
 
   it('renders aria-selected=true when isSelected', () => {

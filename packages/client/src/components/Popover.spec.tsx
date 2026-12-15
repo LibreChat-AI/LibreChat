@@ -1,6 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { Popover, PopoverClose, PopoverPortal, PopoverContent, PopoverTrigger } from './Popover';
+import { DialogLayer } from './OriginalDialog';
 
 function Example({ modal = false }: { modal?: boolean }) {
   return (
@@ -21,6 +22,18 @@ function Example({ modal = false }: { modal?: boolean }) {
 }
 
 describe('Popover', () => {
+  it('layers above the dialog it opens in, where the body takes no pointer events', () => {
+    render(
+      <DialogLayer>
+        <Example />
+      </DialogLayer>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Open' }));
+    const panel = screen.getByRole('dialog', { name: 'Details' });
+    expect(panel).toHaveStyle({ zIndex: '150' });
+    expect(panel).toHaveClass('pointer-events-auto');
+  });
+
   it('opens from its trigger and closes from its close part', () => {
     render(<Example />);
     const trigger = screen.getByRole('button', { name: 'Open' });

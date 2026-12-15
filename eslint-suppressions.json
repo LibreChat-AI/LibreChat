@@ -212,11 +212,6 @@
       "count": 2
     }
   },
-  "client/src/components/Input/SetKeyDialog/SetKeyDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/MCP/CustomUserVarsSection.tsx": {
     "shadcn/no-restyle": {
       "count": 8

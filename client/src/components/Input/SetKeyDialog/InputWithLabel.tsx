@@ -1,6 +1,6 @@
 import { forwardRef } from 'react';
 import { Input, Label, SecretInput } from '@librechat/client';
-import type { ChangeEvent, FC, Ref } from 'react';
+import type { ChangeEvent, FC, ReactNode, Ref } from 'react';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils/';
 
@@ -13,6 +13,8 @@ interface InputWithLabelProps {
   labelClassName?: string;
   inputClassName?: string;
   secret?: boolean;
+  /** An Info hovercard beside the label, for the help that used to sit under the field. */
+  hint?: ReactNode;
   ref?: Ref<HTMLInputElement>;
 }
 
@@ -26,11 +28,12 @@ const InputWithLabel: FC<InputWithLabelProps> = forwardRef((props, ref) => {
     onChange,
     labelClassName = '',
     inputClassName = '',
+    hint,
   } = props;
   const localize = useLocalize();
   return (
     <>
-      <div className={cn('mt-4 flex flex-row', labelClassName)}>
+      <div className={cn('mt-4 flex flex-row items-center gap-1', labelClassName)}>
         <Label htmlFor={id} className="text-start text-sm font-medium">
           {label}
         </Label>
@@ -39,7 +42,7 @@ const InputWithLabel: FC<InputWithLabelProps> = forwardRef((props, ref) => {
             {subLabel}
           </Label>
         )}
-        <br />
+        {hint}
       </div>
       <div className="h-1" />
       {secret ? (
