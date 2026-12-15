@@ -11,8 +11,8 @@ import type {
 } from '~/types/exhibit';
 import type { ExhibitPublishMethods } from './publish';
 import type { ExhibitReadMethods } from './read';
+import { countLabelled, createExhibitReadMethods, visibleArtifact } from './read';
 import { parseDescription, parseLabel, parseTitle } from './manifest';
-import { createExhibitReadMethods, visibleArtifact } from './read';
 import { createExhibitPublishMethods } from './publish';
 
 export interface ExhibitMethods extends ExhibitReadMethods, ExhibitPublishMethods {
@@ -86,20 +86,12 @@ export function createExhibitMethods(mongoose: typeof import('mongoose')): Exhib
       return label;
     }
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
-    const [snapshot, others] = await Promise.all([
-      reads.getArtifactSnapshot(artifactId, number),
-      label
-        ? ArtifactVersion.countDocuments({
-            artifactId,
-            number: { $ne: number },
-            label: { $exists: true },
-          })
-        : 0,
-    ]);
+    const snapshot = await reads.getArtifactSnapshot(artifactId, number);
     if (!snapshot) {
       return { ok: false, error: { code: 'version_not_found' } };
     }
-    if (label && others >= limits.labelled) {
+    const addsLabel = label !== null && snapshot.version.label === undefined;
+    if (addsLabel && (await countLabelled(mongoose, snapshot.artifact)) >= limits.labelled) {
       return { ok: false, error: { code: 'too_many_labels' } };
     }
     const updated = await ArtifactVersion.findOneAndUpdate(

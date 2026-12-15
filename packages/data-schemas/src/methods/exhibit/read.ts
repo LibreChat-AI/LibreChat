@@ -35,6 +35,19 @@ export function isVersionPublished(
   return version.published || version.number === artifact.currentVersion;
 }
 
+/** Labels on versions a reader can see; a dead writer's row does not use up the allowance. */
+export async function countLabelled(
+  mongoose: typeof import('mongoose'),
+  { artifactId, currentVersion }: Pick<IArtifact, 'artifactId' | 'currentVersion'>,
+): Promise<number> {
+  const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
+  return ArtifactVersion.countDocuments({
+    artifactId,
+    label: { $exists: true },
+    $or: [{ published: true }, { number: currentVersion }],
+  });
+}
+
 const pageSize = (limit: number | undefined): number =>
   Math.min(Math.max(1, Math.trunc(limit ?? DEFAULT_PAGE_SIZE) || DEFAULT_PAGE_SIZE), MAX_PAGE_SIZE);
 

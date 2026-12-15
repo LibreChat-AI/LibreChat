@@ -405,14 +405,37 @@ describe('restoring and pruning', () => {
     expect((await contents(restored))['index.html']).toBe('v1');
   });
 
+  /** Each entry is a query of version 4's cleanup before which version 5 is published in full. */
+  it.each([
+    ['looks for abandoned rows', 'findOne', false],
+    ['finds the oldest version to keep', 'findOne', true],
+    ['drops a version', 'deleteMany', true],
+  ])('keeps enough versions when a second cleanup runs before it %s', async (_, op, published) => {
+    const artifactId = await chain(3);
+    const exec = mongoose.Query.prototype.exec;
+    let paused = false;
+    jest.spyOn(mongoose.Query.prototype, 'exec').mockImplementation(async function (
+      this: mongoose.Query<unknown, unknown> & { op?: string },
+    ) {
+      if (!paused && this.op === op && this.getFilter().published === published) {
+        paused = true;
+        unwrap(await publish(artifactId, 4, 'v5', {}, { versions: 3 }));
+      }
+      return exec.call(this);
+    });
+    unwrap(await publish(artifactId, 3, 'v4', {}, { versions: 3 }));
+    expect(paused).toBe(true);
+    expect(await numbers(artifactId)).toEqual([3, 4, 5]);
+  });
+
   it('keeps the newest versions and every labelled one', async () => {
     const artifactId = await chain(2);
     unwrap(await methods.labelArtifactVersion({ artifactId, number: 1, label: 'first' }, limits));
     for (let n = 2; n < 6; n++) {
       unwrap(await publish(artifactId, n, `v${n + 1}`, {}, { versions: 3 }));
     }
-    expect(await numbers(artifactId)).toEqual([1, 5, 6]);
-    for (const number of [1, 5, 6]) {
+    expect(await numbers(artifactId)).toEqual([1, 4, 5, 6]);
+    for (const number of [1, 4, 5, 6]) {
       expect((await contents(await read(artifactId, number)))['index.html']).toBe(`v${number}`);
     }
   });
@@ -605,6 +628,30 @@ describe('limits and input', () => {
     expect(unwrap(await label(1, 'more')).label).toBe('more');
     expect(await label(1, ' ')).toEqual({ ok: false, error: { code: 'invalid_label' } });
     expect(await label(7, 'x')).toEqual({ ok: false, error: { code: 'version_not_found' } });
+  });
+
+  it('publishes without a label when labels are not allowed', async () => {
+    const { artifact } = await create();
+    const none = { labelled: 0 };
+    unwrap(await publish(artifact.artifactId, 1, 'two', {}, none));
+    expect(await publish(artifact.artifactId, 2, 'three', { label: 'x' }, none)).toEqual({
+      ok: false,
+      error: { code: 'too_many_labels' },
+    });
+  });
+
+  it('does not count the label of a writer that died', async () => {
+    const { artifact } = await create();
+    const { artifactId } = artifact;
+    const one = { labelled: 1 };
+    loseMoveAnswer(async () => undefined);
+    await expect(publish(artifactId, 1, 'two', { label: 'lost' }, one)).rejects.toThrow('down');
+    expect(await ArtifactVersion.countDocuments({ label: 'lost' })).toBe(1);
+    unwrap(await methods.labelArtifactVersion({ artifactId, number: 1, label: 'kept' }, one));
+    unwrap(await methods.labelArtifactVersion({ artifactId, number: 1, label: null }, one));
+    expect(unwrap(await publish(artifactId, 1, 'two', { label: 'again' }, one)).version.label).toBe(
+      'again',
+    );
   });
 });
 

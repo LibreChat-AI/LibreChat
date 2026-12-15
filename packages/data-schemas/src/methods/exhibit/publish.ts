@@ -18,6 +18,7 @@ import type { AddedFile, Manifest } from './manifest';
 import type { ExhibitReadMethods } from './read';
 import { buildManifest, parseDescription, parseLabel, parseTitle } from './manifest';
 import { getSafeErrorFields } from '~/utils/errors';
+import { countLabelled } from './read';
 import logger from '~/config/winston';
 
 /** How long the collector leaves content alone after a writer stored or reused it. */
@@ -176,32 +177,34 @@ export function createExhibitPublishMethods(
   }
 
   /**
-   * Removes rows below `number` that never became live, then the oldest unlabelled
-   * versions past the limit. `currentVersion` only increases, so an unpublished row
-   * below a number that has been live belongs to a writer that can no longer win.
+   * Removes rows below `number` that never became live, then unlabelled versions older
+   * than the newest `keep`. `currentVersion` only increases, so an unpublished row below
+   * a number that has been live belongs to a writer that can no longer win.
+   *
+   * Passes of consecutive publishes can overlap. Each only deletes versions that have
+   * `keep` newer ones, so no order of events removes more than the latest pass would.
    */
   async function tidy(artifactId: string, number: number, keep: number): Promise<void> {
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
-    const superseded = { artifactId, published: true, number: { $lt: number } };
-    const [dead, kept] = await Promise.all([
-      ArtifactVersion.exists({ artifactId, published: false, number: { $lt: number } }),
-      ArtifactVersion.countDocuments(superseded),
+    const dead = { artifactId, published: false, number: { $lt: number } };
+    const [hasDead, newestExcess] = await Promise.all([
+      ArtifactVersion.exists(dead),
+      ArtifactVersion.findOne({ artifactId, published: true, number: { $lt: number } })
+        .sort({ number: -1 })
+        .skip(Math.max(0, keep - 1))
+        .select('-_id number')
+        .lean<Pick<IArtifactVersion, 'number'>>(),
     ]);
-    if (dead) {
-      await dropVersions({ artifactId, published: false, number: { $lt: number } });
+    if (hasDead) {
+      await dropVersions(dead);
     }
-    const excess = kept + 1 - keep;
-    if (excess <= 0) {
-      return;
-    }
-    const unlabelled = { ...superseded, label: { $exists: false } };
-    const oldest = await ArtifactVersion.find(unlabelled)
-      .sort({ number: 1 })
-      .limit(excess)
-      .select('number')
-      .lean<Pick<IArtifactVersion, 'number'>[]>();
-    if (oldest.length > 0) {
-      await dropVersions({ ...unlabelled, number: { $in: oldest.map((row) => row.number) } });
+    if (newestExcess) {
+      await dropVersions({
+        artifactId,
+        published: true,
+        label: { $exists: false },
+        number: { $lte: newestExcess.number },
+      });
     }
   }
 
@@ -370,7 +373,7 @@ export function createExhibitPublishMethods(
     const [artifact, source, labelled] = await Promise.all([
       reads.getArtifact(artifactId),
       ArtifactVersion.findOne({ artifactId, number: from }).lean<LeanArtifactVersion>(),
-      label ? ArtifactVersion.countDocuments({ artifactId, label: { $exists: true } }) : 0,
+      label ? countLabelled(mongoose, { artifactId, currentVersion: baseVersion }) : 0,
     ]);
     if (!artifact) {
       return { ok: false, error: { code: 'not_found' } };
@@ -381,7 +384,7 @@ export function createExhibitPublishMethods(
     if (!source || !(source.published || source.number === baseVersion)) {
       return { ok: false, error: { code: 'version_not_found' } };
     }
-    if (labelled >= limits.labelled) {
+    if (label && labelled >= limits.labelled) {
       return { ok: false, error: { code: 'too_many_labels' } };
     }
     const manifest = buildManifest({ kind: artifact.kind, source, files, remove, entry, limits });

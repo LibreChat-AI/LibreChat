@@ -97,7 +97,7 @@ export interface ArtifactLimits {
   versionSize: number;
   /** Files in one version. */
   files: number;
-  /** Published versions kept per artifact; the oldest unlabelled ones are pruned first. */
+  /** Newest published versions kept per artifact. Older labelled versions are kept as well. */
   versions: number;
   /** Labelled versions per artifact. */
   labelled: number;
