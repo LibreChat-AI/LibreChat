@@ -5,7 +5,7 @@ import { ContentTypes } from 'librechat-data-provider';
 import { ContentParts } from '@librechat/chat/components';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { activeRunFamily, activeSubagentPanel } from '@librechat/chat/react';
+import { activeRunFamily, activeSubagentPanel, sideChatRequestAtom } from '@librechat/chat/react';
 import type { StoredContentPart } from 'librechat-data-provider';
 import type { LibraryArtifact } from '@librechat/chat/react';
 import { ExhibitSlotContext, exhibitAtom, offerExhibitAtom } from '../state';
@@ -63,6 +63,15 @@ describe('what a reply being written has published', () => {
     store.set(activeRunFamily(0), null);
     offer(artifact);
     expect(shown()).toBeNull();
+  });
+
+  it('does not cancel a side chat that is still being fetched', () => {
+    store.set(sideChatRequestAtom, {});
+    offer(artifact);
+    expect(shown()).toBeNull();
+    store.set(sideChatRequestAtom, null);
+    offer(artifact);
+    expect(shown()).toMatchObject(artifact);
   });
 
   it('takes the place of nothing else', () => {

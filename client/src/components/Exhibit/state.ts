@@ -1,6 +1,11 @@
 import { createContext } from 'react';
 import { atom } from 'jotai';
-import { activeRunFamily, activeSubagentPanel, sideChatAtom } from '@librechat/chat/react';
+import {
+  sideChatAtom,
+  activeRunFamily,
+  activeSubagentPanel,
+  sideChatRequestAtom,
+} from '@librechat/chat/react';
 import type { LibraryArtifact } from '@librechat/chat/react';
 
 /** Whether the page around has a place for the panel, such as a chat and unlike a share link. */
@@ -28,7 +33,9 @@ export const offerExhibitAtom = atom(
       return;
     }
     const run = get(activeRunFamily(0));
-    const isTaken = shown ?? get(sideChatAtom) ?? get(activeSubagentPanel);
+    /** A side chat that is still being fetched has been asked for, so it counts as there. */
+    const isTaken =
+      shown ?? get(sideChatAtom) ?? get(sideChatRequestAtom) ?? get(activeSubagentPanel);
     if (!mayOpen || artifact.version !== 1 || run == null || run === get(openedByRun) || isTaken) {
       return;
     }
