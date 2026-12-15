@@ -26,6 +26,20 @@ export type ChatSubmitResult =
         | 'closed';
     };
 
+/**
+ * What came of a turn, as the transcript knows it. `taken`: the server answered the start, and then
+ * the connection was lost before anything showed the turn running.
+ */
+export type TurnResult = ChatSubmitResult | { accepted: false; code: 'taken' };
+
+/** Whether the turn's text is the server's now. A taken turn most likely runs, so text offered again
+ *  would be sent twice. */
+export const landed = (result: TurnResult): boolean => result.accepted || result.code === 'taken';
+
+/** The same for the host, which is told only what is certain. */
+export const reported = (result: TurnResult): ChatSubmitResult =>
+  !result.accepted && result.code === 'taken' ? { accepted: false, code: 'unconfirmed' } : result;
+
 export type ChatSubmitOptions = {
   /** The chat to send in: opened first when it is not the open one; `null` is a new chat. */
   conversationId?: string | null;

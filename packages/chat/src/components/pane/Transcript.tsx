@@ -5,9 +5,9 @@ import { Constants, ErrorTypes, EModelEndpoint, isEphemeralAgentId } from 'libre
 import type { ChatErrorData, TAttachment, TMessage, TPayload } from 'librechat-data-provider';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend } from '../../core/transport/backend';
+import type { ChatSubmitResult, TurnResult } from './send';
 import type { ChatLink, ChatPhase } from './controller';
 import type { ChatState } from '../../core/chat';
-import type { ChatSubmitResult } from './send';
 import type { ChatTarget } from './target';
 import type { SpecPreset } from './config';
 import type { Carried } from './rerun';
@@ -19,6 +19,7 @@ import { createEventApplier } from '../../core/apply';
 import { agentTarget, targetFields } from './target';
 import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
+import { landed } from './send';
 
 export type ChatTranscriptState = {
   messages: TMessage[];
@@ -38,8 +39,8 @@ export type ChatTranscriptState = {
     text: string,
     parentMessageId: string,
     source?: Carried,
-    told?: (result: ChatSubmitResult) => void,
-  ) => Promise<ChatSubmitResult>;
+    told?: (result: TurnResult) => void,
+  ) => Promise<TurnResult>;
   /** Regenerates the reply `messageId` names, or the reply to the prompt it names, as a new
    *  branch beside it. Resolves `false` when the chat could not take a turn now. */
   regenerate?: (messageId: string) => Promise<boolean>;
@@ -221,6 +222,7 @@ function choose(
 }
 
 const UNCONFIRMED: ChatSubmitResult = { accepted: false, code: 'unconfirmed' };
+const TAKEN: TurnResult = { accepted: false, code: 'taken' };
 const REFUSED: ChatSubmitResult = { accepted: false, code: 'refused' };
 
 const GONE: ChatSubmitResult = { accepted: false, code: 'target_unavailable' };
@@ -271,9 +273,9 @@ function Recovery({
     host.current = { route, watcher };
   }, [route, watcher]);
   /** What came of the turn sent last. */
-  const outcome = useRef<ChatSubmitResult>(UNCONFIRMED);
+  const outcome = useRef<TurnResult>(UNCONFIRMED);
   /** Whoever sent the last turn and waits to hear what came of it. */
-  const asked = useRef<((result: ChatSubmitResult) => void) | undefined>(undefined);
+  const asked = useRef<((result: TurnResult) => void) | undefined>(undefined);
   /** What the next turn carries over from the prompt it replaces, read when it is prepared. */
   const carried = useRef<Carried | undefined>(undefined);
   const [chat, setChat] = useState<Chat>();
@@ -445,6 +447,8 @@ function Recovery({
               conclude(REFUSED);
             } else if (result.status === 'settled') {
               outcome.current = { accepted: true, conversationId: result.conversationId };
+            } else {
+              outcome.current = TAKEN;
             }
           }
           foreign =
@@ -571,8 +575,8 @@ function Recovery({
       text: string,
       parentMessageId: string,
       source?: Carried,
-      told?: (result: ChatSubmitResult) => void,
-    ): Promise<ChatSubmitResult> => {
+      told?: (result: TurnResult) => void,
+    ): Promise<TurnResult> => {
       if (!idle()) {
         const busy: ChatSubmitResult = { accepted: false, code: 'busy' };
         told?.(busy);
@@ -591,14 +595,14 @@ function Recovery({
     return {
       submit,
       send: async (text: string, parentMessageId: string, source?: Carried): Promise<boolean> =>
-        (await submit(text, parentMessageId, source)).accepted,
+        landed(await submit(text, parentMessageId, source)),
       async regenerate(messageId: string): Promise<boolean> {
         if (!idle(messageId)) {
           return false;
         }
         outcome.current = UNCONFIRMED;
         await chat.regenerate({ messageId });
-        return outcome.current.accepted;
+        return landed(outcome.current);
       },
       async proceed(messageId: string): Promise<boolean> {
         if (!idle(messageId)) {
@@ -606,7 +610,7 @@ function Recovery({
         }
         outcome.current = UNCONFIRMED;
         await chat.continue({ messageId });
-        return outcome.current.accepted;
+        return landed(outcome.current);
       },
       update: (messageId: string, fields: Partial<TMessage>) =>
         chat.setMessages((current) =>

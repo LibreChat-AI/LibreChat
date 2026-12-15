@@ -38,6 +38,7 @@ import { useChatInterface } from '../pane/config';
 import { LoadingSpinner } from '../pane/ChatPane';
 import { useListedAgent } from '../pane/Agents';
 import ContentRow from '../messages/ContentRow';
+import { landed } from '../pane/send';
 import { StoredFiles } from './Files';
 
 export type ChatPanelMessagesProps = {
@@ -147,10 +148,10 @@ function Actions({
         submit && offered.has('edit')
           ? (text, parentMessageId, source) =>
               new Promise((resolve) => {
-                void submit(text, parentMessageId, source, ({ accepted }) =>
-                  resolve(accepted),
+                void submit(text, parentMessageId, source, (result) =>
+                  resolve(landed(result)),
                 ).then(
-                  ({ accepted }) => accepted && refresh(),
+                  (result) => landed(result) && refresh(),
                   () => resolve(false),
                 );
               })

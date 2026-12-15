@@ -13,6 +13,7 @@ import { readSpecPreset, useSpecLabel } from '../pane/config';
 import useThreadRows from '../../react/messages/rows';
 import { RoutedTranscript } from '../pane/Transcript';
 import { AgentsProvider } from '../pane/Agents';
+import { landed, reported } from '../pane/send';
 import { getChatPaneView } from '../pane/view';
 import { PaneFrame } from '../pane/ChatPane';
 
@@ -132,8 +133,8 @@ function Conversation({
       target,
       async run(text) {
         const result = await submit(text, tail ?? Constants.NO_PARENT);
-        if (result.accepted) refresh();
-        return result;
+        if (landed(result)) refresh();
+        return reported(result);
       },
     });
   }, [link, submit, key, target, tail, refresh]);

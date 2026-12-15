@@ -354,6 +354,18 @@ describe('the composer', () => {
     expect(field()).toHaveValue('');
   });
 
+  it('offers no second send of a turn the server took before the connection dropped', async () => {
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    type('Hello');
+    submit();
+    await waitFor(() => expect(Stream.opened).toHaveLength(1));
+    await act(async () => void Stream.opened[0].dispatchEvent(new Event('error')));
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_conversation_load_error');
+    expect(field()).toHaveValue('');
+  });
+
   it('puts back the text of a turn the server refused after starting it', async () => {
     const chat = create({ target: analyst });
     render(panel(chat));
