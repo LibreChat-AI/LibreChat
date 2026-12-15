@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.5
 
 - `ChatPanel` now shows LibreChat's scroll-to-bottom button while the reader is scrolled up from the newest message. It scrolls the message column only, never the host page. It is on by default; `showScrollButton={false}` removes it.
 - `ChatPanel` follows a running reply with the same logic as LibreChat's chat view. Sending a message takes a reader who had scrolled up to the new turn, and scrolling up by any amount with the wheel stops the follow.
