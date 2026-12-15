@@ -188,7 +188,7 @@
     "emf-converter": "4.8.7",
     "express-rate-limit": "^8.5.1",
     "helmet": "^8.3.0",
-    "protobufjs": "^7.6.5",
+    "protobufjs": "^7.6.6",
     "proxy-from-env": "^2.1.0",
     "re2js": "^2.9.1",
     "@librechat/code": "file:../../vendor/code",
