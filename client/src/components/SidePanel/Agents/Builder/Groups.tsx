@@ -29,11 +29,8 @@ const CAPABILITIES: ReadonlyArray<BuiltinItem['id']> = [
   AgentCapabilities.agent_builder,
 ];
 const FILES: ReadonlyArray<BuiltinItem['id']> = [AgentCapabilities.file_search];
-const ORCHESTRATION: ReadonlyArray<BuiltinItem['id']> = [
-  AgentCapabilities.subagents,
-  AgentCapabilities.subagent_graphs,
-  'handoffs',
-];
+/** Graph teams are managed inside the Subagents dialog, so they take no row of their own. */
+const ORCHESTRATION: ReadonlyArray<BuiltinItem['id']> = [AgentCapabilities.subagents, 'handoffs'];
 
 /** File Context is offered by the deployment's capability rather than the catalog. */
 const CONTEXT_ITEM: BuiltinItem = {
@@ -157,8 +154,14 @@ export default function Groups({
       return localize('com_agents_row_files', { count });
     }
     if (item.id === 'subagents') {
+      /** Graph teams live in this row's dialog and run without plain subagents on. */
+      const teams = isSubagentGraphsEnabled(subagents, agentsConfig?.capabilities)
+        ? (subagents?.graphs?.length ?? 0)
+        : 0;
       if (subagents?.enabled !== true) {
-        return localize('com_ui_off');
+        return teams > 0
+          ? localize('com_agents_row_teams', { count: teams })
+          : localize('com_ui_off');
       }
       const count = subagents.agent_ids?.length ?? 0;
       if (subagents.allowSelf === false) {
@@ -167,12 +170,6 @@ export default function Groups({
       return count > 0
         ? localize('com_agents_row_self_agents', { count })
         : localize('com_agents_row_self');
-    }
-    if (item.id === 'subagent_graphs') {
-      const count = isSubagentGraphsEnabled(subagents, agentsConfig?.capabilities)
-        ? (subagents?.graphs?.length ?? 0)
-        : 0;
-      return count > 0 ? localize('com_agents_row_teams', { count }) : localize('com_ui_off');
     }
     const targets = new Set(
       (edges ?? []).filter(isHandoffEdge).flatMap((edge) => [edge.to].flat()),

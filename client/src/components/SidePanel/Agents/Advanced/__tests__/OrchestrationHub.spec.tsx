@@ -48,7 +48,6 @@ test('the subagent dialog exposes only subagent settings and preserves handoffs'
   render(<Harness tool="subagents" />);
   expect(screen.getByRole('region', { name: 'com_ui_agent_subagents' })).toBeVisible();
   expect(screen.queryByRole('region', { name: 'com_ui_agent_handoffs' })).not.toBeInTheDocument();
-  expect(screen.getByText('0 / 3')).toBeInTheDocument();
   expect(screen.getByRole('switch', { name: 'com_ui_agent_subagents_share_files' })).toBeChecked();
   const edges = mockGetValues('edges');
   fireEvent.click(screen.getByRole('switch', { name: 'com_ui_agent_subagents_enable' }));

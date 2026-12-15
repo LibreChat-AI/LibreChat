@@ -1,13 +1,15 @@
-import React, { useCallback, useMemo } from 'react';
-import { Switch } from '@librechat/client';
-import { Network, Users } from 'lucide-react';
+import React, { useCallback, useMemo, useState } from 'react';
+import { Users } from 'lucide-react';
 import { isSubagentGraphsEnabled } from 'librechat-data-provider';
+import { Button, Checkbox, Label, Switch } from '@librechat/client';
 import type { ControllerRenderProps } from 'react-hook-form';
 import type { AgentForm } from '~/common';
-import { StaticAgentRow, AddAgentSelect, ListMeta, useSelectableAgents } from './AgentList';
 import { setSubagentsEnabled } from '../Tools/items/orchestration';
-import OrchestrationPattern from './OrchestrationPattern';
+import { AddAgentSelect, useSelectableAgents } from './AgentList';
+import { FooterAction } from '../Tools/ItemDialog/slot';
+import { Field } from '../Builder/Row';
 import { useLocalize } from '~/hooks';
+import Group from '../Builder/Group';
 import { ToggleSetting } from './ui';
 
 interface AgentSubagentsProps {
@@ -90,33 +92,37 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
     [agentIds, maxSubagents, setAgentIds],
   );
 
-  const removeAgentAt = (index: number) => {
-    setAgentIds(agentIds.filter((_, i) => i !== index));
+  const [marked, setMarked] = useState<Set<string>>(new Set());
+  const markedIds = agentIds.filter((id) => marked.has(id));
+  const removeMarked = () => {
+    setAgentIds(agentIds.filter((id) => !marked.has(id)));
+    setMarked(new Set());
   };
+  const setMarkedAt = (id: string, on: boolean) =>
+    setMarked((prev) => {
+      const next = new Set(prev);
+      if (on) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
 
   const selfId = 'subagents-self-toggle';
   const nothingToSpawn = enabled && !allowSelf && agentIds.length === 0 && graphCount === 0;
 
   return (
-    <OrchestrationPattern
-      icon={<Network className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />}
-      title={localize('com_ui_agent_subagents')}
-      subtitle={localize('com_ui_agent_subagents_subtitle')}
-      beta
-      info={
-        <>
-          <p className="text-text-secondary text-sm">{localize('com_ui_agent_subagents_info')}</p>
-          <p className="text-text-secondary text-sm">{localize('com_ui_agent_subagents_info_2')}</p>
-        </>
-      }
-      trailing={
+    <section aria-label={localize('com_ui_agent_subagents')} className="flex flex-col gap-3">
+      <Field label={localize('com_ui_agent_subagents')} htmlFor="subagents-enabled-toggle">
         <Switch
+          id="subagents-enabled-toggle"
+          className="ms-auto"
           checked={enabled}
           onCheckedChange={setEnabled}
           aria-label={localize('com_ui_agent_subagents_enable')}
         />
-      }
-    >
+      </Field>
       {enabled && (
         <>
           <ToggleSetting
@@ -145,53 +151,70 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
             />
           )}
 
-          <div className="flex flex-col gap-0.5">
-            <ListMeta
-              label={localize('com_ui_agent_subagents_agents')}
-              count={agentIds.length}
-              max={maxSubagents}
-            />
-
-            {agentIds.map((agentId, idx) => {
-              const details = getAgent(agentId);
-              return (
-                <StaticAgentRow
-                  key={agentId}
-                  agent={details}
-                  name={details?.name ?? agentId}
-                  onRemove={() => removeAgentAt(idx)}
-                  removeLabel={localize('com_ui_agent_subagents_remove', {
-                    0: details?.name ?? agentId,
-                  })}
-                />
-              );
-            })}
-
-            {agentIds.length < maxSubagents && (
+          <Group
+            title={localize('com_ui_agent_subagents_agents')}
+            info={localize('com_ui_agent_subagents_info')}
+          >
+            {agentIds.length > 0 && (
+              <ul className="flex flex-col">
+                {agentIds.map((agentId) => {
+                  const details = getAgent(agentId);
+                  const name = details?.name ?? agentId;
+                  const model = details != null && 'model' in details ? details.model : null;
+                  const id = `subagent-${agentId}`;
+                  return (
+                    <li key={agentId} className="flex min-h-12 items-center gap-3">
+                      <Checkbox
+                        id={id}
+                        checked={marked.has(agentId)}
+                        onCheckedChange={(on) => setMarkedAt(agentId, on === true)}
+                        aria-label={localize('com_ui_agent_subagents_remove', { 0: name })}
+                      />
+                      <Label
+                        htmlFor={id}
+                        variant="row"
+                        className="flex min-w-0 flex-1 cursor-pointer flex-col"
+                      >
+                        <span className="text-text-primary truncate text-sm">{name}</span>
+                        {model != null && model !== '' && (
+                          <span className="text-text-secondary truncate text-xs">{model}</span>
+                        )}
+                      </Label>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {agentIds.length < maxSubagents ? (
               <AddAgentSelect
                 options={options}
                 onSelect={addAgent}
                 placeholder={localize('com_ui_agent_subagents_add')}
                 ariaLabel={localize('com_ui_agent_subagents_add')}
               />
-            )}
-
-            {agentIds.length >= maxSubagents && (
-              <p className="text-text-tertiary pt-1 text-center text-xs italic">
+            ) : (
+              <p className="text-text-tertiary text-center text-xs">
                 {localize('com_ui_agent_subagents_max', { 0: maxSubagents })}
               </p>
             )}
-          </div>
+          </Group>
 
           {nothingToSpawn && (
-            <p className="text-text-warning flex items-center gap-2 text-xs italic">
+            <p className="text-text-warning flex items-center gap-2 text-xs">
               <Users size={14} aria-hidden="true" />
               {localize('com_ui_agent_subagents_empty')}
             </p>
           )}
         </>
       )}
-    </OrchestrationPattern>
+      {markedIds.length > 0 && (
+        <FooterAction>
+          <Button type="button" variant="outline" onClick={removeMarked}>
+            {localize('com_ui_agent_subagents_remove_marked', { count: markedIds.length })}
+          </Button>
+        </FooterAction>
+      )}
+    </section>
   );
 };
 

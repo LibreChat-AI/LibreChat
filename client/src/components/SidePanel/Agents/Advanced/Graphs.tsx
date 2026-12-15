@@ -1,5 +1,5 @@
 import { useContext, useState, useMemo } from 'react';
-import { Workflow, Plus, Pencil, X } from 'lucide-react';
+import { Workflow, Plus, X } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
 import {
   Button,
@@ -36,9 +36,10 @@ import {
 } from '~/hooks/Agents/useCodeApprovalMode';
 import { AgentPickerPortalContext, AddAgentSelect, useSelectableAgents } from './AgentList';
 import { useAgentPanelContext, useAgentsMapContext } from '~/Providers';
-import OrchestrationPattern from './OrchestrationPattern';
-import { CountPill, ToggleSetting } from './ui';
+import { BetaPill, ToggleSetting } from './ui';
+import { Field, Tile } from '../Builder/Row';
 import { useLocalize } from '~/hooks';
+import Group from '../Builder/Group';
 
 interface Draft {
   index: number | null;
@@ -46,7 +47,14 @@ interface Draft {
 }
 const endpoints = (value: string | string[]): string[] => (Array.isArray(value) ? value : [value]);
 
-export default function Graphs({ currentAgentId }: { currentAgentId: string }) {
+export default function Graphs({
+  currentAgentId,
+  embedded = false,
+}: {
+  currentAgentId: string;
+  /** Inside the Subagents dialog, which already offers Share files while subagents are on. */
+  embedded?: boolean;
+}) {
   const localize = useLocalize();
   const { agentsConfig } = useAgentPanelContext();
   const agentsMap = useAgentsMapContext();
@@ -196,18 +204,58 @@ export default function Graphs({ currentAgentId }: { currentAgentId: string }) {
     if (!graph) return;
     update({ edges: graph.edges.map((edge, i) => (i === index ? { ...edge, ...patch } : edge)) });
   };
+  const flowOf = (team: AgentSubagentGraph) =>
+    describeFlow(
+      team.agent_ids.map((id) => ({ id, label: nameOf(id) })),
+      team.edges,
+      localize('com_ui_agent_graphs_then'),
+    );
+  const startNew = () => {
+    setDraft({
+      index: null,
+      graph: {
+        type: '',
+        name: '',
+        description: '',
+        agent_ids: [],
+        edges: [],
+        entry_agent_id: '',
+        result_agent_id: '',
+      },
+    });
+    setInvalid(false);
+  };
+  /** Removing a team is offered inside its editor, never on its row. */
+  const removeDraft = () => {
+    if (draft?.index == null) return;
+    const next = graphs.filter((_, i) => i !== draft.index);
+    write(next, next.length === 0 ? false : undefined);
+    setDraft(null);
+  };
+  const showShareFiles =
+    agentsConfig?.fileSharing?.enabled === true && !(embedded && subagents?.enabled === true);
 
   return (
-    <OrchestrationPattern
-      icon={<Workflow className="h-4 w-4" aria-hidden="true" />}
+    <Group
       title={localize('com_ui_agent_graphs')}
-      subtitle={localize('com_ui_agent_graphs_hint')}
-      beta
-      info={<p className="text-text-secondary text-sm">{localize('com_ui_agent_graphs_info')}</p>}
-      trailing={
-        <CountPill>
-          {graphs.length} / {maximum}
-        </CountPill>
+      info={localize('com_ui_agent_graphs_info')}
+      action={
+        <div className="flex items-center gap-2">
+          <BetaPill />
+          {draft === null && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              aria-label={localize('com_ui_agent_graphs_add')}
+              disabled={graphs.length >= maximum}
+              onClick={startNew}
+            >
+              <Plus className="size-4" aria-hidden="true" />
+              {localize('com_ui_add')}
+            </Button>
+          )}
+        </div>
       }
     >
       {approvalEnabled && (
@@ -216,17 +264,17 @@ export default function Graphs({ currentAgentId }: { currentAgentId: string }) {
         </p>
       )}
       {graphs.length > 0 && (
-        <div className="flex items-center justify-between gap-3">
-          <Label htmlFor="subagent-graphs-enabled">{localize('com_ui_agent_graphs_enable')}</Label>
+        <Field label={localize('com_ui_agent_graphs_enable')} htmlFor="subagent-graphs-enabled">
           <Switch
             id="subagent-graphs-enabled"
+            className="ms-auto"
             aria-label={localize('com_ui_agent_graphs_enable')}
             checked={enabled}
             onCheckedChange={(active) => write(graphs, active)}
           />
-        </div>
+        </Field>
       )}
-      {agentsConfig?.fileSharing?.enabled === true && (
+      {showShareFiles && (
         <ToggleSetting
           id="subagent-graphs-share-files-toggle"
           label={localize('com_ui_agent_subagents_share_files')}
@@ -246,76 +294,32 @@ export default function Graphs({ currentAgentId }: { currentAgentId: string }) {
           {graphs.length === 0 && (
             <p className="text-text-secondary text-sm">{localize('com_ui_agent_graphs_empty')}</p>
           )}
-          <ul className="flex flex-col gap-2">
+          <ul className="flex flex-col gap-1">
             {graphs.map((team, index) => (
-              <li key={team.type} className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <p className="text-text-primary truncate text-sm font-medium">{team.name}</p>
-                  <div className="mt-1.5 overflow-x-auto pb-1">
-                    <FlowGraph
-                      nodes={team.agent_ids.map((id) => ({ id, label: nameOf(id) }))}
-                      edges={team.edges}
-                      entry={team.entry_agent_id}
-                      result={team.result_agent_id}
-                      label={localize('com_ui_agent_graphs_drawing', { 0: team.name })}
-                      description={describeFlow(
-                        team.agent_ids.map((id) => ({ id, label: nameOf(id) })),
-                        team.edges,
-                        localize('com_ui_agent_graphs_then'),
-                      )}
-                    />
-                  </div>
+              <li key={team.type} className="flex min-h-11 items-center gap-3">
+                <Tile>
+                  <Workflow className="size-4" strokeWidth={1.75} />
+                </Tile>
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <span className="text-text-primary truncate text-sm">{team.name}</span>
+                  <span className="text-text-secondary truncate text-xs">{flowOf(team)}</span>
                 </div>
                 <Button
                   type="button"
-                  variant="ghost"
-                  size="icon"
+                  variant="outline"
+                  size="sm"
+                  className="shrink-0"
                   aria-label={localize('com_ui_agent_graphs_edit', { 0: team.name })}
                   onClick={() => {
                     setDraft({ index, graph: { ...team } });
                     setInvalid(false);
                   }}
                 >
-                  <Pencil className="h-4 w-4" aria-hidden="true" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label={localize('com_ui_agent_graphs_remove', { 0: team.name })}
-                  onClick={() => {
-                    const next = graphs.filter((_, i) => i !== index);
-                    write(next, next.length === 0 ? false : undefined);
-                  }}
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
+                  {localize('com_ui_edit')}
                 </Button>
               </li>
             ))}
           </ul>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={graphs.length >= maximum}
-            onClick={() => {
-              setDraft({
-                index: null,
-                graph: {
-                  type: '',
-                  name: '',
-                  description: '',
-                  agent_ids: [],
-                  edges: [],
-                  entry_agent_id: '',
-                  result_agent_id: '',
-                },
-              });
-              setInvalid(false);
-            }}
-          >
-            <Plus className="size-theme-icon" aria-hidden="true" />
-            {localize('com_ui_agent_graphs_add')}
-          </Button>
         </>
       )}
       {graph && (
@@ -513,15 +517,30 @@ export default function Graphs({ currentAgentId }: { currentAgentId: string }) {
             </p>
           )}
           <div className="flex gap-2">
+            {draft?.index != null && (
+              <Button
+                type="button"
+                variant="outline"
+                aria-label={localize('com_ui_agent_graphs_remove', { 0: graph.name })}
+                onClick={removeDraft}
+              >
+                {localize('com_ui_remove')}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              className="ms-auto"
+              onClick={() => setDraft(null)}
+            >
+              {localize('com_ui_cancel')}
+            </Button>
             <Button type="button" onClick={save}>
               {localize('com_ui_agent_graphs_save')}
-            </Button>
-            <Button type="button" variant="outline" onClick={() => setDraft(null)}>
-              {localize('com_ui_cancel')}
             </Button>
           </div>
         </div>
       )}
-    </OrchestrationPattern>
+    </Group>
   );
 }
