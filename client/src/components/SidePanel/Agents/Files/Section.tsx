@@ -47,6 +47,7 @@ export default function Section({
   const inputRef = useRef<HTMLInputElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const sharePointRef = useRef<HTMLButtonElement>(null);
   const state = useMemo(() => ({ files, setFiles, conversation: null }), [files, setFiles]);
   const { data: startupConfig } = useGetStartupConfig();
   const { endpointFileConfig, providerValue, endpointType } = useAgentFileConfig();
@@ -57,7 +58,7 @@ export default function Section({
     fileSetter: setFiles,
   };
   const { handleFileChange } = useFileHandlingNoChatContext(options, state);
-  const { handleSharePointFiles, isProcessing, downloadProgress } =
+  const { handleSharePointFiles } =
     useSharePointFileHandlingNoChatContext(options, state);
 
   const unsaved = isEphemeralAgent(agentId);
@@ -85,7 +86,6 @@ export default function Section({
       if (picked.length > 0) {
         onUpload?.();
       }
-      setPickerOpen(false);
     } catch (error) {
       console.error('SharePoint file processing error:', error);
     }
@@ -123,6 +123,8 @@ export default function Section({
           label: localize('com_files_upload_sharepoint'),
           onClick: () => setPickerOpen(true),
           icon: <SharePointIcon className="icon-md" />,
+          hideOnClick: false,
+          ref: sharePointRef,
         },
       ]}
       modal={true}
@@ -172,11 +174,10 @@ export default function Section({
           />
           <SharePointPickerDialog
             isOpen={pickerOpen}
+            triggerRef={sharePointRef}
             onOpenChange={setPickerOpen}
             onFilesSelected={handlePicked}
             disabled={unsaved}
-            isDownloading={isProcessing}
-            downloadProgress={downloadProgress}
             maxSelectionCount={endpointFileConfig?.fileLimit}
           />
         </>

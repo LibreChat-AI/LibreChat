@@ -21,6 +21,8 @@ interface SharePointPickerDialogProps {
   onFilesSelected?: (files: SharePointFile[]) => void;
   disabled?: boolean;
   maxSelectionCount?: number;
+  /** The menu item that opened the dialog, so focus returns to it on close. */
+  triggerRef?: React.RefObject<HTMLElement | null>;
 }
 
 /** One row of the file list in outline: checkbox, file icon, name, then the detail columns. */
@@ -89,6 +91,7 @@ export default function SharePointPickerDialog({
   onFilesSelected,
   disabled = false,
   maxSelectionCount,
+  triggerRef,
 }: SharePointPickerDialogProps) {
   const localize = useLocalize();
   const { announcePolite } = useLiveAnnouncer();
@@ -138,7 +141,7 @@ export default function SharePointPickerDialog({
   const failed = status === 'error' || status === 'retrying';
 
   return (
-    <OGDialog open={isOpen} onOpenChange={handleOpenChange}>
+    <OGDialog open={isOpen} onOpenChange={handleOpenChange} triggerRef={triggerRef}>
       <OGDialogContent
         ref={contentRef}
         focusOutline="hidden"
