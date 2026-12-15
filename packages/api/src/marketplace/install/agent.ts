@@ -844,7 +844,8 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       return unknown ? undefined : false;
     },
     async remove({ targetId }) {
-      const copy = await deps.getAgent({ _id: targetId });
+      /** Decides whether a copy is deleted: a lagging secondary must not hide one just made. */
+      const copy = await deps.getAgent({ _id: targetId }, { versions: 0 }, { primary: true });
       if (copy) {
         /** deleteAgent clears the actions' OAuth tokens, which it finds through the action documents. */
         await deps.deleteAgent({ id: copy.id });
