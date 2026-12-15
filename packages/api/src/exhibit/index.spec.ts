@@ -298,11 +298,21 @@ describe('artifact sweep', () => {
     }
     let active = 0;
     let peak = 0;
+    let meet = () => {};
+    const met = new Promise<void>((resolve) => {
+      meet = resolve;
+    });
     const erase = disk.deleteFile.getMockImplementation();
     disk.deleteFile.mockImplementation(async () => {
       active += 1;
       peak = Math.max(peak, active);
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      if (active === 2) {
+        meet();
+      }
+      /** Queries run before each deletion, so on a busy machine the second can be far behind. */
+      await met;
+      /** Time for a third, which must not come. */
+      await new Promise((resolve) => setTimeout(resolve, 50));
       active -= 1;
     });
     const { runOnce, stop } = createArtifactSweeper({
