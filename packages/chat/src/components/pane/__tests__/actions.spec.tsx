@@ -8,6 +8,7 @@ import { Constants, ContentTypes } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ChatPanelProps } from '../Panel';
+import { Stream } from '../../../__fixtures__/stream';
 import { ChatPanel } from '../Panel';
 
 jest.mock('copy-to-clipboard', () => ({ __esModule: true, default: jest.fn(() => true) }));
@@ -97,36 +98,6 @@ function routes(extra: Record<string, Answer | (() => Answer)> = {}) {
 const settled: Answer = {
   body: { status: 'settled', conversationId: id, generationProtocolVersion: 2 },
 };
-
-/** The event stream a started turn is read from, which the test writes frames to. */
-class Stream extends EventTarget {
-  static HEADERS_RECEIVED = 2;
-  static opened: Stream[] = [];
-  status = 200;
-  readyState = 0;
-  response = '';
-  responseText = '';
-  open() {
-    Stream.opened.push(this);
-  }
-  setRequestHeader() {}
-  send() {}
-  abort() {}
-  getAllResponseHeaders() {
-    return 'content-type: text/event-stream\r\n';
-  }
-  write(...frames: object[]) {
-    if (this.readyState < Stream.HEADERS_RECEIVED) {
-      this.readyState = Stream.HEADERS_RECEIVED;
-      this.dispatchEvent(new Event('readystatechange'));
-    }
-    for (const frame of frames) {
-      this.responseText += `event: message\ndata: ${JSON.stringify(frame)}\n\n`;
-    }
-    this.response = this.responseText;
-    this.dispatchEvent(new Event('progress'));
-  }
-}
 
 function mount(props: Partial<ChatPanelProps> = {}) {
   return render(

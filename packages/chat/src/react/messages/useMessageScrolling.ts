@@ -17,6 +17,11 @@ export type MessageScrollingInput = {
   setAbortScroll: Dispatch<SetStateAction<boolean>>;
   /** Whether opening a conversation lands the reader on its newest message. */
   autoScroll: boolean;
+  /**
+   * Keeps a reader who is on the end there while no reply is running too: rows that settle late,
+   * or a pane whose height changes around them. Off by default, which follows a running reply only.
+   */
+  holdEnd?: boolean;
 };
 
 /** The scroll machinery of the message list. */
@@ -31,6 +36,9 @@ export type MessageScrolling = {
   scrollToBottom?: ThrottledFunction;
   /** Scrolls smoothly to the end, from the scroll-to-bottom control. */
   handleSmoothToRef: (event: MouseEvent<HTMLButtonElement>) => void;
+  /** Takes the reader to the end and keeps them there, moving the list's own container alone:
+   *  `handleSmoothToRef` also scrolls the containers around it, which an embedded list must not. */
+  followBottom: (behavior?: ScrollBehavior) => void;
   /** The container's scroll listener. */
   debouncedHandleScroll: () => void;
   /** Reports whether the end marker is in view. */
@@ -66,6 +74,7 @@ export default function useMessageScrolling({
   abortScroll,
   setAbortScroll,
   autoScroll,
+  holdEnd = false,
 }: MessageScrollingInput): MessageScrolling {
   const scrollableRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -374,11 +383,11 @@ export default function useMessageScrolling({
        *  could never resume the ride while the button, which touches no wheel,
        *  always could. Whether the reader is riding the stream is answered here by
        *  where they actually are and which way they were going. */
-      if (shouldFollowResize && isSubmitting && isStuckRef.current) {
+      if (shouldFollowResize && isStuckRef.current && (isSubmitting || (holdEnd && wasOnEnd))) {
         followBottom();
       }
     },
-    [clampScrollToContent, followBottom, getIsNearBottom, isSubmitting],
+    [clampScrollToContent, followBottom, getIsNearBottom, holdEnd, isSubmitting],
   );
 
   useEffect(() => {
@@ -399,6 +408,27 @@ export default function useMessageScrolling({
     observer.observe(contentEl);
     return () => observer.disconnect();
   }, [reconcileContentResize, rememberResting]);
+
+  /** The container changing height moves the end as well, with no change to the content. Where
+   *  the reader stood is read against the height it had, since the end has already moved. */
+  useEffect(() => {
+    const scrollEl = scrollableRef.current;
+    if (!holdEnd || !scrollEl || typeof ResizeObserver === 'undefined') {
+      return;
+    }
+
+    let height = scrollEl.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const distance = scrollEl.scrollHeight - scrollEl.scrollTop - height;
+      height = scrollEl.clientHeight;
+      if (distance <= detachThreshold && isStuckRef.current && !isGlidingRef.current) {
+        followBottom();
+      }
+      rememberResting();
+    });
+    observer.observe(scrollEl);
+    return () => observer.disconnect();
+  }, [followBottom, holdEnd, rememberResting]);
 
   useEffect(() => {
     const contentEl = contentRef.current;
@@ -576,6 +606,7 @@ export default function useMessageScrolling({
     messagesEndRef,
     scrollToBottom,
     handleSmoothToRef,
+    followBottom,
     debouncedHandleScroll,
     handleNearBottomChange,
     handleInsertAbove,

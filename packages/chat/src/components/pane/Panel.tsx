@@ -40,6 +40,7 @@ import { createMessagesHost, MessagesHostProvider } from '../../react/messages/h
 import { SCROLLBAR_GUTTER_PROPERTY } from '../../react/messages/useScrollbarGutter';
 import { getMessageClipboardSource, hasCopyableText } from '../../core/clipboard';
 import { MessagePartsHostProvider, useMessagePartsHost } from '../../react/host';
+import useMessageScrolling from '../../react/messages/useMessageScrolling';
 import { createChatBackend } from '../../core/transport/backend';
 import useClipboardCopy from '../../react/messages/clipboard';
 import { MessageToolbar } from '../messages/HoverButtons';
@@ -48,6 +49,7 @@ import { ChatComposer } from '../composer/ChatComposer';
 import useAttachments from '../messages/useAttachments';
 import { siblingIdxFamily } from '../../react/thread';
 import useThreadRows from '../../react/messages/rows';
+import ScrollButton from '../messages/ScrollButton';
 import { hasParallelLanes } from '../../core/lanes';
 import { useFilesHost } from '../../react/files';
 import ContentRow from '../messages/ContentRow';
@@ -76,6 +78,11 @@ export type ChatPanelProps = ChatBackendOptions & {
    * `true` offers them all; `false` draws read-only rows; `{ edit: false }` turns one off.
    */
   messageActions?: MessageActions;
+  /**
+   * Shows LibreChat's scroll-to-bottom control while the reader is scrolled up from the newest
+   * message. On by default, as in LibreChat; `false` removes it.
+   */
+  showScrollButton?: boolean;
 };
 
 /**
@@ -92,6 +99,7 @@ export function ChatPanel({
   slots,
   enterToSend,
   messageActions,
+  showScrollButton,
 }: ChatPanelProps): ReactElement {
   const hooks = useRef({ headers, extendPayload });
   useEffect(() => {
@@ -118,6 +126,7 @@ export function ChatPanel({
               slots={slots}
               enterToSend={enterToSend}
               messageActions={messageActions}
+              showScrollButton={showScrollButton}
             />
           </Downloads>
         </ProtectedImageContext.Provider>
@@ -142,7 +151,11 @@ function Panel({
   slots = noSlots,
   enterToSend,
   messageActions,
-}: Pick<ChatPanelProps, 'sessionKey' | 'slots' | 'enterToSend' | 'messageActions'> & {
+  showScrollButton = true,
+}: Pick<
+  ChatPanelProps,
+  'sessionKey' | 'slots' | 'enterToSend' | 'messageActions' | 'showScrollButton'
+> & {
   backend: ChatBackend;
 }): ReactElement {
   const localize = useLocalize();
@@ -243,6 +256,7 @@ function Panel({
                     offered={offered}
                     rates={rates}
                     enterToSend={enterToSend}
+                    showScrollButton={showScrollButton}
                     onSent={refreshHistory}
                   />
                 )}
@@ -269,6 +283,7 @@ function Conversation({
   offered,
   rates,
   enterToSend,
+  showScrollButton,
   onSent,
 }: {
   state: ChatTranscriptState;
@@ -279,10 +294,12 @@ function Conversation({
   /** Whether replies can be rated: the action is on and the deployment allows ratings. */
   rates: boolean;
   enterToSend?: boolean;
+  showScrollButton: boolean;
   onSent: () => void;
 }): ReactElement {
   const localize = useLocalize();
-  const { messages, recovering, send, regenerate, continue: proceed, update, stop } = state;
+  const { messages, recovering, running, send, regenerate, update, stop } = state;
+  const proceed = state.continue;
   const [ratings, setRatings] = useState(noRatings);
   const rows = useThreadRows(messages, conversationId) ?? noRows;
   const tail = rows[rows.length - 1]?.message.messageId;
@@ -391,7 +408,16 @@ function Conversation({
       <ChatPane
         view={view}
         heading={localize('com_ui_new_chat')}
-        messages={<Messages messages={messages} rows={rows} recovering={recovering} />}
+        messages={
+          <Messages
+            messages={messages}
+            rows={rows}
+            conversationId={owner}
+            recovering={recovering}
+            running={running}
+            showScrollButton={showScrollButton}
+          />
+        }
         composer={
           <div className="mx-auto w-full px-3 pb-4 sm:max-w-[min(48rem,100cqw_-_2rem)] sm:px-2 xl:max-w-[min(56rem,100cqw_-_2rem)]">
             <ChatComposer
@@ -414,32 +440,54 @@ function Conversation({
 
 const noRows: ThreadRow[] = [];
 
-/** How close to the end, in pixels, still counts as reading the end. */
-const FOLLOW_SLACK = 32;
+/** The panel's rows never veto the scroll the way LibreChat's do, so there is nothing to lift. */
+const noVeto = (): void => undefined;
 
 /**
- * The scrolling message column of LibreChat's chat view: its rows, and a reader at the end kept
- * there while a reply grows.
+ * The scrolling message column of LibreChat's chat view: its rows, a reader at the end kept there
+ * while a reply grows, and the control that takes one who scrolled up back down.
  */
 function Messages({
   messages,
   rows,
+  conversationId,
   recovering,
+  running,
+  showScrollButton,
 }: {
   messages: TMessage[];
   rows: ThreadRow[];
+  conversationId: string;
   recovering: boolean;
+  running: boolean;
+  showScrollButton: boolean;
 }): ReactElement {
   const localize = useLocalize();
-  const scrollable = useRef<HTMLDivElement>(null);
-  const content = useRef<HTMLDivElement>(null);
-  const following = useRef(true);
+  /* The column mounts once per conversation and opens on its end below, so the list's own landing
+     is off: it moves every container around the marker, and the host page is one of them. */
+  const {
+    contentRef,
+    scrollableRef,
+    messagesEndRef,
+    followBottom,
+    debouncedHandleScroll,
+    handleNearBottomChange,
+  } = useMessageScrolling({
+    messagesTree: messages,
+    conversationId,
+    isSubmitting: running,
+    abortScroll: false,
+    setAbortScroll: noVeto,
+    autoScroll: false,
+    holdEnd: true,
+  });
+  const scrollToEnd = useCallback(() => followBottom('smooth'), [followBottom]);
   /** The one prompt open in the editor, as LibreChat's view keeps one at a time. */
   const [editing, setEditing] = useState<string | null>(null);
   useLayoutEffect(() => {
-    const node = scrollable.current;
-    const inner = content.current;
-    if (!node || !inner) return;
+    const node = scrollableRef.current;
+    if (!node) return;
+    followBottom();
     /* The band the column holds back for its scrollbar, which the composer band centres
        against. LibreChat's view publishes it on the document; an embedded chat keeps it on its
        own panel so the host page is never written to. */
@@ -447,28 +495,22 @@ function Messages({
     const measure = () => {
       const gutter = Math.max(0, node.offsetWidth - node.clientWidth);
       panel?.style.setProperty(SCROLLBAR_GUTTER_PROPERTY, `${gutter}px`);
-      if (following.current) node.scrollTop = node.scrollHeight;
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
     observer.observe(node);
-    observer.observe(inner);
     return () => observer.disconnect();
-  }, []);
+  }, [followBottom, scrollableRef]);
   const last = rows.length - 1;
   return (
     <div className="relative flex-1 overflow-hidden overflow-y-auto">
       <div
-        ref={scrollable}
+        ref={scrollableRef}
         className="h-full w-full scrollbar-gutter-stable overflow-y-auto"
-        onScroll={(event) => {
-          const node = event.currentTarget;
-          following.current =
-            node.scrollHeight - node.scrollTop - node.clientHeight <= FOLLOW_SLACK;
-        }}
+        onScroll={debouncedHandleScroll}
       >
-        <div ref={content} className="flex flex-col pt-4 pb-9">
+        <div ref={contentRef} className="flex flex-col pt-4 pb-9">
           {rows.length === 0 ? (
             <div className="text-text-secondary flex w-full items-center justify-center p-3 text-base">
               {localize('com_ui_nothing_found')}
@@ -487,8 +529,18 @@ function Messages({
               ))}
             </ConversationFilesProvider>
           )}
+          <div ref={messagesEndRef} className="h-0 w-full shrink-0" />
         </div>
       </div>
+      <ScrollButton
+        conversationId={conversationId}
+        enabled={showScrollButton}
+        maximizeChatSpace={false}
+        scrollableRef={scrollableRef}
+        messagesEndRef={messagesEndRef}
+        scrollHandler={scrollToEnd}
+        onNearBottomChange={handleNearBottomChange}
+      />
     </div>
   );
 }

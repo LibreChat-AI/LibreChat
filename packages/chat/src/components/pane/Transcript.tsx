@@ -17,6 +17,9 @@ import { backendId } from './backend';
 export type ChatTranscriptState = {
   messages: TMessage[];
   recovering: boolean;
+  /** Whether a reply is running or paused. Unlike `recovering`, it stays `false` while the saved
+   *  messages reload, so it turns `true` once per turn. */
+  running: boolean;
   /**
    * Sends a turn under `parentMessageId`. A turn that replaces a prompt (an edit sent again)
    * passes that prompt as `source`, so the new one carries its files, skills and quotes.
@@ -388,7 +391,7 @@ function Recovery({
       {children}
     </Live>
   ) : (
-    <>{children({ messages: initial, recovering: true })}</>
+    <>{children({ messages: initial, recovering: true, running: false })}</>
   );
 }
 
@@ -431,6 +434,8 @@ function Live({
     chat.connection !== 'idle' ||
     chat.status === 'submitted' ||
     chat.pendingAction != null;
+  const running =
+    chat.status === 'submitted' || chat.status === 'streaming' || chat.pendingAction != null;
   const messages =
     attachments.size === 0
       ? chat.messages
@@ -443,6 +448,7 @@ function Live({
   const content = children({
     messages,
     recovering,
+    running,
     send,
     regenerate,
     continue: proceed,
