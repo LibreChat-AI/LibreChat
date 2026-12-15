@@ -538,24 +538,27 @@ describe('useQueryParams', () => {
     },
   );
 
-  it('stages a queued prompt after history navigation revokes its send intent', () => {
-    const queuedPromptId = registerQueuedPrompt('same prompt');
-    window.dispatchEvent(new PopStateEvent('popstate'));
-    (useLocation as jest.Mock).mockReturnValue({
-      pathname: '/c/new',
-      key: 'queue-launch',
-      state: { queuedPromptId },
-    });
-    window.dispatchEvent(new PopStateEvent('popstate', { state: { queuedPromptId } }));
-    const hook = mountQuery(
-      { prompt: 'same prompt', submit: 'true' },
-      { interface: { autoSubmitFromUrl: false } },
-    );
-    expect(hook.mockSetValue).toHaveBeenCalledWith('text', 'same prompt', {
-      shouldValidate: true,
-    });
-    expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
-  });
+  it.each([false, true])(
+    'stages a queued prompt when history restores it (with prior POP: %s)',
+    (withPriorPop) => {
+      const queuedPromptId = registerQueuedPrompt('same prompt');
+      if (withPriorPop) window.dispatchEvent(new PopStateEvent('popstate'));
+      (useLocation as jest.Mock).mockReturnValue({
+        pathname: '/c/new',
+        key: 'queue-launch',
+        state: { queuedPromptId },
+      });
+      window.dispatchEvent(new PopStateEvent('popstate', { state: { queuedPromptId } }));
+      const hook = mountQuery(
+        { prompt: 'same prompt', submit: 'true' },
+        { interface: { autoSubmitFromUrl: false } },
+      );
+      expect(hook.mockSetValue).toHaveBeenCalledWith('text', 'same prompt', {
+        shouldValidate: true,
+      });
+      expect(hook.mockSubmitMessage).not.toHaveBeenCalled();
+    },
+  );
 
   it('matches nullable spec settings after the endpoint schema removes them', () => {
     const preset = { endpoint: EModelEndpoint.openAI, model: 'gpt-4o', temperature: null };
