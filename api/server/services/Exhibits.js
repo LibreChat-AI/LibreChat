@@ -1,4 +1,8 @@
-const { createArtifactStore, createArtifactSweeper } = require('@librechat/api');
+const {
+  createArtifactStore,
+  createArtifactSweeper,
+  getLocalStorageRegion,
+} = require('@librechat/api');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
@@ -12,6 +16,7 @@ const startArtifactSweep = createArtifactSweeper({
   store,
   logger,
   runAsSystem,
+  getRegion: getLocalStorageRegion,
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
 

@@ -1,4 +1,5 @@
 import { text } from 'node:stream/consumers';
+import { FileSources } from 'librechat-data-provider';
 import type { ReserveArtifactObject, ArtifactStorage, AppConfig } from '@librechat/data-schemas';
 import type { Readable } from 'node:stream';
 import type { SaveBufferParams, GetURLParams } from '~/storage/types';
@@ -7,9 +8,7 @@ import {
   createSkillBufferWriter,
   reserveSkillBlob,
 } from '~/skills/reservation';
-import { createConcurrencyLimiter } from '~/utils/promise';
-
-const UPLOAD_CONCURRENCY = 5;
+import { extractFirebaseBlobPath } from '~/storage/ownedBlobDelete';
 
 /** The part of a request the storage strategies read: whose files, and which settings. */
 interface StorageRequest {
@@ -70,7 +69,6 @@ export function createArtifactStore(deps: ArtifactStoreDeps): ArtifactStore {
   }: Parameters<ArtifactStore['createReserver']>[0]): ReserveArtifactObject {
     const source = deps.getFileStrategy(config, { isImage: false });
     const { getFileURL } = deps.getStrategyFunctions(source);
-    const limit = createConcurrencyLimiter(UPLOAD_CONCURRENCY);
     return async (fileName) => {
       const reservation = await reserveSkillBlob({
         source,
@@ -88,21 +86,39 @@ export function createArtifactStore(deps: ArtifactStoreDeps): ArtifactStore {
           ...(storageKey && { storageKey }),
           ...(storageRegion && { storageRegion }),
         },
-        write: (content) =>
-          limit(async () => {
-            const saved = await save({ reservation, buffer: Buffer.from(content, 'utf8') });
-            assertSavedSkillBlobMatchesReservation(reservation, saved.filepath);
-          }),
+        write: async (content) => {
+          const saved = await save({ reservation, buffer: Buffer.from(content, 'utf8') });
+          assertSavedSkillBlobMatchesReservation(reservation, saved.filepath);
+        },
       };
     };
   }
 
+  /** Firebase issues an address only once an object exists, so what was recorded just names it. */
+  async function readablePath({ source, filepath, userId }: ArtifactStorage): Promise<string> {
+    if (source !== FileSources.firebase) {
+      return filepath;
+    }
+    const key = extractFirebaseBlobPath(filepath);
+    const split = key.lastIndexOf('/');
+    const url = await deps.getStrategyFunctions(source).getFileURL?.({
+      userId,
+      basePath: key.slice(0, split),
+      fileName: key.slice(split + 1),
+    });
+    if (!url) {
+      throw new Error('[exhibit] Stored content has no address');
+    }
+    return url;
+  }
+
   async function read(object: ObjectOwner, config?: AppConfig): Promise<string> {
-    const { source, filepath } = object.storage;
+    const { source } = object.storage;
     const { getDownloadStream } = deps.getStrategyFunctions(source);
     if (!getDownloadStream) {
       throw new Error(`[exhibit] Storage "${source}" cannot be read`);
     }
+    const filepath = await readablePath(object.storage);
     return text(await getDownloadStream(requestOf(object, config), filepath));
   }
 

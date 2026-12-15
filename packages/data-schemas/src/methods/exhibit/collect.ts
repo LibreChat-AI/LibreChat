@@ -16,7 +16,11 @@ export const BLOB_RETRY_MS: number = 60 * 60 * 1000;
 export const PURGE_DELAY_MS: number = 35 * 60 * 1000;
 
 export interface ExhibitCollectMethods {
-  listDueArtifactBlobs: (limit: number) => Promise<LeanArtifactBlob[]>;
+  /**
+   * Content to examine now. An object stored in a region can only be deleted by a server of
+   * that region, so content of regions other than `region` is left out.
+   */
+  listDueArtifactBlobs: (limit: number, region?: string) => Promise<LeanArtifactBlob[]>;
   /**
    * Decides about one due blob. Returns it only if nothing refers to it any more; the
    * caller then deletes the stored object, if any, and calls `removeArtifactBlob`.
@@ -35,9 +39,12 @@ export interface ExhibitCollectMethods {
 export function createExhibitCollectMethods(
   mongoose: typeof import('mongoose'),
 ): ExhibitCollectMethods {
-  async function listDueArtifactBlobs(limit: number): Promise<LeanArtifactBlob[]> {
+  async function listDueArtifactBlobs(limit: number, region?: string): Promise<LeanArtifactBlob[]> {
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
-    return ArtifactBlob.find({ checkAt: { $lte: new Date() } })
+    return ArtifactBlob.find({
+      checkAt: { $lte: new Date() },
+      'storage.storageRegion': { $in: region ? [null, region] : [null] },
+    })
       .sort({ checkAt: 1 })
       .limit(limit)
       .select('-content')

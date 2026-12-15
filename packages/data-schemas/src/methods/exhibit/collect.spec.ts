@@ -14,9 +14,9 @@ import type {
 } from '~/types/exhibit';
 import { BLOB_CLAIM_MS, BLOB_RETRY_MS, PURGE_DELAY_MS } from './collect';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
+import { BLOB_LEASE_MS, WRITER_LIMIT_MS } from './publish';
 import { INLINE_CONTENT_MAX_BYTES } from './manifest';
 import { createExhibitMethods } from './index';
-import { BLOB_LEASE_MS } from './publish';
 import { createModels } from '~/models';
 import logger from '~/config/winston';
 
@@ -218,6 +218,70 @@ describe('large content', () => {
     expect(await collect()).toBe(1);
     expect(objects.size).toBe(0);
     expect(await ArtifactBlob.countDocuments()).toBe(1);
+  });
+
+  describe('with more files than are uploaded at once', () => {
+    const files = Array.from({ length: 8 }, (_, i) => ({
+      path: `${i}.txt`,
+      content: large(`${i}`),
+    }));
+    /** Counts the writes that start; `during` runs inside each of them. */
+    const counting = (during: (started: number) => Promise<void>) => {
+      const counter = { started: 0 };
+      const store: ReserveArtifactObject = async (name) => ({
+        storage: (await reserve(name)).storage,
+        write: async () => {
+          counter.started += 1;
+          await during(counter.started);
+        },
+      });
+      const run = () =>
+        methods.createArtifact(
+          { author, title: 'Many', kind: 'html', files, entry: '0.txt' },
+          limits,
+          store,
+        );
+      return { counter, run };
+    };
+
+    it('starts no upload after the writer limit', async () => {
+      const start = Date.now();
+      const { counter, run } = counting(async () => {
+        jest.spyOn(Date, 'now').mockReturnValue(start + WRITER_LIMIT_MS + 60_000);
+      });
+      await expect(run()).rejects.toThrow('too long');
+      expect(counter.started).toBe(1);
+    });
+
+    it('starts no upload after another one failed', async () => {
+      let open = () => {};
+      const slow = new Promise<void>((resolve) => (open = resolve));
+      const { counter, run } = counting(async (started) => {
+        if (started === 1) {
+          throw new Error('provider down');
+        }
+        await slow;
+      });
+      await expect(run()).rejects.toThrow('provider down');
+      open();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(counter.started).toBe(5);
+    });
+  });
+
+  it('is left to a server of the region it is stored in', async () => {
+    const regional: ReserveArtifactObject = async (name) => {
+      const { storage, write } = await reserve(name);
+      return { storage: { ...storage, storageRegion: 'eu-west-1' }, write };
+    };
+    const far = await blobOf(await create(large('a'), regional));
+    const near = await blobOf(await create(large('b')));
+    await elapse(BLOB_LEASE_MS);
+    const due = async (region?: string) =>
+      (await methods.listDueArtifactBlobs(100, region)).map(({ _id }) => _id.toString()).sort();
+    expect(await due()).toEqual([near._id.toString()]);
+    expect(await due('us-east-1')).toEqual([near._id.toString()]);
+    expect(await due('eu-west-1')).toEqual([far._id.toString(), near._id.toString()].sort());
   });
 
   it('loses nothing live when a publish cannot learn its outcome', async () => {

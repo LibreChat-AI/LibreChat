@@ -18,6 +18,8 @@ export interface ArtifactSweepDeps {
   >;
   store: Pick<ArtifactStore, 'remove'>;
   loadConfig: () => Promise<AppConfig | undefined>;
+  /** The storage region this server can delete in. Content of other regions is left to theirs. */
+  getRegion: () => string | undefined;
   runAsSystem: <T>(run: () => Promise<T>) => Promise<T>;
   logger: { error: (...args: unknown[]) => void };
 }
@@ -100,7 +102,13 @@ export function createArtifactSweeper(
             'Artifact deletion',
             batchSize,
           );
-          await drain(db.listDueArtifactBlobs, collect, 'Content cleanup', batchSize);
+          const region = deps.getRegion();
+          await drain(
+            (limit) => db.listDueArtifactBlobs(limit, region),
+            collect,
+            'Content cleanup',
+            batchSize,
+          );
         });
       } catch (error) {
         report('Sweep', error);

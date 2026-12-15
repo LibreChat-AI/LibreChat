@@ -36,6 +36,8 @@ export const WRITER_LIMIT_MS: number = 30 * 60 * 1000;
 /** Delay before content of a dropped version is examined, so the drop itself has finished. */
 export const BLOB_RECHECK_MS: number = 10 * 60 * 1000;
 
+/** Files of one publish that are uploaded at the same time. */
+const UPLOAD_CONCURRENCY = 5;
 const LEASE_ATTEMPTS = 3;
 const LEASE_RETRY_MS = 50;
 
@@ -108,15 +110,32 @@ export function createExhibitPublishMethods(
 
   /**
    * Writes content that does not fit in the database. The rows already name the objects,
-   * so whatever a failure leaves behind is found when their lease runs out.
+   * so whatever a failure leaves behind is found when their lease runs out. No write starts
+   * after the first failure or after the writer limit: it could land after its row was
+   * collected, and then nothing would name the object any more.
    */
   async function upload(
     objects: Map<Types.ObjectId, { object: ArtifactObject; content: string }>,
+    leaseUntil: Date,
   ): Promise<void> {
     if (objects.size === 0) {
       return;
     }
-    await Promise.all(Array.from(objects.values(), (item) => item.object.write(item.content)));
+    const queue = [...objects.values()];
+    const lastStart = leaseUntil.getTime() - BLOB_LEASE_MS + WRITER_LIMIT_MS;
+    const work = async (): Promise<void> => {
+      for (let item = queue.shift(); item; item = queue.shift()) {
+        if (Date.now() > lastStart) {
+          throw new Error('[exhibit] Publish took too long to complete safely');
+        }
+        await item.object.write(item.content);
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: UPLOAD_CONCURRENCY }, work));
+    } finally {
+      queue.length = 0;
+    }
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
     const ready = await ArtifactBlob.updateMany(
       { _id: { $in: [...objects.keys()] }, state: 'pending' },
@@ -171,7 +190,7 @@ export function createExhibitPublishMethods(
         }),
       );
       await ArtifactBlob.insertMany(rows);
-      await upload(objects);
+      await upload(objects, leaseUntil);
     }
     return files.map(({ path, size, sha256 }) => {
       const blobId = blobIds.get(sha256);

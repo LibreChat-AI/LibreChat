@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import mongoose from 'mongoose';
+import { Readable } from 'node:stream';
 import { FileSources } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { promises as fs, createReadStream } from 'node:fs';
@@ -62,11 +63,12 @@ const store = createArtifactStore({
 const errors = jest.fn();
 
 /** A sweep without its timer. */
-async function sweep(): Promise<void> {
+async function sweep(region?: string): Promise<void> {
   const { runOnce, stop } = createArtifactSweeper({
     db,
     store,
     runAsSystem,
+    getRegion: () => region,
     logger: { error: errors },
     loadConfig: async () => undefined,
   })();
@@ -153,6 +155,27 @@ describe('artifact store', () => {
     expect(await Artifact.countDocuments({ currentVersion: { $gt: 0 } })).toBe(0);
   });
 
+  it('asks Firebase for the address of the object before reading it', async () => {
+    const address = 'https://firebasestorage.example/v0/b/bucket/o/real?alt=media&token=t';
+    const getFileURL = jest.fn(async () => address);
+    const getDownloadStream = jest.fn(async () => Readable.from(['stored']));
+    const firebase = createArtifactStore({
+      getFileStrategy: () => FileSources.firebase,
+      getStrategyFunctions: () => ({ ...disk, getFileURL, getDownloadStream }),
+    });
+    const { storage } = await firebase.createReserver({ config, userId })('exhibit-1');
+    expect(getFileURL).not.toHaveBeenCalled();
+
+    expect(await firebase.read({ storage })).toBe('stored');
+    expect(getFileURL).toHaveBeenCalledWith(
+      expect.objectContaining({ basePath: `uploads/${userId}`, fileName: 'exhibit-1' }),
+    );
+    expect(getDownloadStream).toHaveBeenCalledWith(expect.anything(), address);
+
+    getFileURL.mockResolvedValueOnce('');
+    await expect(firebase.read({ storage })).rejects.toThrow('no address');
+  });
+
   it('uploads at most five files at a time', async () => {
     let active = 0;
     let peak = 0;
@@ -214,6 +237,18 @@ describe('artifact sweep', () => {
     expect(file.filepath).toContain(snapshot.version.files[0].blobId.toString());
   });
 
+  it('touches nothing stored in another region', async () => {
+    const snapshot = await create();
+    await ArtifactBlob.updateMany({}, { $set: { 'storage.storageRegion': 'eu-west-1' } });
+    await remove(snapshot);
+    await sweep('us-east-1');
+    expect(disk.deleteFile).not.toHaveBeenCalled();
+    expect(await ArtifactBlob.countDocuments()).toBe(1);
+    await sweep('eu-west-1');
+    expect(disk.deleteFile).toHaveBeenCalledTimes(1);
+    expect(await ArtifactBlob.countDocuments()).toBe(0);
+  });
+
   it('keeps the row of an object the provider refused to delete, and still does the rest', async () => {
     await remove(await create());
     await remove(await create());
@@ -240,6 +275,7 @@ describe('artifact sweep', () => {
         db,
         store,
         runAsSystem,
+        getRegion: () => undefined,
         logger: { error: errors },
         loadConfig: async () => undefined,
       })({ exhibits: { sweep: { intervalMs: 60_000, batchSize: 2 } } }),
@@ -259,6 +295,7 @@ describe('artifact sweep', () => {
       store,
       loadConfig,
       runAsSystem,
+      getRegion: () => undefined,
       logger: { error: errors },
     })();
     stop();
