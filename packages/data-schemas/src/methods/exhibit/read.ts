@@ -67,6 +67,8 @@ function decodeCursor(cursor: string): { updatedAt: Date; id: string } | null {
 
 export interface ExhibitReadMethods {
   getArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
+  /** Finds an artifact by the id its grants are stored under. */
+  getArtifactByObjectId: (id: string) => Promise<LeanArtifact | null>;
   /** One published version of an artifact that is already loaded. */
   getArtifactVersion: (
     artifact: Pick<IArtifact, 'artifactId' | 'currentVersion'>,
@@ -87,6 +89,14 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
   async function getArtifact(artifactId: string): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     return Artifact.findOne({ ...visibleArtifact, artifactId }).lean<LeanArtifact>();
+  }
+
+  async function getArtifactByObjectId(id: string): Promise<LeanArtifact | null> {
+    if (!isValidObjectIdString(id)) {
+      return null;
+    }
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    return Artifact.findOne({ ...visibleArtifact, _id: id }).lean<LeanArtifact>();
   }
 
   async function findVersion(
@@ -208,6 +218,7 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
 
   return {
     getArtifact,
+    getArtifactByObjectId,
     listArtifacts,
     getArtifactBlob,
     getArtifactVersion,

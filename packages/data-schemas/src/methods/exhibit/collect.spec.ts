@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { PermissionBits, PrincipalType, ResourceType } from 'librechat-data-provider';
 import type {
   ReserveArtifactObject,
   PublishArtifactInput,
@@ -14,6 +15,7 @@ import type {
 } from '~/types/exhibit';
 import { BLOB_CLAIM_MS, BLOB_RETRY_MS, PURGE_DELAY_MS } from './collect';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
+import { createAclEntryMethods } from '~/methods/aclEntry';
 import { BLOB_LEASE_MS, WRITER_LIMIT_MS } from './publish';
 import { INLINE_CONTENT_MAX_BYTES } from './manifest';
 import { createExhibitMethods } from './index';
@@ -30,7 +32,8 @@ const limits: ArtifactLimits = {
 };
 const large = (fill: string): string => fill.repeat(INLINE_CONTENT_MAX_BYTES + 1);
 
-const methods = createExhibitMethods(mongoose);
+const acl = createAclEntryMethods(mongoose);
+const methods = createExhibitMethods(mongoose, acl);
 const author = new mongoose.Types.ObjectId();
 
 let server: MongoMemoryServer;
@@ -67,6 +70,7 @@ afterEach(async () => {
     Artifact.deleteMany({}),
     ArtifactVersion.deleteMany({}),
     ArtifactBlob.deleteMany({}),
+    acl.deleteAclEntries({}),
   ]);
 });
 
@@ -576,6 +580,100 @@ describe('deleting an artifact', () => {
       expect(await collect()).toBe(2);
     });
     expect(objects.size).toBe(0);
+  });
+});
+
+describe('deleting a user', () => {
+  const OWNER = 15;
+  const user = author.toString();
+  const grant = (
+    { artifact }: ArtifactSnapshot,
+    id: mongoose.Types.ObjectId,
+    bits: number = OWNER,
+  ) =>
+    acl.grantPermission(PrincipalType.USER, id, ResourceType.ARTIFACT, artifact._id, bits, author);
+  const grants = ({ artifact }: ArtifactSnapshot) =>
+    mongoose.models.AclEntry.countDocuments({ resourceId: artifact._id });
+  const live = async () =>
+    (await Artifact.find({ deletingAt: { $exists: false } }).lean<LeanArtifact[]>()).map(
+      ({ artifactId }) => artifactId,
+    );
+
+  it('removes what only they own, with its versions, content and every grant on it', async () => {
+    const mine = await create(large('a'));
+    await publish(mine.artifact.artifactId, 1, 'small');
+    await grant(mine, author);
+    await grant(mine, new mongoose.Types.ObjectId(), PermissionBits.VIEW);
+
+    expect(await methods.deleteUserArtifacts(user)).toBe(1);
+
+    expect(await methods.getArtifact(mine.artifact.artifactId)).toBeNull();
+    expect(await Artifact.findOne().lean<LeanArtifact>()).toMatchObject({ title: '' });
+    expect(await ArtifactVersion.countDocuments()).toBe(0);
+    expect(await grants(mine)).toBe(0);
+    expect(await collect()).toBe(2);
+    expect(objects.size).toBe(0);
+  });
+
+  it('keeps what someone else also owns or took over', async () => {
+    const shared = await create('shared');
+    const handedOver = await create('handed over');
+    const colleague = new mongoose.Types.ObjectId();
+    await Promise.all([
+      grant(shared, author),
+      grant(shared, colleague),
+      grant(handedOver, colleague),
+    ]);
+    expect(await methods.deleteUserArtifacts(user)).toBe(0);
+    expect((await live()).sort()).toEqual(
+      [shared.artifact.artifactId, handedOver.artifact.artifactId].sort(),
+    );
+    expect(await grants(handedOver)).toBe(1);
+    expect(await ArtifactVersion.countDocuments()).toBe(2);
+  });
+
+  it('keeps artifacts of other users that are only shared with them', async () => {
+    const other = await create('other');
+    await Artifact.updateMany({}, { $set: { author: new mongoose.Types.ObjectId() } });
+    await grant(other, author, PermissionBits.VIEW | PermissionBits.EDIT);
+    expect(await methods.deleteUserArtifacts(user)).toBe(0);
+    expect(await live()).toEqual([other.artifact.artifactId]);
+  });
+
+  it('removes a creation that stopped before the first version or the grant', async () => {
+    const ungranted = await create('no grant');
+    const unfinished = await create('no version');
+    await Artifact.updateOne(
+      { artifactId: unfinished.artifact.artifactId },
+      { $set: { currentVersion: 0 } },
+    );
+    expect(await methods.deleteUserArtifacts(user)).toBe(2);
+    expect(await live()).toEqual([]);
+    expect(await grants(ungranted)).toBe(0);
+  });
+
+  it('finishes on the next try when it fails halfway', async () => {
+    const mine = await create('one');
+    await grant(mine, author);
+    jest.spyOn(ArtifactVersion, 'deleteMany').mockImplementationOnce(() => {
+      throw new Error('down');
+    });
+    await expect(methods.deleteUserArtifacts(user)).rejects.toThrow('down');
+    expect(await live()).toEqual([]);
+    expect(await grants(mine)).toBe(1);
+
+    expect(await methods.deleteUserArtifacts(user)).toBe(1);
+    expect(await ArtifactVersion.countDocuments()).toBe(0);
+    expect(await grants(mine)).toBe(0);
+  });
+
+  it('stays inside the tenant it runs in', async () => {
+    const inTenant = <T>(tenantId: string, run: () => Promise<T>) =>
+      tenantStorage.run({ tenantId }, run);
+    await inTenant('a', () => create('a'));
+    const b = await inTenant('b', () => create('b'));
+    expect(await inTenant('a', () => methods.deleteUserArtifacts(user))).toBe(1);
+    expect(await runAsSystem(live)).toEqual([b.artifact.artifactId]);
   });
 });
 

@@ -680,7 +680,7 @@ export function createMethods(
     ...skillMethods,
     ...createSkillSyncMethods(mongoose),
     ...createSkillLifecycleMethods(mongoose),
-    ...createExhibitMethods(mongoose),
+    ...createExhibitMethods(mongoose, aclEntryMethods),
     ...agentTriggerDeliveryMethods,
     ...agentQueuedTurnMethods,
     ...createScheduleMethods(mongoose),

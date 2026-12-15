@@ -1,5 +1,6 @@
 import { nanoid } from 'nanoid';
-import type { Model } from 'mongoose';
+import { ResourceType } from 'librechat-data-provider';
+import type { Model, QueryFilter, Types } from 'mongoose';
 import type {
   LeanArtifactBlob,
   IArtifactVersion,
@@ -7,6 +8,9 @@ import type {
   LeanArtifact,
   IArtifact,
 } from '~/types/exhibit';
+import type { AclEntryMethods } from '~/methods/aclEntry';
+import type { IAclEntry } from '~/types';
+import { isValidObjectIdString } from '~/utils/objectId';
 
 /**
  * How long one collector may take to decide about a blob before another may start over.
@@ -22,6 +26,8 @@ export const BLOB_RETRY_MS: number = 60 * 60 * 1000;
 /** Longer than any writer runs, so a publish in progress when deletion started has ended. */
 export const PURGE_DELAY_MS: number = 35 * 60 * 1000;
 
+export type ExhibitDeps = Pick<AclEntryMethods, 'deleteAclEntries' | 'getSoleOwnedResourceIds'>;
+
 export interface ExhibitCollectMethods {
   /**
    * Content to examine now. An object stored in a region can only be deleted by a server of
@@ -36,15 +42,24 @@ export interface ExhibitCollectMethods {
   removeArtifactBlob: (blob: LeanArtifactBlob) => Promise<void>;
   /** Puts a blob whose object could not be deleted at the back of the queue. */
   deferArtifactBlob: (blob: LeanArtifactBlob) => Promise<void>;
-  /** Deletes the versions of a tombstoned artifact and makes its content due. Safe to repeat. */
+  /**
+   * Deletes the versions and grants of a tombstoned artifact and makes its content due.
+   * Safe to repeat.
+   */
   purgeArtifact: (artifact: LeanArtifact) => Promise<void>;
   listDeletedArtifacts: (limit: number) => Promise<LeanArtifact[]>;
   /** Purges again and drops the tombstone once no content is left. */
   finishArtifactDeletion: (artifact: LeanArtifact) => Promise<boolean>;
+  /**
+   * Deletes the artifacts nobody but this user owns, and the ones they created that nobody
+   * was ever granted, which is what a creation that died halfway leaves. Returns how many.
+   */
+  deleteUserArtifacts: (userId: string) => Promise<number>;
 }
 
 export function createExhibitCollectMethods(
   mongoose: typeof import('mongoose'),
+  deps: ExhibitDeps,
 ): ExhibitCollectMethods {
   async function listDueArtifactBlobs(limit: number, region?: string): Promise<LeanArtifactBlob[]> {
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
@@ -119,10 +134,8 @@ export function createExhibitCollectMethods(
     );
   }
 
-  async function purgeArtifact({ artifactId, deletingAt }: LeanArtifact): Promise<void> {
-    if (!deletingAt) {
-      throw new Error('[exhibit] Only a tombstoned artifact can be purged');
-    }
+  async function purge(artifacts: Pick<LeanArtifact, '_id' | 'artifactId'>[]): Promise<void> {
+    const artifactId = { $in: artifacts.map((artifact) => artifact.artifactId) };
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
     await ArtifactVersion.deleteMany({ artifactId });
@@ -131,6 +144,17 @@ export function createExhibitCollectMethods(
       { artifactId, state: { $in: ['ready', 'condemned'] } },
       { $set: { checkAt: new Date() } },
     );
+    await deps.deleteAclEntries({
+      resourceType: ResourceType.ARTIFACT,
+      resourceId: { $in: artifacts.map(({ _id }) => _id) },
+    });
+  }
+
+  async function purgeArtifact(artifact: LeanArtifact): Promise<void> {
+    if (!artifact.deletingAt) {
+      throw new Error('[exhibit] Only a tombstoned artifact can be purged');
+    }
+    await purge([artifact]);
   }
 
   async function listDeletedArtifacts(limit: number): Promise<LeanArtifact[]> {
@@ -155,8 +179,55 @@ export function createExhibitCollectMethods(
     return true;
   }
 
+  /** Artifacts this user created that have no grant at all, not even one to someone else. */
+  async function findUngranted(author: Types.ObjectId): Promise<Types.ObjectId[]> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const AclEntry: Model<IAclEntry> = mongoose.models.AclEntry;
+    const authored = await Artifact.find({ author })
+      .select('_id')
+      .lean<Pick<LeanArtifact, '_id'>[]>();
+    if (authored.length === 0) {
+      return [];
+    }
+    const ids = authored.map(({ _id }) => _id);
+    const granted = await AclEntry.distinct('resourceId', {
+      resourceType: ResourceType.ARTIFACT,
+      resourceId: { $in: ids },
+    });
+    const known = new Set(granted.map(String));
+    return ids.filter((id) => !known.has(id.toString()));
+  }
+
+  async function deleteUserArtifacts(userId: string): Promise<number> {
+    if (!isValidObjectIdString(userId)) {
+      return 0;
+    }
+    const user = new mongoose.Types.ObjectId(userId);
+    const [owned, ungranted] = await Promise.all([
+      deps.getSoleOwnedResourceIds(user, ResourceType.ARTIFACT),
+      findUngranted(user),
+    ]);
+    const ids = [...owned, ...ungranted];
+    if (ids.length === 0) {
+      return 0;
+    }
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const filter: QueryFilter<IArtifact> = { _id: { $in: ids } };
+    await Artifact.updateMany(
+      { ...filter, deletingAt: { $exists: false } },
+      { $set: { deletingAt: new Date(), title: '' }, $unset: { description: 1 } },
+    );
+    /** Includes ones tombstoned earlier, so a retry finishes what a failed attempt began. */
+    const artifacts = await Artifact.find(filter)
+      .select('_id artifactId')
+      .lean<Pick<LeanArtifact, '_id' | 'artifactId'>[]>();
+    await purge(artifacts);
+    return artifacts.length;
+  }
+
   return {
     purgeArtifact,
+    deleteUserArtifacts,
     deferArtifactBlob,
     removeArtifactBlob,
     condemnArtifactBlob,

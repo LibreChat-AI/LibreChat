@@ -35,6 +35,11 @@ export const SystemCapabilities = {
   MANAGE_PROMPTS: 'manage:prompts',
   READ_SKILLS: 'read:skills',
   MANAGE_SKILLS: 'manage:skills',
+  /**
+   * Lists, archives and deletes any artifact of the library and manages who it is shared
+   * with. It does not open content: that always needs a grant on the artifact itself.
+   */
+  MANAGE_ARTIFACTS: 'manage:artifacts',
   READ_SHARED_LINKS: 'read:sharedlinks',
   MANAGE_SHARED_LINKS: 'manage:sharedlinks',
   /** Reserved — not yet enforced by any middleware. */
@@ -190,6 +195,7 @@ export const ResourceCapabilityMap: Record<ResourceType, SystemCapability> = {
   [ResourceType.MCPSERVER]: SystemCapabilities.MANAGE_MCP_SERVERS,
   [ResourceType.REMOTE_AGENT]: SystemCapabilities.MANAGE_AGENTS,
   [ResourceType.SKILL]: SystemCapabilities.MANAGE_SKILLS,
+  [ResourceType.ARTIFACT]: SystemCapabilities.MANAGE_ARTIFACTS,
   [ResourceType.SHARED_LINK]: SystemCapabilities.MANAGE_SHARED_LINKS,
   [ResourceType.SLACK_BOT]: SystemCapabilities.MANAGE_AGENTS,
   [ResourceType.EVENT_CONNECTION]: SystemCapabilities.MANAGE_EVENTS,
@@ -260,6 +266,7 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
       SystemCapabilities.READ_PROMPTS,
       SystemCapabilities.MANAGE_SKILLS,
       SystemCapabilities.READ_SKILLS,
+      SystemCapabilities.MANAGE_ARTIFACTS,
       SystemCapabilities.MANAGE_MCP_SERVERS,
       SystemCapabilities.MANAGE_CODE_ENVIRONMENTS,
       SystemCapabilities.MANAGE_SHARED_LINKS,

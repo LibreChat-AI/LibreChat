@@ -34,6 +34,7 @@ const shareSections = {
   [PermissionTypes.MCP_SERVERS]: 'mcpServers',
   [PermissionTypes.REMOTE_AGENTS]: 'remoteAgents',
   [PermissionTypes.SKILLS]: 'skills',
+  [PermissionTypes.ARTIFACTS]: 'artifacts',
 } as const satisfies Record<ShareScopeType, string>;
 
 /** The preset fields that select a spec's endpoint and its `web_search` request. */
@@ -79,6 +80,8 @@ function hasExplicitConfig(
       return interfaceConfig?.agentEvents !== undefined;
     case PermissionTypes.SKILLS:
       return interfaceConfig?.skills !== undefined;
+    case PermissionTypes.ARTIFACTS:
+      return interfaceConfig?.artifacts !== undefined;
     case PermissionTypes.SHARED_LINKS:
       return interfaceConfig?.sharedLinks !== undefined;
     case PermissionTypes.PROJECTS:
@@ -441,6 +444,8 @@ export async function updateInterfacePermissions(
       typeof defaults.agents === 'boolean' ? defaults.agents : defaults.agents?.use;
     const skillsDefaultUse =
       typeof defaults.skills === 'boolean' ? defaults.skills : defaults.skills?.use;
+    const artifactsDefaultUse =
+      typeof defaults.artifacts === 'boolean' ? defaults.artifacts : defaults.artifacts?.use;
     const projectsDefaultUse =
       typeof defaults.projects === 'boolean' ? defaults.projects : defaults.projects?.use;
     const projectsDefaultCreate =
@@ -451,18 +456,24 @@ export async function updateInterfacePermissions(
       typeof defaults.agents === 'object' ? defaults.agents?.create : undefined;
     const skillsDefaultCreate =
       typeof defaults.skills === 'object' ? defaults.skills?.create : undefined;
+    const artifactsDefaultCreate =
+      typeof defaults.artifacts === 'object' ? defaults.artifacts?.create : undefined;
     const promptsDefaultShare =
       typeof defaults.prompts === 'object' ? defaults.prompts?.share : undefined;
     const agentsDefaultShare =
       typeof defaults.agents === 'object' ? defaults.agents?.share : undefined;
     const skillsDefaultShare =
       typeof defaults.skills === 'object' ? defaults.skills?.share : undefined;
+    const artifactsDefaultShare =
+      typeof defaults.artifacts === 'object' ? defaults.artifacts?.share : undefined;
     const promptsDefaultPublic =
       typeof defaults.prompts === 'object' ? defaults.prompts?.public : undefined;
     const agentsDefaultPublic =
       typeof defaults.agents === 'object' ? defaults.agents?.public : undefined;
     const skillsDefaultPublic =
       typeof defaults.skills === 'object' ? defaults.skills?.public : undefined;
+    const artifactsDefaultPublic =
+      typeof defaults.artifacts === 'object' ? defaults.artifacts?.public : undefined;
     // `schedules` is intentionally absent from the interface DEFAULTS (it is
     // experimental/default-off at runtime), so the PERMISSION defaults are stated here.
     // Runtime availability and the role permission are separate concerns: a user may hold
@@ -779,6 +790,40 @@ export async function updateInterfacePermissions(
             }
           : {}),
       },
+      [PermissionTypes.ARTIFACTS]: {
+        [Permissions.USE]: getPermissionValue(
+          getConfigUse(loadedInterface.artifacts),
+          defaultPerms[PermissionTypes.ARTIFACTS]?.[Permissions.USE],
+          artifactsDefaultUse,
+        ),
+        ...((typeof interfaceConfig?.artifacts === 'object' &&
+          'create' in interfaceConfig.artifacts) ||
+        !existingPermissions?.[PermissionTypes.ARTIFACTS]
+          ? {
+              [Permissions.CREATE]: getPermissionValue(
+                getConfigCreate(loadedInterface.artifacts),
+                defaultPerms[PermissionTypes.ARTIFACTS]?.[Permissions.CREATE],
+                artifactsDefaultCreate ?? true,
+              ),
+            }
+          : {}),
+        ...((typeof interfaceConfig?.artifacts === 'object' &&
+          ('share' in interfaceConfig.artifacts || 'public' in interfaceConfig.artifacts)) ||
+        !existingPermissions?.[PermissionTypes.ARTIFACTS]
+          ? {
+              [Permissions.SHARE]: getPermissionValue(
+                getConfigShare(loadedInterface.artifacts),
+                defaultPerms[PermissionTypes.ARTIFACTS]?.[Permissions.SHARE],
+                artifactsDefaultShare,
+              ),
+              [Permissions.SHARE_PUBLIC]: getPermissionValue(
+                getConfigPublic(loadedInterface.artifacts),
+                defaultPerms[PermissionTypes.ARTIFACTS]?.[Permissions.SHARE_PUBLIC],
+                artifactsDefaultPublic,
+              ),
+            }
+          : {}),
+      },
       [PermissionTypes.SHARED_LINKS]: {
         ...(typeof interfaceConfig?.sharedLinks === 'boolean' ||
         (typeof interfaceConfig?.sharedLinks === 'object' &&
@@ -948,6 +993,21 @@ export async function updateInterfacePermissions(
             getConfigPublic(loadedInterface.skills),
             defaultPerms[PermissionTypes.SKILLS]?.[Permissions.SHARE_PUBLIC],
             skillsDefaultPublic,
+          ),
+        },
+      ],
+      [
+        PermissionTypes.ARTIFACTS,
+        {
+          [Permissions.SHARE]: getPermissionValue(
+            getConfigShare(loadedInterface.artifacts),
+            defaultPerms[PermissionTypes.ARTIFACTS]?.[Permissions.SHARE],
+            artifactsDefaultShare,
+          ),
+          [Permissions.SHARE_PUBLIC]: getPermissionValue(
+            getConfigPublic(loadedInterface.artifacts),
+            defaultPerms[PermissionTypes.ARTIFACTS]?.[Permissions.SHARE_PUBLIC],
+            artifactsDefaultPublic,
           ),
         },
       ],
