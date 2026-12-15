@@ -5,6 +5,7 @@ import { parseView } from './view.mts';
 import { catalog } from './scenarios';
 import { Compose } from './Compose';
 import { Gallery } from './Gallery';
+import { History } from './History';
 import { Host } from './Host';
 import '@librechat/chat/standalone.css';
 import './host.css';
@@ -41,7 +42,11 @@ if ('draw' in scenario) {
   window.bench.start({ entries, saved, content });
 }
 
-const pages: Record<string, typeof Host> = { '/gallery': Gallery, '/compose': Compose };
+const pages: Record<string, typeof Host> = {
+  '/gallery': Gallery,
+  '/compose': Compose,
+  '/history': History,
+};
 const Page = pages[location.pathname] ?? Host;
 const root = document.getElementById('root');
 if (root) createRoot(root).render(<Page view={view} />);

@@ -56,6 +56,38 @@
     min-height: 0;
   }
 
+  .host-history {
+    width: 260px;
+    flex: none;
+    border-right: 1px solid #b3a394;
+    padding: 16px 12px;
+    overflow-y: auto;
+  }
+
+  .host-history ul {
+    margin: 12px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .host-history button {
+    width: 100%;
+    padding: 6px 10px;
+    color: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .host-history li button {
+    border: 0;
+    background: none;
+  }
+
+  .host-history li [aria-current] {
+    background: #7b2d43;
+    color: #f7efe6;
+  }
+
   .host-article {
     flex: 1;
     min-width: 0;
