@@ -91,9 +91,9 @@ artifactVersionSchema.index(
   { artifactId: 1, 'call.key': 1, tenantId: 1 },
   { unique: true, partialFilterExpression: { 'call.key': { $exists: true } } },
 );
-/** The artifacts a conversation has worked on. */
+/** The artifacts a conversation has worked on, and which of those versions became live. */
 artifactVersionSchema.index(
-  { 'origin.conversationId': 1, tenantId: 1, createdAt: -1 },
+  { 'origin.conversationId': 1, tenantId: 1, artifactId: 1, published: 1, number: 1 },
   { partialFilterExpression: { 'origin.conversationId': { $exists: true } } },
 );
 /** The collector's reference check. */

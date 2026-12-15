@@ -26,6 +26,7 @@ import {
   parseDescription,
   buildManifest,
   parseLabel,
+  parseOrigin,
   parseTitle,
 } from './manifest';
 import { countLabelled, isVersionPublished } from './read';
@@ -520,7 +521,7 @@ export function createExhibitPublishMethods(
     limits: ArtifactLimits,
     reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactPublication>> {
-    const { author, kind, files, entry, callKey, origin } = input;
+    const { author, kind, files, entry, callKey } = input;
     const title = parseTitle(input.title);
     if (!title.ok) {
       return title;
@@ -528,6 +529,10 @@ export function createExhibitPublishMethods(
     const description = parseDescription(input.description ?? '');
     if (!description.ok) {
       return description;
+    }
+    const origin = parseOrigin(input.origin);
+    if (!origin.ok) {
+      return origin;
     }
     const manifest = buildManifest({ kind, files, entry, limits: withStorage(limits, reserve) });
     if (!manifest.ok) {
@@ -545,7 +550,14 @@ export function createExhibitPublishMethods(
     };
     const write = (artifact: LeanArtifact) =>
       commit(
-        { artifact, manifest: manifest.value, user: author, reserve, callKey, origin },
+        {
+          artifact,
+          manifest: manifest.value,
+          user: author,
+          reserve,
+          callKey,
+          origin: origin.value,
+        },
         limits,
       );
 
@@ -615,7 +627,7 @@ export function createExhibitPublishMethods(
     reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactPublication>> {
     const { artifactId, baseVersion, from = baseVersion, user, files, remove, entry } = input;
-    const { callKey, origin } = input;
+    const { callKey } = input;
     const title = input.title === undefined ? undefined : parseTitle(input.title);
     if (title && !title.ok) {
       return title;
@@ -623,6 +635,10 @@ export function createExhibitPublishMethods(
     const label = input.label === undefined ? undefined : parseLabel(input.label);
     if (label && !label.ok) {
       return label;
+    }
+    const origin = parseOrigin(input.origin);
+    if (!origin.ok) {
+      return origin;
     }
 
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
@@ -668,7 +684,7 @@ export function createExhibitPublishMethods(
         title: title?.value,
         restoredFrom: from === baseVersion ? undefined : from,
         callKey,
-        origin,
+        origin: origin.value,
       },
       limits,
     );

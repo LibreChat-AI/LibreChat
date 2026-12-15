@@ -166,6 +166,7 @@ export type ArtifactInputCode =
   | 'invalid_title'
   | 'invalid_description'
   | 'invalid_label'
+  | 'invalid_reason'
   | 'invalid_path'
   | 'duplicate_path'
   | 'file_not_found'

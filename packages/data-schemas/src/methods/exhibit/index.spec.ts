@@ -210,6 +210,31 @@ describe('publishArtifact', () => {
     expect(stored?.version.origin).toEqual(origin);
   });
 
+  it('refuses a reason that is too long before anything is written', async () => {
+    const { artifact } = await create();
+    const because = (reason: string) => ({ origin: { by: 'model' as const, reason } });
+    const invalid = { ok: false, error: { code: 'invalid_reason' } };
+    const before = [await ArtifactVersion.countDocuments(), await ArtifactBlob.countDocuments()];
+    const long = because('x'.repeat(201));
+    expect(await publish(artifact.artifactId, 1, 'new', long)).toEqual(invalid);
+    const files = [{ path: 'index.html', content: 'new' }];
+    expect(
+      await methods.createArtifact({ author, title: 'New', kind: 'html', files, ...long }, limits),
+    ).toEqual(invalid);
+    expect(await Artifact.countDocuments()).toBe(1);
+    expect([await ArtifactVersion.countDocuments(), await ArtifactBlob.countDocuments()]).toEqual(
+      before,
+    );
+
+    const longest = `  ${'x'.repeat(200)}  `;
+    unwrap(await publish(artifact.artifactId, 1, 'two', because(longest)));
+    unwrap(await publish(artifact.artifactId, 2, 'three', because('  ')));
+    const reasonOf = async (number: number) =>
+      (await methods.getArtifactSnapshot(artifact.artifactId, number))?.version.origin;
+    expect(await reasonOf(2)).toEqual({ by: 'model', reason: longest.trim() });
+    expect(await reasonOf(3)).toEqual({ by: 'model' });
+  });
+
   it('carries unchanged files over and keeps the previous version readable', async () => {
     const { artifact } = await create();
     const second = unwrap(

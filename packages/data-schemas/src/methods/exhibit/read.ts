@@ -201,9 +201,16 @@ export function createExhibitReadMethods(mongoose: typeof import('mongoose')): E
         },
       },
     ]);
-    return rows.map(({ _id: { artifactId, unmarked } }) =>
-      unmarked === null ? { artifactId } : { artifactId, currentVersion: unmarked },
-    );
+    const marked: string[] = [];
+    const live: QueryFilter<IArtifact>[] = [];
+    for (const { _id } of rows) {
+      if (_id.unmarked === null) {
+        marked.push(_id.artifactId);
+      } else {
+        live.push({ artifactId: _id.artifactId, currentVersion: _id.unmarked });
+      }
+    }
+    return marked.length > 0 ? [{ artifactId: { $in: marked } }, ...live] : live;
   }
 
   async function listArtifacts(params: ListArtifactsParams): Promise<ListArtifactsResult> {
