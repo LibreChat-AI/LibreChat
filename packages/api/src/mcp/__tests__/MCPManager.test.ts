@@ -8064,8 +8064,7 @@ describe('MCPManager', () => {
         await resume.promise;
         return add.call(this, waiter);
       });
-      const waiting = manager.getUserConnection(opts);
-      const outcome = expect(waiting).rejects.toThrow('Connection creation was cancelled');
+      const outcome = Promise.allSettled([manager.getUserConnection(opts)]);
       await joined.promise;
       read.resolve('after');
       try {
@@ -8075,7 +8074,12 @@ describe('MCPManager', () => {
       } finally {
         resume.resolve();
       }
-      await outcome;
+      expect(await outcome).toMatchObject([
+        {
+          status: 'rejected',
+          reason: { message: expect.stringContaining('Connection creation was cancelled') },
+        },
+      ]);
     });
 
     it('tears down idle users with a lifecycle teardown', async () => {
