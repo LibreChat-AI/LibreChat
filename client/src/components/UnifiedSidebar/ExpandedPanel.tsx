@@ -6,13 +6,13 @@ import { EModelEndpoint } from 'librechat-data-provider';
 import { Skeleton, Sidebar, Button, TooltipAnchor, pxToRem } from '@librechat/client';
 import type { CSSProperties, MouseEvent } from 'react';
 import type { NavLink } from '~/common';
+import { useAskBeforePanelSwitch, leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { COLLAPSED_WIDTH, LABELED_WIDTH, TRANSITION_MS, EASING } from './constants';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
 import { useActivePanel, resolveActivePanel, DEFAULT_PANEL } from '~/Providers';
 import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
-import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { useRailReadiness } from '~/hooks/Nav/useSidebarReadiness';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
@@ -117,6 +117,7 @@ const NavIconButton = memo(function NavIconButton({
 }) {
   const localize = useLocalize();
   const tooltipSide = inlineSide(useDirection(), 'end');
+  const askBeforeSwitch = useAskBeforePanelSwitch();
 
   const handleClick = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
@@ -129,16 +130,31 @@ const NavIconButton = memo(function NavIconButton({
         onCollapse?.();
         return;
       }
-      if (!isActive) {
+      const open = () => {
         setActive(link.id);
-      }
-      if (!expanded) {
-        onExpand?.();
+        if (!expanded) {
+          onExpand?.();
+        } else {
+          onLeaveInsights?.();
+        }
+      };
+      if (isActive) {
+        open();
       } else {
-        onLeaveInsights?.();
+        askBeforeSwitch(open);
       }
     },
-    [link, isActive, setActive, expanded, onExpand, onCollapse, onNavigate, onLeaveInsights],
+    [
+      link,
+      isActive,
+      setActive,
+      expanded,
+      onExpand,
+      onCollapse,
+      onNavigate,
+      onLeaveInsights,
+      askBeforeSwitch,
+    ],
   );
 
   const button = (
