@@ -2,6 +2,7 @@ import userEvent from '@testing-library/user-event';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import { chatFilterTagsAtom } from '../chatFilters';
 import ChatFilterMenu from '../ChatFilterMenu';
 
 const mockEndpointsConfig: Record<string, unknown> = {
@@ -65,6 +66,20 @@ const renderMenu = () => {
     ),
   };
 };
+
+describe('ChatFilterMenu trigger at rest', () => {
+  it('stays visible while a filter narrows the list, and hides again without one', () => {
+    const { store } = renderMenu();
+    const trigger = screen.getByTestId('chat-filter-menu');
+    expect(trigger).toHaveClass('no-touch:opacity-0');
+
+    act(() => store.set(chatFilterTagsAtom, ['work']));
+    expect(trigger).not.toHaveClass('no-touch:opacity-0');
+
+    act(() => store.set(chatFilterTagsAtom, []));
+    expect(trigger).toHaveClass('no-touch:opacity-0');
+  });
+});
 
 describe('ChatFilterMenu keyboard focus stability', () => {
   it('keeps the Filter submenu open and focused when enabling Reset from a keyboard-opened menu', async () => {
