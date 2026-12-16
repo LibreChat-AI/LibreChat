@@ -52,6 +52,40 @@ describe('InstallDialog recovery', () => {
     service.getListingInstall.mockReset();
   });
 
+  it('waits for the reviewed dependency version after a failed preview', async () => {
+    const agent = { ...listing, kind: 'agent' as const };
+    const dep = { listingId: 'skill', minVersion: 1 };
+    service.getListingInstall.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+      installed: false,
+      updateAvailable: false,
+      requirements: [{ ...dep, state: 'installable', versionId: 'skill-v1', capabilities: [] }],
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>
+          <InstallDialog
+            listing={agent}
+            detail={{
+              listing: agent,
+              version: { id: 'v2id', version: 2, payload: {}, capabilities: [], requires: [dep] },
+              versions: [{ version: 2 }],
+            }}
+            intent="install"
+            open
+            onOpenChange={jest.fn()}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const confirm = screen.getByRole('button', { name: 'Install' });
+    expect(confirm).toBeDisabled();
+    const retry = await screen.findByRole('button', { name: en.com_marketplace_check_status });
+    expect(confirm).toBeDisabled();
+    await userEvent.click(retry);
+    await waitFor(() => expect(confirm).toBeEnabled());
+  });
+
   it('offers Check status, not a second install, when a pending install cannot be read', async () => {
     service.installListing.mockResolvedValue({
       installed: false,

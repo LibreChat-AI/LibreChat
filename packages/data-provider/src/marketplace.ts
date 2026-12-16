@@ -168,6 +168,8 @@ export const marketplaceConfigSchema = z
         queuePageSize: z.number().int().min(1).max(100).default(25),
         /** Write-and-check rounds that settle a listing's state against concurrent moderation decisions. */
         settleAttempts: z.number().int().min(2).max(20).default(5),
+        /** Compare-and-set rounds to reconcile a listing's open reports. */
+        reportRecountAttempts: z.number().int().min(1).max(50).default(5),
         /** Reports one user may send per minute, across all listings. */
         reportsPerMinute: z.number().int().min(1).max(1_000).default(20),
       })
@@ -181,6 +183,10 @@ export const marketplaceConfigSchema = z
         maxVersionsPerDay: z.number().int().min(1).max(10_000).default(20),
         /** Publish requests one user may send per minute, across all listings. */
         maxPerMinute: z.number().int().min(1).max(1_000).default(10),
+        /** Candidate slugs tried in order, starting with the name and then numbered suffixes. */
+        slugAttempts: z.number().int().min(1).max(1000).default(50),
+        /** Random suffixes tried after numbered slugs are exhausted. */
+        randomSlugAttempts: z.number().int().min(1).max(50).default(5),
         /** Tries at allocating the next version number against concurrent submissions of one listing. */
         versionAttempts: z.number().int().min(1).max(50).default(5),
         /** Dry runs (previews) one user may send per minute, as a multiple of `maxPerMinute`. */
@@ -228,6 +234,10 @@ export const marketplaceConfigSchema = z
     /** Marketplace-owned MCP servers. */
     mcp: z
       .object({
+        /** Users in one page of viewers or token holders. */
+        audiencePageSize: z.number().int().min(1).max(1000).default(500),
+        /** Attempts to enqueue activation when the worker is claiming the job concurrently. */
+        activationAttempts: z.number().int().min(1).max(50).default(5),
         /** Users whose credentials an approval resets at once. */
         resetConcurrency: z.number().int().min(1).max(64).default(10),
         /** Users whose cached tools and connections are invalidated at once. */
@@ -240,6 +250,10 @@ export const marketplaceConfigSchema = z
     /** The takedown job runner. */
     takedown: z
       .object({
+        /** Attempts to queue a takedown when the worker is claiming the job concurrently. */
+        writeAttempts: z.number().int().min(1).max(50).default(5),
+        /** Minimum delay before retrying a job whose listing was locked. */
+        lockedRetryMinMs: z.number().int().min(1).max(86_400_000).default(5000),
         /** How long a worker holds a job between renewals. */
         leaseMs: z.number().int().min(10_000).max(3_600_000).default(120_000),
         /** How often each process looks for due jobs. */
@@ -278,6 +292,8 @@ export const marketplaceConfigSchema = z
         intervalMs: z.number().int().min(1_000).max(3_600_000).default(60_000),
         /** Out-of-attempts installs failed per sweep; the rest wait for the next one. */
         exhaustedBatch: z.number().int().min(1).max(1_000).default(50),
+        /** Compare-and-set rounds to reconcile a listing's install count. */
+        recountAttempts: z.number().int().min(1).max(50).default(5),
         /** Listings whose install count is recounted per sweep; the rest wait for the next one. */
         recountBatch: z.number().int().min(1).max(1_000).default(100),
       })

@@ -430,6 +430,7 @@ const deleteUserController = async (req, res) => {
         tenantId,
         checkpointer: appConfig?.endpoints?.agents?.checkpointer,
         fileConfig: appConfig?.fileConfig,
+        reportRecountAttempts: appConfig?.config?.marketplace?.moderation?.reportRecountAttempts,
         ragEnabled: isRagEnabled(process.env.RAG_API_URL),
       },
       {

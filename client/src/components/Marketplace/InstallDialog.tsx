@@ -130,6 +130,15 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     intent !== 'uninstall' &&
     !status.isError &&
     (status.data?.requirements ?? []).some((item) => item.state === 'unavailable');
+  const incomplete =
+    intent !== 'uninstall' &&
+    version?.requires.some(
+      (dep) =>
+        !status.data?.requirements?.some(
+          (item) => item.listingId === dep.listingId && item.versionId,
+        ),
+    );
+  const retryPreview = !blocked && incomplete && !status.isFetching;
   const copyKind = listing.kind !== 'mcpServer';
 
   /* A reopened dialog starts clean, unless an attempt is still running. The state is kept through
@@ -347,10 +356,14 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
                   requires={version?.requires ?? []}
                   requirements={status.data?.requirements}
                 />
-                {blocked && (
+                {(blocked || retryPreview) && (
                   <Alert variant="warning">
                     <div className="flex w-full flex-wrap items-center justify-between gap-2">
-                      <span>{localize('com_marketplace_blocked')}</span>
+                      <span>
+                        {localize(
+                          blocked ? 'com_marketplace_blocked' : 'com_marketplace_status_unread',
+                        )}
+                      </span>
                       <Retry
                         label="com_marketplace_check_status"
                         working={status.isFetching}
@@ -409,7 +422,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   let selection = (
     <Button
       variant={variant}
-      disabled={busy || blocked || (intent !== 'uninstall' && version == null)}
+      disabled={busy || blocked || incomplete || (intent !== 'uninstall' && version == null)}
       onClick={run}
     >
       {action}

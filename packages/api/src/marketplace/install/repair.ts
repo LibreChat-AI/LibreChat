@@ -46,6 +46,7 @@ export interface InstallRepairDeps {
   exhaustedBatch?: number;
   /** Listings whose install count is recounted per sweep. */
   recountBatch?: number;
+  recountAttempts?: number;
   /** How long the repair holds a row's install lock; `marketplace.install.lockMs`. */
   lockMs?: number;
 }
@@ -304,7 +305,13 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     /** Install counts marked by request-path transitions are settled here, a bounded page per sweep. */
     /** A marker younger than the install lock may belong to a transition whose row write is still to come. */
     const settled = new Date(Date.now() - (deps.lockMs ?? getMarketplaceConfig().install.lockMs));
-    await runAsSystem(() => deps.db.recountDirtyInstalls(recountBatch, settled)).catch((error) =>
+    await runAsSystem(() =>
+      deps.db.recountDirtyInstalls(
+        recountBatch,
+        settled,
+        deps.recountAttempts ?? defaults.recountAttempts,
+      ),
+    ).catch((error) =>
       logger.warn('[marketplace] install recount failed', getSafeErrorMetadata(error)),
     );
     const exhausted = await runAsSystem(() =>
@@ -408,6 +415,7 @@ export function startInstallRepair(
     intervalMs,
     exhaustedBatch,
     recountBatch,
+    recountAttempts: marketplace.installRepair.recountAttempts,
     lockMs: marketplace.install.lockMs,
     ...deps,
   });

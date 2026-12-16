@@ -160,7 +160,7 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteLegacyAssistants: DeleteUserRecords;
   deleteHandoffs: DeleteUserRecords;
   /** Marketplace listings the user owns are removed and their reports deleted; installs keep working. */
-  eraseOwnerListings?: DeleteUserRecords;
+  eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
   /** Marketplace install rows of the user, with their listings' install counts. */
   deleteUserInstalls?: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
@@ -215,6 +215,7 @@ export interface UserErasureParams {
   userId: string;
   tenantId?: string;
   checkpointer?: TCheckpointerConfig;
+  reportRecountAttempts?: number;
   /** Whether the caller’s stored-file adapter has vector cleanup configured. */
   ragEnabled?: boolean;
   fileConfig?: Pick<TFileConfig, 'retainedFileCleanup' | 'vectorOwnershipTrackingStart'>;
@@ -583,7 +584,7 @@ async function runErasure<File extends ErasureSnapshot>(
     deps.deleteHandoffs(userId),
   ]);
   await deps.deleteSharedLinks(userId);
-  await deps.eraseOwnerListings?.(userId);
+  await deps.eraseOwnerListings?.(userId, params.reportRecountAttempts);
   await deps.deleteUserInstalls?.(userId);
   await deps.deleteUserAgents(userId);
   await ownership.deleteAllAgentApiKeys(userId);

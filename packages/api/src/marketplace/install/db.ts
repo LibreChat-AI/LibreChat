@@ -127,7 +127,7 @@ export interface InstallDb {
   markInstallsDirty: (listingId: string) => Promise<void>;
   /** System work: recounts up to `limit` marked listings; returns how many settled. */
   /** `before`: only markers set before it, so a transition still in flight keeps its marker. */
-  recountDirtyInstalls: (limit: number, before?: Date) => Promise<number>;
+  recountDirtyInstalls: (limit: number, before?: Date, attempts?: number) => Promise<number>;
 }
 
 /** A row the repair sweep claims: it also carries the tenant. */

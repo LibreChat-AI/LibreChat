@@ -136,11 +136,11 @@ export interface ListingInstallMethods {
    * settle or uninstall is corrected by the next one. Writes only when the count changed, leaving
    * `updatedAt` alone and, on a rise, setting `installsRaisedAt` for the popular walk. Returns the count.
    */
-  recountListingInstalls: (listingId: Id) => Promise<number>;
+  recountListingInstalls: (listingId: Id, attempts?: number) => Promise<number>;
   /** Marks the listing's install count as owed a recount; written before a row enters or leaves the counted states. */
   markInstallsDirty: (listingId: Id) => Promise<void>;
   /** System work: recounts up to `limit` marked listings, oldest first; see `recountDirtyInstalls`. */
-  recountDirtyInstalls: (limit: number, before?: Date) => Promise<number>;
+  recountDirtyInstalls: (limit: number, before?: Date, attempts?: number) => Promise<number>;
   /**
    * Sets one skill override unless it would add an entry past `limit`; returns whether it was written.
    * Overrides of skills that no longer exist do not count: at the limit they are pruned first.
@@ -772,9 +772,10 @@ export function createListingInstallMethods(
     setInstallState,
     deleteInstall,
     deleteUserInstalls,
-    recountListingInstalls: (listingId) => recountInstalls(mongoose, listingId),
+    recountListingInstalls: (listingId, attempts) => recountInstalls(mongoose, listingId, attempts),
     markInstallsDirty: (listingId) => markInstallsDirty(mongoose, [listingId]),
-    recountDirtyInstalls: (limit, before) => recountDirtyInstalls(mongoose, limit, before),
+    recountDirtyInstalls: (limit, before, attempts) =>
+      recountDirtyInstalls(mongoose, limit, before, attempts),
     setSkillState,
     unsetSkillState,
     listInstallsAfter,

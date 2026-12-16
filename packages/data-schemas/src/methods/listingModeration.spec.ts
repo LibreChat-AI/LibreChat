@@ -365,73 +365,77 @@ describe('listing and restoring', () => {
     });
   });
 
-  it('keeps copies disabled and listing removed when a second takedown requeues and finishes before restore claims', async () => {
-    await inTenant('t-restore-race', async () => {
-      const listing = await createPublished();
-      const installer = new Types.ObjectId();
-      const versionId = new Types.ObjectId();
-      const copy = await mongoose.models.Skill.create({
-        name: `skill-${new Types.ObjectId().toString().slice(-6)}`,
-        description: 'Installed copy',
-        author: installer,
-        authorName: 'Installer',
-        source: 'marketplace',
-        marketplace: { listingId: listing._id, disabled: true },
-      });
-      const installRow = await mongoose.models.Install.create({
-        userId: installer,
-        listingId: listing._id,
-        versionId,
-        targetType: 'skill',
-        targetId: copy._id,
-        state: 'disabled',
-        idempotencyKey: 'restore-race-key',
-      });
-      await moderation.takedownListing({
-        listingId: listing._id,
-        reason: 'first',
-        disableCopies: true,
-      });
-      await mongoose.models.ListingJob.collection.updateOne(
-        { listingId: listing._id },
-        { $set: { state: 'done', updatedAt: new Date(Date.now() - 10_000) } },
-      );
+  it.each(['before', 'after'])(
+    'keeps copies disabled when a second takedown finishes %s restore claims the old job',
+    async (when) => {
+      await inTenant('t-restore-race', async () => {
+        const listing = await createPublished();
+        const installer = new Types.ObjectId();
+        const versionId = new Types.ObjectId();
+        const copy = await mongoose.models.Skill.create({
+          name: `skill-${new Types.ObjectId().toString().slice(-6)}`,
+          description: 'Installed copy',
+          author: installer,
+          authorName: 'Installer',
+          source: 'marketplace',
+          marketplace: { listingId: listing._id, disabled: true },
+        });
+        const installRow = await mongoose.models.Install.create({
+          userId: installer,
+          listingId: listing._id,
+          versionId,
+          targetType: 'skill',
+          targetId: copy._id,
+          state: 'disabled',
+          idempotencyKey: 'restore-race-key',
+        });
+        await moderation.takedownListing({
+          listingId: listing._id,
+          reason: 'first',
+          disableCopies: true,
+        });
+        await mongoose.models.ListingJob.collection.updateOne(
+          { listingId: listing._id },
+          { $set: { state: 'done', updatedAt: new Date(Date.now() - 10_000) } },
+        );
 
-      const Job = mongoose.models.ListingJob;
-      const originalDelete = Job.deleteMany.bind(Job);
-      const spy = jest.spyOn(Job, 'deleteMany').mockImplementationOnce(((...args: unknown[]) =>
-        moderation
-          .takedownListing({
-            listingId: listing._id,
-            reason: 'second',
-            disableCopies: true,
-          })
-          .then(async () => {
+        const Job = mongoose.models.ListingJob;
+        const originalDelete = Job.deleteMany.bind(Job);
+        const spy = jest.spyOn(Job, 'deleteMany').mockImplementationOnce(((...args: unknown[]) => {
+          const remove = () =>
+            (originalDelete as (...params: unknown[]) => Promise<unknown>)(...args);
+          return (async () => {
+            const removed = when === 'after' ? await remove() : undefined;
+            await moderation.takedownListing({
+              listingId: listing._id,
+              reason: 'second',
+              disableCopies: true,
+            });
             const claimed = await runAsSystem(() =>
               moderation.claimListingJob('worker-race', 60_000),
             );
             expect(claimed).not.toBeNull();
             await moderation.finishListingJob({ jobId: claimed!.id, owner: 'worker-race' });
-          })
-          .then(() =>
-            (originalDelete as (...params: unknown[]) => Promise<unknown>)(...args),
-          )) as never);
-      const result = await moderation.restoreListing(listing._id);
-      spy.mockRestore();
+            return removed ?? remove();
+          })();
+        }) as never);
+        const result = await moderation.restoreListing(listing._id);
+        spy.mockRestore();
 
-      expect(result).toEqual({ ok: false, code: 'invalid_state' });
-      expect(await stateOf(listing._id)).toBe('removed');
-      expect(await mongoose.models.ListingJob.countDocuments({ listingId: listing._id })).toBe(1);
-      const storedCopy = await mongoose.models.Skill.findById(copy._id).lean<{
-        marketplace?: { disabled?: boolean };
-      }>();
-      const storedInstall = await mongoose.models.Install.findById(installRow._id).lean<{
-        state: string;
-      }>();
-      expect(storedCopy?.marketplace?.disabled).toBe(true);
-      expect(storedInstall?.state).toBe('disabled');
-    });
-  });
+        expect(result).toEqual({ ok: false, code: 'invalid_state' });
+        expect(await stateOf(listing._id)).toBe('removed');
+        expect(await mongoose.models.ListingJob.countDocuments({ listingId: listing._id })).toBe(1);
+        const storedCopy = await mongoose.models.Skill.findById(copy._id).lean<{
+          marketplace?: { disabled?: boolean };
+        }>();
+        const storedInstall = await mongoose.models.Install.findById(installRow._id).lean<{
+          state: string;
+        }>();
+        expect(storedCopy?.marketplace?.disabled).toBe(true);
+        expect(storedInstall?.state).toBe('disabled');
+      });
+    },
+  );
 
   it('refuses restore and relist on erased listings, including ones already removed by a takedown', async () => {
     await inTenant('t-erased-restore', async () => {

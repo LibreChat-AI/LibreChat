@@ -133,7 +133,7 @@ export interface ListingMCPDb {
   }) => Promise<unknown>;
   orphanListingInstalls: (listingId: string) => Promise<void>;
   /** Queues the job that applies the latest approved config, retried under the job policy. */
-  enqueueListingMaterialize: (listingId: string) => Promise<void>;
+  enqueueListingMaterialize: (listingId: string, attempts?: number) => Promise<void>;
 }
 
 /** The registry operations a marketplace server goes through, the same ones a user server does. */
@@ -323,9 +323,6 @@ const configNeedsAuth = (
   config: { apiKey?: unknown; oauth?: unknown; requiresOAuth?: boolean } | undefined,
 ): boolean => config?.apiKey != null || config?.oauth != null || config?.requiresOAuth === true;
 
-/** How many users one audience page holds, so no step loads a server's whole audience at once. */
-const AUDIENCE_PAGE_SIZE = 500;
-
 type Limits = TMarketplaceConfig['mcp'];
 
 /** What a takedown keeps of the server before removing it, in its audience page 0. */
@@ -462,8 +459,6 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       }
     : undefined;
 
-  const pageSize = deps.audiencePageSize ?? AUDIENCE_PAGE_SIZE;
-
   /** Calls `each` with every page a reader yields, in id order, until a page comes back empty. */
   async function eachPage(
     read: (after?: string) => Promise<string[]>,
@@ -478,15 +473,24 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
 
   /** The server's viewers, page by page; `entries` are its shared view entries. */
   const viewerPages =
-    (serverId: string, entries: OAuthAclSubject[]) =>
+    (serverId: string, entries: OAuthAclSubject[], limit: number) =>
     (after?: string): Promise<string[]> =>
-      deps.db.findMCPServerViewerUserIdPage({ serverId, entries, after, limit: pageSize });
+      deps.db.findMCPServerViewerUserIdPage({
+        serverId,
+        entries,
+        after,
+        limit: deps.audiencePageSize ?? limit,
+      });
 
   /** The users holding an OAuth credential for the server, page by page. */
   const holderPages =
-    (serverName: string) =>
+    (serverName: string, limit: number) =>
     (after?: string): Promise<string[]> =>
-      deps.db.findMCPServerOAuthTokenUserIdPage({ serverName, after, limit: pageSize });
+      deps.db.findMCPServerOAuthTokenUserIdPage({
+        serverName,
+        after,
+        limit: deps.audiencePageSize ?? limit,
+      });
 
   /**
    * Moves each user's access generation, drops their cached tools and closes their connection;
@@ -728,8 +732,8 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         ]);
         /** Viewers then token holders, a page at a time; a user in both is visited twice, harmlessly. */
         const audience = async (each: (ids: string[]) => Promise<void>) => {
-          await eachPage(viewerPages(target.id, entries), each);
-          await eachPage(holderPages(target.serverName), each);
+          await eachPage(viewerPages(target.id, entries, limits.audiencePageSize), each);
+          await eachPage(holderPages(target.serverName, limits.audiencePageSize), each);
         };
         const previous = stored?.config as MCPOptions | undefined;
         const reset = () =>
@@ -805,7 +809,13 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       if (approved.kind !== 'mcpServer') {
         return undefined;
       }
-      const commit = await locked(approved.listingId, (held) => prepare(approved, held));
+      const { commit, activationAttempts } = await locked(
+        approved.listingId,
+        async (held, limits) => ({
+          commit: await prepare(approved, held),
+          activationAttempts: limits.activationAttempts,
+        }),
+      );
       return Object.assign(
         async () => {
           try {
@@ -813,7 +823,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
           } catch (error) {
             /** The approval stands: a queued job applies its config, retried under the job policy. */
             await deps.db
-              .enqueueListingMaterialize(approved.listingId)
+              .enqueueListingMaterialize(approved.listingId, activationAttempts)
               .catch((queueError) =>
                 logger.error(
                   '[marketplace] MCP activation could not be queued',
@@ -968,7 +978,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
           /** The header goes last: without it, a rerun treats the pages as incomplete. */
           await deps.db.deleteMCPAudiencePages(jobId);
           let pages = 0;
-          await eachPage(viewerPages(server.id, entries), async (ids) => {
+          await eachPage(viewerPages(server.id, entries, limits.audiencePageSize), async (ids) => {
             pages += 1;
             await deps.db.saveMCPAudiencePage({ jobId, seq: pages, ids });
           });
@@ -1035,7 +1045,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         }
         /** Holders left once the viewers are cleared: credentials kept by users outside the pages. */
         await eachPage(
-          holderPages(serverName),
+          holderPages(serverName, limits.audiencePageSize),
           async (ids) => {
             await fence(ids, serverName, limits.fenceConcurrency);
             await clean({ tokenUserIds: ids, aclEntries: entries, viewerUserIds: [] });

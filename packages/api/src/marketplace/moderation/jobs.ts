@@ -46,6 +46,7 @@ export interface ListingJobRunnerDeps {
       owner: string;
       error?: string;
       retryDelaysMs?: readonly number[];
+      lockedRetryMinMs?: number;
       refund?: boolean;
     }): Promise<void>;
     hideListing(listingId: string, reason?: string): Promise<boolean>;
@@ -66,6 +67,7 @@ export interface ListingJobRunnerDeps {
   intervalMs?: number;
   /** Delay before each retry of a failed job; their count is the number of attempts. */
   retryDelaysMs?: readonly number[];
+  lockedRetryMinMs?: number;
 }
 
 const DEFAULT_LEASE_MS = 120_000;
@@ -107,6 +109,7 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
         owner,
         error: 'listing_locked',
         retryDelaysMs: deps.retryDelaysMs,
+        lockedRetryMinMs: deps.lockedRetryMinMs,
         refund: true,
       });
       return;
@@ -283,8 +286,16 @@ export function startListingJobs(
   if (!isMarketplaceEnabled(config)) {
     return null;
   }
-  const { leaseMs, intervalMs, retryDelaysMs } = getMarketplaceConfig(config?.marketplace).takedown;
-  const runner = createListingJobRunner({ leaseMs, intervalMs, retryDelaysMs, ...deps });
+  const { leaseMs, intervalMs, retryDelaysMs, lockedRetryMinMs } = getMarketplaceConfig(
+    config?.marketplace,
+  ).takedown;
+  const runner = createListingJobRunner({
+    leaseMs,
+    intervalMs,
+    retryDelaysMs,
+    lockedRetryMinMs,
+    ...deps,
+  });
   runner.start();
   return runner;
 }

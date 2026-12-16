@@ -65,6 +65,8 @@ export interface CreateListingInput {
   kind: IListing['kind'];
   /** Base slug; a numeric suffix is appended until it is free in the tenant. */
   slug: string;
+  slugAttempts?: number;
+  randomSlugAttempts?: number;
   ownerId: Id;
   source: { type: ResourceType; id: Id };
   card: TListingCard;
@@ -128,6 +130,7 @@ const SLUG_RANDOM_ATTEMPTS = 5;
 export async function syncReportCount(
   mongoose: typeof import('mongoose'),
   listingId: Id,
+  attempts: number = REPORT_RECOUNT_ATTEMPTS,
 ): Promise<number> {
   const Report = mongoose.models.ListingReport as Model<IListingReportDocument> | undefined;
   const Listing = mongoose.models.Listing as Model<IListingDocument> | undefined;
@@ -136,7 +139,7 @@ export async function syncReportCount(
     return 0;
   }
   let count = 0;
-  for (let attempt = 0; attempt < REPORT_RECOUNT_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     /** Read stored total before counting so the count is never older than the CAS predicate. */
     const listing = await Listing.findOne({ _id: id }, { stats: 1 })
       .read('primary')
@@ -153,7 +156,7 @@ export async function syncReportCount(
       { timestamps: false },
     );
     /** Always re-read and recount after a write so an overlapping write with the same prior count is caught. */
-    if (result.modifiedCount > 0 && attempt === REPORT_RECOUNT_ATTEMPTS - 1) {
+    if (result.modifiedCount > 0 && attempt === attempts - 1) {
       return count;
     }
   }
@@ -221,7 +224,7 @@ export interface ListingMethods {
   /** Adds capability strings an inspection found to a version; existing ones are kept. */
   addListingVersionCapabilities: (versionId: Id, capabilities: string[]) => Promise<void>;
   detachListingSources: (type: ResourceType, ids: Id[]) => Promise<number>;
-  eraseOwnerListings: (userId: Id) => Promise<number>;
+  eraseOwnerListings: (userId: Id, attempts?: number) => Promise<number>;
   saveListingBlobs: (
     blobs: ReadonlyArray<Pick<IListingBlob, 'sha256' | 'content'>>,
   ) => Promise<void>;
@@ -370,9 +373,10 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
   async function createListing(input: CreateListingInput): Promise<CreateListingResult> {
     const Listing = mongoose.models.Listing as Model<IListingDocument>;
     const source = { type: input.source.type, id: new Types.ObjectId(input.source.id.toString()) };
-    for (let attempt = 1; attempt <= SLUG_ATTEMPTS + SLUG_RANDOM_ATTEMPTS; attempt++) {
+    const { slugAttempts = SLUG_ATTEMPTS, randomSlugAttempts = SLUG_RANDOM_ATTEMPTS } = input;
+    for (let attempt = 1; attempt <= slugAttempts + randomSlugAttempts; attempt++) {
       let slug = input.slug;
-      if (attempt > SLUG_ATTEMPTS) {
+      if (attempt > slugAttempts) {
         slug = `${input.slug}-${randomBytes(3).toString('hex')}`;
       } else if (attempt > 1) {
         slug = `${input.slug}-${attempt}`;
@@ -877,7 +881,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
    * relistable), non-removed ones are moved to `removed`, and reports the user filed are deleted
    * with the affected listings recounted. Installed copies keep working.
    */
-  async function eraseOwnerListings(userId: Id): Promise<number> {
+  async function eraseOwnerListings(userId: Id, attempts?: number): Promise<number> {
     if (!Types.ObjectId.isValid(userId) || !mongoose.models.Listing) {
       return 0;
     }
@@ -923,7 +927,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       const reported = await Report.distinct('listingId', { reporterId: user }).read('primary');
       await Report.deleteMany({ reporterId: user });
       for (const listingId of reported) {
-        await syncReportCount(mongoose, listingId);
+        await syncReportCount(mongoose, listingId, attempts);
       }
     }
     return Math.max(marked.modifiedCount, removed.modifiedCount);

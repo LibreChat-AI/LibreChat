@@ -590,7 +590,7 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         req,
         res,
         { action: 'marketplace.dismiss', target: target(id) },
-        () => deps.db.dismissListingReports(id),
+        () => deps.db.dismissListingReports(id, moderation(req).reportRecountAttempts),
       );
       return done ? res.json({ ok: true }) : undefined;
     }),
@@ -665,6 +665,7 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
       const result = await deps.db.reportListing({
         listingId: listing._id.toString(),
         reporterId: user?.id as string,
+        recountAttempts: moderation(req).reportRecountAttempts,
         reason: parsed.data.reason,
         note: parsed.data.note,
         ...(parsed.data.versionId !== undefined && { versionId: parsed.data.versionId }),
@@ -703,6 +704,8 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         () =>
           deps.db.takedownListing({
             listingId: id,
+            writeAttempts: getMarketplaceConfig((req as ServerRequest).config?.config?.marketplace)
+              .takedown.writeAttempts,
             reason: parsed.data.reason,
             disableCopies: parsed.data.disableCopies,
           }),

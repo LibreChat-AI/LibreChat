@@ -80,6 +80,8 @@ export interface PublishMethods {
   createListing: (input: {
     kind: ListingKind;
     slug: string;
+    slugAttempts?: number;
+    randomSlugAttempts?: number;
     ownerId: string;
     source: { type: ResourceType; id: string };
     card: TListingCard;
@@ -597,6 +599,8 @@ export function createPublishService(deps: PublishDeps): PublishService {
       const created = await db.createListing({
         kind: kind.kind,
         slug,
+        slugAttempts: context.config.publish.slugAttempts,
+        randomSlugAttempts: context.config.publish.randomSlugAttempts,
         ownerId: context.user.id,
         source: { type: kind.resourceType, id: sourceId },
         card,

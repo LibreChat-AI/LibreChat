@@ -23,6 +23,7 @@ const RECOUNT_ATTEMPTS = 5;
 export async function recountInstalls(
   mongoose: typeof import('mongoose'),
   listingId: Id,
+  attempts: number = RECOUNT_ATTEMPTS,
 ): Promise<number> {
   const Install = mongoose.models.Install as Model<IInstall>;
   const Listing = mongoose.models.Listing as Model<IListing>;
@@ -31,7 +32,7 @@ export async function recountInstalls(
     return 0;
   }
   let count = 0;
-  for (let attempt = 0; attempt < RECOUNT_ATTEMPTS; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     /** The stored value is read before the count, so a count taken after it is never older than what the write is conditioned on. */
     const listing = await Listing.findOne({ _id: id }, { stats: 1 })
       .read('primary')
@@ -59,7 +60,7 @@ export async function recountInstalls(
       { timestamps: false },
     );
     /** A write is followed by another read and count: an overlapping recount that wrote the same value in between (A, B, A) would otherwise leave this stale count in place. */
-    if (result.modifiedCount > 0 && attempt === RECOUNT_ATTEMPTS - 1) {
+    if (result.modifiedCount > 0 && attempt === attempts - 1) {
       return count;
     }
   }
@@ -101,6 +102,7 @@ export async function recountDirtyInstalls(
    * old state and clearing the marker before that row write lands.
    */
   before?: Date,
+  attempts?: number,
 ): Promise<number> {
   const Listing = mongoose.models.Listing as Model<IListing>;
   const dirty = await Listing.find(
@@ -115,7 +117,7 @@ export async function recountDirtyInstalls(
   let failure: unknown;
   for (const { _id, installsDirtyAt } of dirty) {
     try {
-      await recountInstalls(mongoose, _id);
+      await recountInstalls(mongoose, _id, attempts);
       await Listing.updateOne(
         { _id, installsDirtyAt },
         { $unset: { installsDirtyAt: 1 } },

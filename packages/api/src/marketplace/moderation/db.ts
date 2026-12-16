@@ -137,7 +137,7 @@ export interface ModerationDb {
     listed: boolean,
     actor?: { userId: string; moderator: boolean },
   ) => Promise<ModerationResult>;
-  dismissListingReports: (id: string) => Promise<ModerationResult>;
+  dismissListingReports: (id: string, attempts?: number) => Promise<ModerationResult>;
   restoreListing: (id: string) => Promise<ModerationResult>;
   setListingPromotion: (
     id: string,
@@ -146,6 +146,7 @@ export interface ModerationDb {
   reportListing: (params: {
     listingId: string;
     reporterId: string;
+    recountAttempts?: number;
     reason: string;
     note?: string;
     versionId?: string;
@@ -154,6 +155,7 @@ export interface ModerationDb {
     listingId: string;
     reason: string;
     disableCopies: boolean;
+    writeAttempts?: number;
   }) => Promise<ModerationResult<{ jobId: string }>>;
   getListingJobs: (id: string) => Promise<JobItem[]>;
   listIncompleteJobs: (params: {
