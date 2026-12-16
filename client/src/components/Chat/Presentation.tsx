@@ -19,7 +19,9 @@ import {
 import type { ActiveSubagentPanel, SideChat } from '@librechat/chat/react';
 import {
   ExhibitSlotContext,
+  draftAtom,
   exhibitAtom,
+  openExhibitAtom,
   showExhibitVersionAtom,
 } from '~/components/Exhibit/state';
 import useArtifactsRegistryLifetime from '~/hooks/Artifacts/useArtifactsRegistryLifetime';
@@ -42,6 +44,7 @@ import store from '~/store';
 
 const Artifacts = lazyWithRecovery(() => import('~/components/Artifacts/Artifacts'));
 const ExhibitPanel = lazyWithRecovery(() => import('~/components/Exhibit/Panel'));
+const ExhibitDraft = lazyWithRecovery(() => import('~/components/Exhibit/Draft'));
 /** The panel draws message rows, so the app's message hosts load with it. */
 const SubagentThreadPanel = lazyWithRecovery(() =>
   Promise.all([
@@ -112,8 +115,9 @@ export default function Presentation({
     [setSideChat],
   );
   const exhibit = useAtomValue(exhibitAtom);
-  const setExhibit = useSetAtom(exhibitAtom);
-  const closeExhibit = useCallback(() => setExhibit(null), [setExhibit]);
+  const draft = useAtomValue(draftAtom);
+  const openExhibit = useSetAtom(openExhibitAtom);
+  const closeExhibit = useCallback(() => openExhibit(null), [openExhibit]);
   const showExhibitVersion = useSetAtom(showExhibitVersionAtom);
   const previousConversationIdRef = useRef<string | null>(null);
 
@@ -318,8 +322,15 @@ export default function Presentation({
     );
   }, [closeSideChat, isSideChatSubmitting, sideChat, takeSideChatDraft, takeSideChatText]);
 
-  const exhibitElement = useMemo(
-    () =>
+  const exhibitElement = useMemo(() => {
+    if (draft !== null) {
+      return (
+        <Suspense fallback={null}>
+          <ExhibitDraft key={draft} onClose={closeExhibit} />
+        </Suspense>
+      );
+    }
+    return (
       exhibit && (
         <Suspense fallback={null}>
           <ExhibitPanel
@@ -329,9 +340,9 @@ export default function Presentation({
             onClose={closeExhibit}
           />
         </Suspense>
-      ),
-    [exhibit, showExhibitVersion, closeExhibit],
-  );
+      )
+    );
+  }, [draft, exhibit, showExhibitVersion, closeExhibit]);
 
   /* Undocked, the pane renders into its own window: the side panel gives its
    * width back to the conversation instead of holding an empty column. */

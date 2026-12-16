@@ -9,8 +9,14 @@ import { activeRunFamily, activeSubagentPanel, sideChatRequestAtom } from '@libr
 import type { StoredContentPart } from 'librechat-data-provider';
 import type { LibraryArtifact } from '@librechat/chat/react';
 import {
+  draftAtom,
   exhibitAtom,
+  changingAtom,
+  draftArgsAtom,
+  openExhibitAtom,
   offerExhibitAtom,
+  followExhibitAtom,
+  settleExhibitAtom,
   ExhibitSlotContext,
   showExhibitVersionAtom,
 } from '../state';
@@ -118,6 +124,94 @@ describe('what a reply being written has published', () => {
     });
     offer(artifact);
     expect(shown()).toBeNull();
+  });
+});
+
+describe('what a reply is still writing', () => {
+  let store: Store;
+  beforeEach(() => {
+    store = createStore();
+    store.set(activeRunFamily(0), 'run-1');
+  });
+  const follow = (callId: string, writing = {}, mayOpen = true) =>
+    store.set(followExhibitAtom, { callId, args: '{', kind: 'html', ...writing }, mayOpen);
+  const settle = (callId: string) => store.set(settleExhibitAtom, callId);
+  const offer = (next: LibraryArtifact) => store.set(offerExhibitAtom, next, true);
+
+  it('is previewed until it is published, and then makes way', () => {
+    follow('one');
+    expect(store.get(draftAtom)).toBe('one');
+    follow('one', { args: '{"title"' });
+    expect(store.get(draftArgsAtom)).toBe('{"title"');
+    settle('one');
+    offer(artifact);
+    expect(store.get(draftAtom)).toBeNull();
+    expect(store.get(draftArgsAtom)).toBe('');
+    expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true });
+  });
+
+  it('opens again for another try, and shows what was there before in between', () => {
+    store.set(exhibitAtom, { ...other, quiet: true });
+    follow('one');
+    settle('one');
+    expect(store.get(draftAtom)).toBeNull();
+    expect(store.get(exhibitAtom)).toMatchObject(other);
+    follow('two');
+    expect(store.get(draftAtom)).toBe('two');
+  });
+
+  it('stays closed for the rest of the run once the reader has closed it', () => {
+    follow('one');
+    store.set(openExhibitAtom, null);
+    follow('one', { args: '{"title"' });
+    expect(store.get(draftAtom)).toBeNull();
+    settle('one');
+    offer(artifact);
+    follow('two');
+    expect(store.get(draftAtom)).toBeNull();
+    expect(store.get(exhibitAtom)).toBeNull();
+  });
+
+  it('gives way to an artifact that the reader opens, and does not come back over it', () => {
+    follow('one');
+    store.set(openExhibitAtom, other);
+    follow('one');
+    settle('one');
+    offer(artifact);
+    expect(store.get(draftAtom)).toBeNull();
+    expect(store.get(exhibitAtom)).toEqual(other);
+  });
+
+  it('is not replaced by another call that writes or publishes at the same time', () => {
+    follow('one');
+    follow('two');
+    settle('two');
+    offer(other);
+    expect(store.get(draftAtom)).toBe('one');
+    expect(store.get(exhibitAtom)).toBeNull();
+  });
+
+  it('is not previewed where it may not open or there is no preview of its kind', () => {
+    follow('one', {}, false);
+    follow('two', { kind: undefined });
+    follow('three', { kind: 'react' });
+    store.set(sideChatRequestAtom, {});
+    follow('four');
+    store.set(sideChatRequestAtom, null);
+    store.set(exhibitAtom, other);
+    follow('five');
+    expect(store.get(draftAtom)).toBeNull();
+  });
+
+  it('marks the artifact that a call changes for as long as it does', () => {
+    const change = { kind: undefined, artifactId: 'artifact_a' };
+    follow('one', change);
+    follow('two', change);
+    expect(store.get(draftAtom)).toBeNull();
+    settle('one');
+    expect([...store.get(changingAtom)]).toEqual(['artifact_a']);
+    settle('two');
+    expect(store.get(changingAtom).size).toBe(0);
   });
 });
 

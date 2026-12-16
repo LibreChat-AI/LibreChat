@@ -6,7 +6,8 @@ import {
   activeSubagentPanel,
   sideChatRequestAtom,
 } from '@librechat/chat/react';
-import type { LibraryArtifact } from '@librechat/chat/react';
+import type { ArtifactWriting, LibraryArtifact } from '@librechat/chat/react';
+import type { Getter } from 'jotai';
 
 /** Whether the page around has a place for the panel, such as a chat and unlike a share link. */
 export const ExhibitSlotContext = createContext(false);
@@ -16,6 +17,23 @@ export const ExhibitSlotContext = createContext(false);
  * it makes way for the next that does.
  */
 export const exhibitAtom = atom<(LibraryArtifact & { quiet?: boolean }) | null>(null);
+
+/**
+ * The call whose new artifact is previewed while it is written, in place of what the panel held.
+ * Its arguments change many times a second, so they are an atom apart.
+ */
+export const draftAtom = atom<string | null>(null);
+export const draftArgsAtom = atom('');
+
+/** The artifacts that calls at work are changing, by the id of the call. */
+const changesAtom = atom<Readonly<Record<string, string>>>({});
+export const changingAtom = atom((get) => new Set(Object.values(get(changesAtom))));
+
+/** What the reader asks for takes the place of a preview, and closing the panel ends both. */
+export const openExhibitAtom = atom(null, (_get, set, artifact: LibraryArtifact | null) => {
+  set(draftAtom, null);
+  set(exhibitAtom, artifact);
+});
 
 /** Another version, which the reader has chosen. The artifact is theirs from then on. */
 export const showExhibitVersionAtom = atom(null, (get, set, version: number) => {
@@ -27,6 +45,65 @@ export const showExhibitVersionAtom = atom(null, (get, set, version: number) => 
 
 /** The last run that opened the panel by itself. It does so once, also if the reader closes it. */
 const openedByRun = atom<string | null>(null);
+
+/**
+ * Whether the panel may open by itself: once in a run, and only if its place is free or holds an
+ * artifact that came by itself as well.
+ */
+function mayOpenByItself(get: Getter): boolean {
+  const run = get(activeRunFamily(0));
+  const shown = get(exhibitAtom);
+  /** A side chat that is still being fetched has been asked for, so it counts as there. */
+  const isTaken =
+    (shown && !shown.quiet) ||
+    get(draftAtom) !== null ||
+    get(sideChatAtom) ||
+    get(sideChatRequestAtom) ||
+    get(activeSubagentPanel);
+  return run != null && run !== get(openedByRun) && !isTaken;
+}
+
+/**
+ * Takes in what a call of the reply being written has written so far. The first new artifact that
+ * can be previewed opens the panel, under the same rules as one that has been published.
+ */
+export const followExhibitAtom = atom(
+  null,
+  (get, set, { callId, args, kind, artifactId }: ArtifactWriting, mayOpen: boolean) => {
+    if (artifactId !== undefined) {
+      if (get(changesAtom)[callId] !== artifactId) {
+        set(changesAtom, (changes) => ({ ...changes, [callId]: artifactId }));
+      }
+      return;
+    }
+    if (get(draftAtom) === callId) {
+      set(draftArgsAtom, args);
+      return;
+    }
+    const hasPreview = kind !== undefined && kind !== 'react';
+    if (!mayOpen || !hasPreview || !mayOpenByItself(get)) {
+      return;
+    }
+    set(openedByRun, get(activeRunFamily(0)));
+    set(draftArgsAtom, args);
+    set(draftAtom, callId);
+  },
+);
+
+/**
+ * Ends the preview of a call that is over. The run may then open the panel again: for what this
+ * call has published, or for another try after it was refused.
+ */
+export const settleExhibitAtom = atom(null, (get, set, callId: string) => {
+  if (callId in get(changesAtom)) {
+    set(changesAtom, ({ [callId]: _ended, ...changes }) => changes);
+  }
+  if (get(draftAtom) === callId) {
+    set(draftAtom, null);
+    set(draftArgsAtom, '');
+    set(openedByRun, null);
+  }
+});
 
 /**
  * Takes in what the reply being written has published. A panel that shows the version before
@@ -44,17 +121,10 @@ export const offerExhibitAtom = atom(
       }
       return;
     }
-    const run = get(activeRunFamily(0));
-    /** A side chat that is still being fetched has been asked for, so it counts as there. */
-    const isTaken =
-      (shown && !shown.quiet) ||
-      get(sideChatAtom) ||
-      get(sideChatRequestAtom) ||
-      get(activeSubagentPanel);
-    if (!mayOpen || artifact.version !== 1 || run == null || run === get(openedByRun) || isTaken) {
+    if (!mayOpen || artifact.version !== 1 || !mayOpenByItself(get)) {
       return;
     }
-    set(openedByRun, run);
+    set(openedByRun, get(activeRunFamily(0)));
     set(exhibitAtom, { ...artifact, quiet: true });
   },
 );

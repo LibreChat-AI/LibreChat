@@ -168,6 +168,7 @@ const renderArtifact =
   (toolName: 'create_artifact' | 'update_artifact'): ToolRenderer =>
   ({ toolCall, isSubmitting, hideAttachments, onToolExpand }) => (
     <ArtifactCall
+      callId={toolCall.id}
       toolName={toolName}
       args={toolCall.args}
       output={toolCall.output ?? ''}

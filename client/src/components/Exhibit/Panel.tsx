@@ -1,4 +1,6 @@
 import { useCallback } from 'react';
+import { useAtomValue } from 'jotai';
+import { Spinner } from '@librechat/client';
 import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { TArtifactAddress, TArtifactKind } from 'librechat-data-provider';
 import type { ArtifactAddress } from './Viewer';
@@ -10,6 +12,8 @@ import {
   useArtifactAddressQuery,
 } from '~/data-provider/Exhibits';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import useLocalize from '~/hooks/useLocalize';
+import { changingAtom } from './state';
 import Versions from './Versions';
 import Outdated from './Outdated';
 import Viewer from './Viewer';
@@ -48,6 +52,8 @@ export default function Panel({
   onClose,
   quiet,
 }: PanelProps) {
+  const localize = useLocalize();
+  const isChanging = useAtomValue(changingAtom).has(artifactId);
   const { data, error, refetch } = useArtifactAddressQuery(artifactId, version);
   /** Also keeps the title and the versions in place while another version loads. */
   const { data: known } = useArtifactQuery(artifactId);
@@ -84,6 +90,12 @@ export default function Panel({
         known &&
         address.status !== 'gone' && (
           <>
+            {isChanging && (
+              <span role="status" className="text-text-secondary flex items-center gap-1.5 text-xs">
+                <Spinner className="size-3.5" aria-hidden="true" />
+                <span className="@max-md/exhibit:sr-only">{localize('com_ui_updating')}</span>
+              </span>
+            )}
             <Versions artifactId={artifactId} version={version} onShow={onShow} />
             {can(PermissionBits.SHARE) && (
               <GenericGrantAccessDialog

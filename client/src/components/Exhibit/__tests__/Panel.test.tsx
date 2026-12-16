@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { createStore, Provider } from 'jotai';
 import { AxiosError, AxiosHeaders } from 'axios';
 import userEvent from '@testing-library/user-event';
 import { PermissionBits, dataService } from 'librechat-data-provider';
@@ -12,6 +13,7 @@ import type {
   TArtifactErrorCode,
 } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
+import { followExhibitAtom, settleExhibitAtom } from '../state';
 import Panel from '../Panel';
 
 /** Only the requests are replaced; the module's exports cannot be spied on. */
@@ -142,6 +144,26 @@ it('shows the title it was given, then the artifact with its own title', async (
   expect(screen.getByRole('heading')).toHaveTextContent('Garden report');
   expect(button('Show the newest version')).toBeNull();
   expect(list).not.toHaveBeenCalled();
+});
+
+it('says that a call is changing the artifact, and keeps showing it', async () => {
+  const store = createStore();
+  const change = { callId: 'call', args: '{}', artifactId: 'one' };
+  render(
+    <Provider store={store}>
+      <QueryClientProvider client={new QueryClient()}>
+        <Host first={3} />
+      </QueryClientProvider>
+    </Provider>,
+  );
+  const frame = await screen.findByTestId('frame');
+  act(() => store.set(followExhibitAtom, { ...change, artifactId: 'another' }, true));
+  expect(screen.queryByText('Updating...')).not.toBeInTheDocument();
+  act(() => store.set(followExhibitAtom, change, true));
+  expect(await screen.findByText('Updating...')).toBeInTheDocument();
+  expect(screen.getByTestId('frame')).toBe(frame);
+  act(() => store.set(settleExhibitAtom, 'call'));
+  expect(screen.queryByText('Updating...')).not.toBeInTheDocument();
 });
 
 it('lists the versions on request, page by page, and opens another one', async () => {

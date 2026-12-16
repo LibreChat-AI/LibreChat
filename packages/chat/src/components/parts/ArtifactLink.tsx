@@ -3,10 +3,10 @@ import { cn, Button, useLocalize } from '@librechat/client';
 import { AppWindow, FileText, Workflow } from 'lucide-react';
 import type { StoredContentPart, TArtifactKind } from 'librechat-data-provider';
 import type { ComponentType, NamedExoticComponent } from 'react';
-import type { LibraryArtifact } from '../../core/parts/exhibit';
+import type { ArtifactWriting, LibraryArtifact } from '../../core/parts/exhibit';
 import type { ExhibitPanel } from '../../react/host';
 import { ARTIFACT_ROW_NAV_SPACING, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
-import { publishedArtifacts } from '../../core/parts/exhibit';
+import { publishedArtifacts, writingArtifacts } from '../../core/parts/exhibit';
 import { useMessagePartsHost } from '../../react/host';
 
 type Kind = {
@@ -117,6 +117,17 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
   );
 });
 
+/** Keeps the panel informed of a call that is still writing. Draws nothing: the call's row does. */
+export function ArtifactFollower({ callId, args, kind, artifactId }: ArtifactWriting): null {
+  const { useExhibitPanel = useNoPanel } = useMessagePartsHost();
+  const { follow, settle } = useExhibitPanel() ?? {};
+  useEffect(() => {
+    follow?.({ callId, args, kind, artifactId });
+  }, [follow, callId, args, kind, artifactId]);
+  useEffect(() => () => settle?.(callId), [settle, callId]);
+  return null;
+}
+
 /** A row for each artifact that a fold of calls published, drawn outside of the fold. */
 export function ArtifactLinks({
   parts,
@@ -125,7 +136,14 @@ export function ArtifactLinks({
   parts: ReadonlyArray<StoredContentPart | undefined>;
   isSubmitting: boolean;
 }): React.JSX.Element[] {
-  return publishedArtifacts(parts).map((artifact) => (
+  const links = publishedArtifacts(parts).map((artifact) => (
     <ArtifactLink key={artifact.artifactId} {...artifact} isSubmitting={isSubmitting} />
   ));
+  if (!isSubmitting) {
+    return links;
+  }
+  const followers = writingArtifacts(parts).map((writing) => (
+    <ArtifactFollower key={writing.callId} {...writing} />
+  ));
+  return [...links, ...followers];
 }

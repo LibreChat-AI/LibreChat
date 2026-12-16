@@ -14,7 +14,13 @@ import { ContentParts } from '../../ContentParts';
 beforeAll(initEnglish);
 
 const artifact = { artifactId: 'artifact_a', version: 1, kind: 'html', title: 'Report' } as const;
-const panel = { open: jest.fn(), close: jest.fn(), offer: jest.fn() };
+const panel = {
+  open: jest.fn(),
+  close: jest.fn(),
+  offer: jest.fn(),
+  follow: jest.fn(),
+  settle: jest.fn(),
+};
 
 const saved = (version = 1, artifactId: string = artifact.artifactId, title = 'Report') =>
   JSON.stringify({ artifact_id: artifactId, version, kind: 'html', title });
@@ -126,6 +132,48 @@ it('offers an artifact once, while its reply is being written', () => {
   rerender(tree([...parts], host, true));
   expect(panel.offer).toHaveBeenCalledTimes(1);
   expect(panel.offer).toHaveBeenCalledWith(artifact);
+});
+
+describe('a call that is writing', () => {
+  const args = '{"title":"Report","kind":"html","files":[{"path":"index.html","content":"<h1>';
+  const other = call({ id: 'other', name: 'bash_tool', args: {}, output: 'ok' });
+
+  it.each([
+    ['on its own', []],
+    ['among other calls', [other]],
+  ])('is followed until it is over %s, and only then offered', (_case, before) => {
+    const host = withPanel();
+    const { rerender, unmount } = draw([...before, call({ args, live: true })], host, true);
+    expect(panel.follow).toHaveBeenLastCalledWith({ callId: 'call', args, kind: 'html' });
+    rerender(tree([...before, call({ args: `${args}Gar`, live: true })], host, true));
+    expect(panel.follow).toHaveBeenLastCalledWith(expect.objectContaining({ args: `${args}Gar` }));
+    expect(panel.settle).not.toHaveBeenCalled();
+
+    rerender(tree([...before, call({ output: saved() })], host, true));
+    expect(panel.settle.mock.calls).toEqual([['call']]);
+    expect(panel.offer.mock.calls).toEqual([[artifact]]);
+    expect(panel.settle.mock.invocationCallOrder[0]).toBeLessThan(
+      panel.offer.mock.invocationCallOrder[0],
+    );
+    unmount();
+    expect(panel.settle).toHaveBeenCalledTimes(1);
+  });
+
+  it('is over when the reply is stopped', () => {
+    const host = withPanel();
+    const { rerender } = draw([call({ args, live: true })], host, true);
+    rerender(tree([call({ args, live: true })], host, false));
+    expect(panel.settle.mock.calls).toEqual([['call']]);
+    expect(panel.offer).not.toHaveBeenCalled();
+  });
+
+  it('is not followed in a reply from before, or by a host that does not preview', () => {
+    draw([call({ args, live: true })]);
+    expect(panel.follow).not.toHaveBeenCalled();
+    const { follow: _follow, settle: _settle, ...older } = { ...panel, current: null };
+    draw([call({ args, live: true })], { useExhibitPanel: () => older }, true);
+    expect(screen.getAllByRole('button', { name: /Creating Report/ })).not.toHaveLength(0);
+  });
 });
 
 it('names the artifact and shows its text while it arrives', () => {

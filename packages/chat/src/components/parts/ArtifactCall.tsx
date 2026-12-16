@@ -5,6 +5,7 @@ import type { PartMetadata } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import type { ArtifactChangeArgs, ArtifactFileChange } from '../../core/parts/exhibit';
 import {
+  writingOf,
   artifactLine,
   parseRefusal,
   parsePublished,
@@ -14,12 +15,12 @@ import {
 import DiffView, { buildEditPreviewDiff, diffPreviewText } from './DiffView';
 import { toolPanelSpacingClassName } from '../../react/parts/disclosure';
 import useFollowScroll from '../../react/parts/useFollowScroll';
+import { ArtifactFollower, ArtifactLink } from './ArtifactLink';
 import { useToolCallIntent } from '../../react/parts/intent';
 import CodeWindowHeader from './CodeWindowHeader';
 import useToolCallState from './useToolCallState';
 import useLazyHighlight from './useLazyHighlight';
 import { langFromPath } from './ReadFileCall';
-import { ArtifactLink } from './ArtifactLink';
 import { TOOL_ROW_CLASSES } from './rows';
 import ProgressText from './ProgressText';
 import BareStatus from './BareStatus';
@@ -92,6 +93,7 @@ function FileChange({
 
 /** A call that creates an artifact of the library or publishes a new version of one. */
 export default function ArtifactCall({
+  callId,
   toolName,
   args,
   output = '',
@@ -101,6 +103,7 @@ export default function ArtifactCall({
   hideLink = false,
   onExpand,
 }: {
+  callId?: string;
   toolName: 'create_artifact' | 'update_artifact';
   args?: ArtifactChangeArgs;
   output?: string;
@@ -132,6 +135,11 @@ export default function ArtifactCall({
     runStepStatus,
   });
   const changes = useMemo(() => (showCode ? parseFileChanges(args) : []), [showCode, args]);
+
+  const writing =
+    hideLink || !isSubmitting
+      ? undefined
+      : writingOf({ id: callId, name: toolName, args, output, runStepStatus });
 
   const finishedText = phase === 'cancelled' ? localize('com_ui_cancelled') : text;
 
@@ -205,6 +213,7 @@ export default function ArtifactCall({
         </div>
       </div>
       {!hideLink && published && <ArtifactLink {...published} isSubmitting={isSubmitting} />}
+      {writing && <ArtifactFollower {...writing} />}
     </>
   );
 }

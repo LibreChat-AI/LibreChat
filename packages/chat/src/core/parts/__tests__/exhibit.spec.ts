@@ -1,6 +1,13 @@
 import { ContentTypes } from 'librechat-data-provider';
 import type { StoredContentPart } from 'librechat-data-provider';
-import { parseFileChanges, parsePublished, parseRefusal, publishedArtifacts } from '../exhibit';
+import {
+  parseDraft,
+  parseRefusal,
+  parsePublished,
+  parseFileChanges,
+  writingArtifacts,
+  publishedArtifacts,
+} from '../exhibit';
 
 const result = (artifactId: string, version: number, title = 'Report') =>
   JSON.stringify({ artifact_id: artifactId, version, kind: 'html', title, entry: 'index.html' });
@@ -120,5 +127,82 @@ describe('parseFileChanges', () => {
 
   it.each([undefined, '', '{', '[]', '{"files":"x","edits":[null,3]}'])('survives %j', (args) => {
     expect(parseFileChanges(args)).toEqual([]);
+  });
+});
+
+describe('writingArtifacts', () => {
+  const writer = (
+    id: string,
+    name: string,
+    args: string | object,
+    rest = {},
+  ): StoredContentPart => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: { id, name, args, type: 'tool_call', ...rest },
+  });
+
+  it('says what each call is at, and for an update only which artifact it changes', () => {
+    const args = '{"title":"Report","kind":"html","files":[{"pa';
+    const change = '{"artifact_id":"artifact_a","base_version":1';
+    expect(
+      writingArtifacts([
+        writer('new', 'create_artifact', args),
+        writer('early', 'create_artifact', '{"title":"Report","kind":"ht'),
+        writer('change', 'update_artifact', change),
+      ]),
+    ).toEqual([
+      { callId: 'new', args, kind: 'html' },
+      { callId: 'early', args: '{"title":"Report","kind":"ht', kind: undefined },
+      { callId: 'change', args: change, artifactId: 'artifact_a' },
+    ]);
+  });
+
+  it('leaves out calls that have answered, were ended, have not begun or are of other tools', () => {
+    expect(
+      writingArtifacts([
+        writer('a', 'create_artifact', '{"kind":"html"', { output: result('artifact_a', 1) }),
+        writer('b', 'create_artifact', '{"kind":"html"', { runStepStatus: 'cancelled' }),
+        writer('c', 'create_artifact', ''),
+        writer('', 'create_artifact', '{"kind":"html"'),
+        writer('d', 'read_artifact', '{"artifact_id":"artifact_a"'),
+        { type: ContentTypes.TEXT, text: '{"kind":"html"' },
+        undefined,
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe('parseDraft', () => {
+  const html = { path: 'index.html', content: '<h1>Garden</h1>' };
+  const css = { path: 'style.css', content: 'h1 { color: red }' };
+  const draft = (args: object) => parseDraft(JSON.stringify(args));
+
+  it('reads an artifact at every length of its arguments', () => {
+    const args = JSON.stringify({ title: 'Report', kind: 'html', files: [html] });
+    for (let length = 0; length <= args.length; length++) {
+      const { content } = parseDraft(args.slice(0, length));
+      expect(html.content.startsWith(content)).toBe(true);
+    }
+    expect(parseDraft(args)).toEqual({ ...html, title: 'Report', kind: 'html' });
+    expect(parseDraft(args.slice(0, -9)).content).toBe('<h1>Garden');
+  });
+
+  it('shows the page of an artifact, not a style that was written before it', () => {
+    expect(draft({ kind: 'html', files: [css] }).content).toBe('');
+    expect(draft({ kind: 'html', files: [css, html] })).toMatchObject(html);
+    expect(draft({ kind: 'html', files: [{ ...html, path: 'about.html' }, html] })).toMatchObject(
+      html,
+    );
+  });
+
+  it('shows the entry that the call names', () => {
+    const files = [html, { path: 'start.html', content: 'start' }];
+    expect(draft({ kind: 'html', entry: 'start.html', files }).content).toBe('start');
+    expect(draft({ kind: 'html', entry: 'later.html', files }).content).toBe('');
+  });
+
+  it('shows a document or a diagram whatever its file is called', () => {
+    const file = { path: 'notes', content: '# Notes' };
+    expect(draft({ kind: 'document', files: [file] })).toMatchObject(file);
   });
 });

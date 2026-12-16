@@ -237,3 +237,73 @@ test('keeps a version that someone else has overtaken, and says so', async ({ pa
   await tab.getByRole('button', { name: 'Show the newest version' }).click();
   await expect(artifact(tab).locator('h1')).toBeVisible();
 });
+
+test('draws a page while it is written, without its scripts', async ({ page: tab }) => {
+  await open(tab, 'writing-page');
+  await expect(tab.getByText('Waiting for something to show')).toBeVisible();
+  /** The state on display, which the next one covers once it is loaded. */
+  const shown = tab.frameLocator('section iframe.z-10');
+  const heading = shown.getByRole('heading', { name: 'Garden shop', includeHidden: true });
+  await expect(heading).toHaveCount(1);
+  expect(await heading.evaluate((element) => getComputedStyle(element).opacity)).toBe('1');
+  await expect(shown.locator('tr')).toHaveCount(8, { timeout: 15_000 });
+  await expect(shown.locator('body')).not.toContainText('a script ran');
+  await expect(tab.locator('section iframe')).toHaveCount(2);
+});
+
+test('lets nothing out of a page that is being written', async ({ page: tab }) => {
+  /** Not the `request` event: that one also tells of requests that the page's policy has stopped. */
+  const asked: string[] = [];
+  await tab.route('https://example.com/**', (route) => {
+    asked.push(route.request().url());
+    return route.abort();
+  });
+  await open(tab, 'writing-eager');
+  const shown = tab.frameLocator('section iframe.z-10');
+  await expect(shown.getByText('Only this text may be seen.')).toHaveCount(1, { timeout: 10_000 });
+  await expect(shown.locator('button')).toHaveCount(1, { timeout: 10_000 });
+  await tab.waitForTimeout(1_000);
+  await expect(shown.locator('body')).not.toContainText('ran');
+  expect(asked).toEqual([]);
+  await tab.keyboard.press('Tab');
+  await expect(tab.locator('iframe:focus')).toHaveCount(0);
+});
+
+test('keeps a page that is written and sets no colors readable in the dark', async ({
+  page: tab,
+}) => {
+  await tab.goto(`${server.url}/panel/?state=writing-eager&theme=dark`);
+  const shown = tab.frameLocator('section iframe.z-10');
+  await expect(shown.locator('button')).toHaveCount(1, { timeout: 10_000 });
+  const box = await tab.locator('section iframe.z-10').boundingBox();
+  const { x = 0, y = 0, width = 0, height = 0 } = box ?? {};
+  const corner = { x: x + width - 20, y: y + height - 20, width: 4, height: 4 };
+  const picture = (await tab.screenshot({ clip: corner })).toString('base64');
+  const color = await tab.evaluate(async (source) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${source}`;
+    await image.decode();
+    const context = document.createElement('canvas').getContext('2d');
+    context?.drawImage(image, 0, 0);
+    return Array.from(context?.getImageData(1, 1, 1, 1).data ?? []);
+  }, picture);
+  expect(color).toEqual([255, 255, 255, 255]);
+});
+
+test('draws documents and diagrams while they are written', async ({ page: tab }) => {
+  await open(tab, 'writing-document');
+  await expect(tab.getByRole('heading', { name: 'What we do not know' })).toBeInViewport({
+    timeout: 15_000,
+  });
+  await open(tab, 'writing-diagram');
+  await expect(tab.getByRole('img', { name: 'From order to door' })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(tab.locator('section iframe')).toHaveCount(0);
+});
+
+test('keeps showing an artifact while a call changes it', async ({ page: tab }) => {
+  await open(tab, 'changing');
+  await expect(tab.getByRole('status').getByText('Updating...')).toBeVisible();
+  await expect(artifact(tab).locator('.tile')).toHaveCount(3);
+});
