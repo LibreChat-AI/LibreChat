@@ -25,8 +25,8 @@ async function openSettingsDataTab(page: Page): Promise<Locator> {
     timeout: 15_000,
   });
   const dataNav = settings
-    .getByRole('tab', { name: 'Data & Privacy' })
-    .or(settings.getByRole('button', { name: 'Data & Privacy' }))
+    .getByRole('tab', { name: 'Data controls' })
+    .or(settings.getByRole('button', { name: 'Data controls' }))
     .first();
   await dataNav.click();
   return settings;
