@@ -266,6 +266,8 @@ npm run e2e:golden
 Each test file starts the real server (`e2e/setup/start-server.js`) with a memory MongoDB, and
 talks to it over HTTP. The model provider and the MCP servers are small servers in the test
 process: a case writes the provider's answers with `run.script`, and nothing of ours is mocked.
+`redis.test.mts` needs Redis at `redis://127.0.0.1:6379/15`, or where `GOLDEN_REDIS_URI` says. It
+holds the chat cases to the recordings made in memory.
 For every case the harness compares, with `recordings/<entry>/<case>.json`:
 
 - what the caller got: the status and the body, or every event in order;

@@ -63,6 +63,16 @@ for (const entry of ENTRIES) {
     return { answer: await remote.run(entry, ask(route, agent, 'Use the tool twice')) };
   });
 
+  golden(harness, name('provider-anthropic'), async (run) => {
+    const agent = await run.agent('native', { model: 'native', tools: ['echo_mcp_plain'] });
+    run.script(
+      'native',
+      { text: ['Looking'], tools: [{ name: 'echo_mcp_plain', args: { value: 'one' } }] },
+      { text: ['Done'] },
+    );
+    return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
+  });
+
   golden(harness, name('approval'), async (run) => {
     const agent = await run.agent('main', { tools: ['guarded_mcp_plain'] });
     run.script(

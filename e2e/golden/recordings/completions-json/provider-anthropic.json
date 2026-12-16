@@ -1,0 +1,205 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "LookingDone",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<time>",
+        "id": "<completion:1>",
+        "model": "<agent native>",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 1003,
+          "primary": {
+            "completion_tokens": 1003,
+            "prompt_tokens": 3003,
+            "total_tokens": 4006
+          },
+          "prompt_tokens": 3003,
+          "subagent": {
+            "completion_tokens": 0,
+            "prompt_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 4006
+        }
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [
+    {
+      "args": {
+        "value": "one"
+      },
+      "headers": {},
+      "method": "tools/call",
+      "server": "plain",
+      "tool": "echo"
+    }
+  ],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "Use the tool",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "golden-native",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["echo_mcp_plain"],
+      "usage": {
+        "input": 1501,
+        "output": 501
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "Use the tool",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            {
+              "text": "Looking",
+              "type": "text"
+            },
+            {
+              "id": "call_golden_501_1",
+              "input": {
+                "value": "one"
+              },
+              "name": "echo_mcp_plain",
+              "type": "tool_use"
+            }
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            {
+              "content": "plain echo one",
+              "tool_use_id": "call_golden_501_1",
+              "type": "tool_result"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "golden-native",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["echo_mcp_plain"],
+      "usage": {
+        "input": 1502,
+        "output": 502
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent native>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 3003,
+        "keyId": "<object:1>",
+        "outputTokens": 1003,
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "inputTokens": -1501,
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -1501,
+        "readTokens": 0,
+        "tokenType": "prompt",
+        "tokenValue": -9006,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "writeTokens": 0
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "inputTokens": -1502,
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -1502,
+        "readTokens": 0,
+        "tokenType": "prompt",
+        "tokenValue": -9012,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "writeTokens": 0
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -501,
+        "tokenType": "completion",
+        "tokenValue": -3006,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -502,
+        "tokenType": "completion",
+        "tokenValue": -3012,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}
