@@ -41,8 +41,10 @@ const mentions: ChatMentionSource[] = [
   {
     id: 'reports',
     label: 'Reports',
-    search: async (query) =>
-      'weekly orders'.includes(query) ? [{ id: 'r1', label: 'Weekly orders' }] : [],
+    search: async (query) => {
+      if (query === 'timestamp') return new Promise<never>(() => undefined);
+      return 'weekly orders'.includes(query) ? [{ id: 'r1', label: 'Weekly orders' }] : [];
+    },
     pick: ({ id }) => ({ insert: `@report(${id})` }),
   },
 ];

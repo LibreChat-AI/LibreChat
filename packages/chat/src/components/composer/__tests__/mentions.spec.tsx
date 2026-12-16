@@ -383,6 +383,27 @@ describe('Enter while a search runs and nothing is there to pick', () => {
     expect(onSend).toHaveBeenCalledTimes(1);
   });
 
+  it('sends once and stops nothing when Send is clicked', async () => {
+    const onStop = jest.fn();
+    const onSend = jest.fn(() => new Promise<boolean>(() => undefined));
+    mount({ mentions: remote().mentions, onSend, onStop });
+    type('see @');
+    press('Enter');
+    const send = screen.getByTestId('composer-send-button');
+    fireEvent.mouseDown(send);
+    await act(async () => void fireEvent.blur(field()));
+    expect(onSend).toHaveBeenCalledWith('see @');
+
+    /* Stop is a button of its own, so the click that began on Send is not one on Stop. */
+    expect(screen.getByTestId('composer-stop-button')).not.toBe(send);
+    expect(send).not.toBeInTheDocument();
+    fireEvent.mouseUp(screen.getByTestId('composer-stop-button'));
+    fireEvent.click(send);
+    await wait(5000);
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onStop).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['Shift+Enter', { shiftKey: true }, {}],
     ['Enter where it does not send', {}, { enterToSend: false }],

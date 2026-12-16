@@ -333,3 +333,35 @@ test("an @ in the message offers the host's own records and writes the one picke
   await expect(list).toHaveCount(0);
   await expect(field).toHaveValue('compare @table(orders) vs @ now');
 });
+
+for (const hold of [true, false]) {
+  test(`Enter during a search, then a ${hold ? 'slow' : 'quick'} click on Send, sends once and stops nothing`, async ({
+    page,
+  }) => {
+    const sent = starts(page);
+    const stops: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().endsWith('/api/agents/chat/abort')) stops.push(request.url());
+    });
+    await page.getByRole('textbox', { name: 'Saisie du message' }).click();
+    await page.keyboard.type('why is @timestamp');
+    await page.getByTestId('composer-send-button').hover();
+    await page.keyboard.press('Enter');
+    const stop = page.getByTestId('composer-stop-button');
+
+    /* Pressing takes the focus, which sends: Stop is under the pointer when it is released. */
+    await page.mouse.down();
+    if (hold) await expect(stop).toBeVisible();
+    await page.mouse.up();
+
+    await expect(page.getByText('Answer 1 from Workspace models standard')).toBeVisible();
+    /* Longer than the Enter would have waited. */
+    await page.waitForTimeout(1200);
+    await expect(page.getByTestId('status')).toHaveText('running ready');
+    expect(sent).toHaveLength(1);
+    expect(stops).toEqual([]);
+
+    await stop.click();
+    await expect.poll(() => stops.length).toBe(1);
+  });
+}
