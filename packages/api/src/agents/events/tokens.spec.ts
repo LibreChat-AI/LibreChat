@@ -3,9 +3,10 @@ import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ConnectionError, PermissionBits } from 'librechat-data-provider';
-import { tenantStorage, createConnections } from '@librechat/data-schemas';
+import { logger, tenantStorage, createConnections } from '@librechat/data-schemas';
 import type { NextFunction, Request, Response } from 'express';
 import type { Connections } from '@librechat/data-schemas';
+import type { Connection } from 'librechat-data-provider';
 import type { EventsConfigSource } from './settings';
 import type { TokenHooks } from './provider';
 import {
@@ -267,6 +268,8 @@ describe('the reconcile job', () => {
       env: {},
       providers: { get: () => ({ admit: () => null, tokens: hooks }) },
       pending: async () => pending,
+      withdrawn: async () => [],
+      finish: async () => undefined,
       leads,
       canArm,
     });
@@ -328,5 +331,81 @@ describe('the reconcile job', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     await reconciler.stop();
     expect(hooks.reconcile).not.toHaveBeenCalled();
+  });
+});
+
+describe('a pass while events are off or GitHub is not set up', () => {
+  const forget = jest.fn(async (_connection: Connection) => undefined);
+  const add = () =>
+    tenantStorage.run({ tenantId: TENANT }, () =>
+      connections.token({
+        account: { id: '42', name: 'octocat' },
+        token: TOKEN,
+        secret: 'a-webhook-secret-of-some-length',
+        createdBy: OWNER,
+      }),
+    );
+  const withdraw = (id: string) =>
+    tenantStorage.run({ tenantId: TENANT }, () => connections.withdraw(id));
+  const job = (leads = async () => true) =>
+    createTokenReconciler({
+      getAppConfig: async () => config,
+      env: {},
+      providers: { get: () => (config == null ? { admit: () => null, tokens: hooks } : null) },
+      pending: connections.pending,
+      withdrawn: connections.withdrawn,
+      finish: createTokenStore({
+        connections,
+        subscriptions: { listening: async () => [] },
+        watches: { labels: async () => [] },
+        forget,
+        env: {},
+      }).finish,
+      leads,
+    });
+
+  beforeEach(() => forget.mockReset());
+
+  it.each([
+    ['events are off', null],
+    ['GitHub is not set up', allowing([])],
+  ])('removes a withdrawn connection and its token when %s', async (_when, settings) => {
+    config = settings;
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => logger);
+    const [kept, gone] = [await add(), await add()];
+    await connections.settle(
+      gone.id,
+      [{ target: 'octo/widgets', id: 7, events: ['push'], status: 'active' }],
+      0,
+    );
+    await withdraw(gone.id);
+
+    await expect(job().pass()).resolves.toEqual({ reconciled: 1, failed: 0, end: 'off' });
+
+    const rows = mongoose.models.AgentEventConnection.collection;
+    await expect(rows.findOne({ id: gone.id })).resolves.toBeNull();
+    expect(forget.mock.calls.map(([connection]) => connection.id)).toEqual([gone.id]);
+    await expect(connections.held(kept.id)).resolves.toMatchObject({ token: TOKEN });
+    expect(hooks.reconcile).not.toHaveBeenCalled();
+    const logged = JSON.stringify(warn.mock.calls);
+    expect(logged).toContain('remain at GitHub');
+    expect(logged).not.toMatch(/octo|widgets/);
+    warn.mockRestore();
+  });
+
+  it('is left to the leader, and tried again when removing one fails', async () => {
+    config = null;
+    const gone = await add();
+    await withdraw(gone.id);
+    await expect(job(async () => false).pass()).resolves.toMatchObject({ end: 'follower' });
+    await expect(connections.held(gone.id)).resolves.not.toBeNull();
+
+    const error = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    forget.mockRejectedValueOnce(new Error('store down'));
+    await expect(job().pass()).resolves.toEqual({ reconciled: 0, failed: 1, end: 'off' });
+    await expect(connections.held(gone.id)).resolves.not.toBeNull();
+    await expect(job().pass()).resolves.toEqual({ reconciled: 1, failed: 0, end: 'off' });
+    await expect(connections.held(gone.id)).resolves.toBeNull();
+    error.mockRestore();
   });
 });

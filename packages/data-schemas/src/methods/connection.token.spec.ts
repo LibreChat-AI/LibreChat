@@ -171,6 +171,27 @@ describe('a GitHub token connection', () => {
     });
   });
 
+  it('is listed while it is being removed, with the webhooks it may still have', async () => {
+    const [kept, first, second] = [await added(), await added('tenant-a'), await added('tenant-b')];
+    const hooks = [{ target: 'octo/widgets', id: 7, events: ['push'], status: 'active' as const }];
+    for (const { id } of [kept, first, second]) await connections.settle(id, hooks, 0);
+    await expect(connections.withdrawn(10)).resolves.toEqual([]);
+
+    await as('tenant-a', () => connections.withdraw(first.id));
+    await as('tenant-b', () => connections.withdraw(second.id));
+    await connections.tombstone(second.id);
+    const listed = await connections.withdrawn(10);
+    expect(listed).toHaveLength(2);
+    expect(listed).toEqual(
+      expect.arrayContaining([
+        { connection: expect.objectContaining({ id: first.id, tenantId: 'tenant-a' }), hooks: 1 },
+        { connection: expect.objectContaining({ id: second.id, tenantId: 'tenant-b' }), hooks: 0 },
+      ]),
+    );
+    expect(JSON.stringify(listed)).not.toContain(TOKEN);
+    await expect(connections.withdrawn(1)).resolves.toHaveLength(1);
+  });
+
   it('is withdrawn once with the account that added it, in every tenant', async () => {
     const [first, second, other] = [
       await added('tenant-a'),

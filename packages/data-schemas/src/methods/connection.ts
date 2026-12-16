@@ -97,6 +97,13 @@ export interface HeldToken {
   removedAt?: Date;
 }
 
+/** A token connection being removed. */
+export interface Withdrawn {
+  connection: Connection;
+  /** How many webhooks it may still have at its provider; 0 once a removal deleted them. */
+  hooks: number;
+}
+
 /** `taken`: the install is already bound somewhere the caller cannot see. */
 export type ConnectionBound =
   | { ok: true; value: ConnectionView }
@@ -217,6 +224,8 @@ export type Connections = {
    * it is taken again only after `graceMs` (see `pending`), for a sweep by address.
    */
   tombstone: (id: string) => Promise<void>;
+  /** Every tenant's token connections being removed, whatever is left to clean up, at most `limit`. */
+  withdrawn: (limit: number) => Promise<Withdrawn[]>;
   /** The webhooks of the caller's token connections among `ids`, by connection id. */
   hooks: (ids: string[]) => Promise<Map<string, ConnectionHook[]>>;
   /**
@@ -896,6 +905,20 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     return rows.map((row) => row.id);
   }
 
+  async function withdrawn(limit: number): Promise<Withdrawn[]> {
+    if (limit < 1) return [];
+    const rows = await runAsSystem(async () =>
+      Model.find({ kind: 'github_token', removing: true })
+        .sort({ hooksAt: 1 })
+        .limit(limit)
+        .lean<ConnectionRecord[]>(),
+    );
+    return rows.map((row) => ({
+      connection: view(row),
+      hooks: row.removedAt == null ? (row.hooks?.length ?? 0) : 0,
+    }));
+  }
+
   async function hooks(ids: string[]): Promise<Map<string, ConnectionHook[]>> {
     const held = new Map<string, ConnectionHook[]>();
     if (ids.length === 0) return held;
@@ -1062,6 +1085,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     withdrawAdded,
     pending,
     tombstone,
+    withdrawn,
     hooks,
     grant,
     credentials,
