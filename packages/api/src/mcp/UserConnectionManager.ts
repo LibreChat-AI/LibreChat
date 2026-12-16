@@ -185,7 +185,7 @@ export abstract class UserConnectionManager {
   >();
 
   /** Reconnect counts of user connections, kept across the connections they replace. */
-  protected readonly cycles = new UserCycles();
+  protected readonly cycles: UserCycles = new UserCycles();
   private readonly connectionBorrowers = new WeakMap<MCPConnection, number>();
   private readonly connectionBorrowerDrainWaiters = new WeakMap<MCPConnection, Set<() => void>>();
   private readonly deferredConnectionDisposalHolds = new WeakMap<MCPConnection, number>();
