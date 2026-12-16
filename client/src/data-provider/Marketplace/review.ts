@@ -65,9 +65,7 @@ export const useReportedListingsQuery = (enabled: boolean) =>
  *  moderation feeds leave removed listings out, so this is where a moderator finds them again. */
 export const useIncompleteListingJobsQuery = (enabled: boolean) => {
   const queryClient = useQueryClient();
-  const previous = useRef(
-    queryClient.getQueryData<InfiniteData<TListingJobPage>>([QueryKeys.incompleteListingJobs]),
-  );
+  const previous = useRef<InfiniteData<TListingJobPage>>();
   return useInfiniteQuery<TListingJobPage>(
     [QueryKeys.incompleteListingJobs],
     ({ pageParam }) =>
@@ -79,13 +77,17 @@ export const useIncompleteListingJobsQuery = (enabled: boolean) => {
       retry: false,
       refetchInterval: (data) => (data?.pages.some((page) => active(page.items)) ? 5000 : false),
       onSuccess: (data) => {
-        /** Completed jobs leave the feed, including while the moderator was away. */
-        const prior = new Map(
-          previous.current?.pages.flatMap((page) =>
-            page.items.map((job) => [job.id, job] as const),
-          ),
-        );
+        // A completed job can leave the feed while its copies outlive the feed cache.
+        // Refresh once on entry, then only for jobs that disappear or fail.
+        const baseline = previous.current;
         previous.current = data;
+        if (!baseline) {
+          invalidate(queryClient);
+          return;
+        }
+        const prior = new Map(
+          baseline.pages.flatMap((page) => page.items.map((job) => [job.id, job] as const)),
+        );
         let refresh = false;
         for (const { items } of data.pages) {
           for (const job of items) {

@@ -148,18 +148,24 @@ describe('Review queue', () => {
     ).toBeEnabled();
   });
 
-  it('refreshes cached copies when a takedown finished while away from review', async () => {
-    const client = new QueryClient();
-    client.setQueryData([QueryKeys.skillStates], {});
-    client.setQueryData([QueryKeys.incompleteListingJobs], {
-      pages: [{ items: [{ id: 'j1', state: 'running' }], nextCursor: null }],
-      pageParams: [undefined],
-    });
-    renderAt(undefined, client);
-    await waitFor(() =>
-      expect(client.getQueryState([QueryKeys.skillStates])?.isInvalidated).toBe(true),
-    );
-  });
+  it.each(['retained', 'evicted'])(
+    'refreshes copies when returning after completion with the job feed %s',
+    async (cache) => {
+      const client = new QueryClient();
+      client.setQueryData([QueryKeys.skillStates], {});
+      client.setQueryData([QueryKeys.incompleteListingJobs], {
+        pages: [{ items: [{ id: 'j1', state: 'running' }], nextCursor: null }],
+        pageParams: [undefined],
+      });
+      if (cache === 'evicted') {
+        client.removeQueries([QueryKeys.incompleteListingJobs]);
+      }
+      renderAt(undefined, client);
+      await waitFor(() =>
+        expect(client.getQueryState([QueryKeys.skillStates])?.isInvalidated).toBe(true),
+      );
+    },
+  );
 
   it('lists a failed takedown the feeds leave out, with a retry', async () => {
     const job = { type: 'takedown', state: 'failed', disableCopies: true, attempts: 3 };
