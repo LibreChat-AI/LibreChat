@@ -1,4 +1,5 @@
 import type { CostEntry, ParsedOutput, QueryMetrics, Row } from './types';
+import { extractText } from '../../core/parts/output';
 import { isRecord, safeString } from './input';
 import { formatJson } from './format';
 
@@ -120,6 +121,11 @@ function zipTuples({ columns, rows }: Row): Row[] | undefined {
 function parseText(text: string): ParsedOutput {
   if (/currently idle|waking|try again shortly/i.test(text)) {
     return { error: false, idleMessage: text, raw: text };
+  }
+  /* The errors LibreChat writes itself, which the plain output shows as such too. */
+  const { error, text: message } = extractText(text);
+  if (error) {
+    return { error, errorMessage: parseErrorMessage(message), raw: text };
   }
   if (/^failed to /i.test(text)) {
     const action = text.match(/^failed to (\w[\w\s]*?):/i)?.[1] ?? '';

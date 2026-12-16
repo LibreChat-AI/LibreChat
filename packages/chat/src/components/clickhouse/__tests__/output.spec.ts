@@ -155,6 +155,27 @@ describe('parseOutput', () => {
   });
 });
 
+describe('the errors LibreChat writes itself', () => {
+  it.each([
+    ['Error: [run_select_query] tool call failed: Unknown table', 'Unknown table'],
+    ['Error processing tool: connection refused', 'Error processing tool: connection refused'],
+    ['Error: "query" is required\n Please fix your mistakes.', 'Error: "query" is required'],
+    [
+      'Error: [get_service] tool call failed: {"status":404,"error":"No such service"}',
+      '404: No such service',
+    ],
+  ])('are errors here too: %s', (text, errorMessage) => {
+    expect(parseOutput(text)).toEqual({ error: true, errorMessage, raw: text });
+    const blocks = JSON.stringify([{ type: 'text', text }]);
+    expect(parseOutput(blocks)).toMatchObject({ error: true, errorMessage });
+  });
+
+  it('still say that a service is idle', () => {
+    const text = 'Error: [run_select_query] tool call failed: Service is currently idle, waking up';
+    expect(parseOutput(text).idleMessage).toContain('currently idle');
+  });
+});
+
 describe('parseErrorMessage', () => {
   it('takes the message out of a JSON body, with its status', () => {
     expect(

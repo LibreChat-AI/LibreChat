@@ -45,6 +45,13 @@ export function formatCredits(value: number): string {
   return `${value.toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 3 })} CHC`;
 }
 
+/** Every digit of a number, grouped for the reader. `toLocaleString` rounds to three decimals by
+ *  itself, which shows `0.00001` as `0`. */
+function formatNumber(value: number): string {
+  const text = String(value);
+  return text.includes('e') ? text : value.toLocaleString(undefined, { maximumFractionDigits: 20 });
+}
+
 export function formatValue(value: unknown, labels: BooleanLabels): string {
   if (value === null || value === undefined) {
     return '—';
@@ -53,7 +60,7 @@ export function formatValue(value: unknown, labels: BooleanLabels): string {
     return value ? labels.yes : labels.no;
   }
   if (typeof value === 'number') {
-    return value.toLocaleString();
+    return formatNumber(value);
   }
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
     return new Date(value).toLocaleString();

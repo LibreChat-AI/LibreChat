@@ -61,6 +61,14 @@ describe('formatValue', () => {
     expect(formatValue('2026-06-15T12:00:00Z', labels)).toContain('2026');
   });
 
+  it('keeps every digit of a number', () => {
+    expect(formatValue(0.00001, labels)).toMatch(/^0.00001$/);
+    expect(formatValue(1.123456789, labels)).toMatch(/^1.123456789$/);
+    expect(formatValue(0.1, labels)).toMatch(/^0.1$/);
+    expect(formatValue(1.5e-9, labels)).toBe('1.5e-9');
+    expect(formatValue(1234.5, labels)).toMatch(/^1.?234.5$/);
+  });
+
   it('keeps text and writes an object as JSON, whatever its keys are', () => {
     expect(formatValue('hello', labels)).toBe('hello');
     expect(formatValue({ a: 1 }, labels)).toBe('{"a":1}');

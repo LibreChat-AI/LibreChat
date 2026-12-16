@@ -355,8 +355,9 @@ Sort the styles of Click UI after the chat's, before either loads:
 
 The card and Click UI load together when the first such card is opened, about 420 kB gzipped with
 styles; the entry itself is a few kilobytes. The host's bundler has to take the stylesheets that
-Click UI's modules import. The card follows the mode of the chat and leaves the page's own colors,
-and a Click UI theme the page has set, as they are. If it cannot load, or cannot draw a result, the
+Click UI's modules import. The card follows the mode of the chat, in Click UI's
+colors, and takes the chat's own in high contrast. It leaves the page's colors, and a Click UI theme
+the page has set, as they are. If it cannot load, or cannot draw a result, the
 parameters and output are shown as for any other tool.
 
 `clickHouseToolInfo` matches each server whose name contains `clickhouse`, in any case; its tools
