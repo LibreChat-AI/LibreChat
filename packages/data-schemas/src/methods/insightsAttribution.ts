@@ -13,7 +13,7 @@ import logger from '~/config/winston';
 export type InsightsRecordIdentity = {
   conversationId?: string;
   user?: string | { toString(): string };
-  tenantId?: string;
+  tenantId?: string | null;
 };
 
 type ConversationRoot = {
@@ -384,11 +384,12 @@ export async function releaseExclusions(
 
 export async function findExclusions(
   mongoose: typeof import('mongoose'),
-  chats: ExcludedChat[],
+  user: string,
+  conversationIds: string[],
 ): Promise<string[]> {
-  if (chats.length === 0) return [];
+  if (conversationIds.length === 0) return [];
   const markers = await createInsightsExclusionModel(mongoose)
-    .find({ $or: chats.map(exclusionOf) }, { _id: 0, conversationId: 1 })
+    .find({ user, conversationId: { $in: conversationIds } }, { _id: 0, conversationId: 1 })
     .lean<ExcludedPair[]>();
   return markers.map(({ conversationId }) => conversationId);
 }

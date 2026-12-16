@@ -1,9 +1,11 @@
 import mongoose from 'mongoose';
+import { randomUUID } from 'crypto';
 import { MongoServerError } from 'mongodb';
 import { RetentionMode } from 'librechat-data-provider';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { InsightsOptions } from './insights';
 import {
+  findExclusions,
   includeInInsights,
   excludeFromInsights,
   confirmExclusion,
@@ -1463,6 +1465,13 @@ describe('within a turn', () => {
     expect(await exclusions().distinct('conversationId')).toEqual([second]);
     expect((await report()).counted).toBe(true);
     expect(await storedHints('Transaction')).toEqual(['agent-a']);
+  });
+
+  it('finds the exclusions of more chats than a condition for each would fit in a query', async () => {
+    await excludeFromInsights(mongoose, { conversationId, user: userId });
+    const others = Array.from({ length: 150_000 }, () => randomUUID());
+    const found = await findExclusions(mongoose, userId, [...others, conversationId]);
+    expect(found).toEqual([conversationId]);
   });
 
   it('cleans up the chats it deleted and reports another one it could not delete', async () => {

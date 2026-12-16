@@ -1066,13 +1066,33 @@ describe('Insights methods', () => {
     ]);
   });
 
-  it('tells apart agents that share a name in the model rows', async () => {
+  it.each([
+    [
+      'share a name',
+      [
+        { id: 'agent_aaaaaa', name: 'Helper', label: 'Helper (aaaaaa)' },
+        { id: 'agent_bbbbbb', name: 'Helper', label: 'Helper (bbbbbb)' },
+      ],
+    ],
+    [
+      'share a name and the end of their id',
+      [
+        { id: 'agent_1aaaaaa', name: 'Helper', label: 'Helper (agent_1aaaaaa)' },
+        { id: 'agent_2aaaaaa', name: 'Helper', label: 'Helper (agent_2aaaaaa)' },
+      ],
+    ],
+    [
+      'are named like the label of another',
+      [
+        { id: 'agent_aaaaaa', name: 'Helper', label: 'Helper (agent_aaaaaa)' },
+        { id: 'agent_bbbbbb', name: 'Helper', label: 'Helper (bbbbbb)' },
+        { id: 'agent_cccccc', name: 'Helper (aaaaaa)', label: 'Helper (aaaaaa) (agent_cccccc)' },
+      ],
+    ],
+  ])('tells apart agents that %s', async (_kind, choices) => {
     const createdAt = new Date(Date.now() - 60_000);
     const user = new mongoose.Types.ObjectId().toString();
-    const agents = [
-      { id: 'agent_aaaaaa', name: 'Helper' },
-      { id: 'agent_bbbbbb', name: 'Helper' },
-    ];
+    const agents = choices.map(({ id, name }) => ({ id, name }));
     await fixtures.conversations.insertMany(
       agents.map(({ id }) => ({ conversationId: id, user, initial_agent_id: id, createdAt })),
     );
@@ -1084,16 +1104,19 @@ describe('Insights methods', () => {
         user,
         createdAt,
         isCreatedByUser: false,
+        feedback: { rating: 'thumbsDown', tag: 'other', text: id },
       })),
     );
 
-    const { models } = await createInsightsMethods(mongoose).getInsights({
+    const { models, comments } = await createInsightsMethods(mongoose).getInsights({
       agents,
       agentIds: agents.map(({ id }) => id),
       details: false,
     });
 
-    expect(models.map(({ model }) => model).sort()).toEqual(['Helper (aaaaaa)', 'Helper (bbbbbb)']);
+    const labels = choices.map(({ label }) => label).sort();
+    expect(models.map(({ model }) => model).sort()).toEqual(labels);
+    expect(comments.map(({ agentName }) => agentName).sort()).toEqual(labels);
   });
 
   it('isolates spend by conversation owner, tenant and eligibility before combining agents', async () => {

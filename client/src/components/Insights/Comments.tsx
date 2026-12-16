@@ -30,7 +30,7 @@ function Comment({ comment, date }: { comment: TInsightsComment; date: string })
         <p dir="auto" className="text-text-primary wrap-anywhere whitespace-pre-wrap">
           {comment.text}
         </p>
-        <p className="text-text-secondary mt-1 text-xs">{details.join(' · ')}</p>
+        <p className="text-text-secondary mt-1 text-xs wrap-anywhere">{details.join(' · ')}</p>
       </div>
     </li>
   );

@@ -4908,7 +4908,10 @@ export function createConversationMethods(
         const marked = new Set(
           await findExclusions(
             mongoose,
-            wave.filter(({ isTemporary }) => isTemporary !== true).map(chatOf),
+            user,
+            wave.flatMap(({ conversationId, isTemporary }) =>
+              isTemporary === true ? [] : [conversationId],
+            ),
           ),
         );
         const result = await Conversation.deleteMany({

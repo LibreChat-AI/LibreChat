@@ -373,6 +373,20 @@ it('fills in an agent stored as null', async () => {
   );
 });
 
+it('updates a message stored with a null tenant as the dry run says', async () => {
+  const { Conversation, Message } = mongoose.models;
+  const chat = { conversationId, user: owner.toString(), createdAt: new Date() };
+  await Conversation.collection.insertOne({ ...chat, initial_agent_id: 'agent-a' });
+  await Message.collection.insertOne({ ...chat, messageId: 'reply', tenantId: null });
+  const run = async (apply: boolean) =>
+    backfillInsightsAttribution(mongoose, { collection: 'messages', batchSize: 10, apply });
+
+  expect((await run(false)).updated).toBe(1);
+  expect((await run(true)).updated).toBe(1);
+  expect((await run(false)).updated).toBe(0);
+  expect(await Message.collection.distinct('insightsAgentId')).toEqual(['agent-a']);
+});
+
 it('keeps earlier messages out of the agent a legacy chat without one picks later', async () => {
   const { Conversation, Message } = mongoose.models;
   const chat = { conversationId, user: owner.toString() };

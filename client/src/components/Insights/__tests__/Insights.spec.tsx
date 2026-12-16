@@ -360,6 +360,17 @@ describe('Insights side panel', () => {
     expect(screen.getByRole('region', { name: 'com_insights_cost' })).toBeInTheDocument();
   });
 
+  it('shows tokens instead of a fall in spend when the messages have no recorded spend', () => {
+    mockInsightsQuery.mockImplementation(() => ({
+      ...loaded,
+      data: { ...insights, previous: { ...quiet, totalMessages: 2, totalCost: 2 } },
+    }));
+    renderPanel();
+
+    expect(screen.queryByRole('region', { name: 'com_insights_cost' })).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'com_insights_total_tokens' })).toBeInTheDocument();
+  });
+
   it('counts the models past the ranking limit as Other rather than leaving them out', () => {
     mockInsightsQuery.mockImplementation(() => ({
       ...loaded,
@@ -495,6 +506,21 @@ describe('Agent statistics', () => {
     const rows = activity.getAllByRole('rowheader').map((header) => header.closest('tr'));
     expect(rows[0]).toHaveTextContent('$1.00');
     expect(rows[1]).toHaveTextContent('$0.002');
+  });
+
+  it('charts spend recorded at no cost instead of calling the period empty', async () => {
+    const user = userEvent.setup();
+    show({
+      summary: { ...insights.summary, totalCost: 0 },
+      timeline: [{ ...point('2026-12-08', 5), cost: 0 }],
+      previousTimeline: [],
+    });
+
+    const activity = card('com_insights_activity');
+    const group = activity.getByRole('radiogroup', { name: 'com_insights_metric_label' });
+    await user.click(within(group).getByRole('radio', { name: 'com_insights_cost' }));
+    expect(activity.queryByText('com_insights_empty_period')).not.toBeInTheDocument();
+    expect(activity.getAllByRole('cell')[1]).toHaveTextContent('$0.00');
   });
 
   it('labels the spend axis with the exact amount of each line', async () => {

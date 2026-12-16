@@ -677,6 +677,26 @@ function resolveScope(options: Scoped & { scope?: InsightsScope; agentIds?: stri
   return { scope, agentIds };
 }
 
+function repeated(values: Iterable<string>): Set<string> {
+  const seen = new Set<string>();
+  const again = new Set<string>();
+  for (const value of values) {
+    (seen.has(value) ? again : seen).add(value);
+  }
+  return again;
+}
+
+function agentLabels(names: Map<string, string>): Map<string, string> {
+  const shared = repeated(names.values());
+  const labels = [...names].map(
+    ([id, name]) => [id, shared.has(name) ? `${name} (${id.slice(-6)})` : name] as const,
+  );
+  const taken = repeated(labels.map(([, label]) => label));
+  return new Map(
+    labels.map(([id, label]) => [id, taken.has(label) ? `${names.get(id)} (${id})` : label]),
+  );
+}
+
 export function createInsightsMethods(
   mongoose: typeof import('mongoose'),
   { isExternalSkillId }: Pick<AgentDeps, 'isExternalSkillId'> = {},
@@ -1289,17 +1309,7 @@ export function createInsightsMethods(
     for (const [model, replies] of repliesByModel) {
       modelRow(model).replies = replies;
     }
-    const nameCounts = new Map<string, number>();
-    for (const name of agentNames.values()) {
-      nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-    }
-    const agentLabel = (id: string) => {
-      const name = agentNames.get(id);
-      if (name == null) {
-        return id;
-      }
-      return (nameCounts.get(name) ?? 0) > 1 ? `${name} (${id.slice(-6)})` : name;
-    };
+    const labels = agentLabels(agentNames);
     const modelRows = [...listed.values()]
       .sort(
         (a, b) =>
@@ -1313,7 +1323,7 @@ export function createInsightsMethods(
       .map(
         (row): TInsightsModel => ({
           ...row,
-          model: spent.length > 0 ? row.model : agentLabel(row.model),
+          model: spent.length > 0 ? row.model : (labels.get(row.model) ?? row.model),
           ...(scope === 'agents' && { replies: row.replies ?? emptyReplies() }),
         }),
       );
@@ -1367,7 +1377,7 @@ export function createInsightsMethods(
         },
         comments: commentRows.map((row) => ({
           agentId: row.agentId,
-          agentName: row.agentId ? (agentNames.get(row.agentId) ?? row.agentId) : '',
+          agentName: labels.get(row.agentId) ?? row.agentId,
           date: row.date.toISOString(),
           rating: row.rating,
           tag: feedbackTag(row.tag),

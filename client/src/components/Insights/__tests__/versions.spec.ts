@@ -56,6 +56,16 @@ describe('getVersionBuckets', () => {
     ]);
   });
 
+  it('calls the newest version no restored one when its save has no date', () => {
+    const result = getVersionBuckets(
+      days,
+      [version(1, '2026-09-20T10:00:00.000Z'), version(2, null, true)],
+      'UTC',
+      new Date('2026-10-04T18:00:00.000Z'),
+    );
+    expect(result.at(-1)).toMatchObject({ inUse: 2, restored: false });
+  });
+
   it('marks only the last days with saved versions', () => {
     const week = Array.from({ length: 7 }, (_, index) => ({ date: `2026-10-0${index + 1}` }));
     const saves = week.map(({ date }, index) => version(index + 1, `${date}T10:00:00.000Z`));

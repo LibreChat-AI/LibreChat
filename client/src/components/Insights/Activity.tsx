@@ -126,7 +126,7 @@ function Timeline({
     },
   ];
   const largest = Math.max(0, ...series.flatMap((item) => item.values));
-  const empty = largest === 0 && !notes.some((note) => note?.tag);
+  const empty = metric !== 'cost' && largest === 0 && !notes.some((note) => note?.tag);
   const display = (value: number) =>
     metric === 'cost' ? preciseCurrency(value, locale) : exact(value, locale);
   const options = measures.map((item) => ({ value: item.value, label: localize(item.label) }));

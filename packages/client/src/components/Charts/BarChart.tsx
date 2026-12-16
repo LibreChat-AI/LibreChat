@@ -75,8 +75,10 @@ export const BarChart: React.FC<BarChartProps> = ({
     [series],
   );
   const steps = [maximum, maximum / 2, 0];
-  /** Six labels at most, counted back from the latest column so it is always labeled. */
+  /** Six labels at most, counted back from the last column that has one so it is always shown. */
   const every = Math.max(1, Math.ceil(count / 6));
+  const dates = categories.map((category, index) => ticks?.[index] ?? category);
+  const anchor = dates.reduce((last, date, index) => (date ? index : last), latest);
   /** The comparison sits first, so the series the chart is about reads last in each group. */
   const ordered = [
     ...series.filter((item) => item.tone === 'muted'),
@@ -143,10 +145,15 @@ export const BarChart: React.FC<BarChartProps> = ({
 
   return (
     <div className={cn('flex min-w-0 flex-col', className)}>
-      <div className={cn('flex min-h-0 flex-1 gap-3', tagged && 'mt-5')}>
+      <div
+        className={cn(
+          'grid min-h-0 flex-1 grid-cols-[auto_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto] gap-x-3',
+          tagged && 'mt-5',
+        )}
+      >
         <div
           aria-hidden="true"
-          className="text-text-secondary flex min-w-9 shrink-0 flex-col justify-between text-end text-xs whitespace-nowrap tabular-nums"
+          className="text-text-secondary flex min-w-9 flex-col justify-between text-end text-xs whitespace-nowrap tabular-nums"
         >
           {steps.map((step, index) => (
             <span
@@ -173,7 +180,7 @@ export const BarChart: React.FC<BarChartProps> = ({
           onFocus={() => setActive((value) => within(value) ?? latest)}
           onBlur={() => setActive(null)}
           onMouseLeave={() => setActive(null)}
-          className="focus-visible:ring-text-primary relative min-w-0 flex-1 rounded-sm outline-hidden focus-visible:ring-2 focus-visible:ring-offset-4"
+          className="focus-visible:ring-text-primary relative min-w-0 rounded-sm outline-hidden focus-visible:ring-2 focus-visible:ring-offset-4"
         >
           <div aria-hidden="true" className="absolute inset-0 flex flex-col justify-between">
             {steps.map((step, index) => (
@@ -274,16 +281,16 @@ export const BarChart: React.FC<BarChartProps> = ({
             </div>
           )}
         </div>
-      </div>
-      <div aria-hidden="true" className="text-text-secondary ms-12 mt-2 flex text-xs">
-        {categories.map((category, index) => (
-          <span
-            key={`${index}:${category}`}
-            className="min-w-0 flex-1 text-center whitespace-nowrap"
-          >
-            {(count - 1 - index) % every === 0 ? (ticks?.[index] ?? category) : ''}
-          </span>
-        ))}
+        <div aria-hidden="true" className="text-text-secondary col-start-2 mt-2 flex text-xs">
+          {categories.map((category, index) => (
+            <span
+              key={`${index}:${category}`}
+              className="min-w-0 flex-1 text-center whitespace-nowrap"
+            >
+              {(anchor - index) % every === 0 ? dates[index] : ''}
+            </span>
+          ))}
+        </div>
       </div>
       <table className="sr-only">
         <caption>{label}</caption>

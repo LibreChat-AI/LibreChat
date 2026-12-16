@@ -36,10 +36,11 @@ describe('BarChart', () => {
     expect(slider).toHaveAttribute('aria-valuenow', '0');
   });
 
-  it('widens the axis to fit its labels on one line', () => {
+  it('widens the axis to fit its labels on one line and keeps the dates under the columns', () => {
     render(
       <BarChart
-        categories={['Mon']}
+        categories={['Monday']}
+        ticks={['Mon']}
         series={[{ id: 'now', label: 'This period', values: [0.000001], tone: 'primary' }]}
         label="Spend"
         format={String}
@@ -49,6 +50,26 @@ describe('BarChart', () => {
     const axis = screen.getByText('0 US$').parentElement;
     expect(axis).toHaveClass('min-w-9', 'whitespace-nowrap');
     expect(axis).not.toHaveClass('w-9');
+    const dates = screen.getByText('Mon').parentElement;
+    const plot = screen.getByRole('slider', { name: 'Spend' });
+    expect(dates).toHaveClass('col-start-2');
+    expect(dates?.parentElement).toBe(plot.parentElement);
+  });
+
+  it('labels the last column that has a label when a later one has none', () => {
+    const hours = Array.from({ length: 25 }, (_, index) => `${index}h`);
+    render(
+      <BarChart
+        categories={hours.map((hour) => `Monday ${hour}`)}
+        ticks={[...hours.slice(0, -1), '']}
+        series={[{ id: 'now', label: 'This period', values: hours.map(() => 1), tone: 'primary' }]}
+        label="Messages"
+        format={String}
+        axisFormat={String}
+      />,
+    );
+    const shown = screen.getAllByText(/^\d+h$/).map((tick) => tick.textContent);
+    expect(shown).toEqual(['3h', '8h', '13h', '18h', '23h']);
   });
 
   it('steps between columns with the up and down arrows as a slider does', () => {
