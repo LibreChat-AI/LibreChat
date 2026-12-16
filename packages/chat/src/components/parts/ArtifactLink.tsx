@@ -63,7 +63,8 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
       <span className="min-w-0 truncate font-medium" title={title}>
         {title}
       </span>
-      <span className="text-text-tertiary ring-border-light text-3xs shrink-0 rounded px-1.5 leading-5 font-medium tracking-wide uppercase ring-1 ring-inset">
+      {/* The icon says the same, so in a narrow chat the title gets the room. */}
+      <span className="text-text-tertiary ring-border-light text-3xs shrink-0 rounded px-1.5 leading-5 font-medium tracking-wide uppercase ring-1 ring-inset @max-xs:sr-only">
         {localize(label)}
       </span>
       <span className="shrink-0 text-xs font-normal">

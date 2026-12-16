@@ -135,6 +135,18 @@ test('works with the keyboard and gives focus back', async ({ page: tab }) => {
   await expect(opener).toBeFocused();
 });
 
+test('keeps the way to close it in view beside a narrow chat', async ({ page: tab }) => {
+  await open(tab, 'older');
+  const close = tab.getByRole('button', { name: 'Close artifact' });
+  const title = tab.locator('section h2');
+  const menu = (await tab.locator('nav').boundingBox())?.width ?? 0;
+  for (const width of [640, 270, 150]) {
+    await tab.setViewportSize({ width: menu + width, height: 800 });
+    await expect(close).toBeInViewport({ ratio: 1 });
+    await expect(title).not.toHaveCSS('width', '0px');
+  }
+});
+
 test('follows a change of theme', async ({ page: tab }) => {
   await open(tab, 'page');
   await expect(artifact(tab).locator('html')).toHaveAttribute('data-theme', 'light');

@@ -84,7 +84,7 @@ export default function Viewer({
           onClose();
         }
       }}
-      className="bg-surface-primary text-text-primary flex h-full w-full flex-col overflow-hidden"
+      className="bg-surface-primary text-text-primary @container/exhibit flex h-full w-full flex-col overflow-hidden"
     >
       <header className="border-border-light bg-surface-primary-alt flex h-13 shrink-0 items-center gap-3 border-b px-3">
         <h2
@@ -95,9 +95,12 @@ export default function Viewer({
         >
           {title}
         </h2>
-        <span className="text-text-secondary shrink-0 text-xs">{localize(KINDS[kind])}</span>
+        <span className="text-text-secondary shrink-0 text-xs @max-sm/exhibit:hidden">
+          {localize(KINDS[kind])}
+        </span>
         <div className="ms-auto flex shrink-0 items-center gap-1">
-          {actions}
+          {/* A panel beside a narrow chat can get so small that only the way out fits. */}
+          <div className="flex items-center gap-1 @max-3xs/exhibit:hidden">{actions}</div>
           <Button
             size="icon"
             variant="ghost"
