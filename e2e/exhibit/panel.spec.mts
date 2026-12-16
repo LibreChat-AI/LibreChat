@@ -226,8 +226,7 @@ test('shows the files as text and keeps the artifact as it was', async ({ page: 
   await open(tab, 'files');
   const heading = artifact(tab).getByRole('heading');
   await heading.evaluate((element) => (element.textContent = 'Changed by hand'));
-  const code = tab.getByRole('button', { name: 'Show Code' });
-  await code.click();
+  await tab.getByRole('button', { name: 'Show Code' }).click();
   await expect(tab.getByLabel('Content of index.html')).toContainText('<!doctype html>');
   await expect(tab.locator('pre .hljs-tag').first()).toBeVisible();
   await expect(tab.locator('section iframe')).toBeHidden();
@@ -243,7 +242,7 @@ test('shows the files as text and keeps the artifact as it was', async ({ page: 
   await choose('visits.csv');
   await expect(tab.getByText('This file is too large')).toBeVisible();
 
-  await code.click();
+  await tab.getByRole('button', { name: 'Preview', exact: true }).click();
   await expect(heading).toHaveText('Changed by hand');
 });
 

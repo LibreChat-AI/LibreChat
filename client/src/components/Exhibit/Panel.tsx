@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { CodeXml } from 'lucide-react';
+import { CodeXml, Eye } from 'lucide-react';
 import { parseDraft } from '@librechat/chat/react';
 import { Button, Spinner, TooltipAnchor } from '@librechat/client';
 import { PermissionBits, ResourceType } from 'librechat-data-provider';
@@ -83,6 +83,8 @@ export default function Panel({
     }
   }, [isPruned, findNewest, onShow, refetch]);
 
+  const codeLabel = localize(isCode ? 'com_ui_preview' : 'com_ui_show_code');
+  const CodeIcon = isCode ? Eye : CodeXml;
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
   const draft = useMemo(() => (drawn ? parseDraft(drawn) : null), [drawn]);
   const newest = known?.currentVersion ?? version;
@@ -115,18 +117,17 @@ export default function Panel({
             )}
             <TooltipAnchor
               side="bottom"
-              description={localize('com_ui_show_code')}
+              description={codeLabel}
               render={
                 <Button
                   size="icon"
                   type="button"
-                  variant={isCode ? 'secondary' : 'ghost'}
-                  aria-pressed={isCode}
+                  variant="ghost"
                   onClick={() => setCode(!isCode)}
-                  aria-label={localize('com_ui_show_code')}
+                  aria-label={codeLabel}
                   className="size-9"
                 >
-                  <CodeXml className="size-4" aria-hidden="true" />
+                  <CodeIcon className="size-4" aria-hidden="true" />
                 </Button>
               }
             />

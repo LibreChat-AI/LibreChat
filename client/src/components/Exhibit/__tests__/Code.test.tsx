@@ -130,11 +130,9 @@ it('shows the entry as text, over the artifact that stays loaded', async () => {
   expect(read).toHaveBeenCalledWith('one', 2, 'index.html');
   expect(document.querySelector('h1, pre script')).toBeNull();
 
-  const button = screen.getByRole('button', { name: 'Show Code' });
-  expect(button).toHaveAttribute('aria-pressed', 'true');
   expect(screen.getByTestId('frame').closest('.invisible')).not.toBeNull();
-  await userEvent.click(button);
-  expect(button).toHaveAttribute('aria-pressed', 'false');
+  await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
+  expect(screen.getByRole('button', { name: 'Show Code' })).toHaveFocus();
   expect(screen.queryByLabelText('Content of index.html')).toBeNull();
   expect(screen.getByTestId('frame').closest('.invisible')).toBeNull();
   expect(mockMounted).toHaveBeenCalledTimes(1);
