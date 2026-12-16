@@ -153,6 +153,7 @@ describe('syncListingVisibility', () => {
       await grant(id, PrincipalType.PUBLIC);
       const ownerId = new Types.ObjectId().toString();
       await listings.lowerListingVisibility(id, { ownerId, durationMs: 120_000 });
+      expect((await Listing.findById(id).lean())?.visibility).toBe('private');
       const now = Date.now();
       const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 70_000);
       try {
@@ -181,6 +182,7 @@ describe('syncListingVisibility', () => {
 
       /** The revocation narrows first; a recompute that still reads the PUBLIC row runs meanwhile. */
       await listings.lowerListingVisibility(id);
+      expect((await Listing.findById(id).lean())?.visibility).toBe('shared');
       expect(await listings.syncListingVisibility(id)).toBe('shared');
       /** The grant goes, and the revocation stops before its own recompute. */
       await acl.deleteAclEntries({

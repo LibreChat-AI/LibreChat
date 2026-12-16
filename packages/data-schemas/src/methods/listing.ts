@@ -362,18 +362,16 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     /** The fence is set whatever the visibility now, so a recompute already in flight cannot widen it. */
     await Listing.updateOne(
       { _id: new Types.ObjectId(id.toString()) },
-      [
-        {
-          $set: {
-            visibilityFencedAt: new Date(),
-            visibilityFenceId: fence,
-            visibilityFenceMs: options?.durationMs ?? VISIBILITY_FENCE_MS,
-            visibilityRev: { $add: [{ $ifNull: ['$visibilityRev', 0] }, 1] },
-            visibility: { $cond: [{ $eq: ['$visibility', 'tenant'] }, 'shared', '$visibility'] },
-          },
+      {
+        // The visibility strings sort private < shared < tenant, so $min never widens a private listing.
+        $min: { visibility: 'shared' },
+        $inc: { visibilityRev: 1 },
+        $set: {
+          visibilityFencedAt: new Date(),
+          visibilityFenceId: fence,
+          visibilityFenceMs: options?.durationMs ?? VISIBILITY_FENCE_MS,
         },
-      ],
-      { updatePipeline: true },
+      },
     );
     return fence;
   }
