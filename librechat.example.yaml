@@ -670,6 +670,24 @@ registration:
   socialLogins: ['github', 'google', 'discord', 'openid', 'facebook', 'apple', 'saml']
   # allowedDomains:
   # - "gmail.com"
+  # Refuse NEW accounts (local and social) and email changes from these domains and their
+  # subdomains ("*.example.com" also accepted). Existing accounts on a listed domain still sign in.
+  # blockedDomains:
+  # - "example.com"
+  # Stricter checks for new accounts and email changes. Every check is off by default.
+  # emailValidation:
+  #   # Refuse domains with no mail server (MX, or A/AAAA). Needs outbound DNS; lookups that time out
+  #   # or fail are allowed. Not applied to social sign-ups. Behind split-horizon DNS that answers
+  #   # NXDOMAIN for external names, this refuses every sign-up.
+  #   checkMX: false
+  #   # Refuse domains in listFile (one per line, "#" comments; subdomains match).
+  #   checkDisposable: false
+  #   disposable:
+  #     # librechat.yaml only. Read once at startup (relative to the working directory); the server
+  #     # does not start if the file is missing or has no usable entries.
+  #     listFile: ./disposable-domains.txt
+  #     # Never refused by the list (blockedDomains still applies)
+  #     allowed: []
   # How long a started social login may take to return from the provider (ms, default 600000)
   # oauthStateTtlMs: 600000
   # Pending SAML sign-ins per process when Redis is disabled. Captured at startup.

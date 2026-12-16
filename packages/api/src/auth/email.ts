@@ -2,6 +2,8 @@ import { z } from 'zod';
 import { timingSafeEqual } from 'node:crypto';
 import { logger, hashToken, getRandomValues, isValidObjectIdString } from '@librechat/data-schemas';
 import type { EmailChangeErrorCode, TCustomConfig } from 'librechat-data-provider';
+import type { EmailRejection, EmailScreeningConfig } from './emailValidation';
+import { EMAIL_REJECTION_MESSAGES, screenEmail, screenEmailDomain } from './emailValidation';
 import { getSafeErrorMetadata } from '../utils/errors';
 import { isEmailDomainAllowed } from './domain';
 import { isEnabled } from '../utils/common';
@@ -136,6 +138,8 @@ export interface EmailChangeSettings {
 export interface EmailChangePolicy {
   settings: EmailChangeSettings;
   allowedDomains?: string[] | null;
+  /** The registration email checks (`blockedDomains`, `emailValidation`) for the new address. */
+  registration?: EmailScreeningConfig | null;
 }
 
 interface EmailData {
@@ -193,6 +197,8 @@ export interface RequestEmailChangeInput {
   userId: string;
   tenantId?: string;
   allowedDomains?: string[] | null;
+  /** The registration email checks (`blockedDomains`, `emailValidation`) for the new address. */
+  registration?: EmailScreeningConfig | null;
   emailEnabled: boolean;
   /** Resolved from the effective config the request already loaded. */
   settings: EmailChangeSettings;
@@ -206,6 +212,12 @@ export interface ConfirmEmailChangeInput {
     userId?: string;
   };
   ip?: string;
+}
+
+function rejectedAddress(rejection: EmailRejection): string {
+  return rejection === 'blocked'
+    ? 'Email domain is not allowed'
+    : EMAIL_REJECTION_MESSAGES[rejection];
 }
 
 function result(status: number, message: string, code?: EmailChangeErrorCode): EmailChangeResult {
@@ -477,6 +489,12 @@ export function createEmailChangeService(deps: EmailChangeDeps): {
       return result(403, 'Email domain is not allowed', 'email_domain_not_allowed');
     }
 
+    const rejection = await screenEmail(newEmail, input.registration);
+    if (rejection) {
+      logger.warn(`[emailChange] ${rejection} address refused [User ID: ${userId}] [IP: ${ip}]`);
+      return result(403, rejectedAddress(rejection), 'email_domain_not_allowed');
+    }
+
     const tokenScope = emailChangeTokenScope(userId);
     /** Nothing here depends on another's result and all three stay scoped to the requesting
      * user's tenant, so issuance makes one round trip instead of three before delivery. The
@@ -648,6 +666,13 @@ export function createEmailChangeService(deps: EmailChangeDeps): {
     if (!isEmailDomainAllowed(email, policy.allowedDomains)) {
       logger.warn(`[emailChange] Domain no longer allowed [User ID: ${userId}] [IP: ${ip}]`);
       return result(403, 'Email domain is not allowed', 'email_domain_not_allowed');
+    }
+
+    /** The link reached the address, so only the checks that need no network run again. */
+    const rejection = await screenEmailDomain(email, policy.registration);
+    if (rejection) {
+      logger.warn(`[emailChange] ${rejection} address refused [User ID: ${userId}] [IP: ${ip}]`);
+      return result(403, rejectedAddress(rejection), 'email_domain_not_allowed');
     }
 
     const existingUser = await deps.findUserByEmail(email, tenantId);

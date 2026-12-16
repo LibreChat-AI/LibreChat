@@ -1,5 +1,7 @@
 import type { AppConfig, BalanceConfig, NewUserData, UserRecord } from '@librechat/data-schemas';
 import type { ZodIssue } from 'zod';
+import type { EmailRejection, EmailScreeningConfig } from './emailValidation';
+import { EMAIL_REJECTION_MESSAGES } from './emailValidation';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { withBootstrapRole } from './bootstrap';
 
@@ -19,6 +21,16 @@ type Dependencies = {
   getPreAuthConfig: () => Promise<AppConfig>;
   getRoleConfig: (role: string) => Promise<AppConfig>;
   isAllowedDomain: (email: string, domains?: string[] | null) => boolean;
+  /** Every registration email check, including the mail server lookup. */
+  screenEmail: (
+    email: string,
+    config?: EmailScreeningConfig | null,
+  ) => Promise<EmailRejection | null>;
+  /** The registration email checks that need no network. */
+  screenEmailDomain: (
+    email: string,
+    config?: EmailScreeningConfig | null,
+  ) => Promise<EmailRejection | null>;
   find: (email: string) => Promise<Pick<UserRecord, '_id'> | null>;
   count: () => Promise<number>;
   lock: Parameters<typeof withBootstrapRole>[0]['lock'];
@@ -41,6 +53,9 @@ type Dependencies = {
 export function createLocalRegistration(
   deps: Dependencies,
 ): (input: unknown, additional?: Partial<NewUserData> | null) => Promise<Result> {
+  const rejectionMessage = (rejection: EmailRejection): string =>
+    rejection === 'blocked' ? deps.domainMessage : EMAIL_REJECTION_MESSAGES[rejection];
+
   return async (input, additional = {}) => {
     const parsed = deps.validate(input);
     if (!parsed.success) {
@@ -62,6 +77,12 @@ export function createLocalRegistration(
         deps.logger.error('[registerUser] [Registration not allowed]');
         return { status: 403, message: deps.domainMessage };
       }
+      // The mail server lookup runs here, outside the bootstrap lock below.
+      const rejection = await deps.screenEmail(email, base?.registration);
+      if (rejection) {
+        deps.logger.error(`[registerUser] [Registration not allowed: ${rejection} email]`);
+        return { status: 403, message: rejectionMessage(rejection) };
+      }
 
       // Only unscoped local registration can provision the deployment's initial administrator.
       const [existing, count] = await Promise.all([deps.find(email), tenant ? null : deps.count()]);
@@ -81,6 +102,13 @@ export function createLocalRegistration(
               `[registerUser] [Registration not allowed for a new ${role} account]`,
             );
             return { ok: false, result: { status: 403, message: deps.domainMessage } };
+          }
+          const roleRejection = await deps.screenEmailDomain(email, config?.registration);
+          if (roleRejection) {
+            deps.logger.error(
+              `[registerUser] [Registration not allowed for a new ${role} account: ${roleRejection} email]`,
+            );
+            return { ok: false, result: { status: 403, message: rejectionMessage(roleRejection) } };
           }
           if (existing) {
             deps.logger.info(`[registerUser] Email in use [User ID: ${existing._id}]`);

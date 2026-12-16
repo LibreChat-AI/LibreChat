@@ -573,6 +573,7 @@ const requestEmailChangeController = async (req, res) => {
       userId,
       tenantId: req.user?.tenantId,
       allowedDomains: req.config?.registration?.allowedDomains,
+      registration: req.config?.registration,
       settings: resolveEmailChangeSettings(req.config?.emailChange),
       emailEnabled: checkEmailConfig(),
       ip: req.ip,

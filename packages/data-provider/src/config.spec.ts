@@ -4174,6 +4174,48 @@ describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
       expect(prefixes.filter((prefix) => baseOnly.has(prefix))).toEqual([]);
     }
   });
+
+  it('keeps the registration disposable list file a librechat.yaml-only path', () => {
+    const listFile = 'registration.emailValidation.disposable.listFile';
+    expect(BASE_ONLY_CONFIG_PATHS).toContain(listFile);
+    expect(hasSchemaPath(listFile)).toBe(true);
+  });
+});
+
+describe('registration email validation', () => {
+  const parse = (registration: unknown) =>
+    configSchema.safeParse({ version: '1.3.19', registration });
+
+  it('accepts the blocklist and every email check', () => {
+    const result = parse({
+      blockedDomains: ['example.com', '*.tempmail.com'],
+      emailValidation: {
+        checkMX: true,
+        checkDisposable: true,
+        disposable: { listFile: './disposable-domains.txt', allowed: ['example.org'] },
+      },
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data?.registration.emailValidation?.disposable?.listFile).toBe(
+      './disposable-domains.txt',
+    );
+  });
+
+  it('leaves both unset when the config does not name them', () => {
+    const { registration } = configSchema.parse({ version: '1.3.19', registration: {} });
+    expect(registration.blockedDomains).toBeUndefined();
+    expect(registration.emailValidation).toBeUndefined();
+  });
+
+  it.each([
+    ['a misspelled check', { checkDisposible: true }],
+    ['an unknown check', { checkTypo: true }],
+    ['an unknown list setting', { disposable: { extraBlocked: ['x.com'] } }],
+    ['an empty list file path', { disposable: { listFile: '' } }],
+  ])('refuses %s instead of silently ignoring it', (_label, emailValidation) => {
+    expect(parse({ emailValidation }).success).toBe(false);
+  });
 });
 
 describe('idle polling configuration', () => {

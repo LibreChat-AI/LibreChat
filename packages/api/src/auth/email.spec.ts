@@ -1,3 +1,12 @@
+jest.mock('node:dns/promises', () => ({
+  ...jest.requireActual('node:dns/promises'),
+  Resolver: jest.fn(),
+}));
+
+import os from 'node:os';
+import path from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { Resolver } from 'node:dns/promises';
 import { hashToken } from '@librechat/data-schemas';
 import type { TokenQuery } from '@librechat/data-schemas';
 import {
@@ -7,6 +16,7 @@ import {
   type EmailChangeDeps,
   type EmailChangeToken,
   type EmailChangeUser,
+  type RequestEmailChangeInput,
 } from './email';
 
 const user: EmailChangeUser = {
@@ -41,6 +51,18 @@ function createDeps(overrides: Partial<EmailChangeDeps> = {}) {
 }
 
 const DEFAULT_SETTINGS = { enabled: true, tokenTTLSeconds: 900 };
+
+const MockedResolver = Resolver as unknown as jest.Mock;
+
+/** A resolver whose MX query fails with `code`, the way `node:dns` reports it. */
+function failingResolver(code: string) {
+  return {
+    resolveMx: jest.fn().mockRejectedValue(Object.assign(new Error(code), { code })),
+    resolve4: jest.fn(),
+    resolve6: jest.fn(),
+    cancel: jest.fn(),
+  };
+}
 
 describe('emailChangeSubmissionKey', () => {
   it('isolates confirmation attempts by address and by account', () => {
@@ -499,6 +521,144 @@ describe('email change service', () => {
       const winningEmail = responses[0].status === 200 ? 'first@example.com' : 'second@example.com';
       expect(storedToken).toEqual({ email: winningEmail, token: expect.any(String) });
     });
+
+    describe('registration email checks on the new address', () => {
+      let listDir: string;
+      let listFile: string;
+
+      beforeAll(() => {
+        listDir = mkdtempSync(path.join(os.tmpdir(), 'email-change-'));
+        listFile = path.join(listDir, 'disposable.txt');
+        writeFileSync(listFile, 'tempmail.com\n');
+      });
+
+      afterAll(() => {
+        rmSync(listDir, { recursive: true, force: true });
+      });
+
+      beforeEach(() => {
+        MockedResolver.mockReset();
+      });
+
+      const request = (
+        service: ReturnType<typeof createDeps>['service'],
+        newEmail: string,
+        registration: RequestEmailChangeInput['registration'],
+        currentPassword = 'correct-password',
+      ) =>
+        service.requestEmailChange({
+          body: { currentPassword, newEmail },
+          userId: '507f1f77bcf86cd799439011',
+          tenantId: 'tenant-1',
+          registration,
+          settings: DEFAULT_SETTINGS,
+          emailEnabled: true,
+          ip: '203.0.113.8',
+        });
+
+      it('refuses a blocked address without issuing a link', async () => {
+        const { deps, service } = createDeps();
+
+        const response = await request(service, 'new@blocked.example', {
+          blockedDomains: ['blocked.example'],
+        });
+
+        expect(response).toEqual({
+          status: 403,
+          message: 'Email domain is not allowed',
+          code: 'email_domain_not_allowed',
+        });
+        expect(deps.findUserByEmail).not.toHaveBeenCalled();
+        expect(deps.replaceTokenIfCurrent).not.toHaveBeenCalled();
+        /** Only the attempt notice to the old address goes out. */
+        expect(deps.sendEmail).toHaveBeenCalledTimes(1);
+      });
+
+      it('refuses a disposable address with its own message', async () => {
+        const { deps, service } = createDeps();
+
+        const response = await request(service, 'new@x.tempmail.com', {
+          emailValidation: { checkDisposable: true, disposable: { listFile } },
+        });
+
+        expect(response).toMatchObject({
+          status: 403,
+          code: 'email_domain_not_allowed',
+          message: expect.stringMatching(/permanent email address/i),
+        });
+        expect(deps.replaceTokenIfCurrent).not.toHaveBeenCalled();
+      });
+
+      it('refuses an address whose domain does not exist when checkMX is on', async () => {
+        MockedResolver.mockImplementation(() => failingResolver('ENOTFOUND'));
+        const { deps, service } = createDeps();
+
+        const response = await request(service, 'new@nope.example', {
+          emailValidation: { checkMX: true },
+        });
+
+        expect(response).toMatchObject({
+          status: 403,
+          code: 'email_domain_not_allowed',
+          message: expect.stringMatching(/cannot receive email/i),
+        });
+        expect(deps.replaceTokenIfCurrent).not.toHaveBeenCalled();
+      });
+
+      it('allows the address when the mail server lookup fails', async () => {
+        MockedResolver.mockImplementation(() => failingResolver('ESERVFAIL'));
+        const { service } = createDeps();
+
+        const response = await request(service, 'new@example.com', {
+          emailValidation: { checkMX: true },
+        });
+
+        expect(response.status).toBe(200);
+      });
+
+      it('checks the password before screening, so a wrong one reveals nothing', async () => {
+        const { deps, service } = createDeps({
+          verifyPassword: jest.fn().mockResolvedValue(false),
+        });
+
+        const response = await request(
+          service,
+          'new@blocked.example',
+          { blockedDomains: ['blocked.example'], emailValidation: { checkMX: true } },
+          'wrong-password',
+        );
+
+        expect(response).toMatchObject({ status: 403, code: 'current_password_invalid' });
+        expect(MockedResolver).not.toHaveBeenCalled();
+        expect(deps.findUserByEmail).not.toHaveBeenCalled();
+      });
+
+      it('refuses a blocked address that is also in use without disclosing the conflict', async () => {
+        const { service } = createDeps({
+          findUserByEmail: jest.fn().mockResolvedValue({
+            ...user,
+            _id: '507f1f77bcf86cd799439012',
+            email: 'taken@blocked.example',
+          }),
+        });
+
+        const response = await request(service, 'taken@blocked.example', {
+          blockedDomains: ['blocked.example'],
+        });
+
+        expect(response).toMatchObject({ status: 403, code: 'email_domain_not_allowed' });
+      });
+
+      it('changes nothing when no check is configured', async () => {
+        const { deps, service } = createDeps();
+
+        const response = await request(service, 'new@tempmail.com', {});
+
+        expect(response.status).toBe(200);
+        expect(deps.replaceTokenIfCurrent).toHaveBeenCalled();
+        expect(MockedResolver).not.toHaveBeenCalled();
+      });
+    });
   });
 
   describe('confirmEmailChange', () => {
@@ -942,6 +1102,52 @@ describe('email change service', () => {
 
       expect(response).toMatchObject({ status: 403, code: 'email_domain_not_allowed' });
       expect(deps.updateUser).not.toHaveBeenCalled();
+    });
+
+    it('rejects confirmation when the pending address is now blocked', async () => {
+      const { deps, service } = createDeps({
+        findToken: jest.fn().mockResolvedValue(await pendingToken()),
+        resolvePolicy: jest.fn().mockResolvedValue({
+          settings: { enabled: true, tokenTTLSeconds: 900 },
+          allowedDomains: null,
+          registration: { blockedDomains: ['example.com'] },
+        }),
+      });
+
+      const response = await service.confirmEmailChange({
+        body: {
+          email: 'new@example.com',
+          token: 'raw-token',
+          userId: '507f1f77bcf86cd799439011',
+        },
+      });
+
+      expect(response).toMatchObject({ status: 403, code: 'email_domain_not_allowed' });
+      expect(deps.updateUser).not.toHaveBeenCalled();
+    });
+
+    it('does not look up DNS on confirmation, since the link already reached the address', async () => {
+      MockedResolver.mockReset();
+      const { deps, service } = createDeps({
+        findToken: jest.fn().mockResolvedValue(await pendingToken()),
+        resolvePolicy: jest.fn().mockResolvedValue({
+          settings: { enabled: true, tokenTTLSeconds: 900 },
+          allowedDomains: null,
+          registration: { emailValidation: { checkMX: true } },
+        }),
+      });
+
+      const response = await service.confirmEmailChange({
+        body: {
+          email: 'new@example.com',
+          token: 'raw-token',
+          userId: '507f1f77bcf86cd799439011',
+        },
+      });
+
+      expect(response).toEqual({ status: 200, message: 'Email address changed successfully' });
+      expect(MockedResolver).not.toHaveBeenCalled();
+      expect(deps.updateUser).toHaveBeenCalledTimes(1);
     });
 
     it('rejects confirmation when the account moved to a federated provider', async () => {

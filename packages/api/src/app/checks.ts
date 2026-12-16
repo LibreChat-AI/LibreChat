@@ -18,6 +18,7 @@ import {
   getCredentialRuntimeState,
   getLegacyCredentialNames,
 } from '~/credentials';
+import { checkEmailValidationConfig } from '~/auth/emailValidation';
 import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
 import { isEnabled, checkEmailConfig } from '~/utils';
 import { configureHashPool } from '~/auth/hashing';
@@ -375,6 +376,7 @@ export async function performStartupChecks(appConfig?: AppConfig): Promise<void>
     handleRateLimits(appConfig.config.rateLimits);
   }
   configureHashPool(appConfig?.config?.passwordHashing);
+  await checkEmailValidationConfig(appConfig?.registration);
   await checkHealth();
 }
 

@@ -11,6 +11,7 @@ import type {
 } from './provision';
 import { resolvePreAuthAppConfig, resolveAppConfigForUser } from '~/app/resolve';
 import { EMAIL_DOMAIN_NOT_ALLOWED, isEmailDomainAllowed } from './domain';
+import { screenEmailDomain } from './emailValidation';
 import { createUserOnce } from './provision';
 
 export type SocialUserLookup = {
@@ -173,6 +174,12 @@ export async function authenticateSocialUser(
   }
   if (!isSocialRegistrationEmailAllowed(lookup)) {
     throw socialLoginError();
+  }
+  // Only a new account is screened, so a list change never locks out an existing user.
+  const rejection = await screenEmailDomain(email, base?.registration);
+  if (rejection) {
+    logger.warn(`[${provider}Login] New account refused: ${rejection} email domain`);
+    throw socialLoginError(EMAIL_DOMAIN_NOT_ALLOWED);
   }
   return createSocialUser({
     email,

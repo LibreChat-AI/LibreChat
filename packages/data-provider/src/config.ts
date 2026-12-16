@@ -158,7 +158,8 @@ export const BASE_PRINCIPAL_CONFIG_SECTIONS = ['langfuse'] as const;
  * replica looks for a shared answer. Vertex AI always authenticates with the deployment's service
  * account: its key file (a path, inline JSON or a URL the server fetches) and its region, which
  * is part of the API host, stay librechat.yaml's. The admin catalog's model-list lifetime is one
- * value for the whole deployment, which `GET /api/admin/config/meta` reports. */
+ * value for the whole deployment, which `GET /api/admin/config/meta` reports. The registration
+ * disposable-domain list is a file the server reads. */
 export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.agents.sdkRuntimes',
   'endpoints.agents.pullRequests.provider',
@@ -168,6 +169,7 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.anthropic.vertex.serviceKeyFile',
   'endpoints.anthropic.vertex.region',
   'endpoints.catalogModelsTtlMs',
+  'registration.emailValidation.disposable.listFile',
 ] as const;
 /** Fields the server derives from another librechat.yaml field, which no config document writes:
  * the merge leaves a document's value or tombstone there out and derives them itself, and writes
@@ -2115,6 +2117,27 @@ export const registrationBootstrapSchema = z.object({
 });
 
 export type RegistrationBootstrap = z.input<typeof registrationBootstrapSchema>;
+
+/** Opt-in screening of new local and social accounts and of email changes. Every check is off
+ * unless set to `true`. */
+export const registrationEmailValidationSchema = z
+  .object({
+    /** Refuse domains with no mail server (MX, or A/AAAA as the implicit MX). Needs outbound DNS;
+     * a lookup that times out or errors is allowed. Local sign-up and email change only. */
+    checkMX: z.boolean().optional(),
+    /** Refuse domains, and their subdomains, listed in `disposable.listFile`. */
+    checkDisposable: z.boolean().optional(),
+    disposable: z
+      .object({
+        /** Newline-delimited domains with `#` comments. librechat.yaml only; read once per process. */
+        listFile: z.string().min(1).optional(),
+        /** Domains, and their subdomains, the list never refuses. Does not override `blockedDomains`. */
+        allowed: z.array(z.string()).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
 
 export const spreadsheetParsingSchema = z
   .object({
@@ -6434,6 +6457,9 @@ export const configSchema = z.object({
       socialLogins: z.array(z.string()).optional(),
       bootstrap: registrationBootstrapSchema.optional(),
       allowedDomains: z.array(z.string()).optional(),
+      /** Domains and their subdomains refused for new accounts and email changes; existing accounts still sign in. */
+      blockedDomains: z.array(z.string()).optional(),
+      emailValidation: registrationEmailValidationSchema.optional(),
       /** Milliseconds a started social login may take to reach its callback; defaults to `DEFAULT_OAUTH_STATE_TTL_MS`. */
       oauthStateTtlMs: z.number().int().min(60_000).max(3_600_000).optional(),
       /** Per-process pending SAML requests when Redis is disabled. */

@@ -208,6 +208,7 @@ export function createEmailChangeDeps(runtime: EmailChangeRuntime): EmailChangeD
       return {
         settings: resolveEmailChangeSettings(appConfig?.emailChange),
         allowedDomains: appConfig?.registration?.allowedDomains,
+        registration: appConfig?.registration,
       };
     },
     sendEmail: runtime.sendEmail,

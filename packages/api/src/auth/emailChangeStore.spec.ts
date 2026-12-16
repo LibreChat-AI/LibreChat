@@ -216,6 +216,18 @@ describe('createEmailChangeDeps', () => {
       );
     });
 
+    it("carries that scope's registration email checks for the pending address", async () => {
+      const registration = {
+        allowedDomains: ['allowed.example.com'],
+        blockedDomains: ['blocked.example.com'],
+        emailValidation: { checkMX: true },
+      };
+      const getAppConfig = jest.fn().mockResolvedValue({ config: {}, registration } as AppConfig);
+      const deps = createEmailChangeDeps(createRuntime({ getAppConfig }));
+
+      await expect(deps.resolvePolicy(owner)).resolves.toMatchObject({ registration });
+    });
+
     it('answers with the setting that scope resolves, not the deployment default', async () => {
       /** A link issued while the tenant allowed changes must not confirm after it stopped. */
       const getAppConfig = jest
