@@ -163,7 +163,7 @@ const MESSAGES: Readonly<
   old_text_too_large: 'Use shorter old_text values, or send the whole file with files.',
   edits_failed: 'Read the file again and correct every edit listed here.',
   syntax_error: 'The checker did not recognise this syntax. Correct it and send the change again.',
-  busy: 'Too many checks are running. Try again shortly.',
+  busy: 'The server is too busy to check this now. Send the same change again shortly.',
   check_failed:
     'Checking took too long or needed too much memory. Send less content, or split large files.',
   content_too_large: 'Split the change over several updates, or use edits instead of whole files.',

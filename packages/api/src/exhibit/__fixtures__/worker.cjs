@@ -10,3 +10,4 @@ process.on('message', ({ files: [{ path }] }) => {
   const unchecked = path === 'env' ? Object.keys(process.env) : [];
   process.send({ ok: true, files: [], unchecked });
 });
+process.send('ready');

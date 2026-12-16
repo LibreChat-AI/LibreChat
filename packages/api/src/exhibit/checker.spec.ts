@@ -4,6 +4,8 @@ import type { DraftJob } from './draft';
 import { createDraftChecker, draftWorkerPath } from './checker';
 
 const fixture = path.join(__dirname, '__fixtures__', 'worker.cjs');
+/** The same, on a server so busy that a process needs three seconds to start. */
+const slowFixture = path.join(__dirname, '__fixtures__', 'slow-worker.cjs');
 
 const job = (extra: Partial<DraftJob>): DraftJob => ({
   files: [],
@@ -17,7 +19,7 @@ const passed = { ok: true, files: [], unchecked: [] };
 const refused = (code: string): object => ({ ok: false, error: { code } });
 
 /** Longer than a test may take, so that only what the test is about can end a call. */
-const patient = { timeoutMs: 60_000 };
+const patient = { timeoutMs: 60_000, startMs: 60_000 };
 
 describe('createDraftChecker', () => {
   let checker: DraftChecker;
@@ -27,6 +29,17 @@ describe('createDraftChecker', () => {
     checker = createDraftChecker(fixture, { timeoutMs: 4000 });
     await expect(checker.run(file('loop'))).resolves.toEqual(refused('check_failed'));
     await expect(checker.run(file('go'))).resolves.toEqual(passed);
+  });
+
+  it('does not count the start of a process against the content', async () => {
+    checker = createDraftChecker(slowFixture, { timeoutMs: 2000 });
+    await expect(checker.run(file('go'))).resolves.toEqual(passed);
+  });
+
+  it('answers busy when a process does not start in time', async () => {
+    checker = createDraftChecker(slowFixture, { ...patient, startMs: 500, maxConcurrent: 1 });
+    await expect(checker.run(file('go'))).resolves.toEqual(refused('busy'));
+    await expect(checker.run(file('go'))).resolves.toEqual(refused('busy'));
   });
 
   it('answers busy at the limit and frees the place afterwards', async () => {

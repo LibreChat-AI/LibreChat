@@ -23,6 +23,9 @@ export type DraftResult =
   /** `files` holds only what has to be written: edits that change nothing are left out. */
   { ok: true; files: DraftFile[]; unchecked: UncheckedFile[] } | { ok: false; error: DraftError };
 
+/** What the process of a check sends: once that it has started, then a result for each job. */
+export type DraftAnswer = 'ready' | DraftResult;
+
 /** Applies the edits, then checks every file the call would write. Pure. */
 export function prepareDraft({ files, edits, ...input }: DraftJob): DraftResult {
   const edited = applyEdits({ ...input, edits });

@@ -1,13 +1,15 @@
 import path from 'node:path';
 import type { ChildProcess } from 'node:child_process';
-import type { DraftJob, DraftResult } from './draft';
+import type { DraftAnswer, DraftResult, DraftJob } from './draft';
 import { endWorker, forkWorker } from '~/utils/fork';
 
 const IDLE_MS = 30_000;
 
 export interface CheckerOptions {
-  /** Time one call may take, the start of a process included. */
+  /** Time the check of one text may take. */
   timeoutMs?: number;
+  /** Time a process may take to start, which says nothing about the text. */
+  startMs?: number;
   /** Calls running at once for this server. There is no queue: more are answered `busy`. */
   maxConcurrent?: number;
   /** Memory one call may use for the text and everything made from it. */
@@ -15,6 +17,7 @@ export interface CheckerOptions {
 }
 
 /**
+ * `busy`: the server has no room for the check right now, or could not start a process in time.
  * `check_failed`: the content needed more time or memory than a call may use. Which of the two
  * ends a call first depends on the machine, so the same content must not get two answers.
  */
@@ -30,6 +33,8 @@ export interface DraftChecker {
 interface Slot {
   worker: ChildProcess;
   active: boolean;
+  /** Whether the process has started and takes texts. */
+  ready: boolean;
   idleTimer?: NodeJS.Timeout;
 }
 
@@ -48,7 +53,7 @@ const isOutOfMemory = (code: number | null, signal: NodeJS.Signals | null): bool
  */
 export function createDraftChecker(
   workerPath: string,
-  { timeoutMs = 2000, maxConcurrent = 4, heapMb = 128 }: CheckerOptions = {},
+  { timeoutMs = 2000, startMs = 15_000, maxConcurrent = 4, heapMb = 128 }: CheckerOptions = {},
 ): DraftChecker {
   const slots = new Set<Slot>();
   let active = 0;
@@ -71,7 +76,7 @@ export function createDraftChecker(
       }
     }
     const worker = forkWorker(workerPath, heapMb);
-    const slot: Slot = { worker, active: true };
+    const slot: Slot = { worker, active: true, ready: false };
     slots.add(slot);
     worker.on('exit', () => {
       clearTimeout(slot.idleTimer);
@@ -109,7 +114,20 @@ export function createDraftChecker(
         settle(false, () => resolve({ ok: false, error: { code } }));
       const crash = (): void =>
         settle(false, () => reject(new Error('The artifact check stopped unexpectedly')));
-      const onMessage = (result: DraftResult): void => settle(true, () => resolve(result));
+      const limit = (): NodeJS.Timeout =>
+        slot.ready
+          ? setTimeout(() => fail('check_failed'), timeoutMs)
+          : setTimeout(() => fail('busy'), startMs);
+      const onMessage = (message: DraftAnswer): void => {
+        if (message !== 'ready') {
+          settle(true, () => resolve(message));
+          return;
+        }
+        /** Sent before the process reads the text, so the text gets its full time and no more. */
+        slot.ready = true;
+        clearTimeout(timer);
+        timer = limit();
+      };
       /** A process that died while the text was being sent reports the broken pipe first. */
       const onError = (): void => {
         if (worker.pid === undefined) {
@@ -120,8 +138,8 @@ export function createDraftChecker(
         isOutOfMemory(code, signal) ? fail('check_failed') : crash();
       const onAbort = (): void =>
         settle(false, () => reject(new DOMException('Artifact check cancelled', 'AbortError')));
-      const timer = setTimeout(() => fail('check_failed'), timeoutMs);
-      worker.once('message', onMessage);
+      let timer = limit();
+      worker.on('message', onMessage);
       worker.on('error', onError);
       worker.once('exit', onExit);
       signal?.addEventListener('abort', onAbort, { once: true });
