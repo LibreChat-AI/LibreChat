@@ -47,7 +47,7 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
     /** Set while a write that may revoke the PUBLIC grant is under way; see `lowerListingVisibility`. */
     visibilityFencedAt: { type: Date },
     visibilityFenceId: { type: String },
-    visibilityFenceMs: { type: Number },
+    visibilityFenceUntil: { type: Date },
     latestVersionId: { type: Schema.Types.ObjectId, ref: 'ListingVersion' },
     latestVersion: { type: Number, min: 1 },
     landingFence: { type: [Schema.Types.ObjectId], default: undefined },
@@ -163,6 +163,11 @@ tenantIndex(
   listingSchema,
   { tenantId: 1, installsRaisedAt: 1 },
   { partialFilterExpression: { installsRaisedAt: { $exists: true } } },
+);
+tenantIndex(
+  listingSchema,
+  { tenantId: 1, visibilityFencedAt: 1 },
+  { partialFilterExpression: { visibilityFencedAt: { $exists: true } } },
 );
 /** Only listings with a recount owed carry the field, so the sweep's index stays small. */
 tenantIndex(

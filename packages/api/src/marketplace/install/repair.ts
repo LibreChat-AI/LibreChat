@@ -47,6 +47,7 @@ export interface InstallRepairDeps {
   /** Listings whose install count is recounted per sweep. */
   recountBatch?: number;
   recountAttempts?: number;
+  visibilitySyncAttempts?: number;
   /** How long the repair holds a row's install lock; `marketplace.install.lockMs`. */
   lockMs?: number;
 }
@@ -314,6 +315,11 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     ).catch((error) =>
       logger.warn('[marketplace] install recount failed', getSafeErrorMetadata(error)),
     );
+    await runAsSystem(() =>
+      deps.db.repairListingVisibility(recountBatch, deps.visibilitySyncAttempts),
+    ).catch((error) =>
+      logger.warn('[marketplace] listing visibility repair failed', getSafeErrorMetadata(error)),
+    );
     const exhausted = await runAsSystem(() =>
       deps.db.listExhaustedInstalls({
         before: new Date(Date.now() - staleMs),
@@ -416,6 +422,7 @@ export function startInstallRepair(
     exhaustedBatch,
     recountBatch,
     recountAttempts: marketplace.installRepair.recountAttempts,
+    visibilitySyncAttempts: marketplace.visibilitySyncAttempts,
     lockMs: marketplace.install.lockMs,
     ...deps,
   });

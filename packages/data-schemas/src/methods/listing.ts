@@ -13,6 +13,7 @@ import type {
   IListingVersionDocument,
   IListingDocument,
 } from '~/types';
+import { tenantStorage } from '~/config/tenantContext';
 import { listingSearchTokens } from '~/utils/search';
 import logger from '~/config/winston';
 
@@ -172,6 +173,7 @@ export interface ListingMethods {
     attempts?: number,
     fence?: string,
   ) => Promise<ListingVisibility | null>;
+  repairListingVisibility: (limit: number, attempts?: number) => Promise<void>;
   lowerListingVisibility: (id: Id, options?: VisibilityFence) => Promise<string | undefined>;
   getListing: (id: Id, options?: ReadOptions) => Promise<ListingRow | null>;
   getListingBySource: (source: { type: ResourceType; id: Id }) => Promise<ListingRow | null>;
@@ -286,13 +288,13 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         visibilityRev: 1,
         visibilityFencedAt: 1,
         visibilityFenceId: 1,
-        visibilityFenceMs: 1,
+        visibilityFenceUntil: 1,
       })
         .read('primary')
         .lean<
           Pick<
             IListing,
-            'visibilityRev' | 'visibilityFencedAt' | 'visibilityFenceId' | 'visibilityFenceMs'
+            'visibilityRev' | 'visibilityFencedAt' | 'visibilityFenceId' | 'visibilityFenceUntil'
           >
         >();
       if (!current) {
@@ -307,8 +309,9 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         (fence == null || fence !== current.visibilityFenceId)
       ) {
         fenced =
-          Date.now() - current.visibilityFencedAt.getTime() <
-            (current.visibilityFenceMs ?? VISIBILITY_FENCE_MS) ||
+          Date.now() <
+            (current.visibilityFenceUntil?.getTime() ??
+              current.visibilityFencedAt.getTime() + VISIBILITY_FENCE_MS) ||
           (current.visibilityFenceId != null &&
             (await mongoose.models.ResourceLock.exists({
               key: `acl:${ResourceType.LISTING}:${listingId.toString()}`,
@@ -334,7 +337,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         {
           $set: { visibility, visibilityRev: rev + 1 },
           ...((!fenced || derived !== 'tenant') && {
-            $unset: { visibilityFencedAt: 1, visibilityFenceId: 1, visibilityFenceMs: 1 },
+            $unset: { visibilityFencedAt: 1, visibilityFenceId: 1, visibilityFenceUntil: 1 },
           }),
         },
       );
@@ -343,6 +346,40 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       }
     }
     throw new Error('Listing visibility kept changing while it was recomputed');
+  }
+
+  /** System sweep for revocations interrupted before settlement. Recheck the lease and ACL inside each tenant. */
+  async function repairListingVisibility(limit: number, attempts?: number): Promise<void> {
+    const now = Date.now();
+    const Listing = mongoose.models.Listing as Model<IListing>;
+    const expired = await Listing.find(
+      {
+        visibilityFencedAt: { $exists: true },
+        $or: [
+          { visibilityFenceUntil: { $lte: new Date(now) } },
+          {
+            visibilityFenceUntil: null,
+            visibilityFencedAt: { $lte: new Date(now - VISIBILITY_FENCE_MS) },
+          },
+        ],
+      },
+      { tenantId: 1 },
+    )
+      .sort({ visibilityFencedAt: 1 })
+      .limit(limit)
+      .read('primary')
+      .lean<Array<Pick<IListing, 'tenantId'> & { _id: Types.ObjectId }>>();
+    let failure: unknown;
+    for (const { _id, tenantId } of expired) {
+      try {
+        await tenantStorage.run({ tenantId }, () => syncListingVisibility(_id, attempts));
+      } catch (error) {
+        failure ??= error;
+      }
+    }
+    if (failure) {
+      throw failure;
+    }
   }
 
   /**
@@ -369,7 +406,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         $set: {
           visibilityFencedAt: new Date(),
           visibilityFenceId: fence,
-          visibilityFenceMs: options?.durationMs ?? VISIBILITY_FENCE_MS,
+          visibilityFenceUntil: new Date(Date.now() + (options?.durationMs ?? VISIBILITY_FENCE_MS)),
         },
       },
     );
@@ -1119,6 +1156,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
   return {
     getListingById,
     syncListingVisibility,
+    repairListingVisibility,
     lowerListingVisibility,
     getListing,
     getListingBySource,

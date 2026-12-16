@@ -656,6 +656,15 @@ describe('marketplace install', () => {
         capabilities: ['executableFiles'],
       }),
     ]);
+    await mongoose.models.Listing.updateOne({ _id: skill }, { state: 'unlisted' });
+    const hidden = await request(app()).get(`/api/marketplace/listings/${id}/install`).expect(200);
+    expect(hidden.body.requirements[0]).toMatchObject({
+      state: 'installed',
+      kind: 'skill',
+      activates: true,
+      capabilities: ['executableFiles'],
+    });
+    expect(hidden.body.requirements[0].name).toBeUndefined();
   });
 
   it('does not count overrides of deleted skills toward the skill-state limit', async () => {

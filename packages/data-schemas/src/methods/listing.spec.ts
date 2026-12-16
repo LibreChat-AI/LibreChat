@@ -6,9 +6,9 @@ import {
   createListingBlobModel,
   createListingVersionModel,
 } from '~/models/listing';
+import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createResourceLockModel } from '~/models/resourceLock';
 import { createAclEntryModel } from '~/models/aclEntry';
-import { tenantStorage } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
 import { createListingMethods } from './listing';
 
@@ -167,7 +167,8 @@ describe('syncListingVisibility', () => {
         clock.mockReturnValue(now + 150_000);
         expect(await listings.syncListingVisibility(id)).toBe('shared');
         await lock.deleteOne();
-        expect(await listings.syncListingVisibility(id)).toBe('tenant');
+        await runAsSystem(() => listings.repairListingVisibility(10));
+        expect((await Listing.findById(id).lean())?.visibility).toBe('tenant');
       } finally {
         clock.mockRestore();
       }

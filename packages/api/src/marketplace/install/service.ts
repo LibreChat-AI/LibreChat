@@ -557,14 +557,13 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           db.getInstallableListing(id, viewer, { metadata: true }),
           db.getInstallStatus(caller.user.id, id, { dependency: true }),
         ]);
+        const installer = status.install && deps.installers.forResource(status.install.targetType);
         const seen = found.ok
           ? { kind: found.value.listing.kind, name: found.value.listing.card.name }
           : {};
         let live = status.install?.state === 'active' || status.install?.state === 'needs_auth';
         if (live && status.install) {
           /** A row whose copy the user deleted is not installed. */
-          const kind = found.ok ? found.value.listing.kind : (await db.getListing(id))?.kind;
-          const installer = kind ? deps.installers.get(kind) : undefined;
           live =
             !installer ||
             (await installer.exists({
@@ -588,17 +587,15 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
           /** The same gates `install` applies, so the label matches what an install would allow. */
           state = 'installable';
         }
-        const kind = found.ok ? found.value.listing.kind : undefined;
+        const kind = found.ok ? found.value.listing.kind : installer?.kind;
         return {
           listingId: id,
           minVersion,
           state,
           ...seen,
-          ...(found.ok && {
-            capabilities:
-              (state === 'installed' ? status.capabilities : found.value.version.capabilities) ??
-              [],
-          }),
+          ...(state === 'installed'
+            ? { kind, capabilities: status.capabilities ?? [] }
+            : found.ok && { capabilities: found.value.version.capabilities ?? [] }),
           /** Installing an agent switches its dependency skills on for the user; the dialog says so. */
           ...(kind === 'skill' && state !== 'unavailable' && { activates: true }),
           ...(state === 'installable' &&

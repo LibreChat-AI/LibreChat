@@ -337,6 +337,7 @@ export function createListingInstallMethods(
           { _id: listingId },
           { kind: 1, state: 1, latestVersionId: 1, latestVersion: 1, materializedVersion: 1 },
         )
+        .read('primary')
         .lean<
           Pick<
             IListing,
@@ -355,6 +356,7 @@ export function createListingInstallMethods(
             version: 1,
             capabilities: 1,
           })
+          .read('primary')
           .lean<Pick<IListingVersion, '_id' | 'version' | 'capabilities'>>()
       : null;
     const latest =

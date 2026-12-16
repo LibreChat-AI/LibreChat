@@ -137,6 +137,7 @@ export interface RepairRow extends InstallRow {
 
 /** The database methods the install repair sweep adds to `InstallDb`, with plain string ids. */
 export interface RepairDb {
+  repairListingVisibility: (limit: number, attempts?: number) => Promise<void>;
   getListingVersion: (listingId: string, versionId: string) => Promise<InstallableVersion | null>;
   claimStaleInstall: (params: { before: Date; maxAttempts: number }) => Promise<RepairRow | null>;
   claimStaleUpdate: (params: { before: Date }) => Promise<RepairRow | null>;
