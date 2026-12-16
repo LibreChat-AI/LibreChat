@@ -1,0 +1,253 @@
+import assert from 'node:assert/strict';
+import { golden, setup } from './harness.mts';
+import { arrived, ask, ENTRIES, received, Remote, ROUTES } from './remote.mts';
+import { Gate } from './timeline.mts';
+import { text } from './json.mts';
+
+/** Chat Completions and Responses, each as one JSON answer and as a stream. */
+const harness = setup();
+const remote = new Remote(harness);
+
+for (const entry of ENTRIES) {
+  const { route, mode } = entry;
+  const name = (label: string) => `${route}-${mode}/${label}`;
+
+  golden(harness, name('plain'), async (run) => {
+    const agent = await run.agent('main', { instructions: 'Be brief.' });
+    run.script('main', { reasoning: 'A greeting.', text: ['Hello', ' there'] });
+    return { answer: await remote.run(entry, ask(route, agent, 'Hi')) };
+  });
+
+  golden(harness, name('mcp-headers'), async (run) => {
+    const agent = await run.agent('main', { tools: ['echo_mcp_bound'] });
+    run.script(
+      'main',
+      { tools: [{ name: 'echo_mcp_bound', args: { value: 'one' } }] },
+      { text: ['Done'] },
+    );
+    return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
+  });
+
+  golden(harness, name('mcp-parent-header'), async (run) => {
+    const agent = await run.agent('main', { tools: ['echo_mcp_parented', 'echo_mcp_plain'] });
+    run.script(
+      'main',
+      { tools: [{ name: 'echo_mcp_parented', args: { value: 'one' } }] },
+      { text: ['Done'] },
+    );
+    return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
+  });
+
+  golden(harness, name('mcp-sign-in'), async (run) => {
+    const agent = await run.agent('main', {
+      tools: ['echo_mcp_plain', 'sys__all__sys_mcp_locked'],
+    });
+    run.script('main', { text: ['One server is missing'] });
+    return { answer: await remote.run(entry, ask(route, agent, 'Hi')) };
+  });
+
+  golden(harness, name('parallel-tools'), async (run) => {
+    harness.mcp.together = 2;
+    const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });
+    run.script(
+      'main',
+      {
+        text: ['Looking'],
+        tools: [
+          { name: 'echo_mcp_plain', args: { value: 'one' } },
+          { name: 'echo_mcp_plain', args: { value: 'two' } },
+        ],
+      },
+      { text: ['Done'] },
+    );
+    return { answer: await remote.run(entry, ask(route, agent, 'Use the tool twice')) };
+  });
+
+  golden(harness, name('approval'), async (run) => {
+    const agent = await run.agent('main', { tools: ['guarded_mcp_plain'] });
+    run.script(
+      'main',
+      { tools: [{ name: 'guarded_mcp_plain', args: { value: 'one' } }] },
+      { text: ['It was refused'] },
+    );
+    return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
+  });
+
+  golden(harness, name('error-before-first-token'), async (run) => {
+    const agent = await run.agent('main');
+    run.script('main', { refuse: { status: 400, message: 'The provider said no' } });
+    return { answer: await remote.run(entry, ask(route, agent, 'Hi')) };
+  });
+
+  golden(harness, name('error-after-first-token'), async (run) => {
+    const agent = await run.agent('main');
+    run.script('main', { text: ['Half an ans'], cut: true });
+    return { answer: await remote.run(entry, ask(route, agent, 'Hi')) };
+  });
+
+  golden(harness, name('subagent'), async (run) => {
+    const child = await run.agent('child', { model: 'child', description: 'Looks things up' });
+    const agent = await run.agent('main', {
+      subagents: { enabled: true, allowSelf: false, agent_ids: [child] },
+    });
+    run.script('main', { text: ['Done'] });
+    return { answer: await remote.run(entry, ask(route, agent, 'Delegate')) };
+  });
+
+  golden(harness, name('subagent-graph'), async (run) => {
+    const child = await run.agent('child', { model: 'child', description: 'Looks things up' });
+    const team = {
+      type: 'team',
+      name: 'Team',
+      description: 'Looks things up',
+      agent_ids: [child],
+      edges: [],
+      entry_agent_id: child,
+      result_agent_id: child,
+    };
+    const agent = await run.agent('main', {
+      subagents: { enabled: true, graphsEnabled: true, allowSelf: false, graphs: [team] },
+    });
+    run.script(
+      'main',
+      { tools: [{ name: 'subagent', args: { description: 'Look', subagent_type: 'team' } }] },
+      { text: ['Done'] },
+    );
+    run.script('child', { text: ['Found it'] });
+    return { answer: await remote.run(entry, ask(route, agent, 'Delegate')) };
+  });
+
+  golden(harness, name('handoff'), async (run) => {
+    const child = await run.agent('child', { model: 'child', description: 'Looks things up' });
+    const agent = await run.agent('main');
+    await run.change(agent, { edges: [{ from: agent, to: child, edgeType: 'handoff' }] });
+    run.script('main', { tools: [{ name: `lc_transfer_to_${child}`, args: {} }] });
+    run.script('child', { text: ['I have it now'] });
+    return { answer: await remote.run(entry, ask(route, agent, 'Hand it over')) };
+  });
+
+  golden(harness, name('continued'), async (run) => {
+    const agent = await run.agent('main');
+    run.script('main', { text: ['Blue'] }, { text: ['You asked for a colour'] });
+    const first = await remote.post(route, ask(route, agent, 'A colour?', { store: true }));
+    const id = text(first.body, 'id');
+    const second =
+      route === 'completions'
+        ? {
+            model: agent,
+            messages: [
+              { role: 'user', content: 'A colour?' },
+              { role: 'assistant', content: 'Blue' },
+              { role: 'user', content: 'What did I ask?' },
+            ],
+          }
+        : ask(route, agent, 'What did I ask?', { store: true, previous_response_id: id });
+    return { first, second: await remote.run(entry, second) };
+  });
+}
+
+for (const route of ROUTES) {
+  golden(harness, `${route}-stream/caller-leaves`, async (run) => {
+    const agent = await run.agent('main');
+    run.script('main', { text: ['Half an ans'], hold: new Gate() });
+    const stream = await remote.open(route, ask(route, agent, 'Hi'));
+    await harness.timeline.reached('client', 'answer first event');
+    await harness.timeline.reached('provider', 'golden-main held');
+    stream.leave();
+    await stream.ended;
+    return { answer: { status: stream.status } };
+  });
+
+  golden(harness, `${route}-stream/text-while-it-is-written`, async (run) => {
+    const agent = await run.agent('main');
+    const hold = new Gate();
+    run.script('main', { text: ['Half an answer'], hold });
+    const stream = await remote.open(route, ask(route, agent, 'Hi'));
+    await harness.timeline.reached('provider', 'golden-main held');
+    /* The provider has not finished, so text that only comes with the end never arrives here. */
+    await arrived(stream, 'Half an answer');
+    hold.open();
+    await stream.ended;
+    return { answer: received(stream) };
+  });
+
+  golden(harness, `${route}-stream/started`, async (run) => {
+    const agent = await run.agent('main', { tools: ['echo_mcp_bound'] });
+    run.script('main', { text: ['Done'] });
+    const hold = new Gate();
+    harness.mcp.hold = hold;
+    const opening = remote.open(route, ask(route, agent, 'Hi'));
+    await harness.timeline.reached('mcp', 'bound initialize');
+    /* Long enough for an answer sent before the tools to arrive; none is expected. */
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const opened = harness.timeline.count('client');
+    hold.open();
+    const stream = await opening;
+    await stream.ended;
+    assert.equal(opened, 0, 'the two API routes answer only once the tools are loaded');
+    return { answeredWhileToolsLoad: opened > 0 };
+  });
+}
+
+golden(harness, 'completions-json/in-a-conversation', async (run) => {
+  const agent = await run.agent('main', { tools: ['echo_mcp_parented', 'echo_mcp_plain'] });
+  run.script(
+    'main',
+    { text: ['Blue'] },
+    { tools: [{ name: 'echo_mcp_parented', args: { value: 'one' } }] },
+    { text: ['Done'] },
+  );
+  const first = await remote.post('responses', ask('responses', agent, 'Hi', { store: true }));
+  const parent = text(first.body, 'id');
+  const stored = await harness.store.db.collection('messages').findOne({ messageId: parent });
+  return {
+    answer: await remote.post(
+      'completions',
+      ask('completions', agent, 'Use the tool', {
+        conversation_id: text(stored, 'conversationId'),
+        parent_message_id: parent,
+      }),
+    ),
+  };
+});
+
+golden(harness, 'responses-json/stored', async (run) => {
+  const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });
+  run.script(
+    'main',
+    { tools: [{ name: 'echo_mcp_plain', args: { value: 'one' } }] },
+    { text: ['Done'] },
+  );
+  const body = ask('responses', agent, 'Use the tool', { store: true });
+  const answer = await remote.post('responses', body);
+  return { answer, read: await remote.get(`/responses/${text(answer.body, 'id')}`) };
+});
+
+golden(harness, 'responses-json/function-of-the-caller', async (run) => {
+  const agent = await run.agent('main');
+  const tools = [{ type: 'function', name: 'lookup', parameters: { type: 'object' } }];
+  run.script('main', { tools: [{ name: 'lookup', args: { key: 'a' } }] }, { text: ['It is 42'] });
+  const body = ask('responses', agent, 'Look it up', { store: true, tools });
+  const asked = await remote.post('responses', body);
+  const answered = await remote.post('responses', {
+    model: agent,
+    store: true,
+    tools,
+    previous_response_id: text(asked.body, 'id'),
+    input: [
+      {
+        type: 'function_call_output',
+        call_id: text(asked.body, 'output', 0, 'call_id'),
+        output: '42',
+      },
+    ],
+  });
+  return { asked, answered };
+});
+
+golden(harness, 'responses-json/background-without-replica-set', async (run) => {
+  const agent = await run.agent('main');
+  return {
+    answer: await remote.post('responses', ask('responses', agent, 'Hi', { background: true })),
+  };
+});

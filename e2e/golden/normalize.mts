@@ -1,0 +1,206 @@
+import type { Frame } from './client.mts';
+import { at, isRecord } from './json.mts';
+
+/**
+ * The one place that decides what may differ between two runs of the same case.
+ *
+ * - An id becomes `<kind:n>`, numbered by first appearance in the case. Two places that held the
+ *   same id still hold the same name, so a lost, swapped or invented link shows.
+ * - A time, a duration or a build number becomes the name of its kind. That it is there still
+ *   shows.
+ * - What MongoDB adds to a document, and nobody reads, is dropped.
+ */
+
+/** The parent of a first message; a value with a meaning, not an id. */
+const ROOT = '00000000-0000-0000-0000-000000000000';
+
+const DROPPED = new Set(['_id', '__v', '_meiliIndex', 'contentHash']);
+
+const TIME_KEYS =
+  /^(created|updated|completed|started|ended|expires|expired|finished|received|scheduled|lastResponse|occurred|admitted|settled)(_?at)?$|(At|_at|Date)$|^(timestamp|time|date)$/i;
+const DURATION_KEYS = /(Ms|_ms|Duration|duration|elapsed|latency|Seconds)$/;
+
+const ID_KEYS =
+  /^(id|.*Id|.*_id|.*Ids|streamId|thread_id|item_id|call_id|hash|idempotencyKey|deliveryId)$/;
+
+/** Ids recognized wherever they stand, text included. */
+const PATTERNS: [kind: string, pattern: RegExp][] = [
+  ['id', /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g],
+  ['resp', /resp_[a-z0-9]{10,}/g],
+  ['agent', /agent_[A-Za-z0-9_-]{16,}/g],
+  ['completion', /chatcmpl-(?!golden)[A-Za-z0-9_-]{16,}/g],
+  ['step', /step_[A-Za-z0-9_-]{16,}/g],
+  ['item', /\b(?:msg|fc|fco|rs|reason|item)_[a-z0-9]{8,}/g],
+  ['object', /\b[0-9a-f]{24}\b/g],
+];
+
+const ISO = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/g;
+
+export class Normalizer {
+  /** Longest first, so an id that contains another is replaced whole. */
+  private names = new Map<string, string>();
+  private counts = new Map<string, number>();
+  private literals = new Map<string, string>();
+
+  /** Gives a value the case already knows a name that says what it is. */
+  name(value: string, label: string): void {
+    this.names.set(value, `<${label}>`);
+  }
+
+  /** Replaces a string that is not an id, such as the server's address. */
+  literal(value: string, label: string): void {
+    this.literals.set(value, `<${label}>`);
+  }
+
+  apply(value: unknown): unknown {
+    const plain = strip(value);
+    this.collect(plain, '');
+    return this.replace(plain, '');
+  }
+
+  private collect(value: unknown, key: string): void {
+    if (typeof value === 'string') {
+      for (const [kind, pattern] of PATTERNS) {
+        for (const [found] of value.matchAll(pattern)) this.learn(found, kind);
+      }
+      if (ID_KEYS.test(key) && /^[A-Za-z0-9_-]{20,}$/.test(value)) this.learn(value, 'id');
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) this.collect(item, key);
+      return;
+    }
+    if (isRecord(value)) {
+      for (const [name, item] of Object.entries(value)) {
+        this.collect(name, '');
+        this.collect(item, name);
+      }
+    }
+  }
+
+  private learn(value: string, kind: string): void {
+    if (value === ROOT || this.names.has(value)) return;
+    /* An id seen inside a longer one that has a name already keeps the longer name. */
+    const count = (this.counts.get(kind) ?? 0) + 1;
+    this.counts.set(kind, count);
+    this.names.set(value, `<${kind}:${count}>`);
+  }
+
+  private replace(value: unknown, key: string): unknown {
+    if (typeof value === 'string') return this.text(value, key);
+    if (typeof value === 'number') {
+      if (TIME_KEYS.test(key)) return '<time>';
+      if (DURATION_KEYS.test(key)) return '<duration>';
+      return value;
+    }
+    if (Array.isArray(value)) return value.map((item) => this.replace(item, key));
+    if (!isRecord(value)) return value;
+    return Object.fromEntries(
+      Object.entries(value).map(([name, item]) => [this.text(name, ''), this.replace(item, name)]),
+    );
+  }
+
+  private text(value: string, key: string): string {
+    if (TIME_KEYS.test(key) && value !== '') return '<time>';
+    let out = value;
+    const known = [...this.names, ...this.literals].sort(([a], [b]) => b.length - a.length);
+    for (const [from, to] of known) out = out.replaceAll(from, to);
+    return out.replace(ISO, '<time>');
+  }
+}
+
+/** Plain JSON with sorted keys, without what MongoDB adds. */
+function strip(value: unknown): unknown {
+  const json = JSON.stringify(value);
+  return json === undefined ? null : sort(JSON.parse(json));
+}
+
+function sort(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(sort);
+  if (!isRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !DROPPED.has(key))
+      .sort(([a], [b]) => (a < b ? -1 : 1))
+      .map(([key, item]) => [key, sort(item)]),
+  );
+}
+
+/**
+ * Joins text that arrived in pieces: how a model's text is split into events depends on timing,
+ * its place between the other events does not. Responses events also carry a running number,
+ * checked here and then dropped, since it counts the pieces.
+ */
+export function joinText(frames: Frame[]): Frame[] {
+  const out: Frame[] = [];
+  let expected: number | undefined;
+  for (const frame of frames) {
+    const number = at(frame.data, 'sequence_number');
+    if (typeof number === 'number') {
+      if (expected !== undefined && number !== expected)
+        throw new Error(`Event ${number} arrived where ${expected} was due`);
+      expected = number + 1;
+    }
+    const current = isRecord(frame.data)
+      ? { ...frame, data: { ...frame.data, sequence_number: undefined } }
+      : frame;
+    const previous = out.at(-1);
+    const joined = previous && merge(previous, current);
+    if (joined) out[out.length - 1] = joined;
+    else out.push(current);
+  }
+  return out;
+}
+
+function merge(a: Frame, b: Frame): Frame | undefined {
+  if (a.event !== b.event) return undefined;
+  for (const text of PIECES) {
+    const first = text.read(a.data);
+    const second = text.read(b.data);
+    if (first === undefined || second === undefined) continue;
+    const whole = text.write(a.data, first + second);
+    /* Only events that differ in nothing but their text are pieces of one text. */
+    if (JSON.stringify(text.write(b.data, first + second)) === JSON.stringify(whole))
+      return { ...a, data: whole };
+  }
+  return undefined;
+}
+
+interface Piece {
+  read: (data: unknown) => string | undefined;
+  write: (data: unknown, text: string) => unknown;
+}
+
+/** Where each protocol keeps a piece of text. */
+const PIECES: Piece[] = [
+  piece((data) => String(at(data, 'type')).endsWith('.delta'), ['delta']),
+  piece(
+    (data) => at(data, 'object') === 'chat.completion.chunk',
+    ['choices', 0, 'delta', 'content'],
+  ),
+  piece(
+    (data) => at(data, 'event') === 'on_message_delta',
+    ['data', 'delta', 'content', 0, 'text'],
+  ),
+  piece(
+    (data) => at(data, 'event') === 'on_reasoning_delta',
+    ['data', 'delta', 'content', 0, 'think'],
+  ),
+];
+
+function piece(applies: (data: unknown) => boolean, path: (string | number)[]): Piece {
+  return {
+    read: (data) => {
+      const value = applies(data) ? at(data, ...path) : undefined;
+      return typeof value === 'string' ? value : undefined;
+    },
+    write: (data, text) => put(data, path, text),
+  };
+}
+
+function put(value: unknown, [key, ...rest]: (string | number)[], text: string): unknown {
+  if (key === undefined) return text;
+  if (Array.isArray(value))
+    return value.map((item, index) => (index === key ? put(item, rest, text) : item));
+  return isRecord(value) ? { ...value, [key]: put(value[key], rest, text) } : value;
+}
