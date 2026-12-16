@@ -599,11 +599,17 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           expiresAt: new Date(Date.now() + 60_000),
         });
         const claim = await store.claim(scope, proposal.id);
-        const recorded = await store.record(scope, proposal.id, claim, {
-          status: 'copied',
-          conversationId: CONVO_ID,
-          anchor: { sourceMessageId: 'tip', messageId: THREAD_PARENT_ID },
-        });
+        const recorded = await store.record(
+          scope,
+          proposal.id,
+          claim,
+          {
+            status: 'copied',
+            conversationId: CONVO_ID,
+            anchor: { sourceMessageId: 'tip', messageId: THREAD_PARENT_ID },
+          },
+          { deadline: new Date(Date.now() + 60_000), keepUntil: new Date(Date.now() + 120_000) },
+        );
         if (!recorded) throw new Error('Could not record fixture copy');
         const binding = {
           agentId: AGENT_ID,

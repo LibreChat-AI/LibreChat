@@ -1,5 +1,9 @@
 import { createHash } from 'node:crypto';
-import { ForkOptions, isEphemeralAgentId } from 'librechat-data-provider';
+import {
+  ForkOptions,
+  isEphemeralAgentId,
+  DEFAULT_HANDOFF_RECEIPT_DAYS,
+} from 'librechat-data-provider';
 import type {
   HandoffForkFact,
   HandoffIntent,
@@ -358,7 +362,11 @@ interface Ports {
   authorize(scope: HandoffScope, intent: HandoffIntent): Promise<Options | false>;
   fork: Fork;
   logger: { error(message: string, metadata: object): void };
+  /** How long the receipt of a copied chat stays readable. */
+  receiptDays?: number;
 }
+
+const DAY_MS = 24 * 60 * 60_000;
 
 interface Handoff {
   /** Issue from an already-authorized server selection. Copy and replay require fresh authority. */
@@ -376,7 +384,13 @@ function active(intent: HandoffIntent): boolean {
 }
 
 /** Does not admit, enqueue or start a turn, including on replay. */
-export function createSessionHandoff({ store, authorize, fork, logger }: Ports): Handoff {
+export function createSessionHandoff({
+  store,
+  authorize,
+  fork,
+  logger,
+  receiptDays = DEFAULT_HANDOFF_RECEIPT_DAYS,
+}: Ports): Handoff {
   async function copy(principal: HandoffScope, id: string, input: string): Promise<Attempt> {
     const scope = { ...principal };
     try {
@@ -411,7 +425,10 @@ export function createSessionHandoff({ store, authorize, fork, logger }: Ports):
       if (
         result.status !== 'copied' ||
         result.anchor.sourceMessageId !== anchor ||
-        !(await store.record(scope, id, claim, result))
+        !(await store.record(scope, id, claim, result, {
+          deadline: intent.expiresAt,
+          keepUntil: new Date(Date.now() + receiptDays * DAY_MS),
+        }))
       ) {
         return { status: 'unconfirmed' };
       }

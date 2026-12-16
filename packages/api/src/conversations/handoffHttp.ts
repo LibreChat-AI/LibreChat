@@ -230,6 +230,7 @@ export function createHandoffHandlers(deps: Ports): Handlers {
       },
       fork: deps.fork,
       logger: deps.logger,
+      receiptDays: req.config?.config?.sessionHandoffReceiptDays,
     });
   }
   const denied = { code: 'HANDOFF_DENIED' };

@@ -48,10 +48,13 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
-async function copy(id: string) {
+const WEEK = 7 * 24 * 60 * 60_000;
+const keepUntil = new Date(Date.now() + WEEK);
+
+async function copy(id: string, deadline: Date) {
   const claim = await store.claim(scope, id);
   if (claim == null) throw new Error('Missing copy claim');
-  expect(await store.record(scope, id, claim, fact)).toBe(true);
+  expect(await store.record(scope, id, claim, fact, { deadline, keepUntil })).toBe(true);
 }
 
 it('binds only a live owner intent with a fork fact and the exact resolved turn', () =>
@@ -59,7 +62,7 @@ it('binds only a live owner intent with a fork fact and the exact resolved turn'
     const draft = intent();
     const { id } = await store.issue(scope, draft);
     await expect(store.bind(scope, id, draft.inputDigest, turn)).resolves.toBe(false);
-    await copy(id);
+    await copy(id, draft.expiresAt);
     await expect(store.bind(scope, id, 'other input', turn)).resolves.toBe(false);
     for (const candidate of [
       { ...turn, agentId: 'substitute' },
@@ -94,7 +97,7 @@ it('grants exactly one concurrent caller, and never grants again after settlemen
   tenantStorage.run(scope, async () => {
     const draft = intent();
     const { id } = await store.issue(scope, draft);
-    await copy(id);
+    await copy(id, draft.expiresAt);
     const outcome = await Promise.all([
       store.bind(scope, id, draft.inputDigest, turn),
       peer.bind(scope, id, draft.inputDigest, turn),
@@ -117,7 +120,7 @@ it('does not grant a retry when a committed binding acknowledgment is lost', () 
   tenantStorage.run(scope, async () => {
     const draft = intent();
     const { id } = await store.issue(scope, draft);
-    await copy(id);
+    await copy(id, draft.expiresAt);
     const candidate = {
       ...turn,
       approvals: ['inherited'],
@@ -138,7 +141,7 @@ it('settles only the original bound generation and does not treat a fork fact as
   tenantStorage.run(scope, async () => {
     const draft = intent();
     const { id } = await store.issue(scope, draft);
-    await copy(id);
+    await copy(id, draft.expiresAt);
     await expect(peer.settle(scope, id, turn)).resolves.toBe(false);
     await expect(store.bind(scope, id, draft.inputDigest, turn)).resolves.toBe(true);
     for (const [key, value] of Object.entries(turn)) {
@@ -157,7 +160,6 @@ it('settles only the original bound generation and does not treat a fork fact as
     expect(results.filter(Boolean)).toHaveLength(1);
   }));
 
-const WEEK = 7 * 24 * 60 * 60_000;
 const at = async <T>(time: number, run: () => Promise<T>): Promise<T> => {
   const clock = jest.spyOn(Date, 'now').mockReturnValue(time);
   try {
@@ -169,16 +171,15 @@ const at = async <T>(time: number, run: () => Promise<T>): Promise<T> => {
 const collection = () =>
   clients[0].db().collection<{ _id: string; intent: HandoffIntent }>('session_handoffs');
 
-it('keeps the receipt of a copy for a week after it stops being confirmable', () =>
+it('keeps the receipt of a copy after it stops being confirmable', () =>
   tenantStorage.run(scope, async () => {
     const draft = intent();
     const late = draft.expiresAt.getTime() + 60_000;
     const started = await store.issue(scope, draft);
     const copied = await store.issue(scope, draft);
     const proposed = await store.issue(scope, draft);
-    const before = Date.now();
-    await copy(started.id);
-    await copy(copied.id);
+    await copy(started.id, draft.expiresAt);
+    await copy(copied.id, draft.expiresAt);
     await expect(store.bind(scope, started.id, draft.inputDigest, turn)).resolves.toBe(true);
 
     await at(late, async () => {
@@ -198,28 +199,6 @@ it('keeps the receipt of a copy for a week after it stops being confirmable', ()
 
     const removal = async (id: string) =>
       (await collection().findOne({ _id: id }))?.intent.expiresAt.getTime();
-    expect(await removal(started.id)).toBeGreaterThanOrEqual(before + WEEK);
-    expect(await removal(started.id)).toBeLessThanOrEqual(Date.now() + WEEK);
+    expect(await removal(started.id)).toBe(keepUntil.getTime());
     expect(await removal(proposed.id)).toBe(draft.expiresAt.getTime());
-  }));
-
-it('confirms a proposal stored without a deadline only until it expires', () =>
-  tenantStorage.run(scope, async () => {
-    const draft = intent();
-    const ids = [await store.issue(scope, draft), await store.issue(scope, draft)];
-    const [{ id }, unclaimed] = ids;
-    await collection().updateMany(
-      { _id: { $in: ids.map((row) => row.id) } },
-      { $unset: { deadline: '' } },
-    );
-    await copy(id);
-
-    await expect(store.read(scope, id)).resolves.toEqual({ intent: draft, fact });
-    await at(draft.expiresAt.getTime(), async () => {
-      await expect(store.bind(scope, id, draft.inputDigest, turn)).resolves.toBe(false);
-      await expect(store.read(scope, id)).resolves.toEqual({ intent: draft, fact });
-      await expect(store.claim(scope, unclaimed.id)).resolves.toBeNull();
-      await expect(store.read(scope, unclaimed.id)).resolves.toBeNull();
-    });
-    await expect(store.bind(scope, id, draft.inputDigest, turn)).resolves.toBe(true);
   }));

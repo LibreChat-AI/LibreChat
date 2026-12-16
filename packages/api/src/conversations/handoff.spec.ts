@@ -171,6 +171,31 @@ it('never grants generation admission from a copy whose fact acknowledgment was 
     expect(fork).toHaveBeenCalledTimes(1);
   }));
 
+it.each([
+  { receiptDays: undefined, kept: 7 },
+  { receiptDays: 30, kept: 30 },
+])('keeps the receipt for $kept days when set to $receiptDays', ({ receiptDays, kept }) =>
+  tenantStorage.run(scope, async () => {
+    const request = draft();
+    const { id } = await fixture().service().issue(scope, request);
+    const record = jest.fn(stores[0].record);
+    const before = Date.now();
+    await createSessionHandoff({
+      store: { ...stores[0], record },
+      authorize: async () => ({}),
+      fork: async () => copied,
+      logger: { error: jest.fn() },
+      receiptDays,
+    }).copy(scope, id, request.input);
+
+    const dates = record.mock.calls[0][4];
+    expect(dates.deadline).toEqual(request.expiresAt);
+    const days = (dates.keepUntil.getTime() - before) / (24 * 60 * 60_000);
+    expect(days).toBeGreaterThanOrEqual(kept);
+    expect(days).toBeLessThan(kept + 0.01);
+  }),
+);
+
 it('refuses to replay a recorded copy once the proposal has expired', () =>
   tenantStorage.run(scope, async () => {
     const { service, fork } = fixture();

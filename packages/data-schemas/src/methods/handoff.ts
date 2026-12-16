@@ -62,11 +62,18 @@ interface Row extends Entry {
   userId: string;
   tenantId: string | null;
   /**
-   * When the proposal stops being confirmable. The TTL index deletes rows by `intent.expiresAt`,
-   * which moves out once the copy is recorded. Rows written before this field only have that one.
+   * When a copied proposal stopped being confirmable. The TTL index deletes rows by
+   * `intent.expiresAt`, so recording the copy moves that date out and keeps the original here.
    */
   deadline?: Date;
   claim?: string;
+}
+
+export interface HandoffReceiptDates {
+  /** The proposal's `expiresAt`, which still decides whether its copy may be started. */
+  deadline: Date;
+  /** Until when the receipt can be read. */
+  keepUntil: Date;
 }
 
 export interface HandoffStore {
@@ -77,7 +84,13 @@ export interface HandoffStore {
    */
   read(scope: HandoffScope, id: string): Promise<Entry | null>;
   claim(scope: HandoffScope, id: string): Promise<string | null>;
-  record(scope: HandoffScope, id: string, claim: string, fact: HandoffForkFact): Promise<boolean>;
+  record(
+    scope: HandoffScope,
+    id: string,
+    claim: string,
+    fact: HandoffForkFact,
+    dates: HandoffReceiptDates,
+  ): Promise<boolean>;
   /** Only this call's acknowledged write grants admission; a read never grants it. */
   bind(scope: HandoffScope, id: string, inputDigest: string, turn: HandoffTurn): Promise<boolean>;
   /** Record confirmed completion of the exact bound turn, not registration or HTTP acknowledgment. */
@@ -85,8 +98,6 @@ export interface HandoffStore {
 }
 
 const COLLECTION = 'session_handoffs';
-/** How long the receipt of a recorded copy stays readable. */
-const RECEIPT_RETENTION_MS = 7 * 24 * 60 * 60_000;
 const writeConcern = { w: 'majority' as const };
 
 function owns({ userId, tenantId }: HandoffScope): boolean {
@@ -160,13 +171,7 @@ export async function createHandoffStore(db: Db): Promise<HandoffStore> {
       if (!owns(scope)) throw new TypeError('Invalid handoff scope');
       const id = randomUUID();
       await rows.insertOne(
-        {
-          _id: id,
-          userId: scope.userId,
-          tenantId: scope.tenantId ?? null,
-          intent,
-          deadline: intent.expiresAt,
-        },
+        { _id: id, userId: scope.userId, tenantId: scope.tenantId ?? null, intent },
         { writeConcern },
       );
       return { id };
@@ -197,7 +202,7 @@ export async function createHandoffStore(db: Db): Promise<HandoffStore> {
       );
       return result.modifiedCount === 1 ? claim : null;
     },
-    async record(scope, id, claim, fact) {
+    async record(scope, id, claim, fact, { deadline, keepUntil }) {
       if (!owns(scope) || typeof id !== 'string' || typeof claim !== 'string') return false;
       const result = await rows.updateOne(
         {
@@ -206,15 +211,7 @@ export async function createHandoffStore(db: Db): Promise<HandoffStore> {
           'intent.selection.anchor': fact.anchor.sourceMessageId,
           fact: { $exists: false },
         },
-        [
-          {
-            $set: {
-              fact: { $literal: fact },
-              deadline: { $ifNull: ['$deadline', '$intent.expiresAt'] },
-              'intent.expiresAt': new Date(Date.now() + RECEIPT_RETENTION_MS),
-            },
-          },
-        ],
+        { $set: { fact, deadline, 'intent.expiresAt': keepUntil } },
         { writeConcern },
       );
       return result.modifiedCount === 1;
