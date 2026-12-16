@@ -1,5 +1,5 @@
 import { AgentCapabilities } from 'librechat-data-provider';
-import type { Agent } from 'librechat-data-provider';
+import type { Agent, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { OpenAIRunContextDeps, OpenAIRunContextParams, RemotePromptAgent } from './prompt';
 import type { ModelBoundContentInput } from '~/middleware/modelBoundContent';
 import type { CreateLazyAgentHistoryResolverParams } from '../lazyHistory';
@@ -12,6 +12,7 @@ import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { createLazyAgentHistoryResolver } from '../lazyHistory';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { applyRemoteAgentContext } from './prompt';
+import { checkMCPLoad } from './mcp';
 
 type RemoteSkillAccess = Pick<
   CreateLazyAgentHistoryResolverParams,
@@ -34,11 +35,14 @@ export function createRemoteSubagentHooks(
     skillAccess,
     getRunContext,
     getClientToolNames,
+    onMCPLoad,
   }: {
     req: ServerRequest;
     skillAccess: RemoteSkillAccess;
     getRunContext: () => Omit<OpenAIRunContextParams, 'runAgents' | 'req'>;
     getClientToolNames?: () => ReadonlySet<string>;
+    /** Told which MCP servers the run goes without once a selected child's tools have loaded. */
+    onMCPLoad?: (outcomes: ScheduleMCPOutcome[] | undefined) => void;
   },
   contextDeps?: OpenAIRunContextDeps,
 ): Required<
@@ -68,6 +72,9 @@ export function createRemoteSubagentHooks(
     checkDescriptorContent: (descriptor: Pick<Agent, 'name' | 'description'>) =>
       assertModelBoundContent({ ...inspection, agents: [descriptor] }),
     prepareSelectedAgent: async (config: InitializedAgent) => {
+      // A child loaded once the run started is held to the same MCP readiness before it runs.
+      const outcomes = checkMCPLoad(req);
+      onMCPLoad?.(outcomes);
       const clientToolNames = getClientToolNames?.();
       if (
         clientToolNames?.size &&

@@ -46,7 +46,7 @@ type DiscoveryParams = Pick<
   | 'memoryAvailable'
 >;
 type RemoteDiscoveryParams = DiscoveryParams &
-  Pick<HookParams, 'getRunContext' | 'getClientToolNames'> & {
+  Pick<HookParams, 'getRunContext' | 'getClientToolNames' | 'onMCPLoad'> & {
     agent: Agent;
     skillAccess: SkillAccess;
     skillCreateAllowed: boolean;
@@ -91,6 +91,7 @@ export async function discoverRemoteRunAgents<TContext>(
     skillCreateAllowed,
     getRunContext,
     getClientToolNames,
+    onMCPLoad,
     ...params
   }: RemoteDiscoveryParams,
   {
@@ -174,6 +175,7 @@ export async function discoverRemoteRunAgents<TContext>(
         skillAccess: { ...skillAccess, canAuthorSkillFiles: authorSkills },
         getRunContext,
         getClientToolNames,
+        onMCPLoad,
       }),
       onAgentInitialized(agentId, child, config, routed) {
         const toolContext = buildAgentToolContext({ agent: child, config });

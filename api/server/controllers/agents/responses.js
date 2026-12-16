@@ -832,6 +832,9 @@ const executeResponse = async (envelope, { req, res }) => {
             logger,
           }),
           getClientToolNames: () => clientTools.clientToolNames,
+          onMCPLoad: (outcomes) => {
+            context.mcp = outcomes;
+          },
         },
         {
           getAgent: db.getAgent,

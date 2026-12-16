@@ -708,6 +708,9 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
             user: req.user,
             logger,
           }),
+          onMCPLoad: (outcomes) => {
+            context.mcp = outcomes;
+          },
         },
         {
           getAgent: db.getAgent,
