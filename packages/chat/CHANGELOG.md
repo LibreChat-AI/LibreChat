@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A new chat the reader left before it had a title gets its name in the history once the server has written one. It used to keep the server's placeholder until the history was read again for another reason.
+
 ## 0.1.0-next.15
 
 - `@librechat/chat/clickhouse` is a new, optional entry: a card for the tools of a ClickHouse server, with the query, its rows, services, tables and costs in views of their own. `clickHouseToolInfo()` gives it to every server whose name contains `clickhouse`, and `ClickHouseToolCard` is the card by itself. A host that uses it installs `@clickhouse/click-ui` and `dayjs`; for any other, nothing is installed or loaded. A host can pass a `chart` and `queryActions`.

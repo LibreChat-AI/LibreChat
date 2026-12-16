@@ -4,11 +4,18 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from 'react';
 import { QueryKeys } from 'librechat-data-provider';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ConversationListResponse, TConversation, TMessage } from 'librechat-data-provider';
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import type {
+  ConversationListResponse,
+  TConversationDetail,
+  TConversation,
+  TMessage,
+} from 'librechat-data-provider';
+import type { UseQueryOptions } from '@tanstack/react-query';
 import type { ChatController, ChatLink, ChatView } from './controller';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatPanelEvent } from './events';
@@ -22,6 +29,9 @@ const PLACEHOLDER = 'New Chat';
 /** Waits between reads for a new chat's title, which the server writes beside or after the reply.
  *  They match the wait of LibreChat's own title fallback. */
 const TITLE_DELAYS = [500, 1000, 2000, 4000, 8000];
+/** The same for a chat left before it had one. Its reply can run for minutes yet, and some servers
+ *  title a chat only after it, so these go on for some ten minutes. */
+const LEFT_DELAYS = [2000, 4000, 8000, 15000, 30000, ...Array<number>(9).fill(60000)];
 
 const titleOf = (
   conversation: Pick<Partial<TConversation>, 'title' | 'titleSetByUser'> | undefined,
@@ -66,6 +76,30 @@ export function useChatLink(
   return { link, view };
 }
 
+/** Reads a stored chat, and again after each of `delays` while it has no title. Each `use` keeps a
+ *  copy of its own, so a chat that is opened again never draws what was last read while it was left. */
+function conversationQuery(
+  backend: ChatBackend,
+  sessionKey: string,
+  id: string | null,
+  delays: readonly number[],
+  use: 'open' | 'left',
+): UseQueryOptions<TConversationDetail | undefined> {
+  return {
+    queryKey: [QueryKeys.conversation, backendId(backend), sessionKey, id, use],
+    queryFn: ({ signal }) =>
+      id === null ? undefined : backend.getConversation?.call(backend, id, signal),
+    cacheTime: 0,
+    staleTime: Infinity,
+    retry: (failures, error) => failures < 2 && !isDenied(error),
+    /* A read that failed counts too: the chat itself can reach storage after its first reply. */
+    refetchInterval: (data, { state }) =>
+      titleOf(data) === null
+        ? (delays[state.dataUpdateCount + state.errorUpdateCount - 1] ?? false)
+        : false,
+  };
+}
+
 type Reader = {
   backend: ChatBackend;
   sessionKey: string;
@@ -96,17 +130,8 @@ export function useStoredChat({
   const wanted =
     id !== null && (!fresh || (snapshot.title === null && snapshot.status === 'ready'));
   const stored = useQuery({
-    queryKey: [QueryKeys.conversation, backendId(backend), sessionKey, id],
+    ...conversationQuery(backend, sessionKey, id, fresh ? TITLE_DELAYS : [], 'open'),
     enabled: wanted && getConversation != null,
-    queryFn: ({ signal }) => (id === null ? undefined : getConversation?.call(backend, id, signal)),
-    cacheTime: 0,
-    staleTime: Infinity,
-    retry: (failures, error) => failures < 2 && !isDenied(error),
-    /* A read that failed counts too: the chat itself can reach storage after its first reply. */
-    refetchInterval: (data, { state }) =>
-      fresh && titleOf(data) === null
-        ? (TITLE_DELAYS[state.dataUpdateCount + state.errorUpdateCount - 1] ?? false)
-        : false,
   });
   const unread = getConversation == null || stored.isError;
   const replies = useQuery<TMessage[]>({
@@ -149,6 +174,48 @@ export function useStoredChat({
   const titled = fresh && titleOf(conversation) !== null;
   useEffect(() => {
     if (titled) {
+      onTitle();
+    }
+  }, [titled, onTitle]);
+}
+
+/**
+ * Looks for the title of each chat that was started here and left before it had one, so its history
+ * row does not keep the server's placeholder. Nothing else reads a chat that is not open.
+ */
+export function useLeftTitles({
+  backend,
+  sessionKey,
+  view,
+  onTitle,
+}: Omit<Reader, 'link'> & {
+  /** One of them was given its title. */
+  onTitle: () => void;
+}): void {
+  const [left, setLeft] = useState<readonly string[]>([]);
+  /** The chat on screen while it was started here and has no title. */
+  const held = useRef<{ key: number; id: string | null }>();
+  const { seat, snapshot } = view;
+  const untitled = seat.id === null && snapshot.title === null ? snapshot.conversationId : null;
+  useEffect(() => {
+    const last = held.current;
+    held.current = { key: seat.key, id: untitled };
+    const id = last?.id;
+    if (id && last.key !== seat.key) {
+      setLeft((ids) => (ids.includes(id) ? ids : [...ids, id]));
+    }
+  }, [seat.key, untitled]);
+  const readable = backend.getConversation != null;
+  const reads = useQueries({
+    queries: left.map((id) => ({
+      ...conversationQuery(backend, sessionKey, id, LEFT_DELAYS, 'left'),
+      enabled: readable,
+    })),
+  });
+  const titled = left.find((_id, index) => titleOf(reads[index]?.data) !== null);
+  useEffect(() => {
+    if (titled !== undefined) {
+      setLeft((ids) => ids.filter((id) => id !== titled));
       onTitle();
     }
   }, [titled, onTitle]);
