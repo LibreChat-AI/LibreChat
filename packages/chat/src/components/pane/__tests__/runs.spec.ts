@@ -1,3 +1,5 @@
+import { ContentTypes } from 'librechat-data-provider';
+import type { TMessage } from 'librechat-data-provider';
 import type { ChatStreamStatus } from '../../../core/types';
 import type { ChatTurnEnding } from '../events';
 import type { Run } from '../runs';
@@ -106,6 +108,112 @@ describe('a reply nobody follows', () => {
     runs.lose(run, panel);
     await pass(14000);
     expect(ask).toHaveBeenCalledTimes(calls);
+  });
+
+  describe('with the saved reply at hand', () => {
+    const saved = (fields: Partial<TMessage> = {}): TMessage => ({
+      messageId: 'answer',
+      conversationId: 'saved-chat',
+      parentMessageId: 'asked',
+      isCreatedByUser: false,
+      text: 'North led.',
+      ...fields,
+    });
+    const named: Run = { ...run, responseId: 'answer', firstTextMs: 700 };
+    const same = {
+      type: 'turn',
+      conversationId: 'saved-chat',
+      turnId: 'saved-chat:3000',
+      resumed: false,
+      left: true,
+      responseId: 'answer',
+      firstTextMs: 700,
+    };
+
+    it.each<['complete' | 'aborted' | 'error', string, Partial<TMessage>, Partial<ChatTurnEnding>]>(
+      [
+        ['complete', 'a normal end', {}, { phase: 'finished', tools: [] }],
+        [
+          'complete',
+          'the output limit',
+          { finish_reason: 'length' },
+          { phase: 'finished', reason: 'output_limit', tools: [] },
+        ],
+        [
+          'aborted',
+          'the limit of tool calls',
+          {
+            unfinished: true,
+            finish_reason: 'tool_call_limit',
+            content: [
+              { type: ContentTypes.TOOL_CALL, tool_call: { id: 'a', name: 'search', args: '{}' } },
+            ],
+          },
+          { phase: 'stopped', reason: 'tool_call_limit', tools: ['search'] },
+        ],
+        [
+          'error',
+          'a failure',
+          { error: true, text: JSON.stringify({ type: 'INPUT_LENGTH' }) },
+          { phase: 'failed', code: 'INPUT_LENGTH', tools: [] },
+        ],
+      ],
+    )('says of a reply that is %s that it was %s', async (status, _how, fields, ending) => {
+      const load = jest.fn(async () => saved(fields));
+      const terminalOutcome = { ...outcome(3000, status), completedAt: 12500 };
+      runs.use(async () => ({ active: false, terminalOutcome }), load);
+      runs.lose(named, panel);
+      await pass(600000);
+      expect(load.mock.calls).toEqual([[{ conversationId: 'saved-chat', messageId: 'answer' }]]);
+      expect(ended).toEqual([{ ...same, durationMs: 9500, ...ending }]);
+    });
+
+    it('tells the ending the status no longer holds, once', async () => {
+      runs.use(
+        async () => ({ active: true, createdAt: 4000 }),
+        async () => saved({ finish_reason: 'length' }),
+      );
+      runs.lose(named, panel);
+      await pass(600000);
+      expect(ended).toEqual([{ ...same, phase: 'finished', reason: 'output_limit', tools: [] }]);
+    });
+
+    it('says nothing of a reply neither the status nor the chat holds', async () => {
+      const load = jest.fn(async () => null);
+      runs.use(async () => ({ active: false }), load);
+      runs.lose(named, panel);
+      await pass(600000);
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(ended).toEqual([]);
+    });
+
+    it.each([
+      [503, 3],
+      [401, 1],
+      [404, 1],
+    ])('tells the ending without it when it cannot be read (%i)', async (code, reads) => {
+      const load = jest.fn(() => Promise.reject(failure(code)));
+      const terminalOutcome = outcome(3000, 'complete');
+      runs.use(async () => ({ active: false, terminalOutcome }), load);
+      runs.lose(named, panel);
+      await pass(600000);
+      expect(load).toHaveBeenCalledTimes(reads);
+      expect(ended).toEqual([{ ...same, phase: 'finished' }]);
+    });
+
+    it('ignores a saved reply that comes after the reply is followed again', async () => {
+      let answer: (message: TMessage) => void = () => undefined;
+      runs.use(
+        async () => ({ active: false, terminalOutcome: outcome(3000, 'complete') }),
+        () => new Promise((resolve) => (answer = resolve)),
+      );
+      runs.lose(named, panel);
+      await pass(2000);
+      runs.follow(run.turnId, panel);
+      answer(saved());
+      await pass(0);
+      expect(ended).toEqual([]);
+    });
   });
 
   it('waits for a panel that can ask, and stops with it', async () => {

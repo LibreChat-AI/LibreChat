@@ -189,7 +189,8 @@ function assertCreateIdempotencyArguments(
 const RETAIN_TERMINAL_LUA = `
 local function retainTerminal(job, key, ttl)
   local row = redis.call('HMGET', job, 'status', 'terminalPersistencePending', 'createdAt',
-    'userId', 'tenantId', 'userMessage', 'responseMessageId', 'idempotencyClientRequestId', 'finalEvent')
+    'userId', 'tenantId', 'userMessage', 'responseMessageId', 'idempotencyClientRequestId', 'finalEvent',
+    'completedAt')
   if row[1] ~= 'complete' and row[1] ~= 'aborted' and row[1] ~= 'error' then return end
   if row[2] == '1' or not row[4] or not row[6] or not row[7] then return end
   local ok, user = pcall(cjson.decode, row[6])
@@ -217,6 +218,7 @@ local function retainTerminal(job, key, ttl)
     end
   end
   if row[8] then outcome.clientRequestId = row[8] end
+  if row[10] then outcome.completedAt = tonumber(row[10]) end
   redis.call('SET', key, cjson.encode({userId=row[4],tenantId=row[5],outcome=outcome}), 'EX', ttl)
 end
 `;

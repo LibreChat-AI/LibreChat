@@ -53,14 +53,20 @@ export type ChatTurnEnding = {
   /** The panel did not send this turn: it found the reply running when it opened the chat. */
   resumed: boolean;
   /** The panel had stopped following the reply, as when another chat was opened, and asked the server
-   *  how it ended. `durationMs`, `tools` and `code` are then absent. */
+   *  how it ended. Where the saved reply could not be read, `tools` and `code` are absent, and
+   *  `reason` names neither limit. */
   left: boolean;
-  /** On every `stopped`, and on a `finished` that reached the output limit. One with `left` cannot
-   *  say that it did. A later release may name more reasons. */
+  /** On every `stopped`, and on a `finished` that reached the output limit. A later release may name
+   *  more reasons. */
   reason?: ChatTurnReason;
   responseId?: string;
-  /** From sending to the end, for a turn this panel sent and followed. */
+  /** From sending to the end, for a turn this panel sent. With `left` it is the time the server
+   *  measured, from when it took the turn, and absent when the server does not say. */
   durationMs?: number;
+  /** From sending to the first text of the answer, for a turn this panel sent. Reasoning and tool
+   *  calls are not text, so the time they take before it counts. Absent when no text came, or none
+   *  before the panel stopped following the reply. */
+  firstTextMs?: number;
   /** The name of each tool the reply called, in order. */
   tools?: readonly string[];
   /** Why it failed, when LibreChat has a code for that. `replaced` when a newer turn took its place. */

@@ -15,11 +15,11 @@ import type { SpecPreset } from './config';
 import type { Carried } from './rerun';
 import { regeneration, continuation, replyAgent, replySender, agentOf, carry } from './rerun';
 import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments';
+import { bringsText, failureCode, followReply } from './turns';
 import { backendId, messagesKey, statusOf } from './backend';
 import { HEADERS_ERROR } from '../../core/transport/headers';
 import { createEventApplier } from '../../core/apply';
 import { agentTarget, targetFields } from './target';
-import { failureCode, followReply } from './turns';
 import { erred, landed, reported } from './send';
 import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
@@ -630,6 +630,14 @@ function Recovery({
       },
       applyEvent: applier.applyEvent,
       onEvent(event) {
+        if (event.type === 'created') {
+          reply.name(event.data.turn?.responseMessageId);
+        } else if (event.type === 'sync') {
+          reply.name(event.data.resumeState?.responseMessageId);
+        }
+        if (bringsText(event, kind !== 'continue')) {
+          reply.text();
+        }
         if (event.type === 'created' || event.type === 'sync') {
           begin();
         } else if (event.type === 'final') {
