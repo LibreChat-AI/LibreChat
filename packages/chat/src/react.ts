@@ -19,7 +19,8 @@ export {
   MessagePartsHostProvider,
   setDefaultMessagePartsHost,
 } from './react/host';
-export type { LibraryArtifact } from './core/parts/exhibit';
+export { parseDraft } from './core/parts/exhibit';
+export type { ArtifactDraft, ArtifactWriting, LibraryArtifact } from './core/parts/exhibit';
 export type {
   MessagePartsHost,
   MessagePartsUser,

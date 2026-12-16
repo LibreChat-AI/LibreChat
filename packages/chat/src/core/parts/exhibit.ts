@@ -1,5 +1,5 @@
 import { ContentTypes } from 'librechat-data-provider';
-import type { StoredContentPart, TArtifactKind } from 'librechat-data-provider';
+import type { PartMetadata, StoredContentPart, TArtifactKind } from 'librechat-data-provider';
 import { parseJsonField, parseJsonFieldOccurrences } from './parseJsonField';
 
 /** An artifact of the library, at the version that a call published. */
@@ -114,6 +114,91 @@ export function publishedArtifacts(
     }
   }
   return Array.from(found.values());
+}
+
+/** A writer that is at work. `args` is what has arrived of its arguments. */
+export type ArtifactWriting = {
+  callId: string;
+  args: string;
+  /** What a new artifact will be, once the call has said so. */
+  kind?: TArtifactKind;
+  /** The artifact that gets a new version. Missing for one that is new. */
+  artifactId?: string;
+};
+
+/** The small fields of a call come before its files, so they need not be looked for in those. */
+const HEAD_LENGTH = 4_000;
+
+/** What a writer is at, or nothing when it has answered, was ended, or has not begun to write. */
+export function writingOf(call: {
+  id?: string;
+  name?: string;
+  args?: ArtifactChangeArgs;
+  output?: string | null;
+  runStepStatus?: PartMetadata['runStepStatus'];
+}): ArtifactWriting | undefined {
+  if (!call.id || !call.args || call.output || call.runStepStatus != null) {
+    return undefined;
+  }
+  const args = typeof call.args === 'string' ? call.args : JSON.stringify(call.args);
+  const head = args.slice(0, HEAD_LENGTH);
+  if (call.name === 'update_artifact') {
+    return { callId: call.id, args, artifactId: parseJsonField(head, 'artifact_id') };
+  }
+  const kind = parseJsonField(head, 'kind');
+  return { callId: call.id, args, kind: isKind(kind) ? kind : undefined };
+}
+
+/** The writers among these calls that are at work. */
+export function writingArtifacts(
+  parts: ReadonlyArray<StoredContentPart | undefined>,
+): ArtifactWriting[] {
+  const found: ArtifactWriting[] = [];
+  for (const part of parts) {
+    const call = part?.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : undefined;
+    if (!call || !('name' in call) || !isArtifactWriter(call.name) || !('args' in call)) {
+      continue;
+    }
+    const writing = writingOf(call);
+    if (writing) {
+      found.push(writing);
+    }
+  }
+  return found;
+}
+
+/** A new artifact as far as it has been written: its details and the file that it opens with. */
+export type ArtifactDraft = {
+  title?: string;
+  kind?: TArtifactKind;
+  path?: string;
+  content: string;
+};
+
+const PAGE = /\.html?$/i;
+
+/** Reads the arguments of a call that creates an artifact, which may still be arriving. */
+export function parseDraft(args: string): ArtifactDraft {
+  const head = args.slice(0, HEAD_LENGTH);
+  const kind = parseJsonField(head, 'kind');
+  const entry = parseJsonField(head, 'entry');
+  const files = parseFileChanges(args);
+  /** The same choice as when it is saved, except that the files after this one are not known. */
+  const isFirst = ({ path }: ArtifactFileChange): boolean => {
+    if (entry) {
+      return path === entry;
+    }
+    return kind !== 'html' || PAGE.test(path);
+  };
+  const file =
+    (!entry && kind === 'html' && files.find(({ path }) => path === 'index.html')) ||
+    files.find(isFirst);
+  return {
+    title: parseJsonField(head, 'title') || undefined,
+    kind: isKind(kind) ? kind : undefined,
+    path: file?.path,
+    content: file?.content ?? '',
+  };
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

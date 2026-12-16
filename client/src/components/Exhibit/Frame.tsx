@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Spinner } from '@librechat/client';
+import type { ReactNode } from 'react';
 import type { FrameLink, HostContext } from './bridge';
 import type { NoticeReason } from './Notice';
 import { buildHostStyleVariables, readHostTheme } from '~/hooks/MCP/styles';
 import useLocalize from '~/hooks/useLocalize';
 import { connectFrame } from './bridge';
 import LinkDialog from './LinkDialog';
+import Loading from './Loading';
 import Notice from './Notice';
 
 type Phase = 'loading' | 'shown' | Extract<NoticeReason, 'failed' | 'expired' | 'silent' | 'busy'>;
@@ -25,19 +26,22 @@ export interface FrameProps {
   expiresAt: number;
   /** Asks for a new address and answers with it. It may be the same one. */
   onRenew: () => Promise<string | undefined>;
+  /** Shown until the artifact is there for the first time, in place of a spinner. */
+  cover?: ReactNode;
 }
 
 /**
  * Shows one version of an artifact. Its content is a page that a model or another user wrote, so
  * it runs on an origin of its own and reaches LibreChat only through `connectFrame`.
  */
-export default function Frame({ title, url, expiresAt, onRenew }: FrameProps) {
+export default function Frame({ title, url, expiresAt, onRenew, cover }: FrameProps) {
   const localize = useLocalize();
   const frame = useRef<HTMLIFrameElement>(null);
   const end = useRef<HTMLSpanElement>(null);
   const link = useRef<FrameLink | null>(null);
   const renewed = useRef(false);
   const quietUntil = useRef(0);
+  const wasShown = useRef(false);
   const latest = useRef({ url, expiresAt, reload: async () => {} });
   const [attempt, setAttempt] = useState(0);
   const [asked, setAsked] = useState<string | null>(null);
@@ -71,6 +75,7 @@ export default function Frame({ title, url, expiresAt, onRenew }: FrameProps) {
     const connected = connectFrame(element, url, readContext(), {
       onShown: () => {
         renewed.current = false;
+        wasShown.current = true;
         setPhase('shown');
       },
       onFailed: () => setPhase('failed'),
@@ -144,15 +149,9 @@ export default function Frame({ title, url, expiresAt, onRenew }: FrameProps) {
       />
       <span ref={end} tabIndex={-1} className="sr-only" />
       {isCovered && (
-        <div className="bg-surface-primary absolute inset-0">
+        <div className="bg-surface-primary absolute inset-0 flex flex-col">
           {phase === 'loading' ? (
-            <div
-              role="status"
-              className="text-text-secondary flex h-full items-center justify-center gap-2 text-sm"
-            >
-              <Spinner className="size-4" aria-hidden="true" />
-              {localize('com_ui_exhibit_loading')}
-            </div>
+            <Loading cover={wasShown.current ? null : cover} />
           ) : (
             <Notice reason={phase} onRetry={reload} />
           )}

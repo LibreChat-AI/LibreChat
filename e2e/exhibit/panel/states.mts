@@ -17,8 +17,12 @@ export const states: Record<string, { label: string; id: string; first: Source; 
 };
 
 /** An artifact with several versions: which one, and the version that is opened. */
-export const opened: Record<string, { label: string; id: string; version: number }> = {
+export const opened: Record<
+  string,
+  { label: string; id: string; version: number; isChanging?: true }
+> = {
   versions: { label: 'Versions', id: 'garden', version: 6 },
+  changing: { label: 'A call writes the next version', id: 'garden', version: 6, isChanging: true },
   older: { label: 'An older version', id: 'garden', version: 3 },
   visitor: { label: 'An older version, only viewing', id: 'visitor', version: 3 },
   pruned: { label: 'A version no longer kept', id: 'garden', version: 1 },

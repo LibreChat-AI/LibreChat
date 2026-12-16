@@ -16,8 +16,8 @@ import type { Dispatch, ElementType, ReactNode, RefObject, SetStateAction } from
 import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query';
 import type { TShowToast } from '@librechat/client';
 import type { PluggableList } from 'unified';
+import type { ArtifactWriting, LibraryArtifact } from '../core/parts/exhibit';
 import type { ErrorEnvironment, ErrorSource } from '../core/errors';
-import type { LibraryArtifact } from '../core/parts/exhibit';
 import type { CurrencyConfig } from '../core/usage/format';
 import type { ApprovalResumeHost } from './approval';
 import type { AskCardMode } from './parts/ask';
@@ -270,6 +270,10 @@ export type ExhibitPanel = {
   close: () => void;
   /** Told when a call of the reply being written has published; the host decides what to show. */
   offer: (artifact: LibraryArtifact) => void;
+  /** Told of a call of that reply that is writing an artifact, each time more of it has arrived. */
+  follow?: (writing: ArtifactWriting) => void;
+  /** Told when that call is over. What it published, if anything, is offered after this. */
+  settle?: (callId: string) => void;
 };
 
 /** What a part asks the host's markdown renderer to draw. */

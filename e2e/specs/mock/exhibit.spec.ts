@@ -18,9 +18,12 @@ const callPrompt = (name: string, args: object) =>
   `E2E_ARTIFACT_CALL:${JSON.stringify({ name, args })}`;
 
 const panel = (page: Page) => page.getByRole('region', { name: TITLE });
-/** The page a model wrote, in the frame without an origin inside of the frame that isolates it. */
+/**
+ * The page a model wrote, in the frame without an origin inside of the frame that isolates it.
+ * Until it is there, the panel also has the frames of its preview, which have no address.
+ */
 const content = (page: Page) =>
-  page.frameLocator(`section:has(h2:text-is("${TITLE}")) iframe`).frameLocator('iframe');
+  page.frameLocator(`section:has(h2:text-is("${TITLE}")) iframe[src]`).frameLocator('iframe');
 const row = (page: Page, version: number) =>
   messagesView(page).getByRole('button', { name: new RegExp(`${TITLE}.*Version ${version}`) });
 
