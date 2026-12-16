@@ -207,7 +207,13 @@ export function isMCPServerReadyForAgent(
   );
 }
 
-/** Both the menu slot and the icon use the same actionable state. */
+/**
+ * Both the menu slot and the icon use the same actionable state.
+ *
+ * One slot holds one action, and for a server with user variables that is Configure even when
+ * it is not connected: the dialog it opens holds the saved credentials and can also connect,
+ * while a plain Connect would only retry a value the server may have rejected.
+ */
 export function getMCPServerAction({
   serverStatus,
   view,
@@ -219,10 +225,9 @@ export function getMCPServerAction({
   if (isInitializing || connectionState === 'connecting') {
     return canCancel ? 'cancel' : undefined;
   }
+  if (hasCustomUserVars) return 'configure';
   const requestScoped = view?.requestScoped ?? serverStatus?.requestScoped;
-  if (connectionState === 'connected' || requestScoped) {
-    return hasCustomUserVars ? 'configure' : undefined;
-  }
+  if (requestScoped) return;
   if (connectionState === 'disconnected' || connectionState === 'error') return 'connect';
 }
 
