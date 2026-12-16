@@ -83,7 +83,7 @@ import { createKeyMethods, type KeyMethods } from './key';
 import { createFileStorageMethods } from './fileStorage';
 import { createFileMethods } from './file';
 export { createFileStorageMethods } from './fileStorage';
-export type { ServedArtifactFile } from './exhibit/serve';
+export type { ServedArtifact, ServedArtifactFile } from './exhibit/serve';
 /* Memories */
 import { createMemoryMethods, type MemoryMethods } from './memory';
 /* Tool Favorites */

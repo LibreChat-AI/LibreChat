@@ -29,12 +29,14 @@ const startArtifactSweep = createArtifactSweeper({
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
 
+const check = createArtifactAccess({ db, hasCapability });
+
 const artifactService = createArtifactService({
   db,
   store,
   logger,
   grantPermission,
-  check: createArtifactAccess({ db, hasCapability }),
+  check,
 });
 
 const artifactHandlers = createArtifactHandlers({
@@ -52,8 +54,10 @@ const artifactTools = {
 
 const mountArtifactOrigin = createArtifactMount({
   db,
+  check,
   store,
   logger,
+  getAppConfig,
   env: process.env,
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
