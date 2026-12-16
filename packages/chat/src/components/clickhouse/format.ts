@@ -52,6 +52,36 @@ function formatNumber(value: number): string {
   return text.includes('e') ? text : value.toLocaleString(undefined, { maximumFractionDigits: 20 });
 }
 
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[.,](\d+))?/;
+
+/** The parts `toLocaleString` writes, so a time reads the same with a fraction as without. */
+const TIME_PARTS = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: 'numeric',
+  second: 'numeric',
+});
+
+/** A timestamp in the reader's own zone and format. A `Date` ends at milliseconds and its text at
+ *  seconds, so the fraction is put back as it was sent, unless it is zero. */
+function formatTimestamp(text: string): string {
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) {
+    return text;
+  }
+  const fraction = TIMESTAMP.exec(text)?.[1] ?? '';
+  if (/^0*$/.test(fraction)) {
+    return date.toLocaleString();
+  }
+  /* `toLocaleString` writes a plain space where the parts have a narrow one. */
+  return TIME_PARTS.formatToParts(date)
+    .map(({ type, value }) => (type === 'second' ? `${value}.${fraction}` : value))
+    .join('')
+    .replace(/\u202f/g, ' ');
+}
+
 export function formatValue(value: unknown, labels: BooleanLabels): string {
   if (value === null || value === undefined) {
     return '—';
@@ -63,7 +93,7 @@ export function formatValue(value: unknown, labels: BooleanLabels): string {
     return formatNumber(value);
   }
   if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
-    return new Date(value).toLocaleString();
+    return formatTimestamp(value);
   }
   if (typeof value === 'object') {
     return JSON.stringify(value);

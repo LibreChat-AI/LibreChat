@@ -61,6 +61,20 @@ describe('formatValue', () => {
     expect(formatValue('2026-06-15T12:00:00Z', labels)).toContain('2026');
   });
 
+  it('keeps the fraction of a second, which tells two events apart', () => {
+    const first = formatValue('2026-06-15T12:00:00.000001Z', labels);
+    const last = formatValue('2026-06-15T12:00:00.999999Z', labels);
+    expect(first).toContain('00.000001');
+    expect(last).toContain('00.999999');
+    expect(first.replace('.000001', '')).toBe(formatValue('2026-06-15T12:00:00Z', labels));
+  });
+
+  it('leaves out a fraction of zero and keeps text that is no real time', () => {
+    const whole = formatValue('2026-06-15T12:00:00Z', labels);
+    expect(formatValue('2026-06-15T12:00:00.000Z', labels)).toBe(whole);
+    expect(formatValue('2026-99-15T12:00:00Z', labels)).toBe('2026-99-15T12:00:00Z');
+  });
+
   it('keeps every digit of a number', () => {
     expect(formatValue(0.00001, labels)).toMatch(/^0.00001$/);
     expect(formatValue(1.123456789, labels)).toMatch(/^1.123456789$/);
