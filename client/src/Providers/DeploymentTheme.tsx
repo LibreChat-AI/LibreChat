@@ -3,10 +3,11 @@ import {
   useMemo,
   useState,
   useEffect,
-  useReducer,
   useContext,
+  useCallback,
   createContext,
   useLayoutEffect,
+  useSyncExternalStore,
 } from 'react';
 import { useRecoilValue } from 'recoil';
 import { QueryKeys, MutationKeys } from 'librechat-data-provider';
@@ -89,21 +90,26 @@ export function readStoredTheme(): StoredTheme | undefined {
  * observer from the query it was reading; only a re-render rebinds it to the
  * rebuilt one. The cache event is checked by key alone, since it fires for every
  * query in the app, and the re-render is deferred past the render that built it.
+ * It is a store update because those commit synchronously, as the query's own answers
+ * do: with a plain state update, the login page could paint its answer before this
+ * observer was back on the query, for a frame without the deployment theme.
  */
 function useRebindOnStartupConfigRebuild() {
   const queryClient = useQueryClient();
-  const [, rebind] = useReducer((count: number) => count + 1, 0);
-  useEffect(
-    () =>
+  const rebuilds = useRef(0);
+  const subscribe = useCallback(
+    (rebind: () => void) =>
       queryClient.getQueryCache().subscribe(
         notifyManager.batchCalls((event) => {
           if (event.type === 'added' && event.query.queryKey[0] === QueryKeys.startupConfig) {
+            rebuilds.current += 1;
             rebind();
           }
         }),
       ),
     [queryClient],
   );
+  useSyncExternalStore(subscribe, () => rebuilds.current);
 }
 
 /**
