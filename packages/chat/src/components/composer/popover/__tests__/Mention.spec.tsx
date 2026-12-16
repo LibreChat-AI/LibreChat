@@ -56,19 +56,29 @@ const renderMention = (props: Partial<MentionPopoverProps> = {}, host?: Composer
   const textAreaRef = makeTextarea('@');
   const onClose = jest.fn();
   const onSelectMention = jest.fn();
-  const ui = (
-    <MentionPopover
-      textAreaRef={textAreaRef}
-      placeholder={PLACEHOLDER}
-      options={options}
-      isLoading={false}
-      onClose={onClose}
-      onSelectMention={onSelectMention}
-      {...props}
-    />
-  );
-  const utils = render(host ? <ComposerHostProvider host={host}>{ui}</ComposerHostProvider> : ui);
-  return { textAreaRef, onClose, onSelectMention, ...utils };
+  const ui = (updates?: Partial<MentionPopoverProps>) => {
+    const mention = (
+      <MentionPopover
+        textAreaRef={textAreaRef}
+        placeholder={PLACEHOLDER}
+        options={options}
+        isLoading={false}
+        onClose={onClose}
+        onSelectMention={onSelectMention}
+        {...props}
+        {...updates}
+      />
+    );
+    return host ? <ComposerHostProvider host={host}>{mention}</ComposerHostProvider> : mention;
+  };
+  const utils = render(ui());
+  return {
+    textAreaRef,
+    onClose,
+    onSelectMention,
+    ...utils,
+    update: (updates: Partial<MentionPopoverProps>) => utils.rerender(ui(updates)),
+  };
 };
 
 const input = () => screen.getByRole('combobox');
@@ -142,6 +152,41 @@ describe('MentionPopover through the plain list', () => {
 
     expect(onClose).toHaveBeenCalled();
     expect(document.activeElement).toBe(textAreaRef.current);
+  });
+
+  it.each(['@', '+'])('shows late catalog matches in the open %s picker', (commandChar) => {
+    const { update, onSelectMention } = renderMention({
+      commandChar,
+      options: [],
+      isLoading: true,
+    });
+    fireEvent.change(input(), { target: { value: 'Beta' } });
+    expect(screen.queryByRole('option')).toBeNull();
+
+    update({ options, isLoading: false });
+
+    expect(input()).toHaveFocus();
+    expect(input()).toHaveValue('Beta');
+    expect(screen.getByRole('option')).toHaveTextContent('Beta');
+    fireEvent.keyDown(input(), { key: 'Enter' });
+    expect(onSelectMention).toHaveBeenCalledWith(options[1]);
+  });
+
+  it('shows agents that arrive after drilling into their endpoint', () => {
+    const agent = option({ type: 'agents', label: 'Late Agent', value: 'agent-1' });
+    const { update, onSelectMention } = renderMention({
+      options: [option({ type: 'endpoint', label: 'Agents', value: 'agents' })],
+    });
+    fireEvent.click(screen.getByRole('option', { name: 'Agents' }));
+    fireEvent.change(input(), { target: { value: 'Late' } });
+    expect(screen.queryByRole('option')).toBeNull();
+
+    update({ agentsList: [agent] });
+
+    expect(input()).toHaveFocus();
+    expect(input()).toHaveValue('Late');
+    fireEvent.click(screen.getByRole('option', { name: 'Late Agent' }));
+    expect(onSelectMention).toHaveBeenCalledWith(agent);
   });
 
   it('selects the active option on Enter', () => {
