@@ -68,6 +68,23 @@ export class MCPTransportAuthenticationError extends Error {
   }
 }
 
+/** The SDK reports a refused SSE message only in its own prefix, ahead of what the server wrote. */
+const SSE_MESSAGE_REFUSED_PATTERN = /^Error POSTing to endpoint \(HTTP (?:401|403)\)/;
+
+/**
+ * Whether the MCP server itself answered 401 or 403. Reads the status the transport observed,
+ * never the server's text, and leaves out LibreChat's own errors that carry a 403.
+ */
+export function isMCPServerRefusal(error: unknown): boolean {
+  if (error instanceof StreamableHTTPError || error instanceof SseError) {
+    return error.code === 401 || error.code === 403;
+  }
+  return (
+    error instanceof MCPTransportAuthenticationError ||
+    (error instanceof Error && SSE_MESSAGE_REFUSED_PATTERN.test(error.message))
+  );
+}
+
 const OAUTH_HTTP_STATUS_PATTERN =
   /(?:\bhttp\s+(?:401|403)\b|\bnon-2\d\d\s+status\s+code\s*\((?:401|403)\)|^(?:error:\s*)?(?:401|403)\b|\bunauthorized\s*\(\s*401\s*\)|\bforbidden\s*\(\s*403\s*\))/i;
 const MISSING_AUTHORIZATION_PATTERN = /\bno authorization (?:headers?|values?)\b/i;

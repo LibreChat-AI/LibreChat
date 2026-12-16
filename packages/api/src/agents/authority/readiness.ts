@@ -26,6 +26,7 @@ export type MCPFailureCause = { error: unknown; reauth?: boolean } | { reason: M
 
 const REASONS: Readonly<Record<MCPLoadReason, MCPFailure['status']>> = {
   oauth_required: 'mcp_reauth_required',
+  credentials_rejected: 'mcp_reauth_required',
   missing_custom_user_vars: 'mcp_configuration_missing',
   not_configured: 'mcp_configuration_missing',
   not_permitted: 'mcp_permission_denied',

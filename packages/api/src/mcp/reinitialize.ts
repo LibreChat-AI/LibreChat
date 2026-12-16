@@ -1,6 +1,8 @@
 import type { MCPReinitializeFailureReason } from 'librechat-data-provider';
 import type { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import type { ParsedServerConfig } from '~/mcp/types';
+import { connectsWithSavedValues } from '~/mcp/utils';
+import { isMCPServerRefusal } from '~/mcp/errors';
 
 /** Result that ends a reinitialization before it connects. */
 export interface MCPReinitializeStopResult {
@@ -50,4 +52,28 @@ export async function resolveMCPReinitializeConfig(
       tools: null,
     },
   };
+}
+
+/** Why a reinitialization could not connect, as the fixed code a client may see. */
+export function getMCPConnectFailureReason({
+  error,
+  serverConfig,
+  oauthRequired,
+}: {
+  error: unknown;
+  serverConfig: ParsedServerConfig | undefined;
+  /** Whether the connection already asked the user to sign in. */
+  oauthRequired: boolean;
+}): Extract<
+  MCPReinitializeFailureReason,
+  'oauth_required' | 'credentials_rejected' | 'initialization_failed'
+> {
+  if (oauthRequired) {
+    return 'oauth_required';
+  }
+  if (serverConfig && connectsWithSavedValues(serverConfig) && isMCPServerRefusal(error)) {
+    return 'credentials_rejected';
+  }
+  const message = error instanceof Error ? error.message : '';
+  return /OAuth|authentication|401/.test(message) ? 'oauth_required' : 'initialization_failed';
 }
