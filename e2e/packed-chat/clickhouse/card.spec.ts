@@ -32,6 +32,7 @@ test('loads Click UI with the first card and leaves the page as it was', async (
   await page.getByRole('tab').nth(2).click();
   await expect(page.getByText('North')).toBeVisible();
 
+  await expect(page.getByRole('region', { name: /^Notifications/ })).toHaveCount(0);
   await expect(page.locator('html')).not.toHaveAttribute('data-cui-theme');
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(250, 240, 230)');
   await expect(page.locator('body')).toHaveCSS('color', 'rgb(12, 34, 56)');
