@@ -12,7 +12,7 @@ import {
   sendMessage,
 } from '../helpers';
 
-const SERVERS = ['e2e-oauth', 'e2e-oauth-deferred'] as const;
+const SERVERS = ['e2e-oauth', 'e2e-oauth-second'] as const;
 const SIGN_IN_BUTTON = /Sign-in to 127\.0\.0\.1/i;
 const SIGN_IN_TOOL_PREFIX = 'oauth_mcp_';
 

@@ -191,7 +191,7 @@ const {
 } = require('../ToolService');
 const { createOnSearchResults } = require('~/server/services/Tools/search');
 const { reinitMCPServer } = require('~/server/services/Tools/mcp');
-const { PENDING_STALE_MS } = require('@librechat/api');
+const { noteMCPLoadFailure, MCPOAuthDeferredError, PENDING_STALE_MS } = require('@librechat/api');
 
 /** Role document shape `checkAccess` reads; all three role-gated tools granted. */
 function buildRole(overrides = {}) {
@@ -1614,6 +1614,8 @@ describe('ToolService - Action Capability Gating', () => {
         tool_options: { [mcpTool]: { defer_loading: true } },
       };
 
+      const signInRequired = { availableTools: null, failureReason: 'oauth_required' };
+
       const setUp = (serverConfig) => {
         mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
         mockResolveConfigServers.mockResolvedValue({
@@ -1634,7 +1636,10 @@ describe('ToolService - Action Capability Gating', () => {
             toolDefinitions: fetched ? [{ name: mcpTool }] : [],
             toolRegistry: new Map(),
             hasDeferredTools: fetched != null,
-            mcpResolution: { resolvedToolCount: fetched ? 1 : 0 },
+            mcpResolution: {
+              resolvedToolCount: fetched ? 1 : 0,
+              unloaded: fetched ? [] : [{ server: serverName }],
+            },
           };
         });
         reinitMCPServer.mockImplementation(async ({ returnOnOAuth, oauthStart }) => {
@@ -1642,7 +1647,7 @@ describe('ToolService - Action Capability Gating', () => {
             return { availableTools: ownCatalog };
           }
           await oauthStart('https://auth.example.com/sheets');
-          return { availableTools: null };
+          return signInRequired;
         });
       };
 
@@ -1711,20 +1716,28 @@ describe('ToolService - Action Capability Gating', () => {
         expect(oauthEvents()).toHaveLength(0);
       });
 
-      it('signs in at turn start when the operator declared no catalog', async () => {
-        setUp({ oauthToolCatalog: undefined });
+      it.each([
+        ['the operator declared no catalog', { oauthToolCatalog: undefined }, deferredAgent],
+        [
+          'a selected tool is not deferred',
+          {},
+          { ...deferredAgent, tool_options: { [mcpTool]: { defer_loading: false } } },
+        ],
+      ])('leaves the sign-in to its tool when %s', async (_label, serverConfig, agent) => {
+        setUp(serverConfig);
 
-        await loadAgentTools({
+        const result = await loadAgentTools({
           req: createMockReq(capabilities),
           res: { writableEnded: false },
-          agent: deferredAgent,
+          agent,
           definitionsOnly: true,
         });
 
-        expect(reinitMCPServer).toHaveBeenCalledWith(
-          expect.objectContaining({ serverName, returnOnOAuth: false }),
+        expect(reinitMCPServer).not.toHaveBeenCalledWith(
+          expect.objectContaining({ returnOnOAuth: false }),
         );
-        expect(oauthEvents()).toHaveLength(1);
+        expect(oauthEvents()).toHaveLength(0);
+        expect(result.mcpSignIns).toEqual([{ serverName, attended: expect.any(Object) }]);
       });
 
       it.each([
@@ -1737,7 +1750,7 @@ describe('ToolService - Action Capability Gating', () => {
             return { availableTools: ownCatalog };
           }
           await oauthStart(url);
-          return { availableTools: null };
+          return signInRequired;
         });
 
         /** With its only MCP server unusable the run fails at once, as it did after the wait. */
@@ -1760,24 +1773,153 @@ describe('ToolService - Action Capability Gating', () => {
         expect(mockSendEvent).not.toHaveBeenCalled();
       });
 
-      it.each([
-        ['the server keeps the default prompt', { oauthPrompt: undefined }, deferredAgent],
-        [
-          'a selected tool is not deferred',
-          {},
-          { ...deferredAgent, tool_options: { [mcpTool]: { defer_loading: false } } },
-        ],
-      ])('signs in at turn start when %s', async (_label, serverConfig, agent) => {
-        setUp(serverConfig);
+      it('signs in at turn start when the server keeps the default prompt', async () => {
+        setUp({ oauthPrompt: undefined });
 
         await loadAgentTools({
           req: createMockReq(capabilities),
           res: { writableEnded: false },
-          agent,
+          agent: deferredAgent,
           definitionsOnly: true,
         });
 
         expect(oauthEvents()).toHaveLength(1);
+      });
+    });
+
+    describe('tools that ask for a sign-in', () => {
+      const serverName = 'Sheets';
+      const mcpTool = `read${Constants.mcp_delimiter}${serverName}`;
+      const otherTool = `list${Constants.mcp_delimiter}Drive`;
+      const catalog = {
+        [mcpTool]: { type: 'function', function: { name: mcpTool, parameters: {} } },
+      };
+      const capabilities = [AgentCapabilities.tools];
+      const call = { toolCallId: 'call_1', stepId: 'step_1', runId: 'run_1' };
+      const oauthSteps = () =>
+        mockSendEvent.mock.calls
+          .map(([, event]) => event.data)
+          .filter((data) => data?.stepDetails?.tool_calls?.[0].name.startsWith('oauth'));
+
+      /** The user signs in at the second prompt when `signsIn` is 2, and so on; 0 never does. */
+      const setUp = ({ oauthPrompt, signsIn = 0 } = {}) => {
+        let waits = 0;
+        let connected = false;
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+        mockResolveConfigServers.mockResolvedValue({
+          [serverName]: {
+            type: 'streamable-http',
+            url: 'https://mcp.example.com/sheets',
+            requiresOAuth: true,
+            oauthPrompt,
+          },
+        });
+        mockGetMCPServerTools.mockImplementation(async () => (connected ? catalog : null));
+        mockFlowManager.getFlowState.mockResolvedValue(null);
+        mockLoadToolDefinitions.mockImplementation(async ({ userId, tools }, deps) => {
+          const fetched = tools.includes(mcpTool)
+            ? await deps.getOrFetchMCPServerTools(userId, serverName)
+            : null;
+          const names = tools.filter((name) => name !== mcpTool || fetched);
+          return {
+            toolDefinitions: names.map((name) => ({ name, serverName })),
+            toolRegistry: new Map(names.map((name) => [name, { name, serverName }])),
+            hasDeferredTools: false,
+            mcpResolution: {
+              resolvedToolCount: names.length,
+              unloaded: tools.includes(mcpTool) && !fetched ? [{ server: serverName }] : [],
+            },
+          };
+        });
+        reinitMCPServer.mockImplementation(async (options) => {
+          const { returnOnOAuth, oauthStart, requestScopedConnections } = options;
+          await oauthStart('https://auth.example.com/sheets');
+          if (returnOnOAuth !== false || ++waits !== signsIn) {
+            /** As the real reconnect does, before its result says why it ended. */
+            noteMCPLoadFailure(requestScopedConnections, serverName, {
+              error: new MCPOAuthDeferredError('OAuth flow initiated - return early'),
+            });
+            return { availableTools: null, oauthRequired: true, failureReason: 'oauth_required' };
+          }
+          connected = true;
+          return { success: true, availableTools: catalog };
+        });
+      };
+      const load = (overrides = {}) =>
+        loadAgentTools({
+          req: { ...createMockReq(capabilities), ...overrides.req },
+          res: { writableEnded: false, on: jest.fn() },
+          agent: { id: 'agent_123', tools: overrides.tools ?? [otherTool, mcpTool] },
+          definitionsOnly: true,
+          unattended: overrides.unattended,
+        });
+      const waited = () =>
+        reinitMCPServer.mock.calls.filter(([options]) => options.returnOnOAuth === false).length;
+
+      it('offers none when every server loads', async () => {
+        setUp({ signsIn: 1 });
+        const result = await load();
+        expect(result.mcpSignIns).toEqual([]);
+        expect(result.toolDefinitions.map(({ name }) => name)).toEqual([otherTool, mcpTool]);
+      });
+
+      it('lets an on_use turn start at once, then signs in and loads only that server', async () => {
+        setUp({ oauthPrompt: 'on_use', signsIn: 1 });
+        const result = await load();
+        expect(waited()).toBe(0);
+        expect(oauthSteps()).toHaveLength(0);
+        expect(result.mcpSignIns).toEqual([{ serverName, attended: expect.any(Object) }]);
+
+        const { attended } = result.mcpSignIns[0];
+        await expect(attended.signIn(call)).resolves.toBe('signed_in');
+        expect(oauthSteps()).toEqual([
+          expect.objectContaining({
+            runId: 'run_1',
+            id: `step_oauth_login_${serverName}:oauth:call_1`,
+          }),
+        ]);
+        const { toolDefinitions } = await attended.reload();
+        expect(toolDefinitions.map(({ name }) => name)).toEqual([mcpTool]);
+        expect(mockLoadToolDefinitions.mock.calls.at(-1)[0].tools).toEqual([mcpTool]);
+      });
+
+      it('can ask again after the prompt at the start of the turn went unanswered', async () => {
+        setUp({ signsIn: 2 });
+        const result = await load();
+        expect(waited()).toBe(1);
+        await expect(result.mcpSignIns[0].attended.signIn(call)).resolves.toBe('signed_in');
+        expect(waited()).toBe(2);
+      });
+
+      it('runs an agent whose only server needs a sign-in, with the sign-in tool alone', async () => {
+        setUp();
+        const result = await load({ tools: [mcpTool] });
+        expect(result.toolDefinitions).toEqual([]);
+        expect(result.mcpSignIns).toEqual([{ serverName, attended: expect.any(Object) }]);
+      });
+
+      it.each([
+        ['an API client started', { unattended: true }],
+        ['a schedule started', { req: { _isScheduledFire: true } }],
+      ])('only tells the model about the server in a run %s', async (_label, run) => {
+        setUp({ oauthPrompt: 'on_use' });
+        const result = await load(run);
+        expect(result.mcpSignIns).toEqual([{ serverName }]);
+
+        /** With no other tool to run with, it fails as it did before. */
+        await expect(load({ ...run, tools: [mcpTool] })).rejects.toMatchObject({
+          code: 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
+        });
+      });
+
+      it('offers none for a server that is down', async () => {
+        setUp();
+        reinitMCPServer.mockResolvedValue({
+          availableTools: null,
+          oauthRequired: false,
+          failureReason: 'initialization_failed',
+        });
+        expect((await load()).mcpSignIns).toEqual([]);
       });
     });
 
@@ -2901,6 +3043,31 @@ describe('ToolService - Action Capability Gating', () => {
       });
 
       expect(createOnSearchResults).toHaveBeenCalledWith(res, 'conversation-1', 1234);
+    });
+
+    it('hands a sign-in tool to the caller instead of looking it up on the server', async () => {
+      const capabilities = [AgentCapabilities.tools, AgentCapabilities.web_search];
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+      const { registerMCPSignInTools } = require('@librechat/api');
+      const { toolRegistry } = registerMCPSignInTools({
+        signIns: [{ serverName: 'Sheets' }],
+        toolDefinitions: [{ name: regularTool }],
+      });
+      const signIn = `sign_in${Constants.mcp_delimiter}Sheets`;
+
+      const result = await loadToolsForExecution({
+        req: createMockReq(capabilities),
+        res: {},
+        agent: { id: 'agent_123', tools: [regularTool] },
+        toolNames: [signIn, regularTool],
+        toolRegistry,
+        actionsEnabled: false,
+      });
+
+      expect([...result.mcpSignIns.keys()]).toEqual([signIn]);
+      expect(mockLoadToolsUtil).toHaveBeenCalledWith(
+        expect.objectContaining({ tools: [regularTool] }),
+      );
     });
 
     it('does not load code execution tools that were not registered for the agent', async () => {
