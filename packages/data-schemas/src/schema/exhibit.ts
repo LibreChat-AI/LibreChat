@@ -24,6 +24,7 @@ export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
     lastNumber: { type: Number, required: true, default: 0 },
     revision: { type: Number, required: true, default: 1 },
     archivedAt: { type: Date },
+    checkAt: { type: Date },
     deletingAt: { type: Date },
     tenantId: { type: String },
   },
@@ -34,6 +35,7 @@ artifactSchema.index({ artifactId: 1, tenantId: 1 }, { unique: true });
 artifactSchema.index({ tenantId: 1, updatedAt: -1, _id: -1 });
 artifactSchema.index({ author: 1, updatedAt: -1, _id: -1 });
 artifactSchema.index({ deletingAt: 1 }, { sparse: true });
+artifactSchema.index({ checkAt: 1 }, { sparse: true });
 
 const artifactFileSchema: Schema<IArtifactFile> = new Schema<IArtifactFile>(
   {

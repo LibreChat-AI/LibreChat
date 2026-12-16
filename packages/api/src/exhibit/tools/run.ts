@@ -23,21 +23,23 @@ const UNKNOWN_OUTCOME =
 /**
  * Every tool answers with text. An outage answers without details, which go to the log. After one
  * a writer cannot know whether its change was stored, so it does not say that nothing was saved.
+ * `run` notes the live version once the person may know it, for a refusal that is thrown.
  */
 export async function answer(
   { logger, signal }: Pick<ArtifactToolDeps, 'logger'> & Pick<ArtifactToolRun, 'signal'>,
   writes: boolean,
-  run: () => Promise<string>,
+  run: (known: { liveVersion?: number }) => Promise<string>,
 ): Promise<string> {
+  const known: { liveVersion?: number } = {};
   try {
-    return await run();
+    return await run(known);
   } catch (error) {
     if (signal?.aborted) {
       throw error;
     }
     if (getContentFilterError(error)) {
       return writes
-        ? formatFailure({ code: 'blocked_content' })
+        ? formatFailure({ code: 'blocked_content' }, known.liveVersion)
         : formatError({ code: 'blocked_content' });
     }
     logger.error('[exhibit] Artifact tool failed', getSafeErrorMetadata(error));

@@ -26,6 +26,11 @@ export interface IArtifact {
   /** Guards title and description edits; publishing is guarded by `currentVersion`. */
   revision: number;
   archivedAt?: Date;
+  /**
+   * When the sweep looks whether anyone has access, set by the call that creates the artifact and
+   * gone once it looked. Nobody has when that call ended before it recorded the owner.
+   */
+  checkAt?: Date;
   /** Set when deletion starts; the row is hidden from every read from then on. */
   deletingAt?: Date;
   tenantId?: string;

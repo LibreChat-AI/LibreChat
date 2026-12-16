@@ -140,7 +140,7 @@ export const updateArtifact = (
   { caller, call: { key, origin }, signal }: ArtifactToolRun,
   args: UpdateArtifactArgs,
 ): Promise<string> =>
-  answer({ logger, signal }, true, async () => {
+  answer({ logger, signal }, true, async (known) => {
     const { artifact_id: id, base_version: baseVersion, title, entry, reason } = args;
     const { edits = [], files = [], remove = [] } = args;
     const edited = [...new Set(edits.map(({ path }) => path))];
@@ -168,6 +168,7 @@ export const updateArtifact = (
     }
     const { artifact, version: base, audience, read } = opened.value;
     const live = artifact.currentVersion;
+    known.liveVersion = live;
 
     const refuse = (error: ArtifactFailed['error']): string => {
       const { current } = error;

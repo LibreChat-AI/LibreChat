@@ -11,6 +11,7 @@ import type {
 import type { AclEntryMethods } from '~/methods/aclEntry';
 import type { IAclEntry } from '~/types';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { asTombstone } from './read';
 
 /**
  * How long one collector may take to decide about a blob before another may start over.
@@ -51,6 +52,13 @@ export interface ExhibitCollectMethods {
    */
   purgeArtifact: (artifact: LeanArtifact) => Promise<void>;
   listDeletedArtifacts: (limit: number) => Promise<LeanArtifact[]>;
+  /** New artifacts whose creation must have ended by now, with or without an owner. */
+  listUncheckedArtifacts: (limit: number) => Promise<LeanArtifact[]>;
+  /**
+   * Deletes the artifact if nobody was ever given access: it cannot be opened, yet counts for
+   * the person who created it. Does nothing if a repeat of that creation has started meanwhile.
+   */
+  checkArtifact: (artifact: LeanArtifact) => Promise<void>;
   /** Purges again and drops the tombstone once no content is left. */
   finishArtifactDeletion: (artifact: LeanArtifact) => Promise<boolean>;
   /**
@@ -160,6 +168,29 @@ export function createExhibitCollectMethods(
     await purge([artifact]);
   }
 
+  async function listUncheckedArtifacts(limit: number): Promise<LeanArtifact[]> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    return Artifact.find({ checkAt: { $lte: new Date() } })
+      .sort({ checkAt: 1 })
+      .limit(limit)
+      .lean<LeanArtifact[]>();
+  }
+
+  /** A repeated creation moves `checkAt` before it grants, so one of the two always loses. */
+  async function checkArtifact({ _id, checkAt }: LeanArtifact): Promise<void> {
+    if (!checkAt) {
+      throw new Error('[exhibit] Only an artifact that is due for a check can be checked');
+    }
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const AclEntry: Model<IAclEntry> = mongoose.models.AclEntry;
+    const granted = await AclEntry.exists({ resourceType: ResourceType.ARTIFACT, resourceId: _id });
+    await Artifact.updateOne(
+      { _id, checkAt },
+      granted ? { $unset: { checkAt: 1 } } : asTombstone(),
+      { timestamps: false },
+    );
+  }
+
   async function listDeletedArtifacts(limit: number): Promise<LeanArtifact[]> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     return Artifact.find({ deletingAt: { $lte: new Date(Date.now() - PURGE_DELAY_MS) } })
@@ -216,10 +247,7 @@ export function createExhibitCollectMethods(
     }
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     const filter: QueryFilter<IArtifact> = { _id: { $in: ids } };
-    await Artifact.updateMany(
-      { ...filter, deletingAt: { $exists: false } },
-      { $set: { deletingAt: new Date(), title: '' }, $unset: { description: 1 } },
-    );
+    await Artifact.updateMany({ ...filter, deletingAt: { $exists: false } }, asTombstone());
     /** Includes ones tombstoned earlier, so a retry finishes what a failed attempt began. */
     const artifacts = await Artifact.find(filter)
       .select('_id artifactId')
@@ -230,12 +258,14 @@ export function createExhibitCollectMethods(
 
   return {
     purgeArtifact,
+    checkArtifact,
     deleteUserArtifacts,
     deferArtifactBlob,
     removeArtifactBlob,
     condemnArtifactBlob,
     listDeletedArtifacts,
     listDueArtifactBlobs,
+    listUncheckedArtifacts,
     finishArtifactDeletion,
   };
 }

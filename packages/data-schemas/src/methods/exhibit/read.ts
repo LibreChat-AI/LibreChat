@@ -1,4 +1,4 @@
-import type { Model, QueryFilter, Types } from 'mongoose';
+import type { Model, QueryFilter, Types, UpdateQuery } from 'mongoose';
 import type {
   ListArtifactVersionsResult,
   ArtifactVersionSummary,
@@ -24,6 +24,12 @@ export const visibleArtifact: QueryFilter<IArtifact> = {
   currentVersion: { $gt: 0 },
   deletingAt: { $exists: false },
 };
+
+/** Starts a deletion. What the row says about its content goes at once, the content later. */
+export const asTombstone = (): UpdateQuery<IArtifact> => ({
+  $set: { deletingAt: new Date(), title: '' },
+  $unset: { description: 1, checkAt: 1 },
+});
 
 /**
  * A version counts as published when it is live or has been live before. The flag
