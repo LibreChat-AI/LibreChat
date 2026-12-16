@@ -142,6 +142,14 @@ try {
       throw new Error(`Unresolved workspace import in ${path}`);
     }
   }
+  /* A host that renders on a server, or tests without a DOM, imports the entries in plain Node. */
+  for (const [path, target] of Object.entries(manifest.exports)) {
+    if (!target.import || !target.require) continue;
+    const entry = `${name}${path.slice(1)}`;
+    console.log(`Importing ${entry} in Node`);
+    run(process.execPath, '--input-type=module', '-e', `await import('${entry}')`);
+    run(process.execPath, '--input-type=commonjs', '-e', `require('${entry}')`);
+  }
   const versions = {};
   for (const peer of peers) {
     const data = await readFile(join(root, 'node_modules', peer, 'package.json'), 'utf8');

@@ -119,6 +119,7 @@
     "react-dnd-html5-backend": "^16.0.1",
     "react-i18next": "^15.4.0",
     "react-markdown": "^9.0.1",
+    "react-textarea-autosize": "^8.4.0",
     "rehype-highlight": "^6.0.0",
     "rehype-katex": "^6.0.3",
     "remark-gfm": "^4.0.0",
