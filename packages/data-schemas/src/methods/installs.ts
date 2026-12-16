@@ -31,7 +31,7 @@ export async function recountInstalls(
   if (!id) {
     return 0;
   }
-  for (let attempt = 0; attempt < attempts; attempt++) {
+  for (let attempt = 0; attempt <= attempts; attempt++) {
     /** The stored value is read before the count, so a count taken after it is never older than what the write is conditioned on. */
     const listing = await Listing.findOne({ _id: id }, { stats: 1 })
       .read('primary')
@@ -44,9 +44,13 @@ export async function recountInstalls(
     if (!listing || count === known) {
       return count;
     }
+    /** Even the last write needs a confirming read before the caller clears its marker. */
+    if (attempt === attempts) {
+      break;
+    }
     const now = new Date();
     /** Conditional on the value read, so a slower recount cannot overwrite a newer one with its stale count. */
-    const result = await Listing.updateOne(
+    await Listing.updateOne(
       { _id: id, 'stats.installs': known === 0 ? { $in: [0, null] } : known },
       {
         $set: {
@@ -58,12 +62,8 @@ export async function recountInstalls(
       /** A count is not an edit by the owner, so it must not move their "mine" order. */
       { timestamps: false },
     );
-    /** A write is followed by another read and count: an overlapping recount that wrote the same value in between (A, B, A) would otherwise leave this stale count in place. */
-    if (result.modifiedCount > 0 && attempt === attempts - 1) {
-      return count;
-    }
   }
-  /** Keep any pending marker when every conditional write lost to another recount. */
+  /** Keep any pending marker when the stored count is still stale. */
   throw new Error('Listing install recount did not settle');
 }
 
@@ -204,26 +204,23 @@ export async function releaseSkillActivations(
     if (held.length === 0) {
       continue;
     }
-    /** One atomic write per row: of two releases racing, exactly one sees the last owner go. */
-    const row = await Install.findOneAndUpdate(
-      { _id, activatedBy: { $in: held } },
-      { $pullAll: { activatedBy: held } },
-      { new: true, projection: { activatedBy: 1 } },
-    ).lean<Pick<IInstall, 'activatedBy'>>();
-    if (row == null || (row.activatedBy ?? []).length > 0) {
+    /** Pull only if another owner remains. Concurrent releases cannot both remove the last
+     * owner, and an interruption leaves that owner discoverable until cleanup succeeds. */
+    const owned = { _id, targetId, activatedBy: { $in: held } };
+    const others = { activatedBy: { $elemMatch: { $nin: held } } };
+    const release = { $pullAll: { activatedBy: held } };
+    const shared = await Install.updateOne({ ...owned, $and: [others] }, release);
+    if (shared.matchedCount || !(await Install.exists(owned).read('primary'))) {
       continue;
     }
     const skillId = targetId.toString();
-    try {
-      const used = await Agent.exists({
-        author: userId,
-        skills: skillId,
-        _id: { $nin: excluded },
-        'marketplace.listingId': { $exists: false },
-      }).read('primary');
-      if (used != null) {
-        continue;
-      }
+    const used = await Agent.exists({
+      author: userId,
+      skills: skillId,
+      _id: { $nin: excluded },
+      'marketplace.listingId': { $exists: false },
+    }).read('primary');
+    if (used == null) {
       /** Only an override the activation wrote is turned off, so no state cap applies. */
       const key = `skillStates.${skillId}`;
       const { modifiedCount } = await User.updateOne(
@@ -232,17 +229,14 @@ export async function releaseSkillActivations(
       );
       changed ||= modifiedCount > 0;
       /** A consumer that joined while this ran keeps the skill on, whichever write landed last. */
-      const joined = await Install.exists({ _id, 'activatedBy.0': { $exists: true } }).read(
-        'primary',
-      );
-      if (joined != null && modifiedCount > 0) {
+      if (
+        modifiedCount > 0 &&
+        (await Install.exists({ _id, targetId, ...others }).read('primary'))
+      ) {
         await User.updateOne({ _id: userId }, { $set: { [key]: true } });
       }
-    } catch (error) {
-      /** The owners come back, so a retry still finds this skill to switch off. */
-      await Install.updateOne({ _id }, { $addToSet: { activatedBy: { $each: held } } });
-      throw error;
     }
+    await Install.updateOne(owned, release);
   }
   return changed;
 }

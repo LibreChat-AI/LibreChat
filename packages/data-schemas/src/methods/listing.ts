@@ -138,7 +138,7 @@ export async function syncReportCount(
   if (!id || !Report || !Listing) {
     return 0;
   }
-  for (let attempt = 0; attempt < attempts; attempt++) {
+  for (let attempt = 0; attempt <= attempts; attempt++) {
     /** Read stored total before counting so the count is never older than the CAS predicate. */
     const listing = await Listing.findOne({ _id: id }, { stats: 1 })
       .read('primary')
@@ -148,18 +148,18 @@ export async function syncReportCount(
     if (!listing || count === known) {
       return count;
     }
-    const result = await Listing.updateOne(
+    /** Even the last write needs a confirming read before the caller clears its marker. */
+    if (attempt === attempts) {
+      break;
+    }
+    await Listing.updateOne(
       { _id: id, 'stats.reports': known === 0 ? { $in: [0, null] } : known },
       { $set: { 'stats.reports': count } },
       /** A recount is not an edit by the owner, so it must not move their "mine" order. */
       { timestamps: false },
     );
-    /** Always re-read and recount after a write so an overlapping write with the same prior count is caught. */
-    if (result.modifiedCount > 0 && attempt === attempts - 1) {
-      return count;
-    }
   }
-  /** Keep any pending marker when every conditional write lost to another recount. */
+  /** Keep any pending marker when the stored count is still stale. */
   throw new Error('Listing report recount did not settle');
 }
 
@@ -931,7 +931,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         { $set: { state: 'resolved', reason: ERASED_REASON }, $unset: { note: '' } },
       );
       if (scrubbed.matchedCount > 0) {
-        const markers = { reporterId: user, state: 'resolved', reason: ERASED_REASON };
+        const markers = { reporterId: user, state: 'resolved' as const, reason: ERASED_REASON };
         const reported = await Report.distinct('listingId', markers).read('primary');
         for (const listingId of reported) {
           await syncReportCount(mongoose, listingId, attempts);

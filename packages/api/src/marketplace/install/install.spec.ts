@@ -823,6 +823,27 @@ describe('marketplace install', () => {
     expect(await installsOf(id)).toBe(0);
   });
 
+  it('keeps a recount owed if the final write landed after its install disappeared', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    await post(`/listings/${id}/install`, { idempotencyKey: 'k-final' }).expect(200);
+    const original = mongoose.models.Listing.updateOne.bind(mongoose.models.Listing);
+    const spy = jest.spyOn(mongoose.models.Listing, 'updateOne');
+    spy.mockImplementationOnce(((...args: Parameters<typeof original>) => {
+      return (async () => {
+        await mongoose.models.Install.deleteMany({});
+        return original(...args);
+      })();
+    }) as never);
+    try {
+      await expect(
+        runAsSystem(() => methods.recountDirtyInstalls(100, undefined, 1)),
+      ).rejects.toThrow();
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await installsOf(id)).toBe(0);
+  });
+
   it('refuses to install a prompt the content filters block', async () => {
     filters = {
       prompts: {
@@ -3049,14 +3070,19 @@ describe('marketplace agent install', () => {
           skillStates?: Record<string, boolean>;
         }>()
       )?.skillStates?.[bound!.skills[0]];
-    /** The first user write of the uninstall is the switch-off. */
-    const spy = jest
-      .spyOn(mongoose.models.User, 'updateOne')
-      .mockImplementationOnce((() => Promise.reject(new Error('state write failed'))) as never);
+    /** An outage stops the user write and any attempt to put ownership back afterwards. */
+    const rollback = jest.spyOn(mongoose.models.Install, 'updateOne');
+    const spy = jest.spyOn(mongoose.models.User, 'updateOne').mockImplementationOnce(() => {
+      rollback.mockImplementationOnce(() => {
+        throw new Error('still offline');
+      });
+      throw new Error('state write failed');
+    });
     const uninstall = () =>
       request(app()).delete(`/api/marketplace/listings/${id}/install`).send({ deleteCopy: true });
 
     expect((await uninstall()).status).toBeGreaterThanOrEqual(500);
+    rollback.mockRestore();
     spy.mockRestore();
     expect(await mongoose.models.Install.countDocuments({ listingId: id })).toBe(1);
     expect(await stateOf()).toBe(true);
@@ -3243,7 +3269,7 @@ describe('marketplace agent install', () => {
       skills: string[];
     }>();
     const exists = mongoose.models.Agent.exists.bind(mongoose.models.Agent);
-    /** The second install lands after the last owner is pulled, before the skill goes off. */
+    /** The second install lands while the last owner is releasing the skill. */
     let held = false;
     const spy = jest.spyOn(mongoose.models.Agent, 'exists').mockImplementation(((
       filter: Record<string, unknown>,
