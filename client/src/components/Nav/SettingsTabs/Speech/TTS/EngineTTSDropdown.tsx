@@ -1,6 +1,7 @@
 import React from 'react';
 import { Dropdown } from '@librechat/client';
 import { useRecoilState, useRecoilValue } from 'recoil';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -27,8 +28,7 @@ const EngineTTSDropdown: React.FC<EngineTTSDropdownProps> = ({ external }) => {
   const labelId = 'engine-tts-dropdown-label';
 
   return (
-    <div className="flex items-center justify-between">
-      <div id={labelId}>{localize('com_nav_engine')}</div>
+    <Row id={labelId} label={localize('com_nav_engine')}>
       <Dropdown
         value={engineTTS}
         onChange={handleSelect}
@@ -39,7 +39,7 @@ const EngineTTSDropdown: React.FC<EngineTTSDropdownProps> = ({ external }) => {
         aria-labelledby={labelId}
         disabled={!textToSpeech}
       />
-    </div>
+    </Row>
   );
 };
 
