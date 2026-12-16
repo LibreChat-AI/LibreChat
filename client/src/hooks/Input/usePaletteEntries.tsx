@@ -34,7 +34,11 @@ import {
   useAgentCapabilities,
   useSkillActiveState,
 } from '~/hooks';
-import { getStatusColor, getMCPStatusLabelKey } from '~/components/MCP/mcpServerUtils';
+import {
+  getStatusColor,
+  getMCPServerAction,
+  getMCPStatusLabelKey,
+} from '~/components/MCP/mcpServerUtils';
 import { filterSkillsForPopover } from '~/components/Chat/Input/SkillsCommand';
 import { useAgentsMapContext, useBadgeRowContext } from '~/Providers';
 import { useSkillsInfiniteQuery } from '~/data-provider';
@@ -543,10 +547,11 @@ export default function usePaletteEntries({
           }
           toggleServerSelection?.(server.serverName);
         };
-        /* A ready server keeps its per-user variables editable: the
-           palette row carries the Configure action the replaced menu had. */
+        /* Per-user variables stay editable in every settled state: a selected server
+           that rejects its saved credentials can only be deselected by the row itself. */
         const getServerModes = (): PaletteMode[] | undefined => {
-          if (statusProps?.isInitializing === true && statusProps.canCancel === true) {
+          const action = statusProps && getMCPServerAction(statusProps);
+          if (action === 'cancel') {
             return [
               {
                 id: 'cancel',
@@ -557,7 +562,7 @@ export default function usePaletteEntries({
               },
             ];
           }
-          if (statusProps?.hasCustomUserVars === true && canUse) {
+          if (action === 'configure') {
             return [
               {
                 id: 'configure',
