@@ -246,6 +246,7 @@
       "brace-expansion": "^5.0.8"
     },
     "cross-spawn@7": "^7.1.0",
+    "css-what": "^8.1.0",
     "websocket-driver": "^0.8.2",
     "terser": "^5.51.3",
     "follow-redirects": "^1.16.2",
