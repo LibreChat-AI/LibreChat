@@ -62,10 +62,14 @@ let ownsCopy = true;
 let filters: Record<string, unknown> | undefined;
 let policy: Record<string, unknown> | undefined;
 const grants: string[] = [];
+let failRemoteGrant = false;
 const invalidated: string[] = [];
 const lock = createDistributedLock();
 
 const grantPermission = async (params: { resourceId: string; resourceType: string }) => {
+  if (failRemoteGrant && params.resourceType === ResourceType.REMOTE_AGENT) {
+    throw new Error('Remote grant interrupted');
+  }
   grants.push(`${params.resourceType}:${params.resourceId}`);
 };
 
@@ -426,6 +430,7 @@ beforeEach(() => {
   tenant = TENANT;
   filters = undefined;
   policy = undefined;
+  failRemoteGrant = false;
   grants.length = 0;
   invalidated.length = 0;
 });
@@ -2422,6 +2427,26 @@ describe('marketplace agent install', () => {
     await mongoose.models.Listing.updateOne({ _id: id }, { materializedId: materialized._id });
     return id;
   }
+
+  it('repairs a partial agent owner grant on the same copy before settling', async () => {
+    const id = await seedListing('agent', 'helper', {
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+    });
+    const install = () => post(`/listings/${id}/install`, { idempotencyKey: 'partial' });
+    failRemoteGrant = true;
+    await install();
+    const row = await tenantStorage.run({ tenantId: TENANT }, () => methods.getInstall(VIEWER, id));
+    expect(row?.state).toBe('pending');
+    expect(grants).toContain(`${ResourceType.AGENT}:${row!.targetId}`);
+    expect(grants).not.toContain(`${ResourceType.REMOTE_AGENT}:${row!.targetId}`);
+
+    failRemoteGrant = false;
+    const retried = await install();
+    expect(retried.body).toMatchObject({ state: 'active', targetId: row!.targetId });
+    expect(grants).toContain(`${ResourceType.REMOTE_AGENT}:${row!.targetId}`);
+  });
 
   it('reviews the running MCP version even when the install and latest approval differ', async () => {
     const mcp = await seedMCP({ materializedVersion: 1 });

@@ -266,7 +266,8 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         requiredPermission,
       });
     const visible = copy && (await permitted(PermissionBits.VIEW));
-    const granted = (targetId === row.targetId && row.grantVersion != null) || visible;
+    const recorded = targetId === row.targetId && row.grantVersion != null;
+    let granted = recorded || visible;
     // A grant can be downgraded or removed between copy creation and settlement.
     // Prompt ownership is the final write, so a viewer can keep the finished version.
     const finished = visible && installer.kind === 'prompt' && row.grantVersion === version.id;
@@ -285,8 +286,10 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     }
     const context: InstallContext = {
       ...base,
-      granted,
+      // Only a recorded grant or an explicit ACL change covers both agent owner roles.
+      granted: installer.kind === 'agent' ? recorded : granted,
       recordGrant: async () => {
+        granted = true;
         if (!(await db.recordInstallGrant(row._id, targetId, version.id))) {
           throw new InstallPendingError('install moved during grant');
         }
