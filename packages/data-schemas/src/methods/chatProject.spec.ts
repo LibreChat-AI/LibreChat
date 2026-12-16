@@ -1193,6 +1193,17 @@ describe('projects.files', () => {
     ]);
   });
 
+  it('refuses a first file that alone is past totalSizeLimit', async () => {
+    const projectId = await newProject();
+    await reference('huge', { bytes: 5 * MB });
+    const limits = { files: { totalSizeLimit: 3 } };
+
+    await expect(methods.addChatProjectFile(owner, projectId, 'huge', limits)).rejects.toThrow(
+      'Project storage limit reached',
+    );
+    expect((await methods.getOwnedChatProject(owner, projectId))?.file_ids).toEqual([]);
+  });
+
   it('keeps concurrent attaches within totalSizeLimit', async () => {
     const projectId = await newProject();
     const ids = Array.from({ length: 6 }, (_, index) => `race-${index}`);
@@ -1385,6 +1396,19 @@ describe('files an editor adds', () => {
     expect((await File.findOne({ file_id: 'same-id', user: owner }).lean())?.expiredAt).toEqual(
       expiredAt,
     );
+  });
+
+  it('are taken out again when deleted while the attach is in flight', async () => {
+    const projectId = await newProject();
+    await upload(editor, 'of-editor');
+    jest.spyOn(File, 'exists').mockImplementationOnce((() => Promise.resolve(null)) as never);
+
+    await expect(
+      methods.addChatProjectFile(owner, projectId, 'of-editor', undefined, editor),
+    ).rejects.toThrow('Project file unavailable');
+
+    const project = await methods.getOwnedChatProject(owner, projectId);
+    expect(project).toMatchObject({ file_ids: [], contributed: [] });
   });
 
   it('do not lend their name to a later file of the same id', async () => {

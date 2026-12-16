@@ -720,13 +720,13 @@ export function createChatProjectMethods(
      * included: if that file is removed and another added meanwhile, the revision moves and the
      * retry checks the storage again instead of adding the file back unchecked. */
     const capsStorage = fileLimits?.totalSizeLimit != null;
-    if (capsStorage && !alreadyAttached && refs.length > 0) {
-      const attached = await File.find({
-        ...matchProjectFiles(refs),
-        tenantId: project.tenantId ?? null,
-      })
-        .select('bytes')
-        .lean<{ bytes?: number }[]>();
+    if (capsStorage && !alreadyAttached) {
+      const attached =
+        refs.length === 0
+          ? []
+          : await File.find({ ...matchProjectFiles(refs), tenantId: project.tenantId ?? null })
+              .select('bytes')
+              .lean<{ bytes?: number }[]>();
       const used = attached.reduce((sum, entry) => sum + (entry.bytes ?? 0), 0);
       if (used + file.bytes > mbToBytes(fileLimits.totalSizeLimit as number)) {
         throw projectFileRefusal.storage();
@@ -757,9 +757,17 @@ export function createChatProjectMethods(
     };
 
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    /** Only while the id still stands for the file of this adder. */
     const detach = () =>
       ChatProject.updateOne(
-        { _id: project._id, user, file_ids: fileId },
+        {
+          _id: project._id,
+          user,
+          file_ids: fileId,
+          ...(adder === user
+            ? { 'contributed.file_id': { $ne: fileId } }
+            : { contributed: { $elemMatch: { file_id: fileId, user: adder } } }),
+        },
         {
           $pull: { file_ids: fileId, contributed: { file_id: fileId } },
           $inc: { contextRevision: 1 },

@@ -355,6 +355,13 @@ function fileStorageCleanupFilter(data: FileStorageCleanupParams): QueryFilter<I
   };
 }
 
+/**
+ * Most times a clean-up reads projects again after a concurrent change. A termination bound and not
+ * a setting: one edit landing in between costs one round, and a reference left behind only shows
+ * its file as unavailable.
+ */
+const DETACH_ATTEMPTS = 8;
+
 // Internal driver batch bound, not a limit on the number of files a turn can use.
 const FILE_USAGE_BATCH_SIZE = 100;
 
@@ -2148,32 +2155,46 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     }
   }
 
-  /** Takes the refs `doomed` picks out of each project `filter` finds, with their record of who
-   *  added them. */
+  /**
+   * Takes the refs `doomed` picks out of each project `filter` finds, with their record of who
+   * added them. A removal names files by id alone, so it only lands at the revision the refs were
+   * read at: by then the id may stand for a file somebody else attached. A project that changed in
+   * between is read again.
+   */
   async function detachProjectRefs(
     ChatProject: Model<IChatProjectDocument>,
     filter: QueryFilter<IChatProjectDocument>,
     doomed: (ref: ProjectFileRef) => boolean,
   ): Promise<void> {
-    const projects = await ChatProject.find(filter)
-      .select('user file_ids contributed')
-      .lean<Pick<IChatProject, '_id' | 'user' | 'file_ids' | 'contributed'>[]>();
-    await Promise.all(
-      projects.map(async (project) => {
-        const ids = projectFileRefs(project)
-          .filter(doomed)
-          .map((ref) => ref.file_id);
-        if (ids.length > 0) {
-          await ChatProject.updateOne(
-            { _id: project._id },
+    for (let attempt = 0; attempt < DETACH_ATTEMPTS; attempt++) {
+      const projects = await ChatProject.find(filter)
+        .select('user file_ids contributed contextRevision')
+        .lean<
+          Pick<IChatProject, '_id' | 'user' | 'file_ids' | 'contributed' | 'contextRevision'>[]
+        >();
+      const settled = await Promise.all(
+        projects.map(async (project) => {
+          const ids = projectFileRefs(project)
+            .filter(doomed)
+            .map((ref) => ref.file_id);
+          if (ids.length === 0) {
+            return true;
+          }
+          const result = await ChatProject.updateOne(
+            { _id: project._id, contextRevision: project.contextRevision ?? null },
             {
               $pull: { file_ids: { $in: ids }, contributed: { file_id: { $in: ids } } },
               $inc: { contextRevision: 1 },
             },
           );
-        }
-      }),
-    );
+          return result.matchedCount > 0;
+        }),
+      );
+      if (settled.every(Boolean)) {
+        return;
+      }
+    }
+    throw new Error('Projects kept changing while deleted files were taken out of them');
   }
 
   /**

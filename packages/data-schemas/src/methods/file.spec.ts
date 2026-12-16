@@ -4604,6 +4604,51 @@ describe('File Methods', () => {
         expect(await read()).toMatchObject({ file_ids: [same, added], contextRevision: 5 });
       });
 
+      it('keeps a file of the same id the owner attached during the clean-up', async () => {
+        const { editor, same, own, added, read } = await share();
+        const ChatProject = mongoose.models.ChatProject as mongoose.Model<IChatProject>;
+        const updateOne = ChatProject.updateOne.bind(ChatProject);
+        const spy = jest
+          .spyOn(ChatProject, 'updateOne')
+          .mockImplementationOnce(((...args: Parameters<typeof updateOne>) =>
+            updateOne(
+              { file_ids: same },
+              { $pull: { contributed: { file_id: same } }, $inc: { contextRevision: 2 } },
+            ).then(() => updateOne(...args))) as never);
+
+        await fileMethods.deleteFileByFilter({ file_id: same, user: editor });
+
+        expect(spy).toHaveBeenCalledTimes(1);
+        spy.mockRestore();
+        expect(await read()).toMatchObject({
+          file_ids: [own, same, added],
+          contributed: [{ file_id: added, user: editor }],
+          contextRevision: 6,
+        });
+      });
+
+      it('still pulls the file when the project changed otherwise during the clean-up', async () => {
+        const { editor, same, own, added, read } = await share();
+        const ChatProject = mongoose.models.ChatProject as mongoose.Model<IChatProject>;
+        const updateOne = ChatProject.updateOne.bind(ChatProject);
+        const spy = jest
+          .spyOn(ChatProject, 'updateOne')
+          .mockImplementationOnce(((...args: Parameters<typeof updateOne>) =>
+            updateOne(
+              { file_ids: added },
+              { $set: { instructions: 'changed' }, $inc: { contextRevision: 1 } },
+            ).then(() => updateOne(...args))) as never);
+
+        await fileMethods.deleteFileByFilter({ file_id: added, user: editor });
+
+        spy.mockRestore();
+        expect(await read()).toMatchObject({
+          instructions: 'changed',
+          file_ids: [own, same],
+          contextRevision: 6,
+        });
+      });
+
       it('pulls every file of an adder whose files all go, and no other', async () => {
         const { editor, own, read } = await share();
         await fileMethods.deleteFiles([], editor);
