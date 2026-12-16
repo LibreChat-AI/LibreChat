@@ -556,6 +556,23 @@ describe('deleting an artifact', () => {
     expect(objects.size).toBe(0);
   });
 
+  it('removes what people reported about it', async () => {
+    const Report = mongoose.models.ArtifactReport;
+    const { artifact } = await create('mine');
+    const other = await create('other');
+    const report = { status: 'ok' as const, errors: [], violations: [], failedRequests: [] };
+    for (const { artifactId } of [artifact, other.artifact]) {
+      const key = { artifactId, number: 1, source: 'viewer' as const };
+      await methods.saveArtifactReport({ ...key, user: author }, 'one', report);
+      const colleague = new mongoose.Types.ObjectId();
+      await methods.saveArtifactReport({ ...key, user: colleague }, 'two', report);
+    }
+    await methods.purgeArtifact(await tombstone(artifact.artifactId));
+    expect(await Report.distinct('artifactId')).toEqual([other.artifact.artifactId]);
+    expect(await Report.countDocuments()).toBe(2);
+    await Report.deleteMany({});
+  });
+
   it('refuses to purge an artifact that is not being deleted', async () => {
     const { artifact } = await create('one');
     await expect(methods.purgeArtifact(artifact)).rejects.toThrow('tombstoned');
