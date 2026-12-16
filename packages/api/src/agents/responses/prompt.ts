@@ -44,8 +44,7 @@ export function prepareResponseReasoningPrompt(
       includeEncrypted: request.include?.includes('reasoning.encrypted_content') === true,
       store: request.store === true || request.background === true,
       summarization: primaryConfig.summarization ?? input.summarizationConfig,
-      retentionDays:
-        appConfig?.endpoints?.[EModelEndpoint.agents]?.remoteApi?.reasoning?.retentionDays,
+      limits: appConfig?.endpoints?.[EModelEndpoint.agents]?.remoteApi?.reasoning,
       protectedInput: hasModelBoundContentProtection(
         appConfig?.filters,
         appConfig?.messageFilter?.pii,

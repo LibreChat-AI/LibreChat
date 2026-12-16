@@ -1,9 +1,10 @@
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { AIMessage } from '@librechat/agents/langchain/messages';
-import { REASONING_RETENTION_DAYS } from 'librechat-data-provider';
 import { inspectProviderSourceMessageIds } from '@librechat/agents';
+import { responseReasoningLimitsSchema } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { ResponseReasoningLimits } from 'librechat-data-provider';
 import type { InputItem, ReasoningItem, Response, ResponseReasoningReceipt } from './types';
 import type { StreamHandlerConfig } from './handlers';
 import {
@@ -18,10 +19,10 @@ import { createPrivateTextCipher } from '~/protection/private/crypto';
 import { responsePrivateReasoning } from './types';
 import { writeEvent } from './handlers';
 
+/** Not a setting: it bounds what one turn adds to its stored message, and the shape of a sealed record. */
 const LIMIT = 512_000;
-const replayItems = 256;
-const replayBytes = 4 * LIMIT;
 const daySeconds = 24 * 60 * 60;
+const defaults = responseReasoningLimitsSchema.parse({});
 const string = z.string().max(LIMIT);
 const nonempty = string.min(1);
 const anthropic = z.discriminatedUnion('type', [
@@ -317,6 +318,18 @@ export class ResponseReasoningError extends Error {
   }
 }
 
+type ReasoningHandlers = {
+  on_reasoning_delta: { handle: (event: string, data: unknown) => void };
+  on_chat_model_end: {
+    handle: (
+      event: string,
+      data: { output?: unknown } | undefined,
+      metadata?: unknown,
+      graph?: unknown,
+    ) => unknown;
+  };
+};
+
 /** Only the server can mint a token. No provider identifier, signed text, credential or signature is exposed in public metadata. */
 export function createResponseReasoning(
   owner: Owner,
@@ -328,11 +341,11 @@ export function createResponseReasoning(
     store: boolean;
     protectedInput?: boolean;
     summarization?: unknown;
-    retentionDays?: number;
+    limits?: Partial<ResponseReasoningLimits>;
   },
 ): {
-  hideSignedDeltas: boolean;
-  selectDeltaHandler<T>(handler: T): T | { handle: () => void };
+  /** Keeps what each model call returns, and hides thinking deltas whose signature must stay private. */
+  wrapHandlers<T extends ReasoningHandlers>(handlers: T): T;
   capture(output: unknown, metadata: unknown): void;
   prepareProviderPrompt(
     messages: BaseMessage[],
@@ -383,14 +396,25 @@ export function createResponseReasoning(
     allowed && target && key && /^[a-f\d]{64}$/i.test(key)
       ? createPrivateTextCipher(key)
       : undefined;
-  const ttlSeconds = (policy.retentionDays ?? REASONING_RETENTION_DAYS) * daySeconds;
+  // A stored override can name one limit and leave out the others.
+  const limits = responseReasoningLimitsSchema.safeParse(policy.limits ?? {});
+  const { retentionDays, maxReplayItems, maxReplayBytes } = limits.success ? limits.data : defaults;
   let captured: Array<z.infer<typeof record>> | undefined = [];
   const textTurns = new Map<string, number>();
   let bytes = 0;
   return {
-    hideSignedDeltas: ['anthropic', 'bedrock'].includes(provider),
-    selectDeltaHandler(handler) {
-      return this.hideSignedDeltas ? { handle: () => {} } : handler;
+    wrapHandlers(handlers) {
+      const hidden = ['anthropic', 'bedrock'].includes(provider);
+      return {
+        ...handlers,
+        on_reasoning_delta: hidden ? { handle: () => {} } : handlers.on_reasoning_delta,
+        on_chat_model_end: {
+          handle: (event, data, metadata, graph) => {
+            this.capture(data?.output, metadata);
+            return handlers.on_chat_model_end.handle(event, data, metadata, graph);
+          },
+        },
+      };
     },
     capture(raw, metadata) {
       if (
@@ -432,7 +456,7 @@ export function createResponseReasoning(
         const draft = {
           anchor,
           callIds,
-          expires: Math.floor(Date.now() / 1000) + ttlSeconds,
+          expires: Math.floor(Date.now() / 1000) + retentionDays * daySeconds,
           state,
         };
         bytes += Buffer.byteLength(JSON.stringify(draft));
@@ -478,7 +502,7 @@ export function createResponseReasoning(
           if (item.type !== 'reasoning' || item.encrypted_content == null) continue;
           if (typeof item.id !== 'string') throw new ResponseReasoningError();
           submittedBytes += item.encrypted_content.length;
-          if (submitted.length >= replayItems || submittedBytes > replayBytes)
+          if (submitted.length >= maxReplayItems || submittedBytes > maxReplayBytes)
             throw new ResponseReasoningError();
           submitted.push({ id: item.id, encrypted_content: item.encrypted_content });
         }
@@ -494,7 +518,7 @@ export function createResponseReasoning(
         for (let cursor = issued.length - 1; cursor >= 0; cursor--) {
           const receipt = issued[cursor];
           storedBytes += receipt.encrypted_content.length;
-          if (receipts.length >= replayItems || storedBytes > replayBytes) break stored;
+          if (receipts.length >= maxReplayItems || storedBytes > maxReplayBytes) break stored;
           receipts.push({ ...receipt, source: message.messageId });
         }
       }

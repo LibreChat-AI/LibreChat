@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
 import { Providers, initializeModel } from '@librechat/agents';
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
+import { responseReasoningLimitsSchema } from 'librechat-data-provider';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
+import type { ResponseReasoningLimits, TAgentsEndpoint } from 'librechat-data-provider';
 import type { Response as ServerResponse } from 'express';
 import type { Response as ResponsesBody } from './types';
 import {
@@ -301,55 +303,101 @@ it('rejects conflicting duplicates, expiry, stored scope changes and protected i
   }
 });
 
-it.each([
-  { reasoning: undefined, continues: false },
-  { reasoning: { retentionDays: 60 }, continues: true },
-])(
-  'continues from a 30-day-old reasoning item only if retained that long: $reasoning',
-  ({ reasoning, continues }) => {
-    const prepare = () =>
-      prepareResponseReasoningPrompt(
+describe('configured replay limits', () => {
+  type Remote = NonNullable<TAgentsEndpoint['remoteApi']>;
+  const prepare = (reasoning?: Remote['reasoning']) =>
+    prepareResponseReasoningPrompt(
+      {
+        formattedMessages: [],
+        modelBoundFiles: [],
+        initialSummary: undefined,
+        indexTokenCountMap: undefined,
+      },
+      {
+        principal: owner,
+        primaryConfig: config,
+        runAgents: [config],
+        key,
+        request: { input: 'question', include: ['reasoning.encrypted_content'] },
+        previousMessages: [],
+        appConfig: { endpoints: { agents: { remoteApi: { reasoning } } } },
+      },
+    ).reasonState;
+  const limits = (change: Partial<ResponseReasoningLimits>) =>
+    responseReasoningLimitsSchema.parse(change);
+  const turn = (state = prepare(), text = 'answer') => {
+    const response = visible(text);
+    state
+      .wrapHandlers({
+        on_reasoning_delta: { handle: jest.fn() },
+        on_chat_model_end: { handle: jest.fn() },
+      })
+      .on_chat_model_end.handle(
+        'on_chat_model_end',
         {
-          formattedMessages: [],
-          modelBoundFiles: [],
-          initialSummary: undefined,
-          indexTokenCountMap: undefined,
-        },
-        {
-          principal: owner,
-          primaryConfig: config,
-          runAgents: [config],
-          key,
-          request: { input: 'question', include: ['reasoning.encrypted_content'] },
-          previousMessages: [],
-          appConfig: {
-            endpoints: { agents: { remoteApi: { reasoning } } },
+          output: {
+            content: text,
+            response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
           },
         },
-      ).reasonState;
-    const response = visible('answer');
-    const state = prepare();
-    state.capture(
-      {
-        content: 'answer',
-        response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
-      },
-      { langgraph_node: 'agent=agent' },
-    );
+        { langgraph_node: 'agent=agent' },
+      );
     state.append(response);
-    const input = [...response.output, { role: 'user' as const, content: 'next' }];
-    const replay = () => prepare().restore(formatReplay(input), [], input);
-    expect(replay).not.toThrow();
+    return [...response.output, { role: 'user' as const, content: 'next' }];
+  };
+  const replay = (input: ReturnType<typeof turn>, reasoning?: Remote['reasoning']) => () =>
+    prepare(reasoning).restore(formatReplay(input), [], input);
+
+  it('continues from a 30-day-old item only if reasoning is retained that long', () => {
+    const standard = turn();
+    const longer = turn(prepare(limits({ retentionDays: 60 })));
+    expect(standard.filter((item) => 'type' in item && item.type === 'reasoning')).toHaveLength(1);
+    expect(replay(standard)).not.toThrow();
     jest.useFakeTimers();
     try {
       jest.setSystemTime(Date.now() + 30 * 24 * 60 * 60 * 1000);
-      if (continues) expect(replay).not.toThrow();
-      else expect(replay).toThrow(ResponseReasoningError);
+      expect(replay(standard)).toThrow(ResponseReasoningError);
+      expect(replay(longer)).not.toThrow();
     } finally {
       jest.useRealTimers();
     }
-  },
-);
+  });
+
+  it('refuses a request that brings back more than the configured items or bytes', () => {
+    const input = turn();
+    const twice = [...input, ...turn(prepare(), 'second answer')];
+    expect(replay(twice)).not.toThrow();
+    expect(replay(input, limits({ maxReplayItems: 1 }))).not.toThrow();
+    expect(replay(twice, limits({ maxReplayItems: 1 }))).toThrow(ResponseReasoningError);
+    expect(replay(input, limits({ maxReplayBytes: 10 }))).toThrow(ResponseReasoningError);
+  });
+
+  it('fills in the limits an override leaves out', () => {
+    const state = createResponseReasoning(owner, config, [config], key, {
+      includeEncrypted: true,
+      store: false,
+      limits: { maxReplayItems: 4 },
+    });
+    expect(replay(turn(state))).not.toThrow();
+  });
+});
+
+it.each([
+  ['openAI', true],
+  ['anthropic', false],
+  ['bedrock', false],
+])('passes on every model end, and %s reasoning deltas: %s', (provider, visibleDeltas) => {
+  const delta = jest.fn();
+  const end = jest.fn();
+  const handlers = context({ ...config, provider }).wrapHandlers({
+    on_reasoning_delta: { handle: delta },
+    on_chat_model_end: { handle: end },
+  });
+  handlers.on_reasoning_delta.handle('on_reasoning_delta', {});
+  handlers.on_chat_model_end.handle('on_chat_model_end', undefined, 'metadata', 'graph');
+  expect(delta).toHaveBeenCalledTimes(visibleDeltas ? 1 : 0);
+  expect(end).toHaveBeenCalledWith('on_chat_model_end', undefined, 'metadata', 'graph');
+});
 
 it('restores a signed caller tool round only when its original text, arguments and call ID match', async () => {
   const agent = {

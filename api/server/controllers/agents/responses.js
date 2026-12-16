@@ -1120,14 +1120,13 @@ const executeResponse = async (envelope, { req, res }) => {
         };
 
         // Combine handlers
-        const handlers = {
+        const handlers = reasonState.wrapHandlers({
           on_message_delta: responsesHandlers.on_message_delta,
-          on_reasoning_delta: reasonState.selectDeltaHandler(responsesHandlers.on_reasoning_delta),
+          on_reasoning_delta: responsesHandlers.on_reasoning_delta,
           on_run_step: clientTools.wrapRunStep(responsesHandlers.on_run_step),
           on_run_step_delta: clientTools.wrapRunStepDelta(responsesHandlers.on_run_step_delta),
           on_chat_model_end: {
             handle: (event, data, metadata, graph) => {
-              reasonState.capture(data?.output, metadata);
               responsesHandlers.on_chat_model_end.handle(event, data);
               const usage = getModelEndUsage(data?.output);
               if (usage) {
@@ -1153,7 +1152,7 @@ const executeResponse = async (envelope, { req, res }) => {
           ...(summarizationConfig?.enabled !== false
             ? buildSummarizationHandlers({ isStreaming: actuallyStreaming, res })
             : {}),
-        };
+        });
 
         // Create and run the agent
         const userId = principal.userId;
@@ -1373,14 +1372,13 @@ const executeResponse = async (envelope, { req, res }) => {
           ...getSkillToolDeps(),
         };
 
-        const handlers = {
+        const handlers = reasonState.wrapHandlers({
           on_message_delta: aggregatorHandlers.on_message_delta,
-          on_reasoning_delta: reasonState.selectDeltaHandler(aggregatorHandlers.on_reasoning_delta),
+          on_reasoning_delta: aggregatorHandlers.on_reasoning_delta,
           on_run_step: clientTools.wrapRunStep(aggregatorHandlers.on_run_step),
           on_run_step_delta: clientTools.wrapRunStepDelta(aggregatorHandlers.on_run_step_delta),
           on_chat_model_end: {
             handle: (event, data, metadata, graph) => {
-              reasonState.capture(data?.output, metadata);
               aggregatorHandlers.on_chat_model_end.handle(event, data);
               const usage = getModelEndUsage(data?.output);
               if (usage) {
@@ -1404,7 +1402,7 @@ const executeResponse = async (envelope, { req, res }) => {
           ...(summarizationConfig?.enabled !== false
             ? buildSummarizationHandlers({ isStreaming: false, res })
             : {}),
-        };
+        });
 
         const userId = principal.userId;
 
