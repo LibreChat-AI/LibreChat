@@ -11,11 +11,7 @@ export function rememberOpenAITransport(config: object, target: unknown): void {
     });
 }
 
-export function getOpenAITransportTarget(
-  config: Record<string, unknown>,
-  field: string,
-  value: unknown,
-): unknown {
+export function getOpenAITransportTarget(config: object, field: string, value: unknown): unknown {
   const recorded = known.get(config);
   if (!recorded) return value;
   if (field === 'fetch' && value === recorded.fetch) return recorded.target;
