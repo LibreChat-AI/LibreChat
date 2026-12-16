@@ -1,0 +1,158 @@
+import { Keyv } from 'keyv';
+import { logger } from '@librechat/data-schemas';
+import { ErrorTypes } from 'librechat-data-provider';
+import type { UserDocumentId } from './verification';
+
+export class BanLogStore extends Keyv {
+  override async delete(key: string | string[]): Promise<boolean> {
+    try {
+      return await super.delete(key);
+    } catch {
+      // Keyv also deletes expired values from get(). Cleanup is best effort.
+      logger.warn('[BAN] Failed to remove an expired ban record');
+      return false;
+    }
+  }
+}
+
+/** Missing records have no ban. Malformed stored expirations fail closed. */
+export function getBanDeadline(record: unknown): number | undefined {
+  if (record == null) return undefined;
+  const value = typeof record === 'object' && 'expiresAt' in record ? record.expiresAt : undefined;
+  const expiresAt = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
+  return Number.isFinite(expiresAt) && expiresAt > 0 ? expiresAt : Infinity;
+}
+
+export function isActiveBan(record: unknown, now: number = Date.now()): boolean {
+  return (getBanDeadline(record) ?? 0) > now;
+}
+
+export interface BanLookup {
+  get: (id: string) => Promise<unknown>;
+}
+
+export async function checkStoredAccountBan(
+  id: UserDocumentId,
+  getStore: () => BanLookup,
+  enabled: boolean,
+): Promise<boolean> {
+  return enabled && isActiveBan(await getStore().get(id.toString()));
+}
+
+export function accountLoginFailureStatus(info: unknown): 403 | 404 {
+  return info != null &&
+    typeof info === 'object' &&
+    'message' in info &&
+    info.message === ErrorTypes.AUTH_BANNED
+    ? 403
+    : 404;
+}
+
+type BanCache = BanLookup & {
+  set: (key: string, record: unknown, ttl: number) => Promise<unknown>;
+};
+
+type BanLog = BanLookup & {
+  delete: (key: string) => Promise<unknown>;
+};
+
+type BanSubject = {
+  key: string;
+  id: string;
+  record: unknown;
+};
+
+export async function checkRequestBans({
+  ip,
+  userId,
+  cache,
+  getLog,
+}: {
+  ip?: string;
+  userId?: UserDocumentId;
+  cache: BanCache;
+  getLog: () => BanLog;
+}): Promise<boolean> {
+  const subjects = [];
+  if (ip) subjects.push({ key: `ip:${ip}`, id: ip });
+  if (userId) subjects.push({ key: `user:${userId}`, id: userId.toString() });
+  if (!subjects.length) return false;
+
+  const cached = await Promise.all(subjects.map(({ key }) => cache.get(key)));
+  if (cached.some(Boolean)) return true;
+
+  const log = getLog();
+  const bans = await Promise.all(
+    subjects.map(async (subject) => ({ ...subject, record: await log.get(subject.id) })),
+  );
+  return reconcileBans(bans, {
+    expire: (key) => log.delete(key),
+    cache: (key, record, ttl) => cache.set(key, record, ttl),
+    onCacheError: (error) => logger.warn('[checkBan] Failed to write ban cache:', error),
+  });
+}
+
+/** Persist only subject-local cache entries. Await cleanup and writes before returning. */
+async function reconcileBans(
+  subjects: readonly BanSubject[],
+  {
+    expire,
+    cache,
+    onCacheError,
+  }: {
+    expire: (id: string) => Promise<unknown>;
+    cache: (key: string, record: unknown, ttl: number) => Promise<unknown>;
+    onCacheError: (error: unknown) => void;
+  },
+): Promise<boolean> {
+  const now = Date.now();
+  const writes: Promise<unknown>[] = [];
+  let banned = false;
+  for (const { key, id, record } of subjects) {
+    const expiresAt = getBanDeadline(record);
+    if (expiresAt == null) continue;
+    if (expiresAt <= now) {
+      writes.push(expire(id));
+      continue;
+    }
+    banned = true;
+    if (expiresAt !== Infinity) {
+      writes.push(cache(key, record, expiresAt - now).catch(onCacheError));
+    }
+  }
+  await Promise.all(writes);
+  return banned;
+}
+
+interface ViolationBan {
+  type: string;
+  user_id: string;
+  violation_count: number;
+  ban?: boolean;
+  ban_duration?: number;
+}
+
+export async function persistViolationBan(
+  violation: ViolationBan,
+  store: BanCache,
+  duration: number,
+  ip?: string,
+): Promise<void> {
+  const { type, user_id, violation_count } = violation;
+  const record = { type, violation_count, duration, expiresAt: Date.now() + duration };
+  try {
+    await store.set(user_id, record, duration);
+  } catch {
+    logger.error('[BAN] Failed to persist the account ban');
+    return;
+  }
+  if (ip) {
+    try {
+      await store.set(ip, { ...record, user_id }, duration);
+    } catch {
+      logger.error('[BAN] Failed to persist the IP ban');
+    }
+  }
+  violation.ban = true;
+  violation.ban_duration = duration;
+}
