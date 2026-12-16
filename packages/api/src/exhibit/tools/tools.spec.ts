@@ -12,6 +12,7 @@ import {
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
 import type {
+  SubagentExecutionContext,
   ToolExecuteBatchRequest,
   ToolExecuteResult,
   LCToolRegistry,
@@ -580,10 +581,12 @@ describe('an agent that has the marker', () => {
     'artifact_guide',
   ];
   let isCapable: boolean;
+  let agentId: string;
 
   beforeEach(() => {
     settings = { enabled: true, origin };
     isCapable = true;
+    agentId = 'agent_1';
   });
 
   const member = (id = newUser(), role: string = SystemRoles.USER) => ({ id, role }) as IUser;
@@ -608,7 +611,7 @@ describe('an agent that has the marker', () => {
       user,
       config: { ...config, exhibits: exhibitsConfigSchema.parse(settings) },
     } as ServerRequest;
-    const agent = { id: 'agent_1', model: 'some-model' };
+    const agent = { id: agentId, model: 'some-model' };
     return Promise.all(
       names.map((tool) => resolve({ tool, req, agent, toolRegistry })?.() ?? null),
     );
@@ -621,6 +624,8 @@ describe('an agent that has the marker', () => {
       run_id: 'message',
       thread_id: 'chat',
     },
+    /** The runs of subagents the call is in, from the outermost. */
+    children: string[] = [],
   ) => {
     const { toolRegistry } = await offer(user);
     const handler = createToolExecuteHandler({
@@ -630,8 +635,22 @@ describe('an agent that has the marker', () => {
     });
     const results = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
       const { run_id, thread_id } = ids;
-      const batch: ToolExecuteBatchRequest = {
+      const batch: ToolExecuteBatchRequest & { executionContext?: SubagentExecutionContext } = {
         toolCalls: [call],
+        ...(children.length > 0 && {
+          executionContext: {
+            rootRunId: 'message',
+            hookSessionId: 'session',
+            depth: children.length,
+            ancestry: children.map((subagentRunId) => ({
+              subagentRunId,
+              parentRunId: 'message',
+              subagentKind: 'agent',
+              subagentType: 'writer',
+              subagentAgentId: 'agent_1',
+            })),
+          },
+        }),
         configurable: ids,
         metadata: { run_id, thread_id },
         resolve,
@@ -697,6 +716,63 @@ describe('an agent that has the marker', () => {
       await answerOf(member(), call),
     ];
     expect(new Set(answers.map(({ artifact_id }) => artifact_id)).size).toBe(4);
+  });
+
+  describe('when subagents of one reply use the same id for a call', () => {
+    const child = (run: string, thread = run) => ({
+      run_id: run,
+      thread_id: thread,
+      requestBody: { messageId: 'message', conversationId: 'chat' },
+    });
+    const call = { id: 'call_0', name: 'create_artifact', args: page() };
+
+    it('creates one for each of them, under the same reply', async () => {
+      const user = member();
+      const answers = [
+        await answerOf(user, call),
+        await answerOf(user, call, child('one'), ['one']),
+        await answerOf(user, call, child('two'), ['two']),
+        await answerOf(user, call, child('inner'), ['two', 'inner']),
+      ];
+      expect(new Set(answers.map(({ artifact_id }) => artifact_id)).size).toBe(4);
+      const rows = await mongoose.models.ArtifactVersion.find({}).lean();
+      expect(rows.map(({ origin: { messageId } }) => messageId)).toEqual(
+        answers.map(() => 'message'),
+      );
+    });
+
+    it('creates one for a subagent that goes on after an approval, on a thread of its own', async () => {
+      const user = member();
+      const first = await answerOf(user, call, child('one', 'before'), ['one']);
+      const again = await answerOf(user, call, child('one', 'after'), ['one']);
+      expect(again.artifact_id).toBe(first.artifact_id);
+      expect(await mongoose.models.Artifact.countDocuments()).toBe(1);
+    });
+
+    it('publishes the change of each, not only the first', async () => {
+      const user = member();
+      const { artifact_id } = await answerOf(user, { ...call, id: 'call_1' });
+      const change = {
+        id: 'call_0',
+        name: 'update_artifact',
+        args: { artifact_id, base_version: 1, title: 'Renamed' },
+      };
+      expect(await answerOf(user, change, child('one'), ['one'])).toMatchObject({ version: 2 });
+      expect(await answerOf(user, change, child('one'), ['one'])).toMatchObject({ version: 2 });
+      /** It did not publish version 2, so it has to hear that someone else did. */
+      expect(await answerOf(user, change, child('two'), ['two'])).toMatchObject({
+        saved: false,
+        error: { code: 'version_conflict' },
+      });
+    });
+  });
+
+  it('creates one for each agent that answers side by side', async () => {
+    const user = member();
+    const call = { id: 'call_0', name: 'create_artifact', args: page() };
+    const first = await answerOf(user, call);
+    agentId = 'agent_2';
+    expect((await answerOf(user, call)).artifact_id).not.toBe(first.artifact_id);
   });
 
   it('files what a subagent makes under the chat of the person', async () => {
