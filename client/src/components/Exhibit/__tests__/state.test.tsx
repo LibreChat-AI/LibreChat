@@ -150,6 +150,23 @@ describe('what a reply is still writing', () => {
     expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true });
   });
 
+  it('leaves its preview to the artifact that came from it, and to no other', () => {
+    const args = JSON.stringify({ title: artifact.title, kind: artifact.kind, files: [] });
+    follow('one', { args });
+    settle('one');
+    offer(artifact);
+    expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true, drawn: args });
+    store.set(showExhibitVersionAtom, 2);
+    expect(store.get(exhibitAtom)?.drawn).toBeUndefined();
+
+    store.set(openExhibitAtom, null);
+    store.set(activeRunFamily(0), 'run-2');
+    follow('refused', { args });
+    settle('refused');
+    offer({ ...other, title: 'Something else' });
+    expect(store.get(exhibitAtom)?.drawn).toBeUndefined();
+  });
+
   it('opens again for another try, and shows what was there before in between', () => {
     store.set(exhibitAtom, { ...other, quiet: true });
     follow('one');

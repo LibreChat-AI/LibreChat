@@ -1,7 +1,6 @@
-import { Spinner } from '@librechat/client';
 import type { TArtifactKind } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import useLocalize from '~/hooks/useLocalize';
+import Loading from './Loading';
 import Notice from './Notice';
 import Frame from './Frame';
 import Shell from './Shell';
@@ -29,6 +28,8 @@ export interface ViewerProps {
   actions?: ReactNode;
   /** Between the header and the artifact. */
   notice?: ReactNode;
+  /** Shown until the artifact is there for the first time, in place of a spinner. */
+  cover?: ReactNode;
 }
 
 /** The panel that shows one version of a standalone artifact, read-only. */
@@ -43,8 +44,8 @@ export default function Viewer({
   quiet,
   actions,
   notice,
+  cover,
 }: ViewerProps) {
-  const localize = useLocalize();
   return (
     <Shell title={title} kind={kind} onClose={onClose} quiet={quiet} actions={actions}>
       {notice}
@@ -55,18 +56,11 @@ export default function Viewer({
           url={address.url}
           expiresAt={address.expiresAt}
           onRenew={onRenew}
+          cover={cover}
         />
       ) : (
-        <div className="min-h-0 flex-1">
-          {address.status === 'loading' && (
-            <div
-              role="status"
-              className="text-text-secondary flex h-full items-center justify-center gap-2 text-sm"
-            >
-              <Spinner className="size-4" aria-hidden="true" />
-              {localize('com_ui_exhibit_loading')}
-            </div>
-          )}
+        <div className="flex min-h-0 flex-1 flex-col">
+          {address.status === 'loading' && <Loading cover={cover} />}
           {address.status === 'gone' && <Notice reason="gone" />}
           {(address.status === 'error' || address.status === 'pruned') && (
             <Notice reason={address.status} onRetry={() => void onRenew().catch(() => undefined)} />

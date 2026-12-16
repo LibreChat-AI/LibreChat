@@ -1,6 +1,7 @@
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { Spinner } from '@librechat/client';
+import { parseDraft } from '@librechat/chat/react';
 import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { TArtifactAddress, TArtifactKind } from 'librechat-data-provider';
 import type { ArtifactAddress } from './Viewer';
@@ -16,6 +17,7 @@ import useLocalize from '~/hooks/useLocalize';
 import { changingAtom } from './state';
 import Versions from './Versions';
 import Outdated from './Outdated';
+import Drawing from './Drawing';
 import Viewer from './Viewer';
 
 function addressOf(data: TArtifactAddress | undefined, error: unknown): ArtifactAddress {
@@ -40,6 +42,8 @@ export interface PanelProps {
   onClose: () => void;
   /** See `Viewer`. */
   quiet?: boolean;
+  /** See `Exhibit`. */
+  drawn?: string;
 }
 
 /** A standalone artifact with its versions, as far as the person may see and change them. */
@@ -51,6 +55,7 @@ export default function Panel({
   onShow,
   onClose,
   quiet,
+  drawn,
 }: PanelProps) {
   const localize = useLocalize();
   const isChanging = useAtomValue(changingAtom).has(artifactId);
@@ -75,6 +80,7 @@ export default function Panel({
   }, [isPruned, findNewest, onShow, refetch]);
 
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
+  const draft = useMemo(() => (drawn ? parseDraft(drawn) : null), [drawn]);
   const newest = known?.currentVersion ?? version;
   return (
     <Viewer
@@ -86,6 +92,7 @@ export default function Panel({
       onClose={onClose}
       quiet={quiet}
       onRenew={load}
+      cover={draft && <Drawing draft={draft} title={title} />}
       actions={
         known &&
         address.status !== 'gone' && (

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import type { ArtifactAddress } from '../Viewer';
 import { readLink } from '../bridge';
 import Viewer from '../Viewer';
@@ -37,7 +38,15 @@ const ready = (name: string, lifetime = HOUR_MS): ArtifactAddress => ({
 const renewed = jest.fn();
 const closed = jest.fn();
 
-function Host({ first, then = [] }: { first: ArtifactAddress; then?: ArtifactAddress[] }) {
+function Host({
+  first,
+  then = [],
+  cover,
+}: {
+  first: ArtifactAddress;
+  then?: ArtifactAddress[];
+  cover?: ReactNode;
+}) {
   const [address, setAddress] = useState(first);
   return (
     <Viewer
@@ -46,6 +55,7 @@ function Host({ first, then = [] }: { first: ArtifactAddress; then?: ArtifactAdd
       title="Sales report"
       kind="document"
       address={address}
+      cover={cover}
       onClose={closed}
       onRenew={async () => {
         const next = then[renewed.mock.calls.length];
@@ -101,6 +111,19 @@ afterEach(() => {
 });
 
 describe('Viewer', () => {
+  it('keeps the cover it was given until the artifact is there, and not after that', () => {
+    const cover = <p>{'the preview'}</p>;
+    const { rerender } = render(<Host first={{ status: 'loading' }} cover={cover} />);
+    expect(screen.getByText('the preview')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Loading artifact');
+
+    rerender(<Host key="ready" first={ready('a')} cover={cover} />);
+    expect(screen.getByText('the preview')).toBeInTheDocument();
+    say(greet(), 'ui/notifications/initialized');
+    expect(screen.queryByText('the preview')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
   it('covers the artifact until it answers, and gives it the theme', () => {
     render(<Host first={ready('a')} />);
     expect(screen.getByRole('heading', { name: 'Sales report' })).toHaveFocus();

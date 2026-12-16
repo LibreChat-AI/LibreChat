@@ -1,6 +1,7 @@
 import { createContext } from 'react';
 import { atom } from 'jotai';
 import {
+  parseDraft,
   sideChatAtom,
   activeRunFamily,
   activeSubagentPanel,
@@ -12,11 +13,15 @@ import type { Getter } from 'jotai';
 /** Whether the page around has a place for the panel, such as a chat and unlike a share link. */
 export const ExhibitSlotContext = createContext(false);
 
-/**
- * The artifact in the panel. One that opened by itself is `quiet`: it does not take the focus, and
- * it makes way for the next that does.
- */
-export const exhibitAtom = atom<(LibraryArtifact & { quiet?: boolean }) | null>(null);
+export interface Exhibit extends LibraryArtifact {
+  /** Opened by itself: it does not take the focus, and it makes way for the next that does. */
+  quiet?: boolean;
+  /** The arguments that it was previewed from. The preview stays until this version is there. */
+  drawn?: string;
+}
+
+/** The artifact in the panel. */
+export const exhibitAtom = atom<Exhibit | null>(null);
 
 /**
  * The call whose new artifact is previewed while it is written, in place of what the panel held.
@@ -24,6 +29,8 @@ export const exhibitAtom = atom<(LibraryArtifact & { quiet?: boolean }) | null>(
  */
 export const draftAtom = atom<string | null>(null);
 export const draftArgsAtom = atom('');
+/** What the last preview was drawn from, for the artifact that takes its place. */
+const lastDraftAtom = atom('');
 
 /** The artifacts that calls at work are changing, by the id of the call. */
 const changesAtom = atom<Readonly<Record<string, string>>>({});
@@ -39,7 +46,7 @@ export const openExhibitAtom = atom(null, (_get, set, artifact: LibraryArtifact 
 export const showExhibitVersionAtom = atom(null, (get, set, version: number) => {
   const shown = get(exhibitAtom);
   if (shown) {
-    set(exhibitAtom, { ...shown, version, quiet: false });
+    set(exhibitAtom, { ...shown, version, quiet: false, drawn: undefined });
   }
 });
 
@@ -99,6 +106,7 @@ export const settleExhibitAtom = atom(null, (get, set, callId: string) => {
     set(changesAtom, ({ [callId]: _ended, ...changes }) => changes);
   }
   if (get(draftAtom) === callId) {
+    set(lastDraftAtom, get(draftArgsAtom));
     set(draftAtom, null);
     set(draftArgsAtom, '');
     set(openedByRun, null);
@@ -125,6 +133,10 @@ export const offerExhibitAtom = atom(
       return;
     }
     set(openedByRun, get(activeRunFamily(0)));
-    set(exhibitAtom, { ...artifact, quiet: true });
+    const drawn = get(lastDraftAtom);
+    const { title, kind } = parseDraft(drawn);
+    const isDrawn = title === artifact.title && kind === artifact.kind;
+    set(lastDraftAtom, '');
+    set(exhibitAtom, { ...artifact, quiet: true, ...(isDrawn && { drawn }) });
   },
 );

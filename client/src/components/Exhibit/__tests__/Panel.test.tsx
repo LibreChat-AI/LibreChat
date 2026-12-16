@@ -82,7 +82,7 @@ const publish = jest.mocked(dataService.publishArtifact);
 const get = jest.mocked(dataService.getArtifact);
 const onClose = jest.fn();
 
-function Host({ first }: { first: number }) {
+function Host({ first, drawn }: { first: number; drawn?: string }) {
   const [shown, setShown] = useState(first);
   return (
     <Panel
@@ -90,6 +90,7 @@ function Host({ first }: { first: number }) {
       artifactId="one"
       version={shown}
       title="From the card"
+      drawn={drawn}
       onShow={setShown}
       onClose={onClose}
     />
@@ -144,6 +145,20 @@ it('shows the title it was given, then the artifact with its own title', async (
   expect(screen.getByRole('heading')).toHaveTextContent('Garden report');
   expect(button('Show the newest version')).toBeNull();
   expect(list).not.toHaveBeenCalled();
+});
+
+it('shows what it was previewed from until it has an address', async () => {
+  const files = [{ path: 'index.html', content: '<h1>Garden</h1>' }];
+  const drawn = JSON.stringify({ title: 'Garden report', kind: 'html', files });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Host first={3} drawn={drawn} />
+    </QueryClientProvider>,
+  );
+  expect(screen.getByText('Preview, scripts are off')).toBeInTheDocument();
+  expect(document.querySelector('iframe')?.srcdoc).toContain('Garden');
+  await frame(3);
+  expect(screen.queryByText('Preview, scripts are off')).not.toBeInTheDocument();
 });
 
 it('says that a call is changing the artifact, and keeps showing it', async () => {
