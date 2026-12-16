@@ -14,12 +14,11 @@
  * every listed file, so the union is exactly the suite `--shard` would have run.
  *
  *   plan    --list <list.json> --timings <timings.json> --shard <i/n>
- *           [--reserve <i:seconds>[,<i:seconds>...]] [--skip "<specs/mock/a.spec.ts> ..."]
+ *           [--reserve <i:seconds>[,<i:seconds>...]]
  *           --out <test-list.txt>
  *     Writes the shard's files as a Playwright `--test-list` and prints the plan.
  *     `--reserve` charges a shard for work it does outside this run (extra steps), so the
- *     partition gives it less. `--skip` drops files (paths relative to e2e/) before
- *     partitioning; a skip that would drop every file is ignored.
+ *     partition gives it less.
  *
  *   record  --out <timings.json> <dir-or-results.json>...
  *     Rebuilds the timings file from Playwright JSON reports (`results.json`, written beside
@@ -30,9 +29,6 @@
 import { readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-
-/** Paths in a skip list are relative to `e2e/`; Playwright lists them relative to the testDir. */
-const SKIP_PREFIX = 'specs/mock/';
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -149,44 +145,22 @@ export function partition(estimates, total, reserve = new Array(total).fill(0)) 
   return { shards, loads };
 }
 
-export function applySkip(counts, skip) {
-  const names = new Set(
-    (skip ?? '')
-      .split(/\s+/)
-      .filter(Boolean)
-      .map((path) => (path.startsWith(SKIP_PREFIX) ? path.slice(SKIP_PREFIX.length) : path)),
-  );
-  if (names.size === 0) {
-    return { counts, dropped: 0 };
-  }
-  const kept = new Map([...counts].filter(([file]) => !names.has(file)));
-  const dropped = counts.size - kept.size;
-  if (dropped === 0 || kept.size === 0) {
-    return { counts, dropped: 0 };
-  }
-  return { counts: kept, dropped };
-}
-
 function plan(options) {
   const { index, total } = parseShard(options.shard);
   if (!options.list || !options.timings || !options.out) {
     throw new Error('plan needs --list, --timings and --out');
   }
-  const listed = listedFiles(JSON.parse(readFileSync(options.list, 'utf8')));
-  if (listed.size === 0) {
+  const counts = listedFiles(JSON.parse(readFileSync(options.list, 'utf8')));
+  if (counts.size === 0) {
     throw new Error('playwright --list found no spec files');
   }
   const timings = JSON.parse(readFileSync(options.timings, 'utf8')).files ?? {};
-  const { counts, dropped } = applySkip(listed, options.skip);
   const estimates = estimate(counts, timings);
   const { shards, loads } = partition(estimates, total, parseReserve(options.reserve, total));
   const mine = shards[index - 1];
   mkdirSync(dirname(options.out), { recursive: true });
   writeFileSync(options.out, mine.map((file) => `${file}\n`).join(''));
   const unrecorded = [...counts.keys()].filter((file) => typeof timings[file] !== 'number');
-  if (dropped) {
-    console.log(`codegraph-e2e-skip: dropped ${dropped} graduated specs from this shard's pool`);
-  }
   console.log(
     `playwright-shards: shard ${index}/${total} runs ${mine.length} of ${counts.size} files ` +
       `(~${Math.round(loads[index - 1])}s estimated)`,
