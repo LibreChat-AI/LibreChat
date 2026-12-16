@@ -33,6 +33,7 @@ export type {
   ChatPanelEvent,
   ChatTurnStart,
   ChatTurnEnding,
+  ChatTurnReason,
   ChatTurnTrigger,
 } from './components/pane/events';
 export type { ChatPanelDescribe, ChatTargetOption } from './components/pane/Agents';

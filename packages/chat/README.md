@@ -612,7 +612,7 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 | `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                                                                                                                                                                                                                                                                                                                                                                            |
 | `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition`                                                                                                                                                                                                                                                                                                                                                                                          |
 | `@librechat/chat/host`           | `ChatPanel`, `ChatPanelProps`, and its parts: `ChatPanelRoot`, `ChatPanelHistory`, `ChatPanelMain`, `ChatPanelHeader`, `ChatPanelNew`, `ChatPanelPicker`, `ChatPanelLink`, `ChatPanelThread`, `ChatPanelLanding`, `ChatPanelMessages`, `ChatPanelAction`, `ChatPanelFork`, `ChatPanelComposer`, with `ChatPanelRootProps`, `ChatPanelPickerProps`, `ChatPanelLinkProps`, `ChatPanelMessagesProps`, `ChatPanelActionProps`, `ChatPanelComposerProps` |
-| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelDescribe`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnTrigger`, `ChatAction`, `ChatDisclosure`                                                                                                                                         |
+| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelDescribe`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnReason`, `ChatTurnTrigger`, `ChatAction`, `ChatDisclosure`                                                                                                                       |
 | `@librechat/chat/host`           | `ResourceSlotProps`, `UIResource`                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -951,14 +951,28 @@ onEvent={(event) => {
 }}
 ```
 
-| `phase`                              | When                             | What it carries                                                   |
-| ------------------------------------ | -------------------------------- | ----------------------------------------------------------------- |
-| `accepted`, `refused`, `unconfirmed` | Once for each turn that went out | `trigger`, `origin`, `draft`, `target`, and `code` when refused   |
-| `finished`, `failed`, `stopped`      | At most once for each reply      | `responseId`, `durationMs`, `tools`, `resumed`, `left` and `code` |
+| `phase`                              | When                             | What it carries                                                               |
+| ------------------------------------ | -------------------------------- | ----------------------------------------------------------------------------- |
+| `accepted`, `refused`, `unconfirmed` | Once for each turn that went out | `trigger`, `origin`, `draft`, `replacesId`, `target`, and `code` when refused |
+| `finished`, `failed`, `stopped`      | At most once for each reply      | `reason`, `responseId`, `durationMs`, `tools`, `resumed`, `left` and `code`   |
 
 - `trigger` is `send`, `edit` (a prompt edited and sent again), `regenerate` or `continue`. For a
   `send`, `draft` tells text the reader `typed` from text the host `set`, and from host text the
-  reader `edited`.
+  reader `edited`. For a `regenerate`, `replacesId` is the reply it writes again.
+- `reason` says why a reply ended early. A `stopped` always has one:
+
+  | `reason`          | Why                                                                                   |
+  | ----------------- | ------------------------------------------------------------------------------------- |
+  | `user`            | The reader pressed Stop in this panel                                                 |
+  | `tool_call_limit` | It used up the steps a reply may take                                                 |
+  | `replaced`        | A newer turn took its place                                                           |
+  | `unknown`         | The server did not say, as for a stop in another tab                                  |
+  | `output_limit`    | The model reached the limit of what it may write. The `phase` is `finished` for these |
+
+  LibreChat saves a reply that reached the output limit as a whole one, so look for `output_limit` on
+  `finished`. A reply the panel had left (`left: true`) cannot tell that it did. Later versions may
+  name more reasons.
+
 - Both kinds carry the same `turnId`, which also names the turn in another tab and after a reload. In
   a new chat `conversation` `created` comes first, with that `turnId` too. The result of `chat.send`
   comes after the turn's event.
@@ -978,10 +992,10 @@ onEvent={(event) => {
 `disclosure` what they opened or closed in a reply. Both carry `messageId` and `conversationId`, and no
 text:
 
-| `type`       | What it tells                                                                                                                                         |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `action`     | `copy`; `edit`, saved in place; `feedback`, with the stored `rating`, `null` once cleared; `siblings`, with the message the reader switched away from |
-| `disclosure` | `kind`: `reasoning`, one `tool`, or a `group` of steps; `open`; and the `tool`'s name, also for a group with a single call                            |
+| `type`       | What it tells                                                                                                                                                                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `action`     | `copy`; `edit`, saved in place; `feedback`, with the stored `rating`, `null` once cleared, and `hasText` when the reader wrote something with it; `siblings`, with the message the reader switched away from |
+| `disclosure` | `kind`: `reasoning`, one `tool`, or a `group` of steps; `open`; and the `tool`'s name, also for a group with a single call                                                                                   |
 
 Edit and rerun, Regenerate and Continue send a turn, so they are `turn` events, and a fork is a
 `conversation` event. Your own `ChatPanelAction` calls its `onSelect` alone.

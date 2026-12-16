@@ -18,6 +18,8 @@ export type ChatTurnStart = {
   /** Where a new message came from: the reader typed it, the host set it, or the reader changed
    *  what the host had set. Text kept from before a page reload counts as typed. */
   draft?: 'typed' | 'set' | 'edited';
+  /** On `regenerate`, the reply it is asked to write again. That one stays, as a branch. */
+  replacesId?: string;
   /** What the turn runs against. */
   target: ChatTarget;
   /** `null` for a new chat whose first turn was not accepted. */
@@ -31,8 +33,16 @@ export type ChatTurnStart = {
 };
 
 /**
- * A reply ended: at most one such event for each turn. `stopped` covers a reply the reader stopped
- * and one cut off, such as at the model's output limit.
+ * Why a reply ended before it was complete. `user`: the reader pressed Stop in this panel.
+ * `output_limit`: the model reached the limit of what it may write. `tool_call_limit`: the reply
+ * used up the steps it may take. `replaced`: a newer turn took its place. `unknown`: the server did
+ * not say, as for a stop in another tab.
+ */
+export type ChatTurnReason = 'user' | 'output_limit' | 'tool_call_limit' | 'replaced' | 'unknown';
+
+/**
+ * A reply ended: at most one such event for each turn. A reply that reached the model's output limit
+ * is saved as a whole one, so its `phase` is `finished`, and its `reason` is `output_limit`.
  */
 export type ChatTurnEnding = {
   type: 'turn';
@@ -45,6 +55,9 @@ export type ChatTurnEnding = {
   /** The panel had stopped following the reply, as when another chat was opened, and asked the server
    *  how it ended. `durationMs`, `tools` and `code` are then absent. */
   left: boolean;
+  /** On every `stopped`, and on a `finished` that reached the output limit. One with `left` cannot
+   *  say that it did. A later release may name more reasons. */
+  reason?: ChatTurnReason;
   responseId?: string;
   /** From sending to the end, for a turn this panel sent and followed. */
   durationMs?: number;
@@ -67,6 +80,8 @@ export type ChatAction = {
   conversationId: string | null;
   /** On `feedback`, the rating that is now stored; `null` once it is cleared. */
   rating?: 'thumbsUp' | 'thumbsDown' | null;
+  /** On `feedback`, whether the reader wrote something with the rating. */
+  hasText?: boolean;
 };
 
 /** The reader opened or closed a part of a reply: its `reasoning`, the card of one `tool`, or the

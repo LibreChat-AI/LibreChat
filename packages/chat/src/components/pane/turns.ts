@@ -5,15 +5,15 @@ import {
   ViolationTypes,
   endedWithoutSummary,
 } from 'librechat-data-provider';
-import type { StoredContentPart } from 'librechat-data-provider';
+import type { StoredContentPart, TMessage } from 'librechat-data-provider';
+import type { ChatTurnEnding, ChatTurnReason } from './events';
 import type { ChatFinishResult } from '../../core/chat';
 import type { ChatStream } from '../../core/types';
-import type { ChatTurnEnding } from './events';
 import type { ChatLink } from './controller';
 import { classifyErrorText } from '../../core/errors/classify';
 
 /** What a reply came to. */
-type Ending = Pick<ChatTurnEnding, 'phase' | 'responseId' | 'tools' | 'code'>;
+type Ending = Pick<ChatTurnEnding, 'phase' | 'reason' | 'responseId' | 'tools' | 'code'>;
 
 let codes: ReadonlySet<string> | undefined;
 
@@ -67,12 +67,33 @@ export function toolNames(
   return names;
 }
 
+/** Whether a saved reply says that the model reached its output limit, with or without an answer. */
+function reachedLimit({ finish_reason, content }: TMessage): boolean {
+  return (
+    finish_reason === 'length' ||
+    (content ?? []).some(
+      (part) =>
+        part?.type === ContentTypes.ERROR &&
+        failureCode(part[ContentTypes.ERROR]) === ErrorTypes.OUTPUT_BUDGET_EXHAUSTED,
+    )
+  );
+}
+
+/** Why a reply was cut short, as far as it is known. `asked`: the reader pressed Stop here. */
+function cutBy(message: TMessage | undefined, asked: boolean): ChatTurnReason {
+  if (message?.finish_reason === Constants.TOOL_CALL_LIMIT_FINISH_REASON) {
+    return 'tool_call_limit';
+  }
+  return asked ? 'user' : 'unknown';
+}
+
 /**
  * Reads how a reply ended, the way the server does when it is asked later. `code` is what the
- * stream named a failure by.
+ * stream named a failure by, and `asked` whether the reader pressed Stop here.
  */
 function endingOf(
   { message, isAbort, isError, reconcileReason }: ChatFinishResult,
+  asked: boolean,
   code?: string,
 ): Ending {
   const read = message && {
@@ -80,15 +101,16 @@ function endingOf(
     tools: toolNames(message.content),
   };
   if (reconcileReason === 'generation_replaced') {
-    return { phase: 'stopped', code: 'replaced' };
+    return { phase: 'stopped', reason: 'replaced', code: 'replaced' };
   }
   if (isAbort || message?.unfinished === true || endedWithoutSummary(message?.content)) {
-    return { phase: 'stopped', ...read };
+    return { phase: 'stopped', reason: cutBy(message, asked), ...read };
   }
   if (isError || message?.error === true) {
     return { phase: 'failed', ...read, code: code ?? failureCode(message?.text) };
   }
-  return { phase: 'finished', ...read };
+  const limited = message !== undefined && reachedLimit(message);
+  return { phase: 'finished', ...(limited && { reason: 'output_limit' }), ...read };
 }
 
 /** The reply a transcript follows, from the moment it is known until its ending has been told. */
@@ -96,6 +118,8 @@ export type Reply = {
   turnId(): string | undefined;
   /** Follows a reply: the one sent at `sentAt`, or one found running. */
   join(stream: ChatStream, sentAt?: number): void;
+  /** Whether the reader asked the server to stop it; `false` once the server did not take that. */
+  stop(asked: boolean): void;
   /** Leaves its ending to be asked of the server; `over` when the server said nothing runs. */
   leave(over?: boolean): void;
   /** The stream ended. `terminal` when its last frame said how; otherwise the server is asked. */
@@ -104,7 +128,14 @@ export type Reply = {
   clear(): void;
 };
 
-type Run = { turnId?: string; createdAt?: number; sentAt?: number; live: boolean };
+type Run = {
+  turnId?: string;
+  createdAt?: number;
+  sentAt?: number;
+  live: boolean;
+  /** The reader pressed Stop. */
+  asked?: boolean;
+};
 
 export function followReply(
   watcher: () => Pick<ChatLink, 'follow' | 'lose' | 'end'> | undefined,
@@ -115,12 +146,12 @@ export function followReply(
     if (!run) {
       return;
     }
-    const { turnId, createdAt, sentAt } = run;
+    const { turnId, createdAt, sentAt, asked = false } = run;
     const conversationId = conversation();
     run.live = false;
     if (turnId && createdAt !== undefined && conversationId !== Constants.NEW_CONVO) {
       const resumed = sentAt === undefined;
-      watcher()?.lose({ turnId, createdAt, conversationId, resumed }, over);
+      watcher()?.lose({ turnId, createdAt, conversationId, resumed, asked }, over);
     }
   };
   return {
@@ -128,6 +159,11 @@ export function followReply(
     turnId: () => run?.turnId,
     clear() {
       run = undefined;
+    },
+    stop(asked) {
+      if (run) {
+        run.asked = asked;
+      }
     },
     join({ streamId, generationCreatedAt: createdAt }, sentAt) {
       const turnId = streamId && createdAt != null ? `${streamId}:${createdAt}` : undefined;
@@ -149,7 +185,7 @@ export function followReply(
         leave(result.isSettled);
         return;
       }
-      const { turnId, sentAt } = run;
+      const { turnId, sentAt, asked = false } = run;
       run = undefined;
       watcher()?.end({
         type: 'turn',
@@ -157,7 +193,7 @@ export function followReply(
         turnId,
         resumed: sentAt === undefined,
         left: false,
-        ...endingOf(result, code),
+        ...endingOf(result, asked, code),
         durationMs: sentAt === undefined ? undefined : Date.now() - sentAt,
       });
     },

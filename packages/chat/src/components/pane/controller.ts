@@ -165,7 +165,7 @@ export type ChatLink = {
 };
 
 /** A turn on its way to the server. */
-export type Outgoing = Pick<ChatTurnStart, 'trigger' | 'target'>;
+export type Outgoing = Pick<ChatTurnStart, 'trigger' | 'target' | 'replacesId'>;
 
 type State = {
   /** The account the state belongs to, once a panel has attached. */
