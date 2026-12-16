@@ -2448,6 +2448,34 @@ describe('marketplace agent install', () => {
     expect(grants).toContain(`${ResourceType.REMOTE_AGENT}:${row!.targetId}`);
   });
 
+  it('keeps an editor downgrade made while a partial agent grant is being retried', async () => {
+    const id = await seedListing('agent', 'helper', {
+      ...agentPayload(new Types.ObjectId().toString()),
+      tools: ['calculator'],
+      mcpServers: [],
+    });
+    const path = `/api/marketplace/listings/${id}/install`;
+    const body = { idempotencyKey: 'downgrade' };
+    failRemoteGrant = true;
+    await request(app()).post(path).send(body);
+    failRemoteGrant = false;
+    const installer = installers().get('agent')!;
+    const registry = createInstallerRegistry([
+      {
+        ...installer,
+        async create(context) {
+          await methods.preserveInstallGrants(ResourceType.AGENT, context.targetId, [
+            VIEWER.toString(),
+          ]);
+          grants.splice(0, grants.length, 'editor');
+          return installer.create(context);
+        },
+      },
+    ]);
+    await request(app(registry)).post(path).send(body);
+    expect(grants).toEqual(['editor']);
+  });
+
   it('reviews the running MCP version even when the install and latest approval differ', async () => {
     const mcp = await seedMCP({ materializedVersion: 1 });
     const id = await seedListing('agent', 'helper', agentPayload(mcp), {

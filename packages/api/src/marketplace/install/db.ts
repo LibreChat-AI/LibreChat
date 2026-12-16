@@ -123,6 +123,10 @@ export interface InstallDb {
     versionId: string;
     dependencies?: Record<string, string> | null;
   }) => Promise<boolean>;
+  withInstallGrant: (
+    targetId: string,
+    work: (fence: () => Promise<void>) => Promise<void>,
+  ) => Promise<void>;
   recordInstallGrant: (id: string, targetId: string, versionId: string) => Promise<boolean>;
   deleteInstall: (id: string, targetId: string) => Promise<boolean>;
   /** Marks the listing's install count as owed a recount, before a row enters or leaves the counted states. */

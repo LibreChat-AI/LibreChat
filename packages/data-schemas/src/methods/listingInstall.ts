@@ -14,8 +14,11 @@ import {
   releaseSkillActivations,
   COUNTED_INSTALL_STATES,
 } from './installs';
+import { createResourceLockMethods } from './resourceLock';
 import { filterExistingSkillIds } from './skill';
+import { withStoredLease } from '~/utils/lease';
 import { toAcl } from './listingBrowse';
+import logger from '~/config/winston';
 
 type Id = string | Types.ObjectId;
 
@@ -127,6 +130,10 @@ export interface ListingInstallMethods {
     dependencies?: Record<string, string> | null;
     error?: { code: string };
   }) => Promise<InstallRow | null>;
+  withInstallGrant: (
+    targetId: Id,
+    work: (fence: () => Promise<void>) => Promise<void>,
+  ) => Promise<void>;
   preserveInstallGrants: (targetType: ResourceType, targetId: Id, users: string[]) => Promise<void>;
   recordInstallGrant: (id: Id, targetId: Id, versionId: Id) => Promise<boolean>;
   deleteInstall: (id: Id, targetId: Id) => Promise<boolean>;
@@ -243,6 +250,15 @@ export function createListingInstallMethods(
   deps: ListingInstallDeps,
 ): ListingInstallMethods {
   const skillLease = createSkillLease(mongoose);
+  const locks = createResourceLockMethods(mongoose);
+  const withInstallGrant: ListingInstallMethods['withInstallGrant'] = (targetId, work) =>
+    withStoredLease(locks, `listing-grant:${targetId.toString().toLowerCase()}`, work, {
+      busy: () => new Error('Install grant in progress'),
+      unavailable: () => {
+        throw new Error('Install grant lock unavailable');
+      },
+      releaseFailure: () => logger.warn('Could not release the install grant lock'),
+    });
   const Install = () => mongoose.models.Install as Model<IInstall>;
   const Listing = () => mongoose.models.Listing as Model<IListing>;
   const Version = () => mongoose.models.ListingVersion as Model<IListingVersion>;
@@ -831,11 +847,16 @@ export function createListingInstallMethods(
     setInstallState,
     // A user grant may be changed after it lands but before its completion is recorded.
     // Preserve that decision even if the worker that wrote the grant never returns.
+    withInstallGrant,
     async preserveInstallGrants(targetType, targetId, users) {
-      await Install().updateMany(
-        { targetType, targetId, userId: { $in: users }, state: 'pending', grantVersion: null },
-        { $set: { grantVersion: 'changed' } },
-      );
+      // The permission hook runs before the ACL write, also on transactional deployments.
+      await withInstallGrant(targetId, async (fence) => {
+        await fence();
+        await Install().updateMany(
+          { targetType, targetId, userId: { $in: users }, state: 'pending', grantVersion: null },
+          { $set: { grantVersion: 'changed' } },
+        );
+      });
     },
     async recordInstallGrant(id, targetId, versionId) {
       const result = await Install().updateOne(

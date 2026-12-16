@@ -11,7 +11,7 @@ import type { PromptPayload } from '../kinds/prompt';
 import type { PublishDeps } from '../publish';
 import { inspectPromptContent } from '~/prompts/protection';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { assertHeld } from './types';
+import { assertHeld, grantOwnership } from './types';
 
 export interface PromptInstallDeps {
   getPromptGroup: (
@@ -136,7 +136,7 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
         );
       }
       assertHeld(context);
-      if (!context.granted) {
+      await grantOwnership(context, async () => {
         await deps.grantPermission({
           principalType: PrincipalType.USER,
           principalId: author,
@@ -145,8 +145,7 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
           accessRoleId: AccessRoleIds.PROMPTGROUP_OWNER,
           grantedBy: author,
         });
-        await context.recordGrant?.();
-      }
+      });
       return { ok: true };
     },
     async update(context) {

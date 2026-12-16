@@ -48,11 +48,28 @@ export interface InstallContext {
   /** A retry preserves an owner grant that was applied or changed since creation. */
   granted?: boolean;
   recordGrant?: () => Promise<void>;
+  withGrant?: (write: () => Promise<void>) => Promise<void>;
   /**
    * Runs another listing's install for the same user through the install service, idempotently,
    * and returns where it ended. Offered to installers whose listing `requires` others.
    */
   installDependency: (listingId: string, minVersion: number) => Promise<DependencyResult>;
+}
+
+/** Keep the permission writes and their completion marker inside one grant lease. */
+export async function grantOwnership(
+  context: InstallContext,
+  grant: () => Promise<void>,
+): Promise<void> {
+  if (context.granted) {
+    return;
+  }
+  const write = async () => {
+    assertHeld(context);
+    await grant();
+    await context.recordGrant?.();
+  };
+  return context.withGrant ? context.withGrant(write) : write();
 }
 
 /** Stops an installer before a write when the install lock's lease is lost; a no-op without `held`. */

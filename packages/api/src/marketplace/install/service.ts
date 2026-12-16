@@ -288,6 +288,22 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       ...base,
       // Only a recorded grant or an explicit ACL change covers both agent owner roles.
       granted: installer.kind === 'agent' ? recorded : granted,
+      withGrant: (write) =>
+        db.withInstallGrant(targetId, async (fence) => {
+          // Dependency resolution can outlast an explicit permission change.
+          const latest = await db.getInstall(row.userId, row.listingId);
+          if (
+            latest?._id !== row._id ||
+            latest.targetId !== targetId ||
+            latest.versionId !== version.id ||
+            latest.state !== 'pending' ||
+            latest.grantVersion != null
+          ) {
+            throw new InstallPendingError('install changed before grant');
+          }
+          await fence();
+          await write();
+        }),
       recordGrant: async () => {
         granted = true;
         if (!(await db.recordInstallGrant(row._id, targetId, version.id))) {

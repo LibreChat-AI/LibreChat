@@ -25,11 +25,11 @@ import type { ServerRequest } from '~/types';
 import type { ListingMCP } from '../mcp';
 import { buildActionOAuthTokenDeleteQueries, deleteActionAndCredentials } from '~/actions/update';
 import { checkActions, actionPolicyOf, mcpServerOf } from '../kinds/agent';
+import { InstallPendingError, assertHeld, grantOwnership } from './types';
 import { getSpecServerTarget } from '~/actions/credentials';
 import { checkActionContent } from '~/agents/actionContent';
 import { filterAttachableTools } from '~/agents/attachable';
 import { createConcurrencyLimiter } from '~/utils/promise';
-import { InstallPendingError, assertHeld } from './types';
 import { MAX_SKILL_STATES } from '~/skills/skillStates';
 import { retainAgentMCPGrants } from '~/agents/grants';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -772,9 +772,8 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
         copy = created.value;
       }
       // Creation logs grant failures. Retry them only during the initial attempt.
-      if (!context.granted) {
-        assertHeld(context);
-        await Promise.all(
+      await grantOwnership(context, async () => {
+        const results = await Promise.allSettled(
           [
             [ResourceType.AGENT, AccessRoleIds.AGENT_OWNER],
             [ResourceType.REMOTE_AGENT, AccessRoleIds.REMOTE_AGENT_OWNER],
@@ -789,8 +788,11 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
             }),
           ),
         );
-        await context.recordGrant?.();
-      }
+        const failed = results.find((result) => result.status === 'rejected');
+        if (failed) {
+          throw failed.reason;
+        }
+      });
       if (existing) {
         /** A copy an earlier attempt left may hold another version, and its actions are not yet the user's. */
         assertHeld(context);

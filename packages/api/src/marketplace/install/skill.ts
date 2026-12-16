@@ -18,7 +18,7 @@ import { invalidateCachedAuthUserDoc } from '~/auth/userDocCache';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { MAX_SKILL_STATES } from '~/skills/skillStates';
 import { mapWithConcurrency } from '~/utils/promise';
-import { assertHeld } from './types';
+import { assertHeld, grantOwnership } from './types';
 
 /** A stored skill file row, as far as removal needs it. */
 export interface SkillFileRef {
@@ -424,7 +424,7 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
       }
       /** The grant comes last: until it lands the copy is invisible to everyone, even half made. */
       assertHeld(context);
-      if (!context.granted) {
+      await grantOwnership(context, async () => {
         await deps.grantPermission({
           principalType: PrincipalType.USER,
           principalId: user.id,
@@ -433,8 +433,7 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
           accessRoleId: AccessRoleIds.SKILL_OWNER,
           grantedBy: user.id,
         });
-        await context.recordGrant?.();
-      }
+      });
       /**
        * A whole-map settings write while the copy had no grant may have pruned the override; restore
        * it. A copy that cannot be kept off fails like the first write, and the service removes it.
