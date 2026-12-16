@@ -19,10 +19,10 @@ import type {
 } from '@librechat/agents';
 import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
+import type { CheckOptions, CheckerError, CheckerResult } from '../checker';
 import type { UpdateArtifactArgs, ReadArtifactArgs } from './schema';
 import type { ArtifactToolDeps, ArtifactToolRun } from './run';
 import type { ArtifactService } from '../service';
-import type { CheckOptions } from '../checker';
 import type { ServerRequest } from '~/types';
 import type { DraftJob } from '../draft';
 import { createArtifactSchema, updateArtifactSchema, listArtifactsSchema } from './schema';
@@ -50,7 +50,9 @@ let filters: FiltersConfig | undefined;
 let calls = 0;
 const objects = new Map<string, Buffer>();
 const errors = jest.fn();
-const checks = jest.fn(async (job: DraftJob, _options?: CheckOptions) => prepareDraft(job));
+const checks = jest.fn(
+  async (job: DraftJob, _options?: CheckOptions): Promise<CheckerResult> => prepareDraft(job),
+);
 
 async function grant(type: PrincipalType, principalId: string | null, id: string, role: string) {
   const found = await db.findRoleByIdentifier(role);
@@ -226,6 +228,8 @@ describe('create_artifact', () => {
   ])('refuses with %s and saves nothing', async (code, input) => {
     const refused = await create(as(newUser()), input);
     expect(refused).toMatchObject({ saved: false, error: { code } });
+    /** A syntax error carries a message of its own for each fault as well. */
+    expect(refused.error.message).toEqual(expect.any(String));
     expect(refused).not.toHaveProperty('live_version');
     expect(await versions()).toBe(0);
   });
@@ -369,6 +373,30 @@ describe('update_artifact', () => {
     expect(publish).not.toHaveBeenCalled();
     publish.mockRestore();
   });
+
+  it.each<CheckerError['code']>(['busy', 'check_failed'])(
+    'saves whole files without a verdict, and refuses edits: %s',
+    async (code) => {
+      const { user, artifact_id } = await setup();
+      checks.mockResolvedValue({ ok: false, error: { code } });
+      const files = [{ path: 'index.html', content: '<p>Whole</p>' }];
+      expect(await create(as(user), { files })).toMatchObject({
+        version: 1,
+        unchecked: [{ path: 'index.html', reason: 'no_verdict' }],
+      });
+      const change = { artifact_id, base_version: 1 };
+      expect(await update(as(user), { ...change, edits: [edit('= 1', '= 2')] })).toMatchObject({
+        saved: false,
+        live_version: 1,
+        error: { code, message: expect.stringContaining('Nothing is known to be wrong') },
+      });
+      expect(await update(as(user), { ...change, files })).toMatchObject({
+        version: 2,
+        unchecked: [{ path: 'index.html', reason: 'no_verdict' }],
+      });
+      checks.mockImplementation(async (job) => prepareDraft(job));
+    },
+  );
 
   it('answers a conflict that only shows when publishing the same way', async () => {
     const { user, artifact_id } = await setup();

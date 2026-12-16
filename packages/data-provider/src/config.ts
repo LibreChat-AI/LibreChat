@@ -6239,9 +6239,10 @@ export const exhibitsConfigSchema = z
         /** Text in KB of one file that a read returns at a time. */
         readLimit: z.number().int().min(1).max(1_024).default(64),
         /**
-         * Milliseconds the process that checks a change may take to start. After that the call is
-         * answered as busy. A server short of memory or processor time may need more. Everyone on
-         * a server shares its few checks, so only librechat.yaml sets this.
+         * Milliseconds until the check of a change must have begun: until one of the server's few
+         * places is free and its process has started. After that whole files are saved unchecked
+         * and edits are refused as busy. Everyone on a server shares the places, so only
+         * librechat.yaml sets this.
          */
         checkStartMs: z.number().int().min(1_000).max(300_000).default(15_000),
       })
