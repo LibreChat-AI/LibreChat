@@ -319,7 +319,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["echo_mcp_plain"],
+      "tools": ["echo_mcp_plain", "sign_in_to_server_mcp_locked"],
       "usage": {
         "input": 1101,
         "output": 101
