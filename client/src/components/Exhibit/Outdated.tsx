@@ -1,8 +1,7 @@
 import { useRef, useState } from 'react';
 import { Button, OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
-import { usePublishArtifactMutation } from '~/data-provider/Exhibits';
+import { artifactError, usePublishArtifactMutation } from '~/data-provider/Exhibits';
 import useLocalize from '~/hooks/useLocalize';
-import { artifactError } from './errors';
 
 /** Says that the version shown is not the newest one, and offers the ways on from there. */
 export default function Outdated({
@@ -11,15 +10,12 @@ export default function Outdated({
   newest,
   canRestore,
   onShow,
-  onConflict,
 }: {
   artifactId: string;
   version: number;
   newest: number;
   canRestore: boolean;
   onShow: (version: number) => void;
-  /** Someone else has published, so `newest` is out of date. */
-  onConflict: () => void;
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
@@ -46,9 +42,6 @@ export default function Outdated({
               isConflict ? 'com_ui_exhibit_restore_conflict' : 'com_ui_exhibit_restore_error',
             ),
           });
-          if (isConflict) {
-            onConflict();
-          }
         },
       },
     );

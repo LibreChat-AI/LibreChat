@@ -59,6 +59,8 @@ document.getElementById('out').textContent = JSON.stringify({
 });</script>`;
 
 test.beforeAll(async () => {
+  /** Builds what it serves, which takes longer than a test. */
+  test.setTimeout(120_000);
   listener = await listen();
   const aimed = (text: string): string => text.replaceAll('LISTENER', listener.url);
   hostile['bad.md'] = aimed(hostileDocument);
@@ -214,7 +216,9 @@ test('has no origin, storage, cookies or access to the pages around it', async (
 test.describe('another server', () => {
   for (const route of ROUTES) {
     test(`is not reached by ${route}`, async ({ page: tab, context }) => {
-      await tab.goto(`${listener.url}/control/${route}`);
+      /** In a tab of its own, which may still be on its way to the other server when we go on. */
+      const control = await context.newPage();
+      await control.goto(`${listener.url}/control/${route}`);
       await expect.poll(() => listener.take(), { message: 'without our policy' }).toContain(route);
       for (const other of context.pages().filter((candidate) => candidate !== tab)) {
         await other.close();

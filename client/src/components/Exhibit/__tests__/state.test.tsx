@@ -1,8 +1,8 @@
 import { createStore } from 'jotai';
 import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
-import { ContentTypes } from 'librechat-data-provider';
 import { ContentParts } from '@librechat/chat/components';
+import { ContentTypes, QueryKeys } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { activeRunFamily, activeSubagentPanel, sideChatRequestAtom } from '@librechat/chat/react';
@@ -134,11 +134,15 @@ describe('the row of an artifact in a reply', () => {
     },
   };
   let store: Store;
+  let client: QueryClient;
+  beforeEach(() => {
+    client = new QueryClient();
+  });
   /** `older` is the id of an artifact inside a message that is on display. */
   const draw = (hasSlot: boolean, isSubmitting = false, older?: string, isUndocked = false) =>
     render(
       <MemoryRouter>
-        <QueryClientProvider client={new QueryClient()}>
+        <QueryClientProvider client={client}>
           <RecoilRoot
             initializeState={({ set }) => {
               if (older) {
@@ -187,6 +191,15 @@ describe('the row of an artifact in a reply', () => {
   it('opens the panel by itself while the reply is written', () => {
     draw(true, true);
     expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true });
+  });
+
+  it('lets an open panel ask for the artifact again once a reply has published', () => {
+    const key = [QueryKeys.artifact, artifact.artifactId];
+    client.setQueryData(key, {});
+    draw(true);
+    expect(client.getQueryState(key)?.isInvalidated).toBe(false);
+    draw(true, true);
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
   });
 
   it('does not take the place of an artifact inside a message, unless that has its own window', () => {

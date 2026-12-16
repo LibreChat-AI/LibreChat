@@ -1,8 +1,9 @@
 import { useCallback, useContext, useMemo } from 'react';
 import { useToastContext } from '@librechat/client';
-import { dataService } from 'librechat-data-provider';
+import { useQueryClient } from '@tanstack/react-query';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { AnimatedText } from '@librechat/chat/components';
+import { QueryKeys, dataService } from 'librechat-data-provider';
 import { setDefaultMessagePartsHost, pendingSteersByConvoId } from '@librechat/chat/react';
 import { useRecoilCallback, useRecoilValue, useResetRecoilState, useSetRecoilState } from 'recoil';
 import {
@@ -140,6 +141,7 @@ function useAppExhibitPanel(): ExhibitPanel | null {
   const hasSlot = useContext(ExhibitSlotContext);
   const [current, open] = useAtom(exhibitAtom);
   const take = useSetAtom(offerExhibitAtom);
+  const client = useQueryClient();
   /** There the panel covers the chat, so it opens only when asked for. */
   const isSheet = useScaledMaxWidth(ARTIFACTS_SHEET_MAX_WIDTH);
   const close = useCallback(() => open(null), [open]);
@@ -154,8 +156,10 @@ function useAppExhibitPanel(): ExhibitPanel | null {
           read(store.artifactsVisibility) === true &&
           read(store.currentArtifactId) != null;
         take(artifact, !isSheet && !isTaken);
+        /** For a panel that stays at the version the reader has chosen. */
+        void client.invalidateQueries([QueryKeys.artifact, artifact.artifactId]);
       },
-    [take, isSheet, isUndocked],
+    [take, client, isSheet, isUndocked],
   );
   return useMemo(
     () => (hasSlot ? { current, open, close, offer } : null),

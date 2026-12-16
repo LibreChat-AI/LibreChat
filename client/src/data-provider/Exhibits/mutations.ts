@@ -7,7 +7,7 @@ export const usePublishArtifactMutation = (id: string) => {
   return useMutation<TArtifactDetail, unknown, TPublishArtifact>(
     (payload) => dataService.publishArtifact(id, payload),
     {
-      /** After a conflict too: it means that what is cached is out of date. */
+      /** After a failure too: a conflict or a refusal means that what is cached is out of date. */
       onSettled: () => {
         void client.invalidateQueries([QueryKeys.artifactVersions, id]);
         void client.invalidateQueries([QueryKeys.artifact, id]);
