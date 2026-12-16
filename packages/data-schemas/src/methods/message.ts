@@ -608,13 +608,20 @@ const privateMarkers = ['playgroundEdge', 'playgroundTurn', 'playgroundSequence'
 function markerProjection(select: string | undefined, witness?: RowWitness) {
   if (!witness) return select;
   const tokens = (select ?? '').split(/\s+/).filter(Boolean);
-  return [
-    ...tokens.filter(
-      (token) =>
-        !privateMarkers.some((key) => token === key || token === '+' + key || token === '-' + key),
-    ),
-    ...privateMarkers.map((key) => '+' + key),
-  ].join(' ');
+  const kept = tokens.filter(
+    (token) =>
+      !privateMarkers.some((key) => token === key || token === '+' + key || token === '-' + key),
+  );
+  /** In Mongoose, `_id` plus `+field` un-hide tokens is not an inclusive
+   * projection and compiles to `{ _id: 1 }` plus `: 0` for every other
+   * `select: false` path — a mixed shape Amazon DocumentDB rejects and MongoDB
+   * executes as an exclusion returning full documents. Bare marker names keep
+   * an `_id`-only read a pure inclusion while still selecting the hidden
+   * markers for `observe`. */
+  const idOnly =
+    kept.includes('_id') && kept.every((token) => token === '_id' || token.startsWith('+'));
+  const prefix = idOnly ? '' : '+';
+  return [...kept, ...privateMarkers.map((key) => prefix + key)].join(' ');
 }
 
 function observe(row: Partial<IMessage>, witness: RowWitness) {
