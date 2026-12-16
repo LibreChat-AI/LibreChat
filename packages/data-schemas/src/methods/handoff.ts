@@ -61,11 +61,20 @@ interface Row extends Entry {
   _id: string;
   userId: string;
   tenantId: string | null;
+  /**
+   * When the proposal stops being confirmable. The TTL index deletes rows by `intent.expiresAt`,
+   * which moves out once the copy is recorded. Rows written before this field only have that one.
+   */
+  deadline?: Date;
   claim?: string;
 }
 
 export interface HandoffStore {
   issue(scope: HandoffScope, intent: HandoffIntent): Promise<{ id: string }>;
+  /**
+   * `intent.expiresAt` is the proposal's deadline. A proposal reads as absent after it, and a
+   * recorded copy stays readable, so check the deadline before acting on the intent.
+   */
   read(scope: HandoffScope, id: string): Promise<Entry | null>;
   claim(scope: HandoffScope, id: string): Promise<string | null>;
   record(scope: HandoffScope, id: string, claim: string, fact: HandoffForkFact): Promise<boolean>;
@@ -75,6 +84,9 @@ export interface HandoffStore {
   settle(scope: HandoffScope, id: string, turn: HandoffTurn): Promise<boolean>;
 }
 
+const COLLECTION = 'session_handoffs';
+/** How long the receipt of a recorded copy stays readable. */
+const RECEIPT_RETENTION_MS = 7 * 24 * 60 * 60_000;
 const writeConcern = { w: 'majority' as const };
 
 function owns({ userId, tenantId }: HandoffScope): boolean {
@@ -93,8 +105,16 @@ function scoped({ userId, tenantId }: HandoffScope, id: string): Filter<Row> {
   return { _id: id, userId, tenantId: tenantId ?? null };
 }
 
+function unexpired(): Filter<Row>[] {
+  const now = new Date(Date.now());
+  return [
+    { deadline: { $gt: now } },
+    { deadline: { $exists: false }, 'intent.expiresAt': { $gt: now } },
+  ];
+}
+
 function live(scope: HandoffScope, id: string): Filter<Row> {
-  return { ...scoped(scope, id), 'intent.expiresAt': { $gt: new Date(Date.now()) } };
+  return { ...scoped(scope, id), $or: unexpired() };
 }
 
 /** Canonical field order for exact Mongo subdocument matching, with no runtime state. */
@@ -127,9 +147,9 @@ function snapshot({
   return { ...ids, generationCreatedAt };
 }
 
-/** Dark store. Expiry removes the row, never makes an existing ID claimable again. */
+/** Dark store. Expiry never makes an existing ID claimable again, and a recorded copy outlives it. */
 export async function createHandoffStore(db: Db): Promise<HandoffStore> {
-  const rows = db.collection<Row>('session_handoffs');
+  const rows = db.collection<Row>(COLLECTION);
   await buildIndexWithRetry(
     () => rows.createIndex({ 'intent.expiresAt': 1 }, { expireAfterSeconds: 0 }),
     'session_handoffs.intent.expiresAt_1',
@@ -140,18 +160,32 @@ export async function createHandoffStore(db: Db): Promise<HandoffStore> {
       if (!owns(scope)) throw new TypeError('Invalid handoff scope');
       const id = randomUUID();
       await rows.insertOne(
-        { _id: id, userId: scope.userId, tenantId: scope.tenantId ?? null, intent },
+        {
+          _id: id,
+          userId: scope.userId,
+          tenantId: scope.tenantId ?? null,
+          intent,
+          deadline: intent.expiresAt,
+        },
         { writeConcern },
       );
       return { id };
     },
     async read(scope, id) {
       if (!owns(scope) || typeof id !== 'string') return null;
-      return rows.findOne<Entry>(live(scope, id), {
-        projection: { _id: 0, intent: 1, fact: 1, admission: 1 },
-        readConcern: { level: 'majority' },
-        readPreference: 'primary',
-      });
+      const row = await rows.findOne<Entry & Pick<Row, 'deadline'>>(
+        { ...scoped(scope, id), $or: [...unexpired(), { fact: { $exists: true } }] },
+        {
+          projection: { _id: 0, intent: 1, fact: 1, admission: 1, deadline: 1 },
+          readConcern: { level: 'majority' },
+          readPreference: 'primary',
+        },
+      );
+      if (row == null) return null;
+      const { deadline, ...entry } = row;
+      return deadline == null
+        ? entry
+        : { ...entry, intent: { ...entry.intent, expiresAt: deadline } };
     },
     async claim(scope, id) {
       if (!owns(scope) || typeof id !== 'string') return null;
@@ -172,7 +206,15 @@ export async function createHandoffStore(db: Db): Promise<HandoffStore> {
           'intent.selection.anchor': fact.anchor.sourceMessageId,
           fact: { $exists: false },
         },
-        { $set: { fact } },
+        [
+          {
+            $set: {
+              fact: { $literal: fact },
+              deadline: { $ifNull: ['$deadline', '$intent.expiresAt'] },
+              'intent.expiresAt': new Date(Date.now() + RECEIPT_RETENTION_MS),
+            },
+          },
+        ],
         { writeConcern },
       );
       return result.modifiedCount === 1;
@@ -208,4 +250,25 @@ export async function createHandoffStore(db: Db): Promise<HandoffStore> {
       return result.modifiedCount === 1;
     },
   };
+}
+
+export interface HandoffMethods {
+  deleteHandoffs: (userId: string) => Promise<number>;
+}
+
+export function createHandoffMethods(mongoose: typeof import('mongoose')): HandoffMethods {
+  /** Erase a deleted account's proposals and receipts, in every tenant: user ids are unique. */
+  async function deleteHandoffs(userId: string): Promise<number> {
+    if (typeof userId !== 'string' || !userId) {
+      throw new TypeError('Expected a valid user id');
+    }
+    const db = mongoose.connection.db;
+    if (!db) {
+      throw new Error('MongoDB is not connected');
+    }
+    const { deletedCount } = await db.collection<Row>(COLLECTION).deleteMany({ userId });
+    return deletedCount;
+  }
+
+  return { deleteHandoffs };
 }

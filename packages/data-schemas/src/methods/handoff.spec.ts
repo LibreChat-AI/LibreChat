@@ -1,6 +1,6 @@
 import { MongoClient } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import type { HandoffStore } from './handoff';
+import type { HandoffIntent, HandoffStore } from './handoff';
 import { tenantStorage } from '~/config/tenantContext';
 import { createHandoffStore } from './handoff';
 
@@ -155,4 +155,71 @@ it('settles only the original bound generation and does not treat a fork fact as
       peer.settle(scope, id, turn),
     ]);
     expect(results.filter(Boolean)).toHaveLength(1);
+  }));
+
+const WEEK = 7 * 24 * 60 * 60_000;
+const at = async <T>(time: number, run: () => Promise<T>): Promise<T> => {
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(time);
+  try {
+    return await run();
+  } finally {
+    clock.mockRestore();
+  }
+};
+const collection = () =>
+  clients[0].db().collection<{ _id: string; intent: HandoffIntent }>('session_handoffs');
+
+it('keeps the receipt of a copy for a week after it stops being confirmable', () =>
+  tenantStorage.run(scope, async () => {
+    const draft = intent();
+    const late = draft.expiresAt.getTime() + 60_000;
+    const started = await store.issue(scope, draft);
+    const copied = await store.issue(scope, draft);
+    const proposed = await store.issue(scope, draft);
+    const before = Date.now();
+    await copy(started.id);
+    await copy(copied.id);
+    await expect(store.bind(scope, started.id, draft.inputDigest, turn)).resolves.toBe(true);
+
+    await at(late, async () => {
+      await expect(peer.read(scope, started.id)).resolves.toEqual({
+        intent: draft,
+        fact,
+        admission: { turn, status: 'bound' },
+      });
+      await expect(peer.settle(scope, started.id, turn)).resolves.toBe(true);
+      await expect(peer.read(scope, started.id)).resolves.toMatchObject({
+        admission: { status: 'settled' },
+      });
+      await expect(peer.bind(scope, copied.id, draft.inputDigest, turn)).resolves.toBe(false);
+      await expect(peer.read(scope, proposed.id)).resolves.toBeNull();
+      await expect(peer.claim(scope, proposed.id)).resolves.toBeNull();
+    });
+
+    const removal = async (id: string) =>
+      (await collection().findOne({ _id: id }))?.intent.expiresAt.getTime();
+    expect(await removal(started.id)).toBeGreaterThanOrEqual(before + WEEK);
+    expect(await removal(started.id)).toBeLessThanOrEqual(Date.now() + WEEK);
+    expect(await removal(proposed.id)).toBe(draft.expiresAt.getTime());
+  }));
+
+it('confirms a proposal stored without a deadline only until it expires', () =>
+  tenantStorage.run(scope, async () => {
+    const draft = intent();
+    const ids = [await store.issue(scope, draft), await store.issue(scope, draft)];
+    const [{ id }, unclaimed] = ids;
+    await collection().updateMany(
+      { _id: { $in: ids.map((row) => row.id) } },
+      { $unset: { deadline: '' } },
+    );
+    await copy(id);
+
+    await expect(store.read(scope, id)).resolves.toEqual({ intent: draft, fact });
+    await at(draft.expiresAt.getTime(), async () => {
+      await expect(store.bind(scope, id, draft.inputDigest, turn)).resolves.toBe(false);
+      await expect(store.read(scope, id)).resolves.toEqual({ intent: draft, fact });
+      await expect(store.claim(scope, unclaimed.id)).resolves.toBeNull();
+      await expect(store.read(scope, unclaimed.id)).resolves.toBeNull();
+    });
+    await expect(store.bind(scope, id, draft.inputDigest, turn)).resolves.toBe(true);
   }));

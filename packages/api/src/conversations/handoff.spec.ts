@@ -171,6 +171,25 @@ it('never grants generation admission from a copy whose fact acknowledgment was 
     expect(fork).toHaveBeenCalledTimes(1);
   }));
 
+it('refuses to replay a recorded copy once the proposal has expired', () =>
+  tenantStorage.run(scope, async () => {
+    const { service, fork } = fixture();
+    const request = draft();
+    const { id } = await service().issue(scope, request);
+    await expect(service().copy(scope, id, request.input)).resolves.toMatchObject({
+      status: 'copied',
+    });
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(request.expiresAt.getTime());
+    try {
+      await expect(service().prepare(scope, id, request.input)).resolves.toEqual({
+        status: 'denied',
+      });
+    } finally {
+      clock.mockRestore();
+    }
+    expect(fork).toHaveBeenCalledTimes(1);
+  }));
+
 it('does not call the fork when live scope is revoked after claim or the intent expires', () =>
   tenantStorage.run(scope, async () => {
     const { service, fork, authorize } = fixture();
