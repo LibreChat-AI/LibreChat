@@ -1,0 +1,94 @@
+import {
+  SystemRoles,
+  Permissions,
+  PermissionTypes,
+  EXHIBITS_CONFIG_KEY,
+} from 'librechat-data-provider';
+import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
+import type { GetAppConfigOptions } from '~/app/service';
+import type { CheckArtifactAccess } from '../access';
+import type { ViewGrant } from './token';
+import { resolveStrictAppConfig } from '~/app/service';
+import { checkAccess } from '~/middleware/access';
+
+/** The deletion mark is left out of a user unless it is asked for. */
+const FIELDS = 'role tenantId idOnTheSource +agentTriggerDeletionStartedAt';
+
+export interface ViewerDeps {
+  db: Pick<AllMethods, 'getUserById' | 'getRoleByName'>;
+  check: CheckArtifactAccess;
+  getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig | undefined>;
+}
+
+export interface ViewerAccess {
+  /** The person an address was made for, while the account exists in the tenant of the address. */
+  load: (grant: ViewGrant) => Promise<IUser | null>;
+  /** The same conditions as for `GET /api/artifacts/:id`. A lookup that fails throws. */
+  mayRead: (viewer: IUser, id: string) => Promise<boolean>;
+}
+
+/**
+ * Asks again whether someone may read an artifact, at the moment its address is used. That
+ * request has no session, so the person comes from the address.
+ */
+export function createViewerAccess({ db, check, getAppConfig }: ViewerDeps): ViewerAccess {
+  return {
+    async load({ userId, tenantId }) {
+      const viewer = await db.getUserById(userId, FIELDS);
+      if (!viewer || viewer.agentTriggerDeletionStartedAt != null) {
+        return null;
+      }
+      viewer.role ||= SystemRoles.USER;
+      return (viewer.tenantId ?? undefined) === tenantId ? viewer : null;
+    },
+    async mayRead(viewer, id) {
+      const user = {
+        id: viewer._id.toString(),
+        role: viewer.role ?? SystemRoles.USER,
+        tenantId: viewer.tenantId,
+        idOnTheSource: viewer.idOnTheSource ?? null,
+      };
+      const [config, mayUse, access] = await Promise.all([
+        resolveStrictAppConfig(getAppConfig, user),
+        checkAccess({
+          user: viewer,
+          permissionType: PermissionTypes.ARTIFACTS,
+          permissions: [Permissions.USE],
+          getRoleByName: db.getRoleByName,
+        }),
+        check(user, id, 'content'),
+      ]);
+      return config?.[EXHIBITS_CONFIG_KEY]?.enabled === true && mayUse && access.ok;
+    },
+  };
+}
+
+/**
+ * Keeps what was found for `maxAge` milliseconds, counted from before it was looked up, so that
+ * the many requests of one page share one lookup. "Nothing" and failures are not kept.
+ */
+export function createRecent<T>({ maxAge, maxCount }: { maxAge: number; maxCount: number }) {
+  const entries = new Map<string, { since: number; value: Promise<T | null> }>();
+  return (key: string, find: () => Promise<T | null>): Promise<T | null> => {
+    const since = Date.now();
+    const known = entries.get(key);
+    if (known && since - known.since < maxAge) {
+      return known.value;
+    }
+    const entry = { since, value: find() };
+    /** Deleted first, so that the order of the map is the age of its entries. */
+    entries.delete(key);
+    entries.set(key, entry);
+    const [oldest] = entries.keys();
+    if (entries.size > maxCount) {
+      entries.delete(oldest);
+    }
+    const forget = (): void => {
+      if (entries.get(key) === entry) {
+        entries.delete(key);
+      }
+    };
+    entry.value.then((value) => value === null && forget(), forget);
+    return entry.value;
+  };
+}

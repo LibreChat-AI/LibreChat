@@ -34,7 +34,7 @@ export const configuredOrigin = (
 export const configuredTokens = (env: OriginEnv): ReturnType<typeof createViewTokens> =>
   createViewTokens({ current: env.CREDS_KEY, previous: env.CREDS_KEY_PREVIOUS });
 
-/** The caller checks access first: whoever holds the address can read that version. */
+/** The caller checks access first. It is checked again for that person when the address is used. */
 export function createViewLinks(env: OriginEnv): ViewLinks {
   const tokens = configuredTokens(env);
   return (grant, config) => {

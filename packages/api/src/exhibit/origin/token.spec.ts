@@ -5,7 +5,12 @@ const HOUR = 3_600_000;
 const START = Date.UTC(2030, 0, 1, 10, 20);
 const key = 'a1'.repeat(32);
 const otherKey = 'b2'.repeat(32);
-const grant: ViewGrant = { artifactId: 'artifact_1', version: 3, tenantId: 'acme' };
+const grant: ViewGrant = {
+  userId: 'viewer_1',
+  artifactId: 'artifact_1',
+  version: 3,
+  tenantId: 'acme',
+};
 
 const create = (current?: string, previous?: string): ViewTokens => {
   const tokens = createViewTokens({ current, previous });
@@ -19,7 +24,7 @@ describe('createViewTokens', () => {
   it('gives back what was signed, with and without a tenant', () => {
     const tokens = create(key);
     expect(tokens.verify(tokens.sign(grant).token)).toEqual(grant);
-    const plain = { artifactId: 'artifact_1', version: 1 };
+    const plain = { userId: 'viewer_1', artifactId: 'artifact_1', version: 1 };
     expect(tokens.verify(tokens.sign(plain).token)).toEqual(plain);
   });
 
@@ -37,14 +42,36 @@ describe('createViewTokens', () => {
     expect(create(key).sign(grant, START + HOUR).token).not.toBe(first);
   });
 
+  it('differs for each person and tells the page nothing about them', () => {
+    const tokens = create(key);
+    const of = (userId: string): string => tokens.sign({ ...grant, userId }, START).token;
+    expect(of('viewer_1')).not.toBe(of('viewer_2'));
+    for (const part of of('viewer_1').split('.')) {
+      const text = Buffer.from(part, 'base64url').toString('latin1');
+      expect(text).not.toMatch(/viewer|artifact|acme/);
+    }
+    /** Two addresses side by side do not give away what their contents have in common. */
+    const [first, second] = ['viewer_1', 'viewer_2'].map((id) => of(id).slice(0, 8));
+    expect(first).not.toBe(second);
+  });
+
   it('refuses a changed payload, a changed signature and another key', () => {
     const tokens = create(key);
     const { token } = tokens.sign(grant);
     const [payload, signature] = token.split('.');
-    const wider = Buffer.from(
-      JSON.stringify(['artifact_2', 3, Date.now() + HOUR, 'acme']),
+    const plain = Buffer.from(
+      JSON.stringify(['artifact_2', 3, Date.now() + HOUR, 'acme', 'viewer_1']),
     ).toString('base64url');
-    expect(tokens.verify(`${wider}.${signature}`)).toBeUndefined();
+    expect(tokens.verify(`${plain}.${signature}`)).toBeUndefined();
+    /** Encrypted text can be changed in place, here one bit of it at a time. */
+    const bytes = Buffer.from(payload, 'base64url');
+    for (let at = 0; at < bytes.length; at++) {
+      const changed = Buffer.from(bytes);
+      changed[at] ^= 1;
+      expect(tokens.verify(`${changed.toString('base64url')}.${signature}`)).toBeUndefined();
+    }
+    const other = tokens.sign({ ...grant, userId: 'viewer_2' }).token.split('.');
+    expect(tokens.verify(`${payload}.${other[1]}`)).toBeUndefined();
     expect(tokens.verify(`${payload}.${'A'.repeat(43)}`)).toBeUndefined();
     expect(create(otherKey).verify(token)).toBeUndefined();
   });

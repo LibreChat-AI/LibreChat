@@ -1,18 +1,32 @@
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { tenantStorage } from '@librechat/data-schemas';
-import type { AppConfig, ExhibitMethods, ServedArtifactFile } from '@librechat/data-schemas';
+import type {
+  AppConfig,
+  ExhibitMethods,
+  ServedArtifact,
+  ServedArtifactFile,
+} from '@librechat/data-schemas';
 import type { Application } from 'express';
 import type { ArtifactStore } from '../store';
+import type { ViewerDeps } from './viewer';
 import type { ViewGrant } from './token';
 import type { OriginEnv } from './link';
 import { createClosedOrigin, createOriginHandler } from './handler';
 import { configuredOrigin, configuredTokens } from './link';
+import { createRecent, createViewerAccess } from './viewer';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { loadReaderBundle } from './reader';
 
-export interface OriginMountDeps {
-  db: Pick<ExhibitMethods, 'getServedArtifact' | 'getServedContent'>;
+/**
+ * How long an answer about access and the list of files are used again. A removed grant works for
+ * that long at most, and a page with many files costs one lookup. Nothing breaks when another
+ * replica does not have it.
+ */
+const RECENT = { maxAge: 30_000, maxCount: 500 };
+
+export interface OriginMountDeps extends Omit<ViewerDeps, 'db'> {
+  db: ViewerDeps['db'] & Pick<ExhibitMethods, 'getServedArtifact' | 'getServedContent'>;
   store: Pick<ArtifactStore, 'read'>;
   loadConfig: () => Promise<AppConfig | undefined>;
   env: OriginEnv;
@@ -33,6 +47,13 @@ export function createArtifactMount(
   deps: OriginMountDeps,
 ): (app: Application, config?: AppConfig) => Promise<void> {
   const { db, store, env, logger } = deps;
+  const viewers = createViewerAccess(deps);
+  const recent = createRecent<ServedArtifact>(RECENT);
+
+  async function loadVersion(grant: ViewGrant): Promise<ServedArtifact | null> {
+    const [viewer, version] = await Promise.all([viewers.load(grant), db.getServedArtifact(grant)]);
+    return viewer && version && (await viewers.mayRead(viewer, version.id)) ? version : null;
+  }
 
   async function loadContent(
     grant: ViewGrant,
@@ -77,7 +98,11 @@ export function createArtifactMount(
           reader,
           origin: origin.value,
           scripts: { view, shim },
-          loadVersion: (grant) => within(grant, () => db.getServedArtifact(grant)),
+          loadVersion: (grant) => {
+            const { tenantId, userId, artifactId, version } = grant;
+            const key = JSON.stringify([tenantId, userId, artifactId, version]);
+            return recent(key, () => within(grant, () => loadVersion(grant)));
+          },
           loadContent: (grant, file) => within(grant, () => loadContent(grant, file)),
           onError: (error) =>
             logger.error('[exhibit] Content request failed', getSafeErrorMetadata(error)),

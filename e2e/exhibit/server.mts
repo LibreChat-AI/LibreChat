@@ -20,6 +20,8 @@ export interface ExhibitServer {
   url: string;
   /** The same gallery on a host that shares a site, and so a browser cache, with the artifacts. */
   siblingUrl: string;
+  /** Takes away or gives back the access to an artifact, for everyone. */
+  setAccess: (id: string, isOpen: boolean) => void;
   close: () => Promise<void>;
 }
 
@@ -86,7 +88,7 @@ export async function startExhibitServer({
   ]);
 
   const sign = (artifactId: string, version: number, at = Date.now()) => {
-    const { token, expiresAt } = tokens.sign({ artifactId, version }, at);
+    const { token, expiresAt } = tokens.sign({ userId: 'ana', artifactId, version }, at);
     const url = `${origin.value.of(artifactId)}/exhibit/${token}/view`;
     return { url, expiresAt: expiresAt.getTime() };
   };
@@ -94,6 +96,7 @@ export async function startExhibitServer({
   const find = (id: string, number: number): Fixture | undefined =>
     library.find(id, number) ?? versions[id];
 
+  const closed = new Set<string>();
   const app = express();
   app.use(
     module.createOriginHandler({
@@ -102,7 +105,7 @@ export async function startExhibitServer({
       reader,
       scripts: { view, shim },
       loadVersion: async ({ artifactId, version: number }) => {
-        const version = find(artifactId, number);
+        const version = closed.has(artifactId) ? undefined : find(artifactId, number);
         return version
           ? {
               kind: version.kind,
@@ -147,6 +150,7 @@ export async function startExhibitServer({
   return {
     url,
     siblingUrl,
+    setAccess: (id, isOpen) => void (isOpen ? closed.delete(id) : closed.add(id)),
     close: async () => {
       server.closeAllConnections();
       await Promise.all([new Promise((resolve) => server.close(resolve)), vite.close()]);

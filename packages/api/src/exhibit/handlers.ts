@@ -57,7 +57,7 @@ export interface ArtifactHandlers {
   publish: Handler;
   listVersions: Handler;
   getVersion: Handler;
-  /** Gives out the address that shows a version. The address itself is the permission. */
+  /** Gives out the address that shows a version to the person who asks. */
   view: Handler;
   label: Handler;
   getFile: Handler;
@@ -218,7 +218,8 @@ export function createArtifactHandlers({
         return;
       }
       const { artifactId } = opened.value.artifact;
-      const link = links({ artifactId, version: number, tenantId: user.tenantId }, config);
+      const { id: userId, tenantId } = user;
+      const link = links({ userId, artifactId, version: number, tenantId }, config);
       if (!link) {
         sendFailure(res, { code: 'view_unavailable' });
         return;

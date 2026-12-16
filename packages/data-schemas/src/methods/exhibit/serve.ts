@@ -16,6 +16,8 @@ export interface ServedArtifactFile {
 }
 
 export interface ServedArtifact {
+  /** The database id that grants refer to. */
+  id: string;
   kind: ArtifactKind;
   entry: string;
   files: ServedArtifactFile[];
@@ -47,6 +49,7 @@ export function createExhibitServeMethods(
     }
     const { artifact, version } = found;
     return {
+      id: artifact._id.toString(),
       kind: artifact.kind,
       entry: version.entry,
       files: version.files.map(({ path, sha256, blobId }) => ({
