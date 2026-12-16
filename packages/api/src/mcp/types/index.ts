@@ -244,6 +244,15 @@ export type MCPRequestHeaderResolver = ((
   settle?: () => Promise<void>;
 };
 
+/** The cycle count one connection reports to. */
+export interface CycleCounter {
+  /** Counts a cycle; true when it reaches the limit and starts the cooldown. */
+  record: () => boolean;
+  /** Gives one cycle back, for an attempt that says nothing about a loop. */
+  release: () => void;
+  isBlocked: () => boolean;
+}
+
 export interface BasicConnectionOptions {
   resolveRequestHeaders?: MCPRequestHeaderResolver;
   serverName: string;
@@ -268,6 +277,8 @@ export interface BasicConnectionOptions {
   capabilityProfile?: import('../capabilities').MCPClientCapabilityProfile;
   /** Validated deployment limits captured for App-profile transport parsing. */
   operationLimits?: TMCPAppOperationLimits;
+  /** Counts this user's connection cycles apart from everyone else's. */
+  cycles?: CycleCounter;
 }
 
 /** User context for placeholder resolution in MCP connections (non-OAuth and OAuth alike) */
