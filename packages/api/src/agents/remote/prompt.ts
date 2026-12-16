@@ -48,7 +48,7 @@ export interface RemotePromptAgent extends SkillInstructionLocationAgent {
   id: string;
   endpoint?: string | null;
   instructions?: string | null;
-  additional_instructions?: string;
+  additional_instructions?: string | null;
   manualSkillPrimes?: InjectSkillPrimesParams['manualSkillPrimes'];
   alwaysApplySkillPrimes?: InjectSkillPrimesParams['alwaysApplySkillPrimes'];
   attachments?: readonly (FileContentInput | null | undefined)[];

@@ -665,6 +665,20 @@ export async function resolveSubagentGraphs(
       : initialize();
   }
 
+  function skipGraph(
+    parentAgentId: string,
+    { type }: AgentSubagentGraph,
+    expectedMemberCount: number,
+    resolvedMemberCount: number,
+  ): void {
+    logger.warn('[resolveSubagentGraphs] Skipping incomplete graph subagent', {
+      parentAgentId,
+      graphType: type,
+      expectedMemberCount,
+      resolvedMemberCount,
+    });
+  }
+
   async function descriptors(host: Pick<Agent, 'id' | 'subagents'>, ancestors: Set<string>) {
     const tree = {
       lazySubagentConfigs: [] as LazySubagentAgent[],
@@ -722,13 +736,13 @@ export async function resolveSubagentGraphs(
       }> = [];
       for (const definition of metadata.subagents?.graphs ?? []) {
         const memberIds = [...new Set(definition.agent_ids)];
-        if (!reserve(memberIds)) continue;
-        const members = await Promise.all(memberIds.map(snapshot));
-        if (members.some((m) => m == null)) continue;
-        teams.push({
-          definition,
-          members: await Promise.all(members.filter((m) => m != null).map(getMetadata)),
-        });
+        const members = reserve(memberIds) ? await Promise.all(memberIds.map(snapshot)) : [];
+        const readable = members.filter((m) => m != null);
+        if (readable.length !== memberIds.length) {
+          skipGraph(agent.id, definition, memberIds.length, readable.length);
+          continue;
+        }
+        teams.push({ definition, members: await Promise.all(readable.map(getMetadata)) });
       }
       tree.lazySubagentConfigs.push(
         copyToolApprovalAdmissionMetadata(
@@ -825,12 +839,7 @@ export async function resolveSubagentGraphs(
       const ids = [...new Set(definition.agent_ids)];
       const memberConfigs = await loadMembers(ids);
       if (memberConfigs?.length !== ids.length) {
-        logger.warn('[resolveSubagentGraphs] Skipping incomplete graph subagent', {
-          parentAgentId: config.id,
-          graphType: definition.type,
-          expectedMemberCount: ids.length,
-          resolvedMemberCount: memberConfigs?.length ?? 0,
-        });
+        skipGraph(config.id, definition, ids.length, memberConfigs?.length ?? 0);
         continue;
       }
       resolvedGraphs.push({ definition, memberConfigs });

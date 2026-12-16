@@ -1,4 +1,5 @@
 import { Types } from 'mongoose';
+import { logger } from '@librechat/data-schemas';
 import {
   ResourceType,
   PermissionBits,
@@ -1904,6 +1905,15 @@ describe('resolveSubagentGraphs', () => {
       db: {} as never,
     });
     expect(getAgent.mock.calls.map(([query]) => query.id)).toEqual(['relay', 'denied', 'member']);
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[resolveSubagentGraphs] Skipping incomplete graph subagent',
+      {
+        parentAgentId: 'relay',
+        graphType: 'incomplete',
+        expectedMemberCount: 2,
+        resolvedMemberCount: 1,
+      },
+    );
     expect(onAgentInitialized).not.toHaveBeenCalled();
     expect(root.lazySubagentConfigs![0].subagentGraphMemberMetadata?.map(({ id }) => id)).toEqual([
       'relay',

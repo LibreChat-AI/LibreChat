@@ -1,9 +1,8 @@
 import { AgentCapabilities } from 'librechat-data-provider';
 import type { Agent, ScheduleMCPOutcome } from 'librechat-data-provider';
-import type { OpenAIRunContextDeps, OpenAIRunContextParams, RemotePromptAgent } from './prompt';
+import type { OpenAIRunContextDeps, OpenAIRunContextParams } from './prompt';
 import type { ModelBoundContentInput } from '~/middleware/modelBoundContent';
 import type { CreateLazyAgentHistoryResolverParams } from '../lazyHistory';
-import type { AgentContentInput } from '~/protection/adapters/submissions';
 import type { DiscoverConnectedAgentsDeps } from '../discovery';
 import type { InitializedAgent } from '../initialize';
 import type { ServerRequest } from '~/types';
@@ -82,13 +81,10 @@ export function createRemoteSubagentHooks(
       ) {
         throw new Error('A selected subagent provides a function tool declared by the caller.');
       }
-      await applyRemoteAgentContext(
-        { ...getRunContext(), req, runAgents: [config as unknown as RemotePromptAgent] },
-        contextDeps,
-      );
+      await applyRemoteAgentContext({ ...getRunContext(), req, runAgents: [config] }, contextDeps);
       assertModelBoundContent({
         ...inspection,
-        agents: [config as unknown as AgentContentInput],
+        agents: [config],
         skills: [...(config.manualSkillPrimes ?? []), ...(config.alwaysApplySkillPrimes ?? [])],
         files: collectModelBoundAgentFiles([config]),
       });
