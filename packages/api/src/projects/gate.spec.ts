@@ -91,7 +91,10 @@ describe('project reads when a message starts', () => {
   async function start(user: { id: string }, requestedProjectId: string | null) {
     const reads: string[] = [];
     mongoose.set('debug', (collection: string, method: string) => {
-      reads.push(`${collection}.${method}`);
+      /** Models may still be building their indexes in the background. */
+      if (/^(find|aggregate|count|distinct)/.test(method)) {
+        reads.push(`${collection}.${method}`);
+      }
     });
     const context = await resolveChatProjectContext(
       { userId: user.id, requestedProjectId, resolvedConversation: null, includeResources: false },
