@@ -2129,6 +2129,10 @@ export function getArtifactVersion(id: string, number: number): Promise<ex.TArti
   return request.get(endpoints.artifactVersion(id, number));
 }
 
+export function getArtifactAddress(id: string, number: number): Promise<ex.TArtifactAddress> {
+  return request.get(endpoints.artifactView(id, number));
+}
+
 /** `null` clears the label. */
 export function labelArtifactVersion(
   id: string,

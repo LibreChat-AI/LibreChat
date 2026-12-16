@@ -23,8 +23,8 @@ export interface FrameProps {
   url: string;
   /** Milliseconds since 1970. Only tells an expired address from one that cannot be reached. */
   expiresAt: number;
-  /** Asks for a new address. Resolves once `url` is the one to load, also if it is the same. */
-  onRenew: () => Promise<unknown>;
+  /** Asks for a new address and answers with it. It may be the same one. */
+  onRenew: () => Promise<string | undefined>;
 }
 
 /**
@@ -48,9 +48,9 @@ export default function Frame({ title, url, expiresAt, onRenew }: FrameProps) {
     renewed.current = true;
     setPhase('loading');
     try {
-      await onRenew();
-      /** A new address loads by itself. */
-      if (latest.current.url === before) {
+      const next = await onRenew();
+      /** A new address loads by itself, once it arrives in `url`. */
+      if (next === before) {
         setAttempt((count) => count + 1);
       }
     } catch {

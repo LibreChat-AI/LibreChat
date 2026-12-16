@@ -189,6 +189,7 @@ import { getAzureCredentials, constructAzureURL } from '~/utils/azure';
 import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
+import { ARTIFACT_WRITE_TOOL_NAMES } from '~/exhibit/tools/names';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { shareDeferredDefinitions } from '~/agents/deferral';
@@ -4012,7 +4013,7 @@ export async function createRun({
     });
   }
 
-  const streamLimits = resolveStreamLimits(agentsEndpointConfig);
+  const streamLimits = resolveStreamLimits(agentsEndpointConfig, appConfig?.exhibits);
 
   /**
    * Built as a variable (not an inline literal) so the extra
@@ -4130,6 +4131,7 @@ export async function createRun({
         Constants.EXECUTE_CODE,
         Constants.BASH_TOOL,
         ASK_USER_QUESTION_TOOL_NAME,
+        ...ARTIFACT_WRITE_TOOL_NAMES,
         /**
          * Background-capable tools: eager execution could launch the detached
          * task with speculative/partial args before the final tool call, and a

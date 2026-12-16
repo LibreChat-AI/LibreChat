@@ -70,6 +70,7 @@ test.beforeAll(async () => {
     versions: {
       ...fixtures,
       probes: page(probes),
+      plain: page('<h1>No colors of its own</h1>'),
       links: page(
         '<a id="out" href="https://example.com/a?b=c">out</a> <a id="script" href="javascript:document.title=1">script</a> <a id="in" href="next.html" target="_blank">in</a>',
       ),
@@ -122,6 +123,13 @@ test('follows the theme of the host', async ({ page: tab }) => {
   const artifact = await open(tab, 'dashboard', 'dark');
   await expect(artifact.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(artifact.locator('body')).toHaveCSS('background-color', 'rgb(22, 24, 29)');
+});
+
+test('shows a page that sets no background on white, as a browser does', async ({ page: tab }) => {
+  const artifact = await open(tab, 'plain', 'dark');
+  await expect(artifact.locator('h1')).toHaveCSS('color', 'rgb(0, 0, 0)');
+  const frame = tab.frameLocator('section iframe').locator('iframe');
+  await expect(frame).toHaveCSS('background-color', 'rgb(255, 255, 255)');
 });
 
 test('shows a document with table, code, diagram, math and its own image', async ({

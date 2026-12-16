@@ -1,12 +1,15 @@
 import type { ReplayServer } from './server';
+
+/** What answers for an origin: one chat, or several. */
+type Server = Pick<ReplayServer, 'answer' | 'attach'>;
 import { Stream } from '../../src/__fixtures__/stream';
 
 /** The reserved suffix every replayed server's origin has. Nothing resolves it, so a request
  *  that escapes the replay fails instead of reaching a network. */
 const SUFFIX = '.replay.invalid';
-const servers = new Map<string, ReplayServer>();
+const servers = new Map<string, Server>();
 
-const serverOf = (url: URL): ReplayServer => {
+const serverOf = (url: URL): Server => {
   const server = servers.get(url.origin);
   if (!server) throw new TypeError(`No replayed server at ${url.origin}`);
   return server;
@@ -48,7 +51,7 @@ export function installReplay(): void {
 }
 
 /** Gives a server an origin of its own, so several run on one page. */
-export function listen(name: string, server: ReplayServer): string {
+export function listen(name: string, server: Server): string {
   const origin = `https://${name}${SUFFIX}`;
   servers.set(origin, server);
   return origin;

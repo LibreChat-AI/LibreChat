@@ -1,31 +1,23 @@
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { tenantStorage } from '@librechat/data-schemas';
-import { EXHIBITS_CONFIG_KEY } from 'librechat-data-provider';
 import type { AppConfig, ExhibitMethods, ServedArtifactFile } from '@librechat/data-schemas';
 import type { Application } from 'express';
 import type { ArtifactStore } from '../store';
 import type { ViewGrant } from './token';
+import type { OriginEnv } from './link';
 import { createClosedOrigin, createOriginHandler } from './handler';
+import { configuredOrigin, configuredTokens } from './link';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { resolveArtifactOrigin } from './address';
 import { loadReaderBundle } from './reader';
-import { createViewTokens } from './token';
 
 export interface OriginMountDeps {
   db: Pick<ExhibitMethods, 'getServedArtifact' | 'getServedContent'>;
   store: Pick<ArtifactStore, 'read'>;
   loadConfig: () => Promise<AppConfig | undefined>;
-  env: {
-    DOMAIN_CLIENT?: string;
-    DOMAIN_SERVER?: string;
-    CREDS_KEY?: string;
-    CREDS_KEY_PREVIOUS?: string;
-  };
+  env: OriginEnv;
   logger: { error: (...args: unknown[]) => void };
 }
-
-const isUrl = (value?: string): value is string => value !== undefined && URL.canParse(value);
 
 /** The address of a view names the tenant, because whoever opens it has no session. */
 const within = <T>({ tenantId }: ViewGrant, run: () => Promise<T>): Promise<T> =>
@@ -58,18 +50,14 @@ export function createArtifactMount(
   }
 
   return async (app, config) => {
-    const settings = config?.[EXHIBITS_CONFIG_KEY]?.origin;
-    const origin = resolveArtifactOrigin({
-      ...settings,
-      appUrls: [env.DOMAIN_CLIENT, env.DOMAIN_SERVER].filter(isUrl),
-    });
+    const origin = configuredOrigin(env, config);
     if (!origin.ok) {
       if (origin.error.code !== 'missing') {
         logger.error('[exhibit] exhibits.origin cannot be used', origin.error);
       }
       return;
     }
-    const tokens = createViewTokens({ current: env.CREDS_KEY, previous: env.CREDS_KEY_PREVIOUS });
+    const tokens = configuredTokens(env);
     const paths: Record<string, string | undefined> = config?.paths ?? {};
     const { dist, publicPath } = paths;
     if (!tokens || !dist || !publicPath) {

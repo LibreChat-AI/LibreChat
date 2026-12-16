@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { exhibitsConfigSchema } from 'librechat-data-provider';
 import type { TAgentsEndpoint } from 'librechat-data-provider';
 import {
   resolveStreamLimits,
@@ -171,6 +172,23 @@ describe('resolveStreamLimits', () => {
       maxToolCallArgBytesByTool: CREATE_FILE_DEFAULT,
     });
     expect(resolveStreamLimits({} as TAgentsEndpoint)).toEqual({
+      maxToolCallArgBytesByTool: CREATE_FILE_DEFAULT,
+    });
+  });
+
+  it('lets the tools that write artifacts take what their own limit allows, once there is a library', () => {
+    const enabled = exhibitsConfigSchema.parse({ enabled: true, tools: { inlineLimit: 100 } });
+    const limit = 2 * 100 * 1024;
+    expect(resolveStreamLimits(undefined, enabled).maxToolCallArgBytesByTool).toEqual({
+      ...CREATE_FILE_DEFAULT,
+      create_artifact: limit,
+      update_artifact: limit,
+    });
+    expect(
+      resolveStreamLimits({ maxToolCallArgBytesByTool: { create_artifact: 0 } }, enabled)
+        .maxToolCallArgBytesByTool,
+    ).toMatchObject({ create_artifact: 0, update_artifact: limit });
+    expect(resolveStreamLimits(undefined, exhibitsConfigSchema.parse({}))).toEqual({
       maxToolCallArgBytesByTool: CREATE_FILE_DEFAULT,
     });
   });

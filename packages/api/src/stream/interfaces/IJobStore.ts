@@ -29,6 +29,7 @@ import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import type { EventProjectBinding } from '~/types/stream';
 import type { MCPRuntimeRequestBody } from '~/mcp/types';
+import type { StreamEvent } from '~/types/events';
 
 /**
  * Detached Event Actor execution guarantee advertised by a generation store.
@@ -1267,6 +1268,8 @@ export interface IJobStore {
     durableEventCount?: number;
     /** The appended deltas `content` holds, when it was rebuilt from a stamped durable log. */
     frontier?: ChunkFrontier;
+    /** The attachments the run has sent, in order, when `content` was rebuilt from a durable log. */
+    attachments?: StreamEvent[];
   } | null>;
 
   getRunSteps(streamId: string, expectedCreatedAt?: number): Promise<Agents.RunStep[]>;
@@ -1610,6 +1613,8 @@ export interface IJobStoreV2 extends IJobStore {
     durableEventCount?: number;
     /** The appended deltas `content` holds, when it was rebuilt from a stamped durable log. */
     frontier?: ChunkFrontier;
+    /** The attachments the run has sent, in order, when `content` was rebuilt from a durable log. */
+    attachments?: StreamEvent[];
   } | null>;
 
   /** Atomically records the only recovery outcome for one overflow identity. */

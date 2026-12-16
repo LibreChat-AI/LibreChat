@@ -373,6 +373,31 @@ describe('createSSETransport().reconnectToStream', () => {
     ]);
   });
 
+  it('normalizes the named attachment event and the in-band attachment frame alike', () => {
+    const attachment = { file_id: 'file-1', filename: 'a.png', type: 'image/png' };
+    attach();
+    current().write(
+      `event: attachment\ndata: ${JSON.stringify(attachment)}\n\n` +
+        message({ event: 'attachment', data: attachment }),
+    );
+
+    expect(events).toEqual([
+      { type: 'attachment', data: attachment },
+      { type: 'attachment', data: attachment },
+    ]);
+  });
+
+  it('skips a malformed named attachment and keeps dispatching the frames behind it', () => {
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    attach();
+    current().write(
+      'event: attachment\ndata: {"file_id": \n\n' + message({ final: true, reconcile: true }),
+    );
+
+    expect(events).toEqual([{ type: 'final', data: { final: true, reconcile: true } }]);
+    expect(consoleError).toHaveBeenCalledTimes(1);
+  });
+
   it('emits a server error event with its parsed body and no status', () => {
     attach();
     current().write(`event: error\ndata: ${JSON.stringify({ error: 'failed' })}\n\n`);

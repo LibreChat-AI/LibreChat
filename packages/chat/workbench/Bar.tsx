@@ -38,6 +38,7 @@ export function Bar({ view }: { view: View }) {
       <a href={`/${formatView(view)}`}>page</a>
       <a href={`/gallery${formatView(view)}`}>gallery</a>
       <a href={`/compose${formatView(view)}`}>compose</a>
+      <a href={`/history${formatView(view)}`}>history</a>
     </nav>
   );
 }

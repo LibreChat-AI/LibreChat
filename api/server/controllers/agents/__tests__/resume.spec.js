@@ -4254,6 +4254,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
       const client = await mockInitializeClient.mock.results[0].value.then((r) => r.client);
       expect(client.resumeCompletion).toHaveBeenCalledWith(expect.objectContaining({ runSteps }));
+      expect(client.responseMessageId).toBe(RESPONSE_MSG_ID);
     });
 
     it('restores authored skills only from the claimed generation metadata', async () => {

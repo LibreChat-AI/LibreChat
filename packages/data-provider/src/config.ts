@@ -1005,6 +1005,9 @@ export enum AgentCapabilities {
   /** Agent Builder tools; off unless listed in `endpoints.agents.capabilities`. Read-only
    * unless `endpoints.agents.builder` lists write operations. */
   agent_builder = 'agent_builder',
+  /** Tools for the artifact library; off unless listed in `endpoints.agents.capabilities`. Also
+   * needs `exhibits.enabled` and `exhibits.origin.url`. */
+  artifact_tools = 'artifact_tools',
 }
 
 export const baseEndpointSchema = z.object({
@@ -5066,6 +5069,8 @@ export type TMCPAppOperationLimits = {
   maxBytes: number;
   timeoutMs: number;
   maxActive: number;
+  /** One user's share of `maxActive`. Unset means half of it, rounded up. */
+  maxActivePerUser?: number;
 };
 
 export const DEFAULT_MCP_APP_OPERATION_LIMITS: TMCPAppOperationLimits = {
@@ -6260,6 +6265,16 @@ export const exhibitsConfigSchema = z
       })
       .strict()
       .optional(),
+    /** What one call of an agent's artifact tools may carry, in KB. Files on disk are not affected. */
+    tools: z
+      .object({
+        /** Text a model may write in one call. It is generated token by token, and held in memory. */
+        inlineLimit: z.number().int().min(1).max(2_048).default(128),
+        /** Text of one file that a read returns at a time. */
+        readLimit: z.number().int().min(1).max(1_024).default(64),
+      })
+      .strict()
+      .default({ inlineLimit: 128, readLimit: 64 }),
     /** Background removal of content that deleted artifacts and pruned versions left behind. */
     sweep: z
       .object({
@@ -6454,6 +6469,7 @@ export const configSchema = z.object({
             .positive()
             .max(256)
             .default(DEFAULT_MCP_APP_OPERATION_LIMITS.maxActive),
+          maxActivePerUser: z.number().int().positive().max(256).optional(),
         })
         .prefault({}),
     })

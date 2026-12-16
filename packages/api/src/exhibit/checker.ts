@@ -1,7 +1,7 @@
 import path from 'node:path';
-import { fork } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import type { DraftJob, DraftResult } from './draft';
+import { endWorker, forkWorker } from '~/utils/fork';
 
 const IDLE_MS = 30_000;
 
@@ -43,9 +43,8 @@ const isOutOfMemory = (code: number | null, signal: NodeJS.Signals | null): bool
 /**
  * Runs edits and syntax checks in processes of their own. The text comes from a model or from
  * another user, and a parser cannot be interrupted: on the main thread one hostile file would
- * hold up every request. A worker thread is not enough: `--max-old-space-size` on the server, which
- * our image sets, replaces the memory limit of its threads, and a thread that does overrun its
- * limit can end the server. Nothing from the text is ever executed.
+ * hold up every request. A thread that overruns its memory limit can also end the server. Nothing
+ * from the text is ever executed.
  */
 export function createDraftChecker(
   workerPath: string,
@@ -56,16 +55,9 @@ export function createDraftChecker(
   let closed = false;
 
   const remove = (slot: Slot): Promise<void> => {
-    const { worker } = slot;
     clearTimeout(slot.idleTimer);
     slots.delete(slot);
-    if (worker.exitCode !== null || worker.signalCode !== null || worker.pid === undefined) {
-      return Promise.resolve();
-    }
-    return new Promise((resolve) => {
-      worker.once('exit', () => resolve());
-      worker.kill('SIGKILL');
-    });
+    return endWorker(slot.worker);
   };
 
   const acquire = (): Slot => {
@@ -78,17 +70,9 @@ export function createDraftChecker(
         return slot;
       }
     }
-    const worker = fork(workerPath, [], {
-      /** It only parses text, so it gets none of the secrets of this process. */
-      env: {},
-      execArgv: [`--max-old-space-size=${heapMb}`, '--max-semi-space-size=8'],
-      serialization: 'advanced',
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    });
+    const worker = forkWorker(workerPath, heapMb);
     const slot: Slot = { worker, active: true };
     slots.add(slot);
-    /** Without a listener, an idle process that fails would end this one. */
-    worker.on('error', () => undefined);
     worker.on('exit', () => {
       clearTimeout(slot.idleTimer);
       slots.delete(slot);

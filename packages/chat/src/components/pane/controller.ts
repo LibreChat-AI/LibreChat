@@ -1,5 +1,12 @@
 import { Constants } from 'librechat-data-provider';
-import type { ChatPanelEvent, ChatTurnEnding, ChatTurnStart, Deliver } from './events';
+import type {
+  ChatAction,
+  ChatDisclosure,
+  ChatPanelEvent,
+  ChatTurnEnding,
+  ChatTurnStart,
+  Deliver,
+} from './events';
 import type { ChatSubmitOptions, ChatSubmitResult, Sender, TurnResult } from './send';
 import type { ComposerDraft } from '../composer/draft';
 import type { DraftStorage } from './drafts';
@@ -116,6 +123,10 @@ export type ChatLink = {
   subscribe(listener: () => void): () => void;
   /** The reader opened a chat, or started a new one. */
   open(conversationId: string | null): void;
+  /** The server branched `from` into a new chat, which opens unless the reader has moved on. */
+  fork(conversationId: string, from: string): void;
+  /** The reader did something in the open chat that sends no turn. */
+  note(event: ChatAction | ChatDisclosure): void;
   /** The reader chose a target; `known` when it came from the list of agents they can use. */
   select(target: ChatTarget, known: boolean): void;
   /** A turn of this conversation runs on the server. A new chat's first one gives it this id;
@@ -500,7 +511,11 @@ export function createChatController({
     };
   };
 
-  const open = (requested: string | null, origin: 'user' | 'host') => {
+  const open = (
+    requested: string | null,
+    origin: 'user' | 'host',
+    reason: 'opened' | 'forked' = 'opened',
+  ) => {
     const id = normalize(requested);
     const previousId = state.conversationId;
     if (id !== null && id === previousId && state.phase.status !== 'failed') {
@@ -520,7 +535,7 @@ export function createChatController({
       },
       {
         type: 'conversation',
-        reason: id === null ? 'cleared' : 'opened',
+        reason: id === null ? 'cleared' : reason,
         conversationId: id,
         previousId,
         origin,
@@ -658,6 +673,18 @@ export function createChatController({
       open(id) {
         if (current()) {
           open(id, 'user');
+        }
+      },
+      fork(id, from) {
+        if (current() && state.conversationId === from) {
+          open(id, 'user', 'forked');
+          /* The button that had the focus went with the chat it was in. */
+          commit({ focus: true });
+        }
+      },
+      note(event) {
+        if (current()) {
+          tell(event);
         }
       },
       select(target, known) {

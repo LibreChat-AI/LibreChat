@@ -35,7 +35,7 @@ export interface RestoredToolsAuthorization {
   resolvedServerGrants?: Map<string, AgentMCPGrant>;
   /**
    * Final gate for every MCP tool the registry approved. Re-checks tools on DB-backed servers
-   * the agent's current index does not cover, live and without the target agent's own grant.
+   * the agent does not use now, against the user's live access to the server itself.
    */
   admitMCPTool: (
     tool: string,
@@ -49,8 +49,6 @@ export interface AuthorizeAgentRestoreParams {
   /** The snapshot's `tools`, unvalidated. */
   versionTools: unknown;
   authorizeTools: (request: RestoredToolsAuthorization) => Promise<string[]>;
-  /** Ids of agents whose `mcpServerNames` include the server, read fresh from the database. */
-  listAgentIdsForServer: (serverName: string) => Promise<ResourceId[]>;
   /** The requesting user's live effective permission bits per resource id. */
   getPermissions: (
     resourceType: ResourceType,
@@ -142,17 +140,15 @@ const canView = (permissions: Map<string, number>, id: ResourceId): boolean =>
  * Authorizes a version restore against the agent as it stands, before anything is written.
  *
  * Agent-scoped MCP access is granted from `mcpServerNames`, so the restore must not be
- * judged against the snapshot's index (it would vouch for itself), and a tool whose server
- * the agent's index does not already cover must not be admitted on a cached registry view
- * or on the target agent's own grant. A tool on a DB-backed server is admitted when a current tool on that
- * server is still indexed on the agent, or when the user holds a live grant on the server
- * itself or on another agent that uses it.
+ * judged against the snapshot's index (it would vouch for itself), nor admit a tool on a
+ * cached registry view. A tool on a DB-backed server is admitted when the agent has it now and
+ * its server is indexed, or when the user holds a live grant on the server itself. Access
+ * through an agent, this one or another, does not let a user attach a tool.
  */
 export async function authorizeAgentRestore({
   agent,
   versionTools,
   authorizeTools,
-  listAgentIdsForServer,
   getPermissions,
 }: AuthorizeAgentRestoreParams): Promise<AgentRestorePlan> {
   const plan: AgentRestorePlan = { expectedUpdatedAt: agent.updatedAt };
@@ -167,51 +163,36 @@ export async function authorizeAgentRestore({
       : plan;
   }
 
-  const agentId = agent._id.toString();
+  const currentTools = new Set(existingTools);
   const priorNames = agent.mcpServerNames ?? [];
   /** Servers the agent demonstrably uses now: a current tool still resolves to the name.
    *  Holding a tool is not enough on its own: an unindexed tool (a legacy agent) would
    *  otherwise skip the live check and have its server added to the index. */
   const activeServerNames = matchPriorServerNames(existingTools, priorNames);
 
-  const hasLiveServerAccess = async (
-    serverName: string,
-    dbId: string | undefined,
-  ): Promise<boolean> => {
-    if (activeServerNames.has(serverName)) {
-      return true;
+  /** Looked up once per server, however many of its tools are restored. */
+  const direct = new Map<string, Promise<boolean>>();
+  const hasDirectAccess = (dbId: string): Promise<boolean> => {
+    let access = direct.get(dbId);
+    if (!access) {
+      access = getPermissions(ResourceType.MCPSERVER, [dbId]).then((map) => canView(map, dbId));
+      direct.set(dbId, access);
     }
-    const [direct, viaOtherAgent] = await Promise.all([
-      dbId
-        ? getPermissions(ResourceType.MCPSERVER, [dbId]).then((map) => canView(map, dbId))
-        : Promise.resolve(false),
-      listAgentIdsForServer(serverName).then(async (ids) => {
-        const otherIds = ids.filter((id) => id.toString() !== agentId);
-        if (otherIds.length === 0) {
-          return false;
-        }
-        const permissions = await getPermissions(ResourceType.AGENT, otherIds);
-        return otherIds.some((id) => canView(permissions, id));
-      }),
-    ]);
-    return direct || viaOtherAgent;
+    return access;
   };
 
-  const admissions = new Map<string, Promise<boolean>>();
-  const admitMCPTool = (
+  const admitMCPTool = async (
     tool: string,
     serverName: string,
     config: RestoredServerConfig | undefined,
   ): Promise<boolean> => {
     if (!config || !isUserSourced(config)) {
-      return Promise.resolve(true);
+      return true;
     }
-    let admission = admissions.get(serverName);
-    if (!admission) {
-      admission = hasLiveServerAccess(serverName, config.dbId);
-      admissions.set(serverName, admission);
+    if (currentTools.has(tool) && activeServerNames.has(serverName)) {
+      return true;
     }
-    return admission;
+    return config.dbId ? hasDirectAccess(config.dbId) : false;
   };
 
   const resolvedServerNames = new Set<string>();

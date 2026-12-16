@@ -69,6 +69,11 @@ export interface UserErasureDeps extends ErasureMethods {
   deleteSharedLinks: (userId: string) => Promise<unknown>;
   /** Removes the user's event subscriptions, and with them the grants they hold. */
   deleteSubscriptions: (userId: string) => Promise<unknown>;
+  /**
+   * Withdraws the event connections made with the user's own token, shared or not. Connections
+   * that belong to the tenant, such as app installations, stay.
+   */
+  withdrawTokenConnections: (userId: string) => Promise<unknown>;
   /** Removes stored file objects (local disk, S3, Firebase, vector store) before their metadata. */
   deleteStoredFiles: (files: IMongoFile[]) => Promise<Required<FileDeletionOutcome>>;
   /** Runtime cleanup for a removed MCP server; each hook is best effort. */
@@ -159,6 +164,7 @@ interface ErasureCascade<File extends { file_id: string }> {
   removeUserFromAllGroups(userId: string, tenantId?: string): Promise<unknown>;
   deleteSchedulesByUser: DeleteUserRecords;
   deleteSubscriptions: DeleteUserRecords;
+  withdrawTokenConnections: DeleteUserRecords;
   onSessionsDeleted?: () => void;
   openCheckpointDeletion: OpenCheckpointDeletion;
   findUserErasableMCPServers(userId: string): Promise<{ id: string; serverName: string }[]>;
@@ -577,6 +583,8 @@ async function runErasure<File extends ErasureSnapshot>(
   await deps.deleteActions({ user: userId });
   await deps.deleteTokens({ userId });
   await deps.removeUserFromAllGroups(userId, tenantId);
+  /** Before the access entries, so a failure in between leaves no usable connection unowned. */
+  await deps.withdrawTokenConnections(userId);
   await ownership.deleteAclEntriesForUser(userId);
   await deps.deleteSchedulesByUser(userId);
   await deps.deleteSubscriptions(userId);

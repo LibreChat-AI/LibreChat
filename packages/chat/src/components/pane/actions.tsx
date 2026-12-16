@@ -6,7 +6,9 @@ import type { TConversation, TFeedback, TMessage } from 'librechat-data-provider
 import type { KeyboardEvent, Provider, ReactElement } from 'react';
 import type { PrimitiveAtom } from 'jotai';
 import type { MessageBodySlotProps } from '../../react/messages/host';
+import type { Disclosure } from '../../react/parts/disclosure';
 import type { ToolbarAction } from '../messages/HoverButtons';
+import type { ChatAction } from './events';
 import type { Carried } from './rerun';
 import { useMessagePartsHost } from '../../react/host';
 import { EditorSurface } from '../messages/Editor';
@@ -73,7 +75,7 @@ export type RowActions = {
   /** Whether a turn is running or the transcript is catching up, which holds every rerun. */
   busy: boolean;
   /** The message the visible branch ends at. */
-  tail?: string;
+  getTail: () => string | undefined;
   /** Every message the transcript holds, read when an action needs them. */
   getMessages: () => TMessage[];
   regenerate?: (messageId: string) => void;
@@ -94,6 +96,10 @@ export type RowActions = {
   rate?: (message: TMessage, feedback: TFeedback | undefined) => void;
   /** The ratings the server stored since the rows loaded, by message id. */
   ratings: ReadonlyMap<string, { feedback: TFeedback | undefined }>;
+  /** Tells the host what the reader did with a message. */
+  note: (message: TMessage, action: ChatAction['action'], rating?: ChatAction['rating']) => void;
+  /** Tells the host what the reader opened or closed in a reply. */
+  disclose: (message: TMessage, disclosure: Disclosure) => void;
 };
 
 const RowActionsContext = createContext<RowActions | null>(null);

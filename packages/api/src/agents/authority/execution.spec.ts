@@ -483,6 +483,18 @@ it('lets a run use the other tools its owner allowed, and code tools only with c
   expect(await decide(builds.execution, 'update_agent')).toEqual(refused);
   expect(await decide(f.execution, 'get_agent')).toEqual(refused);
 
+  // So does the marker of the artifact tools.
+  const reads = await executionFixture('invoke', readTool, undefined, {
+    tools: ['artifact_tools', 'web_search'],
+    allowTools: ['artifact_tools'],
+  });
+  for (const name of ['read_artifact', 'list_artifacts', 'artifact_guide']) {
+    expect(await decide(reads.execution, name)).toEqual({});
+    expect(await decide(f.execution, name)).toEqual(refused);
+  }
+  expect(await decide(reads.execution, 'create_artifact')).toEqual(refused);
+  expect(await decide(reads.execution, 'update_artifact')).toEqual(refused);
+
   const without = await executionFixture('invoke', readTool, undefined, {
     tools: ['execute_code', 'web_search'],
     allowTools: ['web_search'],

@@ -14,5 +14,12 @@ export default defineConfig({
   plugins: [react()],
   css: { postcss: client },
   resolve: { alias: { '~': `${client}src` }, dedupe: ['react', 'react-dom', 'i18next'] },
-  build: { outDir: '../.panel', emptyOutDir: true, minify: false, chunkSizeWarningLimit: 9_999 },
+  build: {
+    outDir: '../.panel',
+    emptyOutDir: true,
+    minify: false,
+    chunkSizeWarningLimit: 99_999,
+    /** One file, so that the polyfill at the top of `main.tsx` runs before everything else. */
+    rollupOptions: { output: { inlineDynamicImports: true } },
+  },
 });

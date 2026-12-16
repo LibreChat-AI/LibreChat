@@ -57,10 +57,11 @@ function signUser(id: string): string {
   return jwt.sign({ id }, process.env.JWT_REFRESH_SECRET ?? '', { expiresIn: '1h' });
 }
 
-function createApp(env: NodeJS.ProcessEnv, agentAvatar?: string) {
+function createApp(env: NodeJS.ProcessEnv, agentAvatar?: string, trashedURL?: string) {
   const azure: AzureImageDeps = { env, getContainer: async () => ({ getBlobClient }) };
   const deps: ImageAuthorizationDeps = {
     getStoredImageURL: createAzureImageURL(azure),
+    isTrashedImagePath: async (_owner, paths) => trashedURL != null && paths.includes(trashedURL),
     parseCookies: (header) =>
       Object.fromEntries(header.split(';').map((part) => part.trim().split('=', 2))),
     isOpenIdReuseEnabled: () => false,
@@ -122,6 +123,20 @@ describe('Azure private image reads', () => {
     expect(response.headers['cache-control']).toBe('private, no-store');
     expect(response.headers['x-content-type-options']).toBe('nosniff');
     expect(download).toHaveBeenCalledWith(`images/${OWNER_ID}/${IMAGE}`);
+  });
+
+  it('refuses an image in Trash, even to its owner, and reads nothing', async () => {
+    const url = createAzureImageURL({
+      env: privateSas,
+      getContainer: async () => ({ getBlobClient }),
+    });
+    const app = createApp(privateSas, undefined, await url(OWNER_ID, IMAGE));
+    const cookie = `refreshToken=${signUser(OWNER_ID)}`;
+
+    await request(app).get(path).set('Cookie', cookie).expect(404);
+    await request(app).head(path).set('Cookie', cookie).expect(404);
+    expect(download).not.toHaveBeenCalled();
+    await request(app).get(`/images/${OWNER_ID}/${LOCAL}`).set('Cookie', cookie).expect(200);
   });
 
   it('answers HEAD with the headers of the image and without downloading it', async () => {

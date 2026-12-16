@@ -21,6 +21,10 @@ The address names the view, so a link reproduces it.
 - `/compose` shows one chat twice: `Composed.tsx`, which puts the panel together from the parts the
   package exports, beside the stock `ChatPanel`. The two must look the same, and `measure` draws
   `streaming` on both. Edit `Composed.tsx` to try a layout a host might want.
+- `/history` is a host that draws the history itself, outside the panel. `History.tsx` holds the list:
+  it marks the open chat, opens one through the controller, keeps an entry of the host's own between
+  the chats, and is read again when a chat is created, a reply finishes and a title arrives. It has
+  two saved chats of its own and ignores `scenario`.
 
 | Parameter  | Values                                                  |
 | ---------- | ------------------------------------------------------- |

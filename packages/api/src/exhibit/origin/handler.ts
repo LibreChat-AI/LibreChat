@@ -10,6 +10,13 @@ const IMMUTABLE = 'public, max-age=31536000, immutable';
 const READER_PREFIX = `${PREFIX}reader/`;
 const ROUTE = /^\/exhibit\/([^/]+)\/(?:(view|reader)|files\/(.+))$/;
 
+/**
+ * White behind the artifact, as in a browser tab. Without it the dark theme of LibreChat shows
+ * through a page that sets no background, behind that page's black text.
+ */
+const FRAME_STYLE =
+  'html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}iframe{background:#fff}';
+
 export interface ServedFile {
   path: string;
   sha256: string;
@@ -150,7 +157,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       res
         .type('text/html; charset=utf-8')
         .send(
-          `<!doctype html><html><head><meta charset="utf-8"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style></head>` +
+          `<!doctype html><html><head><meta charset="utf-8"><style>${FRAME_STYLE}</style></head>` +
             `<body><iframe sandbox="${FRAME_SANDBOX}" referrerpolicy="no-referrer"></iframe>` +
             `<script src="${scriptUrl}" data-src="${escapeAttribute(isRead ? readerUrl : entryUrl)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"${isPlain ? ' data-plain' : ''}></script></body></html>`,
         );

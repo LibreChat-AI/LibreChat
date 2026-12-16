@@ -18,6 +18,7 @@ function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
     openCheckpointDeletion: jest.fn(),
     deleteSharedLinks: jest.fn(),
     deleteSubscriptions: jest.fn(),
+    withdrawTokenConnections: jest.fn(),
     withTenant: <T>(tenant: string | undefined, operation: () => Promise<T>) =>
       tenant ? tenantStorage.run({ tenantId: tenant }, operation) : runAsSystem(operation),
     ...overrides,
@@ -43,6 +44,7 @@ describe('createErasureResolver', () => {
     expect(result.fileConfig).toEqual({ retainedFileCleanup: true });
     expect(result.deps.openCheckpointDeletion).toBe(deps.openCheckpointDeletion);
     expect(result.deps.deleteSharedLinks).toBe(deps.deleteSharedLinks);
+    expect(result.deps.withdrawTokenConnections).toBe(deps.withdrawTokenConnections);
   });
 
   it('passes the loaded external identity so principal resolution does not re-read the user', async () => {

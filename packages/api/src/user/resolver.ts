@@ -71,6 +71,7 @@ export interface ErasureResolverDeps {
   openCheckpointDeletion: UserErasureDeps['openCheckpointDeletion'];
   deleteSharedLinks: UserErasureDeps['deleteSharedLinks'];
   deleteSubscriptions: UserErasureDeps['deleteSubscriptions'];
+  withdrawTokenConnections: UserErasureDeps['withdrawTokenConnections'];
 }
 
 /**
@@ -114,6 +115,7 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
         deleteSharedLinks: deps.deleteSharedLinks,
         deleteSubscriptions: (userId) =>
           inTargetTenant(async () => deps.deleteSubscriptions(userId)),
+        withdrawTokenConnections: deps.withdrawTokenConnections,
         deleteUserToolFavorites: (userId, deletionAttemptId) =>
           inTargetTenant(async () =>
             deletionAttemptId === undefined

@@ -1,8 +1,13 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import type { MCPConnectionTarget, MCPOptions } from '../types';
+import type { MCPAppScope, MCPAppScopeCheck } from './scope';
 import { getMCPAppToolsPublicationGeneration } from '../toolsChanged';
 
-const BINDING_VERSION = 'v1';
+const UNSCOPED = 'v1.';
+const SCOPED = 'v2.';
+const ALL_TOOLS = '*';
+/** 96 bits per entry keeps a binding short; the full digest still covers the whole scope. */
+const TAG_LENGTH = 16;
 const BINDING_KEY_DOMAIN = 'librechat:mcp-app:server-binding:v1';
 
 export type MCPAppRuntimeTarget =
@@ -18,8 +23,10 @@ export interface MCPAppBindingSubject {
 }
 
 export interface MCPAppBindingCodec {
-  create(subject: MCPAppBindingSubject): string;
+  create(subject: MCPAppBindingSubject, scope?: MCPAppScope): string;
   verify(binding: string, subject: MCPAppBindingSubject): boolean;
+  /** The scope a binding carries, or undefined when it carries none. Trust it only after `verify`. */
+  readScope(binding: string): MCPAppScopeCheck | undefined;
 }
 
 /** Keeps routing identity while excluding live request headers and refreshable credentials. */
@@ -41,7 +48,21 @@ export function createMCPAppBindingCodec(secret: string): MCPAppBindingCodec {
     throw new Error('JWT_SECRET is required to bind persisted MCP Apps');
   }
   const key = createHmac('sha256', secret).update(BINDING_KEY_DOMAIN).digest();
-  const digest = (subject: MCPAppBindingSubject): string => {
+  /** Hides what the viewer may not otherwise see, such as the names of the agent's other tools. */
+  const tag = (kind: 'agent' | 'resource' | 'tool', value: string): string =>
+    createHmac('sha256', key)
+      .update(JSON.stringify([kind, value]))
+      .digest('base64url')
+      .slice(0, TAG_LENGTH);
+  const encodeScope = ({ agentId, resourceUri, tools }: MCPAppScope): string =>
+    [
+      tag('agent', agentId),
+      tag('resource', resourceUri),
+      tools === 'all'
+        ? ALL_TOOLS
+        : [...new Set(tools.map((name) => tag('tool', name)))].sort().join(','),
+    ].join('.');
+  const digest = (subject: MCPAppBindingSubject, scope?: string): string => {
     const payload = JSON.stringify({
       userId: subject.userId,
       tenantId: subject.tenantId ?? null,
@@ -49,20 +70,38 @@ export function createMCPAppBindingCodec(secret: string): MCPAppBindingCodec {
       connectionOwner: subject.connectionTarget.connectionOwner,
       configGeneration: getMCPAppToolsPublicationGeneration(subject.connectionTarget.serverConfig),
       runtimeTarget: subject.runtimeTarget,
+      scope,
     });
     return createHmac('sha256', key).update(payload).digest('base64url');
   };
-  const create = (subject: MCPAppBindingSubject): string => `${BINDING_VERSION}.${digest(subject)}`;
+  const seal = (subject: MCPAppBindingSubject, scope?: string): string =>
+    scope === undefined
+      ? `${UNSCOPED}${digest(subject)}`
+      : `${SCOPED}${scope}.${digest(subject, scope)}`;
+  const getScope = (binding: string): string | undefined =>
+    binding.startsWith(SCOPED)
+      ? binding.slice(SCOPED.length, Math.max(SCOPED.length, binding.lastIndexOf('.')))
+      : undefined;
 
   return {
-    create,
+    create: (subject, scope) => seal(subject, scope && encodeScope(scope)),
     verify(binding, subject) {
-      if (!binding.startsWith(`${BINDING_VERSION}.`)) {
-        return false;
-      }
       const actual = Buffer.from(binding);
-      const expected = Buffer.from(create(subject));
+      const expected = Buffer.from(seal(subject, getScope(binding)));
       return actual.length === expected.length && timingSafeEqual(actual, expected);
+    },
+    readScope(binding) {
+      const scope = getScope(binding);
+      if (scope === undefined) {
+        return undefined;
+      }
+      const [agent, resource, tools = ''] = scope.split('.');
+      const names = new Set(tools.split(','));
+      return {
+        isAgent: (agentId) => agent === tag('agent', agentId),
+        isResource: (uri) => resource === tag('resource', uri),
+        hasTool: (name) => tools === ALL_TOOLS || names.has(tag('tool', name)),
+      };
     },
   };
 }
