@@ -1,17 +1,25 @@
+import type { TMessage } from 'librechat-data-provider';
+import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatStreamStatus } from '../../core/types';
 import type { ChatTurnEnding } from './events';
 import { statusOf, isDenied } from './backend';
+import { endingOf } from './turns';
 
 /** A reply the server writes, by what its status names it. */
-export type Run = Pick<ChatTurnEnding, 'conversationId' | 'resumed'> & {
+export type Run = Pick<ChatTurnEnding, 'conversationId' | 'resumed' | 'firstTextMs'> & {
   turnId: string;
   createdAt: number;
+  /** The message the server saves it under, once the server has named that. */
+  responseId?: string;
   /** Whether a stop asked for in this panel ended it, which its answer can still say later. */
   stop?: { readonly own: boolean; readonly answered?: Promise<void> };
 };
 
 /** Reads the server's view of a conversation's reply. */
 export type AskStatus = (conversationId: string) => Promise<ChatStreamStatus>;
+
+/** Reads a reply the server has saved, which says more of its ending than the status does. */
+export type LoadReply = NonNullable<ChatBackend['loadMessage']>;
 
 /** The replies the panel stopped following, whose endings only the server knows. */
 export type Runs = {
@@ -22,18 +30,28 @@ export type Runs = {
   /** Reports an ending, once for each reply. */
   end(ending: ChatTurnEnding): void;
   /** Who can ask the server now; nobody while no panel is mounted. */
-  use(ask: AskStatus | undefined): void;
+  use(ask: AskStatus | undefined, load?: LoadReply): void;
   /** Another account: nothing of the last one's is asked or told. */
   forget(): void;
 };
 
-type Lost = { run: Run; tries: number; timer?: ReturnType<typeof setTimeout> };
+type Lost = {
+  run: Run;
+  tries: number;
+  /** How often its saved reply could not be read. */
+  misses: number;
+  timer?: ReturnType<typeof setTimeout>;
+};
 
 /** Waits between questions about one reply: most end within seconds, and a paused one can take
  *  hours. */
 const DELAYS = [2000, 4000, 8000, 15000, 30000, 60000];
 
-const phases = { complete: 'finished', aborted: 'stopped', error: 'failed' } as const;
+/** How often a saved reply is asked for before the ending is told without it. */
+const READS = 3;
+
+/** Whether asking again is pointless. */
+const isRefused = (error: unknown): boolean => isDenied(error) || statusOf(error) === 401;
 
 export function createRuns(tell: (ending: ChatTurnEnding) => void): Runs {
   const lost = new Map<string, Lost>();
@@ -41,6 +59,7 @@ export function createRuns(tell: (ending: ChatTurnEnding) => void): Runs {
   const panels = new Map<string, Set<object>>();
   const ended = new Set<string>();
   let ask: AskStatus | undefined;
+  let load: LoadReply | undefined;
 
   const drop = (turnId: string) => {
     clearTimeout(lost.get(turnId)?.timer);
@@ -60,27 +79,60 @@ export function createRuns(tell: (ending: ChatTurnEnding) => void): Runs {
     tell(ending);
   };
 
-  /** Reports what the status says of a run; whether there is nothing more to ask. */
-  const read = ({ turnId, createdAt, stop, ...run }: Run, status: ChatStreamStatus): boolean => {
-    const outcome = status.terminalOutcome;
-    if (outcome?.createdAt === createdAt) {
-      /* Only the answer to a stop says whose it was, so the ending waits for the next question. */
-      if (outcome.status === 'aborted' && stop?.answered) {
-        return false;
+  /**
+   * Reports how a run ended, once the server says that it did; whether there is nothing more to ask.
+   * The server saves a reply before it says so. Where its status no longer names the run, as after a
+   * newer turn, the saved reply alone tells.
+   */
+  const read = async (entry: Lost, asking: AskStatus, current: () => boolean): Promise<boolean> => {
+    const { turnId, createdAt, stop, responseId: named, ...run } = entry.run;
+    const { conversationId } = run;
+    const status = await asking(conversationId);
+    const { terminalOutcome } = status;
+    const outcome = terminalOutcome?.createdAt === createdAt ? terminalOutcome : undefined;
+    const replaced = status.createdAt != null && status.createdAt !== createdAt;
+    if (!outcome && status.active && !replaced) {
+      return false;
+    }
+    /* Only the answer to a stop says whose it was, so the ending waits for the next question. */
+    if (stop?.answered && (!outcome || outcome.status === 'aborted')) {
+      return false;
+    }
+    const responseId = outcome?.responseMessageId ?? named;
+    let message: TMessage | null = null;
+    if (responseId !== undefined && load && current()) {
+      try {
+        message = await load({ conversationId, messageId: responseId });
+      } catch (error) {
+        entry.misses += 1;
+        if (!isRefused(error) && entry.misses < READS) {
+          throw error;
+        }
       }
-      end({
-        type: 'turn',
-        phase: phases[outcome.status],
-        ...(outcome.status === 'aborted' && { reason: stop?.own ? 'user' : 'unknown' }),
-        ...run,
-        turnId,
-        left: true,
-        responseId: outcome.responseMessageId,
-      });
+    }
+    if (!current() || (!outcome && !message)) {
       return true;
     }
-    /* Over without a word of how, or a newer reply has taken its place. */
-    return !status.active || (status.createdAt != null && status.createdAt !== createdAt);
+    const { completedAt } = outcome ?? {};
+    const ending = endingOf(
+      {
+        message: message ?? undefined,
+        isAbort: outcome?.status === 'aborted',
+        isError: outcome?.status === 'error',
+      },
+      stop?.own === true,
+    );
+    end({
+      type: 'turn',
+      ...ending,
+      ...run,
+      turnId,
+      left: true,
+      responseId,
+      ...(completedAt != null &&
+        !run.resumed && { durationMs: Math.max(0, completedAt - createdAt) }),
+    });
+    return true;
   };
 
   const schedule = (entry: Lost, soon = false) => {
@@ -89,33 +141,23 @@ export function createRuns(tell: (ending: ChatTurnEnding) => void): Runs {
     if (!asking) {
       return;
     }
-    const { run } = entry;
-    const current = () => ask === asking && lost.get(run.turnId) === entry;
+    const { turnId } = entry.run;
+    const current = () => ask === asking && lost.get(turnId) === entry;
     const wait = soon ? 0 : DELAYS[Math.min(entry.tries, DELAYS.length - 1)];
     entry.timer = setTimeout(() => {
       entry.tries += 1;
-      asking(run.conversationId).then(
-        (status) => {
+      read(entry, asking, current)
+        .catch(isRefused)
+        .then((over) => {
           if (!current()) {
             return;
           }
-          if (read(run, status)) {
-            drop(run.turnId);
+          if (over) {
+            drop(turnId);
           } else {
             schedule(entry);
           }
-        },
-        (error: unknown) => {
-          if (!current()) {
-            return;
-          }
-          if (isDenied(error) || statusOf(error) === 401) {
-            drop(run.turnId);
-          } else {
-            schedule(entry);
-          }
-        },
-      );
+        });
     }, wait);
   };
 
@@ -135,11 +177,12 @@ export function createRuns(tell: (ending: ChatTurnEnding) => void): Runs {
       }
       panels.delete(run.turnId);
       drop(run.turnId);
-      const entry: Lost = { run, tries: 0 };
+      const entry: Lost = { run, tries: 0, misses: 0 };
       lost.set(run.turnId, entry);
       schedule(entry, over);
     },
-    use(next) {
+    use(next, loader) {
+      load = loader;
       if (next === ask) {
         return;
       }

@@ -40,6 +40,8 @@ export function useChatLink(
   onEvent?: (event: ChatPanelEvent) => void,
   /** Reads how a reply nobody follows any more is doing. */
   ask?: ChatBackend['getStatus'],
+  /** Reads the reply it saved. */
+  load?: ChatBackend['loadMessage'],
 ): { link: ChatLink; view: ChatView } {
   const link = useMemo(() => linkChat(controller, sessionKey), [controller, sessionKey]);
   const listener = useRef(onEvent);
@@ -51,7 +53,7 @@ export function useChatLink(
   useLayoutEffect(() => link.attach((event) => listener.current?.(event)), [link]);
   /* Without a listener nobody hears the answer, so the server is not asked. */
   const wanted = onEvent && ask;
-  useLayoutEffect(() => link.watch(wanted), [link, wanted]);
+  useLayoutEffect(() => link.watch(wanted, load), [link, wanted, load]);
   /* A page can be closed without the panel going first. */
   useEffect(() => {
     window.addEventListener('pagehide', link.flush);
