@@ -27,6 +27,7 @@ import type {
 import type { Context, Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import type { MessageAction, MessageActions, RowActions } from '../pane/actions';
 import type { Disclosure } from '../../react/parts/disclosure';
+import type { ClipboardSource } from '../../core/clipboard';
 import type { ThreadRow } from '../../core/thread';
 import type { TurnResult } from '../pane/send';
 import {
@@ -507,8 +508,13 @@ const Row = memo(function Row({
       }),
     [messageId, setEditing],
   );
-  const source = useMemo(() => getMessageClipboardSource(message), [message]);
-  const write = useClipboardCopy({ text: source.text, content: source.content, searchResults });
+  const source = useMemo((): ClipboardSource => {
+    const { text, content, variant, isCreatedByUser } = getMessageClipboardSource(message);
+    /* A task's results are drawn without resources, so their markers are copied as shown. */
+    const typed = variant === 'lite' || isCreatedByUser === true;
+    return { text, content, searchResults, isCreatedByUser: typed };
+  }, [message, searchResults]);
+  const write = useClipboardCopy(source);
   const copy = useCallback(
     (setIsCopied: Dispatch<SetStateAction<boolean>>) => {
       if (write(setIsCopied)) note?.(latest.current, 'copy');
@@ -518,10 +524,7 @@ const Row = memo(function Row({
   /* What the host draws in place of a reply's markers is not text, so a reply of markers alone
      has nothing to copy. */
   const resources = useMessagePartsHost().renderContentParts?.drawsResources === true;
-  const copyable = useMemo(
-    () => hasCopyableText({ text: source.text, content: source.content, searchResults, resources }),
-    [source, searchResults, resources],
-  );
+  const copyable = useMemo(() => hasCopyableText({ ...source, resources }), [source, resources]);
   const getCanCopy = useCallback(() => copyable, [copyable]);
   const regenerate = actions?.regenerate;
   const onRegenerate = useCallback(() => regenerate?.(messageId), [regenerate, messageId]);

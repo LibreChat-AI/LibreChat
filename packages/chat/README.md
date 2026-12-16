@@ -214,7 +214,8 @@ can do:
 | `onBoundaryError`    | The host hears when a reply's tree threw                    | The fallback is drawn silently      |
 
 `markdownExtensions` returns remark plugins, run after the package's own, and elements by node
-name. LibreChat adds its artifacts, citations and embedded MCP resources this way:
+name. LibreChat adds its artifacts, citations and embedded MCP resources this way. Without a `citation`
+element, the markers a model writes for its sources are taken out of the text, and stay in code:
 
 ```tsx
 const extensions = {

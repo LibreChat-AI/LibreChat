@@ -1,5 +1,6 @@
 import React, { memo, useMemo, useRef, useEffect, useContext } from 'react';
 import type { NamedExoticComponent } from 'react';
+import { remarkWithoutCitations, withoutUnfinishedCitation } from '../../core/markdown/citations';
 import { remarkResources, withoutUnfinishedMarker } from '../../core/markdown/resources';
 import { ResourceContext } from '../../react/parts/resources';
 import { useRehypeModules } from '../../react/parts/rehype';
@@ -34,19 +35,23 @@ const Markdown: NamedExoticComponent<MarkdownProps> = memo(function Markdown({
   const streaming = isLatestMessage && isSubmitting;
   /** Markers are read only where something draws them; elsewhere they stay text. */
   const resources = useContext(ResourceContext) != null;
-  const content = resources && streaming ? withoutUnfinishedMarker(written) : written;
+  const extensions = markdownExtensions?.();
+  const citations = extensions?.elements?.citation != null;
+  let content = written;
+  if (streaming) {
+    content = citations ? content : withoutUnfinishedCitation(content);
+    content = resources ? withoutUnfinishedMarker(content) : content;
+  }
   const rehypeModules = useRehypeModules(content);
   const isInitializing = content === '';
-  const extensions = markdownExtensions?.();
   const remarkPlugins = useMemo(
     () =>
-      replyRemark(
-        LaTeXParsing,
-        resources
-          ? [...(extensions?.remarkPlugins ?? []), remarkResources]
-          : extensions?.remarkPlugins,
-      ),
-    [LaTeXParsing, extensions, resources],
+      replyRemark(LaTeXParsing, [
+        ...(extensions?.remarkPlugins ?? []),
+        ...(resources ? [remarkResources] : []),
+        ...(citations ? [] : [remarkWithoutCitations]),
+      ]),
+    [LaTeXParsing, extensions, resources, citations],
   );
   const components = useMemo(
     () =>

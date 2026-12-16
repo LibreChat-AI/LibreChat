@@ -14,9 +14,9 @@ import type { ChatTarget } from './target';
 import type { SpecPreset } from './config';
 import type { Carried } from './rerun';
 import { regeneration, continuation, replyAgent, replySender, agentOf, carry } from './rerun';
+import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments';
 import { backendId, messagesKey, statusOf } from './backend';
 import { HEADERS_ERROR } from '../../core/transport/headers';
-import { mergeAttachments } from '../../core/attachments';
 import { createEventApplier } from '../../core/apply';
 import { agentTarget, targetFields } from './target';
 import { failureCode, followReply } from './turns';
@@ -459,7 +459,8 @@ function Recovery({
         if (!id) return;
         setAttachments((current) => {
           const next = new Map(current);
-          next.set(id, mergeAttachments(current.get(id), [data]));
+          const held = current.get(id) ?? [];
+          next.set(id, replaceSearchSnapshot(held, data) ?? mergeAttachments(held, [data]));
           return next;
         });
       },

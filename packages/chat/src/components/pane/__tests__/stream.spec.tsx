@@ -1,7 +1,7 @@
 /**
  * @jest-environment jsdom
  */
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, Tools } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import { extendPartRenderers } from '../../partRenderers';
@@ -232,6 +232,52 @@ describe('a streaming reply in ChatPanel', () => {
     expect(row()).toHaveTextContent('So far');
     expect(new Set(rendered())).toEqual(new Set([live]));
     expect(drawTable).not.toHaveBeenCalled();
+  });
+
+  it('shows the sources a running search finds later', async () => {
+    const found = (...titles: string[]) => ({
+      event: 'attachment',
+      data: {
+        messageId: live,
+        conversationId: id,
+        toolCallId: 'call-search',
+        type: Tools.web_search,
+        [Tools.web_search]: {
+          turn: 0,
+          organic: titles.map((title) => ({
+            title,
+            link: `https://${title.toLowerCase()}.example/report`,
+            processed: true,
+          })),
+        },
+      },
+    });
+    await start();
+    await write(
+      {
+        event: 'on_run_step',
+        data: {
+          id: 'search',
+          runId: live,
+          index: 1,
+          type: 'tool_calls',
+          stepDetails: {
+            type: 'tool_calls',
+            tool_calls: [{ id: 'call-search', name: 'web_search', args: '{"query":"growth"}' }],
+          },
+          usage: null,
+        },
+      },
+      found('North'),
+    );
+    await frame();
+    await write(found('North', 'West'));
+    await frame();
+    const sources = [...(row()?.querySelectorAll('img') ?? [])].map(({ src }) => src);
+    expect(sources).toEqual([
+      expect.stringContaining('north.example'),
+      expect.stringContaining('west.example'),
+    ]);
   });
 
   it('keeps the words that were waiting on a frame when the stream drops', async () => {
