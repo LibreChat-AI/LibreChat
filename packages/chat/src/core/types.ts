@@ -124,6 +124,8 @@ export type ChatReconnectRequest = ChatRequestOptions & {
    * is there to be stopped, steered and looked for again even when its stream cannot be had.
    */
   onGeneration?: (generation: ChatGeneration) => void;
+  /** Told what the server answered when it runs nothing, which may say what it ran last. */
+  onIdle?: (status: ChatStreamStatus) => void;
 };
 
 export type ChatAbortRequest = {

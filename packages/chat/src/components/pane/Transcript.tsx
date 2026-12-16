@@ -4,12 +4,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Constants, ErrorTypes, EModelEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
 import type { ChatErrorData, TAttachment, TMessage, TPayload } from 'librechat-data-provider';
 import type { MutableRefObject, ReactElement, ReactNode } from 'react';
+import type { ChatStreamStatus, ChatTrigger } from '../../core/types';
 import type { ChatFinishResult, ChatState } from '../../core/chat';
 import type { ChatLink, ChatPhase, Outgoing } from './controller';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatTurnStart, ChatTurnTrigger } from './events';
 import type { ChatSubmitResult, TurnResult } from './send';
-import type { ChatTrigger } from '../../core/types';
 import type { ChatTarget } from './target';
 import type { SpecPreset } from './config';
 import type { Carried } from './rerun';
@@ -164,6 +164,7 @@ function Transcript({
       backend={backend}
       id={conversationId}
       initial={initial}
+      fresh={query.isFetchedAfterMount}
       refetch={query.refetch}
       route={route ?? (agentId ? { target: agentTarget(agentId), picked: true } : undefined)}
       watcher={watcher}
@@ -304,10 +305,31 @@ function createFlag(): Flag {
   };
 }
 
+/**
+ * Whether saved messages hold all the server has, going by a status it gave after they were read. A
+ * reply that ended in between is missing, or was read while it was still being written. With no word
+ * of a last reply none ended lately.
+ */
+function isCurrent(
+  messages: readonly TMessage[],
+  { status, terminalOutcome: outcome }: ChatStreamStatus,
+): boolean {
+  if (!outcome) {
+    return status === undefined;
+  }
+  const reply = messages.find(({ messageId }) => messageId === outcome.responseMessageId);
+  return (
+    reply != null &&
+    reply.unfinished !== true &&
+    Date.parse(reply.updatedAt ?? '') >= outcome.createdAt
+  );
+}
+
 function Recovery({
   backend,
   id,
   initial,
+  fresh,
   refetch,
   route,
   watcher,
@@ -316,10 +338,13 @@ function Recovery({
 }: Pick<TranscriptProps, 'backend' | 'route' | 'watcher' | 'sessionKey' | 'children'> & {
   id: string;
   initial: TMessage[];
+  /** Read for this transcript, and not kept from one that was here before. */
+  fresh: boolean;
   refetch: () => Promise<{ data?: TMessage[]; isError: boolean; error: unknown }>;
 }): ReactElement {
   const client = useQueryClient();
   const [seed] = useState(initial);
+  const [read] = useState(fresh);
   const host = useRef({ route, watcher });
   useEffect(() => {
     host.current = { route, watcher };
@@ -484,6 +509,8 @@ function Recovery({
         };
       },
     });
+    /** Whether the messages are the ones just read, with nothing sent or joined since. */
+    let untouched = read;
     let refreshedWithoutStream = false;
     let mayBeUnsaved = false;
     let receivedTerminal = false;
@@ -523,19 +550,28 @@ function Recovery({
           receivedTerminal = false;
           refreshedWithoutStream = false;
           attaching = true;
-          const stream = await backend.reconnectToStream(request);
+          const first = untouched;
+          untouched = false;
+          let idle: ChatStreamStatus | undefined;
+          const stream = await backend.reconnectToStream({
+            ...request,
+            onIdle: (status) => {
+              idle = status;
+            },
+          });
           refreshedWithoutStream = !stream && !request.abortSignal?.aborted;
           if (stream && !disposed) reply.join(stream);
           if (refreshedWithoutStream) {
             reply.leave(true);
             reply.clear();
-            await reconcile();
+            if (!first || !idle || !isCurrent(seed, idle)) await reconcile();
           }
           return stream;
         },
         async sendMessages(request) {
           if (!backend.sendMessages) throw new Error('Transcript cannot send messages');
           applier.reset();
+          untouched = false;
           mayBeUnsaved = false;
           receivedTerminal = false;
           refreshedWithoutStream = false;
@@ -707,7 +743,7 @@ function Recovery({
       follow.dispose();
       applier.reset();
     };
-  }, [backend, client, id, refetch, refreshing, seed, sessionKey]);
+  }, [backend, client, id, read, refetch, refreshing, seed, sessionKey]);
   /** The same functions for the life of the chat: every row reads them, so new ones would
    *  re-render the whole thread. */
   const controls = useMemo(() => {
@@ -778,9 +814,11 @@ function Recovery({
       stop: () => void chat.stop().catch(() => undefined),
     };
   }, [chat, refreshing]);
-  return chat && controls ? (
+  /* The same tree before the chat is there as after: another one would mount every row twice. */
+  return (
     <Live
       chat={chat}
+      initial={initial}
       attachments={attachments}
       refreshing={refreshing}
       failed={failed}
@@ -789,17 +827,15 @@ function Recovery({
       again={again}
       approvals={backend.resume != null}
       watcher={watcher}
-      send={backend.sendMessages ? controls.send : undefined}
-      submit={backend.sendMessages ? controls.submit : undefined}
-      regenerate={backend.sendMessages ? controls.regenerate : undefined}
-      proceed={backend.sendMessages ? controls.proceed : undefined}
-      update={controls.update}
-      stop={backend.abort ? controls.stop : undefined}
+      send={backend.sendMessages && controls?.send}
+      submit={backend.sendMessages && controls?.submit}
+      regenerate={backend.sendMessages && controls?.regenerate}
+      proceed={backend.sendMessages && controls?.proceed}
+      update={controls?.update}
+      stop={backend.abort && controls?.stop}
     >
       {children}
     </Live>
-  ) : (
-    <>{children({ messages: initial, recovering: true, running: false })}</>
   );
 }
 
@@ -839,6 +875,7 @@ const NOTICES: Record<Problem, string> = {
 
 function Live({
   chat,
+  initial,
   attachments,
   refreshing,
   failed,
@@ -855,7 +892,9 @@ function Live({
   stop,
   children,
 }: {
-  chat: Chat;
+  /** Absent for the first draw, which shows the `initial` messages. */
+  chat?: Chat;
+  initial: TMessage[];
   watcher?: Watcher;
   attachments: ReadonlyMap<string, TAttachment[]>;
   refreshing: Flag;
@@ -873,24 +912,21 @@ function Live({
   children: ChatTranscriptProps['children'];
 }): ReactElement {
   const localize = useLocalize();
-  const subscribe = useCallback((listener: () => void) => chat.subscribe(listener), [chat]);
-  useSyncExternalStore(
-    subscribe,
-    () => chat.version,
-    () => chat.version,
+  const subscribe = useCallback(
+    (listener: () => void) => chat?.subscribe(listener) ?? (() => undefined),
+    [chat],
   );
+  const version = () => chat?.version;
+  useSyncExternalStore(subscribe, version, version);
   const reloading = useSyncExternalStore(refreshing.subscribe, refreshing.get, refreshing.get);
-  const recovering =
-    reloading ||
-    chat.connection !== 'idle' ||
-    chat.status === 'submitted' ||
-    chat.pendingAction != null;
-  const running =
-    chat.status === 'submitted' || chat.status === 'streaming' || chat.pendingAction != null;
+  const status = chat?.status;
+  const pending = chat?.pendingAction != null;
+  const recovering = reloading || chat?.connection !== 'idle' || status === 'submitted' || pending;
+  const running = status === 'submitted' || status === 'streaming' || pending;
   const settled: ChatPhase['status'] = recovering ? 'loading' : 'ready';
-  const active: ChatPhase['status'] = chat.pendingAction != null ? 'paused' : 'running';
-  useReport(watcher, { status: running ? active : settled, error: null });
-  const messages = useLiveMessages(chat.messages, attachments);
+  const active: ChatPhase['status'] = pending ? 'paused' : 'running';
+  useReport(watcher, chat && { status: running ? active : settled, error: null });
+  const messages = useLiveMessages(chat?.messages ?? initial, attachments);
   const content = children({
     messages,
     recovering,
@@ -905,7 +941,7 @@ function Live({
   return (
     <>
       {approvals ? <Approvals chat={chat}>{content}</Approvals> : content}
-      {(failed || (chat.status === 'error' && problem)) && (
+      {chat && (failed || (status === 'error' && problem)) && (
         <Notice>
           <p role="alert">
             {localize(failed || !problem ? 'com_ui_conversation_load_error' : NOTICES[problem])}

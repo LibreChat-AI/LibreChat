@@ -41,8 +41,7 @@ export function ChatPanelComposer({
         )}
         <ChatComposer
           draft={link.draft}
-          /* The thread draws this once more when its chat is there, and the focus would be lost. */
-          focus={view.focus && send != null}
+          focus={view.focus}
           onFocused={link.focused}
           enterToSend={enterToSend}
           mentions={mentions}
