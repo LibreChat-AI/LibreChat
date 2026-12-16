@@ -22,6 +22,7 @@ import type { FiltersConfig } from 'librechat-data-provider';
 import type { UpdateArtifactArgs, ReadArtifactArgs } from './schema';
 import type { ArtifactToolDeps, ArtifactToolRun } from './run';
 import type { ArtifactService } from '../service';
+import type { CheckOptions } from '../checker';
 import type { ServerRequest } from '~/types';
 import type { DraftJob } from '../draft';
 import { createArtifactSchema, updateArtifactSchema, listArtifactsSchema } from './schema';
@@ -49,7 +50,7 @@ let filters: FiltersConfig | undefined;
 let calls = 0;
 const objects = new Map<string, Buffer>();
 const errors = jest.fn();
-const checks = jest.fn(async (job: DraftJob) => prepareDraft(job));
+const checks = jest.fn(async (job: DraftJob, _options?: CheckOptions) => prepareDraft(job));
 
 async function grant(type: PrincipalType, principalId: string | null, id: string, role: string) {
   const found = await db.findRoleByIdentifier(role);
@@ -63,7 +64,8 @@ async function grant(type: PrincipalType, principalId: string | null, id: string
 beforeAll(async () => {
   logger.silent = true;
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  /** The indexes of every other model would keep the first test waiting. */
+  await mongoose.connect(server.getUri(), { autoIndex: false });
   createModels(mongoose);
   db = createMethods(mongoose);
   config = await AppService({ config: {} });
@@ -229,7 +231,7 @@ describe('create_artifact', () => {
   });
 
   it('follows the limits and content rules of the deployment', async () => {
-    settings = { maxPerUser: 1, tools: { inlineLimit: 1 } };
+    settings = { maxPerUser: 1, tools: { inlineLimit: 1, checkStartMs: 40_000 } };
     const user = newUser();
     const files = (content: string) => ({ files: [{ path: 'index.html', content }] });
     expect((await create(as(user), files('x'.repeat(KB + 1)))).error).toMatchObject({
@@ -239,6 +241,7 @@ describe('create_artifact', () => {
     });
     expect(checks).not.toHaveBeenCalled();
     await create(as(user), files('x'.repeat(KB)));
+    expect(checks.mock.lastCall?.[1]).toMatchObject({ startMs: 40_000 });
     expect((await create(as(user))).error.code).toBe('artifact_limit');
     filters = {
       files: { pii: { customPatterns: [{ id: 'key', label: 'key', regex: 'zebra-[0-9]+' }] } },

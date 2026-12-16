@@ -4,12 +4,12 @@ import type { DraftAnswer, DraftResult, DraftJob } from './draft';
 import { endWorker, forkWorker } from '~/utils/fork';
 
 const IDLE_MS = 30_000;
+/** Also what a config from a server of an older release gets, which lacks the setting. */
+const START_MS = 15_000;
 
 export interface CheckerOptions {
   /** Time the check of one text may take. */
   timeoutMs?: number;
-  /** Time a process may take to start, which says nothing about the text. */
-  startMs?: number;
   /** Calls running at once for this server. There is no queue: more are answered `busy`. */
   maxConcurrent?: number;
   /** Memory one call may use for the text and everything made from it. */
@@ -25,8 +25,14 @@ export type CheckerError = { code: 'busy' | 'check_failed' };
 
 export type CheckerResult = DraftResult | { ok: false; error: CheckerError };
 
+export interface CheckOptions {
+  /** Time a process may take to start, which says nothing about the text. */
+  startMs?: number;
+  signal?: AbortSignal;
+}
+
 export interface DraftChecker {
-  run: (job: DraftJob, signal?: AbortSignal) => Promise<CheckerResult>;
+  run: (job: DraftJob, options?: CheckOptions) => Promise<CheckerResult>;
   close: () => Promise<void>;
 }
 
@@ -53,7 +59,7 @@ const isOutOfMemory = (code: number | null, signal: NodeJS.Signals | null): bool
  */
 export function createDraftChecker(
   workerPath: string,
-  { timeoutMs = 2000, startMs = 15_000, maxConcurrent = 4, heapMb = 128 }: CheckerOptions = {},
+  { timeoutMs = 2000, maxConcurrent = 4, heapMb = 128 }: CheckerOptions = {},
 ): DraftChecker {
   const slots = new Set<Slot>();
   let active = 0;
@@ -93,7 +99,11 @@ export function createDraftChecker(
     slot.idleTimer.unref();
   };
 
-  const execute = (slot: Slot, job: DraftJob, signal?: AbortSignal): Promise<CheckerResult> =>
+  const execute = (
+    slot: Slot,
+    job: DraftJob,
+    { startMs = START_MS, signal }: CheckOptions,
+  ): Promise<CheckerResult> =>
     new Promise((resolve, reject) => {
       const { worker } = slot;
       const settle = (keep: boolean, done: () => void): void => {
@@ -147,14 +157,14 @@ export function createDraftChecker(
     });
 
   return {
-    async run(job, signal) {
-      signal?.throwIfAborted();
+    async run(job, options = {}) {
+      options.signal?.throwIfAborted();
       if (closed || active >= maxConcurrent) {
         return { ok: false, error: { code: 'busy' } };
       }
       active++;
       try {
-        return await execute(acquire(), job, signal);
+        return await execute(acquire(), job, options);
       } finally {
         active--;
       }
