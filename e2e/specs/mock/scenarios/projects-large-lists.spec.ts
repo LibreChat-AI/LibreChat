@@ -281,7 +281,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     }
   });
 
-  test('formats localized chat counts and suppresses epoch and invalid timestamps @scenario:projects-formatting-and-sentinel-dates', async ({
+  test('formats dates and localized chat counts and suppresses epoch and invalid timestamps @scenario:projects-formatting-and-sentinel-dates', async ({
     page,
   }) => {
     const projects = makeSyntheticProjects(4);
@@ -312,11 +312,9 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     );
 
     await page.goto('/projects', { timeout: 15000 });
+    /* A page row is its name and date; the project's own page carries its chat count. */
     const firstRow = page.locator('main [role="listitem"][aria-posinset] > a').first();
-    await expect(firstRow).toContainText('1,284 chats');
     await expect(firstRow).toContainText(/Nov 28/);
-    const secondRow = page.locator('main [role="listitem"][aria-posinset] > a').nth(1);
-    await expect(secondRow).toContainText('1 chat');
     await expect(page.getByRole('main')).not.toContainText('1970');
     await expect(page.getByRole('main')).not.toContainText('Invalid Date');
 
@@ -327,7 +325,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     await expect(page.getByRole('main')).not.toContainText('Invalid Date');
   });
 
-  test('renders date-grouped flat rows with no per-row menus and opens the selected project @scenario:projects-flat-rows-open-project', async ({
+  test('renders one-line flat rows with no date headings or per-row menus and opens the selected project @scenario:projects-flat-rows-open-project', async ({
     page,
   }) => {
     await page.goto('/c/new', { timeout: 15000 });
@@ -362,9 +360,10 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     await page.goto('/projects', { timeout: 15000 });
     const main = page.getByRole('main');
-    await expect(main.getByRole('heading', { name: 'Today' })).toBeVisible();
-    await expect(main.getByRole('heading', { name: 'Previous 7 days' })).toBeVisible();
-    await expect(main.getByRole('heading', { name: 'Older' })).toBeVisible();
+    await expect(main.getByRole('heading', { level: 1, name: 'Projects' })).toBeVisible();
+    await expect(main.getByText(projects[2].name)).toBeVisible();
+    await expect(main.getByRole('heading', { name: 'Today' })).toHaveCount(0);
+    await expect(main.getByRole('heading', { name: 'Older' })).toHaveCount(0);
     await expect(main.getByRole('button', { name: 'More options' })).toHaveCount(0);
 
     await main

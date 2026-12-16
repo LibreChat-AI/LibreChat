@@ -7,6 +7,8 @@ export type ConversationRenderProps = {
    *  owning list can act on it, so a change here has to reach the DOM. */
   keyShortcuts?: string;
   showProjectBadge?: boolean;
+  /** The date a workspace page row shows, already formatted for the list's clock. */
+  date?: { raw: string; label: string };
 };
 
 export function areConversationIconFieldsEqual(
@@ -61,6 +63,8 @@ export function areConversationRenderPropsEqual(
     areConversationListItemFieldsEqual(prevProps.conversation, nextProps.conversation) &&
     prevProps.isGenerating === nextProps.isGenerating &&
     prevProps.keyShortcuts === nextProps.keyShortcuts &&
-    prevProps.showProjectBadge === nextProps.showProjectBadge
+    prevProps.showProjectBadge === nextProps.showProjectBadge &&
+    prevProps.date?.raw === nextProps.date?.raw &&
+    prevProps.date?.label === nextProps.date?.label
   );
 }
