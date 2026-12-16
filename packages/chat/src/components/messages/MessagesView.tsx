@@ -246,9 +246,10 @@ export default function MessagesView({
             double-correct. Otherwise the browser holds the reader and the hook stands down. */}
         <div
           className={cn(
-            'h-full w-full scrollbar-gutter-stable overflow-y-auto',
+            'h-full w-full scrollbar-gutter-stable overflow-y-auto focus:outline-hidden',
             mountWindow != null && pinsByHand(isSubmitting) && '[overflow-anchor:none]',
           )}
+          tabIndex={-1}
           onScroll={debouncedHandleScroll}
           ref={scrollableRef}
         >
