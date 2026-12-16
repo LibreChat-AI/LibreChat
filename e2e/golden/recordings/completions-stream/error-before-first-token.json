@@ -1,0 +1,84 @@
+{
+  "caller": {
+    "answer": {
+      "events": [
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "role": "assistant"
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<time>",
+            "id": "<completion:1>",
+            "model": "<agent main>",
+            "object": "chat.completion.chunk"
+          }
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "content": "\n\nError: 400 The provider said no"
+                },
+                "finish_reason": "stop",
+                "index": 0
+              }
+            ],
+            "created": "<time>",
+            "id": "<completion:1>",
+            "model": "<agent main>",
+            "object": "chat.completion.chunk"
+          }
+        },
+        {
+          "data": "[DONE]"
+        }
+      ],
+      "status": 200,
+      "type": "text/event-stream"
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Hi",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "refused",
+      "stream": true,
+      "tools": []
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 0,
+        "keyId": "<object:1>",
+        "outputTokens": 0,
+        "reason": "golden_refused",
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "failed",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": []
+  }
+}

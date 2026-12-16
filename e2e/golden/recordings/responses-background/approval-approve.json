@@ -1,0 +1,572 @@
+{
+  "caller": {
+    "accepted": {
+      "body": {
+        "background": true,
+        "completed_at": null,
+        "created_at": "<time>",
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "<resp:1>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "<agent main>",
+        "object": "response",
+        "output": [],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "reasoning": null,
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "queued",
+        "store": true,
+        "temperature": 1,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [],
+        "top_logprobs": 0,
+        "top_p": 1,
+        "truncation": "disabled",
+        "usage": null,
+        "user": null
+      },
+      "status": 202,
+      "type": "application/json"
+    },
+    "decided": {
+      "body": {
+        "actionId": "<id:1>",
+        "intentId": "<id:2>",
+        "responseId": "<resp:1>",
+        "status": "queued"
+      },
+      "status": 202,
+      "type": "application/json"
+    },
+    "paused": {
+      "body": {
+        "background": true,
+        "completed_at": null,
+        "created_at": "<time>",
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "<resp:1>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "<agent main>",
+        "object": "response",
+        "output": [],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "reasoning": null,
+        "required_action": {
+          "action_id": "<id:1>",
+          "expires_at": "<time>",
+          "kind": "tool_approval",
+          "review_url": "<server>/responses/<resp:1>/review",
+          "type": "librechat_review"
+        },
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "in_progress",
+        "store": true,
+        "temperature": 1,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [],
+        "top_logprobs": 0,
+        "top_p": 1,
+        "truncation": "disabled",
+        "usage": null,
+        "user": null
+      },
+      "status": 200,
+      "type": "application/json"
+    },
+    "read": {
+      "body": {
+        "accounting": {
+          "calls": [
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1101,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 101,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            },
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1102,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 102,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
+            }
+          ],
+          "coverage": "none",
+          "currency": "USD",
+          "reason": "pricing_unavailable",
+          "status": "unavailable"
+        },
+        "background": true,
+        "completed_at": "<time>",
+        "created_at": "<time>",
+        "error": null,
+        "frequency_penalty": 0,
+        "id": "<resp:1>",
+        "incomplete_details": null,
+        "instructions": null,
+        "max_output_tokens": null,
+        "max_tool_calls": null,
+        "metadata": {},
+        "model": "<agent main>",
+        "object": "response",
+        "output": [
+          {
+            "arguments": "{\"value\":\"one\"}",
+            "call_id": "call_golden_101_1",
+            "id": "<item:1>",
+            "name": "guarded_mcp_plain",
+            "status": "completed",
+            "type": "function_call"
+          },
+          {
+            "call_id": "call_golden_101_1",
+            "id": "<item:2>",
+            "output": "plain guarded one",
+            "status": "completed",
+            "type": "function_call_output"
+          },
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Done",
+                "type": "output_text"
+              }
+            ],
+            "id": "<item:3>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          }
+        ],
+        "parallel_tool_calls": true,
+        "presence_penalty": 0,
+        "previous_response_id": null,
+        "prompt_cache_key": null,
+        "reasoning": null,
+        "safety_identifier": null,
+        "service_tier": "default",
+        "status": "completed",
+        "store": true,
+        "temperature": 1,
+        "text": {
+          "format": {
+            "type": "text"
+          }
+        },
+        "tool_choice": "auto",
+        "tools": [],
+        "top_logprobs": 0,
+        "top_p": 1,
+        "truncation": "disabled",
+        "usage": {
+          "input_tokens": 2203,
+          "input_tokens_details": {
+            "cached_tokens": 0
+          },
+          "output_tokens": 203,
+          "output_tokens_details": {
+            "reasoning_tokens": 0
+          },
+          "primary": {
+            "input_tokens": 2203,
+            "output_tokens": 203,
+            "total_tokens": 2406
+          },
+          "subagent": {
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 2406
+        },
+        "user": null
+      },
+      "status": 200,
+      "type": "application/json"
+    },
+    "review": {
+      "body": {
+        "canSubmitDecision": true,
+        "oauth": [],
+        "pendingAction": {
+          "actionId": "<id:1>",
+          "expiresAt": "<time>",
+          "payload": {
+            "action_requests": [
+              {
+                "arguments": {
+                  "value": "one"
+                },
+                "name": "guarded_mcp_plain",
+                "tool_call_id": "call_golden_101_1"
+              }
+            ],
+            "hook_session_id": "<resp:1>",
+            "review_configs": [
+              {
+                "action_name": "guarded_mcp_plain",
+                "allowed_decisions": ["approve", "reject", "edit", "respond"],
+                "tool_call_id": "call_golden_101_1"
+              }
+            ],
+            "type": "tool_approval"
+          }
+        },
+        "responseId": "<resp:1>",
+        "status": "in_progress"
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [
+    {
+      "args": {
+        "value": "one"
+      },
+      "headers": {},
+      "method": "tools/call",
+      "server": "plain",
+      "tool": "guarded"
+    }
+  ],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Use the tool",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["guarded_mcp_plain"],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Use the tool",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\"}",
+                "name": "guarded_mcp_plain"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "plain guarded one",
+          "name": "guarded_mcp_plain",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["guarded_mcp_plain"],
+      "usage": {
+        "input": 1102,
+        "output": 102
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "files": [],
+        "fixedScheduleClaim": "<id:4>",
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<resp:1>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>"],
+        "model": "golden-main",
+        "tags": [],
+        "title": "Golden main",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": true,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 2203,
+        "keyId": "<object:2>",
+        "outputTokens": 203,
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "Use the tool",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "isUserSubmitted": true,
+        "messageId": "<id:5>",
+        "metadata": {
+          "responseInputRole": "user"
+        },
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Use the tool",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "tool_call": {
+              "args": "{\"value\":\"one\"}",
+              "id": "call_golden_101_1",
+              "mcpServerName": "plain",
+              "name": "guarded_mcp_plain",
+              "output": "plain guarded one",
+              "runStepStatus": "completed"
+            },
+            "type": "tool_call"
+          },
+          {
+            "text": "Done",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "finish_reason": "stop",
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<resp:1>",
+        "metadata": {
+          "responseReceipt": {
+            "accounting": {
+              "calls": [
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1101,
+                  "model": "golden-main",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 101,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                },
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1102,
+                  "model": "golden-main",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 102,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
+                }
+              ],
+              "coverage": "none",
+              "currency": "USD",
+              "reason": "pricing_unavailable",
+              "status": "unavailable"
+            },
+            "background": true,
+            "completedAt": "<time>",
+            "createdAt": "<time>",
+            "error": null,
+            "outputLayout": [
+              {
+                "callId": "call_golden_101_1",
+                "id": "<item:1>",
+                "type": "function_call"
+              },
+              {
+                "callId": "call_golden_101_1",
+                "id": "<item:2>",
+                "type": "function_call_output"
+              },
+              {
+                "id": "<item:3>",
+                "textParts": 1,
+                "type": "message"
+              }
+            ],
+            "previousResponseId": null,
+            "status": "completed",
+            "usage": {
+              "input_tokens": 2203,
+              "input_tokens_details": {
+                "cached_tokens": 0
+              },
+              "output_tokens": 203,
+              "output_tokens_details": {
+                "reasoning_tokens": 0
+              },
+              "primary": {
+                "input_tokens": 2203,
+                "output_tokens": 203,
+                "total_tokens": 2406
+              },
+              "subagent": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "total_tokens": 0
+              },
+              "total_tokens": 2406
+            }
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:5>",
+        "sender": "Agent",
+        "text": "Done",
+        "tokenCount": 203,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "keyId": "<object:2>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "keyId": "<object:2>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -102,
+        "tokenType": "completion",
+        "tokenValue": -612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "keyId": "<object:2>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "keyId": "<object:2>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1102,
+        "tokenType": "prompt",
+        "tokenValue": -6612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}
