@@ -44,7 +44,7 @@ export function ClickHouseToolCard({
   queryActions,
 }: ClickHouseToolCardProps): ReactElement {
   const localize = useLocalize();
-  const Content = loadContent(useLazyImport());
+  const Body = loadContent(useLazyImport());
   const { onBoundaryError } = useMessagePartsHost();
   const input = useMemo(() => parseInput(args), [args]);
   const report = useCallback(
@@ -74,7 +74,7 @@ export function ClickHouseToolCard({
           <div className="text-text-secondary p-3 text-xs">{localize('com_ui_loading')}</div>
         }
       >
-        <Content
+        <Body
           args={args}
           input={input}
           output={output}
