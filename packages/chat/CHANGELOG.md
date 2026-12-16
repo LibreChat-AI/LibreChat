@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The `turn` event of a reply that ended early has a `reason`: `user` when the reader pressed Stop in the panel, `output_limit`, `tool_call_limit`, `replaced`, or `unknown` when the server did not say. A reply that reached the output limit ends as `finished`, as before, and its `reason` is how to tell.
+- The `turn` event of a regenerated reply names the reply it writes again as `replacesId`, and a `feedback` action says with `hasText` whether the reader wrote something. Neither holds any text.
+
 ## 0.1.0-next.10
 
 - A reply in `ChatPanel` no longer shows the raw markers of its citations, such as `turn0search0`, while it streams or once saved. They are taken out where no `citation` element is given through `markdownExtensions`; a marker in code stays.

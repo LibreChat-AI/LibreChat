@@ -179,8 +179,8 @@ function Actions({
     [chatId, agentId],
   );
   const note = useCallback<RowActions['note']>(
-    ({ messageId }, action, rating) =>
-      link.note({ type: 'action', action, messageId, conversationId: chatId, rating }),
+    ({ messageId }, action, feedback) =>
+      link.note({ type: 'action', action, messageId, conversationId: chatId, ...feedback }),
     [link, chatId],
   );
   const disclose = useCallback<RowActions['disclose']>(
@@ -265,7 +265,10 @@ function Actions({
                     text: feedback.text,
                   };
                   setRatings((held) => new Map(held).set(message.messageId, { feedback: stored }));
-                  note(message, 'feedback', feedback?.rating ?? null);
+                  note(message, 'feedback', {
+                    rating: feedback?.rating ?? null,
+                    hasText: Boolean(feedback?.text?.trim()),
+                  });
                 })
                 .catch(() => undefined)
           : undefined,

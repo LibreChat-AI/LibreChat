@@ -97,7 +97,11 @@ export type RowActions = {
   /** The ratings the server stored since the rows loaded, by message id. */
   ratings: ReadonlyMap<string, { feedback: TFeedback | undefined }>;
   /** Tells the host what the reader did with a message. */
-  note: (message: TMessage, action: ChatAction['action'], rating?: ChatAction['rating']) => void;
+  note: (
+    message: TMessage,
+    action: ChatAction['action'],
+    feedback?: Pick<ChatAction, 'rating' | 'hasText'>,
+  ) => void;
   /** Tells the host what the reader opened or closed in a reply. */
   disclose: (message: TMessage, disclosure: Disclosure) => void;
 };

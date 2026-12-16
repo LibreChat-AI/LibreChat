@@ -395,7 +395,11 @@ describe('what the host is told', () => {
     routes[`GET /api/messages/${id}`] = { body: [prompt, reply, other] };
     routes[`PUT /api/messages/${id}/prompt`] = { body: {} };
     routes[`PUT /api/messages/${id}/other/feedback`] = {
-      body: { messageId: 'other', conversationId: id, feedback: { rating: 'thumbsDown' } },
+      body: {
+        messageId: 'other',
+        conversationId: id,
+        feedback: { rating: 'thumbsDown', text: SECRET },
+      },
     };
     await mount({}, 'West led.');
     fireEvent.click(rowOf('West led.').getByRole('button', { name: 'com_ui_copy_to_clipboard' }));
@@ -417,7 +421,7 @@ describe('what the host is told', () => {
     expect(told('action')).toEqual([
       { ...at, action: 'copy', messageId: 'other' },
       { ...at, action: 'edit', messageId: 'prompt' },
-      { ...at, action: 'feedback', messageId: 'other', rating: 'thumbsDown' },
+      { ...at, action: 'feedback', messageId: 'other', rating: 'thumbsDown', hasText: true },
       { ...at, action: 'siblings', messageId: 'other' },
     ]);
     expect(JSON.stringify(events)).not.toContain(SECRET);

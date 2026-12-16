@@ -243,8 +243,37 @@ describe('turn events', () => {
   });
 
   it.each([
-    ['cut off', { unfinished: true }, {}, { phase: 'stopped', responseId: 'answer-2' }],
-    ['stopped', {}, { aborted: true }, { phase: 'stopped', responseId: 'answer-2' }],
+    [
+      'cut off, without a word of why',
+      { unfinished: true },
+      {},
+      { phase: 'stopped', reason: 'unknown', responseId: 'answer-2' },
+    ],
+    [
+      'stopped elsewhere',
+      {},
+      { aborted: true },
+      { phase: 'stopped', reason: 'unknown', responseId: 'answer-2' },
+    ],
+    [
+      'stopped at the limit of tool calls',
+      { unfinished: true, finish_reason: 'tool_call_limit' },
+      {},
+      { phase: 'stopped', reason: 'tool_call_limit' },
+    ],
+    [
+      'cut off at the output limit',
+      { finish_reason: 'length' },
+      {},
+      { phase: 'finished', reason: 'output_limit' },
+    ],
+    [
+      'out of output before it wrote an answer',
+      { content: [{ type: 'error', error: JSON.stringify({ type: 'output_budget_exhausted' }) }] },
+      {},
+      { phase: 'finished', reason: 'output_limit' },
+    ],
+    ['complete', { finish_reason: 'stop' }, {}, { phase: 'finished' }],
     [
       'failed',
       { error: true, text: JSON.stringify({ type: 'INPUT_LENGTH', info: SECRET }) },
@@ -255,7 +284,7 @@ describe('turn events', () => {
       'replaced by a newer one',
       {},
       { reconcile: true, reconcileReason: 'generation_replaced' },
-      { phase: 'stopped', code: 'replaced' },
+      { phase: 'stopped', reason: 'replaced', code: 'replaced' },
     ],
   ])('tell a reply that was %s', async (_how, fields, frame, ending) => {
     const chat = create();
@@ -266,7 +295,68 @@ describe('turn events', () => {
     await write(final('new-chat', fields, frame));
     await waitFor(() => expect(turns()).toHaveLength(2));
     expect(turns()[1]).toMatchObject({ ...ending, left: false, turnId: 'new-chat:3000' });
+    const [, told] = turns();
+    expect('reason' in told).toBe('reason' in ending);
     expect(JSON.stringify(events)).not.toContain(SECRET);
+  });
+
+  const stop = () =>
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_stop_generating' }));
+
+  it('tell a reply the reader stopped from one that ended otherwise', async () => {
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    await ask();
+    await write(runs('new-chat'));
+    await act(async () => stop());
+    await write(final('new-chat', { unfinished: true }, { aborted: true }));
+    await waitFor(() => expect(turns()).toHaveLength(2));
+    expect(turns()[1]).toMatchObject({ phase: 'stopped', reason: 'user' });
+  });
+
+  it('do not blame the reader for a stop the server refused', async () => {
+    routes['POST /api/agents/chat/abort'] = { status: 500 };
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    await ask();
+    await write(runs('new-chat'));
+    await act(async () => stop());
+    await waitFor(() =>
+      expect(server.calls.some(({ route }) => route === 'POST /api/agents/chat/abort')).toBe(true),
+    );
+    await act(async () => undefined);
+    await write(final('new-chat', { unfinished: true }));
+    await waitFor(() => expect(turns()).toHaveLength(2));
+    expect(turns()[1]).toMatchObject({ phase: 'stopped', reason: 'unknown' });
+  });
+
+  it.each([
+    ['took', { body: { success: true, aborted: 'new-chat' } }, 'user'],
+    ['refused', { status: 500 }, 'unknown'],
+    [
+      'found too late',
+      { body: { success: false, settled: true, terminalStatus: 'aborted' } },
+      'unknown',
+    ],
+  ])('wait for the answer to a stop, which the server %s', async (_how, answer, reason) => {
+    let settle = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    routes['POST /api/agents/chat/abort'] = { ...answer, held };
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    await ask();
+    await write(runs('new-chat'));
+    await act(async () => stop());
+    await write(final('new-chat', { unfinished: true }, { aborted: true }));
+    expect(brief()).toEqual(['accepted send']);
+    await act(async () => settle());
+    await waitFor(() => expect(turns()).toHaveLength(2));
+    expect(turns()[1]).toMatchObject({ phase: 'stopped', reason, conversationId: 'new-chat' });
   });
 
   it('tell an error that ends a running reply', async () => {
@@ -307,6 +397,11 @@ describe('turn events', () => {
     await refuse(3);
     expect(brief()).toEqual(['refused regenerate', 'refused continue', 'refused edit']);
     expect(turns().some((event) => 'draft' in event)).toBe(false);
+    expect(turns().map((event) => 'replacesId' in event && event.replacesId)).toEqual([
+      reply.messageId,
+      false,
+      false,
+    ]);
   });
 
   it('reach the host before its promise, and the next one after a listener that throws', async () => {
@@ -359,6 +454,36 @@ describe('a reply the panel stops following', () => {
       left: true,
       responseId: 'answer-2',
     });
+  });
+
+  it.each([
+    ['the reader', { body: { success: true, aborted: 'new-chat' } }, 'user'],
+    ['something else', undefined, 'unknown'],
+    ['something else, after a stop the server refused', { status: 500 }, 'unknown'],
+  ])('tells a stop by %s', async (_who, answer, reason) => {
+    let settle = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    routes['POST /api/agents/chat/abort'] = { ...answer, held };
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    await ask();
+    await write(runs('new-chat'));
+    if (answer) {
+      const button = screen.getByRole('button', { name: 'com_nav_stop_generating' });
+      await act(async () => fireEvent.click(button));
+    }
+    const { body } = over(3000);
+    routes['GET /api/agents/chat/status/new-chat'] = {
+      body: { ...body, terminalOutcome: { ...body.terminalOutcome, status: 'aborted' } },
+    };
+    act(() => void chat.open(id));
+    await act(async () => settle());
+    await ready(chat);
+    await waitFor(() => expect(turns()).toHaveLength(2), { timeout: 4000 });
+    expect(turns()[1]).toMatchObject({ phase: 'stopped', reason, left: true });
   });
 
   it('is not asked about for a host that does not listen', async () => {

@@ -61,6 +61,27 @@ describe('a reply nobody follows', () => {
     expect(ask).toHaveBeenCalledTimes(8);
   });
 
+  it.each([
+    [true, 'user'],
+    [false, 'unknown'],
+  ])('waits for the answer to a stop (taken: %s)', async (own, reason) => {
+    const stop: { own: boolean; answered?: Promise<void> } = {
+      own: false,
+      answered: Promise.resolve(),
+    };
+    const ask = jest.fn(async () => ({ active: false, terminalOutcome: outcome(3000, 'aborted') }));
+    runs.use(ask);
+    runs.lose({ ...run, stop }, panel);
+    await pass(2000);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ended).toEqual([]);
+    Object.assign(stop, { own, answered: undefined });
+    await pass(4000);
+    expect(ended).toMatchObject([{ phase: 'stopped', reason, left: true }]);
+    await pass(600000);
+    expect(ask).toHaveBeenCalledTimes(2);
+  });
+
   it.each<[string, ChatStreamStatus]>([
     ['nothing is known of it', { active: false }],
     ['another reply runs', { active: true, createdAt: 4000 }],

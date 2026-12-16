@@ -504,6 +504,8 @@ function Recovery({
     let foreign = false;
     /** How the last turn sent from here was started. */
     let kind: ChatTurnTrigger = 'send';
+    /** The reply that turn writes again, if it does. */
+    let replacesId: string | undefined;
     /** Whether the chat last joined a reply, rather than sent a turn. */
     let attaching = false;
     const reply = followReply(
@@ -540,7 +542,13 @@ function Recovery({
           began = false;
           outcome.current = UNCONFIRMED;
           const sentAt = Date.now();
-          if (turn) host.current.watcher?.send({ trigger: kind, target: turn });
+          if (turn) {
+            host.current.watcher?.send({
+              trigger: kind,
+              target: turn,
+              ...(replacesId !== undefined && { replacesId }),
+            });
+          }
           const result = await backend.sendMessages(request).catch((error: unknown) => {
             if (!disposed) {
               outcome.current = refusal(error, turn);
@@ -568,7 +576,9 @@ function Recovery({
         abort(request) {
           if (!backend.abort)
             return Promise.reject(new Error('Transcript cannot stop a generation'));
-          return backend.abort(request);
+          const answer = backend.abort(request);
+          reply.stop(answer);
+          return answer;
         },
       },
       async prepareRequest({ chatId, input, trigger, messageId, messages }) {
@@ -579,6 +589,7 @@ function Recovery({
         foreign = false;
         const source = carried.current;
         kind = source ? 'edit' : KINDS[trigger];
+        replacesId = kind === 'regenerate' ? messageId : undefined;
         reply.leave();
         reply.clear();
         code = undefined;
