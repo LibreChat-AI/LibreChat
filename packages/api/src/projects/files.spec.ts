@@ -11,8 +11,10 @@ import {
   PermissionBits,
 } from 'librechat-data-provider';
 import type { AllMethods, IChatProject, IMongoFile } from '@librechat/data-schemas';
+import { resolveChatProjectContext } from './context';
 import { createFileResponder } from '../files/serve';
 import { createProjectHandlers } from './handlers';
+import { projectReaderFor } from './access';
 
 jest.setTimeout(60_000);
 
@@ -240,18 +242,93 @@ describe('opening a project file', () => {
     expect((await open(owner, projectId, 'of-owner', { headers })).statusCode).toBe(304);
   });
 
-  it('keeps an editor file working after that editor lost access', async () => {
-    await upload(editor, 'of-editor');
-    const projectId = await sharedProject({
-      file_ids: ['of-editor'],
-      contributed: [{ file_id: 'of-editor', user: editor }],
-    });
-    await mongoose.models.AclEntry.deleteMany({
-      principalId: new mongoose.Types.ObjectId(editor),
+  describe('that an editor added before losing access', () => {
+    async function left() {
+      await upload(owner, 'of-owner');
+      await upload(editor, 'of-editor');
+      const projectId = await sharedProject({
+        file_ids: ['of-owner', 'of-editor'],
+        contributed: [{ file_id: 'of-editor', user: editor }],
+      });
+      await mongoose.models.AclEntry.deleteMany({
+        principalId: new mongoose.Types.ObjectId(editor),
+      });
+      return projectId;
+    }
+
+    /** What a chat of the viewer in this project finds to search. */
+    async function searched(projectId: string) {
+      const context = await resolveChatProjectContext(
+        { userId: viewer, tenantId, requestedProjectId: projectId },
+        {
+          getConvo: async () => null,
+          getChatProject: projectReaderFor({ id: viewer, tenantId }, db),
+          getProjectFiles: db.getProjectFiles,
+        },
+      );
+      const ready = context?.resources.filter((file) => file.availability === 'ready');
+      return ready?.map((file) => file.file_id);
+    }
+
+    it('keeps working for the others, while the editor reaches nothing', async () => {
+      const projectId = await left();
+
+      for (const user of [owner, viewer]) {
+        expect((await open(user, projectId, 'of-editor')).statusCode).toBe(200);
+      }
+      expect(await searched(projectId)).toEqual(['of-owner', 'of-editor']);
+
+      const params = { projectId, fileId: 'of-owner' };
+      const body = { file_id: 'of-editor' };
+      for (const handler of [
+        'getProject',
+        'listProjectFiles',
+        'listAvailableProjectFiles',
+        'openProjectFile',
+        'addProjectFile',
+        'removeProjectFile',
+      ] as const) {
+        expect((await call(handler, editor, { params, body })).statusCode).toBe(404);
+      }
+      expect((await open(editor, projectId, 'of-editor')).statusCode).toBe(404);
     });
 
-    expect((await open(viewer, projectId, 'of-editor')).statusCode).toBe(200);
-    expect((await open(editor, projectId, 'of-editor')).statusCode).toBe(404);
+    it.each([
+      [
+        'the owner removes it',
+        (projectId: string) =>
+          call('removeProjectFile', owner, { params: { projectId, fileId: 'of-editor' } }),
+      ],
+      [
+        'the editor moves it to the trash',
+        () =>
+          File.updateOne({ file_id: 'of-editor', user: editor }, { trashedAt: new Date() }).exec(),
+      ],
+      [
+        'the editor deletes it',
+        () => db.deleteFileByFilter({ file_id: 'of-editor', user: editor }),
+      ],
+      [
+        'the account of the editor is deleted',
+        async () => {
+          /** Account deletion clears the stored vectors first, and only then the records. */
+          await File.updateMany({ user: editor }, { embedded: false });
+          const files = (await db.getFiles({ user: editor })) ?? [];
+          const ids = files.map((file) => file.file_id);
+          await db.deleteFiles(ids, undefined, { files, userId: editor });
+          expect(await File.countDocuments({ user: editor })).toBe(0);
+        },
+      ],
+    ])('is refused once %s', async (_label, end) => {
+      const projectId = await left();
+      await end(projectId);
+
+      for (const user of [owner, viewer]) {
+        expect((await open(user, projectId, 'of-editor')).statusCode).toBe(404);
+        expect((await open(user, projectId, 'of-owner')).statusCode).toBe(200);
+      }
+      expect(await searched(projectId)).toEqual(['of-owner']);
+    });
   });
 
   it('answers 500, not 404, when a lookup fails', async () => {
