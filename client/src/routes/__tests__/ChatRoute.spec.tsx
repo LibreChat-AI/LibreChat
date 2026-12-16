@@ -47,7 +47,9 @@ let mockAgentByIdQuery: (id?: string | null) => {
   isError: false,
 });
 let mockProcessValidSettings = (_params: Record<string, string>): Record<string, string> => ({});
-const mockRoles = { USER: {} };
+const mockRetryRoles = jest.fn();
+let mockRoles = { loaded: true, failed: false, retry: mockRetryRoles };
+const mockChatView = jest.fn();
 const mockNewConversation = jest.fn(
   ({ template, preset }: { template?: Partial<TConversation>; preset?: TPreset }) => {
     mockConversation = { ...preset, conversationId: 'new', ...template } as Partial<TConversation>;
@@ -74,7 +76,7 @@ jest.mock('~/store', () => ({
 jest.mock('~/store/temporary', () => ({ __esModule: true, default: {} }));
 jest.mock('../useAuthRedirect', () => ({
   __esModule: true,
-  default: () => ({ isAuthenticated: true, roles: mockRoles }),
+  default: () => ({ isAuthenticated: true }),
 }));
 jest.mock('librechat-data-provider/react-query', () => ({
   useGetModelsQuery: () => ({ data: mockConfig }),
@@ -107,6 +109,7 @@ jest.mock('~/data-provider', () => ({
 }));
 jest.mock('~/hooks', () => ({
   useProjectsAccess: () => ({ loaded: true, canUse: true, canCreate: true }),
+  useChatRoles: () => mockRoles,
   useIdChangeEffect: () => {},
   useAppStartup: () => {},
   useNewConvo: () => ({ newConversation: mockNewConversation }),
@@ -143,15 +146,18 @@ jest.mock('~/utils', () => {
 });
 jest.mock('~/components/Chat/ChatView', () => ({
   __esModule: true,
-  default: ({ historyReady }: { historyReady: boolean }) => (
-    <div data-testid="composer" data-history-ready={historyReady}>
-      {mockConversation?.conversationId}
-      <input aria-label="Draft" />
-      <button type="button" onClick={() => mockSend(mockConversation)}>
-        {'Send'}
-      </button>
-    </div>
-  ),
+  default: ({ historyReady, ...props }: { historyReady: boolean }) => {
+    mockChatView(props);
+    return (
+      <div data-testid="composer" data-history-ready={historyReady}>
+        {mockConversation?.conversationId}
+        <input aria-label="Draft" />
+        <button type="button" onClick={() => mockSend(mockConversation)}>
+          {'Send'}
+        </button>
+      </div>
+    );
+  },
 }));
 
 function Harness() {
@@ -178,6 +184,8 @@ beforeEach(() => {
   mockPrefetchMessages.mockClear();
   mockRefetchStartup.mockReset();
   mockRefetchEndpoints.mockReset();
+  mockRetryRoles.mockReset();
+  mockRoles = { loaded: true, failed: false, retry: mockRetryRoles };
   mockStartupQuery = { data: mockConfig, isError: false, refetch: mockRefetchStartup };
   mockEndpointsQuery = {
     data: mockConfig,
@@ -534,6 +542,37 @@ it('renders a cold new-chat composer while configuration and endpoint metadata a
   await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
   expect(screen.getByRole('textbox', { name: 'Draft' })).toBe(input);
   expect(input).toHaveValue('Written before startup finishes');
+});
+
+it.each([
+  ['a new chat', '/c/new'],
+  ['a saved chat', '/c/chat-b'],
+])('offers Retry on %s while a role could not be loaded, then starts it', async (kind, path) => {
+  mockConversation = null;
+  mockHasSetConversation.current = false;
+  mockRoles = { loaded: false, failed: true, retry: mockRetryRoles };
+  setup([path]);
+
+  if (kind === 'a saved chat') {
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent('com_ui_conversation_load_error');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
+  } else {
+    expect(mockChatView).toHaveBeenLastCalledWith(
+      expect.objectContaining({ startFailed: true, onRetryStart: mockRetryRoles }),
+    );
+    mockChatView.mock.lastCall[0].onRetryStart();
+  }
+  expect(mockRetryRoles).toHaveBeenCalledTimes(1);
+  expect(mockNewConversation).not.toHaveBeenCalled();
+
+  act(() => {
+    mockRoles = { loaded: true, failed: false, retry: mockRetryRoles };
+    mockSetConversation();
+  });
+  await waitFor(() => expect(mockNewConversation).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  expect(mockChatView).toHaveBeenLastCalledWith(expect.objectContaining({ startFailed: false }));
 });
 
 it('does not hide a restored chat behind unrelated catalog loading', () => {
