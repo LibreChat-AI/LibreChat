@@ -1,5 +1,5 @@
 {
-  "description": "Specs that read repository files through fs instead of importing them. Codegraph test selection follows imports, so it cannot tell when a change makes one of these relevant; backend-review.yml and frontend-review.yml add them to every narrowed run (.github/scripts/guard-specs.mjs). Keys are spec paths. A guard lists the repository paths it reads: a directory ends with a slash and covers everything under it. An exempt spec matches the detector without reading tracked files and says why.",
+  "description": "Specs that read repository files through fs instead of importing them. Their imports do not show which files can break them, so guard-specs.test.mjs checks that backend-review.yml and frontend-review.yml start when one of those files changes. Keys are spec paths. A guard lists the repository paths it reads: a directory ends with a slash and covers everything under it. An exempt spec matches the detector without reading tracked files and says why.",
   "guards": {
     "api/server/controllers/__tests__/deleteUserResourceCoverage.spec.js": [
       "api/server/controllers/UserController.js",
