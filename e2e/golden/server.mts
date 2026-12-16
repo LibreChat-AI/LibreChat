@@ -10,6 +10,8 @@ import { createConfig } from './config.mts';
 import { at, parse } from './json.mts';
 
 const STARTUP_MS = 180_000;
+/** MongoDB gets 10 seconds otherwise, which a busy machine can take. */
+const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
 const KEPT = ['PATH', 'HOME', 'TEMP', 'TMP', 'TMPDIR', 'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA'];
 
@@ -69,8 +71,13 @@ export class Server {
     fs.writeFileSync(config, JSON.stringify(createConfig(urls, this.setup), null, 2));
 
     this.database = this.setup.replicated
-      ? await MongoMemoryReplSet.create({ replSet: { count: 1, ip: '127.0.0.1' } })
-      : await MongoMemoryServer.create({ instance: { ip: '127.0.0.1' } });
+      ? await MongoMemoryReplSet.create({
+          replSet: { count: 1, ip: '127.0.0.1' },
+          instanceOpts: [{ launchTimeout: MONGO_MS }],
+        })
+      : await MongoMemoryServer.create({
+          instance: { ip: '127.0.0.1', launchTimeout: MONGO_MS },
+        });
     this.mongo = this.database.getUri('golden');
 
     const port = await freePort();
