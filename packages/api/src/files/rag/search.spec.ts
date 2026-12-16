@@ -1,6 +1,8 @@
 import { Tools } from 'librechat-data-provider';
+import type { TFile } from 'librechat-data-provider';
+import { executeFileSearchQuery, toSearchFile } from './search';
 import { selectFileCitationSources } from '../citations';
-import { executeFileSearchQuery } from './search';
+import { markProjectFile } from './owner';
 
 type Hit = [
   { page_content: string; metadata: { source: string; page?: number; user_id?: string } },
@@ -184,5 +186,81 @@ describe('executeFileSearchQuery stored copies', () => {
     const contents = artifact?.[Tools.file_search].sources.map((source) => source.content);
     expect(contents).toHaveLength(10);
     expect(new Set(contents).size).toBe(10);
+  });
+});
+
+describe('whose namespace a file is searched in', () => {
+  const projectFile = (user: string): TFile => ({
+    file_id: 'shared',
+    user,
+    filename: 'shared.txt',
+    filepath: '/uploads/shared.txt',
+    object: 'file',
+    type: 'text/plain',
+    bytes: 1,
+    usage: 0,
+    embedded: true,
+  });
+
+  /** Runs a search as `user-1` and returns the bodies sent to the RAG API. */
+  async function bodies(file: Parameters<typeof toSearchFile>[0], found: Hit[][], agent = false) {
+    const post = jest.fn();
+    for (const data of found) post.mockResolvedValueOnce({ data });
+    const token = jest.fn(() => 'token');
+    const [output] = await executeFileSearchQuery({
+      query: 'q',
+      userId: 'user-1',
+      files: [toSearchFile(file, new Set(agent ? [file.file_id] : []))],
+      entity_id: 'agent_1',
+      fileCitations: false,
+      ragApiUrl: 'http://rag',
+      httpClient: { post } as never,
+      generateShortLivedToken: token,
+      logAxiosError: jest.fn(),
+      selectFileCitationSources,
+      logger: { debug: jest.fn() },
+    });
+    expect(token.mock.calls).toEqual([['user-1']]);
+    return { sent: post.mock.calls.map(([, body]) => body), output };
+  }
+
+  it('is that of the person who added a project file', async () => {
+    const { sent } = await bodies(markProjectFile(projectFile('user-2')), [[hit('a.txt', 0.1)]]);
+    expect(sent).toEqual([{ file_id: 'shared', query: 'q', k: 5, entity_id: 'user-2' }]);
+  });
+
+  it('falls back to the caller once, for a RAG API that lets entity_id replace the caller', async () => {
+    const { sent, output } = await bodies(markProjectFile(projectFile('user-2')), [
+      [],
+      [hit('a.txt', 0.1)],
+    ]);
+    expect(sent).toEqual([
+      { file_id: 'shared', query: 'q', k: 5, entity_id: 'user-2' },
+      { file_id: 'shared', query: 'q', k: 5 },
+    ]);
+    expect(output).toContain('Passage');
+  });
+
+  it('is the own one for a project file the caller added', async () => {
+    const { sent } = await bodies(markProjectFile(projectFile('user-1')), [[]]);
+    expect(sent).toEqual([{ file_id: 'shared', query: 'q', k: 5 }]);
+  });
+
+  it('is never that of another person for a file no project brought in', async () => {
+    const claims = {
+      ...projectFile('user-2'),
+      owner: 'user-2',
+      entity_id: 'user-2',
+      PROJECT_FILE_OWNER: 'user-2',
+      'Symbol(projectFileOwner)': 'user-2',
+    };
+    expect((await bodies(claims, [[]])).sent).toEqual([{ file_id: 'shared', query: 'q', k: 5 }]);
+    const copied = JSON.parse(JSON.stringify(markProjectFile(projectFile('user-2'))));
+    expect((await bodies(copied, [[]])).sent).toEqual([{ file_id: 'shared', query: 'q', k: 5 }]);
+  });
+
+  it('stays that of the agent for an agent file', async () => {
+    const { sent } = await bodies(markProjectFile(projectFile('user-2')), [[]], true);
+    expect(sent).toEqual([{ file_id: 'shared', query: 'q', k: 5, entity_id: 'agent_1' }]);
   });
 });

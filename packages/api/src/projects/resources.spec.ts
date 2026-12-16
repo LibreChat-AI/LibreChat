@@ -2,7 +2,8 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { FileContext, FileSources } from 'librechat-data-provider';
 import { createModels, createMethods } from '@librechat/data-schemas';
-import type { IChatProject, IMongoFile, ProjectFileRecord } from '@librechat/data-schemas';
+import type { IMongoFile } from '@librechat/data-schemas';
+import type { GetProjectFiles } from './resources';
 import {
   getChatProjectFileAvailability,
   listChatProjectFileViews,
@@ -63,19 +64,10 @@ const file = (
   ...overrides,
 });
 
-const getProjectFiles = async ({
-  fileIds,
-  userId,
-  tenantId,
-  includeContent = false,
-}: {
-  fileIds: string[];
-  userId: string;
-  tenantId?: string | null;
-  includeContent?: boolean;
-}): Promise<ProjectFileRecord[]> => {
-  return createMethods(mongoose).getProjectFiles({ fileIds, userId, tenantId, includeContent });
-};
+const getProjectFiles: GetProjectFiles = async (options) =>
+  createMethods(mongoose).getProjectFiles(options);
+
+const refs = (user: string, ...ids: string[]) => ids.map((file_id) => ({ file_id, user }));
 
 describe('ChatProject resource hydration', () => {
   it.each([
@@ -92,11 +84,10 @@ describe('ChatProject resource hydration', () => {
       }),
     );
     const params = {
-      project: { file_ids: ['converted-project-file'] },
-      userId: owner,
+      files: refs(owner, 'converted-project-file'),
       getProjectFiles,
     };
-    const [record] = await getProjectFiles({ fileIds: params.project.file_ids, userId: owner });
+    const [record] = (await getProjectFiles({ files: params.files })) ?? [];
     const resource = toCanonicalProjectResource(record);
     if (resource.availability !== 'ready') {
       throw new Error('Expected a ready converted Project file');
@@ -267,7 +258,7 @@ describe('ChatProject resource hydration', () => {
         metadata: { destinationChosen: true },
       }),
     );
-    const options = { fileIds: ['repair'], userId: owner };
+    const options = { files: refs(owner, 'repair') };
     const [before] = await methods.getProjectFiles(options);
     const originalVersion = toCanonicalProjectResource(before).version;
     expect(
@@ -283,8 +274,7 @@ describe('ChatProject resource hydration', () => {
     expect(resource.availability).toBe('ready');
     expect(resource.version).not.toBe(originalVersion);
     const runtime = await resolveChatProjectFiles({
-      project: { file_ids: ['repair'] },
-      userId: owner,
+      files: refs(owner, 'repair'),
       getProjectFiles: methods.getProjectFiles,
     });
     expect(runtime).toEqual([
@@ -298,8 +288,7 @@ describe('ChatProject resource hydration', () => {
     ]);
     expect(
       await listChatProjectFileViews({
-        project: { file_ids: ['repair'] },
-        userId: owner,
+        files: refs(owner, 'repair'),
         getProjectFiles: methods.getProjectFiles,
       }),
     ).toEqual([expect.objectContaining({ file_id: 'repair', availability: 'ready' })]);
@@ -345,14 +334,10 @@ describe('ChatProject resource hydration', () => {
     await File.create(file('agent-scoped', owner, { tenantId, context: FileContext.agents }));
     await File.create(file('foreign', new mongoose.Types.ObjectId().toString(), { tenantId }));
 
-    const project = {
-      file_ids: ['ready', 'expired', 'agent-scoped', 'foreign', 'missing'],
-      tenantId,
-    } as Pick<IChatProject, 'file_ids' | 'tenantId'>;
+    const files = refs(owner, 'ready', 'expired', 'agent-scoped', 'foreign', 'missing');
 
     const runtimeFiles = await resolveChatProjectFiles({
-      project,
-      userId: owner,
+      files,
       tenantId,
       getProjectFiles,
     });
@@ -360,8 +345,7 @@ describe('ChatProject resource hydration', () => {
     expect(runtimeFiles[0]).not.toHaveProperty('text');
 
     const views = await listChatProjectFileViews({
-      project,
-      userId: owner,
+      files,
       tenantId,
       getProjectFiles,
     });

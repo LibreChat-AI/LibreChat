@@ -30,22 +30,26 @@ function response() {
   return { res, result };
 }
 
+/** A grant lookup that answers with the caller's own project. */
+const owned = (project: Record<string, unknown>) =>
+  jest.fn().mockResolvedValue({
+    project: { _id: projectId, user: 'owner', file_ids: [], ...project },
+    owner: true,
+    permissions: 15,
+  });
+
 function setup(overrides: Partial<Parameters<typeof createProjectHandlers>[0]> = {}) {
   const deps = {
     listChatProjects: jest.fn(),
     createChatProject: jest.fn().mockResolvedValue({ _id: projectId }),
-    getOwnedChatProject: jest.fn().mockResolvedValue({ _id: projectId, file_ids: [] }),
-    getChatProjectGrant: jest.fn().mockResolvedValue({
-      project: { _id: projectId, user: 'owner', file_ids: [] },
-      owner: true,
-      permissions: 15,
-    }),
+    getChatProjectGrant: owned({}),
     updateChatProject: jest.fn().mockResolvedValue({ _id: projectId }),
     deleteChatProject: jest.fn().mockResolvedValue({ deletedCount: 1, modifiedCount: 1 }),
     assignConversationToProject: jest.fn(),
     addChatProjectFile: jest.fn(),
     removeChatProjectFile: jest.fn(),
     getProjectFiles: jest.fn().mockResolvedValue([]),
+    serveFile: jest.fn(),
     getAvailableProjectFiles: jest.fn().mockResolvedValue({ files: [], nextCursor: null }),
     ...overrides,
   };
@@ -258,11 +262,7 @@ describe('ChatProject handlers', () => {
 
   it('keeps missing resource references as unavailable placeholders', async () => {
     const { handlers } = setup({
-      getOwnedChatProject: jest.fn().mockResolvedValue({
-        _id: projectId,
-        tenantId: 'tenant-a',
-        file_ids: ['gone'],
-      }),
+      getChatProjectGrant: owned({ tenantId: 'tenant-a', file_ids: ['gone'] }),
     });
     const { res, result } = response();
     await handlers.listProjectFiles(request({ params: { projectId } }), res);
@@ -274,7 +274,7 @@ describe('ChatProject handlers', () => {
     '%s treats an empty caller tenant as no tenant for a tenantless project',
     async (handler) => {
       const { handlers } = setup({
-        getOwnedChatProject: jest.fn().mockResolvedValue({ _id: projectId, file_ids: [] }),
+        getChatProjectGrant: owned({}),
       });
       const { res, result } = response();
       await handlers[handler](
@@ -285,13 +285,9 @@ describe('ChatProject handlers', () => {
     },
   );
 
-  it('denies attached-file metadata for a foreign tenant', async () => {
+  it('denies attached-file metadata without a grant', async () => {
     const { handlers, deps } = setup({
-      getOwnedChatProject: jest.fn().mockResolvedValue({
-        _id: projectId,
-        tenantId: 'tenant-b',
-        file_ids: ['attached'],
-      }),
+      getChatProjectGrant: jest.fn().mockResolvedValue(null),
     });
     const { res, result } = response();
     await handlers.listProjectFiles(request({ params: { projectId } }), res);
@@ -315,11 +311,7 @@ describe('ChatProject handlers', () => {
       text: 'must not be returned',
     };
     const { handlers } = setup({
-      getOwnedChatProject: jest.fn().mockResolvedValue({
-        _id: projectId,
-        tenantId: 'tenant-a',
-        file_ids: ['attached'],
-      }),
+      getChatProjectGrant: owned({ tenantId: 'tenant-a', file_ids: ['attached'] }),
       getAvailableProjectFiles: jest.fn().mockResolvedValue({
         files: [file],
         nextCursor: 'next',
@@ -355,11 +347,7 @@ describe('ChatProject handlers', () => {
       tenantId: 'tenant-a',
     };
     const { handlers } = setup({
-      getOwnedChatProject: jest.fn().mockResolvedValue({
-        _id: projectId,
-        tenantId: 'tenant-a',
-        file_ids: [],
-      }),
+      getChatProjectGrant: owned({ tenantId: 'tenant-a', file_ids: [] }),
       getAvailableProjectFiles: jest.fn().mockResolvedValue({
         files: [
           { ...base, _id: 'a', file_id: 'dated', filename: 'dated.txt', createdAt, updatedAt },
@@ -390,7 +378,7 @@ describe('ChatProject handlers', () => {
       const { res, result } = response();
       await handlers.listAvailableProjectFiles(request({ params: { projectId }, query }), res);
       expect(result.statusCode).toBe(400);
-      expect(deps.getOwnedChatProject).not.toHaveBeenCalled();
+      expect(deps.getChatProjectGrant).not.toHaveBeenCalled();
     },
   );
 
@@ -402,15 +390,11 @@ describe('ChatProject handlers', () => {
       res,
     );
     expect(result.statusCode).toBe(400);
-    expect(deps.getOwnedChatProject).not.toHaveBeenCalled();
+    expect(deps.getChatProjectGrant).not.toHaveBeenCalled();
   });
-  it('denies available-file metadata for a foreign tenant', async () => {
+  it('denies available-file metadata without a grant', async () => {
     const { handlers, deps } = setup({
-      getOwnedChatProject: jest.fn().mockResolvedValue({
-        _id: projectId,
-        tenantId: 'tenant-b',
-        file_ids: [],
-      }),
+      getChatProjectGrant: jest.fn().mockResolvedValue(null),
     });
     const { res, result } = response();
     await handlers.listAvailableProjectFiles(request({ params: { projectId } }), res);

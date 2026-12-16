@@ -5257,7 +5257,7 @@ describe('ResumableAgentController resume metadata', () => {
             projectId: '507f1f77bcf86cd799439012',
             contextRevision: 0,
             instructions: '',
-            file_ids: [],
+            files: [],
           };
         }
 

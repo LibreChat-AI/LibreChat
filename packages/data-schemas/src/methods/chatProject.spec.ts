@@ -13,6 +13,7 @@ import {
   type ChatProjectMethods,
 } from './chatProject';
 import { tenantStorage } from '~/config/tenantContext';
+import { projectFileRefs } from '~/utils/projectFiles';
 import { createModels } from '~/models';
 
 jest.mock('~/config/winston', () => ({
@@ -1249,5 +1250,154 @@ describe('projects.files', () => {
     expect((await methods.addChatProjectFile(owner, projectId, 'plain'))?.file_ids).toEqual([
       'plain',
     ]);
+  });
+});
+
+describe('files an editor adds', () => {
+  const owner = new mongoose.Types.ObjectId().toString();
+  const editor = new mongoose.Types.ObjectId().toString();
+  const MB = 1024 * 1024;
+
+  async function upload(user: string, fileId: string, overrides: Partial<IMongoFile> = {}) {
+    return File.create({
+      user,
+      file_id: fileId,
+      filename: `${fileId}.txt`,
+      filepath: `/uploads/${fileId}.txt`,
+      type: 'text/plain',
+      bytes: MB,
+      embedded: true,
+      context: FileContext.message_attachment,
+      ...overrides,
+    });
+  }
+
+  async function newProject() {
+    const project = await methods.createChatProject(owner, { name: 'Shared' });
+    return project._id!.toString();
+  }
+
+  it('come from their own library and are recorded with their name', async () => {
+    const projectId = await newProject();
+    await upload(owner, 'of-owner');
+    await upload(editor, 'of-editor');
+
+    await methods.addChatProjectFile(owner, projectId, 'of-owner');
+    const project = await methods.addChatProjectFile(
+      owner,
+      projectId,
+      'of-editor',
+      undefined,
+      editor,
+    );
+
+    expect(project?.file_ids).toEqual(['of-owner', 'of-editor']);
+    expect(project?.contributed).toEqual([{ file_id: 'of-editor', user: editor }]);
+    expect(project?.contextRevision).toBe(2);
+    expect(projectFileRefs(project!)).toEqual([
+      { file_id: 'of-owner', user: owner },
+      { file_id: 'of-editor', user: editor },
+    ]);
+  });
+
+  it('cannot be a file of somebody else, the owner included', async () => {
+    const projectId = await newProject();
+    await upload(owner, 'of-owner');
+    await upload(editor, 'of-editor');
+
+    await expect(
+      methods.addChatProjectFile(owner, projectId, 'of-owner', undefined, editor),
+    ).rejects.toThrow('Project file unavailable');
+    await expect(methods.addChatProjectFile(owner, projectId, 'of-editor')).rejects.toThrow(
+      'Project file unavailable',
+    );
+    expect((await methods.getOwnedChatProject(owner, projectId))?.file_ids).toEqual([]);
+  });
+
+  it('never replace a file of the same id that somebody else added', async () => {
+    const projectId = await newProject();
+    await upload(owner, 'same-id');
+    await upload(editor, 'same-id');
+    await methods.addChatProjectFile(owner, projectId, 'same-id');
+
+    await expect(
+      methods.addChatProjectFile(owner, projectId, 'same-id', undefined, editor),
+    ).rejects.toThrow('Project file unavailable');
+    const project = await methods.getOwnedChatProject(owner, projectId);
+    expect(projectFileRefs(project!)).toEqual([{ file_id: 'same-id', user: owner }]);
+  });
+
+  it('are refused when the owner attaches the same id while the attach is in flight', async () => {
+    const projectId = await newProject();
+    await upload(owner, 'same-id');
+    await upload(editor, 'same-id');
+
+    const results = await Promise.allSettled([
+      methods.addChatProjectFile(owner, projectId, 'same-id'),
+      methods.addChatProjectFile(owner, projectId, 'same-id', undefined, editor),
+    ]);
+
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const project = await methods.getOwnedChatProject(owner, projectId);
+    expect(projectFileRefs(project!)).toEqual([
+      { file_id: 'same-id', user: results[0].status === 'fulfilled' ? owner : editor },
+    ]);
+  });
+
+  it('count towards totalSizeLimit, and a file of the same id elsewhere does not', async () => {
+    const projectId = await newProject();
+    await upload(editor, 'first', { bytes: 2 * MB });
+    await upload(owner, 'first', { bytes: 50 * MB });
+    await upload(owner, 'second', { bytes: 2 * MB });
+    await upload(owner, 'third', { bytes: MB });
+    const limits = { files: { totalSizeLimit: 3 } };
+
+    await methods.addChatProjectFile(owner, projectId, 'first', limits, editor);
+    await expect(methods.addChatProjectFile(owner, projectId, 'second', limits)).rejects.toThrow(
+      'Project storage limit reached',
+    );
+    const project = await methods.addChatProjectFile(owner, projectId, 'third', limits);
+    expect(project?.file_ids).toEqual(['first', 'third']);
+  });
+
+  it('stay in their library when the project lets go of them', async () => {
+    const projectId = await newProject();
+    await upload(editor, 'of-editor');
+    await methods.addChatProjectFile(owner, projectId, 'of-editor', undefined, editor);
+
+    const project = await methods.removeChatProjectFile(owner, projectId, 'of-editor');
+
+    expect(project?.file_ids).toEqual([]);
+    expect(project?.contributed).toEqual([]);
+    expect(await File.countDocuments({ file_id: 'of-editor', user: editor })).toBe(1);
+  });
+
+  it('are kept past their deadline, and only theirs', async () => {
+    const projectId = await newProject();
+    const expiredAt = new Date(Date.now() + 60_000);
+    await upload(editor, 'same-id', { expiredAt });
+    await upload(owner, 'same-id', { expiredAt });
+
+    await methods.addChatProjectFile(owner, projectId, 'same-id', undefined, editor);
+
+    const kept = await File.findOne({ file_id: 'same-id', user: editor }).lean();
+    expect(kept?.expiredAt ?? null).toBeNull();
+    expect((await File.findOne({ file_id: 'same-id', user: owner }).lean())?.expiredAt).toEqual(
+      expiredAt,
+    );
+  });
+
+  it('do not lend their name to a later file of the same id', async () => {
+    const projectId = await newProject();
+    await upload(owner, 'same-id');
+    /* A server without `contributed` took only the id out. */
+    await ChatProject.updateOne(
+      { _id: projectId },
+      { $set: { contributed: [{ file_id: 'same-id', user: editor }] } },
+    );
+
+    const project = await methods.addChatProjectFile(owner, projectId, 'same-id');
+
+    expect(projectFileRefs(project!)).toEqual([{ file_id: 'same-id', user: owner }]);
   });
 });
