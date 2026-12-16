@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.15
 
 - `@librechat/chat/clickhouse` is a new, optional entry: a card for the tools of a ClickHouse server, with the query, its rows, services, tables and costs in views of their own. `clickHouseToolInfo()` gives it to every server whose name contains `clickhouse`, and `ClickHouseToolCard` is the card by itself. A host that uses it installs `@clickhouse/click-ui` and `dayjs`; for any other, nothing is installed or loaded. A host can pass a `chart` and `queryActions`.
 - `extendPartRenderers` takes `matchToolInfo`, which finds the body of a tool's card by its server or its name without the server. A body named in `toolInfo` still wins. Bodies also receive `functionName` and `domain`.
 - The `turn` event that ends a reply has `firstTextMs`, the time from sending to the first text of the answer. Reasoning and tool calls are not text, so the time they take before it counts.
 - A reply the reader left for another chat now ends with the same `reason`, `tools`, `code` and `durationMs` as one in the open chat, so `output_limit` is told there too. The panel reads the saved reply for that, with one more request for each reply that was left (`loadMessage` in `ChatBackend`). `durationMs` needs a LibreChat server that says when the turn ended.
 - A reply that was left, and followed by a newer turn before the panel asked about it, no longer ends without an event.
+- `MessagesView`: after a click in the message list, the arrow and page keys scroll it again. The list takes the focus for that, without a ring and without a stop of its own for Tab. `ChatPanel` draws its own list, which is unchanged.
+- Asks for `@radix-ui/react-dialog` `^1.3.1`.
 
 ## 0.1.0-next.14
 
