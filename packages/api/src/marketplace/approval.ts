@@ -14,6 +14,8 @@ export interface ApprovedListing {
 export type ApprovalCommit = ((held?: () => boolean) => Promise<void>) & {
   /** Capabilities the pre-approval inspection revealed; they take part in the review decision. */
   capabilities?: readonly string[];
+  /** Save the inspected tool set with approval, even if activation never starts. */
+  approvedTools?: string[];
   /** The revealed capabilities the version does not list yet, so no reviewer has seen them. */
   unreviewed?: readonly string[];
 };

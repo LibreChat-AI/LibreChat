@@ -96,8 +96,8 @@ export interface PermissionUpdateStep {
  * write left. Other types keep `afterWrite` as it is and have nothing to settle.
  */
 export function createPermissionUpdateHook(deps: {
-  syncListingVisibility: (id: string, attempts?: number) => Promise<unknown>;
-  lowerListingVisibility: (id: string) => Promise<unknown>;
+  syncListingVisibility: (id: string, attempts?: number, fence?: string) => Promise<unknown>;
+  lowerListingVisibility: (id: string) => Promise<string | undefined>;
 }): (
   resourceType: string,
   resourceId: string,
@@ -113,10 +113,11 @@ export function createPermissionUpdateHook(deps: {
       };
     }
     const attempts = getMarketplaceConfig(marketplace).visibilitySyncAttempts;
+    let fence: string | undefined;
     let synced = false;
     const settle = async () => {
       if (!synced) {
-        await deps.syncListingVisibility(resourceId, attempts);
+        await deps.syncListingVisibility(resourceId, attempts, fence);
       }
     };
     return {
@@ -126,14 +127,14 @@ export function createPermissionUpdateHook(deps: {
         );
         await beforeWrite(plan);
         if (revokes) {
-          await deps.lowerListingVisibility(resourceId);
+          fence = await deps.lowerListingVisibility(resourceId);
         }
       },
       wrap: (afterWrite) => async () => {
         try {
           await afterWrite?.();
         } finally {
-          await deps.syncListingVisibility(resourceId, attempts);
+          await deps.syncListingVisibility(resourceId, attempts, fence);
           synced = true;
         }
       },

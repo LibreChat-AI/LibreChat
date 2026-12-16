@@ -87,6 +87,7 @@ export interface UserErasureDeps extends ErasureMethods {
   mcpOAuth?: MCPOAuthErasureHooks;
   /** Runs once the user's sessions are revoked, before the rest of the cascade can fail. */
   onSessionsDeleted?: () => void;
+  eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
   /** Marketplace install rows of the user, with their listings' install counts. */
   deleteUserInstalls?: (userId: string) => Promise<unknown>;
 }

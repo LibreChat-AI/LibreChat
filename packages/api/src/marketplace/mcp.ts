@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'util';
 import { logger } from '@librechat/data-schemas';
 import {
   Constants,
+  MCP_TOOLS_CEILING,
   ResourceType,
   PrincipalType,
   AccessRoleIds,
@@ -627,6 +628,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
     ((held: () => boolean, limits: Limits) => Promise<boolean>) & {
       capabilities: string[];
       unreviewed: string[];
+      approvedTools: string[];
     }
   > {
     const [listing, version] = await Promise.all([
@@ -698,7 +700,9 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
      * advertising since.
      */
     const recorded = version.approvedTools;
-    const approvedTools = Array.isArray(recorded) ? recorded : toolNames(parsed);
+    const approvedTools = Array.isArray(recorded)
+      ? recorded
+      : toolNames(parsed).slice(0, MCP_TOOLS_CEILING);
     const pinned = pinTools(parsed, approvedTools);
     const commit = async (held: () => boolean, limits: Limits) => {
       /**
@@ -717,11 +721,10 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       if (!held()) {
         throw lockLost();
       }
-      /**
-       * Recorded before the server moves, so a repair after a failed write pins the same tools
-       * and finds the capabilities this approval decided on already listed.
-       */
-      await deps.db.setListingVersionTools(versionId, toolNames(pinned));
+      /** Legacy approvals may lack a snapshot. Never replace the tools saved by approval. */
+      if (recorded == null) {
+        await deps.db.setListingVersionTools(versionId, approvedTools);
+      }
       if (revealed.length > 0) {
         await deps.db.addListingVersionCapabilities(versionId, revealed);
       }
@@ -796,7 +799,7 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
       const after = await deps.db.getListing(listingId, { primary: true });
       return (after?.latestVersion ?? 0) > (after?.materializedVersion ?? 0);
     };
-    return Object.assign(commit, { capabilities: revealed, unreviewed });
+    return Object.assign(commit, { capabilities: revealed, unreviewed, approvedTools });
   }
 
   const api: ListingMCP = {
@@ -833,7 +836,11 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
             throw error;
           }
         },
-        { capabilities: commit.capabilities, unreviewed: commit.unreviewed },
+        {
+          capabilities: commit.capabilities,
+          unreviewed: commit.unreviewed,
+          approvedTools: commit.approvedTools,
+        },
       );
     },
 

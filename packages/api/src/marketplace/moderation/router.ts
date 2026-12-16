@@ -444,6 +444,7 @@ export function createMarketplaceModerationRouter(deps: MarketplaceModerationDep
         },
         async () => {
           const result = await deps.db.approveListingVersion({
+            approvedTools: prepared.commit?.approvedTools,
             listingId: pending.value.listingId,
             versionId: pending.value.versionId,
             reviewerId,

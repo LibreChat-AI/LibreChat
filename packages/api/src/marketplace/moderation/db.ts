@@ -118,6 +118,7 @@ export interface ModerationDb {
   /** Adds capability strings to a version, keeping the ones it has. */
   addListingVersionCapabilities: (versionId: string, capabilities: string[]) => Promise<void>;
   approveListingVersion: (params: {
+    approvedTools?: string[];
     listingId: string;
     versionId: string;
     reviewerId: string;

@@ -102,7 +102,10 @@ describe('createPermissionUpdateHook', () => {
 
   it('lowers tenant visibility before the write that revokes the PUBLIC grant', async () => {
     const order: string[] = [];
-    const lowerListingVisibility = jest.fn(async () => void order.push('lower'));
+    const lowerListingVisibility = jest.fn(async () => {
+      order.push('lower');
+      return 'revocation';
+    });
     const step = createPermissionUpdateHook({
       syncListingVisibility: jest.fn(),
       lowerListingVisibility,
@@ -148,17 +151,35 @@ describe('createPermissionUpdateHook', () => {
   });
 
   it('re-syncs visibility when the write fails after it was lowered', async () => {
-    const syncListingVisibility = jest.fn().mockResolvedValue('tenant');
+    let visibility = 'tenant';
     const step = createPermissionUpdateHook({
-      syncListingVisibility,
-      lowerListingVisibility: jest.fn(),
+      lowerListingVisibility: async () => {
+        visibility = 'shared';
+        return 'revocation';
+      },
+      syncListingVisibility: async (_id, _attempts, fence) => {
+        if (fence === 'revocation') {
+          visibility = 'tenant';
+        }
+      },
     })(ResourceType.LISTING, 'l-1');
     await expect(
       step.run(async () => {
+        await step.before(async () => undefined)({
+          aclChanges: [
+            {
+              action: 'removed',
+              principal: { type: PrincipalType.PUBLIC },
+              previous: null,
+              written: null,
+            },
+          ],
+          insightsChanges: [],
+        });
         throw new Error('acl write failed');
       }),
     ).rejects.toThrow('acl write failed');
-    expect(syncListingVisibility).toHaveBeenCalledTimes(1);
+    expect(visibility).toBe('tenant');
   });
 
   it('leaves other resource types untouched', async () => {

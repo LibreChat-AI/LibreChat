@@ -108,6 +108,7 @@ export interface PublishMethods {
     contentDigest: string;
   }) => Promise<boolean>;
   approveListingVersion: (params: {
+    approvedTools?: string[];
     listingId: string;
     versionId: string;
     baseline?: string | null;
@@ -445,6 +446,7 @@ export function createPublishService(deps: PublishDeps): PublishService {
         break;
       }
       const result = await db.approveListingVersion({
+        approvedTools: gate.commit?.approvedTools,
         listingId,
         versionId: version._id.toString(),
         baseline: id,

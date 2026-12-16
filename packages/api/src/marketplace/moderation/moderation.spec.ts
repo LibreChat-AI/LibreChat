@@ -457,6 +457,25 @@ describe('MCP approval', () => {
     await request(app()).post(`/api/marketplace/versions/${versionId}/approve`).expect(200);
   });
 
+  it('keeps the inspected tools when activation stops before it can acquire the lock', async () => {
+    const { mcp } = listingMCP();
+    beforeApprove = async (version) => {
+      const prepared = await mcp.materialize(version);
+      return Object.assign(async () => {
+        throw new Error('interrupted');
+      }, prepared);
+    };
+    const { listingId, versionId } = await pendingListing(AUTHOR, undefined, 'mcpServer');
+    const res = await request(app())
+      .post(`/api/marketplace/versions/${versionId}/approve`)
+      .expect(200);
+    expect(res.body.activation).toBe('pending');
+    const version = await tenantStorage.run({ tenantId: TENANT }, () =>
+      mongoose.models.ListingVersion.findOne({ _id: versionId, listingId }),
+    );
+    expect(version?.approvedTools).toEqual(['search']);
+  });
+
   it('approves when the server update fails and activates it from the queued job', async () => {
     const { mcp, failNextCommit } = listingMCP();
     beforeApprove = mcp.materialize;

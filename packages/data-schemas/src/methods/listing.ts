@@ -170,8 +170,12 @@ export interface ReadOptions {
 
 export interface ListingMethods {
   getListingById: (id: Id) => Promise<ListingShareView | null>;
-  syncListingVisibility: (id: Id, attempts?: number) => Promise<ListingVisibility | null>;
-  lowerListingVisibility: (id: Id) => Promise<void>;
+  syncListingVisibility: (
+    id: Id,
+    attempts?: number,
+    fence?: string,
+  ) => Promise<ListingVisibility | null>;
+  lowerListingVisibility: (id: Id) => Promise<string | undefined>;
   getListing: (id: Id, options?: ReadOptions) => Promise<ListingRow | null>;
   getListingBySource: (source: { type: ResourceType; id: Id }) => Promise<ListingRow | null>;
   createListing: (input: CreateListingInput) => Promise<CreateListingResult>;
@@ -195,6 +199,7 @@ export interface ListingMethods {
     contentDigest: string;
   }) => Promise<boolean>;
   approveListingVersion: (params: {
+    approvedTools?: string[];
     listingId: Id;
     versionId: Id;
     reviewerId?: Id | null;
@@ -269,6 +274,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
   async function syncListingVisibility(
     id: string | Types.ObjectId,
     attempts: number = VISIBILITY_SYNC_ATTEMPTS,
+    fence?: string,
   ): Promise<ListingVisibility | null> {
     if (!Types.ObjectId.isValid(id)) {
       return null;
@@ -279,9 +285,13 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     for (let attempt = 0; attempt < Math.max(1, attempts); attempt++) {
       /** Both reads come from the primary: a lagging secondary would hand back the rows a just
        *  committed grant change replaced, under a revision that has not moved yet. */
-      const current = await Listing.findById(listingId, { visibilityRev: 1, visibilityFencedAt: 1 })
+      const current = await Listing.findById(listingId, {
+        visibilityRev: 1,
+        visibilityFencedAt: 1,
+        visibilityFenceId: 1,
+      })
         .read('primary')
-        .lean<{ visibilityRev?: number; visibilityFencedAt?: Date }>();
+        .lean<{ visibilityRev?: number; visibilityFencedAt?: Date; visibilityFenceId?: string }>();
       if (!current) {
         return null;
       }
@@ -299,11 +309,12 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
       const derived = deriveListingVisibility(rows);
       /**
        * A revocation under way holds the listing below `tenant`: rows read before its PUBLIC grant
-       * goes must not reopen it. Rows without the grant lift the fence; that is the revocation's
-       * own recompute once the grant is gone.
+       * goes must not reopen it. Its own settlement can restore a grant that survived a failed
+       * write, but an older writer must never lift a newer fence.
        */
       const fenced =
         current.visibilityFencedAt != null &&
+        (fence == null || fence !== current.visibilityFenceId) &&
         Date.now() - current.visibilityFencedAt.getTime() < VISIBILITY_FENCE_MS;
       const visibility = derived === 'tenant' && fenced ? 'shared' : derived;
       const revFilter = rev === 0 ? { $in: [0, null] } : rev;
@@ -311,7 +322,9 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         { _id: listingId, visibilityRev: revFilter },
         {
           $set: { visibility, visibilityRev: rev + 1 },
-          ...(derived !== 'tenant' && { $unset: { visibilityFencedAt: 1 } }),
+          ...((!fenced || derived !== 'tenant') && {
+            $unset: { visibilityFencedAt: 1, visibilityFenceId: 1 },
+          }),
         },
       );
       if (result.matchedCount > 0) {
@@ -326,20 +339,28 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
    * so an interruption before the recompute can only leave it too narrow, never too open. The
    * revision moves too, so a recompute that read the old rows retries on fresh ones.
    */
-  async function lowerListingVisibility(id: string | Types.ObjectId): Promise<void> {
+  async function lowerListingVisibility(id: string | Types.ObjectId): Promise<string | undefined> {
     if (!Types.ObjectId.isValid(id)) {
       return;
     }
     const Listing = mongoose.models.Listing as Model<IListing>;
+    const fence = new Types.ObjectId().toString();
     /** The fence is set whatever the visibility now, so a recompute already in flight cannot widen it. */
     await Listing.updateOne(
       { _id: new Types.ObjectId(id.toString()) },
-      { $set: { visibilityFencedAt: new Date() }, $inc: { visibilityRev: 1 } },
+      [
+        {
+          $set: {
+            visibilityFencedAt: new Date(),
+            visibilityFenceId: fence,
+            visibilityRev: { $add: [{ $ifNull: ['$visibilityRev', 0] }, 1] },
+            visibility: { $cond: [{ $eq: ['$visibility', 'tenant'] }, 'shared', '$visibility'] },
+          },
+        },
+      ],
+      { updatePipeline: true },
     );
-    await Listing.updateOne(
-      { _id: new Types.ObjectId(id.toString()), visibility: 'tenant' },
-      { $set: { visibility: 'shared' } },
-    );
+    return fence;
   }
 
   async function getListing(id: Id, options?: ReadOptions): Promise<ListingRow | null> {
@@ -449,7 +470,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
   async function setListingVersionTools(versionId: Id, tools: string[]): Promise<void> {
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
     await ListingVersion.updateOne(
-      { _id: versionId, kind: 'mcpServer', 'review.state': 'approved' },
+      { _id: versionId, kind: 'mcpServer', 'review.state': 'approved', approvedTools: null },
       { $set: { approvedTools: tools.slice(0, MCP_TOOLS_CEILING) } },
     );
   }
@@ -560,6 +581,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
   }
 
   async function approveListingVersion(params: {
+    approvedTools?: string[];
     listingId: Id;
     versionId: Id;
     reviewerId?: Id | null;
@@ -597,6 +619,9 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
           'review.at': now,
           'review.selfApproved': params.selfApproved === true,
           'review.landing': true,
+          ...(params.approvedTools && {
+            approvedTools: params.approvedTools.slice(0, MCP_TOOLS_CEILING),
+          }),
           ...(params.reviewerId ? { 'review.reviewerId': params.reviewerId } : {}),
           ...(params.notes ? { 'review.notes': params.notes } : {}),
         },

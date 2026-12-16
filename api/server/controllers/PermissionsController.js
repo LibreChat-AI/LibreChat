@@ -139,7 +139,8 @@ const updateResourcePermissions = async (req, res) => {
       resourceType,
       resourceId,
       listing: {
-        syncListingVisibility: (id, attempts) => db.syncListingVisibility(id, attempts),
+        syncListingVisibility: (id, attempts, fence) =>
+          db.syncListingVisibility(id, attempts, fence),
         lowerListingVisibility: (id) => db.lowerListingVisibility(id),
       },
       audit: {

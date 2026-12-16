@@ -133,6 +133,19 @@ describe('syncListingVisibility', () => {
     });
   });
 
+  it('restores a surviving public grant only when its own revocation settles', async () => {
+    await inTenant('t1', async () => {
+      const id = await createListing('rollback');
+      await grant(id, PrincipalType.PUBLIC);
+      await listings.syncListingVisibility(id);
+      const older = await listings.lowerListingVisibility(id);
+      const current = await listings.lowerListingVisibility(id);
+      expect(await listings.syncListingVisibility(id, undefined, older)).toBe('shared');
+      expect(await listings.syncListingVisibility(id, undefined, current)).toBe('tenant');
+      expect(await listings.syncListingVisibility(id)).toBe('tenant');
+    });
+  });
+
   it('keeps a listing below tenant while a revocation is under way, even if it stops part way', async () => {
     await inTenant('t1', async () => {
       const id = await createListing('fenced');

@@ -821,7 +821,11 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
      * keys are reconciled with the version on every update, so an interrupted one is repaired.
      */
     async update(context) {
-      const copy = await deps.getAgent({ _id: context.targetId });
+      const copy = await deps.getAgent(
+        { _id: context.targetId },
+        { versions: 0 },
+        { primary: true },
+      );
       if (!copy) {
         return { ok: false, code: ListingErrorCodes.NOT_FOUND };
       }

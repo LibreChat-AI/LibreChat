@@ -2486,7 +2486,16 @@ describe('marketplace agent install', () => {
       { latestVersionId: version._id, latestVersion: 2 },
     );
 
-    const updated = await post(`/listings/${id}/install/update`);
+    /** Simulate a secondary that has not received the installed copy yet. */
+    const read = methods.getAgent;
+    const lag = jest
+      .spyOn(methods, 'getAgent')
+      .mockImplementation((filter, projection, options) =>
+        options?.primary ? read(filter, projection, options) : Promise.resolve(null),
+      );
+    const updated = await Promise.resolve(post(`/listings/${id}/install/update`)).finally(() =>
+      lag.mockRestore(),
+    );
     const again = await post(`/listings/${id}/install/update`);
 
     expect(updated.status).toBe(200);
