@@ -22,6 +22,9 @@ import { loadReaderBundle } from './reader';
  * How long an answer about access and the list of files are used again. A removed grant works for
  * that long at most, and a page with many files costs one lookup. Nothing breaks when another
  * replica does not have it.
+ *
+ * Not settings: that removed access ends soon is a promise to whoever shares an artifact, and a
+ * longer time would break it. When the number of entries is reached, the oldest is looked up again.
  */
 const RECENT = { maxAge: 30_000, maxCount: 500 };
 
