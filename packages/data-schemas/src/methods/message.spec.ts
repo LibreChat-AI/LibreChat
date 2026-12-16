@@ -3865,14 +3865,24 @@ describe('Message Operations', () => {
     it('keeps _id-only message reads pure inclusion when playground history witnessing is wired', async () => {
       const conversationId = uuidv4();
       const userId = 'docdb-proj-user';
-      const created = await Message.create({
+      const first = await Message.create({
         messageId: 'docdb-msg-1',
         conversationId,
         user: userId,
         isCreatedByUser: true,
         sender: 'User',
         text: 'full body that must not be over-fetched',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
         playgroundEdge: 'pending-op',
+      });
+      const second = await Message.create({
+        messageId: 'docdb-msg-2',
+        conversationId,
+        user: userId,
+        isCreatedByUser: false,
+        sender: 'Agent',
+        text: 'second page body',
+        createdAt: new Date('2026-01-01T00:01:00.000Z'),
       });
       const wired = createMethods(mongoose);
       const projections: Array<Record<string, number> | undefined> = [];
@@ -3885,24 +3895,33 @@ describe('Message Operations', () => {
         });
       try {
         const listed = await wired.getMessages({ conversationId, user: userId }, '_id');
-        const paged = await wired.getMessagesByCursor(
+        const page1 = await wired.getMessagesByCursor(
           { conversationId, user: userId },
-          { select: '_id' },
+          { select: '_id', limit: 1 },
+        );
+        const page2 = await wired.getMessagesByCursor(
+          { conversationId, user: userId },
+          { select: '_id', limit: 1, cursor: page1.nextCursor },
         );
         const saved = await wired.saveConvo(
           { userId },
           { conversationId, endpoint: EModelEndpoint.agents, title: 'DocDB test' },
         );
 
-        expect(listed).toEqual([{ _id: created._id }]);
-        expect(paged.messages).toEqual([{ _id: created._id }]);
-        expect(saved).toMatchObject({ messages: [created._id] });
+        expect(listed).toEqual([{ _id: first._id }, { _id: second._id }]);
+        expect(page1.messages).toEqual([{ _id: second._id }]);
+        expect(page1.nextCursor).toBeTruthy();
+        expect(page2.messages).toEqual([{ _id: first._id }]);
+        expect(page2.nextCursor).toBeNull();
+        expect(saved).toMatchObject({ messages: [first._id, second._id] });
       } finally {
         findSpy.mockRestore();
       }
-      expect(projections.length).toBeGreaterThanOrEqual(3);
+      expect(projections.length).toBeGreaterThanOrEqual(4);
       for (const projection of projections) {
-        expect(projection).toEqual({
+        expect(projection).toBeDefined();
+        expect(Object.values(projection!)).not.toContain(0);
+        expect(projection).toMatchObject({
           _id: 1,
           playgroundEdge: 1,
           playgroundTurn: 1,

@@ -5287,16 +5287,31 @@ export function createMessageMethods(
       queryFilter.$and = [...(queryFilter.$and ?? []), after];
     }
     const query = Message.find(queryFilter);
-    /** The cursor needs `_id`, so an `-_id` projection is applied after it is read. */
+    /** The cursor needs `_id` and `sortField`, so exclusions of either are applied after it is read. */
     const history = select === CLIENT_MESSAGE_SELECT;
     const tokens = select
       ? select.split(/\s+/).filter((token) => token && !(history && token === '-summary'))
       : [];
     const omitId = tokens.includes('-_id');
-    if (tokens.length > 0) {
-      query.select(
-        markerProjection(tokens.filter((token) => token !== '-_id').join(' '), witness)!,
-      );
+    const selected = tokens.filter((token) => token !== '-_id');
+    const isInclusion = selected.some((token) => !token.startsWith('+') && !token.startsWith('-'));
+    let omitSortField = false;
+    if (sortField !== '_id') {
+      if (isInclusion) {
+        if (!selected.includes(sortField) && !selected.includes(`+${sortField}`)) {
+          selected.push(sortField);
+          omitSortField = true;
+        }
+      } else if (selected.includes(`-${sortField}`)) {
+        omitSortField = true;
+      }
+    }
+    const effective =
+      omitSortField && !isInclusion
+        ? selected.filter((token) => token !== `-${sortField}`)
+        : selected;
+    if (effective.length > 0) {
+      query.select(markerProjection(effective.join(' '), witness)!);
     } else if (witness) {
       query.select(markerProjection(undefined, witness)!);
     }
@@ -5338,9 +5353,14 @@ export function createMessageMethods(
       const last = messages[messages.length - 1];
       nextCursor = formatMessageCursor(last[sortField as keyof IMessage], last._id);
     }
-    if (omitId) {
+    if (omitId || omitSortField) {
       for (const message of messages) {
-        delete (message as { _id?: unknown })._id;
+        if (omitId) {
+          delete (message as { _id?: unknown })._id;
+        }
+        if (omitSortField) {
+          delete (message as unknown as Record<string, unknown>)[sortField];
+        }
       }
     }
     return {
