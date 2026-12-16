@@ -76,6 +76,26 @@ function readPersistedDecision(
   return validateDecision(mode, conversation.codeWorkspaces);
 }
 
+/** Why a request's own workspace choice is malformed, before anything is looked up for it. */
+export function describeInvalidCodeDecision(request: {
+  code_environment_mode?: unknown;
+  code_workspaces?: unknown;
+}): string | undefined {
+  if (
+    request.code_environment_mode !== undefined &&
+    !isCodeEnvironmentMode(request.code_environment_mode)
+  ) {
+    return 'code_environment_mode is invalid';
+  }
+  if (
+    request.code_workspaces !== undefined &&
+    !isCodeWorkspaceSelections(request.code_workspaces)
+  ) {
+    return 'code_workspaces must contain unique environment/workspace selections';
+  }
+  return undefined;
+}
+
 /** Resolves one immutable conversation choice before attached tools are registered. */
 export function resolveConversationCodeEnvironmentDecision({
   conversationId,

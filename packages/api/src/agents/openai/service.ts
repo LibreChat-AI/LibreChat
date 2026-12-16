@@ -80,6 +80,7 @@ import { contentFilterBlockResponse, isContentFilterError } from '~/middleware/c
 import { contentFilterUninspectableResponse } from '~/protection/files';
 import { requiresAssistantProtection } from '../../protection/assistant';
 import { resolveToolRoleGrants } from '../../tools/rolePermissions';
+import { describeInvalidCodeDecision } from '~/code/decision';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { getUserFacingProviderError } from '../errors';
 import { collectReachableAgents } from '../traversal';
@@ -601,7 +602,10 @@ export function isChatCompletionValidationFailure(
 /**
  * Validate the chat completion request
  */
-export function validateRequest(body: unknown): ChatCompletionValidationResult {
+export function validateRequest(
+  body: unknown,
+  { admitsWorkspaceDecisions = false }: { admitsWorkspaceDecisions?: boolean } = {},
+): ChatCompletionValidationResult {
   if (!body || typeof body !== 'object') {
     return { valid: false, error: 'Request body is required' };
   }
@@ -663,13 +667,19 @@ export function validateRequest(body: unknown): ChatCompletionValidationResult {
   if (request.conversation_id !== undefined && typeof request.conversation_id !== 'string') {
     return { valid: false, error: 'conversation_id must be a string' };
   }
-  if (request.code_environment_mode !== undefined || request.code_workspaces !== undefined) {
+  // The mounted route enforces the owner's persisted decision. Standalone callers lack that admission.
+  if (
+    !admitsWorkspaceDecisions &&
+    (request.code_environment_mode !== undefined || request.code_workspaces !== undefined)
+  ) {
     return {
       valid: false,
       error:
         'code_environment_mode and code_workspaces are not supported by this service because it cannot enforce a persisted conversation decision',
     };
   }
+  const decisionError = describeInvalidCodeDecision(request);
+  if (decisionError) return { valid: false, error: decisionError };
 
   if (request.parent_message_id !== undefined && typeof request.parent_message_id !== 'string') {
     return { valid: false, error: 'parent_message_id must be a string' };

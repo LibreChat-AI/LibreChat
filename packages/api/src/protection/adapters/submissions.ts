@@ -1,4 +1,5 @@
 import { isProxy } from 'node:util/types';
+import type { GraphEdge } from 'librechat-data-provider';
 import type { ContentFieldMap, ContentSource, JsonPointer, TextContentFragment } from '../types';
 import type { ContentTraversalScope, VisitNestedStringsBudget } from './nested';
 import {
@@ -19,7 +20,8 @@ import { getCanonicalFileInspectionCoverage } from '../files';
 
 interface AgentEdgeInput {
   readonly description?: string;
-  readonly prompt?: string;
+  /** Only a saved prompt is text to check; one built in code is a function. */
+  readonly prompt?: GraphEdge['prompt'];
   readonly promptKey?: string;
 }
 

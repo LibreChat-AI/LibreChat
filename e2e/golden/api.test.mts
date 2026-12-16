@@ -94,6 +94,25 @@ for (const entry of ENTRIES) {
     return { answer: await remote.run(entry, ask(route, agent, 'Delegate')) };
   });
 
+  golden(harness, name('subagent-mcp-sign-in'), async (run) => {
+    const child = await run.agent('child', {
+      model: 'child',
+      description: 'Looks things up',
+      tools: ['echo_mcp_plain', 'sys__all__sys_mcp_locked'],
+    });
+    const agent = await run.agent('main', {
+      subagents: { enabled: true, allowSelf: false, agent_ids: [child] },
+    });
+    /* The child loads once it is chosen, so its missing server is found in the middle of the run. */
+    run.script(
+      'main',
+      { tools: [{ name: 'subagent', args: { description: 'Look', subagent_type: child } }] },
+      { text: ['Done'] },
+    );
+    run.script('child', { text: ['One server is missing'] });
+    return { answer: await remote.run(entry, ask(route, agent, 'Delegate')) };
+  });
+
   golden(harness, name('subagent-graph'), async (run) => {
     const child = await run.agent('child', { model: 'child', description: 'Looks things up' });
     const team = {
