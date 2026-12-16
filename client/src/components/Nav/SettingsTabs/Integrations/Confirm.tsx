@@ -48,7 +48,7 @@ export default function Confirm({
         onOpenChange(next);
       }}
     >
-      <AlertDialogContent className="w-11/12 max-w-md">
+      <AlertDialogContent centered className="w-11/12 max-w-md">
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
           {(children != null || connection != null) && (

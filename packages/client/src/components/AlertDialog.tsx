@@ -46,13 +46,18 @@ const AlertDialogOverlay = React.forwardRef<
 });
 AlertDialogOverlay.displayName = AlertDialogPrimitive.Overlay.displayName;
 
+interface AlertDialogContentProps
+  extends React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Content> {
+  /** Keep nested confirmations centered over their parent on small screens. */
+  centered?: boolean;
+}
+
 const AlertDialogContent: React.ForwardRefExoticComponent<
-  Omit<AlertDialogPrimitive.AlertDialogContentProps & React.RefAttributes<HTMLDivElement>, 'ref'> &
-    React.RefAttributes<HTMLDivElement>
+  AlertDialogContentProps & React.RefAttributes<HTMLDivElement>
 > = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Content>
->(({ className = '', style, children, onEscapeKeyDown: propsOnEscapeKeyDown, ...props }, ref) => {
+  AlertDialogContentProps
+>(({ className = '', style, children, centered, onEscapeKeyDown, ...props }, ref) => {
   const dialogDepth = useDialogDepth();
   const zIndex = dialogDepth > 0 ? 200 + (dialogDepth - 1) * 60 : 50;
   const overlayRef = React.useRef<HTMLDivElement | null>(null);
@@ -62,7 +67,7 @@ const AlertDialogContent: React.ForwardRefExoticComponent<
   const escapeFallbackRef = React.useRef<HTMLButtonElement>(null);
   const { contentRef, composedRef, handleEscapeKeyDown } = useDialogEscape({
     ref,
-    onEscapeKeyDown: propsOnEscapeKeyDown,
+    onEscapeKeyDown,
     onClose: () => escapeFallbackRef.current?.click(),
   });
   useExitOnUnmount(overlayRef, contentRef);
@@ -79,6 +84,7 @@ const AlertDialogContent: React.ForwardRefExoticComponent<
            *  standalone `translate` so enter/exit `transform` keyframes compose without
            *  replacing the mobile bottom-sheet or desktop centered placement. */
           'bg-surface-dialog high-contrast:border high-contrast:border-solid high-contrast:border-border-medium motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=closed]:zoom-out-95 motion-safe:data-[state=open]:zoom-in-95 motion-safe:data-[state=closed]:slide-out-to-bottom-[2%] motion-safe:data-[state=open]:slide-in-from-bottom-[2%] motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed bottom-0 left-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] gap-4 rounded-t-2xl p-6 data-[state=closed]:pointer-events-none! motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none max-sm:pb-[calc(--spacing(6)+env(safe-area-inset-bottom,0px))] sm:top-[50%] sm:bottom-auto sm:translate-y-[-50%] sm:rounded-lg md:w-full',
+          centered && 'top-1/2 bottom-auto -translate-y-1/2 rounded-lg',
           className,
         )}
         style={{ ...style, zIndex }}

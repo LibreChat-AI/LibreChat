@@ -10,7 +10,6 @@ export type SettingsTab =
   | SettingsTabValues.CHAT
   | SettingsTabValues.SPEECH
   | SettingsTabValues.INTEGRATIONS
-  | SettingsTabValues.LANGFUSE
   | SettingsTabValues.DATA
   | SettingsTabValues.MEMORIES
   | SettingsTabValues.ACCOUNT
@@ -35,11 +34,9 @@ export type SectionId =
   | 'codeExecution'
   | 'data'
   | 'apiKeys'
-  | 'langfuse'
   | 'danger'
   | 'profile'
   | 'security'
-  | 'connections'
   | 'billing'
   | 'about';
 
@@ -85,7 +82,7 @@ export interface SettingEntry {
   tab: SettingsTab;
   section: SectionId;
   labelKey: TranslationKeys;
-  keywords?: string[];
+  keywords?: string[] | ((ctx: SettingsContextValue) => string[]);
   Component: ComponentType;
   show?: (ctx: SettingsContextValue) => boolean;
 }
@@ -104,17 +101,6 @@ export interface TabMeta {
   icon: ReactNode;
   sections: SectionMeta[];
   show?: (ctx: SettingsContextValue) => boolean;
-}
-
-function createLangfuseIcon(className: string): ReactNode {
-  return createElement('span', {
-    className: `${className} inline-block shrink-0 bg-current`,
-    'aria-hidden': true,
-    style: {
-      WebkitMask: 'url(/assets/langfuse-icon-monochrome.svg) center / contain no-repeat',
-      mask: 'url(/assets/langfuse-icon-monochrome.svg) center / contain no-repeat',
-    },
-  });
 }
 
 export const TABS: TabMeta[] = [
@@ -158,19 +144,6 @@ export const TABS: TabMeta[] = [
     sections: [{ id: 'integrations', labelKey: 'com_ui_integrations', bare: true }],
   },
   {
-    id: SettingsTabValues.LANGFUSE,
-    labelKey: 'com_ui_settings_tab_langfuse',
-    icon: createLangfuseIcon('h-4 w-4'),
-    sections: [
-      {
-        id: 'langfuse',
-        labelKey: 'com_ui_settings_section_langfuse',
-        icon: createLangfuseIcon('h-3.5 w-3.5'),
-      },
-    ],
-    show: (ctx) => ctx.langfuseConnectionAccess || ctx.langfusePromptSyncAccess === true,
-  },
-  {
     id: SettingsTabValues.DATA,
     labelKey: 'com_ui_settings_tab_data',
     icon: createElement(Database, { className: 'icon-sm', 'aria-hidden': true }),
@@ -198,7 +171,6 @@ export const TABS: TabMeta[] = [
     sections: [
       { id: 'profile', labelKey: 'com_ui_settings_section_profile' },
       { id: 'security', labelKey: 'com_ui_settings_section_security' },
-      { id: 'connections', labelKey: 'com_ui_settings_section_connections' },
       { id: 'billing', labelKey: 'com_ui_settings_section_billing' },
       { id: 'danger', labelKey: 'com_ui_settings_section_danger_zone' },
     ],
