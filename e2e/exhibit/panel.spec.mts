@@ -17,6 +17,8 @@ const page = (body: string): Fixture => ({
 let server: ExhibitServer;
 
 test.beforeAll(async () => {
+  /** Builds what it serves, which takes longer than a test. */
+  test.setTimeout(120_000);
   server = await startExhibitServer({
     port: 4284,
     panel: true,

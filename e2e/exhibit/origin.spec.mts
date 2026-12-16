@@ -59,6 +59,8 @@ document.getElementById('out').textContent = JSON.stringify({
 });</script>`;
 
 test.beforeAll(async () => {
+  /** Builds what it serves, which takes longer than a test. */
+  test.setTimeout(120_000);
   listener = await listen();
   const aimed = (text: string): string => text.replaceAll('LISTENER', listener.url);
   hostile['bad.md'] = aimed(hostileDocument);

@@ -387,6 +387,37 @@ describe('when the person comes back to the window', () => {
     expect(screen.getByText('This is version 3. The newest is version 4.')).toBeVisible();
   });
 
+  it('takes the address that was asked for last, also when the one before arrives late', async () => {
+    open(1);
+    await frame(1);
+    const answer = (number: number): TArtifactAddress => ({
+      artifact: artifact(),
+      version: version(number),
+      url: `https://view.example/${number}`,
+      expiresAt: '2026-12-01T11:00:00.000Z',
+    });
+    const first = later<TArtifactAddress>();
+    const second = later<TArtifactAddress>();
+    const begin = Date.now();
+    const choose = async (from: number, to: number, at: number) => {
+      await userEvent.click(screen.getByRole('button', { name: `Version ${from}` }));
+      const item = await screen.findByRole('menuitemradio', { name: new RegExp(`^Version ${to}`) });
+      now.mockReturnValue(begin + at);
+      await userEvent.click(item);
+    };
+    view.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await choose(1, 3, 100);
+    const old = answer(3);
+    newest = 4;
+    await choose(3, 2, 200);
+    now.mockReturnValue(begin + 300);
+    first.resolve(old);
+    await settle();
+    now.mockReturnValue(begin + 400);
+    second.resolve(answer(2));
+    expect(await screen.findByText('This is version 2. The newest is version 4.')).toBeVisible();
+  });
+
   it('stays closed when an address that was asked for before arrives last', async () => {
     open(2);
     await frame(2);

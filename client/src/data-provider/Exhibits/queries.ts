@@ -25,9 +25,9 @@ export const useArtifactAddressQuery = (id: string, version: number) => {
       /** What was asked before this must not arrive after it. */
       void client.cancelQueries(key, { exact: true });
       const address = await dataService.getArtifactAddress(id, version);
-      /** Nor may this replace an answer to what was asked later. */
+      /** Nor may this replace an answer to what was asked later, so it counts from when it was asked. */
       if ((client.getQueryState(key)?.dataUpdatedAt ?? 0) <= askedAt) {
-        client.setQueryData<TArtifact | null>(key, address.artifact);
+        client.setQueryData<TArtifact | null>(key, address.artifact, { updatedAt: askedAt });
       }
       return address;
     },
