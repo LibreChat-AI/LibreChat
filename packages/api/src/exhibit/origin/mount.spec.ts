@@ -29,6 +29,7 @@ import { createArtifactAccess } from '../access';
 import { createArtifactStore } from '../store';
 import { createArtifactMount } from './mount';
 import { createViewTokens } from './token';
+import { credentialsOf } from './viewer';
 import { createViewLinks } from './link';
 
 const HOST = 'artifacts.example.com';
@@ -179,6 +180,7 @@ const get = (
 ): request.Test => {
   const signed = tokens?.sign({
     userId: artifact.author.toString(),
+    credentials: 0,
     artifactId: artifact.artifactId,
     version: 1,
     tenantId: artifact.tenantId,
@@ -224,7 +226,22 @@ describe('createArtifactMount', () => {
     beforeEach(async () => {
       [app, made] = await Promise.all([start(), create('acme')]);
     });
-    afterEach(() => jest.restoreAllMocks());
+    afterEach(() => {
+      jest.restoreAllMocks();
+      delete process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION;
+    });
+
+    it('opens with an address from after the change of a password', async () => {
+      const userId = made.artifact.author.toString();
+      const changed = new Date();
+      await inTenant(async () =>
+        mongoose.models.User.updateOne({ _id: userId }, { credentialsChangedAt: changed }),
+      );
+      expect(await statusFor(app, made)).toBe(404);
+      /** The account of a request can come from a cache, with its dates as text. */
+      const credentials = credentialsOf({ credentialsChangedAt: changed.toISOString() });
+      expect((await get(app, made, 'view', { credentials })).status).toBe(200);
+    });
 
     it('opens for a reader, from the moment of the grant', async () => {
       const reader = await addUser();
@@ -255,6 +272,22 @@ describe('createArtifactMount', () => {
             { _id: userId },
             { agentTriggerDeletionStartedAt: new Date() },
           ),
+      ],
+      [
+        'the password has changed',
+        async (_id) =>
+          mongoose.models.User.updateOne({ _id }, { credentialsChangedAt: new Date(5_000) }),
+      ],
+      [
+        'a second factor was added',
+        async (_id) =>
+          mongoose.models.User.updateOne({ _id }, { twoFactorEnrolledAt: new Date(5_000) }),
+      ],
+      [
+        'a second factor is required',
+        async () => {
+          process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = 'true';
+        },
       ],
       ['the account is gone', async (_id) => mongoose.models.User.deleteOne({ _id })],
       ['the artifact is deleted', () => db.tombstoneArtifact(made.artifact.artifactId)],
@@ -312,7 +345,8 @@ describe('createArtifactMount', () => {
       create('acme'),
     ]);
     const { artifactId, tenantId } = made.artifact;
-    const grant = { userId: made.artifact.author.toString(), artifactId, tenantId, version: 1 };
+    const userId = made.artifact.author.toString();
+    const grant = { userId, credentials: 0, artifactId, tenantId, version: 1 };
     const links = createViewLinks(env);
     const link = new URL(links(grant, config)?.url ?? '');
     const headers = { Host: link.host, 'Sec-Fetch-Dest': 'iframe' };

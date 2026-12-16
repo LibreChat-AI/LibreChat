@@ -5,14 +5,30 @@ import {
   EXHIBITS_CONFIG_KEY,
 } from 'librechat-data-provider';
 import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
+import type { TokenRetirementSignals } from '~/auth/twoFactor';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { CheckArtifactAccess } from '../access';
 import type { ViewGrant } from './token';
+import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { resolveStrictAppConfig } from '~/app/service';
 import { checkAccess } from '~/middleware/access';
 
 /** The deletion mark is left out of a user unless it is asked for. */
-const FIELDS = 'role tenantId idOnTheSource +agentTriggerDeletionStartedAt';
+const FIELDS =
+  'role provider tenantId idOnTheSource twoFactorEnabled twoFactorEnrolledAt credentialsChangedAt +agentTriggerDeletionStartedAt';
+
+/**
+ * When the password or the second factor of a person last changed, or 0. Both end the sessions
+ * from before (`isTokenRetired`), and so the addresses. An address is the same for an hour, so
+ * it carries this and not the time it was made.
+ */
+export const credentialsOf = ({
+  credentialsChangedAt,
+  twoFactorEnrolledAt,
+}: TokenRetirementSignals): number =>
+  Math.max(
+    ...[credentialsChangedAt, twoFactorEnrolledAt].map((at) => new Date(at ?? 0).getTime() || 0),
+  );
 
 export interface ViewerDeps {
   db: Pick<AllMethods, 'getUserById' | 'getRoleByName'>;
@@ -21,7 +37,7 @@ export interface ViewerDeps {
 }
 
 export interface ViewerAccess {
-  /** The person an address was made for, while the account exists in the tenant of the address. */
+  /** The person an address was made for, if a session from that time would still be accepted. */
   load: (grant: ViewGrant) => Promise<IUser | null>;
   /** The same conditions as for `GET /api/artifacts/:id`. A lookup that fails throws. */
   mayRead: (viewer: IUser, id: string) => Promise<boolean>;
@@ -33,9 +49,14 @@ export interface ViewerAccess {
  */
 export function createViewerAccess({ db, check, getAppConfig }: ViewerDeps): ViewerAccess {
   return {
-    async load({ userId, tenantId }) {
+    async load({ userId, credentials, tenantId }) {
       const viewer = await db.getUserById(userId, FIELDS);
-      if (!viewer || viewer.agentTriggerDeletionStartedAt != null) {
+      if (
+        !viewer ||
+        viewer.agentTriggerDeletionStartedAt != null ||
+        credentialsOf(viewer) !== credentials ||
+        isTwoFactorEnrollmentRequired(viewer)
+      ) {
         return null;
       }
       viewer.role ||= SystemRoles.USER;

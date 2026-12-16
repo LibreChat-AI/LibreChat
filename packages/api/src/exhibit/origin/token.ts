@@ -18,6 +18,8 @@ const KEY_LABEL = 'librechat:exhibit:view:v2';
 export interface ViewGrant {
   /** Who the address was made for. Whether that person may still read it is asked again. */
   userId: string;
+  /** What `credentialsOf` said for that person. A new password ends the address. */
+  credentials: number;
   artifactId: string;
   version: number;
   tenantId?: string;
@@ -44,17 +46,25 @@ function parseGrant(payload: Buffer): (ViewGrant & { expires: number }) | undefi
   if (!Array.isArray(value)) {
     return undefined;
   }
-  const [artifactId, version, expires, tenantId, userId]: unknown[] = value;
+  const [artifactId, version, expires, tenantId, userId, credentials]: unknown[] = value;
   if (
     typeof artifactId !== 'string' ||
     typeof version !== 'number' ||
     typeof expires !== 'number' ||
     typeof userId !== 'string' ||
+    typeof credentials !== 'number' ||
     (tenantId !== null && typeof tenantId !== 'string')
   ) {
     return undefined;
   }
-  return { userId, artifactId, version, expires, ...(tenantId !== null && { tenantId }) };
+  return {
+    userId,
+    credentials,
+    artifactId,
+    version,
+    expires,
+    ...(tenantId !== null && { tenantId }),
+  };
 }
 
 /**
@@ -94,10 +104,10 @@ export function createViewTokens(secrets: {
   };
 
   return {
-    sign({ userId, artifactId, version, tenantId }, now = Date.now()) {
+    sign({ userId, credentials, artifactId, version, tenantId }, now = Date.now()) {
       const expires = (Math.ceil(now / HOUR_MS) + 1) * HOUR_MS;
       const payload = Buffer.from(
-        JSON.stringify([artifactId, version, expires, tenantId ?? null, userId]),
+        JSON.stringify([artifactId, version, expires, tenantId ?? null, userId, credentials]),
       );
       const seal = sealOf(signer, payload);
       const cipher = createCipheriv(CIPHER, signer.cipher, seal.subarray(0, IV_BYTES));
@@ -121,8 +131,8 @@ export function createViewTokens(secrets: {
       if (!grant || grant.expires <= now) {
         return undefined;
       }
-      const { userId, artifactId, version, tenantId } = grant;
-      return { userId, artifactId, version, ...(tenantId !== undefined && { tenantId }) };
+      const { expires: _expires, ...rest } = grant;
+      return rest;
     },
   };
 }

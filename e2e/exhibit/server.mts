@@ -88,7 +88,10 @@ export async function startExhibitServer({
   ]);
 
   const sign = (artifactId: string, version: number, at = Date.now()) => {
-    const { token, expiresAt } = tokens.sign({ userId: 'ana', artifactId, version }, at);
+    const { token, expiresAt } = tokens.sign(
+      { userId: 'ana', credentials: 0, artifactId, version },
+      at,
+    );
     const url = `${origin.value.of(artifactId)}/exhibit/${token}/view`;
     return { url, expiresAt: expiresAt.getTime() };
   };

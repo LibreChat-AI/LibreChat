@@ -7,6 +7,7 @@ const key = 'a1'.repeat(32);
 const otherKey = 'b2'.repeat(32);
 const grant: ViewGrant = {
   userId: 'viewer_1',
+  credentials: 1_700_000_000_000,
   artifactId: 'artifact_1',
   version: 3,
   tenantId: 'acme',
@@ -24,7 +25,7 @@ describe('createViewTokens', () => {
   it('gives back what was signed, with and without a tenant', () => {
     const tokens = create(key);
     expect(tokens.verify(tokens.sign(grant).token)).toEqual(grant);
-    const plain = { userId: 'viewer_1', artifactId: 'artifact_1', version: 1 };
+    const plain = { userId: 'viewer_1', credentials: 0, artifactId: 'artifact_1', version: 1 };
     expect(tokens.verify(tokens.sign(plain).token)).toEqual(plain);
   });
 
@@ -60,7 +61,7 @@ describe('createViewTokens', () => {
     const { token } = tokens.sign(grant);
     const [payload, signature] = token.split('.');
     const plain = Buffer.from(
-      JSON.stringify(['artifact_2', 3, Date.now() + HOUR, 'acme', 'viewer_1']),
+      JSON.stringify(['artifact_2', 3, Date.now() + HOUR, 'acme', 'viewer_1', 0]),
     ).toString('base64url');
     expect(tokens.verify(`${plain}.${signature}`)).toBeUndefined();
     /** Encrypted text can be changed in place, here one bit of it at a time. */

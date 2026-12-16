@@ -102,8 +102,8 @@ export function createArtifactMount(
           origin: origin.value,
           scripts: { view, shim },
           loadVersion: (grant) => {
-            const { tenantId, userId, artifactId, version } = grant;
-            const key = JSON.stringify([tenantId, userId, artifactId, version]);
+            const { tenantId, userId, credentials, artifactId, version } = grant;
+            const key = JSON.stringify([tenantId, userId, credentials, artifactId, version]);
             return recent(key, () => within(grant, () => loadVersion(grant)));
           },
           loadContent: (grant, file) => within(grant, () => loadContent(grant, file)),

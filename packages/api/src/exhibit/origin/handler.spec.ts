@@ -13,6 +13,7 @@ const APP_HOST = 'chat.example.com';
 const HOST = 'artifacts.example.com';
 const grant: ViewGrant = {
   userId: 'viewer_1',
+  credentials: 0,
   artifactId: 'artifact_1',
   version: 2,
   tenantId: 'acme',
