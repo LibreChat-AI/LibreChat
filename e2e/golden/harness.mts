@@ -1,0 +1,215 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { after, before, test } from 'node:test';
+import type { Json } from './json.mts';
+import type { Turn } from './provider.mts';
+import { auditUsage, byAttempt, Store } from './store.mts';
+import { MODELS, PROVIDER } from './config.mts';
+import { Normalizer } from './normalize.mts';
+import { Provider } from './provider.mts';
+import { Timeline } from './timeline.mts';
+import { Client } from './client.mts';
+import { Server } from './server.mts';
+import { text } from './json.mts';
+import { Mcp } from './mcp.mts';
+
+const RECORDINGS = path.join(import.meta.dirname, 'recordings');
+const UPDATE = process.env.GOLDEN_UPDATE === 'true';
+
+export type Model = keyof typeof MODELS;
+
+/** One account, its session and its API key, shared by the cases of a file. */
+interface Owner {
+  id: string;
+  token: string;
+  key: string;
+}
+
+/** The server, what it talks to and who calls it; started once per test file. */
+export class Harness {
+  readonly timeline = new Timeline();
+  readonly provider = new Provider(this.timeline);
+  readonly mcp = new Mcp(this.timeline);
+  readonly server: Server;
+  readonly client = new Client(() => this.server.origin, this.timeline);
+  private stored: Store | undefined;
+  private account: Owner | undefined;
+  private urls = { provider: '', mcp: '' };
+
+  constructor({ replicated = false }: { replicated?: boolean } = {}) {
+    this.server = new Server(replicated);
+  }
+
+  get store(): Store {
+    if (!this.stored) throw new Error('The harness has not started');
+    return this.stored;
+  }
+
+  get owner(): Owner {
+    if (!this.account) throw new Error('The harness has not started');
+    return this.account;
+  }
+
+  async start(): Promise<void> {
+    this.urls = { provider: await this.provider.start(), mcp: await this.mcp.start() };
+    await this.server.start(this.urls);
+    this.stored = new Store(this.server.mongo);
+    this.account = await this.register();
+  }
+
+  async stop(): Promise<void> {
+    await this.stored?.stop();
+    await this.server.stop();
+    await Promise.all([this.provider.stop(), this.mcp.stop()]);
+  }
+
+  private async register(): Promise<Owner> {
+    const email = 'golden@example.com';
+    const password = 'golden-password';
+    await this.client.expect('/api/auth/register', {
+      body: { name: 'Golden', username: 'golden', email, password, confirm_password: password },
+    });
+    const session = await this.client.expect('/api/auth/login', { body: { email, password } });
+    const token = text(session, 'token');
+    const key = await this.client.expect('/api/api-keys', { token, body: { name: 'golden' } });
+    return { token, key: text(key, 'key'), id: text(session, 'user', 'id') };
+  }
+
+  /** A normalizer that knows the names every case shares. */
+  normalizer(): Normalizer {
+    const names = new Normalizer();
+    names.name(this.owner.id, 'user');
+    names.literal(this.server.origin, 'server');
+    names.literal(this.urls.provider, 'provider');
+    names.literal(this.urls.mcp, 'mcp');
+    return names;
+  }
+}
+
+/** What a case saw from outside; the harness adds what the provider, MCP and MongoDB saw. */
+export type Seen = Record<string, unknown>;
+
+/** One case while it runs. */
+export class Case {
+  readonly names: Normalizer;
+  private harness: Harness;
+
+  constructor(harness: Harness) {
+    this.harness = harness;
+    this.names = harness.normalizer();
+  }
+
+  /** Queues the provider's answers for one model. */
+  script(model: Model, ...turns: Turn[]): void {
+    this.harness.provider.script(MODELS[model], ...turns);
+  }
+
+  /** Creates an agent through the app's own route and returns its id. */
+  async agent(label: string, options: Json & { model?: Model } = {}): Promise<string> {
+    const { model = 'main', ...rest } = options;
+    const created = await this.harness.client.expect('/api/agents', {
+      token: this.harness.owner.token,
+      body: {
+        name: `Golden ${label}`,
+        provider: PROVIDER,
+        model: MODELS[model],
+        model_parameters: {},
+        ...rest,
+      },
+    });
+    const id = text(created, 'id');
+    this.names.name(id, `agent ${label}`);
+    return id;
+  }
+
+  /** Changes an agent, for what can only refer to an agent that exists. */
+  async change(id: string, fields: Json): Promise<void> {
+    await this.harness.client.expect(`/api/agents/${id}`, {
+      method: 'PATCH',
+      token: this.harness.owner.token,
+      body: fields,
+    });
+  }
+}
+
+interface Options {
+  /** Extra condition for the run to count as over. */
+  done?: () => Promise<boolean>;
+  /** Provider requests come from agents that run side by side, so they are sorted by model. */
+  parallel?: boolean;
+}
+
+/**
+ * Declares one recorded case. `run` drives the entry point and returns what its caller saw. The
+ * harness then waits for the run to settle, audits the spend records, adds what was stored, and
+ * compares the whole with `recordings/<name>.json`.
+ */
+export function golden(
+  harness: Harness,
+  name: string,
+  run: (current: Case) => Promise<Seen>,
+  options: Options = {},
+): void {
+  test(name, { timeout: 120_000 }, async () => {
+    const { provider, mcp, store, timeline } = harness;
+    provider.clear();
+    mcp.clear();
+    const current = new Case(harness);
+    await store.mark();
+    timeline.clear();
+
+    const seen = await run(current);
+    await store.settled(async () => {
+      const runs = await store.fresh('agentkeyruns');
+      if (runs.some((row) => row.state === 'running')) return false;
+      return (await options.done?.()) ?? true;
+    });
+
+    const transactions = await store.fresh('transactions');
+    assert.deepEqual(provider.unscripted, [], 'the provider got a request no turn was written for');
+    assert.deepEqual(provider.left(), [], 'a scripted turn was never asked for');
+    assert.deepEqual(
+      auditUsage(provider.attempts, transactions),
+      [],
+      'each provider attempt that reported usage has exactly one usage record',
+    );
+
+    const attempts = options.parallel
+      ? [...provider.attempts].sort((a, b) => (a.model < b.model ? -1 : 1))
+      : provider.attempts;
+    compare(
+      name,
+      current.names.apply({
+        caller: seen,
+        provider: attempts,
+        mcp: mcp.calls.filter((call) => call.method === 'tools/call'),
+        stored: {
+          conversations: await store.fresh('conversations'),
+          messages: await store.fresh('messages'),
+          usage: byAttempt(transactions),
+          keyRuns: await store.fresh('agentkeyruns'),
+        },
+      }),
+    );
+  });
+}
+
+function compare(name: string, actual: unknown): void {
+  const file = path.join(RECORDINGS, `${name}.json`);
+  if (UPDATE) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${JSON.stringify(actual, null, 2)}\n`);
+    return;
+  }
+  assert.ok(fs.existsSync(file), `No recording for ${name}; run npm run e2e:golden:update`);
+  assert.deepEqual(actual, JSON.parse(fs.readFileSync(file, 'utf8')), `${name} changed`);
+}
+
+/** Starts a harness for the file that calls it, and stops it after the last test. */
+export function setup(options: { replicated?: boolean } = {}): Harness {
+  const harness = new Harness(options);
+  before(() => harness.start(), { timeout: 240_000 });
+  after(() => harness.stop(), { timeout: 60_000 });
+  return harness;
+}

@@ -1,0 +1,212 @@
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { Gate, Timeline } from './timeline.mts';
+import { isRecord, readJson } from './json.mts';
+import { MODELS } from './config.mts';
+
+export interface ToolUse {
+  name: string;
+  args: Record<string, unknown>;
+}
+
+/** What the provider does with one request. */
+export interface Turn {
+  text?: string[];
+  reasoning?: string;
+  tools?: ToolUse[];
+  /** Answer with an HTTP error and no output. */
+  refuse?: { status: number; message: string };
+  /** Drop the connection once the text is sent. */
+  cut?: boolean;
+  /** Send the text, then wait here before ending. */
+  hold?: Gate;
+}
+
+/** One request the provider answered, and what it charged for. */
+export interface Attempt {
+  model: string;
+  stream: boolean;
+  messages: unknown[];
+  tools: string[];
+  outcome: 'answered' | 'refused' | 'cut' | 'abandoned';
+  /** Absent when the provider reported no usage. */
+  usage?: { input: number; output: number };
+}
+
+/**
+ * An OpenAI-compatible provider that answers from a script. Turns are queued per model, so a
+ * parent and its subagent, or two agents running side by side, cannot take each other's answer.
+ * Every attempt reports its own token counts, which lets a usage record be traced to its attempt.
+ */
+export class Provider {
+  attempts: Attempt[] = [];
+  /** Requests for which the case wrote no turn. */
+  unscripted: string[] = [];
+  private turns = new Map<string, Turn[]>();
+  /** Answers given per model, which number the tokens and ids each one carries. */
+  private served = new Map<string, number>();
+  private server: http.Server;
+  private timeline: Timeline;
+
+  constructor(timeline: Timeline) {
+    this.timeline = timeline;
+    this.server = http.createServer((req, res) => {
+      this.answer(req, res).catch((error: unknown) => {
+        res.destroy(error instanceof Error ? error : undefined);
+      });
+    });
+  }
+
+  async start(): Promise<string> {
+    await new Promise<void>((resolve) => this.server.listen(0, '127.0.0.1', resolve));
+    const address = this.server.address();
+    if (address == null || typeof address === 'string') throw new Error('provider has no port');
+    const { port }: AddressInfo = address;
+    return `http://127.0.0.1:${port}/v1`;
+  }
+
+  async stop(): Promise<void> {
+    this.server.closeAllConnections();
+    await new Promise((resolve) => this.server.close(resolve));
+  }
+
+  script(model: string, ...turns: Turn[]): void {
+    this.turns.set(model, [...(this.turns.get(model) ?? []), ...turns]);
+  }
+
+  /** Turns the case wrote that no request took. */
+  left(): string[] {
+    return [...this.turns].flatMap(([model, turns]) => turns.map(() => model));
+  }
+
+  clear(): void {
+    this.attempts = [];
+    this.unscripted = [];
+    this.served.clear();
+    this.turns.clear();
+  }
+
+  private async answer(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    const body = await readJson(req);
+    if (req.method !== 'POST' || !req.url?.endsWith('/chat/completions') || !isRecord(body)) {
+      res.writeHead(404).end();
+      return;
+    }
+    const model = String(body.model);
+    const attempt: Attempt = {
+      model,
+      stream: body.stream === true,
+      messages: Array.isArray(body.messages) ? body.messages : [],
+      tools: toolNames(body.tools),
+      outcome: 'answered',
+    };
+    this.attempts.push(attempt);
+    this.timeline.add('provider', model);
+
+    const turn = this.turns.get(model)?.shift();
+    if (turn == null) {
+      this.unscripted.push(model);
+      refuse(res, 400, `No turn was scripted for ${model}`);
+      attempt.outcome = 'refused';
+      return;
+    }
+    if (turn.refuse) {
+      attempt.outcome = 'refused';
+      refuse(res, turn.refuse.status, turn.refuse.message);
+      return;
+    }
+
+    const count = (this.served.get(model) ?? 0) + 1;
+    this.served.set(model, count);
+    /* Numbered within the model, so agents that run side by side cannot swap numbers. */
+    const serial = (Object.values<string>(MODELS).indexOf(model) + 1) * 100 + count;
+    const id = `chatcmpl-golden-${serial}`;
+    const usage = { input: 1000 + serial, output: serial };
+    const reported = {
+      prompt_tokens: usage.input,
+      completion_tokens: usage.output,
+      total_tokens: usage.input + usage.output,
+    };
+    const calls = (turn.tools ?? []).map((tool, index) => ({
+      index,
+      id: `call_golden_${serial}_${index + 1}`,
+      type: 'function',
+      function: { name: tool.name, arguments: JSON.stringify(tool.args) },
+    }));
+    const finish = calls.length > 0 ? 'tool_calls' : 'stop';
+
+    res.on('close', () => {
+      if (!res.writableFinished && attempt.outcome === 'answered') {
+        attempt.outcome = 'abandoned';
+        attempt.usage = undefined;
+      }
+    });
+
+    if (!attempt.stream) {
+      if (turn.hold) await turn.hold.opened;
+      attempt.usage = usage;
+      const message = {
+        role: 'assistant',
+        content: turn.text?.join('') ?? null,
+        ...(calls.length > 0 && { tool_calls: calls }),
+      };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          id,
+          object: 'chat.completion',
+          created: 1,
+          model,
+          choices: [{ index: 0, message, finish_reason: finish }],
+          usage: reported,
+        }),
+      );
+      return;
+    }
+
+    const write = (choices: unknown[], extra: Record<string, unknown> = {}) =>
+      res.write(
+        `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model, choices, ...extra })}\n\n`,
+      );
+    const delta = (value: Record<string, unknown>, reason: string | null = null) =>
+      write([{ index: 0, delta: value, finish_reason: reason }]);
+
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+    delta({ role: 'assistant', content: '' });
+    if (turn.reasoning) delta({ reasoning_content: turn.reasoning });
+    for (const text of turn.text ?? []) delta({ content: text });
+    if (turn.hold) {
+      this.timeline.add('provider', `${model} held`);
+      await Promise.race([turn.hold.opened, closed(res)]);
+      if (res.destroyed) return;
+    }
+    if (turn.cut) {
+      attempt.outcome = 'cut';
+      /* Let the text reach the caller before the connection goes. */
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      res.destroy();
+      return;
+    }
+    for (const call of calls) delta({ tool_calls: [call] });
+    delta({}, finish);
+    attempt.usage = usage;
+    write([], { usage: reported });
+    res.end('data: [DONE]\n\n');
+  }
+}
+
+function closed(res: http.ServerResponse): Promise<void> {
+  return new Promise((resolve) => res.once('close', () => resolve()));
+}
+
+function refuse(res: http.ServerResponse, status: number, message: string): void {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify({ error: { message, type: 'golden_error', code: 'golden_refused' } }));
+}
+
+function toolNames(tools: unknown): string[] {
+  if (!Array.isArray(tools)) return [];
+  return tools
+    .map((tool) => (isRecord(tool) && isRecord(tool.function) ? String(tool.function.name) : '?'))
+    .sort();
+}
