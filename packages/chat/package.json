@@ -66,6 +66,16 @@
         "types": "./dist/markdown.d.cts",
         "default": "./dist/markdown.cjs"
       }
+    },
+    "./clickhouse": {
+      "import": {
+        "types": "./dist/clickhouse.d.mts",
+        "default": "./dist/clickhouse.mjs"
+      },
+      "require": {
+        "types": "./dist/clickhouse.d.cts",
+        "default": "./dist/clickhouse.cjs"
+      }
     }
   },
   "files": [
@@ -88,8 +98,14 @@
     "test:ci": "jest --ci"
   },
   "peerDependencies": {
+    "@clickhouse/click-ui": "^0.16.0 || ^0.17.0",
     "react": "^18.2.0 || ^19.1.0",
     "react-dom": "^18.2.0 || ^19.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@clickhouse/click-ui": {
+      "optional": true
+    }
   },
   "dependencies": {
     "@ariakit/react": "^0.4.29",
@@ -136,6 +152,7 @@
     "@babel/preset-env": "^7.29.5",
     "@babel/preset-react": "^7.22.15",
     "@babel/preset-typescript": "^7.21.0",
+    "@clickhouse/click-ui": "^0.16.0",
     "@librechat/client": "^0.4.86",
     "@radix-ui/react-dialog": "^1.3.1",
     "@tanstack/react-query": "^4.28.0",
@@ -146,6 +163,7 @@
     "@types/react": "^18.2.11",
     "babel-plugin-replace-ts-export-assignment": "^0.0.2",
     "cross-env": "^7.0.3",
+    "dayjs": "^1.11.19",
     "framer-motion": "^12.40.0",
     "i18next": ">=26.3.4",
     "jest": "^30.2.0",

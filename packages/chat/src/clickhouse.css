@@ -1,0 +1,291 @@
+/**
+ * What the ClickHouse card needs beside Click UI's styles and the package's own. It loads with the
+ * card, after the first ClickHouse tool call is opened.
+ */
+
+/* Click UI colors `<body>` for a page of its own. This card is a guest, so the page keeps what it
+   had, unless it runs Click UI itself and says so on `<html>`. */
+@layer clickui {
+  html:not([data-cui-theme]) body {
+    color: revert-layer;
+    background-color: revert-layer;
+  }
+}
+
+/* High contrast is a need and not a taste, so there the card takes the theme's own roles. */
+.high-contrast .ch-scope {
+  --click-panel-color-background-default: rgb(var(--surface-primary));
+  --click-global-color-background-muted: rgb(var(--surface-primary));
+  --click-global-color-stroke-default: rgb(var(--border-heavy));
+  --click-global-color-text-default: rgb(var(--text-primary));
+  --click-global-color-text-muted: rgb(var(--text-secondary));
+  --click-global-color-text-danger: rgb(var(--text-destructive));
+  --click-separator-color-stroke-default: rgb(var(--border-heavy));
+
+  --click-tabs-basic-color-background-hover: rgb(var(--surface-hover));
+  --click-tabs-basic-color-stroke-active: rgb(var(--text-primary));
+  --click-tabs-basic-color-text-active: rgb(var(--text-primary));
+  --click-tabs-basic-color-text-default: rgb(var(--text-secondary));
+  --click-tabs-basic-color-text-hover: rgb(var(--text-primary));
+
+  --click-button-basic-color-secondary-background-default: rgb(var(--surface-primary));
+  --click-button-basic-color-secondary-stroke-default: rgb(var(--border-heavy));
+  --click-button-basic-color-secondary-text-default: rgb(var(--text-primary));
+  --click-button-group-color-background-active: rgb(var(--text-primary));
+  --click-button-group-color-panel-stroke-default: rgb(var(--border-heavy));
+  --click-button-group-color-text-active: rgb(var(--surface-primary));
+  --click-button-group-color-text-default: rgb(var(--text-primary));
+  --click-button-group-color-text-hover: rgb(var(--text-primary));
+
+  --click-grid-header-cell-color-background-default: rgb(var(--surface-primary));
+  --click-grid-header-cell-color-background-selectIndirect: rgb(var(--surface-active));
+  --click-grid-header-cell-color-stroke-default: rgb(var(--border-heavy));
+  --click-grid-header-cell-color-title-default: rgb(var(--text-primary));
+  --click-grid-header-cell-color-title-selectIndirect: rgb(var(--text-primary));
+  --click-grid-body-cell-color-background-default: rgb(var(--surface-primary));
+  --click-grid-body-cell-color-background-selectIndirect: rgb(var(--surface-active));
+  --click-grid-body-cell-color-stroke-default: rgb(var(--border-heavy));
+  --click-grid-body-cell-color-stroke-selectDirect: rgb(var(--text-primary));
+  --click-grid-body-cell-color-text-default: rgb(var(--text-primary));
+  --click-grid-body-cell-color-text-selectIndirect: rgb(var(--text-primary));
+
+  --click-badge-opaque-color-background-danger: rgb(var(--status-error-subtle));
+  --click-badge-opaque-color-stroke-danger: rgb(var(--status-error-border));
+  --click-badge-opaque-color-text-danger: rgb(var(--status-error));
+  --click-badge-opaque-color-background-info: rgb(var(--status-info-subtle));
+  --click-badge-opaque-color-stroke-info: rgb(var(--status-info-border));
+  --click-badge-opaque-color-text-info: rgb(var(--status-info));
+  --click-badge-opaque-color-background-success: rgb(var(--status-success-subtle));
+  --click-badge-opaque-color-stroke-success: rgb(var(--status-success-border));
+  --click-badge-opaque-color-text-success: rgb(var(--status-success));
+
+  --click-button-basic-color-primary-background-default: rgb(var(--text-primary));
+  --click-button-basic-color-primary-background-hover: rgb(var(--text-primary));
+  --click-button-basic-color-primary-stroke-default: rgb(var(--text-primary));
+  --click-button-basic-color-primary-stroke-hover: rgb(var(--text-primary));
+  --click-button-basic-color-primary-text-default: rgb(var(--surface-primary));
+  --click-button-basic-color-primary-text-hover: rgb(var(--surface-primary));
+  --click-button-basic-color-primary-background-disabled: rgb(var(--surface-disabled));
+  --click-button-basic-color-primary-stroke-disabled: rgb(var(--border-disabled));
+  --click-button-basic-color-primary-text-disabled: rgb(var(--text-disabled));
+  --click-button-basic-color-secondary-background-hover: rgb(var(--surface-hover));
+  --click-button-basic-color-secondary-stroke-hover: rgb(var(--border-heavy));
+  --click-button-basic-color-secondary-text-hover: rgb(var(--text-primary));
+  --click-button-basic-color-secondary-background-disabled: rgb(var(--surface-disabled));
+  --click-button-basic-color-secondary-stroke-disabled: rgb(var(--border-disabled));
+  --click-button-basic-color-secondary-text-disabled: rgb(var(--text-disabled));
+  --click-button-group-color-background-hover: rgb(var(--surface-hover));
+  --click-button-group-color-text-disabled: rgb(var(--text-disabled));
+  --click-button-iconButton-color-primary-background-default: rgb(var(--surface-primary));
+  --click-button-iconButton-color-primary-background-hover: rgb(var(--surface-hover));
+  --click-button-iconButton-color-primary-background-active: rgb(var(--surface-active));
+  --click-button-iconButton-color-primary-stroke-default: rgb(var(--surface-primary));
+  --click-button-iconButton-color-primary-stroke-hover: rgb(var(--border-heavy));
+  --click-button-iconButton-color-primary-stroke-active: rgb(var(--border-heavy));
+  --click-button-iconButton-color-primary-text-default: rgb(var(--text-primary));
+  --click-button-iconButton-color-primary-text-hover: rgb(var(--text-primary));
+  --click-button-iconButton-color-primary-text-active: rgb(var(--text-primary));
+  --click-button-iconButton-color-ghost-background-default: rgb(var(--surface-primary));
+  --click-button-iconButton-color-ghost-background-hover: rgb(var(--surface-hover));
+  --click-button-iconButton-color-ghost-background-active: rgb(var(--surface-active));
+  --click-button-iconButton-color-ghost-stroke-default: rgb(var(--surface-primary));
+  --click-button-iconButton-color-ghost-stroke-hover: rgb(var(--border-heavy));
+  --click-button-iconButton-color-ghost-stroke-active: rgb(var(--border-heavy));
+  --click-button-iconButton-color-ghost-text-default: rgb(var(--text-primary));
+  --click-button-iconButton-color-ghost-text-hover: rgb(var(--text-primary));
+  --click-button-iconButton-color-ghost-text-active: rgb(var(--text-primary));
+  --click-button-iconButton-color-disabled-background-default: rgb(var(--surface-disabled));
+  --click-button-iconButton-color-disabled-text-default: rgb(var(--text-disabled));
+
+  --click-field-color-background-default: rgb(var(--surface-primary));
+  --click-field-color-background-hover: rgb(var(--surface-primary));
+  --click-field-color-background-active: rgb(var(--surface-primary));
+  --click-field-color-background-disabled: rgb(var(--surface-disabled));
+  --click-field-color-stroke-default: rgb(var(--border-control));
+  --click-field-color-stroke-hover: rgb(var(--border-control));
+  --click-field-color-stroke-active: rgb(var(--border-field-focus));
+  --click-field-color-stroke-disabled: rgb(var(--border-disabled));
+  --click-field-color-text-default: rgb(var(--text-primary));
+  --click-field-color-text-hover: rgb(var(--text-primary));
+  --click-field-color-text-active: rgb(var(--text-primary));
+  --click-field-color-text-disabled: rgb(var(--text-disabled));
+  --click-field-color-placeholder-default: rgb(var(--text-secondary));
+  --click-genericMenu-autocomplete-color-searchTerm-default: rgb(var(--text-primary));
+  --click-genericMenu-item-color-default-background-default: rgb(var(--surface-menu));
+  --click-genericMenu-item-color-default-background-hover: rgb(var(--surface-hover));
+  --click-genericMenu-item-color-default-background-active: rgb(var(--surface-active));
+  --click-genericMenu-item-color-default-stroke-default: rgb(var(--border-menu));
+  --click-genericMenu-item-color-default-text-default: rgb(var(--text-primary));
+  --click-genericMenu-item-color-default-text-hover: rgb(var(--text-primary));
+  --click-genericMenu-item-color-default-text-active: rgb(var(--text-primary));
+  --click-genericMenu-item-color-default-text-disabled: rgb(var(--text-disabled));
+  --click-checkbox-color-check-active: rgb(var(--surface-primary));
+  --click-checkbox-color-variations-default-background-default: rgb(var(--surface-primary));
+  --click-checkbox-color-variations-default-background-hover: rgb(var(--surface-hover));
+  --click-checkbox-color-variations-default-background-active: rgb(var(--text-primary));
+  --click-checkbox-color-variations-default-stroke-default: rgb(var(--border-control));
+  --click-checkbox-color-variations-default-stroke-active: rgb(var(--border-control));
+  --click-global-color-outline-default: rgb(var(--ring-primary));
+}
+
+/* The rest is in no layer, so it wins over Click UI's own rules for an element that carries both,
+   wherever the host sorts the layers. The colors are Click UI's surfaces, which have no counterpart
+   among the theme's roles. */
+
+/* Holds the theme for what is inside it. The one for menus sits outside the chat's own element. */
+.ch-scope {
+  display: contents;
+}
+
+.ch-card {
+  background: var(--click-panel-color-background-default);
+}
+
+.ch-muted {
+  background: var(--click-global-color-background-muted);
+}
+
+.ch-label {
+  margin-block-end: 4px;
+  margin-inline-start: 4px;
+}
+
+.ch-heading {
+  width: 100%;
+  text-align: start;
+}
+
+.ch-fade {
+  background: linear-gradient(to bottom, var(--click-panel-color-background-default), transparent);
+}
+
+.ch-fade[data-edge='bottom'] {
+  background: linear-gradient(to top, var(--click-panel-color-background-default), transparent);
+}
+
+/* Click UI's code block in its own colors. The component is not used: it brings a second, older
+   highlighter. Its box has variables; the colors of the tokens are in its script only, hence the
+   values here. The rules are in no layer so that they win over the theme's `.hljs-*`, which
+   LibreChat's app has in none either. */
+.ch-code {
+  border-radius: var(--click-codeblock-radii-all);
+  background: var(--ch-code-background);
+}
+
+.ch-code pre {
+  margin: 0;
+  padding: var(--click-codeblock-space-y) var(--click-codeblock-space-x);
+  color: var(--ch-code-text);
+  font: var(--click-codeblock-typography-text-default);
+}
+
+[data-cui-theme='light'] .ch-code {
+  --ch-code-background: var(--click-codeblock-lightMode-color-background-default);
+  --ch-code-text: var(--click-codeblock-lightMode-color-text-default);
+  --ch-code-comment: #656e77;
+  --ch-code-keyword: #015692;
+  --ch-code-attribute: #803378;
+  --ch-code-name: #b75501;
+  --ch-code-string: #54790d;
+  --ch-code-bullet: #535a60;
+  --ch-code-deletion: #c02d2e;
+  --ch-code-addition: #2f6f44;
+}
+
+[data-cui-theme='dark'] .ch-code {
+  --ch-code-background: var(--click-codeblock-darkMode-color-background-default);
+  --ch-code-text: var(--click-codeblock-darkMode-color-text-default);
+  --ch-code-comment: #999;
+  --ch-code-keyword: #88aece;
+  --ch-code-attribute: #c59bc1;
+  --ch-code-name: #f08d49;
+  --ch-code-string: #b5bd68;
+  --ch-code-bullet: #ccc;
+  --ch-code-deletion: #de7176;
+  --ch-code-addition: #76c490;
+}
+
+.high-contrast .ch-code {
+  --ch-code-background: rgb(var(--surface-code));
+  --ch-code-text: rgb(var(--syntax-text));
+  --ch-code-comment: rgb(var(--syntax-comment));
+  --ch-code-keyword: rgb(var(--syntax-keyword));
+  --ch-code-attribute: rgb(var(--syntax-attr));
+  --ch-code-name: rgb(var(--syntax-builtin));
+  --ch-code-string: rgb(var(--syntax-string));
+  --ch-code-bullet: rgb(var(--syntax-text));
+  --ch-code-deletion: rgb(var(--status-error));
+  --ch-code-addition: rgb(var(--status-success));
+}
+
+.ch-code
+  :is(
+    .hljs-keyword,
+    .hljs-selector-tag,
+    .hljs-meta-keyword,
+    .hljs-doctag,
+    .hljs-section,
+    .hljs-selector-class,
+    .hljs-meta,
+    .hljs-selector-pseudo,
+    .hljs-attr
+  ) {
+  color: var(--ch-code-keyword);
+}
+
+.ch-code
+  :is(
+    .hljs-name,
+    .hljs-type,
+    .hljs-number,
+    .hljs-selector-id,
+    .hljs-quote,
+    .hljs-template-tag,
+    .hljs-built_in,
+    .hljs-title,
+    .hljs-literal
+  ) {
+  color: var(--ch-code-name);
+}
+
+.ch-code
+  :is(
+    .hljs-string,
+    .hljs-regexp,
+    .hljs-symbol,
+    .hljs-variable,
+    .hljs-template-variable,
+    .hljs-link,
+    .hljs-selector-attr,
+    .hljs-meta-string
+  ) {
+  color: var(--ch-code-string);
+}
+
+.ch-code .hljs-comment {
+  color: var(--ch-code-comment);
+}
+
+.ch-code .hljs-attribute {
+  color: var(--ch-code-attribute);
+}
+
+.ch-code :is(.hljs-bullet, .hljs-code) {
+  color: var(--ch-code-bullet);
+}
+
+.ch-code .hljs-deletion {
+  color: var(--ch-code-deletion);
+}
+
+.ch-code .hljs-addition {
+  color: var(--ch-code-addition);
+}
+
+.ch-code .hljs-emphasis {
+  font-style: italic;
+}
+
+.ch-code .hljs-strong {
+  font-weight: bold;
+}

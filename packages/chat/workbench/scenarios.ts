@@ -5,6 +5,7 @@ import type { Phase } from './report.mts';
 import type { Speed } from './view.mts';
 import { converse, saved, text, think, tool } from './replay/parts';
 import { beside, placed } from './replay/resources';
+import { ClickHouse } from './scenes/ClickHouse';
 import { Artifacts } from './scenes/Artifacts';
 import { Cards } from './scenes/Cards';
 
@@ -221,4 +222,5 @@ export const catalog: Record<string, Scenario> = {
   },
   cards: { draw: Cards, looks: true },
   artifacts: { draw: Artifacts, looks: true },
+  clickhouse: { draw: ClickHouse, plays: true, looks: true },
 };

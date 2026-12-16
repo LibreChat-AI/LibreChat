@@ -59,9 +59,17 @@ try {
   if (extracted.status !== 0) throw new Error(extracted.stderr);
   const manifest = JSON.parse(extracted.stdout);
   if (manifest.name !== name) throw new Error(`Unexpected package in ${file}`);
-  const peers = Object.keys(manifest.peerDependencies ?? {}).sort();
+  const optional = (peer) => manifest.peerDependenciesMeta?.[peer]?.optional === true;
+  const declared = Object.keys(manifest.peerDependencies ?? {}).sort();
+  const peers = declared.filter((peer) => !optional(peer));
   if (peers.join(',') !== 'react,react-dom') {
     throw new Error(`Expected only React peers, found ${peers.join(', ')}`);
+  }
+  /* What only the ClickHouse card needs. Most hosts never install it, so this one does not until
+     everything else has been installed, imported and built. */
+  const clickUI = '@clickhouse/click-ui';
+  if (declared.filter(optional).join(',') !== clickUI) {
+    throw new Error(`Expected ${clickUI} as the only optional peer, found ${declared.join(', ')}`);
   }
   const dependencies = {};
   if (prior) {
@@ -117,7 +125,7 @@ try {
   const installed = join(root, 'node_modules', name);
   if ((await realpath(installed)) !== installed)
     throw new Error(`${name} is not installed from a tarball`);
-  for (const name of ['@librechat/client', 'librechat-data-provider', 'tailwindcss']) {
+  for (const name of ['@librechat/client', 'librechat-data-provider', 'tailwindcss', clickUI]) {
     if (await realpath(join(root, 'node_modules', name)).catch(() => null)) {
       throw new Error(`Unexpected external package ${name}`);
     }
@@ -159,6 +167,16 @@ try {
   console.log('Resolved peers:', JSON.stringify(versions));
   console.log(`Checking public API against candidate tarball: ${basename(file)}`);
   run('npx', ...yarn, 'build');
+  console.log(`Building a host that draws the ClickHouse card with ${clickUI}`);
+  await cp(join(source, 'clickhouse'), join(root, 'clickhouse'), { recursive: true });
+  await writeFile(
+    join(root, 'clickhouse/tsconfig.json'),
+    JSON.stringify({ extends: '../tsconfig.json', include: ['main.tsx'] }),
+  );
+  run('npx', ...yarn, 'add', `${clickUI}@0.16.0`, 'dayjs@1.11.19');
+  run('npx', ...yarn, 'tsc', '-p', 'clickhouse');
+  const page = ['--config', 'vite.config.mjs', '--base', '/clickhouse/', '--emptyOutDir'];
+  run('npx', ...yarn, 'vite', 'build', 'clickhouse', '--outDir', '../dist/clickhouse', ...page);
   run('npx', ...yarn, 'test');
 } finally {
   await rm(root, { recursive: true, force: true });
