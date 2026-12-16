@@ -127,7 +127,8 @@ export interface ListingInstallMethods {
     dependencies?: Record<string, string> | null;
     error?: { code: string };
   }) => Promise<InstallRow | null>;
-  claimInstallGrant: (id: Id, targetId: Id, versionId: Id) => Promise<boolean>;
+  preserveInstallGrants: (targetType: ResourceType, targetId: Id, users: string[]) => Promise<void>;
+  recordInstallGrant: (id: Id, targetId: Id, versionId: Id) => Promise<boolean>;
   deleteInstall: (id: Id, targetId: Id) => Promise<boolean>;
   /**
    * Removes every install row of a user (account erasure) and recounts the installs of the
@@ -828,7 +829,15 @@ export function createListingInstallMethods(
     getInstallStatus,
     beginInstall,
     setInstallState,
-    async claimInstallGrant(id, targetId, versionId) {
+    // A user grant may be changed after it lands but before its completion is recorded.
+    // Preserve that decision even if the worker that wrote the grant never returns.
+    async preserveInstallGrants(targetType, targetId, users) {
+      await Install().updateMany(
+        { targetType, targetId, userId: { $in: users }, state: 'pending', grantVersion: null },
+        { $set: { grantVersion: 'changed' } },
+      );
+    },
+    async recordInstallGrant(id, targetId, versionId) {
       const result = await Install().updateOne(
         { _id: id, targetId, versionId, state: 'pending', grantVersion: null },
         { $set: { grantVersion: versionId.toString() } },

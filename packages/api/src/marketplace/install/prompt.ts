@@ -136,7 +136,7 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
         );
       }
       assertHeld(context);
-      if (!context.claimGrant || (await context.claimGrant())) {
+      if (!context.granted) {
         await deps.grantPermission({
           principalType: PrincipalType.USER,
           principalId: author,
@@ -145,6 +145,7 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
           accessRoleId: AccessRoleIds.PROMPTGROUP_OWNER,
           grantedBy: author,
         });
+        await context.recordGrant?.();
       }
       return { ok: true };
     },

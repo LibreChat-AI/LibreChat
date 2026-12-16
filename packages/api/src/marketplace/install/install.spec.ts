@@ -947,6 +947,30 @@ describe('marketplace install', () => {
     expect(row?.versionId.toString()).toBe(newer._id.toString());
   });
 
+  it('retries an interrupted initial owner grant without replacing the pending copy', async () => {
+    const id = await seedListing('prompt', 'retry', promptPayload);
+    ownsCopy = false;
+    const registry = createInstallerRegistry([
+      createPromptInstaller({
+        ...methods,
+        grantPermission: async () => {
+          throw new Error('grant unavailable');
+        },
+      }),
+    ]);
+    const install = () =>
+      request(app(registry))
+        .post(`/api/marketplace/listings/${id}/install`)
+        .send({ idempotencyKey: 'retry-grant' });
+    await install();
+    const group = await mongoose.models.PromptGroup.findOne({}).lean<{ _id: Types.ObjectId }>();
+    const retried = await post(`/listings/${id}/install`, { idempotencyKey: 'retry-grant' }).expect(
+      200,
+    );
+    expect(retried.body).toMatchObject({ state: 'active', targetId: group!._id.toString() });
+    expect(grants).toContain(`${ResourceType.PROMPTGROUP}:${group!._id.toString()}`);
+  });
+
   it('retries a failed install onto a fresh target', async () => {
     filters = {
       prompts: {
@@ -1936,7 +1960,9 @@ describe('marketplace install takedown and repair', () => {
     /** The crash window: the copy was made, the row never moved on. */
     await tenantStorage.run({ tenantId: TENANT }, () =>
       registry.get('prompt')!.create({
-        claimGrant: () => methods.claimInstallGrant(row._id, row.targetId, row.versionId),
+        recordGrant: async () => {
+          await methods.recordInstallGrant(row._id, row.targetId, row.versionId);
+        },
         req: {} as never,
         installDependency: async () => ({ state: 'unavailable' }),
         user: { id: VIEWER.toString(), name: 'Viewer', tenantId: TENANT },

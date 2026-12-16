@@ -424,7 +424,7 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
       }
       /** The grant comes last: until it lands the copy is invisible to everyone, even half made. */
       assertHeld(context);
-      if (!context.claimGrant || (await context.claimGrant())) {
+      if (!context.granted) {
         await deps.grantPermission({
           principalType: PrincipalType.USER,
           principalId: user.id,
@@ -433,6 +433,7 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
           accessRoleId: AccessRoleIds.SKILL_OWNER,
           grantedBy: user.id,
         });
+        await context.recordGrant?.();
       }
       /**
        * A whole-map settings write while the copy had no grant may have pruned the override; restore

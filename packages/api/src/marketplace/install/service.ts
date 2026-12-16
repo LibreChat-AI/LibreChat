@@ -285,14 +285,11 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     }
     const context: InstallContext = {
       ...base,
-      claimGrant: async () => {
-        if (granted) {
-          return false;
+      granted,
+      recordGrant: async () => {
+        if (!(await db.recordInstallGrant(row._id, targetId, version.id))) {
+          throw new InstallPendingError('install moved during grant');
         }
-        if (!held() || !(await db.claimInstallGrant(row._id, targetId, version.id)) || !held()) {
-          throw new InstallPendingError('initial grant unavailable');
-        }
-        return true;
       },
       targetId,
       version,

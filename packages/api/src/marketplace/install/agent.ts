@@ -772,7 +772,7 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
         copy = created.value;
       }
       // Creation logs grant failures. Retry them only during the initial attempt.
-      if (!context.claimGrant || (await context.claimGrant())) {
+      if (!context.granted) {
         assertHeld(context);
         await Promise.all(
           [
@@ -789,6 +789,7 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
             }),
           ),
         );
+        await context.recordGrant?.();
       }
       if (existing) {
         /** A copy an earlier attempt left may hold another version, and its actions are not yet the user's. */

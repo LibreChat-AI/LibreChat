@@ -97,6 +97,7 @@ export interface PermissionUpdateStep {
  */
 export function createPermissionUpdateHook(deps: {
   syncListingVisibility: (id: string, attempts?: number, fence?: string) => Promise<unknown>;
+  preserveInstallGrants?: (type: ResourceType, id: string, users: string[]) => Promise<void>;
   lowerListingVisibility: (
     id: string,
     options: { ownerId?: string; durationMs: number },
@@ -109,7 +110,28 @@ export function createPermissionUpdateHook(deps: {
   return (resourceType, resourceId, marketplace) => {
     if (resourceType !== ResourceType.LISTING) {
       return {
-        before: (beforeWrite) => beforeWrite,
+        before: (beforeWrite) => async (plan) => {
+          await beforeWrite(plan);
+          if (
+            !deps.preserveInstallGrants ||
+            (resourceType !== ResourceType.PROMPTGROUP &&
+              resourceType !== ResourceType.SKILL &&
+              resourceType !== ResourceType.AGENT &&
+              resourceType !== ResourceType.REMOTE_AGENT)
+          ) {
+            return;
+          }
+          const users = plan.aclChanges.flatMap(({ principal, previous }) =>
+            previous && principal.type === PrincipalType.USER && principal.id ? [principal.id] : [],
+          );
+          if (users.length) {
+            await deps.preserveInstallGrants(
+              resourceType === ResourceType.REMOTE_AGENT ? ResourceType.AGENT : resourceType,
+              resourceId,
+              users,
+            );
+          }
+        },
         wrap: (afterWrite) => afterWrite,
         settle: async () => undefined,
         run: (update) => update(),

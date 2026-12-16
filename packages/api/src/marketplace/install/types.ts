@@ -45,8 +45,9 @@ export interface InstallContext {
    * update is on record before the copy can mix versions. Absent where nothing is recorded.
    */
   begin?: () => Promise<void>;
-  /** Claim initial ownership once for this copy. A retry preserves the current ACL. */
-  claimGrant?: () => Promise<boolean>;
+  /** A retry preserves an owner grant that was applied or changed since creation. */
+  granted?: boolean;
+  recordGrant?: () => Promise<void>;
   /**
    * Runs another listing's install for the same user through the install service, idempotently,
    * and returns where it ended. Offered to installers whose listing `requires` others.
