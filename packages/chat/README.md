@@ -12,6 +12,7 @@ The implementation reference below is for LibreChat maintainers and is not a pub
 | `@librechat/chat/react`          | Hooks, contexts and the host providers an app fills in.              |
 | `@librechat/chat/host`           | Scoped theme and portal primitives for an external React host.       |
 | `@librechat/chat/components`     | The message, part, composer and side-chat components.                |
+| `@librechat/chat/clickhouse`     | An optional card for the tools of a ClickHouse server.               |
 | `@librechat/chat/locales/*`      | The strings the components show, one JSON file per language.         |
 | `@librechat/chat/style.css`      | The package's own hand-written rules, for an app that runs Tailwind. |
 | `@librechat/chat/standalone.css` | Everything, compiled, for an app that does not.                      |
@@ -296,11 +297,26 @@ const slots = { renderers: extendPartRenderers({ toolInfo: { run_select_query: Q
 <ChatPanel baseUrl={url} headers={headers} sessionKey={account} slots={slots} />;
 ```
 
+The name is the tool's full name in the message. For a tool of an MCP server that includes the
+server, as in `run_select_query_mcp_warehouse`.
+
+To give one body to many tools, such as all of one server's, add `matchToolInfo`. It is asked for
+each tool that `toolInfo` does not name, and returns a body or nothing:
+
+```tsx
+const renderers = extendPartRenderers({
+  matchToolInfo: ({ domain }) => (domain === 'warehouse' ? WarehouseBody : undefined),
+});
+```
+
+`domain` is the name of the server or of the action's host, and `functionName` the tool's name
+without it. Both reach the body as props too.
+
 Each body mounts as a component of its own, so it may hold state such as the open tab; keep each
 entry the same component, or that state resets. A name is looked up as the table's own entry, so
 message data cannot reach an inherited member. A
-tool with an entry in `tools` draws that card and ignores its `toolInfo`. With no `toolInfo`, every
-card draws as before.
+tool with an entry in `tools` draws that card and ignores its `toolInfo` and `matchToolInfo`. With
+neither, every card draws as before.
 
 An error part draws the package's `ErrorMessage`; see [Errors](#errors). A web search draws the
 package's card, with the message's streaming results from `SearchContext` and the image, shopping
@@ -308,6 +324,73 @@ and place strips under it. A subagent call draws the package's card: it finds th
 through the messages host's `useAgentsMap`, and the share, strings and run's files through the
 parts host's `useShare` and `useToolCallChrome`. A paused question and the approval controls are
 the package's too; see [Paused runs](#paused-runs).
+
+### ClickHouse tools
+
+`@librechat/chat/clickhouse` is a body for the tools of a ClickHouse MCP server. It shows the query,
+its rows in a table that can be paged and narrowed to some columns, services, tables and costs in
+views of their own, and what the query read. It is drawn with
+[Click UI](https://github.com/ClickHouse/click-ui), an optional peer that only a host of this card
+installs:
+
+```sh
+npm install @clickhouse/click-ui dayjs
+```
+
+```tsx
+import { ChatPanel } from '@librechat/chat/host';
+import { clickHouseToolInfo } from '@librechat/chat/clickhouse';
+import { extendPartRenderers } from '@librechat/chat/components';
+
+const slots = { renderers: extendPartRenderers({ matchToolInfo: clickHouseToolInfo() }) };
+
+<ChatPanel baseUrl={url} headers={headers} sessionKey={account} slots={slots} />;
+```
+
+Sort the styles of Click UI after the chat's, before either loads:
+
+```css
+@layer librechat, clickui;
+```
+
+The card and Click UI load together when the first such card is opened, about 420 kB gzipped with
+styles; the entry itself is a few kilobytes. The host's bundler has to take the stylesheets that
+Click UI's modules import. The card follows the mode of the chat and leaves the page's own colors,
+and a Click UI theme the page has set, as they are. If it cannot load, or cannot draw a result, the
+parameters and output are shown as for any other tool.
+
+`clickHouseToolInfo` matches each server whose name contains `clickhouse`, in any case; its tools
+are told apart by `functionName`. It takes two components of the host's:
+
+| Option         | Receives                 | Without it                                  |
+| -------------- | ------------------------ | ------------------------------------------- |
+| `chart`        | `rows`, `config`, `mode` | No Chart tab                                |
+| `queryActions` | `query`, `params`        | No actions beside a query, such as "Run it" |
+
+With `chart`, a query that returned several rows with a number in them opens on a Chart tab. The card
+picks the columns and a type, and the reader can change them; drawing is up to the host. Numbers may
+arrive as text, as ClickHouse writes large ones that way. `queryActions` is drawn with the query,
+and with the output where that is shown as plain text.
+
+For other servers, or with something of the host's around the card, use `ClickHouseToolCard` in a
+body of your own. It loads and falls back by itself:
+
+```tsx
+import { ClickHouseToolCard, isClickHouseServer } from '@librechat/chat/clickhouse';
+import type { ToolInfoMatcher, ToolInfoProps } from '@librechat/chat/components';
+
+function QueryBody(props: ToolInfoProps) {
+  return (
+    <>
+      <ClickHouseToolCard {...props} chart={Chart} />
+      <SaveQuery args={props.args} />
+    </>
+  );
+}
+
+const matchToolInfo: ToolInfoMatcher = ({ domain }) =>
+  isClickHouseServer(domain) || domain === 'warehouse' ? QueryBody : undefined;
+```
 
 ### Paused runs
 
@@ -581,7 +664,8 @@ Use `next`, not `latest`, until the stable release.
 
 Install `@librechat/chat@next` and import `@librechat/chat/standalone.css` once. The tarball
 includes the UI primitives, protocol code, styles, and fonts. It needs no Tailwind or other
-LibreChat packages. React and React DOM are the only peers.
+LibreChat packages. React and React DOM are the only peers, unless the host adds the card for
+[ClickHouse tools](#clickhouse-tools).
 
 ```tsx
 import { createChatBackend } from '@librechat/chat';
@@ -615,6 +699,7 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 | `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelDescribe`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnReason`, `ChatTurnTrigger`, `ChatAction`, `ChatDisclosure`                                                                                                                                                                                    |
 | `@librechat/chat/host`           | `ResourceSlotProps`, `UIResource`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `@librechat/chat/clickhouse`     | `ClickHouseToolCard`, `clickHouseToolInfo`, `isClickHouseServer`, `ClickHouseToolCardProps`, `ClickHouseToolInfoOptions`, `ClickHouseChartProps`, `ClickHouseQueryActionsProps`, `ChartConfig`, `ChartType`                                                                                                                                                                                                                                                                                                      |
 | `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 For a chat, use `ChatPanel` or its parts. `ChatPanelRoot` holds a `ChatRoot` of its own, so use

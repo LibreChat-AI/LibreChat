@@ -317,6 +317,8 @@ export default [
           allow: [
             // client/src/style.css and the library's component CSS
             'icon-*',
+            // packages/chat/src/clickhouse.css, which loads with the ClickHouse card
+            'ch-*',
             'avatar-stroke',
             'hover-button',
             'toast-root',

@@ -1,0 +1,77 @@
+import {
+  formatJson,
+  formatBytes,
+  formatValue,
+  getRowLabel,
+  formatCredits,
+  formatElapsed,
+} from '../format';
+
+const labels = { yes: 'Yes', no: 'No' };
+
+describe('formatJson', () => {
+  it('indents JSON and leaves other text as it is', () => {
+    expect(formatJson('{"a":1}')).toBe('{\n  "a": 1\n}');
+    expect(formatJson('not json')).toBe('not json');
+  });
+});
+
+describe('formatElapsed', () => {
+  it.each([
+    [0.0005, '500µs'],
+    [0.15, '150.0ms'],
+    [2.5, '2.500s'],
+  ])('writes %s seconds as %s', (seconds, text) => {
+    expect(formatElapsed(seconds)).toBe(text);
+  });
+});
+
+describe('formatBytes', () => {
+  it.each([
+    [1536, '1.50 KiB'],
+    [1572864, '1.50 MiB'],
+    [1610612736, '1.50 GiB'],
+  ])('writes %s bytes as %s', (bytes, text) => {
+    expect(formatBytes(bytes)).toBe(text);
+  });
+});
+
+describe('formatCredits', () => {
+  it('writes zero, tiny, normal and negative amounts', () => {
+    expect(formatCredits(0)).toBe('0 CHC');
+    expect(formatCredits(0.0001)).toBe('<0.001 CHC');
+    expect(formatCredits(10.5)).toMatch(/10.500 CHC/);
+    expect(formatCredits(-5)).toMatch(/-5.000 CHC/);
+  });
+});
+
+describe('formatValue', () => {
+  it('writes a missing value as a dash', () => {
+    expect(formatValue(null, labels)).toBe('—');
+    expect(formatValue(undefined, labels)).toBe('—');
+  });
+
+  it('writes a boolean in the words it is given', () => {
+    expect(formatValue(true, { yes: 'Oui', no: 'Non' })).toBe('Oui');
+    expect(formatValue(false, { yes: 'Oui', no: 'Non' })).toBe('Non');
+  });
+
+  it('writes numbers and times for the reader', () => {
+    expect(formatValue(1000, labels)).toMatch(/1.?000/);
+    expect(formatValue('2026-06-15T12:00:00Z', labels)).toContain('2026');
+  });
+
+  it('keeps text and writes an object as JSON, whatever its keys are', () => {
+    expect(formatValue('hello', labels)).toBe('hello');
+    expect(formatValue({ a: 1 }, labels)).toBe('{"a":1}');
+    expect(formatValue({ toString: 'x' }, labels)).toBe('{"toString":"x"}');
+  });
+});
+
+describe('getRowLabel', () => {
+  it('takes the name first, then the id, and nothing when a row has neither', () => {
+    expect(getRowLabel({ name: 'Test', id: 'abc' })).toBe('Test');
+    expect(getRowLabel({ id: 'abc' })).toBe('abc');
+    expect(getRowLabel({ foo: 123 })).toBeUndefined();
+  });
+});

@@ -1,0 +1,162 @@
+/**
+ * What the ClickHouse card needs beside Click UI's styles and the package's own. It loads with the
+ * card, after the first ClickHouse tool call is opened.
+ */
+
+/* Click UI colors `<body>` for a page of its own. This card is a guest, so the page keeps what it
+   had, unless it runs Click UI itself and says so on `<html>`. */
+@layer clickui {
+  html:not([data-cui-theme]) body {
+    color: revert-layer;
+    background-color: revert-layer;
+  }
+}
+
+/* The rest is in no layer, so it wins over Click UI's own rules for an element that carries both,
+   wherever the host sorts the layers. The colors are Click UI's surfaces, which have no counterpart
+   among the theme's roles. */
+
+/* Holds the theme for what is inside it. The one for menus sits outside the chat's own element. */
+.ch-scope {
+  display: contents;
+}
+
+.ch-card {
+  background: var(--click-panel-color-background-default);
+}
+
+.ch-muted {
+  background: var(--click-global-color-background-muted);
+}
+
+.ch-label {
+  margin-block-end: 4px;
+  margin-inline-start: 4px;
+}
+
+.ch-heading {
+  width: 100%;
+  text-align: start;
+}
+
+.ch-fade {
+  background: linear-gradient(to bottom, var(--click-panel-color-background-default), transparent);
+}
+
+.ch-fade[data-edge='bottom'] {
+  background: linear-gradient(to top, var(--click-panel-color-background-default), transparent);
+}
+
+/* Click UI's code block in its own colors. The component is not used: it brings a second, older
+   highlighter. Its box has variables; the colors of the tokens are in its script only, hence the
+   values here. The rules are in no layer so that they win over the theme's `.hljs-*`, which
+   LibreChat's app has in none either. */
+.ch-code {
+  border-radius: var(--click-codeblock-radii-all);
+  background: var(--ch-code-background);
+}
+
+.ch-code pre {
+  margin: 0;
+  padding: var(--click-codeblock-space-y) var(--click-codeblock-space-x);
+  color: var(--ch-code-text);
+  font: var(--click-codeblock-typography-text-default);
+}
+
+[data-cui-theme='light'] .ch-code {
+  --ch-code-background: var(--click-codeblock-lightMode-color-background-default);
+  --ch-code-text: var(--click-codeblock-lightMode-color-text-default);
+  --ch-code-comment: #656e77;
+  --ch-code-keyword: #015692;
+  --ch-code-attribute: #803378;
+  --ch-code-name: #b75501;
+  --ch-code-string: #54790d;
+  --ch-code-bullet: #535a60;
+  --ch-code-deletion: #c02d2e;
+  --ch-code-addition: #2f6f44;
+}
+
+[data-cui-theme='dark'] .ch-code {
+  --ch-code-background: var(--click-codeblock-darkMode-color-background-default);
+  --ch-code-text: var(--click-codeblock-darkMode-color-text-default);
+  --ch-code-comment: #999;
+  --ch-code-keyword: #88aece;
+  --ch-code-attribute: #c59bc1;
+  --ch-code-name: #f08d49;
+  --ch-code-string: #b5bd68;
+  --ch-code-bullet: #ccc;
+  --ch-code-deletion: #de7176;
+  --ch-code-addition: #76c490;
+}
+
+.ch-code
+  :is(
+    .hljs-keyword,
+    .hljs-selector-tag,
+    .hljs-meta-keyword,
+    .hljs-doctag,
+    .hljs-section,
+    .hljs-selector-class,
+    .hljs-meta,
+    .hljs-selector-pseudo,
+    .hljs-attr
+  ) {
+  color: var(--ch-code-keyword);
+}
+
+.ch-code
+  :is(
+    .hljs-name,
+    .hljs-type,
+    .hljs-number,
+    .hljs-selector-id,
+    .hljs-quote,
+    .hljs-template-tag,
+    .hljs-built_in,
+    .hljs-title,
+    .hljs-literal
+  ) {
+  color: var(--ch-code-name);
+}
+
+.ch-code
+  :is(
+    .hljs-string,
+    .hljs-regexp,
+    .hljs-symbol,
+    .hljs-variable,
+    .hljs-template-variable,
+    .hljs-link,
+    .hljs-selector-attr,
+    .hljs-meta-string
+  ) {
+  color: var(--ch-code-string);
+}
+
+.ch-code .hljs-comment {
+  color: var(--ch-code-comment);
+}
+
+.ch-code .hljs-attribute {
+  color: var(--ch-code-attribute);
+}
+
+.ch-code :is(.hljs-bullet, .hljs-code) {
+  color: var(--ch-code-bullet);
+}
+
+.ch-code .hljs-deletion {
+  color: var(--ch-code-deletion);
+}
+
+.ch-code .hljs-addition {
+  color: var(--ch-code-addition);
+}
+
+.ch-code .hljs-emphasis {
+  font-style: italic;
+}
+
+.ch-code .hljs-strong {
+  font-weight: bold;
+}

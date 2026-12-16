@@ -401,12 +401,14 @@ const renderDefaultTool: ToolRenderer = ({
   hideAttachments,
   onToolExpand,
   info,
+  matchInfo,
 }) => (
   <ToolCall
     stepId={toolCall.stepId}
     args={toolCall.args ?? ''}
     name={toolCall.name || ''}
     info={info}
+    matchInfo={matchInfo}
     toolCallId={toolCallId}
     output={toolCall.clientToolCall ? toolCall.output : (toolCall.output ?? '')}
     clientToolCall={toolCall.clientToolCall}

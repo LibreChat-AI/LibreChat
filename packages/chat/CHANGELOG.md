@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `@librechat/chat/clickhouse` is a new, optional entry: a card for the tools of a ClickHouse server, with the query, its rows, services, tables and costs in views of their own. `clickHouseToolInfo()` gives it to every server whose name contains `clickhouse`, and `ClickHouseToolCard` is the card by itself. A host that uses it installs `@clickhouse/click-ui` and `dayjs`; for any other, nothing is installed or loaded. A host can pass a `chart` and `queryActions`.
+- `extendPartRenderers` takes `matchToolInfo`, which finds the body of a tool's card by its server or its name without the server. A body named in `toolInfo` still wins. Bodies also receive `functionName` and `domain`.
+
 ## 0.1.0-next.14
 
 - `ChatPanel` and `ChatPanelComposer` take `placeholder`, a hint shown while the message field is empty. Without it the field stays blank, as before.
