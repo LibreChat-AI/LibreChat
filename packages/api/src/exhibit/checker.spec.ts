@@ -31,7 +31,7 @@ describe('createDraftChecker', () => {
   const logger = { warn: jest.fn() };
   const failures = () =>
     logger.warn.mock.calls.map(([, { reason, attempt }]) => ({ reason, attempt }));
-  beforeEach(() => logger.warn.mockClear());
+  beforeEach(() => logger.warn.mockReset());
   afterEach(() => checker.close());
 
   it('ends a call that takes too long, then serves the next one', async () => {
@@ -111,6 +111,24 @@ describe('createDraftChecker', () => {
       await expect(run(once)).resolves.toEqual(passed);
       expect(failures()).toEqual([{ reason, attempt: 1 }]);
     });
+  });
+
+  it.each([
+    ['the last attempt', 'loop', 2],
+    ['a start that took too long', 'slow', 1],
+  ])('stays cancelled when the run is stopped while it ends %s', async (_, kind, attempts) => {
+    const controller = new AbortController();
+    const slow = path.join(__dirname, '__fixtures__/slow-worker.cjs');
+    checker = createDraftChecker(kind === 'slow' ? slow : fixture, { timeoutMs: 300, logger });
+    logger.warn.mockImplementation((_message, { attempt }) => {
+      if (attempt === attempts) {
+        controller.abort();
+      }
+    });
+    const startMs = kind === 'slow' ? 200 : undefined;
+    const stopped = run(file('loop'), { startMs, signal: controller.signal });
+    await expect(stopped).rejects.toThrow('cancelled');
+    expect(failures()).toHaveLength(attempts);
   });
 
   it('logs what was too much, and nothing of the content', async () => {

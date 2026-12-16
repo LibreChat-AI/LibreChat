@@ -86,6 +86,12 @@ const isOutOfMemory = (code: number | null, signal: NodeJS.Signals | null): bool
 
 const cancelled = (): DOMException => new DOMException('Artifact check cancelled', 'AbortError');
 
+function throwIfCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw cancelled();
+  }
+}
+
 /** Calls back after `ms` and a last look. Returns what stops it. */
 function limit(ms: number, onPassed: () => void): () => void {
   let timer = setTimeout(() => {
@@ -278,10 +284,7 @@ export function createDraftChecker(
       }
       try {
         for (let attempt = 1; attempt <= ATTEMPTS && !closed; attempt++) {
-          /** Cancelled while it waited, or between two attempts. */
-          if (signal?.aborted) {
-            throw cancelled();
-          }
+          throwIfCancelled(signal);
           const since = Date.now();
           const slot = (attempt === 1 && takeIdle()) || start();
           /** The wait for a place counts, so that a call never waits for much longer than this. */
@@ -293,6 +296,8 @@ export function createDraftChecker(
           if (!closed) {
             report(outcome.failed, attempt, since, outcome.isFresh);
           }
+          /** Ending the process takes a moment. Without a verdict the caller may save unchecked. */
+          throwIfCancelled(signal);
           if (outcome.failed === 'start') {
             return { ok: false, error: { code: 'busy' } };
           }
