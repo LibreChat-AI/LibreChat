@@ -123,6 +123,33 @@ describe('createMentionSearch', () => {
     expect(search.getResults().pending).toBe(true);
   });
 
+  it('keeps nothing of a source that was replaced by one of the same id', async () => {
+    const { asked, source: sales } = remote('tables');
+    const { source: web } = remote('tables');
+    const search = createMentionSearch();
+    search.ask([sales], '');
+    await asked[0].answer(tables);
+    search.ask([web], '');
+    expect(search.getResults()).toMatchObject({ rows: [], pending: true });
+  });
+
+  it('asks once for the same query and sources', () => {
+    const find = jest.fn(fits);
+    const tablesOnly = source({ search: find });
+    const search = createMentionSearch();
+    const changed = jest.fn();
+    search.subscribe(changed);
+    search.ask([tablesOnly], 'ord');
+    search.move(1);
+    search.ask([tablesOnly], 'ord');
+    expect(find).toHaveBeenCalledTimes(1);
+    expect(search.getResults().active).toBe(1);
+    expect(changed).toHaveBeenCalledTimes(2);
+    search.close();
+    search.ask([tablesOnly], 'ord');
+    expect(find).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ['rejects', () => Promise.reject(new Error('offline'))],
     [

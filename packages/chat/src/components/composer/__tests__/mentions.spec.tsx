@@ -1,6 +1,7 @@
 /**
  * @jest-environment jsdom
  */
+import { Profiler } from 'react';
 import { act, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ChatMentionSource } from '../../../react/mentions';
 import type { ChatComposerProps } from '../ChatComposer';
@@ -162,14 +163,38 @@ describe('an @ in the composer', () => {
     expect(field()).toHaveValue('see @table(t1) now');
   });
 
-  it('closes when the text is replaced from outside', () => {
-    const draft = createDraft();
-    mount({ draft });
-    type('@or');
-    act(() => draft.setText('Another chat'));
-    expect(list()).toBeNull();
-    act(() => draft.setText('@or'));
-    expect(list()).toBeNull();
+  it.each(['Another chat', '@visits', ''])(
+    'closes when the text is replaced from outside with %j',
+    (other) => {
+      const draft = createDraft();
+      mount({ draft });
+      type('@');
+      type('@or');
+      expect(list()).toBeVisible();
+      act(() => draft.setText(other));
+      expect(list()).toBeNull();
+      act(() => draft.setText('@or'));
+      expect(list()).toBeNull();
+    },
+  );
+
+  it('draws once for an edit, with what it finds', () => {
+    const drawn = jest.fn();
+    render(
+      <Profiler id="composer" onRender={drawn}>
+        <ChatComposer ready onSend={jest.fn()} mentions={only} />
+      </Profiler>,
+    );
+    /* A string that is translated for the first time draws once more. */
+    for (const text of ['@', '@vis', '@']) type(text);
+    for (const [text, found] of Object.entries({ '@vis': 1, '@': 3 })) {
+      drawn.mockClear();
+      find.mockClear();
+      type(text);
+      expect(options()).toHaveLength(found);
+      expect(drawn).toHaveBeenCalledTimes(1);
+      expect(find).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('leaves keys to an input method that is composing', () => {
@@ -253,7 +278,9 @@ describe.each([
     type('compare @| with last week');
     type('compare @vi| with last week');
     expect(options()).toEqual(['visitsweb']);
+    find.mockClear();
     press('Enter');
+    expect(find).not.toHaveBeenCalled();
     expect(onSend).not.toHaveBeenCalled();
     expect(field()).toHaveValue('compare @table(t3) with last week');
     expect(field().selectionStart).toBe('compare @table(t3)'.length);
@@ -288,6 +315,20 @@ describe.each([
     press('Enter');
     expect(choose).toHaveBeenCalledWith('m1');
     expect(field()).toHaveValue('ask  this');
+  });
+
+  it('leaves alone a message its action replaced', () => {
+    const draft = createDraft();
+    const template: ChatMentionSource = {
+      id: 'templates',
+      search: () => [{ id: 'p1', label: 'Weekly' }],
+      pick: () => draft.setText('Compare this week with the last'),
+    };
+    mount({ draft, mentions: [template] });
+    type('use @');
+    press('Enter');
+    expect(field()).toHaveValue('Compare this week with the last');
+    expect(list()).toBeNull();
   });
 
   it('opens a further list with an empty query', () => {

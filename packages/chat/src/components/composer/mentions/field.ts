@@ -3,10 +3,11 @@ import type { ComposerFieldAttributes } from '@librechat/client';
 import type { KeyboardEvent, RefObject } from 'react';
 import type { ChatMentionSource, MentionResults, MentionRow } from '../../../react/mentions';
 import { createMentionSearch } from '../../../react/mentions';
-import { sameItems } from '../../../core/same';
 
 /** The stretch of the message being searched for: an `@` and what was typed behind it. */
 type Mention = {
+  /** The message it is in. One that was replaced from outside holds no mention. */
+  text: string;
   /** Where the `@` is. */
   start: number;
   /** Where the typed text ends. */
@@ -22,8 +23,8 @@ const opensAt = (text: string, caret: number): boolean =>
   text[caret - 1] === '@' && (caret === 1 || !ADDRESS.test(text[caret - 2]));
 
 /** Carries a mention through an edit of the text, or drops it when the edit was not inside it. */
-function follow(mention: Mention, from: string, to: string, caret: number): Mention | undefined {
-  const { start } = mention;
+function follow(mention: Mention, to: string, caret: number): Mention | undefined {
+  const { start, text: from } = mention;
   const end = to.length - (from.length - mention.end);
   const typed = to.slice(start + 1, end);
   const kept =
@@ -31,7 +32,7 @@ function follow(mention: Mention, from: string, to: string, caret: number): Ment
     caret <= end &&
     to.slice(0, start + 1) === from.slice(0, start + 1) &&
     to.slice(end) === from.slice(mention.end);
-  return kept && !/^\s|\n/.test(typed) ? { ...mention, end } : undefined;
+  return kept && !/^\s|\n/.test(typed) ? { ...mention, text: to, end } : undefined;
 }
 
 const nowhere: readonly ChatMentionSource[] = [];
@@ -41,11 +42,13 @@ export type MentionField = {
   list?: MentionResults & { id: string; pick: (row: MentionRow) => void };
   /** Attributes of the text field; none without sources. */
   attributes?: ComposerFieldAttributes;
-  /** Follows an edit of the text. Call it with the text as it was and as it is. */
-  onEdit: (from: string, to: string) => void;
+  /** Follows an edit the reader made. Call it with the text as it is now. */
+  onEdit: (to: string) => void;
   /** Whether the list took the key. */
   onKey: (event: KeyboardEvent<HTMLTextAreaElement>, isComposing: boolean) => boolean;
 };
+
+const typedIn = ({ text, start, end }: Mention): string => text.slice(start + 1, end);
 
 export const rowId = (list: string, index: number): string => `${list}-${index}`;
 
@@ -69,26 +72,20 @@ export function useMentionField({
   const [search] = useState(createMentionSearch);
   const results = useSyncExternalStore(search.subscribe, search.getResults, search.getResults);
   const [mention, setMention] = useState<Mention>();
+  /** A pick is being written, which a browser reports as an edit too. */
+  const writing = useRef(false);
 
-  /** The same sources in a new array are no reason to search again. */
-  const offered = mention?.source ? [mention.source] : sources;
-  const asked = useRef(offered);
-  if (!sameItems(asked.current, offered)) asked.current = offered;
-  const current = asked.current;
+  const open = mention?.text === text && !disabled && sources.length > 0;
+  const query = open ? typedIn(mention) : undefined;
 
-  /* The text can also be replaced from outside, as when another chat opens. */
-  const open =
-    mention != null &&
-    !disabled &&
-    sources.length > 0 &&
-    text[mention.start] === '@' &&
-    mention.end <= text.length;
-  const query = open ? text.slice(mention.start + 1, mention.end) : undefined;
+  /** Asked as the message is edited, so the options are drawn with the edit. */
+  const ask = (next: Mention) => search.ask(next.source ? [next.source] : sources, typedIn(next));
 
+  /* Sources can change without an edit, and an edit is asked for once. */
   useLayoutEffect(() => {
-    if (query === undefined) search.close();
-    else search.ask(current, query);
-  }, [search, current, query]);
+    if (open) ask(mention);
+    else search.close();
+  });
   useEffect(() => search.close, [search]);
 
   const { rows, active, pending } = results;
@@ -98,19 +95,28 @@ export function useMentionField({
     if (passed || (mention && !open)) setMention(undefined);
   }, [passed, mention, open]);
 
+  function write(start: number, end: number, insert: string) {
+    writing.current = true;
+    replace(start, end, insert);
+    writing.current = false;
+  }
+
   function pick({ source, option }: MentionRow) {
     if (!mention) return;
     const { start, end } = mention;
     const picked = source.pick(option);
-    /* The browser may write the text as an edit of its own, which `onEdit` follows. What is set
-       after it stands. */
     if (picked && 'open' in picked) {
-      replace(start + 1, end, '');
-      setMention({ start, end: start + 1, source: picked.open });
+      write(start + 1, end, '');
+      setMention({
+        text: text.slice(0, start + 1) + text.slice(end),
+        start,
+        end: start + 1,
+        source: picked.open,
+      });
       return;
     }
     const insert = picked ? picked.insert : '';
-    replace(start, end, insert && !/^\s/.test(text.slice(end)) ? `${insert} ` : insert);
+    write(start, end, insert && !/^\s/.test(text.slice(end)) ? `${insert} ` : insert);
     setMention(undefined);
   }
 
@@ -133,11 +139,14 @@ export function useMentionField({
             },
           }
         : undefined,
-    onEdit(from, to) {
+    onEdit(to) {
+      if (writing.current || sources.length === 0) return;
       const caret = field.current?.selectionStart ?? to.length;
-      const followed = mention && follow(mention, from, to, caret);
-      if (followed || !opensAt(to, caret)) setMention(followed);
-      else setMention({ start: caret - 1, end: caret });
+      const followed = open ? follow(mention, to, caret) : undefined;
+      const next =
+        followed ?? (opensAt(to, caret) ? { text: to, start: caret - 1, end: caret } : undefined);
+      setMention(next);
+      if (next) ask(next);
     },
     onKey(event, isComposing) {
       if (!shown || isComposing || event.ctrlKey || event.metaKey || event.altKey) return false;

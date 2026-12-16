@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 import { reportListenerError } from '../core/listeners';
+import { sameItems } from '../core/same';
 
 /** One thing a source offers. A source may keep more on it and read that back in `pick`. */
 export type ChatMentionOption = {
@@ -58,7 +59,7 @@ export type MentionResults = {
 export type MentionSearch = {
   getResults(): MentionResults;
   subscribe(listener: () => void): () => void;
-  /** Searches every source and drops what was searched before. */
+  /** Searches every source and drops what was searched before. Asking the same again does nothing. */
   ask(sources: readonly ChatMentionSource[], query: string): void;
   /** Moves the active row, from the last to the first and back. */
   move(step: 1 | -1): void;
@@ -82,6 +83,7 @@ export function createMentionSearch(): MentionSearch {
   /** The row that stays active while other sources answer above it. */
   let held: MentionRow | undefined;
   let running: AbortController | undefined;
+  let asked: { sources: readonly ChatMentionSource[]; query: string } | undefined;
 
   function publish() {
     const rows = answers.flatMap(({ source, options }) =>
@@ -112,6 +114,8 @@ export function createMentionSearch(): MentionSearch {
       };
     },
     ask(sources, query) {
+      if (asked?.query === query && sameItems(asked.sources, sources)) return;
+      asked = { sources, query };
       running?.abort();
       const run = new AbortController();
       const { signal } = run;
@@ -156,10 +160,11 @@ export function createMentionSearch(): MentionSearch {
         source,
         query,
         phase: 'pending',
-        /* What was found for an earlier query stays while it still fits this one. */
+        /* What was found for an earlier query stays while it still fits this one. A source that was
+           replaced may mean other records by the same name. */
         options:
           before
-            .find((known) => known.source.id === source.id)
+            .find((known) => known.source === source)
             ?.options.filter(({ label }) => label.toLowerCase().includes(needle)) ?? [],
       }));
       const later = before.length > 0 ? sources.filter(({ id }) => slow.has(id)) : [];
@@ -183,6 +188,7 @@ export function createMentionSearch(): MentionSearch {
     close() {
       running?.abort();
       running = undefined;
+      asked = undefined;
       held = undefined;
       slow.clear();
       if (answers.length === 0) return;

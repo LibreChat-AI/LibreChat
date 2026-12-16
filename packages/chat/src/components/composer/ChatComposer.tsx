@@ -101,7 +101,8 @@ export function ChatComposer({
   /** Writes over a stretch of the text, as one step to undo where the browser can. */
   function replace(start: number, end: number, insert: string) {
     const element = field.current;
-    if (!element || (start === end && !insert)) return;
+    /* What a pick runs may have put another text here. */
+    if (!element || draft.getText() !== text || (start === end && !insert)) return;
     element.focus();
     element.setSelectionRange(start, end);
     const command = insert ? 'insertText' : 'delete';
@@ -121,7 +122,7 @@ export function ChatComposer({
         ref={field}
         value={text}
         onChange={(next) => {
-          mention.onEdit(text, next);
+          mention.onEdit(next);
           write(next);
         }}
         field={mention.attributes}
