@@ -771,7 +771,7 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
         }
         copy = created.value;
       }
-      // Creation logs grant failures. Retry them only during the initial attempt.
+      // Wait for both writes before releasing the lease, even if one fails.
       await grantOwnership(context, async () => {
         const results = await Promise.allSettled(
           [

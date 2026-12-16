@@ -427,12 +427,15 @@ async function runCreateAgent(input: unknown, ctx: CreateAgentContext): Promise<
   }
 
   const agent = await deps.createAgent(persisted);
-  await grantOwnerPermissions(agent, user.id, deps.grantPermission);
+  // The marketplace installer owns both grants under its lease, including the first attempt.
+  if (ctx.fixed?.marketplace == null) {
+    await grantOwnerPermissions(agent, user.id, deps.grantPermission);
+  }
   return { ok: true, value: agent };
 }
 
 /**
- * Validates, authorizes and saves a new agent for `ctx.user`, then grants the owner roles.
+ * Validates, authorizes and saves a new agent for `ctx.user`, then grants owner roles for ordinary creates.
  * The caller checks the AGENTS CREATE role permission first. Expected refusals return
  * `ok: false` with a stable code; persistence and provider failures throw.
  * Normalizes `input.tool_resources` in place before validation; it does not copy the input.
