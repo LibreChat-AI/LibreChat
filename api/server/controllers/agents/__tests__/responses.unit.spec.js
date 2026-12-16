@@ -3297,6 +3297,7 @@ describe('createResponse controller', () => {
           'File not found.',
           'invalid_request',
           'invalid_file_input',
+          expect.objectContaining({ status: 404 }),
         );
         expect(res.flushHeaders).not.toHaveBeenCalled();
         expect(api.createRun).toHaveBeenCalledTimes(calls);
@@ -3337,6 +3338,7 @@ describe('createResponse controller', () => {
           'File not found.',
           'invalid_request',
           'invalid_file_input',
+          expect.objectContaining({ status: 404 }),
         );
         expect(res.flushHeaders).not.toHaveBeenCalled();
         expect(api.createRun).not.toHaveBeenCalled();
