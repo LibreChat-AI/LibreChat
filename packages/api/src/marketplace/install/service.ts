@@ -256,8 +256,44 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
       /** Everything below, the failure cleanup included, works on the copy made under the new id. */
       target.targetId = fresh;
     }
+    const copy = present && !installer.sharedTarget;
+    const permitted = (requiredPermission: number) =>
+      deps.checkPermission({
+        userId: base.user.id,
+        role: base.req.user?.role,
+        resourceType: row.targetType,
+        resourceId: targetId,
+        requiredPermission,
+      });
+    const visible = copy && (await permitted(PermissionBits.VIEW));
+    const granted = (targetId === row.targetId && row.grantVersion != null) || visible;
+    // A grant can be downgraded or removed between copy creation and settlement.
+    // Prompt ownership is the final write, so a viewer can keep the finished version.
+    const finished = visible && installer.kind === 'prompt' && row.grantVersion === version.id;
+    if (granted && !finished && (!visible || !(await permitted(PermissionBits.EDIT)))) {
+      if (!held()) {
+        return current;
+      }
+      await db.setInstallState({
+        id: row._id,
+        state: 'failed',
+        from: ['pending'],
+        fromTargetId: targetId,
+        error: { code: ListingErrorCodes.FORBIDDEN },
+      });
+      return 'failed';
+    }
     const context: InstallContext = {
       ...base,
+      claimGrant: async () => {
+        if (granted) {
+          return false;
+        }
+        if (!held() || !(await db.claimInstallGrant(row._id, targetId, version.id)) || !held()) {
+          throw new InstallPendingError('initial grant unavailable');
+        }
+        return true;
+      },
       targetId,
       version,
       /** Dependencies are claimed for the copy this attempt makes, a rebuild's new id included. */
@@ -274,7 +310,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     }
     let created: Awaited<ReturnType<typeof installer.create>>;
     try {
-      created = await installer.create(context);
+      created = finished ? { ok: true } : await installer.create(context);
     } catch (error) {
       /** Not an outcome: the row stays as it is and the repair sweep tries again. */
       if (error instanceof InstallPendingError) {
@@ -915,7 +951,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         const pending = row.state === 'pending';
         const removes =
           installer?.sharedTarget === true ||
-          (pending && !(await can(caller, row, PermissionBits.VIEW))) ||
+          (pending && !row.grantVersion && !(await can(caller, row, PermissionBits.VIEW))) ||
           ((options.deleteCopy || pending) && (await can(caller, row, PermissionBits.DELETE)));
         if (removes && installer) {
           /** Deleting a copy needs the same role capability as the ordinary delete route. */

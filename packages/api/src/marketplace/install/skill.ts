@@ -423,14 +423,16 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
       }
       /** The grant comes last: until it lands the copy is invisible to everyone, even half made. */
       assertHeld(context);
-      await deps.grantPermission({
-        principalType: PrincipalType.USER,
-        principalId: user.id,
-        resourceType: ResourceType.SKILL,
-        resourceId: targetId,
-        accessRoleId: AccessRoleIds.SKILL_OWNER,
-        grantedBy: user.id,
-      });
+      if (!context.claimGrant || (await context.claimGrant())) {
+        await deps.grantPermission({
+          principalType: PrincipalType.USER,
+          principalId: user.id,
+          resourceType: ResourceType.SKILL,
+          resourceId: targetId,
+          accessRoleId: AccessRoleIds.SKILL_OWNER,
+          grantedBy: user.id,
+        });
+      }
       /**
        * A whole-map settings write while the copy had no grant may have pruned the override; restore
        * it. A copy that cannot be kept off fails like the first write, and the service removes it.

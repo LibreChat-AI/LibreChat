@@ -136,14 +136,16 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
         );
       }
       assertHeld(context);
-      await deps.grantPermission({
-        principalType: PrincipalType.USER,
-        principalId: author,
-        resourceType: ResourceType.PROMPTGROUP,
-        resourceId: targetId,
-        accessRoleId: AccessRoleIds.PROMPTGROUP_OWNER,
-        grantedBy: author,
-      });
+      if (!context.claimGrant || (await context.claimGrant())) {
+        await deps.grantPermission({
+          principalType: PrincipalType.USER,
+          principalId: author,
+          resourceType: ResourceType.PROMPTGROUP,
+          resourceId: targetId,
+          accessRoleId: AccessRoleIds.PROMPTGROUP_OWNER,
+          grantedBy: author,
+        });
+      }
       return { ok: true };
     },
     async update(context) {

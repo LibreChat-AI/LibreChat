@@ -21,6 +21,7 @@ export interface InstallRow {
   targetId: string;
   state: InstallState;
   attempts?: number;
+  grantVersion?: string;
   error?: { code: string };
   /** On a skill dependency's row: the agent copy ids that need it switched on. */
   activatedBy?: string[];
@@ -122,6 +123,7 @@ export interface InstallDb {
     versionId: string;
     dependencies?: Record<string, string> | null;
   }) => Promise<boolean>;
+  claimInstallGrant: (id: string, targetId: string, versionId: string) => Promise<boolean>;
   deleteInstall: (id: string, targetId: string) => Promise<boolean>;
   /** Marks the listing's install count as owed a recount, before a row enters or leaves the counted states. */
   markInstallsDirty: (listingId: string) => Promise<void>;

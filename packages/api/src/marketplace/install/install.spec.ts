@@ -3,6 +3,7 @@ import request from 'supertest';
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
+  PermissionBits,
   Permissions,
   ResourceType,
   PermissionTypes,
@@ -1895,7 +1896,15 @@ describe('marketplace install takedown and repair', () => {
     const listing = await mongoose.models.Listing.findById(id).lean<{
       latestVersionId: Types.ObjectId;
     }>();
-    const registry = installers();
+    let permission = 'none';
+    const registry = createInstallerRegistry([
+      createPromptInstaller({
+        ...methods,
+        grantPermission: async () => {
+          permission = 'owner';
+        },
+      }),
+    ]);
     const row = await tenantStorage.run({ tenantId: TENANT }, () =>
       methods.beginInstall({
         userId: VIEWER,
@@ -1908,6 +1917,7 @@ describe('marketplace install takedown and repair', () => {
     /** The crash window: the copy was made, the row never moved on. */
     await tenantStorage.run({ tenantId: TENANT }, () =>
       registry.get('prompt')!.create({
+        claimGrant: () => methods.claimInstallGrant(row._id, row.targetId, row.versionId),
         req: {} as never,
         installDependency: async () => ({ state: 'unavailable' }),
         user: { id: VIEWER.toString(), name: 'Viewer', tenantId: TENANT },
@@ -1921,6 +1931,8 @@ describe('marketplace install takedown and repair', () => {
         },
       }),
     );
+    expect(permission).toBe('owner');
+    permission = 'viewer';
     await runAsSystem(() =>
       mongoose.models.Install.updateOne(
         { _id: row._id },
@@ -1933,7 +1945,7 @@ describe('marketplace install takedown and repair', () => {
       db: methods,
       installers: registry,
       lock,
-      checkPermission: async () => true,
+      checkPermission: async ({ requiredPermission }) => requiredPermission === PermissionBits.VIEW,
       getRoleByName: methods.getRoleByName,
       buildRequest: async () =>
         ({
@@ -1946,6 +1958,7 @@ describe('marketplace install takedown and repair', () => {
     expect(await repair.runOnce()).toBe(1);
 
     const settled = await mongoose.models.Install.findById(row._id).lean<{ state: string }>();
+    expect(permission).toBe('viewer');
     expect(settled?.state).toBe('active');
     expect(await count('PromptGroup')).toBe(1);
     expect(await installsOf(id)).toBe(1);

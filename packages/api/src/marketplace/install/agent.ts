@@ -771,26 +771,25 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
         }
         copy = created.value;
       }
-      /**
-       * The creation service logs a failed owner grant instead of throwing. Granting again here
-       * (idempotent) lets a failure throw, which leaves the row pending for the repair sweep.
-       */
-      assertHeld(context);
-      await Promise.all(
-        [
-          [ResourceType.AGENT, AccessRoleIds.AGENT_OWNER],
-          [ResourceType.REMOTE_AGENT, AccessRoleIds.REMOTE_AGENT_OWNER],
-        ].map(([resourceType, accessRoleId]) =>
-          deps.grantPermission({
-            principalType: PrincipalType.USER,
-            principalId: user.id,
-            resourceType,
-            resourceId: targetId,
-            accessRoleId,
-            grantedBy: user.id,
-          }),
-        ),
-      );
+      // Creation logs grant failures. Retry them only during the initial attempt.
+      if (!context.claimGrant || (await context.claimGrant())) {
+        assertHeld(context);
+        await Promise.all(
+          [
+            [ResourceType.AGENT, AccessRoleIds.AGENT_OWNER],
+            [ResourceType.REMOTE_AGENT, AccessRoleIds.REMOTE_AGENT_OWNER],
+          ].map(([resourceType, accessRoleId]) =>
+            deps.grantPermission({
+              principalType: PrincipalType.USER,
+              principalId: user.id,
+              resourceType,
+              resourceId: targetId,
+              accessRoleId,
+              grantedBy: user.id,
+            }),
+          ),
+        );
+      }
       if (existing) {
         /** A copy an earlier attempt left may hold another version, and its actions are not yet the user's. */
         assertHeld(context);

@@ -127,6 +127,7 @@ export interface ListingInstallMethods {
     dependencies?: Record<string, string> | null;
     error?: { code: string };
   }) => Promise<InstallRow | null>;
+  claimInstallGrant: (id: Id, targetId: Id, versionId: Id) => Promise<boolean>;
   deleteInstall: (id: Id, targetId: Id) => Promise<boolean>;
   /**
    * Removes every install row of a user (account erasure) and recounts the installs of the
@@ -401,6 +402,7 @@ export function createListingInstallMethods(
               error: '',
               activatedBy: '',
               promptCleanupAt: '',
+              grantVersion: '',
               ...(!dependencies && { dependencies: '' }),
             },
           },
@@ -506,7 +508,7 @@ export function createListingInstallMethods(
               ...(map === null && { dependencies: '' }),
               /** The row moving to a version settles any update that was writing it. */
               ...(params.versionId && { updating: '' }),
-              ...(params.targetId && { promptCleanupAt: '' }),
+              ...(params.targetId && { promptCleanupAt: '', grantVersion: '' }),
             },
           }),
         },
@@ -826,6 +828,13 @@ export function createListingInstallMethods(
     getInstallStatus,
     beginInstall,
     setInstallState,
+    async claimInstallGrant(id, targetId, versionId) {
+      const result = await Install().updateOne(
+        { _id: id, targetId, versionId, state: 'pending', grantVersion: null },
+        { $set: { grantVersion: versionId.toString() } },
+      );
+      return result.modifiedCount === 1;
+    },
     deleteInstall,
     deleteUserInstalls,
     recountListingInstalls: (listingId, attempts) => recountInstalls(mongoose, listingId, attempts),

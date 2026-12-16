@@ -206,6 +206,8 @@ export interface IInstall {
   updating?: { versionId: string };
   /** A prompt group deletion may have stopped before its install was removed. */
   promptCleanupAt?: Date;
+  /** Version being installed when this target first claimed its owner grant. */
+  grantVersion?: string;
   /** On a parent row: the version id each dependency was shown to the user at, so a repair installs that one. */
   dependencies?: Array<{ listingId: string; versionId: string }>;
   createdAt?: Date;

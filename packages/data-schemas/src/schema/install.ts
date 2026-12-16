@@ -17,6 +17,7 @@ const installSchema: Schema<IInstallDocument> = new Schema<IInstallDocument>(
     attempts: { type: Number, default: 1, min: 0 },
     /** Set before an update writes the copy and cleared with the version move; the repair sweep finishes an update that stopped between. */
     updating: { type: new Schema({ versionId: { type: String, maxlength: 64 } }, { _id: false }) },
+    grantVersion: String,
     promptCleanupAt: Date,
     /** On a skill dependency's row: the agent copy ids that need it switched on. */
     activatedBy: { type: [String], default: undefined },
