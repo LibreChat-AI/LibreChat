@@ -43,8 +43,8 @@ export default function DiscordSettings() {
   const { agentsConfig } = useGetAgentsConfig();
   const discordEnabled =
     agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
-  const { query, principal, available, hasApplications } = useDiscordApplications();
-  if (!available || (!discordEnabled && !hasApplications)) return null;
+  const { query, principal, available, mayHaveApplications } = useDiscordApplications();
+  if (!available || (!discordEnabled && !mayHaveApplications)) return null;
   return (
     <Management key={principal} query={query} principal={principal} enabled={discordEnabled} />
   );

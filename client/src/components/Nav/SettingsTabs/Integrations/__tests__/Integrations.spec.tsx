@@ -97,7 +97,7 @@ function renderList(store = createStore()) {
   return render(
     <RecoilRoot>
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })}
       >
         <Provider store={store}>
           <Integrations />
@@ -112,6 +112,7 @@ const manager = { read: true, manage: true, use: true };
 describe('Integrations', () => {
   afterEach(() => {
     Object.assign(mockState, initial);
+    mockAgents.agentsConfig = discordConfig;
     jest.clearAllMocks();
   });
 
@@ -149,6 +150,13 @@ describe('Integrations', () => {
     Object.assign(mockState, { slack: new Error('down') });
     renderList();
     expect(await screen.findByText('com_ui_slack_workspaces_error')).toBeInTheDocument();
+  });
+
+  it('keeps a disabled Discord listed when its stored apps fail to load', async () => {
+    mockAgents.agentsConfig = {};
+    mockHttp.getDiscordApplications.mockRejectedValue(new Error('down'));
+    renderList();
+    expect(await screen.findByText('com_ui_discord_inventory_error')).toBeInTheDocument();
   });
 
   it.each([
