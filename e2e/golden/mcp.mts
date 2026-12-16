@@ -4,7 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import type { Gate, Timeline } from './timeline.mts';
-import { isRecord, readJson } from './json.mts';
+import { at, isRecord, readJson } from './json.mts';
 
 /** One MCP request that mattered, with the headers LibreChat made from the run. */
 export interface Call {
@@ -28,6 +28,12 @@ export class Mcp {
   calls: Call[] = [];
   /** While set, every request waits here before it is answered. */
   hold: Gate | undefined;
+  /**
+   * How many tool calls a case makes at once. They may arrive in any order, so each waits for the
+   * others, which shows that they are made together, and they are answered sorted by argument.
+   */
+  together = 0;
+  private waiting: { key: string; answer: () => void }[] = [];
   private sessions = new Map<string, StreamableHTTPServerTransport>();
   private server: http.Server;
   private timeline: Timeline;
@@ -55,6 +61,8 @@ export class Mcp {
   clear(): void {
     this.calls = [];
     this.hold = undefined;
+    this.together = 0;
+    this.waiting = [];
   }
 
   private async answer(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -73,6 +81,8 @@ export class Mcp {
     const body = req.method === 'POST' ? await readJson(req) : undefined;
     this.note(name, req, body);
     if (this.hold) await this.hold.opened;
+    if (this.together > 0 && at(body, 'method') === 'tools/call')
+      await this.meet(JSON.stringify(at(body, 'params')));
 
     const header = req.headers['mcp-session-id'];
     let transport = typeof header === 'string' ? this.sessions.get(header) : undefined;
@@ -82,6 +92,26 @@ export class Mcp {
     }
     await transport.handleRequest(req, res, body);
     if (transport.sessionId) this.sessions.set(transport.sessionId, transport);
+  }
+
+  /** Waits until all the calls of a round are here, then for this one's place among them. */
+  private meet(key: string): Promise<void> {
+    return new Promise((resolve) => {
+      this.waiting.push({ key, answer: resolve });
+      if (this.waiting.length < this.together) return;
+      const round = this.waiting.sort((a, b) => (a.key < b.key ? -1 : 1));
+      this.waiting = [];
+      /* Far enough apart for the app to have handled one answer when the next arrives. */
+      round.forEach(({ answer }, index) => setTimeout(answer, index * 150));
+    });
+  }
+
+  /** The tool calls of the case, those made at once sorted as they were answered. */
+  toolCalls(): Call[] {
+    const calls = this.calls.filter((call) => call.method === 'tools/call');
+    if (this.together === 0) return calls;
+    const key = (call: Call) => JSON.stringify([call.tool, call.args]);
+    return calls.sort((a, b) => (key(a) < key(b) ? -1 : 1));
   }
 
   private note(server: string, req: http.IncomingMessage, body: unknown): void {

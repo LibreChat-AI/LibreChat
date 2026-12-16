@@ -47,6 +47,7 @@ for (const entry of ENTRIES) {
   });
 
   golden(harness, name('parallel-tools'), async (run) => {
+    harness.mcp.together = 2;
     const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });
     run.script(
       'main',

@@ -183,7 +183,7 @@ export function golden(
       current.names.apply({
         caller: seen,
         provider: attempts,
-        mcp: mcp.calls.filter((call) => call.method === 'tools/call'),
+        mcp: mcp.toolCalls(),
         stored: {
           conversations: await store.fresh('conversations'),
           messages: await store.fresh('messages'),
