@@ -527,6 +527,24 @@ export function createExhibitPublishMethods(
     return created !== null;
   }
 
+  /**
+   * The row an earlier attempt left. While the sweep has not looked at it, that look is put off,
+   * so that this attempt has the time to record the owner. A look that is done is not repeated:
+   * the owner was known then, and whatever happened to the grants since was somebody's wish.
+   */
+  async function resume(
+    filter: QueryFilter<IArtifact>,
+    checkAt: Date,
+  ): Promise<LeanArtifact | null> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const pending = await Artifact.findOneAndUpdate(
+      { ...filter, checkAt: { $exists: true } },
+      { $set: { checkAt } },
+      { returnDocument: 'after', timestamps: false },
+    ).lean<LeanArtifact>();
+    return pending ?? Artifact.findOne(filter).lean<LeanArtifact>();
+  }
+
   async function createArtifact(
     input: CreateArtifactInput,
     limits: ArtifactLimits,
@@ -594,12 +612,7 @@ export function createExhibitPublishMethods(
         throw error;
       }
       [artifact, version] = await Promise.all([
-        /** Keeps the sweep away until this call, too, has had the time to record the owner. */
-        Artifact.findOneAndUpdate(
-          { artifactId, author, deletingAt: { $exists: false } },
-          { $set: { checkAt: fields.checkAt } },
-          { returnDocument: 'after', timestamps: false },
-        ).lean<LeanArtifact>(),
+        resume({ artifactId, author, deletingAt: { $exists: false } }, fields.checkAt),
         findCall(artifactId, callKey),
       ]);
     }

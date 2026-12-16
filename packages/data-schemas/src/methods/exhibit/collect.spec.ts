@@ -669,6 +669,18 @@ describe('a creation that recorded no owner', () => {
     expect(await methods.getArtifact(repeated.artifact.artifactId)).not.toBeNull();
   });
 
+  it('is not suspected again because of a repeat after an owner was found', async () => {
+    const created = unwrap(await creating());
+    await grant(created);
+    await elapse(PURGE_DELAY_MS);
+    await check();
+    expect(unwrap(await creating())).toMatchObject({ replayed: true, version: { number: 1 } });
+    await acl.deleteAclEntries({});
+    await elapse(PURGE_DELAY_MS);
+    expect(await unchecked()).toHaveLength(0);
+    expect(await methods.getArtifact(created.artifact.artifactId)).not.toBeNull();
+  });
+
   it('is not handed out by a repeat that starts after its deletion', async () => {
     unwrap(await creating());
     await elapse(PURGE_DELAY_MS);
