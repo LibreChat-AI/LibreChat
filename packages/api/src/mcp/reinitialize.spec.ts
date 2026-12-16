@@ -1,7 +1,11 @@
 import { SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { ParsedServerConfig } from '~/mcp/types';
-import { getMCPConnectFailureReason, resolveMCPReinitializeConfig } from './reinitialize';
+import {
+  getMCPConnectFailureReason,
+  resolveMCPReinitializeConfig,
+  resolveMCPReinitializeResult,
+} from './reinitialize';
 import { MCPDomainNotAllowedError, MCPTransportAuthenticationError } from './errors';
 
 describe('resolveMCPReinitializeConfig', () => {
@@ -107,6 +111,28 @@ describe('getMCPConnectFailureReason', () => {
     expect(reason(error)).toBe('initialization_failed');
   });
 
+  it.each<[string, Partial<ParsedServerConfig>]>([
+    ['takes saved values', {}],
+    ['signs in with OAuth', { requiresOAuth: true }],
+    ['takes neither', { customUserVars: undefined }],
+  ])(
+    'does not ask for a sign-in after a 500 that quotes a 401 when the server %s',
+    (_l, config) => {
+      const text = 'upstream said HTTP 401, OAuth authentication required';
+      expect(reason(new StreamableHTTPError(500, text), config)).toBe('initialization_failed');
+      expect(reason(new Error(`Error POSTing to endpoint (HTTP 500): ${text}`), config)).toBe(
+        'initialization_failed',
+      );
+    },
+  );
+
+  it('reads another client error by its text only when the server may have a sign-in', () => {
+    const error = new StreamableHTTPError(400, 'Error POSTing to endpoint: OAuth required');
+    expect(reason(error, { requiresOAuth: true })).toBe('oauth_required');
+    expect(reason(error, { requiresOAuth: undefined })).toBe('oauth_required');
+    expect(reason(error)).toBe('initialization_failed');
+  });
+
   it('keeps the general reason when the server takes no saved values', () => {
     expect(reason(refused, { customUserVars: undefined })).toBe('initialization_failed');
     expect(reason(refused, { customUserVars: {} })).toBe('initialization_failed');
@@ -150,5 +176,62 @@ describe('getMCPConnectFailureReason', () => {
     expect(
       getMCPConnectFailureReason({ error: refused, serverConfig: undefined, oauthRequired: false }),
     ).toBe('initialization_failed');
+  });
+});
+
+describe('resolveMCPReinitializeResult', () => {
+  const tools = [{ name: 'ping', inputSchema: { type: 'object' as const } }];
+  const resolve = (
+    overrides: Partial<Parameters<typeof resolveMCPReinitializeResult>[0]> = {},
+  ): ReturnType<typeof resolveMCPReinitializeResult> =>
+    resolveMCPReinitializeResult({
+      tools: null,
+      oauthUrl: null,
+      connected: true,
+      snapshot: undefined,
+      serverName: 'saved',
+      serverConfig: undefined,
+      oauthRequired: false,
+      availableTools: null,
+      oauthExpiresAt: undefined,
+      connectFailureReason: 'initialization_failed',
+      ...overrides,
+    });
+
+  it('succeeds for a connection, with or without tools', () => {
+    const message = "MCP server 'saved' reinitialized successfully";
+    expect(resolve({ snapshot: {} })).toMatchObject({ success: true, message });
+    const loaded = resolve({ snapshot: {}, tools, availableTools: {} });
+    expect(loaded).toMatchObject({ success: true, message, tools });
+    expect(loaded.failureReason).toBeUndefined();
+    expect(loaded).not.toHaveProperty('toolListFailed');
+  });
+
+  it('fails for a connection whose tool list failed', () => {
+    expect(resolve({ snapshot: { failure: new StreamableHTTPError(500, 'no') } })).toMatchObject({
+      success: false,
+      message: "Failed to reinitialize MCP server 'saved'",
+      failureReason: 'initialization_failed',
+      toolListFailed: true,
+    });
+  });
+
+  it('keeps the reason connecting failed with', () => {
+    const result = resolve({ connected: false, connectFailureReason: 'credentials_rejected' });
+    expect(result).toMatchObject({ success: false, failureReason: 'credentials_rejected' });
+    expect(result).not.toHaveProperty('toolListFailed');
+  });
+
+  it('succeeds for a sign-in only with a URL or discovered tools', () => {
+    const signIn = { connected: false, oauthRequired: true };
+    expect(resolve(signIn)).toMatchObject({ success: false, failureReason: 'oauth_required' });
+    expect(resolve({ ...signIn, oauthUrl: 'https://auth.example.com' })).toMatchObject({
+      success: true,
+      message: "MCP server 'saved' ready for OAuth authentication",
+    });
+    expect(resolve({ ...signIn, tools })).toMatchObject({
+      success: true,
+      message: "MCP server 'saved' tools discovered, OAuth required for execution",
+    });
   });
 });
