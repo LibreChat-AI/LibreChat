@@ -12,6 +12,12 @@
   }
 }
 
+/* `ClickUIProvider` adds an area for notifications beside the card, which shows none. Left there, each
+   open card is one more "Notifications" landmark and takes the F8 key from the page's own. */
+.ch-scope ~ [role='region']:has(> ol:empty) {
+  display: none;
+}
+
 /* High contrast is a need and not a taste, so there the card takes the theme's own roles. */
 .high-contrast .ch-scope {
   --click-panel-color-background-default: rgb(var(--surface-primary));
