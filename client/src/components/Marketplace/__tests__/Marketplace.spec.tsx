@@ -346,13 +346,17 @@ describe('Listing detail', () => {
     },
   );
 
-  it('offers no Install action on a taken down listing and shows its state', async () => {
+  it.each([false, true])('shows takedown status with a retained copy: %s', async (installed) => {
     mockService.getListing.mockResolvedValue({
       listing: { ...listing('gone', 'skill'), state: 'removed' },
       version: { version: 2, payload: {}, capabilities: [], requires: [] },
       versions: [{ version: 2 }],
     });
-    mockService.getListingInstall.mockResolvedValue({ installed: false, updateAvailable: false });
+    mockService.getListingInstall.mockResolvedValue({
+      installed,
+      state: installed ? 'disabled' : undefined,
+      updateAvailable: false,
+    });
     render(
       <QueryClientProvider
         client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
@@ -366,6 +370,10 @@ describe('Listing detail', () => {
     );
 
     expect(await screen.findByText(en.com_marketplace_state_removed)).toBeInTheDocument();
+    if (installed) {
+      expect(await screen.findByText(en.com_marketplace_install_state_disabled)).toBeVisible();
+      expect(screen.queryByText(en.com_marketplace_installed)).not.toBeInTheDocument();
+    }
     expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
   });
 

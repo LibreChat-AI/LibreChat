@@ -126,7 +126,7 @@ function Body({ detail }: { detail: TListingDetail }) {
   const installed = status.data?.installed === true;
   /** Any install record, usable or not (disabled by a takedown, orphaned, pending), can be removed. */
   const recorded = status.data?.state != null;
-  const recordState = !installed && status.data?.state ? INSTALL_STATES[status.data.state] : null;
+  const recordState = status.data?.state ? INSTALL_STATES[status.data.state] : null;
   const offered = listing.state === 'published';
   const stateKey = STATES[listing.state];
   const { icon: Icon, one } = KINDS[listing.kind];
@@ -169,7 +169,7 @@ function Body({ detail }: { detail: TListingDetail }) {
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 <Chip tone="surface">{localize(one)}</Chip>
                 {stateKey != null && <Chip tone="warning">{localize(stateKey)}</Chip>}
-                {installed && !connecting && (
+                {installed && !connecting && recordState == null && (
                   <Chip tone="success">{localize('com_marketplace_installed')}</Chip>
                 )}
                 {recordState != null && <Chip tone="warning">{localize(recordState)}</Chip>}
