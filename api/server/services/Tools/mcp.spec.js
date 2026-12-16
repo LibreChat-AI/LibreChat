@@ -1080,6 +1080,30 @@ describe('reinitMCPServer — refused saved credentials', () => {
     expect(JSON.stringify(result)).not.toMatch(/authentication failed|saved-value|example\.com/);
   });
 
+  it.each([
+    [new StreamableHTTPError(403, 'SERVER-TEXT'), 'credentials_rejected'],
+    [new StreamableHTTPError(500, 'SERVER-TEXT HTTP 401'), 'initialization_failed'],
+  ])('does not report a server that gave no tool list as connected: %s', async (error, reason) => {
+    mockGetConnection.mockResolvedValue({
+      fetchOrderedToolsSnapshot: jest
+        .fn()
+        .mockResolvedValue({ tools: [], complete: false, failure: error }),
+    });
+
+    const result = await reinitMCPServer({ user, serverName, serverConfig, userMCPAuthMap });
+
+    expect(mockUpdateMCPServerTools).not.toHaveBeenCalled();
+    expect(result).toMatchObject({
+      success: false,
+      failureReason: reason,
+      toolListFailed: true,
+      message: `Failed to reinitialize MCP server '${serverName}'`,
+      oauthRequired: false,
+      availableTools: null,
+    });
+    expect(JSON.stringify(result)).not.toMatch(/SERVER-TEXT|saved-value|example\.com/);
+  });
+
   it('keeps the sign-in of a server that uses both OAuth and saved values', async () => {
     mockGetConnection.mockImplementation(async ({ oauthStart }) => {
       await oauthStart('https://auth.example.com/authorize');

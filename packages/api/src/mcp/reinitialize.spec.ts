@@ -107,6 +107,21 @@ describe('getMCPConnectFailureReason', () => {
     expect(reason(error)).toBe('initialization_failed');
   });
 
+  it.each<[string, Partial<ParsedServerConfig>]>([
+    ['takes saved values', {}],
+    ['signs in with OAuth', { requiresOAuth: true }],
+    ['takes neither', { customUserVars: undefined }],
+  ])(
+    'does not ask for a sign-in after a 500 that quotes a 401 when the server %s',
+    (_l, config) => {
+      const text = 'upstream said HTTP 401, OAuth authentication required';
+      expect(reason(new StreamableHTTPError(500, text), config)).toBe('initialization_failed');
+      expect(reason(new Error(`Error POSTing to endpoint (HTTP 500): ${text}`), config)).toBe(
+        'initialization_failed',
+      );
+    },
+  );
+
   it('keeps the general reason when the server takes no saved values', () => {
     expect(reason(refused, { customUserVars: undefined })).toBe('initialization_failed');
     expect(reason(refused, { customUserVars: {} })).toBe('initialization_failed');

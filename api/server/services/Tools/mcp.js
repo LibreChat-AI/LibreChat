@@ -5,6 +5,7 @@ const {
   getMissingCustomUserVars,
   loadMCPServerCatalogs: loadCatalogs,
   getMCPConnectFailureReason,
+  getMCPToolListFailureReason,
   resolveMCPReinitializeConfig,
   requiresEphemeralUserConnection,
   getMissingRuntimeBodyPlaceholderFields,
@@ -177,6 +178,7 @@ async function reinitMCPServer({
   let tools = null;
   let oauthRequired = false;
   let connectFailureReason = MCP_REINITIALIZE_FAILURE_REASONS.INITIALIZATION_FAILED;
+  let toolListFailureReason;
   let oauthUrl = null;
   let oauthExpiresAt;
   let ephemeralServer = false;
@@ -398,6 +400,7 @@ async function reinitMCPServer({
             );
         }
       } else {
+        toolListFailureReason = getMCPToolListFailureReason(snapshot, serverConfig);
         logger.warn(
           `[MCP Reinitialize] Preserving cached tools for ${serverName} because tools/list returned an incomplete snapshot`,
         );
@@ -444,26 +447,29 @@ async function reinitMCPServer({
       if (oauthRequired) {
         return `MCP server '${serverName}' ready for OAuth authentication`;
       }
-      if (connection) {
+      if (connection && !toolListFailureReason) {
         return `MCP server '${serverName}' reinitialized successfully`;
       }
       return `Failed to reinitialize MCP server '${serverName}'`;
     };
 
     const success = Boolean(
-      (connection && !oauthRequired) || (oauthRequired && oauthUrl) || (tools && tools.length > 0),
+      (connection && !oauthRequired && !toolListFailureReason) ||
+        (oauthRequired && oauthUrl) ||
+        (tools && tools.length > 0),
     );
     let failureReason;
     if (!success) {
       failureReason = oauthRequired
         ? MCP_REINITIALIZE_FAILURE_REASONS.OAUTH_REQUIRED
-        : connectFailureReason;
+        : (toolListFailureReason ?? connectFailureReason);
     }
     const result = {
       availableTools,
       success,
       message: getResponseMessage(),
       failureReason,
+      ...(toolListFailureReason && { toolListFailed: true }),
       oauthRequired,
       serverName,
       oauthUrl,

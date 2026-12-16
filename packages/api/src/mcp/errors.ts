@@ -68,21 +68,42 @@ export class MCPTransportAuthenticationError extends Error {
   }
 }
 
-/** The SDK reports a refused SSE message only in its own prefix, ahead of what the server wrote. */
-const SSE_MESSAGE_REFUSED_PATTERN = /^Error POSTing to endpoint \(HTTP (?:401|403)\)/;
+/** The SDK reports a failed SSE message only in its own prefix, ahead of what the server wrote. */
+const SSE_MESSAGE_STATUS_PATTERN = /^Error POSTing to endpoint \(HTTP (\d{3})\)/;
 
 /**
- * Whether the MCP server itself answered 401 or 403. Reads the status the transport observed,
- * never the server's text, and leaves out LibreChat's own errors that carry a 403.
+ * The HTTP status the MCP server answered with, when the transport gives one. Never read from the
+ * server's text, and unset for LibreChat's own errors that carry a status.
  */
-export function isMCPServerRefusal(error: unknown): boolean {
+function getMCPServerStatus(error: unknown): number | undefined {
   if (error instanceof StreamableHTTPError || error instanceof SseError) {
-    return error.code === 401 || error.code === 403;
+    /** The SDK also uses `-1` here, for a reply it could not read. */
+    return error.code != null && error.code >= 400 ? error.code : undefined;
   }
-  return (
-    error instanceof MCPTransportAuthenticationError ||
-    (error instanceof Error && SSE_MESSAGE_REFUSED_PATTERN.test(error.message))
-  );
+  if (error instanceof MCPTransportAuthenticationError) {
+    return error.status;
+  }
+  const status =
+    error instanceof Error ? SSE_MESSAGE_STATUS_PATTERN.exec(error.message)?.[1] : null;
+  return status != null ? Number(status) : undefined;
+}
+
+/** Whether the MCP server itself answered 401 or 403. */
+export function isMCPServerRefusal(error: unknown): boolean {
+  const status = getMCPServerStatus(error);
+  return status === 401 || status === 403;
+}
+
+/**
+ * Whether a failure reads like a missing sign-in. The text only decides when the server's status
+ * allows it: a 500 that quotes an upstream 401 is a server failure.
+ */
+export function readsAsMCPSignIn(error: unknown): boolean {
+  if (getMCPServerStatus(error) != null && !isMCPServerRefusal(error)) {
+    return false;
+  }
+  const message = (error as OAuthErrorLike | null | undefined)?.message;
+  return typeof message === 'string' && /OAuth|authentication|401/.test(message);
 }
 
 const OAUTH_HTTP_STATUS_PATTERN =
@@ -104,7 +125,8 @@ export function isOAuthAuthenticationError(error: unknown): boolean {
     return true;
   }
 
-  if (typeof candidate.message !== 'string') {
+  /** A server failure is not a rejected credential, whatever its text quotes. */
+  if ((getMCPServerStatus(error) ?? 0) >= 500 || typeof candidate.message !== 'string') {
     return false;
   }
 

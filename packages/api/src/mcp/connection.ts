@@ -35,6 +35,7 @@ import {
   MCPTransportAuthenticationError,
   isStandaloneSseConflict,
   isAuthorizationRequired,
+  isMCPServerRefusal,
   isMCPInitializationError,
   MCPOAuthDeferredError,
 } from './errors';
@@ -1099,6 +1100,9 @@ export interface MCPToolsSnapshot {
   complete: boolean;
   /** Authentication rejection observed by this exact catalog read. */
   authenticationError?: unknown;
+  /** What ended this read while the connection has no catalog to fall back on. Unset when the
+   * caller cancelled it, or when a server that declares no tools did not refuse access. */
+  failure?: unknown;
   /** Ordering ticket reserved before this snapshot's `tools/list`; app scope only. */
   publicationRevision?: string;
   /** Set when reserving that ticket failed, which is retryable — unlike a scope that simply
@@ -2946,7 +2950,10 @@ export class MCPConnection extends EventEmitter {
           return this.suspendedToolListSnapshot;
         }
         /** Request failed mid-pagination: preserve partial pages for transient errors. */
-        return snapshot(false, isMCPTransportAuthenticationError(error) ? error : undefined);
+        return {
+          ...snapshot(false, isMCPTransportAuthenticationError(error) ? error : undefined),
+          ...(this.leavesNoCatalog(error, signal) && { failure: error }),
+        };
       }
 
       for (const tool of result.tools) {
@@ -2999,6 +3006,16 @@ export class MCPConnection extends EventEmitter {
       `${this.getLogPrefix()} Reached the tools/list pagination limit of ${maxPages} page(s); some tools may be omitted. Set MCP_TOOLS_LIST_MAX_PAGES higher if this server legitimately exposes more.`,
     );
     return snapshot(true);
+  }
+
+  private leavesNoCatalog(error: unknown, signal?: AbortSignal): boolean {
+    if (
+      signal?.aborted === true ||
+      this.publishedToolListSnapshot?.epoch === this.toolListRefreshEpoch
+    ) {
+      return false;
+    }
+    return this.client.getServerCapabilities()?.tools != null || isMCPServerRefusal(error);
   }
 
   /**
@@ -3100,7 +3117,11 @@ export class MCPConnection extends EventEmitter {
       return requireToolsSnapshot(this.suspendedToolListSnapshot);
     }
 
-    return { tools: [], complete: false };
+    return {
+      tools: [],
+      complete: false,
+      ...(snapshot.failure != null && { failure: snapshot.failure }),
+    };
   }
 
   /** Waits for `promise` only until `deadlineMs` or an abort, reporting whether it settled first. */

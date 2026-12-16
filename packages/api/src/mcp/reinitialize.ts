@@ -1,8 +1,9 @@
 import type { MCPReinitializeFailureReason } from 'librechat-data-provider';
 import type { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
+import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { ParsedServerConfig } from '~/mcp/types';
+import { isMCPServerRefusal, readsAsMCPSignIn } from '~/mcp/errors';
 import { connectsWithSavedValues } from '~/mcp/utils';
-import { isMCPServerRefusal } from '~/mcp/errors';
 
 /** Result that ends a reinitialization before it connects. */
 export interface MCPReinitializeStopResult {
@@ -54,6 +55,10 @@ export async function resolveMCPReinitializeConfig(
   };
 }
 
+function refusedSavedValues(error: unknown, serverConfig: ParsedServerConfig | undefined): boolean {
+  return serverConfig != null && connectsWithSavedValues(serverConfig) && isMCPServerRefusal(error);
+}
+
 /** Why a reinitialization could not connect, as the fixed code a client may see. */
 export function getMCPConnectFailureReason({
   error,
@@ -71,9 +76,26 @@ export function getMCPConnectFailureReason({
   if (oauthRequired) {
     return 'oauth_required';
   }
-  if (serverConfig && connectsWithSavedValues(serverConfig) && isMCPServerRefusal(error)) {
+  if (refusedSavedValues(error, serverConfig)) {
     return 'credentials_rejected';
   }
-  const message = error instanceof Error ? error.message : '';
-  return /OAuth|authentication|401/.test(message) ? 'oauth_required' : 'initialization_failed';
+  return readsAsMCPSignIn(error) ? 'oauth_required' : 'initialization_failed';
+}
+
+/**
+ * Why a server that accepted the connection gave no tools, as the fixed code a client may see.
+ * Unset when its tool list did not fail.
+ */
+export function getMCPToolListFailureReason(
+  snapshot: Pick<MCPToolsSnapshot, 'failure'>,
+  serverConfig: ParsedServerConfig | undefined,
+):
+  | Extract<MCPReinitializeFailureReason, 'credentials_rejected' | 'initialization_failed'>
+  | undefined {
+  if (snapshot.failure == null) {
+    return undefined;
+  }
+  return refusedSavedValues(snapshot.failure, serverConfig)
+    ? 'credentials_rejected'
+    : 'initialization_failed';
 }
