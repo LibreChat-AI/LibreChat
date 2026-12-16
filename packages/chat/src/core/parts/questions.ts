@@ -1,5 +1,10 @@
 import { ContentTypes } from 'librechat-data-provider';
-import type { Agents, TMessage, TMessageContentParts } from 'librechat-data-provider';
+import type {
+  Agents,
+  StoredContentPart,
+  TMessage,
+  TMessageContentParts,
+} from 'librechat-data-provider';
 import type { AskUserQuestionPart } from '../ask';
 import {
   ASK_USER_QUESTION,
@@ -139,11 +144,7 @@ export function removeAskUserQuestionPart(message: TMessage, actionId: string): 
     return message;
   }
   const nextContent = content.filter(
-    (part) =>
-      !(
-        isAskUserQuestionPart(part) &&
-        (part as unknown as AskUserQuestionPart)[ASK_USER_QUESTION].actionId === actionId
-      ),
+    (part) => !(isAskUserQuestionPart(part) && part[ASK_USER_QUESTION].actionId === actionId),
   );
   if (nextContent.length === content.length) {
     return message;
@@ -185,10 +186,9 @@ export function resolveAskUserQuestionPart(
     return message;
   }
   const syntheticPart = content.find(
-    (part) =>
-      isAskUserQuestionPart(part) &&
-      (part as unknown as AskUserQuestionPart)[ASK_USER_QUESTION].actionId === actionId,
-  ) as unknown as AskUserQuestionPart | undefined;
+    (part): part is AskUserQuestionPart =>
+      isAskUserQuestionPart(part) && part[ASK_USER_QUESTION].actionId === actionId,
+  );
   if (!syntheticPart) {
     return message;
   }
@@ -206,12 +206,9 @@ export function resolveAskUserQuestionPart(
     typeof resolution === 'string' ? resolution : JSON.stringify({ answers: resolution });
 
   let patched = false;
-  const nextContent: TMessageContentParts[] = [];
+  const nextContent: StoredContentPart[] = [];
   for (const part of content) {
-    if (
-      isAskUserQuestionPart(part) &&
-      (part as unknown as AskUserQuestionPart)[ASK_USER_QUESTION].actionId === actionId
-    ) {
+    if (isAskUserQuestionPart(part) && part[ASK_USER_QUESTION].actionId === actionId) {
       continue; // strip the pause-scoped card
     }
     nextContent.push(part);
@@ -306,7 +303,7 @@ export function collectLiveAskToolCallIds(messages: TMessage[] | null | undefine
       if (!isAskUserQuestionPart(part) || isAnsweredAskUserQuestionPart(part)) {
         continue;
       }
-      const toolCallId = (part as unknown as AskUserQuestionPart)[ASK_USER_QUESTION].tool_call_id;
+      const toolCallId = part[ASK_USER_QUESTION].tool_call_id;
       if (toolCallId == null) {
         hasUnattributed = true;
       } else {
@@ -319,7 +316,7 @@ export function collectLiveAskToolCallIds(messages: TMessage[] | null | undefine
 
 /** Returns the ask-user-question synthetic part when `part` is one, else undefined. */
 export function getAskUserQuestionPart(
-  part: TMessageContentParts | undefined,
+  part: StoredContentPart | undefined,
 ): AskUserQuestionPart | undefined {
-  return isAskUserQuestionPart(part) ? (part as unknown as AskUserQuestionPart) : undefined;
+  return isAskUserQuestionPart(part) ? part : undefined;
 }

@@ -12,6 +12,7 @@ jest.mock('~/utils', () => ({
   logger: { log: jest.fn() },
 }));
 
+import { getTTSCacheGeneration, hasCachedTTSAudio, setCachedTTSAudio } from '~/utils/ttscache';
 import useSpeechSettingsInit from '../useSpeechSettingsInit';
 import store from '~/store';
 
@@ -35,6 +36,17 @@ describe('useSpeechSettingsInit', () => {
       data: { sttExternal: true, ttsExternal: true },
       isFetched: true,
     });
+  });
+
+  it('applies the deployment limit even when local storage has a value', () => {
+    localStorage.setItem('cacheMaxEntries', '50');
+    mockUseGetCustomConfigSpeechQuery.mockReturnValue({
+      data: { cacheMaxEntries: 0 },
+      isFetched: true,
+    });
+    renderHook(() => useSpeechSettingsHarness(), { wrapper });
+    setCachedTTSAudio('sample', new Blob(['audio']), getTTSCacheGeneration());
+    expect(hasCachedTTSAudio()).toBe(false);
   });
 
   it.each(['openai', 'azureOpenAI'])(

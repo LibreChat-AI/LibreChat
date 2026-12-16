@@ -87,6 +87,27 @@ describe('resolveSender', () => {
     ).toBe('Together');
   });
 
+  test('resolves a localized specLabel object to a plain string', () => {
+    expect(
+      resolveSender({
+        agent: ephemeralAgent('Qwen/Qwen2.5-72B-Instruct', 'Smart Spec'),
+        specLabel: { en: 'Smart Spec', de: 'Schlaues Modell' },
+        endpointOption: customOption('Qwen/Qwen2.5-72B-Instruct', {
+          modelDisplayLabel: 'Together',
+        }),
+      }),
+    ).toBe('Smart Spec');
+    expect(
+      resolveSender({
+        agent: ephemeralAgent('Qwen/Qwen2.5-72B-Instruct', 'Together'),
+        specLabel: {},
+        endpointOption: customOption('Qwen/Qwen2.5-72B-Instruct', {
+          modelDisplayLabel: 'Together',
+        }),
+      }),
+    ).toBe('Together');
+  });
+
   test('keeps the family heuristic for a label-less custom endpoint', () => {
     expect(
       resolveSender({

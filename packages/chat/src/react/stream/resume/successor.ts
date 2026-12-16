@@ -13,6 +13,9 @@ import { useStreamHost } from '../host';
  */
 export const ACTIVE_JOBS_SUCCESSOR_GRACE_MS = 30_000;
 
+/** A host that names no conversation the server continues by itself. */
+const expectsNone = (): boolean => false;
+
 /** What the pane knows about runs it did not start for the conversation on screen. */
 export type OwedSuccessorState = {
   /** The server's receipts for the conversation's queued turns. */
@@ -21,6 +24,12 @@ export type OwedSuccessorState = {
   receiptSignature: string;
   /** Whether the backend owes this conversation a run this pane has not attached to. */
   successorOwed: boolean;
+  /**
+   * Whether the server may start a run here with nothing to announce it first. Unlike an owed
+   * successor this names no particular run and does not lapse: it holds for as long as the host
+   * says so.
+   */
+  runsExpected: boolean;
   /** Whether the active-job list names this conversation. */
   hasActiveJobForThisConvo: boolean;
   /** When the active-job list was last fetched, the heartbeat an announcement re-arms on. */
@@ -171,9 +180,20 @@ export function useOwedSuccessor({
     conversationId != null ? (owedSuccessors.get(conversationId) ?? null) : null;
   const successorOwed =
     !hasLiveSubmissionForThisConvo && (successorOwedByReceipt || owedSuccessor != null);
+  /**
+   * A run the server starts for an event has no receipt and no predecessor: nothing local can
+   * say when it will exist, only that this conversation is one it can land in. The list alone
+   * cannot be trusted to show it either, since a short run starts and finishes between two
+   * polls, so the heartbeat this keeps alive is what the status read re-arms on.
+   */
+  const useExpectedRuns = streamHost.useExpectedRuns ?? expectsNone;
+  const runsExpected =
+    useExpectedRuns(conversationId ?? '') &&
+    !!conversationId &&
+    conversationId !== Constants.NEW_CONVO;
   const { data: activeJobsData, dataUpdatedAt: activeJobsUpdatedAt } = streamHost.useActiveJobs(
     resumableEnabled,
-    successorOwed,
+    successorOwed || runsExpected,
   );
   const hasActiveJobForThisConvo =
     !!conversationId &&
@@ -375,6 +395,7 @@ export function useOwedSuccessor({
     queuedTurnReceipts,
     receiptSignature,
     successorOwed,
+    runsExpected,
     hasActiveJobForThisConvo,
     activeJobsUpdatedAt,
   };

@@ -1,3 +1,4 @@
+import { ChatProjectError } from '@librechat/data-schemas';
 import { MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH } from 'librechat-data-provider';
 import type { Response } from 'express';
 import { createProjectHandlers } from './handlers';
@@ -47,6 +48,82 @@ function setup(overrides: Partial<Parameters<typeof createProjectHandlers>[0]> =
 }
 
 describe('ChatProject handlers', () => {
+  it.each([
+    ['Project files are turned off', 403, 'CHAT_PROJECT_FILES_OFF'],
+    ['Project file too large', 400, 'CHAT_PROJECT_FILE_TOO_LARGE'],
+    ['Project file type not allowed', 400, 'CHAT_PROJECT_FILE_TYPE'],
+    ['Project storage limit reached', 409, 'CHAT_PROJECT_STORAGE_LIMIT'],
+  ] as const)('maps the attach refusal "%s" to %i %s', async (message, status, code) => {
+    const { handlers } = setup({
+      addChatProjectFile: jest.fn().mockRejectedValue(new ChatProjectError(code, message)),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(request({ params: { projectId }, body: { file_id: 'f' } }), res);
+
+    expect(result.statusCode).toBe(status);
+    expect(result.body).toEqual({ error: message, code });
+  });
+
+  it('answers 500 for an attach failure that is not a typed refusal', async () => {
+    const { handlers } = setup({
+      addChatProjectFile: jest.fn().mockRejectedValue(new Error('Project files are turned off')),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(request({ params: { projectId }, body: { file_id: 'f' } }), res);
+    expect(result.statusCode).toBe(500);
+  });
+
+  describe('turned-off fields and the project cap', () => {
+    const off = { projects: { maxInstructionsLength: 0, maxDescriptionLength: 0 } };
+
+    it.each([
+      ['create', { name: 'P', instructions: 'Be terse.' }],
+      ['create', { name: 'P', description: 'About' }],
+      ['update', { instructions: 'Be terse.' }],
+      ['update', { description: 'About' }],
+    ])('refuses a turned-off field on %s', async (action, body) => {
+      const { handlers, deps } = setup();
+      const { res, result } = response();
+      const req = request({ body, config: off, params: { projectId } });
+      await (action === 'create'
+        ? handlers.createProject(req, res)
+        : handlers.updateProject(req, res));
+
+      expect(result.statusCode).toBe(400);
+      expect(String((result.body as { error: string }).error)).toMatch(/turned off/);
+      expect(deps.createChatProject).not.toHaveBeenCalled();
+      expect(deps.updateChatProject).not.toHaveBeenCalled();
+    });
+
+    it('still accepts clearing a turned-off field', async () => {
+      const { handlers, deps } = setup();
+      const { res, result } = response();
+      await handlers.updateProject(
+        request({
+          body: { instructions: '', description: '' },
+          config: off,
+          params: { projectId },
+        }),
+        res,
+      );
+      expect(result.statusCode).toBe(200);
+      expect(deps.updateChatProject).toHaveBeenCalled();
+    });
+
+    it('answers 409 with a stable code when the user is at the cap', async () => {
+      const { handlers } = setup({
+        createChatProject: jest
+          .fn()
+          .mockRejectedValue(new ChatProjectError('CHAT_PROJECT_LIMIT', 'Project limit reached')),
+      });
+      const { res, result } = response();
+      await handlers.createProject(request({ body: { name: 'P' } }), res);
+
+      expect(result.statusCode).toBe(409);
+      expect(result.body).toEqual({ error: 'Project limit reached', code: 'CHAT_PROJECT_LIMIT' });
+    });
+  });
+
   it.each([
     ['non-string', 42],
     ['oversized', 'x'.repeat(MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH + 1)],
@@ -129,6 +206,36 @@ describe('ChatProject handlers', () => {
     );
     expect(updated.result.statusCode).toBe(400);
     expect(deps.updateChatProject).not.toHaveBeenCalled();
+  });
+
+  it('rejects attachments before persistence when RAG is disabled @scenario:rag-disabled', async () => {
+    const { handlers, deps } = setup({
+      isRagEnabled: () => false,
+      addChatProjectFile: jest.fn().mockResolvedValue({ _id: projectId }),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(
+      request({ params: { projectId }, body: { file_id: 'file-1' } }),
+      res,
+    );
+    expect(result.statusCode).toBe(409);
+    expect(result.body).toEqual({ error: 'Project file search is disabled' });
+    expect(deps.addChatProjectFile).not.toHaveBeenCalled();
+  });
+
+  it('attaches a file when RAG is configured @scenario:rag-enabled', async () => {
+    const project = { _id: projectId, file_ids: ['file-1'] };
+    const { handlers } = setup({
+      isRagEnabled: () => true,
+      addChatProjectFile: jest.fn().mockResolvedValue(project),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(
+      request({ params: { projectId }, body: { file_id: 'file-1' } }),
+      res,
+    );
+    expect(result.statusCode).toBe(200);
+    expect(result.body).toEqual(project);
   });
 
   it('surfaces atomic resource errors without pretending the attach succeeded', async () => {
@@ -226,6 +333,49 @@ describe('ChatProject handlers', () => {
     expect(result.statusCode).toBe(200);
     expect(result.body).toMatchObject({ files: [{ file_id: 'candidate' }] });
     expect(result.body).not.toHaveProperty('files.0.text');
+  });
+
+  it('returns available-file timestamps the picker card dates itself by', async () => {
+    const createdAt = new Date('2026-03-01T12:00:00.000Z');
+    const updatedAt = new Date('2026-03-14T12:00:00.000Z');
+    const base = {
+      filepath: '/uploads/candidate.txt',
+      object: 'file' as const,
+      type: 'text/plain',
+      bytes: 10,
+      usage: 0,
+      embedded: true,
+      context: 'message_attachment',
+      user: 'owner',
+      tenantId: 'tenant-a',
+    };
+    const { handlers } = setup({
+      getChatProject: jest.fn().mockResolvedValue({
+        _id: projectId,
+        tenantId: 'tenant-a',
+        file_ids: [],
+      }),
+      getAvailableProjectFiles: jest.fn().mockResolvedValue({
+        files: [
+          { ...base, _id: 'a', file_id: 'dated', filename: 'dated.txt', createdAt, updatedAt },
+          { ...base, _id: 'b', file_id: 'legacy', filename: 'legacy.txt' },
+        ],
+        nextCursor: null,
+      }),
+    });
+    const { res, result } = response();
+
+    await handlers.listAvailableProjectFiles(request({ params: { projectId } }), res);
+
+    expect(result.statusCode).toBe(200);
+    const body = JSON.parse(JSON.stringify(result.body));
+    expect(body.files[0]).toMatchObject({
+      file_id: 'dated',
+      createdAt: createdAt.toISOString(),
+      updatedAt: updatedAt.toISOString(),
+    });
+    expect(body.files[1]).not.toHaveProperty('createdAt');
+    expect(body.files[1]).not.toHaveProperty('updatedAt');
   });
 
   it.each([{ limit: '0' }, { limit: '51' }, { limit: '1.5' }, { limit: 'nope' }])(

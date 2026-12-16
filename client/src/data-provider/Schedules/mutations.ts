@@ -61,6 +61,7 @@ export const useDeleteScheduleMutation = (
       // Refresh on either outcome so the card cannot remain actionable in cache.
       onSettled: (...args) => {
         queryClient.invalidateQueries([QueryKeys.schedules]);
+        queryClient.invalidateQueries([QueryKeys.scheduleRuns]);
         options?.onSettled?.(...args);
       },
     },
@@ -87,6 +88,7 @@ export const useRunScheduleNowMutation = (
       // wait for the polling interval.
       onSettled: (...args) => {
         queryClient.invalidateQueries([QueryKeys.schedules]);
+        queryClient.invalidateQueries([QueryKeys.scheduleRuns]);
         options?.onSettled?.(...args);
       },
     },

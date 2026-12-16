@@ -1,0 +1,133 @@
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { Composer, useLocalize } from '@librechat/client';
+import type { ComposerStopProps } from '@librechat/client';
+import type { ReactElement } from 'react';
+import type { ComposerDraft } from './draft';
+import { isSubmittableMessage } from '../../core/turns/draft';
+import { resolveComposerKeyDown } from '../../core/shortcuts';
+import { createDraft } from './draft';
+
+const yieldedChords: ReadonlySet<string> = new Set();
+
+export type ChatComposerProps = {
+  /** Whether the selected target and conversation can accept a turn. */
+  ready: boolean;
+  enterToSend?: boolean;
+  /** Return true when the turn is accepted. A rejected turn keeps its draft. */
+  onSend: (text: string) => Promise<boolean>;
+  /** Stops the running turn; with nothing typed, the send control becomes Stop. */
+  onStop?: () => void;
+  /** Holds the unsent text, for one that outlives the field. Absent, it lives with the field. */
+  draft?: ComposerDraft;
+  /** Takes the focus, then calls `onFocused`. */
+  focus?: boolean;
+  onFocused?: () => void;
+};
+
+/** Owns the draft and submit interaction; the caller owns the turn and stream. */
+export function ChatComposer({
+  ready,
+  enterToSend = true,
+  onSend,
+  onStop,
+  draft: held,
+  focus = false,
+  onFocused,
+}: ChatComposerProps): ReactElement {
+  const localize = useLocalize();
+  const [own] = useState(createDraft);
+  const draft = held ?? own;
+  const text = useSyncExternalStore(draft.subscribe, draft.getText, draft.getText);
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const active = useRef(false);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const caret = useRef<number>();
+  useLayoutEffect(() => {
+    const position = caret.current;
+    if (position === undefined) return;
+    caret.current = undefined;
+    field.current?.setSelectionRange(position, position);
+  }, [text]);
+  useEffect(() => {
+    if (focus) {
+      field.current?.focus();
+      onFocused?.();
+    }
+  }, [focus, onFocused]);
+  const canSubmit = ready && !pending && isSubmittableMessage(text);
+  const stopProps: ComposerStopProps = onStop
+    ? { onStop, stopLabel: localize('com_nav_stop_generating') }
+    : {};
+
+  async function send() {
+    if (!canSubmit || active.current) return;
+    active.current = true;
+    const sent = draft.take();
+    /* The field empties as the turn starts, so Stop can take Send's place while it runs; a
+       rejected turn puts the draft back. */
+    setPending(true);
+    setFailed(false);
+    let accepted = false;
+    try {
+      accepted = await onSend(sent.text);
+    } catch {
+      /* A host's own handler can throw before it returns its promise too. */
+    }
+    sent.settle(accepted);
+    setPending(false);
+    setFailed(!accepted);
+    active.current = false;
+  }
+
+  function write(next: string) {
+    draft.setText(next);
+    setFailed(false);
+  }
+
+  return (
+    <>
+      <Composer
+        ref={field}
+        value={text}
+        onChange={write}
+        onSubmit={() => void send()}
+        canSubmit={canSubmit}
+        readOnly={pending}
+        resolveKeyVerdict={(event, isComposing) => {
+          const action = resolveComposerKeyDown(event, {
+            isComposing,
+            isSubmitting: pending,
+            allowSubmitWhileGenerating: false,
+            hasDuringRunModifier: false,
+            shortcutsEnabled: false,
+            enterToSend,
+            submitOverride: undefined,
+            yieldedChords,
+          });
+          if (action === 'newline' && (event.ctrlKey || event.metaKey)) {
+            const { selectionStart, selectionEnd, value } = event.currentTarget;
+            const next = `${value.slice(0, selectionStart)}\n${value.slice(selectionEnd)}`;
+            if (next === value) {
+              event.currentTarget.setSelectionRange(selectionStart + 1, selectionStart + 1);
+            } else {
+              caret.current = selectionStart + 1;
+              write(next);
+            }
+            return 'block';
+          }
+          if (action === 'submit' || action === 'newline' || action === 'block') return action;
+          return 'none';
+        }}
+        ariaLabel={localize('com_ui_message_input')}
+        submitLabel={localize('com_nav_send_message')}
+        {...stopProps}
+      />
+      {failed && (
+        <p className="text-status-error px-3 pt-2 text-sm" role="alert">
+          {localize('com_ui_composer_send_failed')}
+        </p>
+      )}
+    </>
+  );
+}

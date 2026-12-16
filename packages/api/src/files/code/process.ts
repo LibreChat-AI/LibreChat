@@ -16,6 +16,7 @@ import type { FileProvisionStorage, FileStorageUploadObserver } from '../operati
 import type { sanitizeArtifactPath, flattenArtifactPath } from '~/utils/files';
 import type { classifyCodeArtifact, CodeArtifactCategory } from './classify';
 import type { hasOfficeHtmlPath, getExtractedTextFormat } from './extract';
+import type { OfficeHtmlOptions } from '~/files/documents/html';
 import type { RetentionExpiry } from '~/files/retention';
 import type { extractCodeArtifactText } from './extract';
 import type { logAxiosError } from '~/utils/axios';
@@ -95,6 +96,7 @@ export interface CodeOutputProcessorDeps {
     category: CodeArtifactCategory;
     file_id: string;
     previewRevision?: string | null;
+    officeHtmlOptions?: OfficeHtmlOptions;
   }) => Promise<CodeOutputStoredFile | null>;
   hasOfficeHtmlPath: typeof hasOfficeHtmlPath;
   sanitizeArtifactPath: typeof sanitizeArtifactPath;
@@ -465,6 +467,8 @@ export async function processCodeOutput(
         if (!(await outputPersistence.commit(file))) {
           return null;
         }
+        const pptxMetafile = appConfig.fileConfig?.pptxMetafile;
+        const officeHtmlOptions = pptxMetafile ? { metafileLimits: pptxMetafile } : undefined;
         return {
           file: Object.assign(file, { messageId, toolCallId, agentId }),
           finalize: outputPersistence.finalize(file, () =>
@@ -475,6 +479,7 @@ export async function processCodeOutput(
               category,
               file_id: file.file_id,
               previewRevision: file.previewRevision,
+              ...(officeHtmlOptions ? { officeHtmlOptions } : {}),
             }),
           ),
           previewRevision: file.previewRevision,

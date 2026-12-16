@@ -20,6 +20,7 @@ import type {
   OCRResult,
   OCRImage,
 } from '~/types';
+import type { OCRAuthParams, OCRAuthResult } from './auth';
 import {
   getOutboundTimeout,
   outboundRequestBudget,
@@ -54,13 +55,10 @@ interface GoogleServiceAccount {
 
 /** Helper type for OCR request context */
 interface OCRContext {
+  signal?: AbortSignal;
   req: ServerRequest;
   file: Express.Multer.File;
-  loadAuthValues: (params: {
-    userId: string;
-    authFields: string[];
-    optional?: Set<string>;
-  }) => Promise<Record<string, string | undefined>>;
+  loadOCRAuthValues: (params: OCRAuthParams) => Promise<OCRAuthResult>;
 }
 
 function createProtectedProviderError(
@@ -96,6 +94,7 @@ export async function uploadDocumentToMistral({
   baseURL = DEFAULT_MISTRAL_BASE_URL,
   fileName = '',
   allowedAddresses,
+  signal,
   timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.ocrMs,
 }: {
   apiKey: string;
@@ -103,6 +102,7 @@ export async function uploadDocumentToMistral({
   baseURL?: string;
   fileName?: string;
   allowedAddresses?: string[] | null;
+  signal?: AbortSignal;
   timeout?: number;
 }): Promise<MistralFileUploadResponse> {
   const form = new FormData();
@@ -110,7 +110,7 @@ export async function uploadDocumentToMistral({
   const actualFileName = fileName || path.basename(filePath);
 
   const config: AxiosRequestConfig = {
-    ...outboundRequestBudget(timeout, 'ocrMs'),
+    ...outboundRequestBudget(timeout, 'ocrMs', signal),
     headers: {
       Authorization: `Bearer ${apiKey}`,
       ...form.getHeaders(),
@@ -139,6 +139,7 @@ export async function getSignedUrl({
   expiry = 24,
   baseURL = DEFAULT_MISTRAL_BASE_URL,
   allowedAddresses,
+  signal,
   timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.ocrMs,
   contentProtected = false,
 }: {
@@ -147,11 +148,12 @@ export async function getSignedUrl({
   expiry?: number;
   baseURL?: string;
   allowedAddresses?: string[] | null;
+  signal?: AbortSignal;
   timeout?: number;
   contentProtected?: boolean;
 }): Promise<MistralSignedUrlResponse> {
   const config: AxiosRequestConfig = {
-    ...outboundRequestBudget(timeout, 'ocrMs'),
+    ...outboundRequestBudget(timeout, 'ocrMs', signal),
     headers: {
       Authorization: `Bearer ${apiKey}`,
     },
@@ -194,6 +196,7 @@ export async function performOCR({
   baseURL = DEFAULT_MISTRAL_BASE_URL,
   documentType = 'document_url',
   allowedAddresses,
+  signal,
   timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.ocrMs,
   contentProtected = false,
 }: {
@@ -203,13 +206,14 @@ export async function performOCR({
   baseURL?: string;
   documentType?: 'document_url' | 'image_url';
   allowedAddresses?: string[] | null;
+  signal?: AbortSignal;
   timeout?: number;
   contentProtected?: boolean;
 }): Promise<OCRResult> {
   const documentKey = documentType === 'image_url' ? 'image_url' : 'document_url';
 
   const config: AxiosRequestConfig = {
-    ...outboundRequestBudget(timeout, 'ocrMs'),
+    ...outboundRequestBudget(timeout, 'ocrMs', signal),
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
@@ -329,7 +333,7 @@ function isDefaultOCRDestination(baseURL: string): boolean {
 async function resolveConfigValue(
   configValue: string,
   defaultEnvName: string,
-  authValues: Record<string, string | undefined>,
+  authValues: OCRAuthResult['values'],
   defaultValue?: string,
 ): Promise<string> {
   // If it's a hardcoded value (not env var and not empty), use it directly
@@ -339,7 +343,7 @@ async function resolveConfigValue(
 
   // Otherwise, get from auth values
   const envVarName = getEnvVarName(configValue, defaultEnvName);
-  return authValues[envVarName] || defaultValue || '';
+  return authValues[envVarName]?.value || defaultValue || '';
 }
 
 /**
@@ -388,7 +392,7 @@ async function loadAuthConfig(context: OCRContext): Promise<AuthConfig> {
     authFields.push(getEnvVarName(apiKeyConfig, 'OCR_API_KEY'));
   }
 
-  const authValues = await context.loadAuthValues({
+  const { values: authValues, trustedBaseURL } = await context.loadOCRAuthValues({
     userId: context.req.user?.id || '',
     authFields,
     optional: new Set([DEFAULT_OCR_BASEURL_VAR]),
@@ -403,6 +407,16 @@ async function loadAuthConfig(context: OCRContext): Promise<AuthConfig> {
     authValues,
     DEFAULT_MISTRAL_BASE_URL,
   );
+
+  const keyField = apiKeyFromEnv ? getEnvVarName(apiKeyConfig, 'OCR_API_KEY') : undefined;
+  const urlField = baseURLFromEnv
+    ? getEnvVarName(baseURLConfig, DEFAULT_OCR_BASEURL_VAR)
+    : undefined;
+  const userURL = urlField != null && authValues[urlField]?.source === 'user';
+  const userKey = keyField != null && authValues[keyField]?.source === 'user';
+  if (userURL && apiKey && !userKey) {
+    return { apiKey, baseURL: trustedBaseURL || DEFAULT_MISTRAL_BASE_URL };
+  }
 
   return { apiKey, baseURL };
 }
@@ -511,6 +525,7 @@ export const uploadMistralOCR = async (context: OCRContext): Promise<MistralOCRU
     const model = getModelConfig(context.req.config?.ocr);
 
     const mistralFile = await uploadDocumentToMistral({
+      signal: context.signal,
       filePath: context.file.path,
       fileName: context.file.originalname,
       apiKey,
@@ -522,6 +537,7 @@ export const uploadMistralOCR = async (context: OCRContext): Promise<MistralOCRU
     mistralFileId = mistralFile.id;
 
     const signedUrlResponse = await getSignedUrl({
+      signal: context.signal,
       apiKey,
       baseURL,
       fileId: mistralFile.id,
@@ -532,6 +548,7 @@ export const uploadMistralOCR = async (context: OCRContext): Promise<MistralOCRU
 
     const documentType = getDocumentType(context.file);
     const ocrResult = await performOCR({
+      signal: context.signal,
       url: signedUrlResponse.url,
       documentType,
       baseURL,
@@ -614,6 +631,7 @@ export const uploadAzureMistralOCR = async (
 
     const documentType = getDocumentType(context.file);
     const ocrResult = await performOCR({
+      signal: context.signal,
       apiKey,
       baseURL,
       model,
@@ -651,7 +669,10 @@ export const uploadAzureMistralOCR = async (
 /**
  * Loads Google service account configuration
  */
-async function loadGoogleAuthConfig(timeout: number): Promise<{
+async function loadGoogleAuthConfig(
+  timeout: number,
+  signal?: AbortSignal,
+): Promise<{
   serviceAccount: GoogleServiceAccount;
   accessToken: string;
 }> {
@@ -673,7 +694,7 @@ async function loadGoogleAuthConfig(timeout: number): Promise<{
   }
 
   const jwt = await createJWT(serviceKey as GoogleServiceAccount);
-  const accessToken = await exchangeJWTForAccessToken(jwt, timeout);
+  const accessToken = await exchangeJWTForAccessToken(jwt, timeout, signal);
 
   return {
     serviceAccount: serviceKey as GoogleServiceAccount,
@@ -718,9 +739,13 @@ async function createJWT(serviceKey: GoogleServiceAccount): Promise<string> {
 /**
  * Exchanges JWT for access token
  */
-async function exchangeJWTForAccessToken(jwt: string, timeout: number): Promise<string> {
+async function exchangeJWTForAccessToken(
+  jwt: string,
+  timeout: number,
+  signal?: AbortSignal,
+): Promise<string> {
   const config: AxiosRequestConfig = {
-    ...outboundRequestBudget(timeout, 'ocrMs'),
+    ...outboundRequestBudget(timeout, 'ocrMs', signal),
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
     },
@@ -754,6 +779,7 @@ async function performGoogleVertexOCR({
   model,
   documentType = 'document_url',
   contentProtected = false,
+  signal,
   timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.ocrMs,
 }: {
   url: string;
@@ -762,6 +788,7 @@ async function performGoogleVertexOCR({
   model: string;
   documentType?: 'document_url' | 'image_url';
   contentProtected?: boolean;
+  signal?: AbortSignal;
   timeout?: number;
 }): Promise<OCRResult> {
   const location = process.env.GOOGLE_LOC || 'us-central1';
@@ -794,7 +821,7 @@ async function performGoogleVertexOCR({
   });
 
   const config: AxiosRequestConfig = {
-    ...outboundRequestBudget(timeout, 'ocrMs'),
+    ...outboundRequestBudget(timeout, 'ocrMs', signal),
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${accessToken}`,
@@ -850,7 +877,7 @@ export const uploadGoogleVertexMistralOCR = async (
   const contentProtected = hasActiveFilePolicy(context.req.config?.filters);
   try {
     const timeout = getOutboundTimeoutMs(context.req.config, 'ocrMs');
-    const { serviceAccount, accessToken } = await loadGoogleAuthConfig(timeout);
+    const { serviceAccount, accessToken } = await loadGoogleAuthConfig(timeout, context.signal);
     const model = getModelConfig(context.req.config?.ocr);
 
     const { content: buffer } = await readFileAsBuffer(context.file.path, {
@@ -861,6 +888,7 @@ export const uploadGoogleVertexMistralOCR = async (
 
     const documentType = getDocumentType(context.file);
     const ocrResult = await performGoogleVertexOCR({
+      signal: context.signal,
       url: `${base64Prefix}${base64}`,
       accessToken,
       projectId: serviceAccount.project_id!,

@@ -1,0 +1,72 @@
+import { rateLimit } from 'express-rate-limit';
+import type { Store, RateLimitRequestHandler } from 'express-rate-limit';
+import type { ViolationTypes } from 'librechat-data-provider';
+import type { Request, Response } from 'express';
+
+export interface LimiterDependencies<Score extends string | number = string> {
+  env: NodeJS.ProcessEnv;
+  limiterCache: (namespace: string) => Store | undefined;
+  removePorts: (req: Request) => string | undefined;
+  logViolation: (
+    req: Request,
+    res: Response,
+    type: ViolationTypes,
+    details: {
+      type: ViolationTypes;
+      max: string | number;
+      windowInMinutes: number;
+      limiter?: string;
+    },
+    score?: Score,
+  ) => Promise<void>;
+}
+
+interface Policy {
+  namespace: string;
+  window: string | number;
+  max: string | number;
+  message?: (minutes: number) => string;
+  type?: ViolationTypes;
+  score?: string;
+  limiter?: string;
+  key?: (req: Request) => string | undefined;
+  skip?: (req: Request) => boolean;
+  handler?: (req: Request, res: Response) => Promise<void>;
+  redirect?: (req: Request, res: Response) => boolean;
+}
+
+export function createLimiter(
+  deps: Pick<LimiterDependencies, 'limiterCache' | 'removePorts'> &
+    Partial<Pick<LimiterDependencies, 'logViolation'>>,
+  policy: Policy,
+): RateLimitRequestHandler {
+  const windowMs = Number(policy.window) * 60 * 1000;
+  const windowInMinutes = windowMs / 60000;
+  const message =
+    policy.message?.(windowInMinutes) ??
+    `Too many attempts, please try again after ${windowInMinutes} minute(s)`;
+  return rateLimit({
+    windowMs,
+    max: Number(policy.max),
+    keyGenerator: (policy.key ?? deps.removePorts) as (req: Request) => string,
+    store: deps.limiterCache(policy.namespace),
+    ...(policy.skip && { skip: policy.skip }),
+    handler:
+      policy.handler ??
+      (async (req: Request, res: Response) => {
+        if (policy.type && deps.logViolation) {
+          const details = {
+            type: policy.type,
+            max: policy.max,
+            windowInMinutes,
+            ...(policy.limiter && { limiter: policy.limiter }),
+          };
+          await deps.logViolation(req, res, policy.type, details, policy.score);
+        }
+        if (policy.redirect?.(req, res)) {
+          return;
+        }
+        res.status(429).json({ message });
+      }),
+  });
+}

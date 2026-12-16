@@ -93,7 +93,15 @@ export default function ComposerActions({
     return duringRunSlot;
   }
   if (!hasEndpoint) {
-    return null;
+    /* Reserve the submit slot's exact resting/touch footprint so resolving the
+       endpoint swaps SendButton in without shifting the action row height or
+       adjacent controls. */
+    return (
+      <span
+        aria-hidden="true"
+        className="size-theme-control touch:size-theme-control-touch shrink-0"
+      />
+    );
   }
   return (
     <SendButton

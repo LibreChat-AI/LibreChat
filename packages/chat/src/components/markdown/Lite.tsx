@@ -7,6 +7,7 @@ import { CodeBlockProvider } from '../../react/parts/codeIndex';
 import { useRehypeModules } from '../../react/parts/rehype';
 import { MATH_REMARK, rehypeList } from './plugins';
 import MarkdownErrorBoundary from './Boundary';
+import { sandboxUrlTransform } from './url';
 
 export interface MarkdownLiteProps {
   content?: string;
@@ -33,6 +34,7 @@ const MarkdownLite: NamedExoticComponent<MarkdownLiteProps> = memo(function Mark
             remarkPlugins={MATH_REMARK}
             rehypePlugins={rehypePlugins}
             components={codeExecution ? markdownElements : markdownPreviewElements}
+            urlTransform={sandboxUrlTransform}
           >
             {content}
           </ReactMarkdown>

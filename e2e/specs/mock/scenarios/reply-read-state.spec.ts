@@ -15,7 +15,17 @@ import {
   seedMessages,
   withMongo,
 } from '../db';
-import { getAccessToken, requestJson } from '../helpers';
+import {
+  MOCK_ENDPOINTS,
+  conversationRow,
+  getAccessToken,
+  messagesView,
+  requestJson,
+  selectMockEndpoint,
+  sendMessage,
+  sendMessageAndWaitForCompletion,
+} from '../helpers';
+import { cleanupAgent, createAgent } from '../agents.helpers';
 import { openConversationMenu, openSidebar } from './sidebar';
 import { expect, test, unroute } from '../fixtures';
 
@@ -27,6 +37,7 @@ const NO_PARENT = Constants.NO_PARENT;
 let methods: AllMethods;
 let userId: string;
 const createdConversationIds: string[] = [];
+let createdAgent: string | undefined;
 
 async function readState(conversationId: string) {
   return withMongo((db) => db.collection<ReadState>('conversations').findOne({ conversationId }));
@@ -58,7 +69,12 @@ test.beforeAll(async () => {
 /* These fixtures share one database with every other spec in the run, and an abandoned unread
  * conversation inflates the tab count that other scenarios assert. Removed after each test,
  * including a failing one. */
-test.afterEach(async () => {
+test.afterEach(async ({ page }) => {
+  if (createdAgent) {
+    const agent = createdAgent;
+    createdAgent = undefined;
+    await cleanupAgent(page, agent);
+  }
   const ids = createdConversationIds.splice(0, createdConversationIds.length);
   if (ids.length === 0) {
     return;
@@ -144,7 +160,10 @@ test('later visible read wins over a delayed unread response, and stale seen can
     release.resolve();
     expect((await unreadDelivered).ok()).toBe(true);
     /* Opening the chat closed the drawer on the mobile project, which is what it does for a
-       reader too, so the list is opened again to read the row's settled name. */
+       reader too, so the list is opened again to read the row's settled name. Only once that
+       close has ended: the drawer stays painted, close control included, while it slides, and
+       the shared opener would take it for open. Desktop renders no drawer. */
+    await expect(page.locator('#mobile-drawer')).toBeHidden();
     await openSidebar(page);
     await expect(
       row.getByRole('button', { name: `${title} conversation`, exact: true }),
@@ -325,3 +344,78 @@ test('a synthetic unread marker clears on a cold open with one history request @
     .toBeGreaterThanOrEqual(new Date(marked.lastResponseAt!).getTime());
   expect(historyRequests).toBe(1);
 });
+
+for (const [outcome, scenario] of [
+  ['stopped', '@scenario:stopped-reply-acknowledged-from-final'],
+  ['error', '@scenario:resumable-error-acknowledged-from-terminal'],
+] as const) {
+  test(`a focused reader acknowledges a persisted ${outcome} turn while conversation reads are held ${scenario}`, async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    const label = randomUUID();
+    await page.goto('/c/new');
+    const token = await getAccessToken(page);
+    if (outcome === 'error') {
+      createdAgent = (await createAgent(page, token, label)).id;
+      await page.goto(`/c/new?agent_id=${createdAgent}`);
+    } else {
+      await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+    }
+    await sendMessageAndWaitForCompletion(page, `E2E_REPLY:${label}`);
+    await expect(page).toHaveURL(/\/c\/[0-9a-f-]{36}$/);
+    const row = conversationRow(page);
+    const id = new URL(page.url()).pathname.split('/').pop()!;
+    createdConversationIds.push(id);
+    const previous = await readState(id);
+    expect(previous?.lastResponseAt).toBeTruthy();
+    const baseline = previous!.lastResponseAt!.getTime();
+    await expect
+      .poll(async () => (await readState(id))?.lastSeenAt?.getTime() ?? 0)
+      .toBeGreaterThanOrEqual(baseline);
+    if (outcome === 'error') {
+      await requestJson(page, {
+        path: `/api/agents/${encodeURIComponent(createdAgent!)}`,
+        method: 'PATCH',
+        token,
+        body: { model: `removed-${label}` },
+      });
+    }
+    const release = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === '/api/convos' || url.pathname === `/api/convos/${id}`,
+      async (route) => {
+        if (route.request().method() === 'GET') await release.promise;
+        await route.continue();
+      },
+    );
+    try {
+      await sendMessage(
+        page,
+        outcome === 'stopped' ? `E2E_SLOW_REPLY:${label}` : `E2E_REPLY:${label}-removed`,
+      );
+      if (outcome === 'stopped') {
+        await expect(messagesView(page).getByText('chunk-010')).toBeVisible();
+        await page.getByRole('button', { name: 'Stop generating' }).click();
+      } else {
+        await expect(
+          messagesView(page).getByText(`The model "removed-${label}" is not available`, {
+            exact: false,
+          }),
+        ).toBeVisible();
+      }
+      await expect
+        .poll(async () => (await readState(id))?.lastResponseAt?.getTime() ?? 0)
+        .toBeGreaterThan(baseline);
+      const settled = (await readState(id))!.lastResponseAt!;
+      await expect
+        .poll(async () => (await readState(id))?.lastSeenAt?.getTime() ?? 0)
+        .toBeGreaterThanOrEqual(settled.getTime());
+    } finally {
+      release.resolve();
+    }
+    await page.goto('/c/new');
+    await openSidebar(page);
+    await expect(row.getByRole('button', { name: / conversation$/ })).toBeVisible();
+  });
+}

@@ -253,6 +253,92 @@ describe('ComposerPalette', () => {
       expect(screen.getByText('com_ui_composer_palette_help')).toBeInTheDocument();
     });
 
+    it('draws a pin toggle only on rows the host can pin, and stores the flipped pin', () => {
+      const onPinChange = jest.fn();
+      const onSelect = jest.fn();
+      const memory = (pinned: boolean) =>
+        entry({ key: 'memory', label: 'Memory', pinned, onPinChange, onSelect });
+      const skill = entry({ key: 'skill-a', label: 'Skill A', section: 'skill' });
+      const { rerender, anchor } = renderPalette({
+        canAttach: false,
+        entries: [memory(false), skill],
+      });
+
+      const pin = screen.getByRole('button', { name: 'com_ui_pin_var' });
+      expect(pin).toHaveAttribute('aria-pressed', 'false');
+      expect(pin.closest('[data-row-key]')).toHaveAttribute('data-row-key', 'memory');
+      fireEvent.click(pin);
+      expect(onPinChange).toHaveBeenCalledWith(true);
+
+      rerender(
+        <ComposerHostProvider host={host}>
+          <ComposerPalette
+            index={0}
+            conversationId="convo-1"
+            conversation={null}
+            files={new Map()}
+            setFiles={jest.fn()}
+            setFilesLoading={jest.fn()}
+            canAttach={false}
+            entries={[memory(true), skill]}
+            anchorRef={{ current: anchor }}
+          />
+        </ComposerHostProvider>,
+      );
+      const pressed = screen.getByRole('button', { name: 'com_ui_pin_var' });
+      expect(pressed).toHaveAttribute('aria-pressed', 'true');
+      fireEvent.click(pressed);
+      expect(onPinChange).toHaveBeenLastCalledWith(false);
+      /* Storing the pin neither turns the tool on nor off. */
+      expect(onSelect).not.toHaveBeenCalled();
+    });
+
+    it('draws a section pin on its header, kept while every row of it is a favorite', () => {
+      const onPinChange = jest.fn();
+      const server = entry({ key: 'mcp:github', label: 'Github', section: 'mcp' });
+      renderPalette(
+        { canAttach: false, entries: [server] },
+        hostWith({
+          ...sources,
+          favorites: true,
+          favoriteKeys: new Set(['mcp:github']),
+          catalogs: ['mcp'],
+          pins: { mcp: { pinned: false, onPinChange } },
+        }),
+      );
+
+      const header = screen.getByRole('columnheader', { name: 'com_ui_composer_mcp' });
+      const pin = screen.getByRole('button', { name: 'com_ui_pin_var' });
+      expect(pin.closest('[role="row"]')).toBe(header.closest('[role="row"]'));
+      expect(pin).toHaveAttribute('aria-pressed', 'false');
+      fireEvent.click(pin);
+      expect(onPinChange).toHaveBeenCalledWith(true);
+      expect(server.onSelect).not.toHaveBeenCalled();
+
+      /* A search drops a section none of whose own rows match, pin and all. */
+      fireEvent.change(screen.getByTestId('composer-palette-search'), {
+        target: { value: 'git' },
+      });
+      expect(
+        screen.queryByRole('columnheader', { name: 'com_ui_composer_mcp' }),
+      ).not.toBeInTheDocument();
+    });
+
+    it('draws no section header for a section the host does not pin once its rows are favorites', () => {
+      renderPalette(
+        {
+          canAttach: false,
+          entries: [entry({ key: 'mcp:github', label: 'Github', section: 'mcp' })],
+        },
+        hostWith({ ...sources, favorites: true, favoriteKeys: new Set(['mcp:github']) }),
+      );
+
+      expect(
+        screen.queryByRole('columnheader', { name: 'com_ui_composer_mcp' }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'com_ui_pin_var' })).not.toBeInTheDocument();
+    });
+
     it('keeps the cap and the Show all button where the host has the dialog', () => {
       const skills = Array.from({ length: 8 }, (_, i) =>
         entry({ key: `skill-${i}`, label: `Skill ${i}`, section: 'skill' }),
@@ -266,6 +352,194 @@ describe('ComposerPalette', () => {
       expect(
         screen.getByRole('button', { name: 'com_ui_composer_show_all_label' }),
       ).toBeInTheDocument();
+    });
+  });
+
+  describe('truncated entry descriptions', () => {
+    const LONG_DESCRIPTION =
+      'Allows searching the university website, directory, and course catalog across departments';
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      act(() => {
+        jest.runOnlyPendingTimers();
+      });
+      jest.useRealTimers();
+    });
+
+    const settle = (ms: number) =>
+      act(async () => {
+        jest.advanceTimersByTime(ms);
+      });
+
+    const setOverflow = (el: HTMLElement, truncated: boolean) => {
+      Object.defineProperty(el, 'clientWidth', { value: 200, configurable: true });
+      Object.defineProperty(el, 'scrollWidth', {
+        value: truncated ? 420 : 120,
+        configurable: true,
+      });
+      Object.defineProperty(el, 'clientHeight', { value: 16, configurable: true });
+      Object.defineProperty(el, 'scrollHeight', { value: 16, configurable: true });
+    };
+
+    it('reveals truncated descriptions on hover without adding a tab stop or swallowing clicks', async () => {
+      const onSelect = jest.fn();
+      renderPalette({
+        canAttach: false,
+        entries: [
+          entry({
+            key: 'mcp:uni-search',
+            itemType: 'mcp',
+            section: 'mcp',
+            label: 'Uni Search',
+            description: LONG_DESCRIPTION,
+            onSelect,
+          }),
+        ],
+      });
+
+      const desc = screen.getByText(LONG_DESCRIPTION);
+      expect(desc).not.toHaveAttribute('tabindex');
+
+      setOverflow(desc, false);
+      fireEvent.mouseEnter(desc);
+      fireEvent.mouseMove(desc, { screenX: 20, screenY: 20 });
+      await settle(1000);
+      expect(screen.queryByRole('tooltip')).toBeNull();
+
+      fireEvent.mouseLeave(desc);
+      setOverflow(desc, true);
+      fireEvent.mouseEnter(desc);
+      fireEvent.mouseMove(desc, { screenX: 40, screenY: 40 });
+      await settle(600);
+      expect(screen.getByRole('tooltip')).toHaveTextContent(LONG_DESCRIPTION);
+
+      fireEvent.click(desc);
+      expect(onSelect).toHaveBeenCalledTimes(1);
+    });
+
+    it('wraps descriptions to two lines with taller rows on mobile viewports', () => {
+      const originalMatchMedia = window.matchMedia;
+      window.matchMedia = jest.fn((query: string) => ({
+        matches: query.includes('max-width: 767px'),
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      })) as unknown as typeof window.matchMedia;
+
+      try {
+        renderPalette({
+          canAttach: false,
+          entries: [
+            entry({
+              key: 'mcp:uni-search',
+              itemType: 'mcp',
+              section: 'mcp',
+              label: 'Uni Search',
+              description: LONG_DESCRIPTION,
+            }),
+          ],
+        });
+
+        const desc = screen.getByText(LONG_DESCRIPTION);
+        expect(desc).toHaveClass('line-clamp-2', 'whitespace-normal');
+        expect(desc.closest('[role="row"]')).toHaveStyle({ height: '62px' });
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+    });
+  });
+
+  describe('upload disclosure collapse interruption and reduced motion', () => {
+    const multiAttachHost = hostWith({
+      ...emptyPaletteSources(),
+      attachEntries: [
+        {
+          id: 'local:provider',
+          label: 'Upload to Provider',
+          primary: true,
+          icon: null,
+          onSelect: jest.fn(),
+        },
+        {
+          id: 'local:search',
+          label: 'Upload for File Search',
+          primary: false,
+          icon: null,
+          onSelect: jest.fn(),
+        },
+      ],
+    });
+
+    const originalMatchMedia = window.matchMedia;
+
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia;
+      jest.useRealTimers();
+    });
+
+    it('cancels an in-flight collapse when reopened before the row fade finishes', () => {
+      jest.useFakeTimers();
+      renderPalette({}, multiAttachHost);
+
+      const moreRow = () => document.querySelector('[data-row-key="attach:more"]') as HTMLElement;
+      expect(screen.queryByText('Upload for File Search')).not.toBeInTheDocument();
+
+      fireEvent.click(moreRow());
+      expect(screen.getByText('Upload for File Search')).toBeInTheDocument();
+
+      // Begin collapsing (110ms fade-out)
+      fireEvent.click(moreRow());
+      const departingRow = document.querySelector('[data-row-key="local:search"]');
+      expect(departingRow).toHaveClass('animate-composer-palette-row-out');
+
+      // Interrupt mid-collapse to reopen
+      act(() => {
+        jest.advanceTimersByTime(40);
+      });
+      fireEvent.click(moreRow());
+
+      // Advance well past the original 110ms collapse timer
+      act(() => {
+        jest.advanceTimersByTime(200);
+      });
+
+      expect(screen.getByText('Upload for File Search')).toBeInTheDocument();
+      expect(document.querySelector('[data-row-key="local:search"]')).not.toHaveClass(
+        'animate-composer-palette-row-out',
+      );
+      expect(document.querySelector('.composer-palette-rows')).toBeNull();
+      expect(document.querySelector('.composer-palette-instant')).toBeNull();
+    });
+
+    it('collapses secondary upload options immediately under prefers-reduced-motion', () => {
+      window.matchMedia = jest.fn((query: string) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        onchange: null,
+        addListener: jest.fn(),
+        removeListener: jest.fn(),
+        addEventListener: jest.fn(),
+        removeEventListener: jest.fn(),
+        dispatchEvent: jest.fn(),
+      })) as unknown as typeof window.matchMedia;
+
+      renderPalette({}, multiAttachHost);
+      const moreRow = () => document.querySelector('[data-row-key="attach:more"]') as HTMLElement;
+
+      fireEvent.click(moreRow());
+      expect(screen.getByText('Upload for File Search')).toBeInTheDocument();
+
+      fireEvent.click(moreRow());
+      expect(screen.queryByText('Upload for File Search')).not.toBeInTheDocument();
+      expect(document.querySelector('.animate-composer-palette-row-out')).toBeNull();
     });
   });
 });

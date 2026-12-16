@@ -208,7 +208,7 @@ function Avatar() {
             <>
               <div
                 className={cn(
-                  'ring-border-light relative w-full max-w-[17.5rem] overflow-hidden rounded-full ring-4 transition-all',
+                  'ring-border-light duration-theme-fast relative w-full max-w-[17.5rem] overflow-hidden rounded-full ring-4 transition-shadow ease-out motion-reduce:transition-none',
                   isDragging && 'ring-ring-primary cursor-move',
                 )}
                 onMouseDown={() => setIsDragging(true)}

@@ -4,6 +4,7 @@ const { parseConvo } = require('librechat-data-provider');
 const {
   sendEvent,
   handleError,
+  historyOwner,
   announceErrorTurn,
   sanitizeMessageForTransmit,
 } = require('@librechat/api');
@@ -68,7 +69,7 @@ const sendError = async (req, res, options, callback) => {
     const conversation = await announceErrorTurn(
       { stampConvoLastResponse },
       {
-        userId: req?.user?.id ?? user,
+        userId: historyOwner(req, user),
         conversationId,
         messageId: savedError?.messageId,
         isTemporary: isTemporary === true,
@@ -85,8 +86,8 @@ const sendError = async (req, res, options, callback) => {
     let query = [],
       convo = {};
     try {
-      query = await getMessages(requestMessage);
-      convo = await getConvo(user, conversationId);
+      query = await getMessages({ ...requestMessage, user: historyOwner(req, user) });
+      convo = await getConvo(historyOwner(req, user), conversationId);
     } catch (err) {
       logger.error('[sendError] Error retrieving conversation data:', err);
       convo = parseConvo(errorMessage);

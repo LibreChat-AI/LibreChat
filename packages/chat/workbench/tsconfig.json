@@ -1,0 +1,20 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "isolatedDeclarations": false,
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "rootDir": "..",
+    "types": ["vite/client", "node"],
+    "paths": {
+      "@librechat/chat": ["../src/index.ts"],
+      "@librechat/chat/*": ["../src/*.ts"]
+    }
+  },
+  "include": ["**/*", "../src/modules.d.ts"]
+}

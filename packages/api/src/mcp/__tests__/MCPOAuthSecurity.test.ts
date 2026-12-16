@@ -256,6 +256,8 @@ describe('MCP OAuth redirect_uri enforcement', () => {
             }
           : { redirect_uri: attackerRedirectUri },
         ['127.0.0.1'],
+        undefined,
+        [new URL(oauthServer.url).host],
       );
       const authUrl = new URL(result.authorizationUrl);
       const expectedRedirectUri = `${baseUrl}/api/mcp/victim-server/oauth/callback`;
@@ -360,6 +362,7 @@ describe('MCP OAuth allowedDomains SSRF exemption for admin-trusted hosts', () =
         },
         {},
         ['10.0.0.1'],
+        ['10.0.0.1:80'],
       );
 
       expect(mockFetch).toHaveBeenCalled();
@@ -435,6 +438,8 @@ describe('MCP OAuth allowedDomains SSRF exemption for admin-trusted hosts', () =
         {},
         undefined,
         ['127.0.0.1'],
+        undefined,
+        [new URL(discoveryServer.url).host],
       );
 
       expect(result.authorizationUrl).toContain('127.0.0.1');
@@ -475,6 +480,7 @@ describe('MCP OAuth allowedDomains SSRF exemption for admin-trusted hosts', () =
         {},
         undefined,
         ['127.0.0.1'],
+        [new URL(discoveryServer.url).host],
       );
 
       expect(tokens.access_token).toBeTruthy();

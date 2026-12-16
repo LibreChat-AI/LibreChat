@@ -2,12 +2,12 @@ import { SCHEDULE_APPROVAL_REASON } from 'librechat-data-provider';
 import type { ScheduledMCPIdentity, RunGrantIdentity } from 'librechat-data-provider';
 import type { RunGrantExecution, PolicyWording } from '~/agents/authority/execution';
 import type { SubjectAdapter, SubjectInput } from '~/agents/authority/subject';
+import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
 import type { RequestScopedMCPConnectionStore } from '~/mcp/types';
-import type { readScheduleFireContext } from '../trigger';
 import type { ScheduledTokenContext } from '../context';
+import { isScheduleFireRequest, readScheduleFireContext } from '../trigger';
 import { grantExecution } from '~/agents/authority/execution';
 import { isCompletionTurn } from '~/agents/authority/host';
-import { isScheduleFireRequest } from '../trigger';
 
 /** What the model is told when it calls a tool the schedule's owner did not allow. */
 export const SCHEDULE_TOOL_NOT_ALLOWED =
@@ -47,6 +47,26 @@ function actsForSchedule(
   return 'scheduleId' in execution.identity;
 }
 
+type WorkspaceAdmission = NonNullable<
+  Parameters<typeof resolveAdmittedCodeEnvironmentDecision>[0]['schedule']
+>;
+
+export function scheduleWorkspaceAdmission(
+  req: Parameters<typeof readScheduleFireContext>[0],
+  execution: RunGrantExecution<RunGrantIdentity> | undefined,
+  input: Omit<WorkspaceAdmission, 'workspace' | 'expectsDefaults' | 'retryConversationId'>,
+): WorkspaceAdmission | undefined {
+  const fire = readScheduleFireContext(req);
+  const schedule = execution && actsForSchedule(execution) ? execution : undefined;
+  if (!schedule && !isScheduleFireRequest(req)) return;
+  return {
+    ...input,
+    workspace: schedule?.scheduleWorkspace,
+    expectsDefaults: fire?.workspaceDefaults,
+    retryConversationId: fire?.retryConversationId,
+  };
+}
+
 export interface ScheduleInput extends SubjectInput {
   req: NonNullable<Parameters<typeof readScheduleFireContext>[0]> & {
     user: { id: string; tenantId?: string };
@@ -56,6 +76,7 @@ export interface ScheduleInput extends SubjectInput {
     /** The occurrence the saved job belongs to: its run row holds what it went without. */
     scheduledFor?: string | Date;
     scheduleManual?: boolean;
+    scheduleConfigRevision?: number;
     scheduleMCPCompletion?: ScheduledMCPIdentity;
     /** The conversation the saved job ran in. */
     conversationId?: string;

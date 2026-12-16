@@ -310,6 +310,26 @@ export function reconcileSiblingIdx(
   return nextIdx === currentIdx ? null : nextIdx;
 }
 
+/** A removal can promote a whole branch into this sibling list. Follow the
+ * previously selected child of the removed row even when a newer answer exists. */
+export function promotedSiblingIndex(
+  viewed: string | undefined,
+  children: readonly string[] | undefined,
+  selected: number,
+  next: readonly string[],
+  restoredParent?: string | null,
+): number | null {
+  if (!viewed || next.includes(viewed)) return null;
+  if (restoredParent) {
+    const parentIndex = next.indexOf(restoredParent);
+    if (parentIndex >= 0) return next.length - parentIndex - 1;
+  }
+  if (!children?.length) return null;
+  const child = children[children.length - selected - 1];
+  const index = next.indexOf(child);
+  return index < 0 ? null : next.length - index - 1;
+}
+
 function sameIds(a: string[] | undefined, b: string[]): boolean {
   if (!a || a.length !== b.length) {
     return false;

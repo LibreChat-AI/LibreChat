@@ -15,6 +15,8 @@ const useSpeechToText = (
   startRecording: (takeId?: number) => void | Promise<void>;
   /** Ends capture without producing a transcript. */
   abortRecording: () => void;
+  /** Why the selected engine cannot start a take in this browser, when it cannot. */
+  unavailable?: string | null;
 } => {
   const { speechToTextEndpoint } = useGetAudioSettings();
   const externalSpeechToText = speechToTextEndpoint === 'external';
@@ -22,6 +24,7 @@ const useSpeechToText = (
   const {
     isListening: speechIsListeningBrowser,
     isLoading: speechIsLoadingBrowser,
+    unavailable,
     startRecording: startSpeechRecordingBrowser,
     stopRecording: stopSpeechRecordingBrowser,
     abortRecording: abortSpeechRecordingBrowser,
@@ -65,6 +68,7 @@ const useSpeechToText = (
     stopRecording,
     startRecording,
     abortRecording,
+    unavailable: externalSpeechToText ? null : unavailable,
   };
 };
 

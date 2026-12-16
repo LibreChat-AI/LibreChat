@@ -207,6 +207,7 @@ const processAddedConvo = async ({
         requestBody,
         agent: addedAgent,
         endpointOption,
+        modelSpec: selectedModelSpec,
         allowedProviders,
         accessibleSkillIds: scopedSkillIds,
         skillAuthoringAvailable: canAuthorSkillFiles({
@@ -238,7 +239,7 @@ const processAddedConvo = async ({
         getConvoFiles: db.getConvoFiles,
         getConvoExcludedFiles: db.getConvoExcludedFiles,
         getAccessibleMcpServerNames,
-        updateFilesUsage: db.updateFilesUsage,
+        recordFilesUsage: db.recordFilesUsage,
         getUserCodeFiles: db.getUserCodeFiles,
         getUserKeyValues: db.getUserKeyValues,
         getToolFilesByIds: db.getToolFilesByIds,

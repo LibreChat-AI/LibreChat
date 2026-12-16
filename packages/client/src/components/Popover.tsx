@@ -30,7 +30,7 @@ const PopoverContent: React.ForwardRefExoticComponent<
   <PopoverPrimitive.Content
     ref={ref}
     className={cn(
-      'border-border-light bg-surface-secondary text-text-primary motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 rounded-theme-popover z-50 origin-[--radix-popover-content-transform-origin] border shadow-xl motion-reduce:animate-none',
+      'border-border-light bg-surface-secondary text-text-primary motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=closed]:zoom-out-95 motion-safe:data-[state=open]:zoom-in-95 rounded-theme-popover z-50 origin-(--radix-popover-content-transform-origin) border shadow-xl [animation-duration:150ms] [animation-timing-function:cubic-bezier(0.23,1,0.32,1)] data-[state=closed]:[animation-duration:100ms] motion-reduce:animate-none [[data-input-modality=keyboard]_&]:data-[state=closed]:animate-none [[data-input-modality=keyboard]_&]:data-[state=open]:animate-none',
       className,
     )}
     {...props}

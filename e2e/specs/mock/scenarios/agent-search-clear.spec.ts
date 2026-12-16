@@ -14,7 +14,10 @@ test.describe('agent search clear button', () => {
     await expect(search).toBeVisible({ timeout: 30000 });
     await search.fill('clear me');
 
-    const clear = page.getByRole('button', { name: 'Clear search', exact: true });
+    /* The input's own clear button; an empty result also offers one of its own. */
+    const clear = page
+      .getByRole('search')
+      .getByRole('button', { name: 'Clear search', exact: true });
     await expect(clear).toBeVisible();
 
     const probe = await page.evaluate(() => {

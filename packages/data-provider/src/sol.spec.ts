@@ -9,12 +9,10 @@ import { EModelEndpoint, ReasoningEffort } from './schemas';
 
 const model = 'gpt-6.2-sol';
 
-it('offers Sol 6.2 on chat and Agents but not Assistants', () => {
+it('offers Sol 6.2 on chat and Agents', () => {
   for (const catalog of [defaultModels, initialModelsConfig]) {
     expect(catalog[EModelEndpoint.openAI]).toContain(model);
     expect(catalog[EModelEndpoint.agents]).toContain(model);
-    expect(catalog[EModelEndpoint.assistants]).not.toContain(model);
-    expect(catalog[EModelEndpoint.azureAssistants] ?? []).not.toContain(model);
   }
 });
 

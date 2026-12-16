@@ -9,7 +9,8 @@ import React, {
 } from 'react';
 import { useSetAtom } from 'jotai';
 import * as Ariakit from '@ariakit/react';
-import { Star, Plus, Search, ChevronDown } from 'lucide-react';
+import { isSvgMimeType } from 'librechat-data-provider';
+import { X, Pin, Star, Plus, Check, Search, ChevronDown } from 'lucide-react';
 import {
   Button,
   cn,
@@ -25,6 +26,7 @@ import type {
   PaletteCatalogSection,
   PaletteEntryView,
   PaletteListHandle,
+  PalettePinView,
   PaletteSection,
 } from '../../react/palette';
 import type { ExtendedFile } from '../../core/files';
@@ -45,6 +47,7 @@ const HEADER_ACTION_HEIGHT = 32;
 const SECTION_LIMIT = 5;
 const ROW_HEIGHT = 34;
 const ROW_HEIGHT_DESC = 46;
+const ROW_HEIGHT_DESC_MOBILE = 62;
 /* Kept short enough that the popup clears the space below the composer, so it
    opens downward instead of Ariakit flipping it up over the thread. */
 const LIST_MAX_HEIGHT = 300;
@@ -111,8 +114,15 @@ const SECTION_LABEL: Record<PaletteSection, string> = {
 };
 
 type PaletteRow =
-  | { type: 'header'; key: string; label: string; showAll?: PaletteCatalogSection }
+  | {
+      type: 'header';
+      key: string;
+      label: string;
+      showAll?: PaletteCatalogSection;
+      pin?: PalettePinView;
+    }
   | { type: 'attach'; key: string; entry: PaletteAttachView }
+  | { type: 'retry'; key: string; label: string; retry: () => void }
   | { type: 'more'; key: string; label: string }
   | { type: 'file'; key: string; file: TFile }
   | { type: 'entry'; key: string; entry: PaletteEntryView; isFavorite: boolean };
@@ -147,17 +157,81 @@ function formatFileDate(file: TFile): string {
   });
 }
 
-function rowHeight(row: PaletteRow): number {
+function isTextTruncated(element: HTMLElement): boolean {
+  return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
+}
+
+function rowHeight(row: PaletteRow, wrapDescription = false): number {
   if (row.type === 'header') {
-    return row.showAll != null ? HEADER_ACTION_HEIGHT : HEADER_HEIGHT;
+    return row.showAll != null || row.pin != null ? HEADER_ACTION_HEIGHT : HEADER_HEIGHT;
   }
-  if (row.type === 'entry' && row.entry.description != null && row.entry.description !== '') {
-    return ROW_HEIGHT_DESC;
+  if (
+    row.type === 'entry' &&
+    row.entry.description != null &&
+    row.entry.description.trim() !== ''
+  ) {
+    return wrapDescription ? ROW_HEIGHT_DESC_MOBILE : ROW_HEIGHT_DESC;
   }
   if (row.type === 'file') {
     return ROW_HEIGHT_DESC;
   }
   return ROW_HEIGHT;
+}
+
+interface PinToggleProps {
+  label: string;
+  pinned: boolean;
+  onPinChange: (pinned: boolean) => void;
+  /** Sits beside a section heading, sized and styled like the heading's other action. */
+  header?: boolean;
+}
+
+/** Keeps a control on the composer bar while it is off. The name stays the same in both states;
+ *  `aria-pressed` and the filled glyph say which one it is in. No tooltip, like the favorite star
+ *  beside it: one would take the palette's first Escape for itself. */
+function PinToggle({ label, pinned, onPinChange, header = false }: PinToggleProps) {
+  const glyph = (
+    <Pin
+      className={cn(
+        'h-4 w-4',
+        pinned ? 'text-text-primary' : 'text-text-secondary group-hover:text-text-primary',
+      )}
+      fill={pinned ? 'currentColor' : 'none'}
+      aria-hidden="true"
+    />
+  );
+  const toggle = (event: React.MouseEvent) => {
+    event.stopPropagation();
+    onPinChange(!pinned);
+  };
+  if (header) {
+    return (
+      <Button
+        type="button"
+        variant="section-action"
+        size="icon-xs"
+        aria-label={label}
+        aria-pressed={pinned}
+        onClick={toggle}
+        className="group"
+      >
+        {glyph}
+      </Button>
+    );
+  }
+  return (
+    <IconButton
+      size="xs"
+      shape="square"
+      variant="row-action"
+      label={label}
+      aria-pressed={pinned}
+      onClick={toggle}
+      className="group"
+    >
+      {glyph}
+    </IconButton>
+  );
 }
 
 export interface ComposerPaletteProps {
@@ -186,6 +260,7 @@ export interface ComposerPaletteProps {
   /** Owned by `Bar`, which also renders the active ones as chips (derived once
    *  there so the skills catalog is not walked twice per render). */
   entries: readonly PaletteEntryView[];
+  retrySkills?: () => void;
   /** The composer box the popover anchors to, so it matches its width. */
   anchorRef: React.RefObject<HTMLElement | null>;
 }
@@ -197,7 +272,9 @@ export interface ComposerPaletteProps {
  *
  * Replaces the old split between the attach `+` menu and the tools gear, and
  * the pin/drag/wiggle badge row: a starred row floats into Favourites, which
- * is server-persisted and shared with the tools marketplace.
+ * is server-persisted and shared with the tools marketplace. Pins stay with the
+ * host: a row or section header it gives a pin carries a toggle, the one place
+ * a chip is pinned to or unpinned from the composer bar.
  *
  * The list is virtualized (catalogs run to hundreds of skills and MCP servers),
  * so keyboard navigation is driven manually against the flat row model rather
@@ -223,6 +300,7 @@ function Palette({
   setFilesLoading,
   canAttach,
   entries,
+  retrySkills,
   anchorRef,
 }: ComposerPaletteProps): React.JSX.Element {
   const localize = useLocalize();
@@ -233,8 +311,8 @@ function Palette({
      was up reopened it instead of closing it. */
   /* Above the composer on a phone, where the composer sits at the bottom of the
      screen; the lift below exists only to make room for the downward popup. */
-  const opensUp = useMediaQuery('(max-width: 767px)');
-  const popover = Ariakit.usePopoverStore({ placement: opensUp ? 'top-start' : 'bottom-start' });
+  const mobile = useMediaQuery('(max-width: 767px), (pointer: coarse)');
+  const popover = Ariakit.usePopoverStore({ placement: mobile ? 'top-start' : 'bottom-start' });
   const open = popover.useState('open');
   useEffect(() => {
     if (open) {
@@ -258,10 +336,13 @@ function Palette({
     favorites: favoritesEnabled,
     favoriteKeys,
     toggleFavorite,
+    pins,
     attachEntries,
     fileInputRef,
     onFileChange,
     recentFiles,
+    filesLoading,
+    retryFiles,
     attachFile,
     catalogs,
     overlays,
@@ -272,6 +353,7 @@ function Palette({
     search,
     canAttach,
     catalog,
+    retrySkills,
     closeCatalog: () => setCatalog(null),
     catalogReturnRef,
     agentId,
@@ -309,6 +391,8 @@ function Palette({
    *  or `null` before any. The device's primary pointer cannot answer this: a
    *  tablet with a hardware keyboard stays `(pointer: coarse)` while typing. */
   const touchInteractionRef = useRef<boolean | null>(null);
+  const isTouch = () =>
+    touchInteractionRef.current ?? window.matchMedia('(pointer: coarse)').matches;
   const recordPointer = useCallback((event: { pointerType?: string }) => {
     if (typeof event.pointerType === 'string') {
       touchInteractionRef.current = event.pointerType !== 'mouse';
@@ -333,6 +417,7 @@ function Palette({
   const liftAtom = useMemo(() => composerLiftFamily(index), [index]);
   const setLift = useSetAtom(liftAtom);
   const { ref: popoverRef, height: popupHeight } = useElementSize<HTMLDivElement>();
+  const { ref: measureList, height: mobileListHeight } = useElementSize<HTMLDivElement>();
   const reducedMotion = useReducedMotion();
 
   /* Rather than let the popup push the document taller (which puts a scrollbar
@@ -347,9 +432,17 @@ function Palette({
      nothing tells the popup its anchor has shifted. Repositioning it for the
      length of the lift keeps the two glued together for the whole ride. */
   const followRef = useRef<number | null>(null);
-  const follow = useCallback(() => {
+  const cancelFollow = useCallback(() => {
     if (followRef.current != null) {
       cancelAnimationFrame(followRef.current);
+      followRef.current = null;
+    }
+  }, []);
+  const follow = useCallback(() => {
+    cancelFollow();
+    if (reducedMotion) {
+      popover.render();
+      return;
     }
     const start = performance.now();
     const step = () => {
@@ -357,33 +450,36 @@ function Palette({
       followRef.current = performance.now() - start < LIFT_MS ? requestAnimationFrame(step) : null;
     };
     followRef.current = requestAnimationFrame(step);
-  }, [popover]);
+  }, [cancelFollow, popover, reducedMotion]);
 
-  useEffect(
-    () => () => {
-      if (followRef.current != null) {
-        cancelAnimationFrame(followRef.current);
-      }
-    },
-    [],
-  );
+  useEffect(() => cancelFollow, [cancelFollow]);
 
   /* The popup stays "mounted" through its leave transition, so a composer
      unmounted inside that window never reaches the reset below and leaves the
      landing screen holding a lift with no popup under it. */
   const appliedLiftRef = useRef(0);
   const applyLift = useCallback(
-    (nextLift: number) => {
+    (nextLift: number): boolean => {
+      if (appliedLiftRef.current === nextLift) {
+        return false;
+      }
       appliedLiftRef.current = nextLift;
       setLift(nextLift);
+      return true;
     },
     [setLift],
   );
-  useEffect(() => () => applyLift(0), [applyLift]);
+  useEffect(
+    () => () => {
+      applyLift(0);
+    },
+    [applyLift],
+  );
   const baselineRef = useRef<number | null>(null);
   const updateLift = useCallback(() => {
-    if (!mounted || opensUp) {
+    if (!mounted || mobile) {
       baselineRef.current = null;
+      cancelFollow();
       applyLift(0);
       return;
     }
@@ -401,14 +497,16 @@ function Palette({
     const viewport = window.visualViewport;
     const viewportBottom =
       viewport != null ? viewport.offsetTop + viewport.height : window.innerHeight;
-    applyLift(Math.max(0, Math.ceil(needed - (viewportBottom - baselineRef.current))));
-    follow();
-  }, [mounted, opensUp, popupHeight, applyLift, anchorRef, follow]);
+    const nextLift = Math.max(0, Math.ceil(needed - (viewportBottom - baselineRef.current)));
+    if (applyLift(nextLift)) {
+      follow();
+    }
+  }, [mounted, mobile, popupHeight, cancelFollow, applyLift, anchorRef, follow]);
 
   useLayoutEffect(updateLift, [updateLift]);
 
   useEffect(() => {
-    if (!mounted) {
+    if (!mounted || mobile) {
       return;
     }
     const viewport = window.visualViewport;
@@ -427,7 +525,7 @@ function Palette({
       viewport?.removeEventListener('resize', updateLift);
       viewport?.removeEventListener('scroll', updateLift);
     };
-  }, [mounted, updateLift, anchorRef]);
+  }, [mounted, mobile, updateLift, anchorRef]);
 
   const query = search.trim().toLowerCase();
 
@@ -443,6 +541,8 @@ function Palette({
     }
     const favoriteMatches: PaletteEntryView[] = [];
     const buckets: Record<PaletteSection, PaletteEntryView[]> = { tool: [], skill: [], mcp: [] };
+    /** Sections with a row that moved up into favourites. */
+    const starred = new Set<PaletteSection>();
 
     for (const entry of entries) {
       if (query !== '' && scoreEntry(entry.label, entry.description, query) < 0) {
@@ -450,6 +550,7 @@ function Palette({
       }
       if (entry.favoritable !== false && favoriteKeys.has(entry.key)) {
         favoriteMatches.push(entry);
+        starred.add(entry.section);
         continue;
       }
       buckets[entry.section].push(entry);
@@ -508,7 +609,12 @@ function Palette({
 
     const pushSection = (section: PaletteSection) => {
       const list = buckets[section];
-      if (list.length === 0) {
+      const pin = pins[section];
+      /* A pinned section keeps its header while every row of it sits under
+         Favourites, since the header is the only place its pin is drawn. A
+         search that matches none of its own rows still drops it. */
+      const pinHeld = pin != null && query === '' && starred.has(section);
+      if (list.length === 0 && !pinHeld && !(section === 'skill' && retrySkills)) {
         return;
       }
       /* Tools are a short fixed set; skills and servers run to hundreds, so
@@ -520,6 +626,7 @@ function Palette({
         key: `h:${section}`,
         label: localize(SECTION_LABEL[section]),
         showAll: capped ? section : undefined,
+        pin,
       });
       const shown = capped ? list.slice(0, SECTION_LIMIT) : list;
       for (const entry of shown) {
@@ -529,9 +636,17 @@ function Palette({
 
     pushSection('tool');
     pushSection('skill');
+    if (retrySkills) {
+      next.push({
+        type: 'retry',
+        key: 'retry:skills',
+        label: localize('com_ui_composer_retry_skills'),
+        retry: retrySkills,
+      });
+    }
     pushSection('mcp');
 
-    if (canAttach && recentFiles.length > 0) {
+    if (canAttach && (recentFiles.length > 0 || filesLoading || retryFiles)) {
       const filesCatalog = catalogs.includes('files');
       next.push({
         type: 'header',
@@ -542,6 +657,14 @@ function Palette({
       for (const file of filesCatalog ? recentFiles.slice(0, SECTION_LIMIT) : recentFiles) {
         next.push({ type: 'file', key: `file:${file.file_id}`, file });
       }
+      if (retryFiles) {
+        next.push({
+          type: 'retry',
+          key: 'retry:files',
+          label: localize('com_ui_composer_retry_files'),
+          retry: retryFiles,
+        });
+      }
     }
 
     return next;
@@ -549,11 +672,15 @@ function Palette({
     mounted,
     entries,
     favoriteKeys,
+    pins,
     query,
     attachEntries,
     showAllAttach,
     expanded,
     recentFiles,
+    filesLoading,
+    retryFiles,
+    retrySkills,
     canAttach,
     catalogs,
     localize,
@@ -565,10 +692,10 @@ function Palette({
     let height = 0;
     for (const row of rows) {
       tops.set(row.key, height);
-      height += rowHeight(row);
+      height += rowHeight(row, mobile);
     }
     return { tops, height };
-  }, [rows]);
+  }, [rows, mobile]);
 
   /** The row set itself, ignoring anything that changes inside a row. */
   const signature = useMemo(() => rows.map((row) => row.key).join(KEY_SEP), [rows]);
@@ -631,12 +758,13 @@ function Palette({
      the same entry animated. Playing the move after the re-insertion, rather
      than asking the browser to notice it, is what makes the two symmetric. */
   const previousTops = useRef(layout.tops);
-  const measuredSignature = useRef(signature);
+  const layoutSignature = `${mobile ? 'm' : 'd'}:${signature}`;
+  const measuredSignature = useRef(layoutSignature);
   useLayoutEffect(() => {
     /* Dropping the cache re-walks every offset from the top of the list, so it
-       is worth doing only when the rows themselves changed. */
-    if (measuredSignature.current !== signature) {
-      measuredSignature.current = signature;
+       is worth doing only when the rows or their mobile wrapping height changed. */
+    if (measuredSignature.current !== layoutSignature) {
+      measuredSignature.current = layoutSignature;
       listRef.current?.recomputeRowHeights(0);
     }
     const before = previousTops.current;
@@ -659,11 +787,16 @@ function Palette({
         easing: ROW_SHIFT_EASING,
       });
     }
-  }, [layout, signature, instant, reducedMotion]);
+  }, [layout, layoutSignature, instant, reducedMotion]);
 
   /** Second beat of the close: the faded rows give up their space. */
   useEffect(() => {
     if (!collapsing) {
+      return;
+    }
+    if (reducedMotion) {
+      setCollapsing(false);
+      setShowAllAttach(false);
       return;
     }
     const timer = window.setTimeout(() => {
@@ -671,7 +804,7 @@ function Palette({
       setShowAllAttach(false);
     }, ROW_FADE_MS);
     return () => window.clearTimeout(timer);
-  }, [collapsing]);
+  }, [collapsing, reducedMotion]);
 
   /* A section's "Show all" is reachable by the arrows, but never the resting
      highlight: Enter straight after opening should pick a row, not a dialog. */
@@ -695,8 +828,8 @@ function Palette({
   /* Stable across renders: the list compares this by identity and throws away
      its whole style cache whenever it changes. */
   const measureRow = useCallback(
-    ({ index: row }: { index: number }) => rowHeight(rows[row]),
-    [rows],
+    ({ index: row }: { index: number }) => rowHeight(rows[row], mobile),
+    [rows, mobile],
   );
 
   /* Cleared on unmount rather than on close: the popup stays up through its
@@ -712,6 +845,10 @@ function Palette({
       setSearch('');
       setActiveKey('');
       setScrollToActive(false);
+      if (collapsing) {
+        setCollapsing(false);
+        setShowAllAttach(false);
+      }
     }
   }
 
@@ -750,6 +887,10 @@ function Palette({
         setCatalog(row.showAll);
         return;
       }
+      if (row.type === 'retry') {
+        row.retry();
+        return;
+      }
       if (row.type === 'attach') {
         popover.hide();
         row.entry.onSelect();
@@ -759,10 +900,15 @@ function Palette({
          The disclosure slides down past the rows it just revealed, so the
          highlight is asked to follow it rather than snap back to the top. */
       if (row.type === 'more') {
-        if (showAllAttach) {
-          setCollapsing(true);
+        if (expanded) {
+          if (reducedMotion) {
+            setShowAllAttach(false);
+          } else {
+            setCollapsing(true);
+          }
           return;
         }
+        setCollapsing(false);
         setShowAllAttach(true);
         return;
       }
@@ -778,7 +924,7 @@ function Palette({
          a file picker, dismisses it. */
       row.entry.onSelect();
     },
-    [rows, popover, attachFile, showAllAttach, anchorRef],
+    [rows, popover, attachFile, expanded, reducedMotion, anchorRef],
   );
 
   /**
@@ -887,14 +1033,29 @@ function Palette({
             style={style}
             role="row"
             aria-rowindex={index + 1}
-            className={cn('flex', arrived && 'animate-composer-palette-row')}
+            className={cn('flex gap-0.5 pe-1.5', arrived && 'animate-composer-palette-row')}
           >
             <div
               role="columnheader"
-              className="text-text-secondary flex flex-1 items-end px-2 pb-1 text-xs font-medium tracking-wide uppercase"
+              className={cn(
+                'text-text-secondary flex flex-1 px-2 text-xs font-medium tracking-wide uppercase',
+                row.showAll != null || row.pin != null ? 'items-center' : 'items-end pb-1',
+              )}
             >
               {row.label}
             </div>
+            {/* Always shown, unlike a row's: a header has no hover of its own to
+                reveal it, and once its chip is unpinned this is the way back. */}
+            {row.pin != null && (
+              <div role="gridcell" className="flex shrink-0 items-center">
+                <PinToggle
+                  header
+                  label={localize('com_ui_pin_var', { 0: row.label })}
+                  pinned={row.pin.pinned}
+                  onPinChange={row.pin.onPinChange}
+                />
+              </div>
+            )}
             {row.showAll != null && (
               <div
                 id={paletteRowId(row.key)}
@@ -906,14 +1067,16 @@ function Palette({
                   setScrollToActive(false);
                 }}
                 className={cn(
-                  'text-text-secondary flex shrink-0 items-end self-end rounded-md',
+                  'flex shrink-0 items-center rounded-md',
                   index === activeIndex && 'bg-surface-hover',
                 )}
               >
+                {/* Ends where the check mark of the rows below ends, and its snug size keeps the
+                    pill clear of the pin column of the rows above. */}
                 <Button
                   type="button"
-                  variant="ghost"
-                  size="xs"
+                  variant="section-action"
+                  size="snug-xs"
                   tabIndex={-1}
                   aria-label={localize('com_ui_composer_show_all_label', { 0: row.label })}
                   onClick={(event) => handleRowClick(event, index)}
@@ -928,7 +1091,7 @@ function Palette({
 
       const isActive = index === activeIndex;
 
-      if (row.type === 'more') {
+      if (row.type === 'more' || row.type === 'retry') {
         return (
           <div
             key={row.key}
@@ -955,10 +1118,15 @@ function Palette({
               className="min-w-0 flex-1"
             >
               <Button variant="row-content" tabIndex={-1} className="h-full w-full">
-                <ChevronDown
-                  aria-hidden="true"
-                  className={cn('animate-composer-icon size-4 shrink-0', expanded && '-rotate-180')}
-                />
+                {row.type === 'more' && (
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={cn(
+                      'animate-composer-icon size-4 shrink-0',
+                      expanded && '-rotate-180',
+                    )}
+                  />
+                )}
                 <span className="truncate">{row.label}</span>
               </Button>
             </div>
@@ -998,7 +1166,7 @@ function Palette({
                     hides on error so an unreachable thumbnail (remote storage,
                     expired links) degrades to an empty tile instead of a broken
                     glyph. */}
-                {file.type?.startsWith('image') === true ? (
+                {file.type?.startsWith('image') === true && !isSvgMimeType(file.type) ? (
                   <span
                     aria-hidden="true"
                     className="bg-surface-tertiary size-7 shrink-0 overflow-hidden rounded-md"
@@ -1041,11 +1209,13 @@ function Palette({
          that has already happened. */
       const departing = row.type === 'attach' && row.entry.primary !== true && collapsing;
       const { label, icon } = row.entry;
-      const description = isEntry ? row.entry.description : undefined;
+      const description = isEntry ? row.entry.description?.trim() : undefined;
       const status = isEntry ? row.entry.status : undefined;
       const checked = isEntry ? row.entry.active : false;
       const favorited = isEntry && row.isFavorite;
       const canFavorite = favoritesEnabled && isEntry && row.entry.favoritable !== false;
+      const onPinChange = isEntry ? row.entry.onPinChange : undefined;
+      const pinned = isEntry && row.entry.pinned === true;
       const modes = isEntry ? row.entry.modes : undefined;
 
       return (
@@ -1063,8 +1233,8 @@ function Palette({
           }}
           className={cn(
             'group/row relative flex items-stretch gap-1 rounded-lg text-sm',
-            /* On-state reads as a left accent plus full-strength text, rather
-               than a tick competing with the keyboard highlight for meaning. */
+            /* On-state reads as full-strength text with an accent icon and a
+               check in the last column, apart from the keyboard highlight. */
             checked ? 'text-text-primary' : 'text-text-secondary',
             isActive && 'bg-surface-hover',
             arrived && !departing && 'animate-composer-palette-row',
@@ -1077,12 +1247,6 @@ function Palette({
             aria-selected={isActive}
             className="flex min-w-0 flex-1 items-center"
           >
-            {checked && (
-              <span
-                aria-hidden="true"
-                className="bg-text-primary absolute inset-y-1 inset-s-0 w-0.5 rounded-full"
-              />
-            )}
             <Button
               variant="row-content"
               tabIndex={-1}
@@ -1092,7 +1256,10 @@ function Palette({
               }
               className="h-full min-w-0 flex-1"
             >
-              <span className="relative flex shrink-0" aria-hidden="true">
+              <span
+                className={cn('relative flex shrink-0', checked && 'text-accent-primary')}
+                aria-hidden="true"
+              >
                 {icon}
                 {status != null && (
                   /* Sits on the icon's corner like the MCP menu's server items;
@@ -1111,7 +1278,23 @@ function Palette({
                 {/* Announce the status when a label is available. */}
                 {status?.label && <span className="sr-only">{status.label}</span>}
                 {description != null && description !== '' && (
-                  <span className="text-text-secondary truncate text-xs">{description}</span>
+                  <TooltipAnchor
+                    description={description}
+                    side="bottom"
+                    focusable={false}
+                    showOnHover={(event) => isTextTruncated(event.currentTarget)}
+                    className="cursor-pointer"
+                    render={
+                      <span
+                        className={cn(
+                          'text-text-secondary text-xs',
+                          mobile ? 'line-clamp-2 whitespace-normal' : 'truncate',
+                        )}
+                      >
+                        {description}
+                      </span>
+                    }
+                  />
                 )}
               </span>
             </Button>
@@ -1156,6 +1339,20 @@ function Palette({
               )}
             </div>
           )}
+          {onPinChange != null && (
+            <div
+              role="gridcell"
+              className={cn('flex shrink-0 items-center', !canFavorite && 'pe-1')}
+            >
+              <span className={pinned ? undefined : ROW_ACTION_REVEAL}>
+                <PinToggle
+                  label={localize('com_ui_pin_var', { 0: label })}
+                  pinned={pinned}
+                  onPinChange={onPinChange}
+                />
+              </span>
+            </div>
+          )}
           {canFavorite && (
             <div role="gridcell" className="flex shrink-0 items-center pe-1">
               <span className={ROW_ACTION_REVEAL}>
@@ -1185,11 +1382,20 @@ function Palette({
               </span>
             </div>
           )}
+          {/* One column for the on state, the same place on every row, so it
+              never sits between a row and its mode pills. The row's
+              `aria-pressed` carries it for a reader. */}
+          {isEntry && (
+            <div aria-hidden="true" className="flex w-6 shrink-0 items-center justify-center pe-1">
+              {checked && <Check className="text-accent-primary size-4" />}
+            </div>
+          )}
         </div>
       );
     },
     [
       rows,
+      mobile,
       activeIndex,
       handleRowClick,
       favoritesEnabled,
@@ -1202,6 +1408,8 @@ function Palette({
     ],
   );
 
+  const desiredListHeight = Math.min(layout.height, LIST_MAX_HEIGHT);
+  const listHeight = mobile ? Math.min(desiredListHeight, mobileListHeight) : desiredListHeight;
   const disclosureLabel = dictating
     ? localize('com_ui_cancel')
     : localize('com_ui_composer_palette');
@@ -1236,19 +1444,24 @@ function Palette({
                  form. */
               disabled={disabled}
               aria-label={disclosureLabel}
-              /* Kept as the disclosure while dictating rather than swapped for a
-                 plain cancel button: a swap would mount a fresh element already
-                 at its final angle, and the turn is the whole point. Ariakit
-                 honours `defaultPrevented`, so claiming the click here stops the
-                 popover from opening. */
+              /* Ariakit honours `defaultPrevented`, so cancelling dictation
+                 through the disclosure does not also open the popover. */
               onPointerDown={recordPointer}
               onKeyDown={recordKeyboard}
               onClick={(event) => {
-                if (!dictating) {
+                if (dictating) {
+                  event.preventDefault();
+                  onCancel?.();
                   return;
                 }
-                event.preventDefault();
-                onCancel?.();
+                // A shortcut or keyboard activation dispatches a click without a pointer.
+                if (event.detail === 0) {
+                  recordKeyboard();
+                }
+                if (!popover.getState().open && isTouch()) {
+                  // Safari does not focus a tapped button. Release the message field if typing.
+                  event.currentTarget.focus({ preventScroll: true });
+                }
               }}
               render={
                 <TooltipAnchor
@@ -1277,14 +1490,17 @@ function Palette({
               Floating UI treats that boundary as a containing block and subtracts
               its offset even in browsers where fixed elements use the viewport. */}
           <Ariakit.Popover
+            data-icon-motion="off"
             portal
             data-chat-pane-portal={index}
             preserveTabOrder
             fixed
             gutter={POPOVER_GUTTER}
-            ref={popoverRef}
+            ref={mobile ? undefined : popoverRef}
             unmountOnHide
             initialFocus={inputRef}
+            // Touch opens for browsing. Only a tap on search should raise the keyboard.
+            autoFocusOnShow={() => !isTouch()}
             /* Ariakit otherwise restores focus to the disclosure, leaving the
                composer inert after Escape, an outside click, or a terminal
                upload row. Keep a touch close from summoning the on-screen
@@ -1300,8 +1516,7 @@ function Palette({
                   openingCatalogRef.current = false;
                   return;
                 }
-                const touch =
-                  touchInteractionRef.current ?? window.matchMedia('(pointer: coarse)').matches;
+                const touch = isTouch();
                 /* Each opening answers for itself: a later one opened by the
                    upload shortcut must not inherit this session's input. */
                 touchInteractionRef.current = null;
@@ -1329,12 +1544,26 @@ function Palette({
             hideOnInteractOutside={(event) =>
               !disclosureRef.current?.contains(event.target as Node)
             }
-            /* Anchored to the composer, not the `+` button, so the menu spans
-               the composer's width and sits flush above it. */
-            getAnchorRect={() => anchorRef.current?.getBoundingClientRect() ?? null}
+            getAnchorRect={() => {
+              const rect = anchorRef.current?.getBoundingClientRect() ?? null;
+              const viewport = window.visualViewport;
+              if (!mobile || rect == null || viewport == null) {
+                return rect;
+              }
+              // Convert pageTop to client coordinates, including Safari's panned viewport.
+              const top = document.documentElement.getBoundingClientRect().top + viewport.pageTop;
+              const bottom = top + viewport.height;
+              // If the keyboard covers the composer, anchor to the visible bottom instead.
+              return rect.top < top || rect.bottom > bottom
+                ? new DOMRect(rect.x, bottom, rect.width, 0)
+                : rect;
+            }}
             aria-label={localize('com_ui_composer_palette')}
             style={{ width: 'var(--popover-anchor-width)' }}
-            className="animate-composer-popover border-border-menu bg-surface-menu rounded-theme-popover z-50 flex max-w-[95vw] flex-col overflow-hidden border shadow-lg outline-hidden"
+            className={cn(
+              'animate-composer-popover border-border-menu bg-surface-menu rounded-theme-popover z-50 flex max-w-[95vw] flex-col overflow-hidden border shadow-lg outline-hidden',
+              mobile && 'max-h-[var(--popover-available-height)]',
+            )}
           >
             {/* The whole row is the search target, not just the input: the icon
                 and the padding around it read as part of the field, so clicking
@@ -1347,9 +1576,9 @@ function Palette({
             <div
               onClick={(event) => {
                 event.stopPropagation();
-                inputRef.current?.focus();
+                inputRef.current?.focus({ preventScroll: true });
               }}
-              className="border-border-light flex cursor-text items-center gap-2 border-b px-3 py-2"
+              className="border-border-light flex shrink-0 cursor-text items-center gap-2 border-b px-3 py-2"
             >
               <Search className="text-text-secondary h-4 w-4 shrink-0" aria-hidden="true" />
               <input
@@ -1374,8 +1603,16 @@ function Palette({
                 onChange={(e) => setSearch(e.target.value)}
                 onKeyDown={handleKeyDown}
                 data-testid="composer-palette-search"
-                className="text-text-primary placeholder:text-text-secondary focus-visible:ring-focus-control w-full rounded-md border-0 bg-transparent text-sm shadow-none ring-0 focus:border-0 focus:ring-0 focus:outline-hidden focus-visible:ring-2 focus-visible:outline-hidden"
+                className="text-text-primary placeholder:text-text-secondary focus-visible:ring-focus-control w-full min-w-0 rounded-md border-0 bg-transparent text-sm shadow-none ring-0 focus:border-0 focus:ring-0 focus:outline-hidden focus-visible:ring-2 focus-visible:outline-hidden"
               />
+              {mobile && (
+                <Ariakit.PopoverDismiss
+                  onClick={(event) => event.stopPropagation()}
+                  render={<IconButton label={localize('com_ui_close')} size="md" />}
+                >
+                  <X className="size-4" aria-hidden="true" />
+                </Ariakit.PopoverDismiss>
+              )}
               <span id={helpId} className="sr-only">
                 {favoritesEnabled
                   ? localize('com_ui_composer_palette_help', { 0: FAVORITE_MODIFIER })
@@ -1397,50 +1634,58 @@ function Palette({
             )}
             <div
               ref={listBodyRef}
-              className={cn(
-                'composer-palette-rows',
-                rows.length > 0 && 'p-1.5',
-                instant && 'composer-palette-instant',
-              )}
+              className={cn(rows.length > 0 && 'p-1.5', mobile && 'flex min-h-0 flex-col')}
             >
-              {renderPaletteList != null ? (
-                renderPaletteList({
-                  listRef,
-                  rowCount: rows.length,
-                  rowHeight: measureRow,
-                  rowRenderer,
-                  height: Math.min(layout.height, LIST_MAX_HEIGHT),
-                  scrollToIndex: scrollToActive ? activeIndex : undefined,
-                  id: listId,
-                  ariaLabel: localize('com_ui_composer_palette'),
-                  className: cn(
-                    'focus:outline-hidden',
-                    layout.height > LIST_MAX_HEIGHT && 'composer-palette-scroll',
-                  ),
-                })
-              ) : (
-                /* The same grid the windowed list draws, with every row mounted. A presentational
+              {/* Size the virtualizer from the space left after the search bar, not from the
+                  unclipped list. Otherwise the last rows can be unreachable when scrolling. */}
+              <div
+                ref={mobile ? measureList : undefined}
+                className={mobile ? 'min-h-0' : undefined}
+                style={mobile ? { height: desiredListHeight } : undefined}
+              >
+                {renderPaletteList != null ? (
+                  renderPaletteList({
+                    listRef,
+                    rowCount: rows.length,
+                    rowHeight: measureRow,
+                    rowRenderer,
+                    height: listHeight,
+                    scrollToIndex: scrollToActive ? activeIndex : undefined,
+                    id: listId,
+                    ariaLabel: localize('com_ui_composer_palette'),
+                    className: cn(
+                      'focus:outline-hidden',
+                      layout.height > listHeight && 'composer-palette-scroll',
+                    ),
+                  })
+                ) : (
+                  /* The same grid the windowed list draws, with every row mounted. A presentational
                    scroller between the grid and its rows cannot be made transparent: it always
                    renders `aria-label` and `aria-readonly`, which only a grid may carry. */
-                <div
-                  id={listId}
-                  role="grid"
-                  aria-label={localize('com_ui_composer_palette')}
-                  aria-rowcount={rows.length}
-                  tabIndex={-1}
-                  style={{ height: Math.min(layout.height, LIST_MAX_HEIGHT) }}
-                  className={cn(
-                    'overflow-y-auto focus:outline-hidden',
-                    layout.height > LIST_MAX_HEIGHT && 'composer-palette-scroll',
-                  )}
-                >
-                  <div role="rowgroup">
-                    {rows.map((row, index) =>
-                      rowRenderer({ index, key: row.key, style: { height: rowHeight(row) } }),
+                  <div
+                    id={listId}
+                    role="grid"
+                    aria-label={localize('com_ui_composer_palette')}
+                    aria-rowcount={rows.length}
+                    tabIndex={-1}
+                    style={{ height: listHeight }}
+                    className={cn(
+                      'overflow-y-auto focus:outline-hidden',
+                      layout.height > listHeight && 'composer-palette-scroll',
                     )}
+                  >
+                    <div role="rowgroup">
+                      {rows.map((row, index) =>
+                        rowRenderer({
+                          index,
+                          key: row.key,
+                          style: { height: rowHeight(row, mobile) },
+                        }),
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </Ariakit.Popover>
         </Ariakit.PopoverProvider>

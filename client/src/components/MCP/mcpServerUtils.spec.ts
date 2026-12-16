@@ -5,6 +5,7 @@ import {
   getStatusColor,
   getMCPStatusLabelKey,
   isMCPServerReadyForAgent,
+  isTextTruncated,
   shouldShowActionButton,
 } from './mcpServerUtils';
 
@@ -187,4 +188,43 @@ it('uses the existing error and retry presentation for a failed reconnect over o
   expect(getMCPStatusLabelKey(raw, false, view)).toBe('com_nav_mcp_status_error');
   expect(getStatusColor('mcp', { mcp: raw }, undefined, view)).toBe('bg-status-error');
   expect(getMCPControlState(raw, view)).toBe('error');
+});
+
+describe('isTextTruncated', () => {
+  const box = (dims: {
+    scrollWidth: number;
+    clientWidth: number;
+    scrollHeight: number;
+    clientHeight: number;
+  }) => {
+    const el = document.createElement('p');
+    for (const [key, value] of Object.entries(dims)) {
+      Object.defineProperty(el, key, { value, configurable: true });
+    }
+    return el;
+  };
+
+  it('returns true on horizontal or vertical overflow', () => {
+    expect(
+      isTextTruncated(
+        box({ scrollWidth: 240, clientWidth: 170, scrollHeight: 16, clientHeight: 16 }),
+      ),
+    ).toBe(true);
+    expect(
+      isTextTruncated(
+        box({ scrollWidth: 170, clientWidth: 170, scrollHeight: 48, clientHeight: 32 }),
+      ),
+    ).toBe(true);
+  });
+
+  it('returns false when content fits within the box', () => {
+    expect(
+      isTextTruncated(
+        box({ scrollWidth: 170, clientWidth: 170, scrollHeight: 16, clientHeight: 16 }),
+      ),
+    ).toBe(false);
+    expect(
+      isTextTruncated(box({ scrollWidth: 0, clientWidth: 0, scrollHeight: 0, clientHeight: 0 })),
+    ).toBe(false);
+  });
 });

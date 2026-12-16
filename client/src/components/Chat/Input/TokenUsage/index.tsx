@@ -77,6 +77,8 @@ function ContextCard({
             compact={compaction.compact}
             canCompact={compaction.canCompact}
             isCompacting={compaction.isCompacting}
+            isQueued={compaction.isQueued}
+            isSubmitting={isSubmitting}
           />
         </>
       )}
@@ -92,17 +94,19 @@ function TokenUsageIndicator({
   currency,
   langfuseConnectionAccess,
   compactionEnabled,
+  queuedCompactionEnabled,
 }: TokenUsageProps & {
   showCost: boolean;
   currency?: CurrencyConfig;
   langfuseConnectionAccess: boolean;
   compactionEnabled: boolean;
+  queuedCompactionEnabled: boolean;
 }) {
   const localize = useLocalize();
   const view = useTokenUsage({ index, conversation, isSubmitting });
   /** Owned here, not in the popover: `unmountOnHide` would otherwise lose the
    *  in-flight state the moment the pointer leaves. */
-  const compaction = useCompactConversation();
+  const compaction = useCompactConversation(queuedCompactionEnabled);
   const compactionAvailable = compactionEnabled && supportsCompaction(conversation?.endpoint);
   const conversationId = conversation?.conversationId ?? '';
   const hasContext = view.usedTokens > 0;
@@ -119,9 +123,12 @@ function TokenUsageIndicator({
         2: String(Math.round(view.percent)),
       })
     : localize('com_ui_context_usage_label_unknown', { 0: formatTokens(view.usedTokens) });
-  const ariaLabel = compaction.isCompacting
-    ? localize('com_ui_context_compacting')
-    : usageAriaLabel;
+  let ariaLabel = usageAriaLabel;
+  if (compaction.isCompacting) {
+    ariaLabel = localize('com_ui_context_compacting');
+  } else if (compaction.isQueued) {
+    ariaLabel = localize('com_ui_context_compaction_queued');
+  }
 
   return (
     <UsagePopover
@@ -132,7 +139,7 @@ function TokenUsageIndicator({
       wide
       trigger={(open) =>
         compaction.isCompacting && !open ? (
-          <Spinner tone="secondary" className="size-5" />
+          <Spinner tone="secondary" className="size-5 shrink-0" />
         ) : (
           <span
             role="meter"
@@ -140,7 +147,7 @@ function TokenUsageIndicator({
             aria-valuemax={hasMax ? view.maxTokens : undefined}
             aria-valuenow={view.usedTokens}
             aria-label={localize('com_ui_context_usage')}
-            className="flex items-center justify-center"
+            className="flex size-5 shrink-0 items-center justify-center"
           >
             <Gauge percent={view.percent} indeterminate={hasContext && !hasMax} />
           </span>
@@ -186,6 +193,7 @@ const TokenUsage = memo(function TokenUsage(props: TokenUsageProps) {
        *  (a cached config from an older release) must not receive the request,
        *  which it would run as an empty, billed ordinary turn. */
       compactionEnabled={startupConfig.compactionEnabled === true}
+      queuedCompactionEnabled={startupConfig.queuedCompactionEnabled === true}
     />
   );
 });

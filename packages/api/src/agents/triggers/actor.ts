@@ -621,7 +621,9 @@ export async function executeAgentEventActor<T>(
       if (pendingSuspension == null || deps.storeSuspension == null) {
         throw new Error('Event actor suspension storage is unavailable');
       }
+      if (observedEpoch === undefined) throw new Error('Missing observed event actor epoch');
       return deps.storeSuspension({
+        expectedEpoch: observedEpoch,
         user: input.user,
         conversationId: input.conversationId,
         ...(input.tenantId == null ? {} : { tenantId: input.tenantId }),
@@ -1116,7 +1118,9 @@ export async function resumeAgentEventActor<T>(
       if (pendingSuspension == null || deps.storeSuspension == null) {
         throw new Error('Event actor re-pause storage is unavailable');
       }
+      if (observedEpoch === undefined) throw new Error('Missing observed event actor epoch');
       return deps.storeSuspension({
+        expectedEpoch: observedEpoch,
         ...owner,
         suspension: request.suspension as IAgentEventActorSuspensionEvidence,
         ...(pendingSuspension.kind == null ? {} : { kind: pendingSuspension.kind }),

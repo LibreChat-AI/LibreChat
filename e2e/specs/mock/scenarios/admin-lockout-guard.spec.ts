@@ -133,6 +133,39 @@ test.describe('revoking the ADMIN role from Admin Settings', () => {
     await expect(page.getByText(SAVED, { exact: true })).toBeVisible();
   });
 
+  test('mobile confirmation rounds its upper corners and leaves room for the home indicator', async ({
+    page,
+    browserName,
+  }) => {
+    test.skip(browserName !== 'chromium', 'Safe-area emulation requires Chromium.');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const session = await page.context().newCDPSession(page);
+    await session.send('Emulation.setSafeAreaInsetsOverride', { insets: { bottom: 34 } });
+    const settings = await openMarketplaceSettings(page);
+    await startMarketplaceLockout(page, settings);
+    const { dialog } = lockoutConfirmation(page, 'Marketplace');
+    await expect(dialog).toBeVisible();
+    const style = await dialog.evaluate((element) => {
+      const css = getComputedStyle(element);
+      return {
+        topLeft: parseFloat(css.borderTopLeftRadius),
+        topRight: parseFloat(css.borderTopRightRadius),
+        bottomLeft: parseFloat(css.borderBottomLeftRadius),
+        bottomRight: parseFloat(css.borderBottomRightRadius),
+        extraPadding: parseFloat(css.paddingBottom) - parseFloat(css.paddingTop),
+      };
+    });
+    expect(style.topLeft).toBeGreaterThan(0);
+    expect(style.topRight).toBe(style.topLeft);
+    expect(style).toMatchObject({ bottomLeft: 0, bottomRight: 0, extraPadding: 34 });
+    await expect
+      .poll(() =>
+        dialog.evaluate((element) => window.innerHeight - element.getBoundingClientRect().bottom),
+      )
+      .toBeCloseTo(0);
+    await session.detach();
+  });
+
   test('cancelling the confirmation saves nothing and clears what was typed @scenario:admin-lockout-cancel-saves-nothing', async ({
     page,
   }) => {

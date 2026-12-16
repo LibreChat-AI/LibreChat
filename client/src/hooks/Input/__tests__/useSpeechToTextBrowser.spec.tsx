@@ -166,6 +166,7 @@ describe('useSpeechToTextBrowser', () => {
       second.result.current.startRecording(2);
     });
     expect(speech.startListening).toHaveBeenCalledTimes(1);
+    expect(mockResetTranscript).toHaveBeenCalledTimes(1);
     expect(second.result.current.isListening).toBe(false);
     expect(first.result.current.isListening).toBe(true);
 

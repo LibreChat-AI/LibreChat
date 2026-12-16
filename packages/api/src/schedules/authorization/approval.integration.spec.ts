@@ -59,7 +59,7 @@ async function scenario(choice: Parameters<typeof executionFixture>[3] = { ask: 
           const { text } = schema.parse(input);
           try {
             await execution.bind('root', 'query').authorize({
-              user: fixture.user,
+              user: fixture.caller,
               serverName: 'warehouse',
               serverConfig: fixture.config,
               toolName: 'query',

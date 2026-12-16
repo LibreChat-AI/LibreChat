@@ -13,8 +13,11 @@ describe('getBanIp', () => {
     },
   );
 
-  it('does not trust a trigger transport header without a verified identity', () => {
-    const req = { ip: '127.0.0.1', headers: { 'x-lc-agent-trigger': '1' } };
+  it('does not trust internal transport headers without a verified identity', () => {
+    const req = {
+      ip: '127.0.0.1',
+      headers: { 'x-lc-agent-trigger': '1', 'x-lc-response-worker': '1' },
+    };
 
     expect(getBanIp(req)).toBe(req.ip);
   });

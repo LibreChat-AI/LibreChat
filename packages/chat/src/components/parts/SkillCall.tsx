@@ -6,10 +6,10 @@ import type { CSSProperties } from 'react';
 import { toolPanelSpacingClassName } from '../../react/parts/disclosure';
 import { parseJsonField } from '../../core/parts/parseJsonField';
 import { useToolCallIntent } from '../../react/parts/intent';
+import { NAV_CLEARANCE, TOOL_ROW_CLASSES } from './rows';
 import { useMessagePartsHost } from '../../react/host';
 import useToolCallState from './useToolCallState';
 import { AttachmentGroup } from './Attachment';
-import { TOOL_ROW_CLASSES } from './rows';
 import ProgressText from './ProgressText';
 import BareStatus from './BareStatus';
 import Stdout from './Stdout';
@@ -24,6 +24,7 @@ export default function SkillCall({
   runStepDurationMs,
   initialProgress = 0.1,
   args,
+  skillId = '',
   output = '',
   attachments,
   hideAttachments = false,
@@ -34,6 +35,8 @@ export default function SkillCall({
   runStepStatus?: PartMetadata['runStepStatus'];
   runStepDurationMs?: PartMetadata['runStepDurationMs'];
   args?: string | Record<string, unknown>;
+  /** The skill the call loaded, as the server stamped it; calls saved before that have none. */
+  skillId?: string;
   output?: string;
   attachments?: TAttachment[];
   hideAttachments?: boolean;
@@ -60,12 +63,13 @@ export default function SkillCall({
     });
 
   /** The tool output only confirms the load, so the instructions come from the skill itself,
-   *  when the host can name it. A shared transcript ran in its author's library, so a skill
-   *  with the same name in the viewer's library is a different skill: the output is all the
-   *  call can vouch for. */
+   *  found by the id the server recorded for the call. Names are unique only per author, and a
+   *  copy continued from a share holds calls another user ran, so a call with no id never looks
+   *  a skill up by name: the output is all it can vouch for. A shared transcript ran in its
+   *  author's library and its link carries no ids, so it looks nothing up either. */
   const skill = useLoadedSkill(
-    parsedSkillName,
-    showCode && phase === 'completed' && isSharedConvo !== true,
+    skillId,
+    skillId !== '' && showCode && phase === 'completed' && isSharedConvo !== true,
   );
   const instructions = skill?.instructions.trim();
   /** Beside the instructions, the output only adds the bare confirmation, so it
@@ -121,7 +125,12 @@ export default function SkillCall({
               )}
             >
               <div className="p-3 text-xs">
-                <div className="mb-1.5 flex min-h-5 items-center justify-between gap-2">
+                <div
+                  className={cn(
+                    'mb-1.5 flex min-h-5 items-center justify-between gap-2',
+                    NAV_CLEARANCE.pad,
+                  )}
+                >
                   <span className="text-text-secondary text-3xs font-medium tracking-wide uppercase">
                     {/* The library's current record, which may have changed since the call ran. */}
                     {localize(instructions ? 'com_ui_skill_current_version' : 'com_ui_output')}

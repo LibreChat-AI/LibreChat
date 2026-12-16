@@ -86,8 +86,8 @@ jobs:
     # ~7.7 s per test (17 min for a tenth of 1,321). VOTE_TEST_MINUTES gives the tests 28 min
     # (2.1x the plan); the job adds setup (about 2.5 min with npm ci, 70 s of it) and margin.
     timeout-minutes: 40
-    # Separate runners isolate each shard's user, MongoDB and fixture state. Keep workers: 1
-    # in Playwright; shared-user cleanup is not worker-safe.
+    # Separate runners isolate each shard's MongoDB and fixture state. Within a shard, every
+    # Playwright worker signs in as its own user (e2e/README.md, "--workers").
     strategy:
       fail-fast: false
       matrix:
@@ -101,10 +101,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Use Node.js 24.22.3
+      - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       - name: Restore node_modules cache
         id: cache-node-modules
@@ -120,7 +120,7 @@ jobs:
             packages/api/node_modules
             packages/channel-gateway/node_modules
             api/node_modules
-          key: node-modules-e2e-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
@@ -222,11 +222,8 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-ffmpeg-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
-      # Optional fonts only — see the note in playwright-mock.yml.
-      - name: Install optional Playwright font dependencies (best effort)
-        timeout-minutes: 4
-        continue-on-error: true
-        run: .github/scripts/install-playwright-fonts.sh
+      # No optional font packages, as in playwright-mock.yml: votes run the suite as its
+      # shards do.
 
       # The plan is playwright-mock.yml's: list the suite, assign whole spec files longest
       # first to the least-loaded shard by recorded duration. No --skip (votes run every spec,

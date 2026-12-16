@@ -1,4 +1,4 @@
-import type { TMessage, TMessageContentParts } from 'librechat-data-provider';
+import type { TMessage, StoredContentPart } from 'librechat-data-provider';
 import { lastVisibleContentIdx } from '../../core/parts/activityLabels';
 import { useBranchTailSelect } from '../latest';
 import { useThreadInterest } from './follows';
@@ -13,7 +13,7 @@ export const pickTailIndex = (tail: TMessage | null): number | null => {
   return index < 0 ? null : index;
 };
 
-export const pickTailPart = (tail: TMessage | null): TMessageContentParts | null => {
+export const pickTailPart = (tail: TMessage | null): StoredContentPart | null => {
   const index = pickTailIndex(tail);
   return index == null ? null : (tail?.content?.[index] ?? null);
 };
@@ -24,7 +24,7 @@ export const pickTailPart = (tail: TMessage | null): TMessageContentParts | null
  * every reader, and it answers nothing for a thread the page has no room to follow: what was
  * last read for that thread is not what it is doing now.
  */
-export function useThreadTailPart(threadId: string, live: boolean): TMessageContentParts | null {
+export function useThreadTailPart(threadId: string, live: boolean): StoredContentPart | null {
   const followed = useThreadInterest(threadId, { live: true, enabled: live, passive: true });
   const part = useBranchTailSelect(threadId, threadId, pickTailPart);
   return live && followed ? part : null;

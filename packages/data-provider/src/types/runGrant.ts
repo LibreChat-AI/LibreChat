@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { codeWorkspaceDefaultsSchema } from '../code/workspace';
 
 export const DEFAULT_RUN_GRANT_LIFETIME_HOURS = 168;
 
@@ -7,6 +8,9 @@ export const DEFAULT_RUN_GRANT_LIFETIME_HOURS = 168;
  * code, not a sentence: the approval card shows its own wording in the reader's language.
  */
 export const SCHEDULE_APPROVAL_REASON = 'schedule_owner_approval';
+
+/** The same, for an approval that the owner of an event subscription asked for. */
+export const SUBSCRIPTION_APPROVAL_REASON = 'subscription_owner_approval';
 
 const identifier = z.string().trim().min(1).max(256);
 const timestamp = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -133,8 +137,23 @@ export const agentKeyMCPIdentitySchema = z
   .strict();
 export type AgentKeyMCPIdentity = z.infer<typeof agentKeyMCPIdentitySchema>;
 
-/** A grant's subject: the schedule, or the API key and agent, a run acts for. */
-export type RunGrantIdentity = ScheduledMCPIdentity | AgentKeyMCPIdentity;
+/**
+ * Who a grant made for an event subscription acts for. A subscription is for one agent, so
+ * it holds one grant.
+ */
+export const subscriptionIdentitySchema = z
+  .object({
+    subscriptionId: identifier,
+    ownerId: identifier,
+    tenantId: identifier.nullable(),
+    agentId: identifier,
+    invocationMode: z.literal('delegated'),
+  })
+  .strict();
+export type SubscriptionIdentity = z.infer<typeof subscriptionIdentitySchema>;
+
+/** A grant's subject: the schedule, the API key and agent, or the subscription a run acts for. */
+export type RunGrantIdentity = ScheduledMCPIdentity | AgentKeyMCPIdentity | SubscriptionIdentity;
 
 function consentSchema<Identity extends z.ZodTypeAny>(identity: Identity) {
   return runGrantTargetSchema
@@ -156,7 +175,7 @@ function consentSchema<Identity extends z.ZodTypeAny>(identity: Identity) {
     .refine((value) => value.absoluteExpiresAtMs > value.grantedAtMs);
 }
 
-function enrollmentSchema<Consent extends z.ZodTypeAny>(consent: Consent) {
+function enrollmentFields<Consent extends z.ZodTypeAny>(consent: Consent) {
   return z
     .object({
       version: z.literal(1),
@@ -185,7 +204,18 @@ function enrollmentSchema<Consent extends z.ZodTypeAny>(consent: Consent) {
       absoluteExpiresAtMs: timestamp.optional(),
       revokedAtMs: timestamp.nullable().optional(),
     })
-    .strict()
+    .strict();
+}
+
+function enrollmentSchema<
+  Fields extends z.ZodType<{
+    everything?: true;
+    consents: unknown[];
+    tools?: unknown[];
+    absoluteExpiresAtMs?: number;
+  }>,
+>(fields: Fields) {
+  return fields
     .refine(
       (value) =>
         value.everything === true || value.consents.length > 0 || (value.tools?.length ?? 0) > 0,
@@ -211,11 +241,25 @@ export function grantLifetime(grant: {
 export const scheduledMCPConsentSchema = consentSchema(scheduledMCPIdentitySchema);
 export type ScheduledMCPConsent = z.infer<typeof scheduledMCPConsentSchema>;
 
-export const scheduledMCPEnrollmentSchema = enrollmentSchema(scheduledMCPConsentSchema);
+const scheduleEnrollmentFields = enrollmentFields(scheduledMCPConsentSchema);
+export const scheduledMCPEnrollmentSchema = z.union([
+  enrollmentSchema(scheduleEnrollmentFields),
+  // Older replicas reject this version instead of using the conversation's saved roots.
+  enrollmentSchema(
+    scheduleEnrollmentFields.extend({
+      version: z.literal(2),
+      workspaceDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    }),
+  ),
+]);
 export type ScheduledMCPEnrollment = z.infer<typeof scheduledMCPEnrollmentSchema>;
 
 export const agentKeyMCPEnrollmentSchema = enrollmentSchema(
-  consentSchema(agentKeyMCPIdentitySchema),
+  enrollmentFields(consentSchema(agentKeyMCPIdentitySchema)),
+);
+
+export const subscriptionEnrollmentSchema = enrollmentSchema(
+  enrollmentFields(consentSchema(subscriptionIdentitySchema)),
 );
 
 /** One server's part of a grant, for whichever subject holds it. */
@@ -225,13 +269,21 @@ export type RunGrantConsent<Identity extends RunGrantIdentity = ScheduledMCPIden
 > & { identity: Identity };
 
 /** A whole grant, for whichever subject holds it. */
-export type RunGrant<Identity extends RunGrantIdentity = ScheduledMCPIdentity> = Omit<
-  ScheduledMCPEnrollment,
+type GrantVersion<Version extends ScheduledMCPEnrollment['version']> = Omit<
+  Extract<ScheduledMCPEnrollment, { version: Version }>,
   'consents'
-> & { consents: RunGrantConsent<Identity>[] };
+>;
+export type RunGrant<Identity extends RunGrantIdentity = ScheduledMCPIdentity> = (
+  | GrantVersion<1>
+  | GrantVersion<2>
+) & { consents: RunGrantConsent<Identity>[] };
 
 const consentChoice = z.object({
   offerDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  workspaceDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   expectedRevision: identifier.nullable(),
   lifetimeHours: z.number().int().min(1).max(8760),
   /**
@@ -300,7 +352,13 @@ export const scheduleReauthorizationSchema = consentChoice
 export type ScheduleReauthorization = z.infer<typeof scheduleReauthorizationSchema>;
 
 /** Asks what the owner could allow a schedule of this agent, before the schedule exists. */
-export const scheduleOfferRequestSchema = z.object({ agent_id: identifier }).strict();
+export const scheduleOfferRequestSchema = z
+  .object({
+    agent_id: identifier,
+    scheduleId: identifier.optional(),
+    codeWorkspaces: codeWorkspaceDefaultsSchema.nullable().optional(),
+  })
+  .strict();
 
 export const revokeRunGrantSchema = z.object({ expectedRevision: identifier }).strict();
 
@@ -339,57 +397,11 @@ export interface RunGrantView {
   /** With no grant and not yet required: when the operator's deadline makes it so. */
   requireAfterMs: number | null;
   /** `everything`: the grant may be made for the whole agent, not only tool by tool. */
-  offer: { digest: string; maxLifetimeHours: number; everything?: true } | null;
+  offer: {
+    digest: string;
+    maxLifetimeHours: number;
+    everything?: true;
+    workspaceDigest?: string;
+  } | null;
+  codeWorkspaces?: import('../code/workspace').CodeWorkspaceSelection[] | null;
 }
-
-/**
- * The names these exports had before they were named for what they are: the grant a subject's
- * runs act under, whichever subject holds it. Kept so that code outside this repository that
- * imports them keeps compiling. Nothing in this repository uses them.
- */
-/** @deprecated Use `RunGrantIdentity`. */
-export type MCPGrantIdentity = RunGrantIdentity;
-/** @deprecated Use `RunGrantConsent`. */
-export type MCPGrantConsent<Identity extends RunGrantIdentity = ScheduledMCPIdentity> =
-  RunGrantConsent<Identity>;
-/** @deprecated Use `RunGrant`. */
-export type MCPGrantEnrollment<Identity extends RunGrantIdentity = ScheduledMCPIdentity> =
-  RunGrant<Identity>;
-/** @deprecated Use `runGrantFailureReasonSchema`. */
-export const scheduledMCPFailureReasonSchema = runGrantFailureReasonSchema;
-/** @deprecated Use `RunGrantFailureReason`. */
-export type ScheduledMCPFailureReason = RunGrantFailureReason;
-/** @deprecated Use `runGrantResourceSchema`. */
-export const scheduledMCPResourceSchema = runGrantResourceSchema;
-/** @deprecated Use `runGrantResourceBindingSchema`. */
-export const scheduledMCPResourceBindingSchema = runGrantResourceBindingSchema;
-/** @deprecated Use `RunGrantResourceBinding`. */
-export type ScheduledMCPResourceBinding = RunGrantResourceBinding;
-/** @deprecated Use `RunGrantResource`. */
-export type ScheduledMCPResource = RunGrantResource;
-/** @deprecated Use `RunGrantCredentialMode`. */
-export type ScheduledMCPCredentialMode = RunGrantCredentialMode;
-/** @deprecated Use `MAX_RUN_GRANT_SERVER_TOOLS`. */
-export const MAX_SCHEDULED_MCP_SERVER_TOOLS = MAX_RUN_GRANT_SERVER_TOOLS;
-/** @deprecated Use `runGrantToolSelectionSchema`. */
-export const scheduledMCPToolSelectionSchema = runGrantToolSelectionSchema;
-/** @deprecated Use `RunGrantToolSelection`. */
-export type ScheduledMCPToolSelection = RunGrantToolSelection;
-/** @deprecated Use `runGrantTargetSchema`. */
-export const scheduledMCPTargetSchema = runGrantTargetSchema;
-/** @deprecated Use `RunGrantTarget`. */
-export type ScheduledMCPTarget = RunGrantTarget;
-/** @deprecated Use `runGrantToolPinSchema`. */
-export const scheduledMCPToolPinSchema = runGrantToolPinSchema;
-/** @deprecated Use `RunGrantToolPin`. */
-export type ScheduledMCPToolPin = RunGrantToolPin;
-/** @deprecated Use `RunGrantView`. */
-export type ScheduleMCPConsentView = RunGrantView;
-/** @deprecated Use `confirmRunGrantSchema`. */
-export const confirmScheduleMCPConsentSchema = confirmRunGrantSchema;
-/** @deprecated Use `ConfirmRunGrant`. */
-export type ConfirmScheduleMCPConsent = ConfirmRunGrant;
-/** @deprecated Use `revokeRunGrantSchema`. */
-export const revokeScheduleMCPConsentSchema = revokeRunGrantSchema;
-/** @deprecated Use `DEFAULT_RUN_GRANT_LIFETIME_HOURS`. */
-export const DEFAULT_SCHEDULE_MCP_CONSENT_LIFETIME_HOURS = DEFAULT_RUN_GRANT_LIFETIME_HOURS;

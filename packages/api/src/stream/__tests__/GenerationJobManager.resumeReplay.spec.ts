@@ -1,4 +1,5 @@
 import { StepEvents } from 'librechat-data-provider';
+import { getProtectedTelemetryScope, withProtectedTelemetryScope } from '@librechat/data-schemas';
 import type { StandardGraph } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { ServerSentEvent } from '~/types';
@@ -72,6 +73,74 @@ describe('GenerationJobManager resume replay events', () => {
   afterEach(async () => {
     await manager?.destroy();
     manager = undefined;
+  });
+
+  test.each(['done', 'error'] as const)(
+    'retains replay protection during live %s detachment outside the request',
+    async (terminal) => {
+      const store = new InMemoryJobStore();
+      const transport = new InMemoryEventTransport();
+      manager = new GenerationJobManagerClass();
+      manager.configure({ jobStore: store, eventTransport: transport, isRedis: false });
+      manager.initialize();
+      const streamId = 'protected-replay';
+      const job = await manager.createJob(streamId, 'owner', streamId);
+      const detach = store.detachSubscriber.bind(store);
+      let observed: ReturnType<typeof getProtectedTelemetryScope>;
+      let finish!: () => void;
+      const detached = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      jest.spyOn(store, 'detachSubscriber').mockImplementation(async (...args) => {
+        observed = getProtectedTelemetryScope();
+        await detach(...args);
+        finish();
+      });
+      const scope = { tenantId: 'protected-tenant' };
+      const replay = await withProtectedTelemetryScope(scope, () =>
+        manager!.subscribeWithResume(streamId, jest.fn(), jest.fn(), jest.fn(), {
+          expectedCreatedAt: job.createdAt,
+        }),
+      );
+      expect(replay.subscription).not.toBeNull();
+      replay.subscription?.activate();
+      expect(getProtectedTelemetryScope()).toBeUndefined();
+      if (terminal === 'done') transport.emitDone(streamId, { final: true }, job.createdAt);
+      else transport.emitError(streamId, 'synthetic failure', job.createdAt);
+      await detached;
+      expect(observed).toBe(scope);
+      expect(getProtectedTelemetryScope()).toBeUndefined();
+    },
+  );
+
+  test('retires a disconnected compaction during shutdown @scenario:shutdown', async () => {
+    const retireCompaction = jest.fn();
+    manager = new GenerationJobManagerClass();
+    manager.setCompactionRetirement(retireCompaction);
+    manager.initialize();
+    const job = await manager.createJob('stream', 'user', 'conversation', {
+      initialMetadata: { compact: true },
+    });
+    await manager.destroy();
+    manager = undefined;
+    expect(retireCompaction).toHaveBeenCalledWith(
+      expect.objectContaining({ streamId: 'stream', createdAt: job.createdAt }),
+    );
+  });
+
+  test('preserves a compaction anchor after the created event @scenario:resume-anchor', async () => {
+    manager = createInMemoryManager();
+    const streamId = 'compact-resume';
+    await manager.createJob(streamId, 'user', streamId, { initialMetadata: { compact: true } });
+    await manager.emitChunk(streamId, {
+      created: true,
+      message: { messageId: 'leaf', parentMessageId: 'parent', conversationId: streamId, text: '' },
+    } as ServerSentEvent);
+    expect((await manager.getResumeState(streamId))?.userMessage).toEqual({
+      messageId: 'leaf',
+      conversationId: streamId,
+      text: '',
+    });
   });
 
   test('projects regeneration ownership into resume state', async () => {

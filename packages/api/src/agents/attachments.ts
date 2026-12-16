@@ -115,8 +115,6 @@ function getExplicitEndpointAggregateLimit(
   const standardEndpoints = new Set(
     [
       EModelEndpoint.agents,
-      EModelEndpoint.assistants,
-      EModelEndpoint.azureAssistants,
       EModelEndpoint.openAI,
       EModelEndpoint.azureOpenAI,
       EModelEndpoint.anthropic,
@@ -159,8 +157,6 @@ function getExplicitEndpointFileLimit(
   const standardEndpoints = new Set(
     [
       EModelEndpoint.agents,
-      EModelEndpoint.assistants,
-      EModelEndpoint.azureAssistants,
       EModelEndpoint.openAI,
       EModelEndpoint.azureOpenAI,
       EModelEndpoint.anthropic,
@@ -550,8 +546,8 @@ export function collectFileIds<TFile extends FileWithId>(
  * primed again beside them. Agent setup hands both over in one list: a file that is sent to the
  * model and also placed in the code environment (a screenshot in a chat whose agent runs code)
  * is primed for the tools again on every turn. Such a file is in the list on every turn after
- * the one that attached it, so being there does not make it new, and because the history replay
- * skips what the list already holds, nothing else says it is old either.
+ * the one that attached it, so being there does not make it new; the history replay sends it
+ * again with the message that carries it (`splitCarriedAttachments`).
  *
  * With `requested` unknown, every attachment is read as named, which is how a caller that does
  * not report it has always been counted.
@@ -578,6 +574,39 @@ export function partitionRequestAttachments<T extends FileWithId>(
     (requestedIds.has(file.file_id) ? named : primed).push(file);
   }
   return { named, primed };
+}
+
+/** Keep tool-primed images in the inventory, not on the latest model message. */
+export function selectChatMessageAttachments<T extends FileWithId & { type?: string | null }>(
+  config: {
+    requestAttachments?: T[];
+    attachments?: T[];
+    currentRequestAttachments?: readonly FileWithId[];
+  },
+  isResume?: boolean,
+): { attachments?: T[]; primedImageIds?: string[] } {
+  const primed = config.requestAttachments ?? config.attachments;
+  const requested = config.currentRequestAttachments;
+  if (isResume || !primed?.length || requested == null || primed === requested) {
+    return { attachments: primed };
+  }
+  const requestedIds = new Set(requested.map((file) => file.file_id));
+  const primedImageIds: string[] = [];
+  const attachments = primed.filter(({ type, file_id }) => {
+    if (!file_id || !type?.startsWith('image/') || requestedIds.has(file_id)) return true;
+    primedImageIds.push(file_id);
+    return false;
+  });
+  return primedImageIds.length > 0 ? { attachments, primedImageIds } : { attachments: primed };
+}
+
+/** The conversation also tracks authorized images primed for tools in this turn. */
+export function includePrimedChatImageIds<T extends { files?: string[] }>(
+  saveOptions: T | undefined,
+  primedImageIds: readonly string[] | undefined,
+): T | undefined {
+  if (!saveOptions?.files || !primedImageIds?.length) return saveOptions;
+  return { ...saveOptions, files: [...new Set([...saveOptions.files, ...primedImageIds])] };
 }
 
 export function collectHistoricalAttachmentIds(
@@ -617,6 +646,57 @@ export function collectTurnHistoricalIds({
 }): Set<string> {
   const { named, primed } = partitionRequestAttachments(attachments, requested);
   return collectHistoricalAttachmentIds([...historical, ...primed], named);
+}
+
+/**
+ * Splits a turn's attachments into the files new to it and the files an earlier message already
+ * carries (a file the code environment primes again every turn). A carried file is replayed with
+ * its own message, so the latest message takes only the new ones and the history in front of the
+ * turn keeps its bytes. `messageFiles` maps each replayed message to the files it carries; the
+ * latest message's own entry carries nothing earlier.
+ */
+export function splitCarriedAttachments<T extends FileWithId | null | undefined>({
+  attachments,
+  modelBound,
+  messageFiles,
+  latestMessageId,
+}: {
+  attachments: T[];
+  modelBound: T[];
+  messageFiles: Record<string, Array<FileWithId | null | undefined> | undefined> | null | undefined;
+  latestMessageId?: string | null;
+}): { turn: T[]; turnModelBound: T[]; carried: T[] } {
+  const carriedIds = new Set<string>();
+  for (const messageId in messageFiles ?? {}) {
+    if (messageId !== latestMessageId) {
+      for (const file of messageFiles?.[messageId] ?? []) {
+        if (file?.file_id) {
+          carriedIds.add(file.file_id);
+        }
+      }
+    }
+  }
+  if (carriedIds.size === 0) {
+    return { turn: attachments, turnModelBound: modelBound, carried: [] };
+  }
+  const isCarried = (file: T) => file?.file_id != null && carriedIds.has(file.file_id);
+  const turn: T[] = [];
+  const carried: T[] = [];
+  for (const file of attachments) {
+    (isCarried(file) ? carried : turn).push(file);
+  }
+  return { turn, turnModelBound: modelBound.filter((file) => !isCarried(file)), carried };
+}
+
+/** The `files` whose ids `present` does not hold, so a file replayed with its message counts once. */
+export function withoutFilesIn<T extends FileWithId | null | undefined>(
+  files: T[],
+  present: Array<FileWithId | null | undefined>,
+): T[] {
+  const presentIds = collectFileIds(present);
+  return presentIds.size === 0
+    ? files
+    : files.filter((file) => !presentIds.has(file?.file_id ?? ''));
 }
 
 interface SteerAttachmentHistory {
@@ -773,6 +853,87 @@ export function buildAgentScopedAttachmentMap({
     ] as const;
   });
   return new Map(entries);
+}
+
+type TurnScopeAgent = { id?: string; endpoint?: string | null };
+
+/**
+ * The turn's request and primary agent. Work that can outlive the turn, such as a lazy
+ * subagent resolved by a background subagent, reads this captured copy: the client's own
+ * options are cleared when the turn's request is cleaned up.
+ */
+export interface AgentTurnScope {
+  req?: ServerRequest;
+  agent?: TurnScopeAgent | null;
+  endpoint?: string | null;
+  endpointType?: string | null;
+}
+
+export function captureAgentTurnScope({
+  req,
+  agent,
+  endpoint,
+  endpointType,
+}: AgentTurnScope): AgentTurnScope {
+  return { req, agent, endpoint, endpointType };
+}
+
+/** The endpoint whose file limits govern the turn: the primary agent's, then the request's. */
+export function getTurnScopeEndpoint(scope: AgentTurnScope): string | null | undefined {
+  return scope.agent?.endpoint ?? scope.endpoint;
+}
+
+/** Agent-scoped context files for `agents`, filtered by each agent's endpoint. */
+export function buildTurnScopedAttachmentMap({
+  scope,
+  agents,
+  attachmentsByAgentId,
+  sharedRunAttachmentIds,
+}: {
+  scope: AgentTurnScope;
+  agents: ReadonlyArray<TurnScopeAgent | null | undefined>;
+  attachmentsByAgentId: AgentContextAttachmentsByAgentId<IMongoFile>;
+  sharedRunAttachmentIds?: Set<string>;
+}): Map<string, IMongoFile[]> {
+  const identified = agents.filter(
+    (agent): agent is TurnScopeAgent & { id: string } => agent?.id != null && agent.id !== '',
+  );
+  return buildAgentScopedAttachmentMap({
+    agentIds: identified.map((agent) => agent.id),
+    attachmentsByAgentId,
+    sharedRunAttachmentIds,
+    req: scope.req,
+    endpoint: getTurnScopeEndpoint(scope) ?? EModelEndpoint.agents,
+    endpointType: scope.endpointType,
+    endpointsByAgentId: new Map(
+      identified.map((agent) => [
+        agent.id,
+        {
+          endpoint: agent.endpoint,
+          endpointType: agent === scope.agent ? scope.endpointType : undefined,
+        },
+      ]),
+    ),
+  });
+}
+
+/** The turn's cumulative attachment budget: shared files plus every agent's scoped files. */
+export function assertTurnScopeLimits({
+  scope,
+  attachments,
+}: {
+  scope: AgentTurnScope;
+  attachments: Iterable<AttachmentTelemetryFile | null | undefined>;
+}): AgentAttachmentStats {
+  return assertAgentAttachmentLimits({
+    attachments,
+    req: scope.req,
+    endpoint: getTurnScopeEndpoint(scope),
+    endpointType: scope.endpointType,
+    countRepeatedExtractedText: true,
+    enforceAttachmentCount: false,
+    useGlobalContextSizeLimit: true,
+  });
 }
 
 export async function buildAgentScopedContext({

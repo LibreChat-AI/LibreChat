@@ -3,15 +3,11 @@ import { DEFAULT_COMPOSER_RECENT_FILES } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import useRecentFiles from '../useRecentFiles';
 
-/**
- * The palette's "your files" section: a short server-sorted page while idle,
- * the full list once the user starts searching.
- */
-
 let mockRecent: TFile[] | undefined;
-let mockAll: TFile[] | undefined;
+let mockPreview: TFile[] | undefined;
 let mockRecentEnabled: boolean | undefined;
-let mockAllEnabled: boolean | undefined;
+let mockSearch: string;
+let mockPreviewEnabled: boolean | undefined;
 let mockLimit: number | undefined;
 let mockComposerRecentFiles: number | undefined;
 
@@ -21,9 +17,10 @@ jest.mock('~/data-provider', () => ({
     mockRecentEnabled = config?.enabled;
     return { data: mockRecent };
   },
-  useGetFiles: (config?: { enabled?: boolean }) => {
-    mockAllEnabled = config?.enabled;
-    return { data: mockAll };
+  useFileCatalogPreview: (search: string, enabled: boolean) => {
+    mockPreviewEnabled = enabled;
+    mockSearch = search;
+    return { data: { files: mockPreview } };
   },
   useGetStartupConfig: () => ({
     data: { interface: { composerRecentFiles: mockComposerRecentFiles } },
@@ -49,9 +46,9 @@ const recent = (enabled = true, search = '') =>
 describe('useRecentFiles', () => {
   beforeEach(() => {
     mockRecent = undefined;
-    mockAll = undefined;
+    mockPreview = undefined;
     mockRecentEnabled = undefined;
-    mockAllEnabled = undefined;
+    mockPreviewEnabled = undefined;
     mockLimit = undefined;
     mockComposerRecentFiles = undefined;
   });
@@ -59,24 +56,25 @@ describe('useRecentFiles', () => {
   it('fetches the recent page only while the palette is open and unsearched', () => {
     recent(false);
     expect(mockRecentEnabled).toBe(false);
-    expect(mockAllEnabled).toBe(false);
+    expect(mockPreviewEnabled).toBe(false);
 
     recent(true);
     expect(mockRecentEnabled).toBe(true);
-    expect(mockAllEnabled).toBe(false);
+    expect(mockPreviewEnabled).toBe(false);
     expect(mockLimit).toBe(DEFAULT_COMPOSER_RECENT_FILES);
   });
 
-  it('requests the deployment-configured recent-files limit when set', () => {
+  it('@scenario:recent requests the deployment-configured recent-files limit when set', () => {
     mockComposerRecentFiles = 12;
     recent(true);
     expect(mockLimit).toBe(12);
   });
 
-  it('switches to the full list once the user starts typing', () => {
-    recent(true, 'report');
+  it('@scenario:preview requests the first catalog page for the search text', () => {
+    recent(true, ' Report ');
+    expect(mockSearch).toBe('report');
     expect(mockRecentEnabled).toBe(false);
-    expect(mockAllEnabled).toBe(true);
+    expect(mockPreviewEnabled).toBe(true);
   });
 
   it('lists nothing before the files have loaded', () => {
@@ -92,12 +90,12 @@ describe('useRecentFiles', () => {
     expect(recent().files.map((item) => item.file_id)).toEqual(['newest', 'middle', 'older']);
   });
 
-  it('filters the full list by filename when searching', () => {
-    mockAll = [
+  it('returns the server-filtered preview in catalog order', () => {
+    mockPreview = [
       file({ file_id: 'a', filename: 'alpha.pdf' }),
       file({ file_id: 'b', filename: 'report-final.pdf' }),
       file({ file_id: 'c', filename: 'notes.txt' }),
     ];
-    expect(recent(true, 'report').files.map((item) => item.file_id)).toEqual(['b']);
+    expect(recent(true, 'report').files.map((item) => item.file_id)).toEqual(['a', 'b', 'c']);
   });
 });

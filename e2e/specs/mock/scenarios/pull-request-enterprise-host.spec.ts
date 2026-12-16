@@ -111,7 +111,11 @@ test.describe('Pull requests on a GitHub Enterprise host', () => {
     );
     expect(lookups.length).toBeGreaterThan(0);
     expect(lookups.every((entry) => entry.path.startsWith(`/api/v3/repos/${REPO}/`))).toBe(true);
-    expect(seen.every((entry) => entry.authorized)).toBe(true);
+    /** The host also serves OAuth and webhook fixtures with different authentication. */
+    const repositoryRequests = seen.filter((entry) =>
+      entry.path.startsWith(`/api/v3/repos/${REPO}/`),
+    );
+    expect(repositoryRequests.every((entry) => entry.authorized)).toBe(true);
   });
 
   test('a principal override naming another host does not move the lookup @scenario:role-override-cannot-move-pull-request-host', async ({

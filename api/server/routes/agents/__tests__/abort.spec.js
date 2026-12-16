@@ -77,6 +77,8 @@ jest.mock('~/server/middleware', () => {
     },
     moderateText: (req, res, next) => next(),
     agentEventUserLimiter: (req, res, next) => next(),
+    agentRunLimiters: [],
+    agentRunConcurrency: { admit: (req, res, next) => next(), run: (handler) => handler },
     messageIpLimiter: (req, res, next) => next(),
     configMiddleware: (req, res, next) => next(),
     messageUserLimiter: (req, res, next) => next(),
@@ -494,7 +496,7 @@ describe('Agent Abort Endpoint', () => {
             unfinished: false,
             isCreatedByUser: false,
           }),
-          expect.objectContaining({ context: expect.stringContaining('abort endpoint') }),
+          expect.objectContaining({ requireParent: true }),
         );
       });
 

@@ -23,7 +23,7 @@
 @media (max-width: 767px) {
   .nav {
     width: calc(100% - 10px);
-    transition: all 0.15s;
+    transition: opacity 150ms cubic-bezier(0.23, 1, 0.32, 1);
   }
 
   .nav.active {
@@ -121,6 +121,18 @@
 
 .shake {
   animation: shake 0.5s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav {
+    transition: none;
+  }
+
+  .rotate,
+  .slow-pulse,
+  .shake {
+    animation: none;
+  }
 }
 
 .cm-content:focus {

@@ -26,22 +26,21 @@
  * the tool call and a matching tool result, which is the adjacency providers
  * require.
  *
- * Replay is the only continuation this endpoint supports for a tool exchange.
- * `previous_response_id` does not carry an unanswered client exchange: stored
- * assistant turns retain completed server tool pairs, not unexecuted client calls,
- * and `saveInputMessages` keeps only `role: 'user'`. The id is rejected outright
- * with 404 unless the first request also asked for `store: true`. Sending
- * `previous_response_id` with a bare `function_call_output` therefore produces
- * a tool result whose call is missing.
+ * With `store: true`, the caller can instead supply `previous_response_id`
+ * and the result for each pending call. Admission resolves the owned response's
+ * canonical calls and normalizes the same explicit replay before execution.
+ * The previous response stays immutable; each continuation is a new turn.
  *
  * This is the stateless shape OpenAI defines: no run is suspended, nothing is
  * checkpointed, and no per-caller state is held between the two requests.
  *
- * The handoff needs the client call to be the turn's only call, so each tool's
- * description asks the model for that shape, and a batch that mixes one with a
- * server tool is answered with the same instruction rather than executed.
+ * The handoff needs every call of the turn to be the caller's, so a run that
+ * also has server tools asks the model to call each client tool on its own, and
+ * a batch that mixes one with a server tool is answered with the same
+ * instruction rather than executed.
  */
 import { logger } from '@librechat/data-schemas';
+import { responsesToolSchemaLimitsSchema } from 'librechat-data-provider';
 import type {
   LCTool,
   StandardGraph,
@@ -49,6 +48,7 @@ import type {
   ToolExecuteResult,
   ToolExecuteBatchRequest,
 } from '@librechat/agents';
+import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { FunctionTool, Tool } from './types';
 
 /** JSON Schema stand-in for a tool that declares no parameters. */
@@ -109,6 +109,36 @@ function isToolObject(value: unknown): value is Tool {
   return typeof type === 'string' && type !== '';
 }
 
+// The HTTP byte limit alone allows many tiny JSON values. Bound the work before
+// provider serialization and prompt-cache canonicalization allocate their own copies.
+const DEFAULT_FUNCTION_SCHEMA_LIMITS = responsesToolSchemaLimitsSchema.parse({});
+
+function spendSchemaBudget(
+  value: unknown,
+  budget: { remaining: number; maxDepth: number },
+  depth = 0,
+): boolean {
+  if (depth > budget.maxDepth || --budget.remaining < 0) return false;
+  if (value == null || typeof value !== 'object') return true;
+  if (Array.isArray(value)) {
+    if (value.length > budget.remaining) return false;
+    for (const entry of value) {
+      if (!spendSchemaBudget(entry, budget, depth + 1)) return false;
+    }
+    return true;
+  }
+  const object = value as Record<string, unknown>;
+  for (const key in object) {
+    if (
+      Object.prototype.hasOwnProperty.call(object, key) &&
+      !spendSchemaBudget(object[key], budget, depth + 1)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Why the request's `tools` cannot be declared, or undefined when they can.
  *
@@ -117,7 +147,10 @@ function isToolObject(value: unknown): value is Tool {
  * the server owns, and are left alone so that adding a client tool to a request
  * cannot quietly disable them.
  */
-export function validateClientTools(tools: unknown): string | undefined {
+export function validateClientTools(
+  tools: unknown,
+  limits?: Partial<ResponsesToolSchemaLimits>,
+): string | undefined {
   if (tools === undefined) {
     return undefined;
   }
@@ -126,6 +159,9 @@ export function validateClientTools(tools: unknown): string | undefined {
   }
 
   const names = new Set<string>();
+  const parsed = limits == null ? undefined : responsesToolSchemaLimitsSchema.safeParse(limits);
+  const { maxValues, maxDepth } = parsed?.success ? parsed.data : DEFAULT_FUNCTION_SCHEMA_LIMITS;
+  const schemaBudget = { remaining: maxValues, maxDepth };
   for (let i = 0; i < tools.length; i++) {
     const tool: unknown = tools[i];
     if (!isToolObject(tool)) {
@@ -151,6 +187,9 @@ export function validateClientTools(tools: unknown): string | undefined {
     }
     if (parameters != null && (typeof parameters !== 'object' || Array.isArray(parameters))) {
       return `function tool parameters must be a JSON Schema object: ${name}`;
+    }
+    if (parameters != null && !spendSchemaBudget(parameters, schemaBudget)) {
+      return 'function tool parameters exceed the allowed schema size or depth';
     }
     if (tool.strict != null && typeof tool.strict !== 'boolean') {
       return `function tool strict must be a boolean: ${name}`;
@@ -242,6 +281,21 @@ export interface RunStepHandler {
   handle: (event: string, data: unknown, metadata?: unknown, graph?: StandardGraph) => void;
 }
 
+/** Marks the calls to a caller-declared tool as invoked, so the turn can route to END. */
+function markClientToolCalls(
+  graph: StandardGraph,
+  calls: Array<{ id?: string; name?: string }> | undefined,
+  clientToolNames: Set<string>,
+): void {
+  const invoked = graph.invokedToolIds ?? new Set<string>();
+  for (const call of calls ?? []) {
+    if (call?.id != null && call.id !== '' && clientToolNames.has(call.name ?? '')) {
+      invoked.add(call.id);
+    }
+  }
+  graph.invokedToolIds = invoked;
+}
+
 /**
  * Wraps the run-step handler so that a call to a caller-declared tool ends the
  * run instead of being executed on the server.
@@ -260,6 +314,12 @@ export interface RunStepHandler {
  * they precede routing. That second ordering is the one part of the mechanism
  * unit tests cannot prove — it needs an integration test against the pinned SDK
  * build.
+ *
+ * Only the first call of a streamed batch is certain to arrive here. The SDK
+ * keys its run steps on `invokedToolIds.size`, so the first mark moves every
+ * later chunk of the turn onto a fresh step, and the calls that follow arrive as
+ * `on_run_step_delta` alone. {@link createClientToolRunStepDeltaHandler} marks
+ * those.
  *
  * `toolsCondition` marks a turn invoked only when *every* call on it is, so a
  * model that calls a client tool and a server tool in the same batch still
@@ -286,17 +346,41 @@ export function createClientToolRunStepHandler({
       const stepData = data as {
         stepDetails?: { tool_calls?: Array<{ id?: string; name?: string }> };
       };
-      const invoked = graph.invokedToolIds ?? new Set<string>();
-      for (const toolCall of stepData?.stepDetails?.tool_calls ?? []) {
-        if (
-          toolCall?.id != null &&
-          toolCall.id !== '' &&
-          clientToolNames.has(toolCall.name ?? '')
-        ) {
-          invoked.add(toolCall.id);
-        }
+      markClientToolCalls(graph, stepData?.stepDetails?.tool_calls, clientToolNames);
+    },
+  };
+}
+
+/**
+ * Wraps the run-step delta handler so a call announced only by a delta is marked
+ * like one announced by a run step.
+ *
+ * A streamed chunk that opens a call carries its `id` and `name` together, and
+ * for every call after the first of a batch that chunk is the only place they
+ * appear: see {@link createClientToolRunStepHandler}. A chunk that continues a
+ * call carries neither and is ignored. The delegate runs first, so the call has
+ * its `function_call` item before it is marked.
+ */
+export function createClientToolRunStepDeltaHandler({
+  delegate,
+  clientToolNames,
+}: {
+  delegate: RunStepHandler;
+  clientToolNames: Set<string>;
+}): RunStepHandler {
+  if (clientToolNames.size === 0) {
+    return delegate;
+  }
+  return {
+    handle: (event, data, metadata, graph) => {
+      delegate.handle(event, data, metadata, graph);
+      if (graph == null) {
+        return;
       }
-      graph.invokedToolIds = invoked;
+      const deltaData = data as {
+        delta?: { tool_calls?: Array<{ id?: string; name?: string }> };
+      };
+      markClientToolCalls(graph, deltaData?.delta?.tool_calls, clientToolNames);
     },
   };
 }
@@ -419,6 +503,7 @@ export interface ClientToolHandoff {
    */
   clientToolNames: ReadonlySet<string>;
   wrapRunStep: (delegate: RunStepHandler) => RunStepHandler;
+  wrapRunStepDelta: (delegate: RunStepHandler) => RunStepHandler;
   wrapToolExecute: (
     delegate: ToolExecuteHandler,
     onDeferred?: (callId: string, output: string) => void,
@@ -457,6 +542,7 @@ export function createClientToolHandoff({
       appliedTools: [],
       clientToolNames: new Set<string>(),
       wrapRunStep: identity,
+      wrapRunStepDelta: identity,
       wrapToolExecute: identity,
     };
   }
@@ -475,6 +561,7 @@ export function createClientToolHandoff({
       appliedTools: [],
       clientToolNames: new Set<string>(),
       wrapRunStep: identity,
+      wrapRunStepDelta: identity,
       wrapToolExecute: identity,
       error:
         `function tool name is already provided by this agent: ${shadowed.join(', ')}; ` +
@@ -489,6 +576,8 @@ export function createClientToolHandoff({
       .map(({ strict: _strict, ...applied }) => applied),
     clientToolNames: names,
     wrapRunStep: (delegate) => createClientToolRunStepHandler({ delegate, clientToolNames: names }),
+    wrapRunStepDelta: (delegate) =>
+      createClientToolRunStepDeltaHandler({ delegate, clientToolNames: names }),
     wrapToolExecute: (delegate, onDeferred) =>
       createClientToolExecuteHandler({ delegate, clientToolNames: names, responseId, onDeferred }),
   };

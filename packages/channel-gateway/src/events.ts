@@ -44,8 +44,9 @@ export type SlackWebhookResult =
       status: 400 | 401 | 413;
       code: 'invalid_signature' | 'invalid_payload' | 'payload_too_large';
     };
+export type SlackMessage = { kind: 'message'; admission: ChannelRunAdmission };
 export type NormalizedEvent =
-  | { kind: 'message'; admission: ChannelRunAdmission }
+  | SlackMessage
   | { kind: 'reaction'; reaction: ChannelReactionEvent }
   | {
       kind: 'stop';
@@ -180,13 +181,11 @@ export function normalizeEvent(
   bundle: { channel: Pick<ChannelBundle['channel'], 'slack'> },
 ): NormalizedEvent | null {
   const event = envelope.event;
-  if (!event.user || event.bot_id || event.user === bundle.channel.slack.botUserId) return null;
-  const actor = {
-    teamId: envelope.team_id,
-    appId: envelope.api_app_id,
-    externalUserId: event.user,
-  };
-  if (event.type === 'reaction_added' || event.type === 'reaction_removed') {
+  const bot = bundle.channel.slack.botUserId;
+  const reaction = event.type === 'reaction_added' || event.type === 'reaction_removed';
+  if (!reaction && event.type !== 'agent_session_stopped') return normalizeMessage(envelope, bot);
+  if (!event.user || event.bot_id || event.user === bot) return null;
+  if (reaction) {
     const item = z
       .object({ type: z.literal('message'), channel: address, ts: timestamp })
       .safeParse(event.item);
@@ -203,21 +202,38 @@ export function normalizeEvent(
       },
     };
   }
-  if (event.type === 'agent_session_stopped') {
-    if (!event.channel || !event.thread_ts || !event.event_ts)
-      throw new Error('Invalid native Stop event');
-    return {
-      kind: 'stop',
-      externalChannelId: event.channel,
-      actor,
-      externalThreadKey: `${event.channel}:${event.thread_ts}`,
-      eventAt: Math.floor(eventTimestampUs(event.event_ts) / 1000),
-    };
-  }
-  if (!event.channel || !event.ts || event.subtype) return null;
+  if (!event.channel || !event.thread_ts || !event.event_ts)
+    throw new Error('Invalid native Stop event');
+  return {
+    kind: 'stop',
+    externalChannelId: event.channel,
+    actor: {
+      teamId: envelope.team_id,
+      appId: envelope.api_app_id,
+      externalUserId: event.user,
+    },
+    externalThreadKey: `${event.channel}:${event.thread_ts}`,
+    eventAt: Math.floor(eventTimestampUs(event.event_ts) / 1000),
+  };
+}
+
+export function isSlackMessage(event: SlackEnvelope['event']): boolean {
+  return event.type === 'app_mention' || (event.type === 'message' && event.channel_type === 'im');
+}
+
+export function normalizeMessage(envelope: SlackEnvelope, bot: string): SlackMessage | null {
+  const event = envelope.event;
+  if (
+    !event.user ||
+    event.bot_id ||
+    event.user === bot ||
+    !event.channel ||
+    !event.ts ||
+    event.subtype
+  )
+    return null;
   let message = '';
-  if (event.type === 'app_mention')
-    message = event.text?.split(`<@${bundle.channel.slack.botUserId}>`).join('').trim() ?? '';
+  if (event.type === 'app_mention') message = event.text?.split(`<@${bot}>`).join('').trim() ?? '';
   else if (event.type === 'message' && event.channel_type === 'im')
     message = event.text?.trim() ?? '';
   if (!message) return null;
@@ -228,7 +244,11 @@ export function normalizeEvent(
       externalChannelId: event.channel,
       externalThreadKey: `${event.channel}:${event.thread_ts ?? event.ts}`,
       externalMessageKey: `${event.channel}:${event.ts}`,
-      actor,
+      actor: {
+        teamId: envelope.team_id,
+        appId: envelope.api_app_id,
+        externalUserId: event.user,
+      },
       input: message,
     },
   };

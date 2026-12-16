@@ -1,0 +1,89 @@
+# Changelog
+
+## Unreleased
+
+- The `turn` event of a reply that ended early has a `reason`: `user` when the reader pressed Stop in the panel, `output_limit`, `tool_call_limit`, `replaced`, or `unknown` when the server did not say. A reply that reached the output limit ends as `finished`, as before, and its `reason` is how to tell.
+- The `turn` event of a regenerated reply names the reply it writes again as `replacesId`, and a `feedback` action says with `hasText` whether the reader wrote something. Neither holds any text.
+
+## 0.1.0-next.10
+
+- A reply in `ChatPanel` no longer shows the raw markers of its citations, such as `turn0search0`, while it streams or once saved. They are taken out where no `citation` element is given through `markdownExtensions`; a marker in code stays.
+- Copying a reply that was saved as text alone leaves out the `\ui{…}` markers of the resources it draws, as it did for a reply of content parts. A prompt keeps a marker its author typed in both forms. The line that tells what a running reply is doing and the previews beside the message list leave out the markers of citations and resources too.
+- While a web search runs, `ChatPanel` shows the sources it finds later too. Until now only the first ones appeared before the reply was saved.
+
+## 0.1.0-next.9
+
+- Opening a chat whose reply is running, or sending a turn, no longer flashes the control that returns to the newest message. The trip to the end is no longer taken for over as it starts, after which the panel could stop following the reply.
+- The composer keeps its Stop button until the saved copy of a finished reply is read. The saved messages above are drawn once at that point, where it was three times, and no longer for each turn that starts.
+
+## 0.1.0-next.8
+
+- `onEvent` tells what came of each turn: `accepted`, `refused` or `unconfirmed`, and then `finished`, `failed` or `stopped`, also for a reply the reader left for another chat. Every `turn` event and `conversation` `created` carry the same `turnId`. None holds any text. A listener that reads fields without checking `type` first no longer compiles.
+- `ChatPanelMessages` takes children for each message's toolbar. `ChatPanelAction` is a button of the host's own, after LibreChat's, for the messages `when` picks. `ChatPanelFork` lets the reader branch a chat into a new one from any message; it is off unless a host renders it. `ChatBackend` gains the optional `forkConversation`.
+- `ChatPanelPicker` takes `describe`, which puts a line of text and an icon beside an agent's name. The host's own choices take a `description` too.
+- `onEvent` tells of `action`: a copy, an edit saved in place, a rating and a step between branches, with the message and the chat. `disclosure` is told when the reader opens or closes a reply's reasoning, a tool's card or a group of steps. A fork is a `conversation` with the new reason `forked`.
+- A message the server refused is reported beside the composer alone, no longer together with "Could not load this chat". A reply whose connection dropped and a refused Regenerate or Continue have messages of their own, and Retry asks for that reply again.
+- When the connection drops before a turn began, its text is kept until it is known whether the server ran it. If it did not, Retry puts the text back in the composer or the editor. A turn the reader stops before it runs gives its text back too, and `send` answers it with the new code `stopped`. A host that switches over every code has to handle this one too.
+- A reply made only of resources the host draws no longer offers a Copy that copies nothing.
+- A streaming reply shows a file, search result or `ui://` resource that arrives as an event named `attachment`, as a host's own server may send it. Until now it appeared only once the reply was saved. LibreChat's server sends the same data inside a `message` event, which was read before and still is.
+
+## 0.1.0-next.7
+
+- A controller can `send` a turn, also into another chat or before a panel is mounted. The promise settles once the server runs the turn and tells a refused turn from one that may have been delivered. `setDraft` and `focus` reach the composer.
+- The composer's unsent text outlives the panel, and `drafts` keeps each chat's in a storage such as `sessionStorage`. A turn the server starts and then refuses, such as one to a deleted agent, now puts its text back in the composer.
+- Sending an edited prompt again no longer loses the edit when the server does not run it: the editor opens again with the text and says so.
+- `ChatPanelLanding` draws the host's own content in a new chat, such as a greeting or suggestions.
+- A host can draw the MCP `ui://` resources a reply names. The new slot `renderResource({ resource, messageId, conversationId })` is called where the reply's text holds `\ui{id}`, in saved chats, while a reply streams, and for a resource an earlier turn returned. `\ui{id1,id2}` puts several in a carousel. Return `null` to draw nothing, and check `resource.mimeType` before trusting its content. With the slot, copying a reply leaves the markers out. Without it nothing changes: markers stay text.
+
+## 0.1.0-next.6
+
+- `createChatController` and the `chat` prop let a host open chats, start new ones, choose what they run against and read which chat a `ChatPanel` shows. A controller outlives its panel, so a docked panel and a full-size one can show the same chat in turn.
+- A chat can run against a model spec or a plain endpoint, not only a saved agent. `defaultTarget` is where new chats go when nothing is chosen, and a new chat whose remembered agent is gone moves to it.
+- **Behavior change:** a saved chat opens on the target it last ran against, so its next turn needs no pick. Until now the panel sent it to whichever agent was picked before, and to none without a pick. A pick made in the open chat still wins. When the stored agent is gone the panel says so and waits for another choice.
+- `ChatPanel` is now made of exported parts, from `ChatPanelRoot` to `ChatPanelComposer`. A host that wants another layout, or no history, renders the parts itself, with its own elements between them. `ChatPanelPicker` takes the host's own choices, and `ChatPanelLink` puts a row of the host's own in the picker or the history. `ChatPanel` itself draws the same as before.
+- `ChatPanel` gains `onEvent`, and `extendBackend` to replace single calls of its backend.
+- `open` on a controller returns a promise that tells whether that chat opened, does not exist, could not be read, or was replaced by another.
+- A turn that runs against a model spec carries the settings the deployment presets for it, such as an output limit.
+- `ChatBackend` gains two optional methods, `getConversation` and `getAgent`, which read `/api/convos/:id` and `/api/agents/:id`. A backend without them keeps working: a saved chat's target comes from its last reply.
+- `ChatPanel`, its props and the types above are now part of the supported API. `ChatHistory`, `ChatTranscript` and `ChatComposer` are what the parts are built on and are not supported; they leave `@librechat/chat/host` in `0.2.0`. Use `ChatPanelHistory`, `ChatPanelThread` with `ChatPanelMessages`, and `ChatPanelComposer`.
+
+## 0.1.0-next.5
+
+- `ChatPanel` now shows LibreChat's scroll-to-bottom button while the reader is scrolled up from the newest message. It scrolls the message column only, never the host page. It is on by default; `showScrollButton={false}` removes it.
+- `ChatPanel` follows a running reply with the same logic as LibreChat's chat view. Sending a message takes a reader who had scrolled up to the new turn, and scrolling up by any amount with the wheel stops the follow.
+- `ChatTranscript` tells its children whether a reply is `running`, beside `recovering`, which also covers reloading the saved messages.
+- `ChatPanel` names a reply as LibreChat's chat view does: by its agent's current name and avatar, from the agent list the panel already loads. A reply shows them from its first frame instead of a generic "Agent" until it is saved. Outside the loaded list, a reply goes by the name stored with that agent's earlier ones.
+- `ChatPanel` streams as smoothly as LibreChat's chat view: a reply draws at most once per frame however fast its words arrive, and the messages above it no longer re-render while it does.
+- `ChatTranscript` hands its children the same `send`, `regenerate`, `continue`, `update` and `stop` functions on every render, and the same object for a message that has not changed.
+
+## 0.1.0-next.4
+
+- `ChatPanel` replies now offer LibreChat's Continue when the last reply ended early, such as at the model's output limit. It replays the reply's prompt as a continuation and stores the answer as a branch beside the one that was cut off. It is on by default; `messageActions={{ continue: false }}` turns it off.
+- `ChatTranscript` hands its children an optional `continue(messageId)` beside `regenerate`, for hosts that draw their own rows.
+
+## 0.1.0-next.3
+
+- `ChatPanel` rows now carry LibreChat's message toolbar: copy a prompt or a reply, edit a prompt (save, or update and rerun it as a new branch), regenerate a reply, rate a reply when the deployment's `interface.feedback` allows it, and step between branches. All are on by default; the new `messageActions` prop turns them off together (`false`) or one by one (`{ edit: false }`). Editing and feedback call `PUT /api/messages/:conversationId/:messageId` and its `/feedback` route, which LibreChat's own view already uses.
+- `ChatBackend` gains two optional methods, `updateMessage` and `updateFeedback`. A host's own backend without them keeps compiling and working: its prompts edit and rerun without a Save button, and its replies offer no rating.
+- Not yet available in the panel: read aloud, fork, delete, continue, editing a reply's parts, and removing a file from an edited prompt.
+
+## 0.1.0-next.2
+
+- `headers` may return a promise. `createChatBackend`, `ChatPanel` and `createSSETransport` await it before every request and every stream connection and reconnection, so a host can fetch a fresh short-lived token each time. A callback that throws or rejects fails that request with the code `ERR_HEADERS`; an abort or unmount while it is pending sends nothing. Synchronous callbacks work as before.
+- Add `toolInfo` to the part renderers: a host draws its own body for one tool by name, inside the package's tool card. The card keeps its header, status, expand and attachments; other tools keep the package's parameters and output. `ToolCall` takes the same body as `info`. The body is a component and may hold state. Without either, nothing changes.
+- `ChatPanel` now draws as LibreChat's chat view: a header with a new-chat button and an agent menu, LibreChat's message rows (author icon and name, user bubble, markdown, tables, tool cards), a scrolling message column, and the composer, whose send button becomes Stop while a turn runs.
+- **Layout change:** `ChatPanel` fills its container instead of growing with its content. Give the element it renders in a height; the message column scrolls inside it. The `.librechat` element `ChatRoot` renders now takes its parent's full height, which changes nothing under a parent whose height comes from its content.
+- Add `mode` (`'light' | 'dark' | 'system'`) to `ChatPanel` and `ChatRoot`. The default stays `'system'`; pass `'light'` to keep the chat light on a light page whatever the OS prefers.
+- The panel keeps its scrollbar measurement on its own element and writes nothing to the host page.
+
+## 0.1.0-next.1
+
+- Add `ChatPanel` to `@librechat/chat/host`: one component for conversation history, agent selection, the composer, transcript recovery, and stock tool and attachment rendering. The host supplies the backend URL, current request headers and a non-secret session key.
+- Export the building blocks for hosts that compose their own layout: `ChatHistory` for paginated conversation history, `ChatComposer` for drafts and sends, and `ChatTranscript` for loading saved messages and reattaching to a running generation.
+- Hydrate stored tool output previews through the stock tool card when `ChatRoot` is given a backend and session key.
+- No new routes or peer dependencies. Uploads, rich file previews, approval requests and default MCP UI rendering are not included yet.
+
+## 0.1.0-next.0
+
+- Package chat for an external React host without requiring other LibreChat packages or Tailwind.
+- Add a scoped standalone stylesheet and generation transport for authenticated LibreChat servers.

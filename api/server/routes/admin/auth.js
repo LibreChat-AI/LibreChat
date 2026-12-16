@@ -1,4 +1,5 @@
 const express = require('express');
+const { adminSamlRelay } = require('~/strategies/samlStrategy');
 const passport = require('passport');
 const crypto = require('node:crypto');
 const openIdClient = require('openid-client');
@@ -15,6 +16,7 @@ const {
   TENANT_CONTEXT_REQUIRED,
   createPreAuthTenantGuard,
   requirePreAuthTenantContext,
+  selectLoginAuth,
   getAdminPanelUrl,
   exchangeAdminCode,
   createSetBalanceConfig,
@@ -37,6 +39,7 @@ const {
   getUserById,
   upsertBalanceFields,
 } = require('~/models');
+const { getLdapConfig } = require('~/server/services/Config/ldap');
 const { getAppConfig } = require('~/server/services/Config');
 const getLogStores = require('~/cache/getLogStores');
 const { getOpenIdConfig } = require('~/strategies');
@@ -156,6 +159,12 @@ function buildGoogleAdminRefreshDeps(sessionExpiry) {
   };
 }
 
+const loginAuth = selectLoginAuth({
+  ldap: getLdapConfig(),
+  directory: middleware.requireLdapAuth,
+  local: middleware.requireLocalAuth,
+});
+
 router.post(
   '/login/local',
   preAuthTenantMiddleware,
@@ -165,7 +174,7 @@ router.post(
   middleware.loginLimiter,
   middleware.checkBan,
   middleware.validateEmailLogin,
-  middleware.requireLocalAuth,
+  loginAuth,
   tenantContextMiddleware,
   requireAdminAccess,
   setBalanceConfig,
@@ -291,8 +300,9 @@ router.get(
   preAuthTenantMiddleware,
   requirePreAuthTenantContext,
   requireAdminStrategy('samlAdmin', 'SAML'),
+  adminSamlRelay.start,
   async (req, res, next) => {
-    const state = generateState();
+    const state = req.oauthState;
     const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
     const stored = await storeAndStripChallenge(cache, req, state, 'saml');
     if (!stored) {
@@ -314,11 +324,10 @@ router.post(
   createPreAuthTenantGuard({
     failureRedirect: `${getAdminPanelUrl()}/auth/saml/callback?error=${TENANT_CONTEXT_REQUIRED}&error_description=Tenant+context+required+in+strict+isolation+mode`,
   }),
-  (req, res, next) => {
-    req.oauthState = typeof req.body.RelayState === 'string' ? req.body.RelayState : undefined;
-    next();
-  },
   requireAdminStrategy('samlAdmin', 'SAML'),
+  adminSamlRelay.verify(
+    `${getAdminPanelUrl()}/auth/saml/callback?error=auth_failed&error_description=Authentication+failed`,
+  ),
   passport.authenticate('samlAdmin', {
     failureRedirect: `${getAdminPanelUrl()}/auth/saml/callback?error=auth_failed&error_description=Authentication+failed`,
     failureMessage: true,

@@ -68,6 +68,8 @@ export function createSlackWorkspaceModel(
     { unique: true, partialFilterExpression: { status: 'active' }, name: 'slack_active_app' },
   );
   schema.index({ tenantId: 1, workspaceId: 1 });
+  // Team names for a page of Slack links are read by tenant and team.
+  schema.index({ tenantId: 1, teamId: 1 });
   applyTenantIsolation(schema);
   return (
     mongoose.models.SlackWorkspace ?? mongoose.model<SlackWorkspaceRecord>('SlackWorkspace', schema)

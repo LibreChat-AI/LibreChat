@@ -1,7 +1,14 @@
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { AgentDetail } from './agents.helpers';
-import { cleanupAgent, openAgentBuilder, uniqueAgentName } from './agents.helpers';
+import {
+  cleanupAgent,
+  closeMobileDrawer,
+  openAgentBuilder,
+  uniqueAgentName,
+  waitForConversationId,
+  waitForDetachedSubagentsToSettle,
+} from './agents.helpers';
 import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
@@ -160,6 +167,7 @@ async function selectAgent(page: Page, name: string): Promise<void> {
   await page.getByRole('option', { name }).click();
   await expect(form.getByLabel('Agent name')).toHaveValue(name);
   await form.getByRole('button', { name: 'Select Agent' }).click();
+  await closeMobileDrawer(page);
 }
 
 test.describe('thread renderers', () => {
@@ -208,13 +216,17 @@ test.describe('thread renderers', () => {
     expect(flatOlderBranch).toEqual(treeOlderBranch);
   });
 
-  test('flat and recursive renderers agree on detached subagent activity', async ({ page }) => {
+  test('flat and recursive renderers agree on detached subagent activity @scenario:thread-renderers-detached-subagents-settle', async ({
+    page,
+  }) => {
     test.setTimeout(240_000);
     const label = `renderers-${Date.now().toString(36)}`;
     const createdAgentIds: string[] = [];
+    let parentConversationId: string | null = null;
+    let token: string | undefined;
     try {
       await page.goto(NEW_CHAT_PATH, { timeout: 10_000 });
-      const token = await getAccessToken(page);
+      token = await getAccessToken(page);
       const children: AgentDetail[] = [];
       for (const childName of [
         uniqueAgentName('E2E Renderer Child A'),
@@ -238,10 +250,18 @@ test.describe('thread renderers', () => {
         `${SUBAGENT_ACTIVITY_MARKER}${children.map((child) => child.id).join(',')}:${label}`,
       );
       expect(response.ok()).toBeTruthy();
+      parentConversationId = await waitForConversationId(page);
       const groupButton = page.getByRole('button', { name: 'Ran 2 agents' });
       await expect(groupButton).toBeVisible({ timeout: 30_000 });
       const settledText = await groupButton.textContent();
       expect(settledText).toBeTruthy();
+
+      // Wait for detached children, wake-up deliveries, and resulting turns to finish
+      // before comparing renderers or exiting so background writes do not race or leak.
+      await waitForDetachedSubagentsToSettle(page, parentConversationId, {
+        expectedChildren: children.length,
+        token,
+      });
 
       await setRenderer(page, false);
       const tree = await captureTranscript(page, settledText as string);
@@ -251,8 +271,12 @@ test.describe('thread renderers', () => {
       expect(tree.activityGroups).toBe(1);
       expect(flat).toEqual(tree);
     } finally {
-      for (const agentId of createdAgentIds) {
-        await cleanupAgent(page, agentId);
+      try {
+        await waitForDetachedSubagentsToSettle(page, parentConversationId, { token });
+      } finally {
+        for (const agentId of createdAgentIds) {
+          await cleanupAgent(page, agentId);
+        }
       }
     }
   });

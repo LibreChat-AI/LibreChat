@@ -2,17 +2,19 @@
  * @jest-environment jsdom
  */
 import React from 'react';
+import { useLocalize } from '@librechat/client';
 import { Tools, Constants } from 'librechat-data-provider';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import type { ToolCallChrome } from '../../../react/host';
+import type { ToolInfoProps } from '../../partTypes';
 import {
   LoneGroupContext,
   SoleToolContext,
   GeneratedToolLabelContext,
 } from '../../../react/parts/disclosure';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
-import { translate } from '../../../__fixtures__/toolCallLocale';
 import { MessagePartsHostProvider } from '../../../react/host';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import { ToolAuthWarningContext } from '../auth';
 import ToolCall from '../ToolCall';
 
@@ -43,15 +45,7 @@ jest.mock('../ToolCallInfo', () => ({
   ),
 }));
 
-jest.mock('@librechat/client', () => {
-  const { translate: localize } = jest.requireActual(
-    '../../../__fixtures__/toolCallLocale',
-  ) as typeof import('../../../__fixtures__/toolCallLocale');
-  return {
-    ...jest.requireActual('@librechat/client'),
-    useLocalize: () => localize,
-  };
-});
+beforeAll(initEnglish);
 
 const bindMCPOAuth = jest.fn();
 const bindActionOAuth = jest.fn();
@@ -72,8 +66,7 @@ function AttachmentStub({ attachments }: { attachments?: unknown }) {
   return <div data-testid="attachment-group">{JSON.stringify(attachments)}</div>;
 }
 
-const chrome: ToolCallChrome = {
-  localize: translate,
+const chrome: Omit<ToolCallChrome, 'localize'> = {
   mcpServerNames: [],
   mcpIconUrl: () => undefined,
   bindMCPOAuth,
@@ -90,11 +83,12 @@ function Host({
   children: React.ReactNode;
   autoExpand?: boolean;
 }): React.ReactElement {
+  const localize = useLocalize();
   return (
     <MessagePartsHostProvider
       host={createMessagePartsHost({
         useAutoExpandTools: () => autoExpand,
-        useToolCallChrome: () => chrome,
+        useToolCallChrome: () => ({ ...chrome, localize }),
       })}
     >
       {children}
@@ -117,6 +111,61 @@ describe('ToolCall', () => {
     jest.clearAllMocks();
     bindMCPOAuth.mockResolvedValue({ success: true });
     bindActionOAuth.mockResolvedValue({ success: true });
+  });
+
+  describe('client tool handoff', () => {
+    it.each(['testFunction', `lookup${Constants.mcp_delimiter}server`, 'read_file'])(
+      'announces the caller handoff %s with its original name',
+      async (name) => {
+        await act(async () => {
+          renderWithRecoil(
+            <ToolCall
+              {...mockProps}
+              name={name}
+              clientToolCall
+              initialProgress={0.1}
+              isSubmitting={false}
+              output={undefined}
+            />,
+          );
+        });
+        expect(screen.getByTestId('progress-text')).toHaveTextContent(
+          `Requested ${name} from client`,
+        );
+        expect(screen.queryByText('Cancelled')).not.toBeInTheDocument();
+      },
+    );
+    it.each(['', 'client result'])(
+      'treats a received result %j as completed rather than a handoff',
+      async (output) => {
+        await act(async () => {
+          renderWithRecoil(
+            <ToolCall
+              {...mockProps}
+              clientToolCall
+              runStepStatus="completed"
+              isSubmitting={false}
+              output={output}
+            />,
+          );
+        });
+        expect(screen.getByTestId('progress-text')).toHaveTextContent('Ran testFunction');
+      },
+    );
+    it('keeps a genuinely cancelled client call cancelled', async () => {
+      await act(async () => {
+        renderWithRecoil(
+          <ToolCall
+            {...mockProps}
+            clientToolCall
+            runStepStatus="cancelled"
+            isSubmitting={false}
+            output={undefined}
+          />,
+        );
+      });
+      expect(screen.getByTestId('progress-text')).toHaveTextContent('Cancelled');
+    });
   });
 
   describe('tool preparation feedback', () => {
@@ -164,28 +213,20 @@ describe('ToolCall', () => {
         <ToolCall {...mockProps} args={'{"intent":"Looking up the customer record","q":"acme"}'} />,
       );
       expect(screen.getAllByText('Looking up the customer record').length).toBeGreaterThan(0);
-      expect(screen.queryByText('Completed testFunction')).not.toBeInTheDocument();
+      expect(screen.queryByText('Ran testFunction')).not.toBeInTheDocument();
     });
 
     it('falls back to the generic labels when args carry no intent', () => {
       renderWithRecoil(<ToolCall {...mockProps} />);
-      expect(screen.getAllByText('Completed testFunction').length).toBeGreaterThan(0);
+      expect(screen.getAllByText('Ran testFunction').length).toBeGreaterThan(0);
     });
   });
 
   it('uses a friendly label for the set_memory tool', () => {
     renderWithRecoil(<ToolCall {...mockProps} name="set_memory" />);
 
-    expect(screen.getByTestId('progress-text')).toHaveTextContent('Completed Save Memory');
+    expect(screen.getByTestId('progress-text')).toHaveTextContent('Ran Save Memory');
     expect(screen.queryByText(/set_memory/)).not.toBeInTheDocument();
-  });
-
-  it('keeps expanded tool content close to its header', () => {
-    renderWithRecoil(<ToolCall {...mockProps} />);
-
-    fireEvent.click(screen.getByTestId('progress-text'));
-
-    expect(screen.getByTestId('tool-call-info').parentElement).toHaveClass('mb-2', 'mt-0');
   });
 
   describe('attachments prop passing', () => {
@@ -220,34 +261,6 @@ describe('ToolCall', () => {
 
       expect(screen.getByTestId('tool-call-info')).toBeInTheDocument();
     });
-
-    it('should render AttachmentGroup with all attachments of mixed types', () => {
-      const attachments = [
-        {
-          type: Tools.ui_resources,
-          messageId: 'msg1',
-          toolCallId: 'tool1',
-          conversationId: 'conv1',
-          [Tools.ui_resources]: {
-            '0': { type: 'form', fields: [] },
-          },
-        },
-        {
-          type: Tools.web_search,
-          messageId: 'msg2',
-          toolCallId: 'tool2',
-          conversationId: 'conv2',
-          [Tools.web_search]: {
-            results: ['result1', 'result2'],
-          },
-        },
-      ];
-
-      renderWithRecoil(<ToolCall {...mockProps} attachments={attachments as never} />);
-
-      const attachmentGroup = screen.getByTestId('attachment-group');
-      expect(JSON.parse(attachmentGroup.textContent!)).toEqual(attachments);
-    });
   });
 
   describe('attachment group rendering', () => {
@@ -271,9 +284,25 @@ describe('ToolCall', () => {
       expect(attachmentGroup.textContent).toBe(JSON.stringify(attachments));
     });
 
-    it('should not render AttachmentGroup when no attachments', () => {
-      renderWithRecoil(<ToolCall {...mockProps} />);
+    it("draws the package's file rows when the host's chrome names no attachment renderer", () => {
+      const bare = createMessagePartsHost({
+        useToolCallChrome: () => ({
+          ...chrome,
+          localize: (key) => key,
+          renderAttachments: undefined,
+        }),
+      });
+      const attachments = [
+        { type: 'text/csv', file_id: 'log', filename: 'log.csv', filepath: '/files/log.csv' },
+      ];
 
+      render(
+        <MessagePartsHostProvider host={bare}>
+          <ToolCall {...mockProps} attachments={attachments as never} />
+        </MessagePartsHostProvider>,
+      );
+
+      expect(screen.getByRole('button', { name: 'log.csv' })).toBeInTheDocument();
       expect(screen.queryByTestId('attachment-group')).not.toBeInTheDocument();
     });
 
@@ -359,7 +388,7 @@ describe('ToolCall', () => {
         />,
       );
 
-      const signInButton = screen.getByText('Sign in to auth.example.com');
+      const signInButton = screen.getByText('Sign-in to auth.example.com');
       expect(signInButton).toBeInTheDocument();
 
       fireEvent.click(signInButton);
@@ -397,7 +426,7 @@ describe('ToolCall', () => {
         click.mockRestore();
       });
 
-      const signInButton = () => screen.getByRole('button', { name: 'Sign in to mcp.example.com' });
+      const signInButton = () => screen.getByRole('button', { name: 'Sign-in to mcp.example.com' });
 
       it('binds when the prompt appears and opens the provider within the tap', async () => {
         bindMCPOAuth.mockResolvedValue({ success: true });
@@ -418,7 +447,7 @@ describe('ToolCall', () => {
         const notionCallback = 'https://chat.example.com/api/mcp/notion/oauth/callback';
         const notionAuth = `https://notion.example.com/authorize?redirect_uri=${encodeURIComponent(notionCallback)}`;
         const notionButton = () =>
-          screen.getByRole('button', { name: 'Sign in to notion.example.com' });
+          screen.getByRole('button', { name: 'Sign-in to notion.example.com' });
         renderWithRecoil(
           <>
             <ToolCall {...mcpProps} />
@@ -471,7 +500,9 @@ describe('ToolCall', () => {
         fireEvent.click(signInButton());
 
         expect(click).not.toHaveBeenCalled();
-        expect(screen.getByRole('alert')).toHaveTextContent('com_ui_oauth_error_generic');
+        expect(screen.getByRole('alert')).toHaveTextContent(
+          'Authentication failed. Please try again.',
+        );
         await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
         expect(bindMCPOAuth).toHaveBeenCalledTimes(2);
         await waitFor(() => expect(signInButton()).toBeEnabled());
@@ -491,7 +522,7 @@ describe('ToolCall', () => {
         />,
       );
 
-      expect(screen.queryByText('Sign in to auth.example.com')).not.toBeInTheDocument();
+      expect(screen.queryByText('Sign-in to auth.example.com')).not.toBeInTheDocument();
     });
 
     it('should not show auth section when progress is complete', () => {
@@ -504,7 +535,7 @@ describe('ToolCall', () => {
         />,
       );
 
-      expect(screen.queryByText('Sign in to auth.example.com')).not.toBeInTheDocument();
+      expect(screen.queryByText('Sign-in to auth.example.com')).not.toBeInTheDocument();
     });
   });
 
@@ -526,41 +557,6 @@ describe('ToolCall', () => {
       const props = JSON.parse(toolCallInfo.textContent!);
       expect(props.output).toBeNull();
     });
-
-    it('should handle simple function name without domain', () => {
-      renderWithRecoil(<ToolCall {...mockProps} name="simpleName" />);
-      fireEvent.click(screen.getByTestId('progress-text'));
-
-      expect(screen.getByTestId('tool-call-info')).toBeInTheDocument();
-    });
-
-    it('should render AttachmentGroup with complex nested attachments', () => {
-      const complexAttachments = [
-        {
-          type: Tools.ui_resources,
-          messageId: 'msg123',
-          toolCallId: 'tool456',
-          conversationId: 'conv789',
-          [Tools.ui_resources]: {
-            '0': {
-              type: 'nested',
-              data: {
-                deep: {
-                  value: 'test',
-                  array: [1, 2, 3],
-                  object: { key: 'value' },
-                },
-              },
-            },
-          },
-        },
-      ];
-
-      renderWithRecoil(<ToolCall {...mockProps} attachments={complexAttachments as never} />);
-
-      const attachmentGroup = screen.getByTestId('attachment-group');
-      expect(JSON.parse(attachmentGroup.textContent!)).toEqual(complexAttachments);
-    });
   });
 
   describe('MCP OAuth detection', () => {
@@ -578,9 +574,9 @@ describe('ToolCall', () => {
       );
 
       expect(
-        screen.getByRole('button', { name: 'Sign in to auth.example.com' }),
+        screen.getByRole('button', { name: 'Sign-in to auth.example.com' }),
       ).toBeInTheDocument();
-      expect(screen.getByText('Only allow sites you trust')).toBeInTheDocument();
+      expect(screen.getByText('Only allow sites you trust.')).toBeInTheDocument();
     });
 
     it('keeps the sign-in action while a group suppresses the repeated warning', () => {
@@ -597,9 +593,9 @@ describe('ToolCall', () => {
       );
 
       expect(
-        screen.getByRole('button', { name: 'Sign in to auth.example.com' }),
+        screen.getByRole('button', { name: 'Sign-in to auth.example.com' }),
       ).toBeInTheDocument();
-      expect(screen.queryByText('Only allow sites you trust')).not.toBeInTheDocument();
+      expect(screen.queryByText('Only allow sites you trust.')).not.toBeInTheDocument();
     });
 
     it('should detect MCP OAuth from delimiter in tool-call name', () => {
@@ -613,7 +609,7 @@ describe('ToolCall', () => {
         />,
       );
       const subtitle = screen.getByTestId('subtitle');
-      expect(subtitle.textContent).toBe('via my-server');
+      expect(subtitle.textContent).toBe('in my-server');
     });
 
     it('should preserve full server name when it contains the delimiter substring', () => {
@@ -627,7 +623,7 @@ describe('ToolCall', () => {
         />,
       );
       const subtitle = screen.getByTestId('subtitle');
-      expect(subtitle.textContent).toBe(`via foo${d}bar`);
+      expect(subtitle.textContent).toBe(`in foo${d}bar`);
     });
 
     it('should display server name (not "oauth") as function_name for OAuth tool calls', () => {
@@ -642,8 +638,8 @@ describe('ToolCall', () => {
         />,
       );
       const progressText = screen.getByTestId('progress-text');
-      expect(progressText.textContent).toContain('Completed my-server');
-      expect(progressText.textContent).not.toContain('Completed oauth');
+      expect(progressText.textContent).toContain('Ran my-server');
+      expect(progressText.textContent).not.toContain('Ran oauth');
     });
 
     it('should display server name even when auth is cleared (post-completion)', () => {
@@ -659,8 +655,8 @@ describe('ToolCall', () => {
         />,
       );
       const progressText = screen.getByTestId('progress-text');
-      expect(progressText.textContent).toContain('Completed my-server');
-      expect(progressText.textContent).not.toContain('Completed oauth');
+      expect(progressText.textContent).toContain('Ran my-server');
+      expect(progressText.textContent).not.toContain('Ran oauth');
     });
 
     it('should fallback to auth URL redirect_uri when name lacks delimiter', () => {
@@ -677,7 +673,7 @@ describe('ToolCall', () => {
         />,
       );
       const subtitle = screen.getByTestId('subtitle');
-      expect(subtitle.textContent).toBe('via my-server');
+      expect(subtitle.textContent).toBe('in my-server');
     });
 
     it('should display server name (not raw tool-call ID) in fallback path finished text', () => {
@@ -695,7 +691,7 @@ describe('ToolCall', () => {
         />,
       );
       const progressText = screen.getByTestId('progress-text');
-      expect(progressText.textContent).toContain('Completed my-server');
+      expect(progressText.textContent).toContain('Ran my-server');
       expect(progressText.textContent).not.toContain('bare_name');
     });
 
@@ -714,7 +710,7 @@ describe('ToolCall', () => {
         />,
       );
       const subtitle = screen.getByTestId('subtitle');
-      expect(subtitle.textContent).toBe(`via oauth${d}server`);
+      expect(subtitle.textContent).toBe(`in oauth${d}server`);
     });
 
     it('should not misidentify non-MCP action auth as MCP via fallback', () => {
@@ -1007,5 +1003,75 @@ describe('generated single-tool label', () => {
       </Host>,
     );
     expect(screen.getByTestId('tool-call-info')).toBeInTheDocument();
+  });
+});
+
+describe('a host body for the expanded card', () => {
+  it('draws the host body in place of the parameters and output, with the same call', () => {
+    const info = ({ name, args, output }: ToolInfoProps) => (
+      <div data-testid="host-body">{`${name}|${args}|${output}`}</div>
+    );
+    render(
+      <Host autoExpand>
+        <ToolCall
+          name="run_select_query"
+          args={{ query: 'SELECT 1' }}
+          output="[1]"
+          initialProgress={1}
+          isSubmitting={false}
+          info={info}
+        />
+      </Host>,
+    );
+    expect(screen.getByTestId('host-body')).toHaveTextContent(
+      'run_select_query|{ "query": "SELECT 1" }|[1]',
+    );
+    expect(screen.queryByTestId('tool-call-info')).not.toBeInTheDocument();
+    expect(screen.getByTestId('progress-text')).toHaveTextContent('Ran run_select_query');
+  });
+
+  it('mounts a stateful host body on its own, so opening and closing the card keeps working', () => {
+    function Tabs({ output }: ToolInfoProps) {
+      const [tab, setTab] = React.useState('query');
+      return (
+        <button type="button" onClick={() => setTab('results')}>
+          {tab === 'query' ? 'Query tab' : `Results ${output}`}
+        </button>
+      );
+    }
+    render(
+      <Host>
+        <ToolCall
+          name="run_select_query"
+          args='{"query":"SELECT 1"}'
+          output="[1]"
+          initialProgress={1}
+          isSubmitting={false}
+          info={Tabs}
+        />
+      </Host>,
+    );
+    expect(screen.queryByText('Query tab')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('progress-text'));
+    fireEvent.click(screen.getByRole('button', { name: 'Query tab' }));
+    expect(screen.getByRole('button', { name: 'Results [1]' })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('progress-text'));
+    fireEvent.click(screen.getByTestId('progress-text'));
+    expect(screen.getByRole('button', { name: /Query tab|Results \[1\]/ })).toBeInTheDocument();
+  });
+
+  it('keeps the package body when the host gives none', () => {
+    render(
+      <Host autoExpand>
+        <ToolCall
+          name="run_select_query"
+          args='{"query":"SELECT 1"}'
+          output="[1]"
+          initialProgress={1}
+          isSubmitting={false}
+        />
+      </Host>,
+    );
+    expect(screen.getByTestId('tool-call-info')).toHaveTextContent('SELECT 1');
   });
 });

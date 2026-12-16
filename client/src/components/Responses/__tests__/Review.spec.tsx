@@ -6,12 +6,16 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ResponseReviewDecision, ResponseReviewView } from 'librechat-data-provider';
 import translation from '~/locales/en/translation.json';
+import Controls from '../Controls';
 import Review from '../Review';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) =>
     jest.requireActual('~/locales/en/translation.json')[key] ?? key,
 }));
+
+/** What the review's batch Submit button says for two paused calls. */
+const submitTwo = translation.com_ui_submit_decisions.replace('{{0}}', '2');
 
 const actionId = 'action-review';
 function question(): ResponseReviewView {
@@ -184,9 +188,9 @@ it('requires all tool decisions and joins review configuration by tool call id',
   mount(review);
   const [first, second] = screen.getAllByTestId('tool-approval');
   await userEvent.click(within(first).getByRole('button', { name: translation.com_ui_approve }));
-  expect(screen.getByRole('button', { name: translation.com_ui_submit_decisions })).toBeDisabled();
+  expect(screen.getByRole('button', { name: submitTwo })).toBeDisabled();
   await userEvent.click(within(second).getByRole('button', { name: translation.com_ui_reject }));
-  await userEvent.click(screen.getByRole('button', { name: translation.com_ui_submit_decisions }));
+  await userEvent.click(screen.getByRole('button', { name: submitTwo }));
   expect(post).toHaveBeenCalledWith('/api/agents/responses/resp_review/review', {
     actionId,
     decisions: [
@@ -219,7 +223,7 @@ it('retains a rich multi-tool batch through pending and uncertain acknowledgemen
   fireEvent.change(within(second).getByRole('textbox', { name: translation.com_ui_respond }), {
     target: { value: 'Use the existing output.' },
   });
-  await userEvent.click(screen.getByRole('button', { name: translation.com_ui_submit_decisions }));
+  await userEvent.click(screen.getByRole('button', { name: submitTwo }));
   const decision = {
     actionId,
     decisions: [
@@ -438,4 +442,64 @@ it('keeps long-lived decisions available across chunks and removes them at the r
   } finally {
     jest.useRealTimers();
   }
+});
+
+it('suppresses the unavailable notice while host policy is pending without enabling controls', async () => {
+  const review = question();
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+  const renderWithControls = (enabled: boolean, pending: boolean) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Controls responseId={review.responseId} userId="owner" tenantId="tenant" enabled={enabled}>
+          <Review
+            review={review}
+            userId="owner"
+            tenantId="tenant"
+            refresh={jest.fn().mockResolvedValue({ data: review, isError: false })}
+            pending={pending}
+          />
+        </Controls>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  const view = render(renderWithControls(false, true));
+  expect(screen.queryByText(translation.com_ui_response_review_disabled)).not.toBeInTheDocument();
+  expect(screen.getByRole('textbox')).toBeDisabled();
+  const staging = screen.getByRole('button', { name: /Staging/ });
+  expect(staging).toBeDisabled();
+  await userEvent.click(staging);
+  expect(post).not.toHaveBeenCalled();
+
+  view.rerender(renderWithControls(false, false));
+  expect(screen.getByRole('status')).toHaveTextContent(translation.com_ui_response_review_disabled);
+  expect(screen.getByRole('textbox')).toBeDisabled();
+});
+
+it('still shows the expired notice when an action expires while host policy is pending', () => {
+  const review = question();
+  if (review.pendingAction) review.pendingAction.expiresAt = Date.now() - 1;
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <Controls responseId={review.responseId} userId="owner" tenantId="tenant" enabled={false}>
+          <Review
+            review={review}
+            userId="owner"
+            tenantId="tenant"
+            refresh={jest.fn().mockResolvedValue({ data: review, isError: false })}
+            pending
+          />
+        </Controls>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(screen.getByRole('status')).toHaveTextContent(translation.com_ui_approval_expired);
+  expect(screen.queryByRole('textbox')).not.toBeInTheDocument();
 });

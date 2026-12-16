@@ -41,6 +41,8 @@ beforeAll(async () => {
 
   // Initialize all models
   createModels(mongoose);
+  /** Lock acquisition gives a cold index build only 2s, so finish it before the first write. */
+  await mongoose.models.ResourceLock.createIndexes();
 
   AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
 
@@ -657,8 +659,11 @@ describe('AccessControlService', () => {
         updatedPrincipals: [],
         grantedBy: grantedById,
         leaseTtlMs: 12_345,
+        leaseIndexBuildWaitMs: 4_000,
       });
-      expect(acquire).toHaveBeenCalledWith(expect.objectContaining({ ttlMs: 12_345 }));
+      expect(acquire).toHaveBeenCalledWith(
+        expect.objectContaining({ ttlMs: 12_345, indexBuildWaitMs: 4_000 }),
+      );
       acquire.mockRestore();
     });
 

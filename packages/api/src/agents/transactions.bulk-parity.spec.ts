@@ -458,10 +458,10 @@ describe('One-hour cache write parity', () => {
       expect(tx.tokenValue as number).toBeCloseTo(-expectedPrompt);
       expect(tx.writeTokens).toBe(-3000);
     }
-    const [bulkBalance, legacyBalance] = (await Promise.all([
-      Balance.findOne({ user: bulkUser }).lean(),
-      Balance.findOne({ user: legacyUser }).lean(),
-    ])) as Record<string, number>[];
+    const [bulkBalance, legacyBalance] = await Promise.all([
+      Balance.findOne({ user: bulkUser }).lean<{ tokenCredits: number }>().orFail(),
+      Balance.findOne({ user: legacyUser }).lean<{ tokenCredits: number }>().orFail(),
+    ]);
     expect(bulkBalance.tokenCredits).toBeCloseTo(legacyBalance.tokenCredits);
   });
 });
@@ -611,8 +611,10 @@ describe('Multi-entry batch parity', () => {
       tokenType: 'prompt',
       inputTokenCount: totalInput,
     });
-    const writeMultiplier = getCacheMultiplier({ model, cacheType: 'write' }) ?? promptMultiplier;
-    const readMultiplier = getCacheMultiplier({ model, cacheType: 'read' }) ?? promptMultiplier;
+    const cacheRate = (cacheType: 'write' | 'read') =>
+      getCacheMultiplier({ model, cacheType, inputTokenCount: totalInput }) ?? promptMultiplier;
+    const writeMultiplier = cacheRate('write');
+    const readMultiplier = cacheRate('read');
 
     const expectedPromptCost =
       tokenUsage.promptTokens.input * premiumPromptRate +

@@ -67,8 +67,6 @@ describe('mapping tables', () => {
 
   it('leaves entity endpoints unmapped, since they render entity avatars', () => {
     expect(endpointToProvider[EModelEndpoint.agents]).toBeUndefined();
-    expect(endpointToProvider[EModelEndpoint.assistants]).toBeUndefined();
-    expect(endpointToProvider[EModelEndpoint.azureAssistants]).toBeUndefined();
     expect(endpointToProvider[EModelEndpoint.custom]).toBeUndefined();
   });
 });

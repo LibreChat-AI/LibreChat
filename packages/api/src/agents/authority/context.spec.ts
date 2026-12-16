@@ -117,7 +117,7 @@ describe('restoreExecutionContext', () => {
         manual: false,
         resumed: true,
       },
-      unattended: false,
+      unattended: true,
     });
     expect(Object.isFrozen(context)).toBe(true);
     expect(getSourceKey(context)).toBe('key-1');
@@ -255,6 +255,16 @@ describe('createRemoteExecutionContext', () => {
 });
 
 describe('whether anybody can follow a sign-in prompt', () => {
+  const trigger = (body: Record<string, unknown>) =>
+    createTriggerExecutionContext({ user, _isAgentTrigger: true, body });
+  const event = (source: Record<string, unknown>) => ({
+    id: 'event-1',
+    type: 'review.submitted',
+    occurredAt: 1_000,
+    source,
+  });
+  const posted = event({ type: 'remote_api_key', id: 'key-1' });
+  const subject = { kind: 'key' as const, id: 'key-1' };
   const remote = (background: boolean) =>
     createRemoteExecutionContext({
       principal: { userId: 'owner' },
@@ -270,6 +280,41 @@ describe('whether anybody can follow a sign-in prompt', () => {
     [
       'a resumed scheduled run',
       restoreExecutionContext({ user: { id: 'owner', tenantId: 'tenant' } }, job),
+      false,
+    ],
+    [
+      'a run an API key posted an event for',
+      trigger({ clientRequestId: 'trigger_abc', agentTrigger: { event: posted } }),
+      true,
+    ],
+    [
+      "a later event of that key's conversation",
+      trigger({ agentEventDelivery: { deliveryKey: 'trigger_def', event: posted } }),
+      true,
+    ],
+    [
+      "the turn that reports a key run's background work",
+      trigger({
+        clientRequestId: 'trigger_ghi',
+        agentEvent: event({ type: 'internal', id: 'background-tool-completion' }),
+        agentCompletion: { version: 1, trigger: { subject } },
+      }),
+      true,
+    ],
+    [
+      'a resumed key run',
+      restoreExecutionContext(
+        { user },
+        { userId: 'owner', tenantId: 'tenant', agent_id: 'agent_x', trigger: { subject } },
+      ),
+      true,
+    ],
+    [
+      'a turn the owner queued',
+      trigger({
+        clientRequestId: 'trigger_jkl',
+        agentEvent: event({ type: 'internal', id: 'agent-queued-turn' }),
+      }),
       false,
     ],
   ])('is decided where the run enters: %s', (_label, context, expected) => {
@@ -386,7 +431,7 @@ describe('createTriggerExecutionContext', () => {
         manual: false,
         resumed: false,
       },
-      unattended: false,
+      unattended: true,
     });
     expect(Object.isFrozen(context)).toBe(true);
     expect(getSourceKey(context)).toBe('key-1');
@@ -504,7 +549,7 @@ describe('createTriggerExecutionContext', () => {
           manual: false,
           resumed: false,
         },
-        unattended: false,
+        unattended: true,
       });
       expect(Object.isFrozen(context?.source)).toBe(true);
       expect(getSourceKey(context)).toBe('key-1');
@@ -790,6 +835,78 @@ describe('createTriggerExecutionContext', () => {
       Object.assign(late.body.agentTrigger.event, { occurredAt: Number.MAX_SAFE_INTEGER });
 
       expect(record(late)).toBeUndefined();
+    });
+
+    describe("what a subscription's event was about", () => {
+      const payload = {
+        provider: 'github',
+        type: 'github.issue_comment.created',
+        item: { provider: 'github', kind: 'pr', repo: 4242, number: 17, key: 'github:pr:4242#17' },
+        actor: { id: 9, login: 'octocat', bot: false },
+        repo: { id: 4242, name: 'acme/widgets' },
+        occurredAt: 1_000,
+        text: 'Please rebase.',
+        installation: 7,
+      };
+      const withDetail = (source: Record<string, unknown>) => {
+        const req = fire(source);
+        Object.assign(req.body.agentTrigger, { detail: payload });
+        return req;
+      };
+      const recorded = (req: ReturnType<typeof fire>) =>
+        toMessageTrigger(createTriggerExecutionContext(req), req);
+
+      it('records it from a continuation a watch queued, as from a new turn', () => {
+        const req = {
+          user,
+          _isAgentTrigger: true,
+          body: {
+            agent_id: 'root-agent',
+            conversationId: 'watching',
+            clientRequestId: 'trigger_cont',
+            agentEvent: { ...event({ type: 'subscription', id: 'sub_1' }), detail: payload },
+          },
+        };
+        expect(toMessageTrigger(createTriggerExecutionContext(req), req)).toMatchObject({
+          subject: { kind: 'subscription', id: 'sub_1' },
+          detail: { repo: 'acme/widgets', number: 17, actor: 'octocat' },
+        });
+      });
+
+      it('records it, read again by name, on a turn a subscription started', () => {
+        expect(recorded(withDetail({ type: 'subscription', id: 'sub_1' }))).toEqual({
+          event: { type: 'review.submitted', occurredAt: at },
+          subject: { kind: 'subscription', id: 'sub_1' },
+          detail: {
+            repo: 'acme/widgets',
+            number: 17,
+            actor: 'octocat',
+            bot: false,
+            text: 'Please rebase.',
+          },
+        });
+      });
+
+      it('records none for any other subject, whatever the body carries', () => {
+        expect(recorded(withDetail({ type: 'remote_api_key', id: 'key-1' }))).not.toHaveProperty(
+          'detail',
+        );
+      });
+
+      it('records none from a request only the trigger host did not make', () => {
+        const req = withDetail({ type: 'subscription', id: 'sub_1' });
+        const context = createTriggerExecutionContext(req);
+        expect(toMessageTrigger(context, { ...req, _isAgentTrigger: false })).not.toHaveProperty(
+          'detail',
+        );
+        expect(toMessageTrigger(context)).not.toHaveProperty('detail');
+      });
+
+      it('records none for a payload that does not name the pull request', () => {
+        const req = withDetail({ type: 'subscription', id: 'sub_1' });
+        Object.assign(req.body.agentTrigger, { detail: { ...payload, item: {} } });
+        expect(recorded(req)).not.toHaveProperty('detail');
+      });
     });
   });
 });

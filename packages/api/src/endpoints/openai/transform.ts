@@ -2,7 +2,7 @@ import { EModelEndpoint, tConversationSchema } from 'librechat-data-provider';
 import type { GoogleAIToolType } from '@librechat/agents/langchain/google-common';
 import type { ClientOptions } from '@librechat/agents';
 import type * as t from '~/types';
-import { knownOpenAIParams } from './llm';
+import { knownOpenAIParams, applyResponsesTextFormat } from './llm';
 
 const anthropicExcludeParams = new Set(['anthropicApiUrl', 'outputConfig']);
 const googleExcludeParams = new Set([
@@ -187,6 +187,20 @@ export function transformToOpenAIConfig({
 
     /** Clean up empty modelKwargs after dropParams processing */
     if (openAIConfig.modelKwargs && Object.keys(openAIConfig.modelKwargs).length === 0) {
+      delete openAIConfig.modelKwargs;
+    }
+  }
+
+  if (!dropParams?.includes('modelKwargs')) {
+    const targetKwargs = openAIConfig.modelKwargs ?? {};
+    const stamped = applyResponsesTextFormat({
+      llmConfig: openAIConfig,
+      modelKwargs: targetKwargs,
+      dropParams,
+    });
+    if (stamped && Object.keys(targetKwargs).length > 0) {
+      openAIConfig.modelKwargs = targetKwargs;
+    } else if (openAIConfig.modelKwargs && Object.keys(openAIConfig.modelKwargs).length === 0) {
       delete openAIConfig.modelKwargs;
     }
   }

@@ -1,7 +1,17 @@
 import yauzl from 'yauzl';
 import { excelMimeTypes, megabyte } from 'librechat-data-provider';
+import type { TPptxMetafileConfig } from 'librechat-data-provider';
+import type { MetafileConverter } from './metafiles';
+import { METAFILE_KEY_JS, extractPptxMetafileSvgs, isPptxMetafileEntry } from './metafiles';
 import { tryLibreOfficePreview } from './libreoffice';
 import { assertSafeZipSize } from './zipSafety';
+import { emfMetafileConverter } from './emf';
+import { trimSheetRange } from './sheet';
+
+export interface OfficeHtmlOptions {
+  metafileConverter?: MetafileConverter;
+  metafileLimits?: TPptxMetafileConfig;
+}
 
 /**
  * Maximum decompressed size we'll accept from a single PPTX entry. Mirrors the
@@ -657,6 +667,10 @@ async function renderWorkbookSheets(
   const sheets: RenderedSheet[] = [];
   for (const sheetName of workbook.SheetNames) {
     const ws = workbook.Sheets[sheetName];
+    if (!ws) {
+      continue;
+    }
+    trimSheetRange(ws, XLSX.utils);
     const ref = ws['!ref'];
     let totalRows = 0;
     let truncated = false;
@@ -1059,7 +1073,17 @@ const MAX_PPTX_CDN_BINARY_BYTES = 350 * 1024;
  * iframe via `transform: scale(...)`. The slides scroll vertically
  * once the renderer paints them.
  */
-function buildPptxCdnDocument(base64: string, slideListFallbackBody: string): string {
+function buildPptxCdnDocument(
+  base64: string,
+  slideListFallbackBody: string,
+  metafileSvgs: Record<string, string> = {},
+): string {
+  /* Server-converted EMF/WMF → SVG map. `<` is escaped so a value can
+   * never close the script element. */
+  const metafileBlock =
+    Object.keys(metafileSvgs).length > 0
+      ? `<script id="lc-metafiles" type="application/json">${JSON.stringify(metafileSvgs).replace(/</g, '\\u003c')}</script>\n`
+      : '';
   /* PPTX-specific CSP relaxations vs DOCX:
    *   - `worker-src blob:` — pptx-preview's bundled echarts dep spins up
    *     Web Workers via blob: URLs for chart rendering. Without this,
@@ -1103,6 +1127,12 @@ function buildPptxCdnDocument(base64: string, slideListFallbackBody: string): st
 <style>
 :root { color-scheme: light dark; --bg: #ffffff; --fg: #1f2937; --muted: #6b7280; }
 @media (prefers-color-scheme: dark) { :root { --bg: #1a1a2e; --fg: #e5e7eb; --muted: #9ca3af; } }
+/* Reserves the vertical scrollbar's width up front so its appearance
+ * never changes the document's content width. Without this, a deck
+ * whose height sits within a few px of the iframe height flips the
+ * scrollbar on and off every refit as the resulting width change
+ * alternately fits and overflows the content. */
+html { scrollbar-gutter: stable; }
 html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
 #lc-render { padding: 16px; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; gap: 16px; }
 /* Each rendered slide is wrapped post-hoc by the bootstrap script in
@@ -1126,6 +1156,21 @@ html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); fon
   top: 0;
   left: 0;
   transform-origin: top left;
+}
+/* Slide blocks now stack inside the library's own wrapper box instead of
+ * as direct children of #lc-render, so #lc-render's flex gap no longer
+ * separates them — restore the 16px rhythm here instead. */
+.lc-slide-wrap + .lc-slide-wrap {
+  margin-top: 16px;
+}
+/* pptx-preview's own init() sets a fixed inline width (and an opaque
+ * background) on the wrapper box it creates around the slides.
+ * Override so it hugs the stacked .lc-slide-wrap blocks' actual width
+ * instead of clipping them, and drops its own background so it
+ * doesn't paint a second boxed panel behind the per-slide cards. */
+.pptx-preview-wrapper {
+  width: auto !important;
+  background: transparent !important;
 }
 #lc-fallback { padding: 16px; font-size: 14px; line-height: 1.5; color: var(--fg); }
 #lc-fallback-notice { font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--border); padding-bottom: 8px; margin: 0 0 16px; }
@@ -1151,12 +1196,22 @@ ${PPTX_SLIDE_LIST_CSS}
   </details>
 </div>
 <script id="lc-doc-data" type="application/octet-stream;base64">${base64}</script>
-<script>
+${metafileBlock}<script>
 (function () {
   var settled = false;
+  var rendered = false;
+  var safetyTimer = null;
+  function clearSafetyTimer() {
+    if (safetyTimer !== null) {
+      clearTimeout(safetyTimer);
+      safetyTimer = null;
+    }
+  }
+  var metafileKey = ${METAFILE_KEY_JS};
   function showFallback(reason) {
     if (settled) { return; }
     settled = true;
+    clearSafetyTimer();
     var loading = document.querySelector('.lc-pptx-loading');
     if (loading) { loading.remove(); }
     var container = document.getElementById('lc-render');
@@ -1186,7 +1241,11 @@ ${PPTX_SLIDE_LIST_CSS}
       console.error('[pptx-preview] fallback fired:', reasonText);
     }
   }
-  function markSuccess() { settled = true; }
+  function markSuccess() {
+    settled = true;
+    rendered = true;
+    clearSafetyTimer();
+  }
   function renderedSlideCount() {
     return container ? container.querySelectorAll('.pptx-preview-slide-wrapper').length : 0;
   }
@@ -1223,7 +1282,12 @@ ${PPTX_SLIDE_LIST_CSS}
      * doesnt see the unscaled 960px-wide flash. We reveal once
      * wrap+scale has settled. */
     container.style.visibility = 'hidden';
-    var previewer = pptxPreview.init(container, { width: SLIDE_W, height: SLIDE_H });
+    /* No height option: passing one bounds the librarys own render
+     * box to that pixel height, which nests a scrollable region inside
+     * the panel instead of letting the panel itself scroll to the last
+     * slide. Width alone is enough — wrapSlides() below fits each
+     * slide to the panel on its own. */
+    var previewer = pptxPreview.init(container, { width: SLIDE_W });
 
     function availableWidth() {
       /* clientWidth includes the 16px padding on each side via
@@ -1258,10 +1322,18 @@ ${PPTX_SLIDE_LIST_CSS}
      * move slides out from under the librarys references and break
      * its internal state. */
     function wrapSlides() {
-      var children = Array.prototype.slice.call(container.children);
-      for (var i = 0; i < children.length; i++) {
-        var slide = children[i];
-        if (!slide.classList || slide.classList.contains('lc-slide-wrap') || slide.classList.contains('lc-pptx-loading')) {
+      /* pptx-preview nests every rendered slide inside its own
+       * .pptx-preview-wrapper box rather than appending them directly
+       * to the render container — walking the containers immediate
+       * children only ever finds that one box, wrapping the whole deck
+       * as a single unit instead of one block per slide. Querying the
+       * slides directly finds each one wherever the library nested it,
+       * and each wrap is inserted next to its own slide via
+       * slide.parentNode. */
+      var slides = Array.prototype.slice.call(container.querySelectorAll('.pptx-preview-slide-wrapper'));
+      for (var i = 0; i < slides.length; i++) {
+        var slide = slides[i];
+        if (!slide.parentNode || (slide.parentNode.classList && slide.parentNode.classList.contains('lc-slide-wrap'))) {
           continue;
         }
         /* Cache the slides actual rendered size BEFORE applying any
@@ -1279,10 +1351,26 @@ ${PPTX_SLIDE_LIST_CSS}
         wrap.className = 'lc-slide-wrap';
         wrap.style.width = (nativeW * scale) + 'px';
         wrap.style.height = (nativeH * scale) + 'px';
+        /* pptx-preview sets an inline auto-centering margin on every
+         * slide. That inline rule beats our stylesheet, so above 960px
+         * content width the auto margins push the slide right before the
+         * scale is applied, shifting it out of this block and clipping
+         * it against the wraps overflow. Clear it so the slide pins to
+         * the blocks own left edge. */
+        slide.style.margin = '0';
         slide.style.transformOrigin = 'top left';
         slide.style.transform = 'scale(' + scale + ')';
-        container.insertBefore(wrap, slide);
+        slide.parentNode.insertBefore(wrap, slide);
         wrap.appendChild(slide);
+      }
+      /* The CSS rule above already wins in a real browser (a plain inline
+       * style loses to a stylesheet !important), but clear it here too so
+       * the librarys own box never keeps a fixed pixel width wider than
+       * the stacked slide blocks it now contains. */
+      var libraryBoxes = container.querySelectorAll('.pptx-preview-wrapper');
+      for (var j = 0; j < libraryBoxes.length; j++) {
+        libraryBoxes[j].style.width = 'auto';
+        libraryBoxes[j].style.background = 'transparent';
       }
     }
 
@@ -1320,8 +1408,41 @@ ${PPTX_SLIDE_LIST_CSS}
       return false;
     }
 
+    function swapMetafiles() {
+      try {
+        var el = document.getElementById('lc-metafiles');
+        if (!el) { return; }
+        var m = JSON.parse(el.textContent || '{}');
+        container
+          .querySelectorAll(
+            'img[src^="data:image/x-emf;"],img[src^="data:image/x-wmf;"],img[src^="data:image/*;"]',
+          )
+          .forEach(function (i) {
+            var src = i.getAttribute('src') || '';
+            var comma = src.indexOf(',');
+            if (comma < 0) { return; }
+            var key = metafileKey(src.slice(comma + 1));
+            if (Object.prototype.hasOwnProperty.call(m, key) && m[key]) {
+              i.src = m[key];
+            }
+          });
+      } catch (e) {}
+    }
+
     function finalize() {
+      /* previewer.preview() and the safety-net timer both call this. If
+       * we already rendered via the timer, wrap any slides appended
+       * before the promise resolved without duplicating observers or
+       * letting a fallback state resurrect the render container. */
+      if (settled) {
+        if (rendered) {
+          wrapSlides();
+          swapMetafiles();
+        }
+        return;
+      }
       wrapSlides();
+      swapMetafiles();
       if (!hasRenderedContent()) {
         showFallback('renderer-empty-slide-list');
         return;
@@ -1352,14 +1473,17 @@ ${PPTX_SLIDE_LIST_CSS}
     /* Safety net: if 8 seconds in the preview promise hasnt resolved,
      * accept whatever pptx-preview managed to render and apply the
      * wrap+scale to it. Empty container → fallback. */
-    setTimeout(function () {
-      if (settled) { return; }
-      if (renderedSlideCount() > 0) {
-        finalize();
-        return;
-      }
-      showFallback('renderer-timeout');
-    }, 8000);
+    if (!settled) {
+      safetyTimer = setTimeout(function () {
+        safetyTimer = null;
+        if (settled) { return; }
+        if (renderedSlideCount() > 0) {
+          finalize();
+          return;
+        }
+        showFallback('renderer-timeout');
+      }, 8000);
+    }
   } catch (err) {
     showFallback(err && err.message);
   }
@@ -1382,8 +1506,12 @@ async function renderPptxSlidesBodyForBuffer(buffer: Buffer): Promise<string> {
   return renderPptxSlidesBody(slides);
 }
 
-async function pptxToHtmlViaCdn(buffer: Buffer, slideListFallbackBody: string): Promise<string> {
-  return buildPptxCdnDocument(buffer.toString('base64'), slideListFallbackBody);
+async function pptxToHtmlViaCdn(
+  buffer: Buffer,
+  slideListFallbackBody: string,
+  metafileSvgs: Record<string, string> = {},
+): Promise<string> {
+  return buildPptxCdnDocument(buffer.toString('base64'), slideListFallbackBody, metafileSvgs);
 }
 
 /**
@@ -1405,8 +1533,16 @@ async function pptxToHtmlViaCdn(buffer: Buffer, slideListFallbackBody: string): 
  * Pre-flights through `assertSafeZipSize` so a zip-bomb PPTX is
  * rejected before either renderer touches it.
  */
-export async function pptxToHtml(buffer: Buffer): Promise<string> {
-  await assertSafeZipSize(buffer, { name: 'pptx' });
+export async function pptxToHtml(buffer: Buffer, options: OfficeHtmlOptions = {}): Promise<string> {
+  let hasMetafiles = false;
+  await assertSafeZipSize(buffer, {
+    name: 'pptx',
+    onEntry: (name) => {
+      if (isPptxMetafileEntry(name)) {
+        hasMetafiles = true;
+      }
+    },
+  });
   /* Opt-in LibreOffice path: PDF rendering of slides preserves layout,
    * fonts, charts, and embedded objects far better than the slide-list
    * fallback or even pptx-preview's canvas approach. Falls through on
@@ -1425,12 +1561,23 @@ export async function pptxToHtml(buffer: Buffer): Promise<string> {
    * the empty-render case and reveals this slide-list fallback so the
    * user always gets readable content. Manual e2e on PR #12934. */
   const slideListBody = await renderPptxSlidesBodyForBuffer(buffer);
-  const cdnDoc = await pptxToHtmlViaCdn(buffer, slideListBody);
+  const converter = options.metafileConverter ?? emfMetafileConverter;
+  const metafileSvgs =
+    hasMetafiles && options.metafileLimits?.maxEntries !== 0
+      ? await extractPptxMetafileSvgs(buffer, { converter, limits: options.metafileLimits })
+      : {};
+  const cdnDoc = await pptxToHtmlViaCdn(buffer, slideListBody, metafileSvgs);
   /* Combined size budget: if base64 binary + slide-list fallback +
    * wrapper would exceed the cache cap, drop CDN entirely and ship
    * the slide-list standalone. Same pattern as the DOCX dispatcher's
    * size budget. */
   if (Buffer.byteLength(cdnDoc, 'utf-8') > OFFICE_HTML_OUTPUT_CAP) {
+    if (Object.keys(metafileSvgs).length > 0) {
+      const plainDoc = await pptxToHtmlViaCdn(buffer, slideListBody);
+      if (Buffer.byteLength(plainDoc, 'utf-8') <= OFFICE_HTML_OUTPUT_CAP) {
+        return plainDoc;
+      }
+    }
     return pptxToSlideListHtmlInternal(buffer);
   }
   return cdnDoc;
@@ -1526,7 +1673,9 @@ const OFFICE_EXTENSIONS: Record<string, OfficeHtmlBucket> = {
   docx: 'docx',
   csv: 'csv',
   xlsx: 'spreadsheet',
+  xlsm: 'spreadsheet',
   xls: 'spreadsheet',
+  xlsb: 'spreadsheet',
   ods: 'spreadsheet',
   pptx: 'presentation',
   potx: 'presentation',
@@ -1603,6 +1752,7 @@ export async function bufferToOfficeHtml(
   buffer: Buffer,
   name: string,
   mimeType: string,
+  options?: OfficeHtmlOptions,
 ): Promise<string | null> {
   const bucket = officeHtmlBucket(name, mimeType);
   switch (bucket) {
@@ -1613,7 +1763,7 @@ export async function bufferToOfficeHtml(
     case 'spreadsheet':
       return excelSheetToHtml(buffer);
     case 'presentation':
-      return pptxToHtml(buffer);
+      return pptxToHtml(buffer, options);
     default:
       return null;
   }

@@ -1,8 +1,8 @@
 import { resolveTheme, describeResolvedTheme } from '@librechat/client';
 import {
   themeOwnerKey,
+  readSessionHint,
   parseSessionHint,
-  SESSION_HINT_COOKIE,
   themeRoleFingerprint,
   DEPLOYMENT_THEME_BOOT_ID,
 } from 'librechat-data-provider';
@@ -136,12 +136,10 @@ export function readThemeCache(): ThemeCacheEntry | undefined {
   return undefined;
 }
 
-const sessionHintPattern = new RegExp(`(?:^|;\\s*)${SESSION_HINT_COOKIE}=([^;]*)`);
-
 /** Whether the server's readable session hint names a live session of `owner`. */
 export function isLiveSessionOf(owner: string): boolean {
-  const value = sessionHintPattern.exec(document.cookie)?.[1];
-  const hint = value ? parseSessionHint(decodeURIComponent(value)) : undefined;
+  const value = readSessionHint(document.cookie);
+  const hint = value ? parseSessionHint(value) : undefined;
   return hint != null && hint.expires > Date.now() && hint.owner === owner;
 }
 

@@ -109,6 +109,7 @@ jest.mock('./linkedInstructions', () => ({
 
 jest.mock('~/cache', () => ({
   logViolation: jest.fn(),
+  getLogStores: jest.fn(),
 }));
 
 const { createInitializeClient, initializeClient } = require('./initialize');
@@ -132,7 +133,7 @@ describe('initializeClient — processAgent ACL gate', () => {
   let testUser;
 
   beforeAll(async () => {
-    mongoServer = await MongoMemoryServer.create();
+    mongoServer = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
     await mongoose.connect(mongoServer.getUri());
   });
 
@@ -193,6 +194,53 @@ describe('initializeClient — processAgent ACL gate', () => {
       executionProfile: 'default',
       statefulSessions: false,
     },
+  });
+
+  it('does not discover models or initialize tools until the resolved agent is admitted', async () => {
+    const refusal = new Error('admission not confirmed');
+    const admitAgent = jest.fn(async () => {
+      throw refusal;
+    });
+
+    await expect(
+      initializeClient({
+        req: makeReq(),
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: { ...makeEndpointOption(), agent_id: TARGET_ID },
+        admitAgent,
+      }),
+    ).rejects.toBe(refusal);
+
+    expect(admitAgent).toHaveBeenCalledWith(PRIMARY_ID);
+    expect(mockValidateAgentModel).not.toHaveBeenCalled();
+    expect(getEndpointModelsConfig).not.toHaveBeenCalled();
+    expect(mockInitializeAgent).not.toHaveBeenCalled();
+    expect(loadAgentTools).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['without_attached', undefined],
+    ['attached', [{ environmentId: 'worker', workspaceId: 'repo' }]],
+  ])('initializes an ordinary chat with workspace mode %s', async (mode, codeWorkspaces) => {
+    const req = makeReq();
+    if (codeWorkspaces) {
+      req.body.codeWorkspaces = codeWorkspaces;
+    }
+    mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
+
+    await initializeClient({
+      req,
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption: makeEndpointOption(),
+    });
+
+    expect(req._codeEnvironmentDecision).toStrictEqual({
+      mode,
+      ...(codeWorkspaces && { codeWorkspaces }),
+    });
+    expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
   });
 
   it.each([false, true])('defers host credential resolution with restored=%s', async (restored) => {
@@ -502,6 +550,128 @@ describe('initializeClient — processAgent ACL gate', () => {
     expect(resolveUpstreamTokenProvider).not.toHaveBeenCalled();
   });
 
+  describe('an MCP server the run went without', () => {
+    const { getMCPRequestContext, noteMCPLoadFailure, endMCPLoad, PreflightError } =
+      jest.requireActual('@librechat/api');
+    /** As the primary agent's tool load does when the warehouse server does not answer. */
+    const withoutWarehouse = (req) =>
+      mockInitializeAgent.mockImplementationOnce(async () => {
+        const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+        noteMCPLoadFailure(context, 'warehouse', { reason: 'unreachable' });
+        endMCPLoad(context, PRIMARY_ID, [{ server: 'warehouse', listed: false }]);
+        return makePrimaryConfig([]);
+      });
+    const keyEvent = async (mcpStrict) => {
+      const key = await db.createAgentApiKey({ userId: testUser._id, name: 'events', mcpStrict });
+      const req = makeReq();
+      req._isAgentTrigger = true;
+      req.body.agent_id = PRIMARY_ID;
+      req.body.clientRequestId = 'trigger_abc';
+      req.body.agentTrigger = {
+        version: 1,
+        deliveryId: 'caller-key',
+        event: {
+          id: 'evt_1',
+          type: 'review.submitted',
+          occurredAt: 0,
+          source: { type: 'remote_api_key', id: key.id },
+        },
+      };
+      return req;
+    };
+    const start = (req) =>
+      initializeClient({
+        req,
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: makeEndpointOption(),
+      });
+
+    it("refuses an event run whose key needs every MCP server, with the servers' state", async () => {
+      const req = await keyEvent(true);
+      withoutWarehouse(req);
+      const refusal = await start(req).catch((error) => error);
+      expect(refusal).toBeInstanceOf(PreflightError);
+      expect(refusal).toMatchObject({
+        code: 'mcp_unavailable',
+        status: 503,
+        outcomes: [{ server: 'warehouse', agentId: PRIMARY_ID, status: 'mcp_unavailable' }],
+      });
+    });
+
+    it("holds a key's event run its owner resumes to the key's choice", async () => {
+      const { restoreExecutionContext } = jest.requireActual('@librechat/api');
+      const key = await db.createAgentApiKey({
+        userId: testUser._id,
+        name: 'events',
+        mcpStrict: true,
+      });
+      // The owner's resume request is not the event's: its restored context names the key.
+      const req = makeReq();
+      const executionContext = restoreExecutionContext(req, {
+        userId: req.user.id,
+        agent_id: PRIMARY_ID,
+        trigger: {
+          subject: { kind: 'key', id: key.id },
+          delivery: {
+            key: 'trigger_abc',
+            event: { id: 'evt_1', type: 'review.submitted', occurredAt: 0 },
+          },
+        },
+      });
+      withoutWarehouse(req);
+      const refusal = await initializeClient({
+        req,
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: makeEndpointOption(),
+        executionContext,
+      }).catch((error) => error);
+      expect(refusal).toBeInstanceOf(PreflightError);
+      expect(refusal).toMatchObject({ code: 'mcp_unavailable', status: 503 });
+    });
+
+    it("runs a key's lax event run, and a person's own chat, without the server", async () => {
+      const lax = await keyEvent(false);
+      withoutWarehouse(lax);
+      await expect(start(lax)).resolves.toBeDefined();
+
+      const own = makeReq();
+      own.config = { endpoints: { agents: { remoteApi: { mcpStrict: true } } } };
+      withoutWarehouse(own);
+      await expect(start(own)).resolves.toBeDefined();
+    });
+  });
+
+  it('forwards the saved repository instruction mode to the tool loader', async () => {
+    const prefetchRepositoryInstructions = jest.fn();
+    mockInitializeAgent.mockImplementationOnce(async ({ loadTools, agent }) => {
+      await loadTools({
+        tools: ['execute_code'],
+        model: agent.model,
+        agentId: agent.id,
+        provider: agent.provider,
+        prefetchRepositoryInstructions,
+        repositoryInstructions: 'defer',
+      });
+      return makePrimaryConfig([]);
+    });
+
+    await initializeClient({
+      req: makeReq(),
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption: makeEndpointOption(),
+    });
+
+    expect(loadAgentTools).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        prefetchRepositoryInstructions,
+        agent: expect.objectContaining({ id: PRIMARY_ID, repositoryInstructions: 'defer' }),
+      }),
+    );
+  });
+
   it('forwards the linked-instructions resolver and records usage by default', async () => {
     mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
 
@@ -666,6 +836,39 @@ describe('initializeClient — processAgent ACL gate', () => {
       label: 'Drafting response',
     });
   });
+
+  it.each([false, true])(
+    'keeps primed screenshots available to tools (resume=%s)',
+    async (isResume) => {
+      const previous = { file_id: 'previous', type: 'image/png' };
+      const fresh = { file_id: 'fresh', type: 'image/png' };
+      const document = { file_id: 'document', type: 'application/pdf' };
+      const mixed = [fresh, previous, document];
+      const config = {
+        ...makePrimaryConfig([]),
+        attachments: mixed,
+        requestAttachments: mixed,
+        currentRequestAttachments: [fresh],
+        tool_resources: { execute_code: { file_ids: [previous.file_id] } },
+      };
+      mockInitializeAgent.mockResolvedValue(config);
+
+      await initializeClient({
+        req: makeReq(),
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: makeEndpointOption(),
+        isResume,
+      });
+
+      expect(agentClientArgs.attachments).toEqual(isResume ? mixed : [fresh, document]);
+      expect(agentClientArgs.primedImageIds).toEqual(isResume ? undefined : [previous.file_id]);
+      expect(agentClientArgs.agent.attachments).toBe(mixed);
+      expect(agentClientArgs.agent.tool_resources.execute_code.file_ids).toEqual([
+        previous.file_id,
+      ]);
+    },
+  );
 
   it('rewrites the attached-workspace file note before the agent runs', async () => {
     const config = makePrimaryConfig([]);
@@ -1073,6 +1276,24 @@ describe('initializeClient — processAgent ACL gate', () => {
     const initializeParams = mockInitializeAgent.mock.calls[0][0];
     expect(initializeParams.agent.skills_enabled).toBe(true);
     expect(initializeParams.skillAuthoringAvailable).toBe(true);
+  });
+
+  it("initializes the primary agent under the conversation's model spec", async () => {
+    const endpointOption = makeEndpointOption();
+    endpointOption.spec = 'text-only';
+    mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
+    const req = makeReq();
+    const spec = { name: 'text-only', vision: false };
+    req.config.modelSpecs = { list: [{ name: 'other' }, spec] };
+
+    await initializeClient({
+      req,
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption,
+    });
+
+    expect(mockInitializeAgent.mock.calls[0][0].modelSpec).toBe(spec);
   });
 
   it('enables standalone authoring without exposing the persisted agent skill catalog', async () => {
@@ -1509,6 +1730,8 @@ describe('initializeClient — subagent loading', () => {
 
   it('hands the context of the run to the two places its background work starts', async () => {
     const { createTriggerExecutionContext } = require('@librechat/api');
+    /** The key the event came through: a run's context names it, so the run reads its setting. */
+    const keyId = new mongoose.Types.ObjectId().toString();
     const subagentThreadTaskStore = require('./subagentThreadStore');
     const start = jest
       .spyOn(subagentThreadTaskStore, 'start')
@@ -1541,7 +1764,7 @@ describe('initializeClient — subagent loading', () => {
             id: 'event-1',
             type: 'review.submitted',
             occurredAt: 1000,
-            source: { type: 'remote_api_key', id: 'key-1' },
+            source: { type: 'remote_api_key', id: keyId },
           },
         },
       },
@@ -1549,7 +1772,7 @@ describe('initializeClient — subagent loading', () => {
 
     try {
       expect((await initialize(executionContext)).trigger).toEqual({
-        subject: { kind: 'key', id: 'key-1' },
+        subject: { kind: 'key', id: keyId },
         origin: {
           agentId: PRIMARY_ID,
           delivery: {
@@ -1764,6 +1987,73 @@ describe('initializeClient — subagent loading', () => {
       }),
     ).rejects.toBe(toolError);
   });
+
+  it.each([true, false])(
+    'holds a lazy child of a key event run (strict %s) to the readiness of the servers it loads',
+    async (mcpStrict) => {
+      const { getMCPRequestContext, noteMCPLoadFailure, endMCPLoad, getMCPLoad, PreflightError } =
+        jest.requireActual('@librechat/api');
+      const subAgent = await createAgent({
+        id: SUBAGENT_ID,
+        name: 'Data Subagent',
+        provider: 'openai',
+        model: 'gpt-4',
+        author: new mongoose.Types.ObjectId(),
+        tools: ['web'],
+      });
+      await grantView(subAgent);
+      const key = await db.createAgentApiKey({ userId: testUser._id, name: 'events', mcpStrict });
+      const req = makeSubagentReq();
+      req._isAgentTrigger = true;
+      req.body.agent_id = PRIMARY_ID;
+      req.body.clientRequestId = 'trigger_sub';
+      req.body.agentTrigger = {
+        version: 1,
+        deliveryId: 'caller-key',
+        event: {
+          id: 'evt_sub',
+          type: 'review.submitted',
+          occurredAt: 0,
+          source: { type: 'remote_api_key', id: key.id },
+        },
+      };
+      let call = 0;
+      mockInitializeAgent.mockImplementation(async () => {
+        call += 1;
+        if (call === 1) {
+          return makePrimaryConfig({
+            subagents: { enabled: true, allowSelf: true, agent_ids: [SUBAGENT_ID] },
+          });
+        }
+        // The child's own tool load, once it is selected: its warehouse server does not answer.
+        const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+        noteMCPLoadFailure(context, 'warehouse', { reason: 'unreachable' });
+        endMCPLoad(context, SUBAGENT_ID, [{ server: 'warehouse', listed: false }]);
+        return makeSubagentConfig(SUBAGENT_ID);
+      });
+
+      await initializeClient({
+        req,
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: makeEndpointOption(),
+      });
+      const child = agentClientArgs.agent.lazySubagentConfigs[0].resolve({
+        signal: new AbortController().signal,
+      });
+
+      const outcome = { server: 'warehouse', agentId: SUBAGENT_ID, status: 'mcp_unavailable' };
+      if (mcpStrict) {
+        const refusal = await child.catch((error) => error);
+        expect(refusal).toBeInstanceOf(PreflightError);
+        expect(refusal).toMatchObject({ code: 'mcp_unavailable', outcomes: [outcome] });
+      } else {
+        await expect(child).resolves.toBeDefined();
+      }
+      // The run's record names the child's server either way.
+      expect(getMCPLoad(req)).toEqual([mcpStrict ? outcome : { ...outcome, skipped: true }]);
+    },
+  );
 
   it('does not omit a lazy child when persisted option validation fails', async () => {
     const child = await createAgent({
@@ -2740,6 +3030,33 @@ describe('initializeClient — subagent loading', () => {
     );
   });
 
+  it.each([true, false])(
+    'tells the tool loader when nobody can follow a sign-in prompt (unattended=%s)',
+    async (unattended) => {
+      mockInitializeAgent.mockImplementationOnce(async (params) => {
+        await params.loadTools({ agentId: PRIMARY_ID, tools: ['execute_code'] });
+        return makePrimaryConfig({});
+      });
+
+      await initializeClient({
+        req: makeSubagentReq(),
+        res: {},
+        signal: new AbortController().signal,
+        executionContext: {
+          principal: { userId: 'owner' },
+          source: { type: 'trigger', manual: false, resumed: false },
+          unattended,
+        },
+        endpointOption: makeEndpointOption(),
+      });
+
+      const [params] = loadAgentTools.mock.calls.at(-1);
+      // Left out altogether for an attended run, as it always was.
+      expect(params.unattended).toBe(unattended ? true : undefined);
+      expect('unattended' in params).toBe(unattended);
+    },
+  );
+
   it('keeps a lazy subagent off its attached machine in a conversation that chose no workspace', async () => {
     const subAgent = await createAgent({
       id: SUBAGENT_ID,
@@ -3274,6 +3591,125 @@ describe('initializeClient — subagent loading', () => {
       } finally {
         fetchSpy.mockRestore();
       }
+    });
+
+    describe('a graph member whose machine was down when the run was built', () => {
+      const HAL = 'code-hal';
+      const team = (memberId) => ({
+        enabled: true,
+        allowSelf: false,
+        agent_ids: [],
+        graphs: [
+          {
+            type: 'review_team',
+            name: 'Review team',
+            description: 'Reviews together.',
+            agent_ids: [memberId],
+            edges: [],
+            entry_agent_id: memberId,
+            result_agent_id: memberId,
+          },
+        ],
+      });
+      /** HAL's worker is offline until `machine.down` clears; the others are always ready. */
+      const mockRecoveringWorker = (machine) => {
+        const ready = mockWorkerStatus().getMockImplementation();
+        return jest.spyOn(globalThis, 'fetch').mockImplementation(async (url) => {
+          if (machine.down && String(url).includes(encodeURIComponent(`${HAL}-worker`))) {
+            return new Response('offline', { status: 503 });
+          }
+          return ready(url);
+        });
+      };
+      const build = async (memberRoutes) => {
+        const member = await createAgent({
+          id: 'agent_recovering_member',
+          name: 'Recovering member',
+          provider: 'openai',
+          model: 'gpt-4',
+          author: new mongoose.Types.ObjectId(),
+          tools: ['execute_code'],
+          stateful_code_sessions: true,
+          stateful_code_environment: 'user',
+          code_environment_id: HAL,
+          code_environment_ids: memberRoutes,
+        });
+        await grantView(member);
+        const req = await setup({
+          reviewer: { subagents: team(member.id) },
+          environments: [SKYNET, LIA_RAG, HAL],
+        });
+        req.body.codeWorkspaces.push({ environmentId: HAL, workspaceId: 'agents' });
+        const machine = { down: true };
+        const fetchSpy = mockRecoveringWorker(machine);
+        await initializeClient({
+          req,
+          res: {},
+          signal: new AbortController().signal,
+          endpointOption: makeEndpointOption(),
+        });
+        const descriptor = agentClientArgs.agent.lazySubagentConfigs[0];
+        expect(descriptor.subagentGraphMemberMetadata).toEqual([
+          expect.objectContaining({
+            id: member.id,
+            codeEnvAvailable: false,
+            codeWorkspaceUnavailable: 'worker_unavailable',
+          }),
+        ]);
+        const initialized = [];
+        mockInitializeAgent.mockImplementation(async (params) => {
+          initialized.push([params.agent.id, params.agent.code_environment_id]);
+          return {
+            ...makeSubagentConfig(params.agent.id),
+            subagents: params.agent.subagents,
+            codeExecutionContext: {
+              environmentId: params.agent.code_environment_id,
+              environmentType: 'attached',
+            },
+          };
+        });
+        /** The machine is ready by the time the parent is selected. */
+        machine.down = false;
+        return { member, descriptor, initialized, fetchSpy };
+      };
+
+      it('keeps the member unavailable and runs its parent without the graph', async () => {
+        const { member, descriptor, initialized, fetchSpy } = await build([]);
+        try {
+          const config = await descriptor.resolve({ signal: new AbortController().signal });
+
+          expect(config.id).toBe(SUBAGENT_ID);
+          expect(config.subagentGraphConfigs).toEqual([]);
+          expect(initialized).toEqual([[SUBAGENT_ID, SKYNET]]);
+          expect(logger.error).toHaveBeenCalledWith(
+            `[initializeClient] Error initializing graph member ${member.id}:`,
+            expect.objectContaining({
+              message: `Graph member ${member.id} has no usable code workspace in this run (worker_unavailable).`,
+            }),
+          );
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      });
+
+      it("still follows its routed parent's machine when it listed that machine", async () => {
+        const { member, descriptor, initialized, fetchSpy } = await build([SKYNET]);
+        try {
+          const config = await descriptor.resolve({
+            signal: new AbortController().signal,
+            executionId: 'run-recovering-graph',
+            hostArgs: { machine: SKYNET },
+          });
+
+          expect(initialized).toEqual([
+            [SUBAGENT_ID, SKYNET],
+            [member.id, SKYNET],
+          ]);
+          expect(config.subagentGraphConfigs?.[0]?.memberConfigs?.[0]?.id).toBe(member.id);
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      });
     });
 
     it('gives back the machine of a failed initialization so a retry may name another', async () => {
@@ -4208,6 +4644,71 @@ describe('initializeClient — subagent loading', () => {
       },
     ]);
     expect(userMCPAuthMap).toEqual(memberMCPAuthMap);
+  });
+
+  it("skips a lazy parent's graph when a member changed after the run was built", async () => {
+    const childId = 'agent_lazy_pinned_parent';
+    const memberId = 'agent_lazy_pinned_member';
+    const definition = {
+      type: 'pinned_team',
+      name: 'Pinned team',
+      description: 'Holds its member to the run it was built for',
+      agent_ids: [memberId],
+      edges: [],
+      entry_agent_id: memberId,
+      result_agent_id: memberId,
+    };
+    await createViewableAgent(childId, {
+      enabled: true,
+      allowSelf: false,
+      graphs: [definition],
+    });
+    await createViewableAgent(memberId);
+    const primaryConfig = makePrimaryConfig({
+      subagents: { enabled: true, allowSelf: false, agent_ids: [childId] },
+    });
+    mockInitializeAgent.mockImplementation(({ agent }) =>
+      Promise.resolve(
+        agent.id === PRIMARY_ID
+          ? primaryConfig
+          : { ...makeSubagentConfig(agent.id), subagents: agent.subagents },
+      ),
+    );
+
+    await initializeClient({
+      req: makeSubagentReq(),
+      res: {},
+      signal: new AbortController().signal,
+      endpointOption: makeEndpointOption(),
+    });
+    const descriptor = agentClientArgs.agent.lazySubagentConfigs[0];
+    expect(descriptor.subagentGraphMemberMetadata).toEqual([
+      expect.objectContaining({ id: memberId }),
+    ]);
+    await updateAgent({ id: memberId }, { instructions: 'Changed after the run was built.' });
+
+    const resolved = await descriptor.resolve({ signal: new AbortController().signal });
+
+    expect(resolved.id).toBe(childId);
+    expect(resolved.subagentGraphConfigs).toEqual([]);
+    expect(mockInitializeAgent.mock.calls.map(([params]) => params.agent.id)).toEqual([
+      PRIMARY_ID,
+      childId,
+    ]);
+    expect(logger.error).toHaveBeenCalledWith(
+      `[initializeClient] Error initializing graph member ${memberId}:`,
+      expect.objectContaining({
+        message: `Subagent ${memberId} changed before it could be initialized.`,
+      }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[initializeClient] Skipping incomplete graph subagent',
+      expect.objectContaining({
+        parentAgentId: childId,
+        graphType: 'pinned_team',
+        resolvedMemberCount: 0,
+      }),
+    );
   });
 
   it('aborts lazy graph member initialization with the descriptor signal', async () => {

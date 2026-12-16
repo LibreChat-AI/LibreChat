@@ -162,6 +162,8 @@ function groupHandlers(overrides: Partial<AdminGroupsDeps>) {
 
 function roleHandlers(overrides: Partial<AdminRolesDeps>) {
   return createAdminRolesHandlers({
+    getMembershipGrants: async () => [],
+    getHeldCapabilities: async () => new Set(),
     listRoles: methods.listRoles,
     countRoles: methods.countRoles,
     getRoleByName: methods.getPartitionRole,
@@ -171,9 +173,9 @@ function roleHandlers(overrides: Partial<AdminRolesDeps>) {
     deleteRoleByName: methods.deleteRoleByName,
     findUser: methods.findUser,
     updateUser: methods.updateUser,
-    updateUsersByRole: methods.updateUsersByRole,
-    findUserIdsByRole: methods.findUserIdsByRole,
-    updateUsersRoleByIds: methods.updateUsersRoleByIds,
+    prepareRoleMembers: methods.prepareRoleMembers,
+    reserveRoleRename: methods.reserveRoleRename,
+    settleRoleRename: methods.settleRoleRename,
     listUsersByRole: methods.listUsersByRole,
     countUsersByRole: methods.countUsersByRole,
     deleteConfig: methods.deleteConfig,

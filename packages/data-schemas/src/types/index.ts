@@ -24,7 +24,6 @@ export * from './codeEnvironment';
 export * from './role';
 export * from './query';
 export * from './action';
-export * from './assistant';
 export * from './file';
 export * from './share';
 export * from './pluginAuth';
@@ -37,6 +36,8 @@ export * from './prompts';
 export * from './skill';
 export * from './skillSync';
 export * from './skillDeletion';
+/* Artifacts */
+export * from './exhibit';
 export * from './triggerDelivery';
 export * from './queuedTurn';
 export * from './schedule';

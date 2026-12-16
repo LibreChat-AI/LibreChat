@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import type { Locator, Page, Route } from '@playwright/test';
+import ar from '../../../../client/src/locales/ar/translation.json';
 import { openSidebar } from './sidebar';
 
 /**
@@ -204,8 +205,8 @@ test('a toast swipes away toward the inline end @scenario:toast-swipes-toward-in
 
   const rtlToast = await raiseToast();
   await expect(rtlToast).toHaveAttribute('data-swipe-direction', 'left');
-  /* Escape would dismiss the toast itself, so the dialog is closed by its button. */
-  await dialog.getByRole('button', { name: 'Close Settings' }).click();
+  /* Escape would dismiss the toast itself, so the dialog is closed by its button, now in Arabic. */
+  await dialog.getByRole('button', { name: ar.com_ui_close_settings, exact: true }).click();
   await expect(dialog).toBeHidden();
 
   /* Dragging toward the inline start is refused; toward the inline end (left) dismisses. */

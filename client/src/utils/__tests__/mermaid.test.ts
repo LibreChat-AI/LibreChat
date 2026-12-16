@@ -59,6 +59,22 @@ describe('mermaid config', () => {
       expect(files['/components/ui/MermaidDiagram.tsx']).toContain('securityLevel: "strict"');
     });
 
+    it('includes suppressErrorRendering in generated component', () => {
+      const files = getMermaidFiles(content, true);
+      expect(files['/components/ui/MermaidDiagram.tsx']).toContain('suppressErrorRendering: true');
+    });
+
+    it('uses unique diagram IDs, cleans up temp containers, and guards stale renders', () => {
+      const files = getMermaidFiles(content, true);
+      const component = files['/components/ui/MermaidDiagram.tsx'];
+      expect(component).toContain(
+        'const diagramId = "mermaid-diagram-" + (++renderIdRef.current);',
+      );
+      expect(component).toContain('document.getElementById("d" + diagramId)?.remove();');
+      expect(component).toContain('let cancelled = false;');
+      expect(component).toContain('cancelled = true;');
+    });
+
     it('includes all required file keys', () => {
       const files = getMermaidFiles(content, true);
       expect(files['diagram.mmd']).toBe(content);
@@ -219,6 +235,23 @@ describe('mermaid config', () => {
       const svg = wrap('<rect width="10" height="10"/>');
       const result = sanitizeMermaidSvg(svg);
       expect(result).toContain('xmlns="http://www.w3.org/2000/svg"');
+    });
+
+    it('throws instead of returning empty markup when the SVG cannot be parsed', () => {
+      let sanitize: ((svg: string) => string) | undefined;
+      jest.isolateModules(() => {
+        jest.doMock('dompurify', () => ({
+          __esModule: true,
+          default: () => ({ sanitize: () => null }),
+        }));
+        const actual: typeof import('~/utils/mermaid') = jest.requireActual('~/utils/mermaid');
+        sanitize = actual.sanitizeMermaidSvg;
+      });
+      jest.dontMock('dompurify');
+
+      expect(() => sanitize?.(wrap('<rect width="10" height="10"/>'))).toThrow(
+        'Mermaid SVG could not be sanitized',
+      );
     });
 
     it('strips script tags from SVG', () => {

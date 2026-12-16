@@ -134,6 +134,41 @@ it('sanitizes newly inserted nodes and attribute mutations', () => {
   expect(JSON.stringify(event)).not.toContain(secret);
 });
 
+it('removes the signed token from the address of an artifact', () => {
+  const token = `WyJhIiwxXQ.${'s-'.repeat(21)}s`;
+  const address = `https://artifacts.example.com/exhibit/${token}/view`;
+  const redacted = 'https://artifacts.example.com/exhibit/redacted/view';
+  const attributes = { src: address, rr_src: address, 'data-src': `/exhibit/${token}/view` };
+  const node = { type: 2 as const, id: 2, tagName: 'iframe' as const, attributes, childNodes: [] };
+  const event = sanitizeReplayEvent(
+    {
+      type: 3,
+      timestamp: 1,
+      data: {
+        source: 0,
+        adds: [{ parentId: 1, nextId: null, node }],
+        removes: [],
+        texts: [],
+        attributes: [],
+      },
+    },
+    '/c/new',
+  );
+  expect(attributes).toEqual({
+    src: redacted,
+    rr_src: redacted,
+    'data-src': '/exhibit/redacted/view',
+  });
+  expect(JSON.stringify(event)).not.toContain(token);
+  expect(sanitizeSpanAttributes({ 'http.url': address, note: `at ${address}` })).toEqual({
+    'http.url': redacted,
+    note: `at ${redacted}`,
+  });
+  expect(sanitizeSpanAttributes({ 'http.url': 'https://example.com/exhibit/hall-2/view' })).toEqual(
+    { 'http.url': 'https://example.com/exhibit/hall-2/view' },
+  );
+});
+
 it('sanitizes structured style mutations, CSSOM rules and declaration updates', () => {
   const mutation = sanitizeReplayEvent(
     {
@@ -206,6 +241,33 @@ it('sanitizes SDK document/referrer/network span attributes and standalone query
   });
 });
 
+it.each(['', '/librechat'])(
+  "keeps a provider's authorization code and install state out of every address at %s/events/connect",
+  (base) => {
+    const callback = `https://librechat.example${base}/events/connect/github?code=${secret}&installation_id=4400&setup_action=install&state=${secret}.${secret}.${secret}`;
+    const attributes = sanitizeSpanAttributes({
+      'location.href': callback,
+      'document.referrer': callback,
+      'http.url': callback,
+      'http.target': `${base}/events/connect/github?code=${secret}&state=${secret}`,
+      'url.query': `code=${secret}&state=${secret}`,
+      message: `navigated to ${callback}`,
+    });
+    expect(JSON.stringify(attributes)).not.toContain(secret);
+    expect(attributes).toMatchObject({
+      'location.href': `https://librechat.example${base}/events/connect/github`,
+      'http.target': `${base}/events/connect/github`,
+      'url.query': '',
+    });
+    expect(
+      sanitizeReplayEvent(
+        { type: 4, timestamp: 1, data: { href: callback, width: 1, height: 1 } },
+        `${base}/events/connect/github`,
+      ),
+    ).toMatchObject({ data: { href: `https://librechat.example${base}/events/connect/github` } });
+  },
+);
+
 it.each(['request', 'response'])(
   'drops %s credential headers in string and array form',
   (direction) => {
@@ -224,6 +286,10 @@ it.each(['request', 'response'])(
       'X_HDX_API_KEY',
       'token',
       'x-access-token',
+      'x-librechat-fixed-approval-token',
+      'x_librechat_fixed_approval_token',
+      'x-librechat-fixed-stream-token',
+      'x_librechat_fixed_stream_token',
       'X_Refresh_Token',
       'x-amz-security-token',
       'signature',
@@ -240,6 +306,18 @@ it.each(['request', 'response'])(
     }
   },
 );
+
+it('removes product correlation headers before export', () => {
+  const id = 'd79706cc-4ddf-4cf7-b99a-333755af9be8';
+  expect(
+    sanitizeSpanAttributes({
+      'http.request.header.x_librechat_product_session_id': id,
+      'http.request.header.x-librechat-product-submission-id': [id],
+      'HTTP.RESPONSE.HEADER.X_LIBRECHAT_PRODUCT_SESSION_ID': id,
+      'http.request.header.x_request_id': ['request-123'],
+    }),
+  ).toEqual({ 'http.request.header.x_request_id': ['request-123'] });
+});
 
 it('checks header names before URL redaction and preserves ordinary attributes', () => {
   expect(
@@ -271,8 +349,18 @@ it.each([
   '/api/auth/2fa/setup/confirm',
   '/api/auth/passkey/login/verify',
   '/api/auth/graph-token',
+  '/app/api/auth/graph-token',
+  '/api/auth/sharepoint-download',
+  '/app/api/auth/sharepoint-download',
   '/oauth/openid/callback',
   '/oauth/saml/callback',
+  '/api/user',
+  '/api/user/',
+  '/api/user//',
+  '/API/USER//',
+  '/app/api/user',
+  '/app/api/user//',
+  '/API/User',
   '/api/user/verify',
   '/api/user/verify/resend',
   '/api/user/email/change',
@@ -280,6 +368,7 @@ it.each([
   '/api/user/delete',
   '/api/user/plugins',
   '/api/keys',
+  '/librechat/api/keys',
   '/api/api-keys',
   '/api/mcp/oauth/tokens/flow-123',
   '/api/mcp/server-123/oauth/bind',
@@ -287,8 +376,6 @@ it.each([
   '/api/mcp/servers',
   '/api/mcp/servers/server-123',
   '/api/agents/actions/agent-123',
-  '/api/assistants/v1/actions/assistant-123',
-  '/api/assistants/v2/actions/assistant-123',
   '/api/actions/action-123/oauth/callback',
   '/api/pull-requests/oauth/connect',
   '/api/admin/login/local',
@@ -299,15 +386,49 @@ it.each([
   '/api/admin/langfuse/connection',
   '/api/admin/langfuse/connection/test',
   '/api/admin/skills/sync/credentials/github',
+  '/api/agents/session-handoff/proposals',
+  '/app/api/agents/session-handoff/confirmations',
+  '/api/agents/session-handoff/receipts/receipt-id',
+  '/api/admin/events/connections',
+  '/api/admin/events/connections/install',
+  '/api/schedules/runs/run-123/pause',
+  '/api/schedules/runs/run-123/stream',
+  '/librechat/api/schedules/runs/run-123/stream/',
+  '/api/schedules/runs/run-123/stop',
+  '/librechat/api/schedules/runs/run-123/stop/',
+  '/librechat/api/schedules/runs/run-123/pause/',
+  '/api/agents/chat/fixed/dispatch',
+  '/librechat/api/agents/chat/fixed/dispatch/',
+  '/api/agents/chat/fixed/stream/chat-123',
+  '/librechat/api/agents/chat/fixed/stream/chat-123/',
+  '/api/agents/events/setup/connections',
+  '/api/agents/events/setup/connections/install',
+  '/librechat/api/agents/events/setup/connections',
+  '/librechat/api/agents/events/setup/connections/install/',
+  '/api/agents/events/setup/sources',
+  '/api/agents/events/setup/sources/conn_123/rotate',
+  '/librechat/api/agents/events/setup/sources/',
+  '/librechat/api/agents/events/setup/sources/conn_123/rotate/',
+  '/api/agents/events/setup/tokens',
+  '/librechat/api/agents/events/setup/tokens/',
   '/api/admin/code-environments/worker-123/pairings',
   '/api/code-environments/pairings',
   '/api/code-environments/setup/complete',
+  '/api/channels/discord/apps',
+  '/api/channels/discord/control/123/interaction',
+  '/base/api/channels/discord/control/456/interaction/',
+  '/api/channels/discord/connect',
+  '/api/channels/discord/oauth/callback',
+  '/base/api/channels/discord/oauth/callback/',
   '/api/channels/workspaces/apps',
   '/api/channels/workspaces/connect',
   '/api/channels/workspaces/oauth/callback',
   '/api/channels/links/preview',
   '/api/channels/links/accept',
+  '/base/api/channels/links/accept/',
+  '/librechat/api/channels/links/preview',
   '/api/agents/agent-123/channels/channel-123',
+  '/api/artifacts/artifact-123/versions/2/view',
   '/app/api/auth/refresh',
   '/app/oauth/openid/callback',
   '/proxy/api/app/oauth/openid/callback',
@@ -345,8 +466,8 @@ it.each([
 
 it.each([
   '/api/agents/chat',
+  '/api/agents/chat/stream/chat-123',
   '/api/messages',
-  '/api/user',
   '/api/user/preferences',
   '/api/user/settings/favorites',
   '/api/mcp/tools',
@@ -357,15 +478,32 @@ it.each([
   '/api/admin/roles',
   '/api/admin/langfuse/prompts',
   '/api/admin/skills/sync/run',
+  '/api/admin/events/connections/conn_123',
+  '/api/admin/events/dead',
+  '/api/agents/events/setup/access',
+  '/api/agents/events/setup/dead',
+  '/api/agents/events/setup/dead/507f1f77bcf86cd799439011/requeue',
+  '/api/agents/events/setup/connections/conn_123',
+  '/api/agents/events/setup/connections/conn_123/usage',
+  '/api/agents/events/setup/sources/conn_123/retire',
+  '/api/agents/events/setup/tokens/conn_123',
+  '/api/agents/events/connections',
   '/api/code-environments',
   '/api/code-environments/worker-123/status',
   '/api/code-environments/setup/attempt-123/approve',
   '/api/agents/agent-123/channels/channel-123/workspace-routes',
+  '/api/artifacts/artifact-123/versions/2',
   '/api/channels/workspaces/workspace-123/managers',
   '/api/channels/links',
+  '/api/channels/links/summary',
+  '/base/api/channels/links/discord',
   '/api/authors',
   '/api/keys-export',
   '/api/user/pluginsettings',
+  '/api/users',
+  '/api/user//preferences',
+  '/api/user//settings/favorites',
+  '/api/user/settings//',
   '/api/mcp/servers-list',
   '/api/agents/actions-report',
   '/api/pull-requests/oauth-status',
@@ -416,4 +554,80 @@ it('uses relative request URLs and ignores page, referrer, missing and invalid U
     }),
   ).toBe(false);
   expect(isCredentialRequest({})).toBe(false);
+});
+
+it.each(['/api/user', '/api/user/', '/api/user//', '/app/api/user'])(
+  'removes the current user profile from the response of %s',
+  (pathname) => {
+    const profile = JSON.stringify({
+      email: 'user@example.com',
+      name: 'Synthetic User',
+      username: 'synthetic-user',
+    });
+    const source = Object.freeze({
+      'http.url': `https://librechat.example${pathname}?fields=all#top`,
+      'http.method': 'GET',
+      'http.status_code': 200,
+      'http.response.body': profile,
+    });
+    expect(isCredentialRequest(source)).toBe(true);
+    expect(sanitizeSpanAttributes(source)).toEqual({
+      'http.url': `https://librechat.example${pathname}`,
+      'http.method': 'GET',
+      'http.status_code': 200,
+    });
+    expect(source['http.response.body']).toBe(profile);
+  },
+);
+
+it('removes the one-time Discord authorization URL a link acceptance answers with', () => {
+  const redirectUrl = `https://discord.com/oauth2/authorize?state=${secret}&code_challenge=${secret}`;
+  for (const base of ['', '/base']) {
+    const source = {
+      'http.url': `https://librechat.example${base}/api/channels/links/accept`,
+      'http.method': 'POST',
+      'http.request.body': JSON.stringify({ ticket: 'discord.' + secret, revision: 'r' }),
+      'http.response.body': JSON.stringify({ ok: true, value: { redirectUrl } }),
+    };
+    const sanitized = JSON.stringify(sanitizeSpanAttributes(source));
+    expect(sanitized).not.toContain(secret);
+    expect(sanitized).not.toContain('discord.com/oauth2');
+  }
+});
+
+it('removes the Discord linking code a preview or acceptance answers with', () => {
+  const pin = 'K7QF2M';
+  for (const base of ['', '/base', '/librechat'])
+    for (const route of ['preview', 'preview/', 'accept']) {
+      const source = {
+        'http.url': `https://librechat.example${base}/api/channels/links/${route}?retry=true`,
+        'http.method': 'POST',
+        'http.request.body': JSON.stringify({ ticket: 'discord.' + secret }),
+        'http.response.body': JSON.stringify({
+          ok: true,
+          value: { state: 'accepted', nextStep: 'modal_pin', pin },
+        }),
+      };
+      expect(isCredentialRequest(source)).toBe(true);
+      const sanitized = JSON.stringify(sanitizeSpanAttributes(source));
+      expect(sanitized).not.toContain(pin);
+      expect(sanitized).not.toContain(secret);
+    }
+});
+
+it.each([
+  '/api/messages?search=synthetic',
+  '/app/api/convos//?%73earch=synthetic',
+  '/api/messages/?search%5B0%5D=synthetic',
+])('withholds search bodies before URL sanitization for %s', (url) => {
+  const source = {
+    'http.url': url,
+    'http.request.body': 'request-marker',
+    'http.response.body': 'response-marker',
+    'http.status_code': 200,
+  };
+  expect(sanitizeSpanAttributes(source)).toEqual({
+    'http.url': url.split('?')[0],
+    'http.status_code': 200,
+  });
 });

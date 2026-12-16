@@ -3,9 +3,11 @@ import { Plus } from 'lucide-react';
 import { Button, FilterInput, OGDialogTrigger, TooltipAnchor } from '@librechat/client';
 import type { ConversationTagsResponse, TConversationTag } from 'librechat-data-provider';
 import { BookmarkContext, useBookmarkContext } from '~/Providers/BookmarkContext';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { BookmarkEditDialog } from '~/components/Bookmarks';
 import { PanelContent, PanelHeader } from '~/components/ui';
 import BookmarkCardSkeleton from './BookmarkCardSkeleton';
+import BookmarkEmptyState from './BookmarkEmptyState';
 import BookmarkList from './BookmarkList';
 import { useLocalize } from '~/hooks';
 
@@ -18,8 +20,17 @@ const removeDuplicates = (bookmarks: TConversationTag[]) => {
   });
 };
 
-const BookmarkTable = ({ isLoading = false }: { isLoading?: boolean }) => {
+const BookmarkTable = ({
+  isLoading = false,
+  isError = false,
+  onRetry,
+}: {
+  isLoading?: boolean;
+  isError?: boolean;
+  onRetry?: () => void;
+}) => {
   const localize = useLocalize();
+  const workspace = useWorkspace();
   const headingId = useId();
   const [rows, setRows] = useState<ConversationTagsResponse>([]);
   const [searchQuery, setSearchQuery] = useState('');
@@ -37,7 +48,9 @@ const BookmarkTable = ({ isLoading = false }: { isLoading?: boolean }) => {
       const updatedRows = [...prevTags];
       const [movedRow] = updatedRows.splice(dragIndex, 1);
       updatedRows.splice(hoverIndex, 0, movedRow);
-      return updatedRows.map((row, index) => ({ ...row, position: index }));
+      /* Each place keeps the position the server holds for it, so the list still says what is
+         stored once a bookmark has moved. */
+      return updatedRows.map((row, index) => ({ ...row, position: prevTags[index].position }));
     });
   }, []);
 
@@ -87,13 +100,19 @@ const BookmarkTable = ({ isLoading = false }: { isLoading?: boolean }) => {
         <PanelContent
           isLoading={isLoading}
           skeleton={<BookmarkCardSkeleton />}
-          className="px-3 pb-3"
+          className={workspace ? 'pb-3' : 'px-3 pb-3'}
         >
-          <BookmarkList
-            bookmarks={filteredRows}
-            moveRow={moveRow}
-            isFiltered={searchQuery.length > 0}
-          />
+          {isError ? (
+            <BookmarkEmptyState isError onRetry={onRetry} />
+          ) : (
+            <BookmarkList
+              bookmarks={filteredRows}
+              rows={rows}
+              moveRow={moveRow}
+              isFiltered={searchQuery.length > 0}
+              onClearFilter={() => setSearchQuery('')}
+            />
+          )}
         </PanelContent>
       </div>
     </BookmarkContext.Provider>

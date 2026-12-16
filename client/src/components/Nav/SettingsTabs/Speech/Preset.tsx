@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { Button, useToastContext } from '@librechat/client';
+import { Button, InfoHoverCard, ESide, useToastContext } from '@librechat/client';
 import { useLocalize } from '~/hooks';
 
 export default function Preset({ enabled, onApply }: { enabled: boolean; onApply: () => void }) {
@@ -12,14 +12,15 @@ export default function Preset({ enabled, onApply }: { enabled: boolean; onApply
   };
 
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-      <div className="min-w-0">
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex items-center space-x-2">
         <div id={`${id}-label`} className="text-text-primary text-sm">
           {localize('com_nav_speech_input_preset')}
         </div>
-        <p id={`${id}-description`} className="text-text-secondary mt-1 text-xs">
+        <span id={`${id}-description`} className="sr-only">
           {localize('com_nav_info_speech_input_preset')}
-        </p>
+        </span>
+        <InfoHoverCard side={ESide.Bottom} text={localize('com_nav_info_speech_input_preset')} />
       </div>
       <Button
         type="button"

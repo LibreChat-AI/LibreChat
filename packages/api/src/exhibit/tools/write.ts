@@ -1,0 +1,251 @@
+import { isUtf8 } from 'node:buffer';
+import type { TArtifactDetail, TArtifactVersion } from 'librechat-data-provider';
+import type { ArtifactAudience } from '@librechat/data-schemas';
+import type { ArtifactCaller, ArtifactChange, ArtifactFailed } from '../service';
+import type { CreateArtifactArgs, UpdateArtifactArgs } from './schema';
+import type { ArtifactToolDeps, ArtifactToolRun } from './run';
+import type { UncheckedFile } from '../syntax';
+import type { ToolError } from './format';
+import { describeFiles, formatFailure, listFiles } from './format';
+import { limitsOf, settingsOf } from '../service';
+import { answer } from './run';
+
+const KB = 1024;
+
+/** Until the viewer reports back, nothing is known about how a version looks. */
+const NOT_DISPLAYED = {
+  status: 'pending',
+  note: 'This version has not been displayed since this change. Do not say that it works.',
+};
+
+interface Written {
+  change: ArtifactChange;
+  audience: ArtifactAudience;
+  unchecked?: UncheckedFile[];
+  /** Only for an update. */
+  update?: { previous_version: number; changed?: string[]; removed?: string[] };
+}
+
+function formatWritten({ change, audience, unchecked = [], update }: Written): string {
+  const { artifact, version, replayed } = change;
+  return JSON.stringify({
+    artifact_id: artifact.artifactId,
+    version: version.number,
+    kind: artifact.kind,
+    title: artifact.title,
+    entry: version.entry,
+    ...listFiles(describeFiles(version)),
+    ...update,
+    shared_with: audience,
+    ...(replayed && { replayed }),
+    ...(unchecked.length > 0 && { unchecked }),
+    render: NOT_DISPLAYED,
+  });
+}
+
+/** Refuses what was written out in the call itself when it is more than one call may carry. */
+function measure(caller: ArtifactCaller, texts: readonly string[]): ToolError | undefined {
+  const limit = settingsOf(caller).tools.inlineLimit * KB;
+  const size = texts.reduce((total, text) => total + Buffer.byteLength(text, 'utf8'), 0);
+  return size > limit ? { code: 'content_too_large', limit, size } : undefined;
+}
+
+/** The first path that the call names more than once. Several edits of one file are one change. */
+function findRepeated(...groups: (readonly string[])[]): ToolError | undefined {
+  const seen = new Set<string>();
+  for (const path of groups.flat()) {
+    if (seen.has(path)) {
+      return { code: 'path_conflict', path };
+    }
+    seen.add(path);
+  }
+  return undefined;
+}
+
+/** Paths whose content differs between two versions. */
+function changedPaths(before: TArtifactVersion, after: TArtifactVersion): string[] {
+  const hashes = new Map(before.files.map(({ path, sha256 }) => [path, sha256]));
+  const changed: string[] = [];
+  for (const { path, sha256 } of after.files) {
+    if (hashes.get(path) !== sha256) {
+      changed.push(path);
+    }
+    hashes.delete(path);
+  }
+  return [...changed, ...hashes.keys()];
+}
+
+/** The answer to a change that was made from a version that is no longer live. */
+function describeConflict(
+  live: TArtifactDetail['artifact'],
+  baseVersion: number,
+  versions: { base?: TArtifactVersion | null; live?: TArtifactVersion | null },
+): ToolError {
+  const { currentVersion } = live;
+  const changed = versions.base && versions.live && changedPaths(versions.base, versions.live);
+  return {
+    code: 'version_conflict',
+    live_version: currentVersion,
+    ...(changed && { changed_paths: changed.slice(0, 50) }),
+    message: `Version ${currentVersion} is live. Read it and redo your change on that content. Do not resend content based on version ${baseVersion}.`,
+  };
+}
+
+/** The service names a path twice the same way as two spellings of one path. */
+const describe = ({ code, path }: ArtifactFailed['error']): ToolError => ({
+  code: code === 'duplicate_path' ? 'path_conflict' : code,
+  ...(path !== undefined && { path }),
+});
+
+const FORBIDDEN: ToolError = {
+  code: 'forbidden',
+  message:
+    'The person can view this artifact but not change it. Offer to create a copy with create_artifact.',
+};
+
+export const createArtifact = (
+  { service, checker, logger }: ArtifactToolDeps,
+  { caller, call, signal }: ArtifactToolRun,
+  { title, kind, description, entry, files }: CreateArtifactArgs,
+): Promise<string> =>
+  answer({ logger, signal }, true, async () => {
+    const refusal =
+      findRepeated(files.map(({ path }) => path)) ??
+      measure(
+        caller,
+        files.map(({ content }) => content),
+      );
+    if (refusal) {
+      return formatFailure(refusal);
+    }
+    const { fileSize } = limitsOf(caller);
+    const draft = await checker.run({ files, edits: [], sources: new Map(), fileSize }, signal);
+    if (!draft.ok) {
+      return formatFailure(draft.error);
+    }
+    const created = await service.create(caller, { title, kind, description, entry, files }, call);
+    if (!created.ok) {
+      return formatFailure(describe(created.error));
+    }
+    const { value: change } = created;
+    /** Only an artifact from an earlier attempt can have been shared by now. */
+    const opened =
+      change.replayed && (await service.open(caller, change.artifact.artifactId, 'content'));
+    const audience = opened && opened.ok ? opened.value.audience : 'owner';
+    return formatWritten({ change, audience, unchecked: draft.unchecked });
+  });
+
+export const updateArtifact = (
+  { service, checker, logger }: ArtifactToolDeps,
+  { caller, call: { key, origin }, signal }: ArtifactToolRun,
+  args: UpdateArtifactArgs,
+): Promise<string> =>
+  answer({ logger, signal }, true, async (known) => {
+    const { artifact_id: id, base_version: baseVersion, title, entry, reason } = args;
+    const { edits = [], files = [], remove = [] } = args;
+    const edited = [...new Set(edits.map(({ path }) => path))];
+    if (edits.length + files.length + remove.length === 0 && !title && !entry) {
+      return formatFailure({ code: 'no_changes' });
+    }
+    const refusal =
+      findRepeated(
+        edited,
+        files.map(({ path }) => path),
+        remove,
+      ) ??
+      measure(caller, [
+        ...files.map(({ content }) => content),
+        ...edits.flatMap(({ old_text, new_text }) => [old_text, new_text]),
+      ]);
+    if (refusal) {
+      return formatFailure(refusal);
+    }
+
+    const opened = await service.open(caller, id, 'edit', baseVersion);
+    if (!opened.ok) {
+      const { error } = opened;
+      return formatFailure(error.code === 'forbidden' ? FORBIDDEN : describe(error));
+    }
+    const { artifact, version: base, audience, read } = opened.value;
+    const live = artifact.currentVersion;
+    known.liveVersion = live;
+
+    const refuse = (error: ArtifactFailed['error']): string => {
+      const { current } = error;
+      if (error.code !== 'version_conflict' || !current) {
+        return formatFailure(describe(error), live);
+      }
+      const versions = { base, live: current.version };
+      const conflict = describeConflict(current.artifact, baseVersion, versions);
+      return formatFailure(conflict, current.artifact.currentVersion);
+    };
+
+    if (baseVersion > live) {
+      return formatFailure({ code: 'version_not_found' }, live);
+    }
+    const call = { key, origin: { ...origin, ...(reason && { reason }) } };
+    if (baseVersion < live || !base) {
+      /**
+       * Writes nothing, because an old version never becomes live again. It finds what this same
+       * call published before, or the conflict.
+       */
+      const repeated = await service.publish(caller, id, { baseVersion, files: [] }, call);
+      return repeated.ok
+        ? formatWritten({
+            change: repeated.value,
+            audience,
+            update: { previous_version: baseVersion },
+          })
+        : refuse(repeated.error);
+    }
+    if (artifact.kind === 'react') {
+      return formatFailure({ code: 'kind_unsupported' }, live);
+    }
+    if (audience !== (args.shared_with ?? 'owner')) {
+      const isMissing = args.shared_with === undefined;
+      return formatFailure(
+        {
+          code: isMissing ? 'audience_required' : 'audience_changed',
+          shared_with: audience,
+          ...(isMissing && {
+            message: `This artifact is shared with ${audience}. Repeat the call with shared_with: "${audience}" if the change is meant for them.`,
+          }),
+        },
+        live,
+      );
+    }
+
+    const sources = new Map<string, string>();
+    const binary = new Set<string>();
+    for (const [path, content] of await read(edited)) {
+      if (isUtf8(content)) {
+        sources.set(path, content.toString('utf8'));
+      } else {
+        binary.add(path);
+      }
+    }
+    const { fileSize } = limitsOf(caller);
+    const draft = await checker.run({ files, edits, sources, binary, fileSize }, signal);
+    if (!draft.ok) {
+      return formatFailure(draft.error, live);
+    }
+    const published = await service.publish(
+      caller,
+      id,
+      { baseVersion, files: draft.files, remove, entry, title },
+      call,
+    );
+    if (!published.ok) {
+      return refuse(published.error);
+    }
+    return formatWritten({
+      change: published.value,
+      audience,
+      unchecked: draft.unchecked,
+      update: {
+        previous_version: baseVersion,
+        changed: draft.files.map(({ path }) => path),
+        removed: remove,
+      },
+    });
+  });

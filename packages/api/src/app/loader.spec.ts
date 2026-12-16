@@ -19,6 +19,174 @@ const createLoader = () =>
 const warnings = (spy: jest.SpyInstance): string =>
   spy.mock.calls.map(([message]) => String(message)).join('\n');
 
+it('normalizes explicit management bindings and SearXNG engines without adding defaults @scenario:yaml-serves-normalized-explicit-values', async () => {
+  const client = {
+    clientId: ' billing ',
+    subject: ' machine ',
+    tenantId: ' tenant ',
+    userId: ' 507F1F77BCF86CD799439011 ',
+  };
+  const input = {
+    version: '1.0',
+    endpoints: {
+      agents: {
+        managementApi: {
+          auth: { oidc: { enabled: false, requiredScopes: [' billing.read '] }, clients: [client] },
+        },
+      },
+    },
+    webSearch: { searxngSearchOptions: { engines: [' google ', ' bing'] } },
+  };
+  const config = await createCustomConfigLoader({
+    defaultConfigPath: 'librechat.yaml',
+    loadLocal: () => input,
+  })(false, { mode: 'reload' });
+  expect(config).toEqual({
+    version: '1.0',
+    endpoints: {
+      agents: {
+        managementApi: {
+          auth: {
+            oidc: { enabled: false, requiredScopes: ['billing.read'] },
+            clients: [
+              {
+                clientId: 'billing',
+                subject: 'machine',
+                tenantId: 'tenant',
+                userId: '507f1f77bcf86cd799439011',
+              },
+            ],
+          },
+        },
+      },
+    },
+    webSearch: { searxngSearchOptions: { engines: 'google,bing' } },
+  });
+  expect(client.clientId).toBe(' billing ');
+});
+
+describe('explicit configuration transforms', () => {
+  const github = {
+    appId: '${APP_ID}',
+    privateKey: '${APP_KEY}',
+    webhookSecret: '${WEBHOOK}',
+    clientId: '${CLIENT_ID}',
+    clientSecret: '${CLIENT_SECRET}',
+    host: 'github.com',
+  };
+  const oauth = { clientId: '${CLIENT_ID}', clientSecret: '${CLIENT_SECRET}', scope: 'repo' };
+  const pad = (fields: Record<string, string>) =>
+    Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, ` ${value} `]));
+  const environment = {
+    id: 'managed',
+    name: 'Managed',
+    default: true,
+    type: 'managed',
+    baseURL: 'https://code.example.com/v1',
+  };
+  it.each([
+    [{ interface: { theme: ' librechat ' } }, { interface: { theme: 'librechat' } }],
+    [
+      { interface: { theme: { version: 1, name: ' acme ', modes: {} } } },
+      { interface: { theme: { version: 1, name: 'acme', modes: {} } } },
+    ],
+    [
+      { interface: { schedules: { projectId: ' project ' } } },
+      { interface: { schedules: { projectId: 'project' } } },
+    ],
+    [
+      { mcpAppSandbox: { url: ' https://sandbox.example.com ' } },
+      { mcpAppSandbox: { url: 'https://sandbox.example.com' } },
+    ],
+    [
+      { endpoints: { agents: { events: { github: pad(github) } } } },
+      { endpoints: { agents: { events: { github } } } },
+    ],
+    [
+      {
+        endpoints: {
+          agents: {
+            pullRequests: {
+              host: ' github.com ',
+              token: ' ${TOKEN} ',
+              oauth: pad(oauth),
+              allowedRepositories: [' acme/project '],
+            },
+          },
+        },
+      },
+      {
+        endpoints: {
+          agents: {
+            pullRequests: {
+              host: 'github.com',
+              token: '${TOKEN}',
+              oauth,
+              allowedRepositories: ['acme/project'],
+            },
+          },
+        },
+      },
+    ],
+    [
+      {
+        endpoints: {
+          agents: {
+            statefulCodeSessions: {
+              allowedEnvironments: ['user'],
+              environments: [{ ...environment, baseURL: ` ${environment.baseURL} ` }],
+            },
+          },
+        },
+      },
+      {
+        endpoints: {
+          agents: {
+            statefulCodeSessions: { allowedEnvironments: ['user'], environments: [environment] },
+          },
+        },
+      },
+    ],
+  ])(
+    'returns the normalized explicit fields for %j @scenario:yaml-serves-normalized-explicit-values',
+    async (input, expected) => {
+      const load = createCustomConfigLoader({
+        defaultConfigPath: 'librechat.yaml',
+        loadLocal: () => ({ version: '1.0', ...input }),
+      });
+      await expect(load(false, { mode: 'reload' })).resolves.toEqual({
+        version: '1.0',
+        ...expected,
+      });
+    },
+  );
+});
+
+it('keeps MCP environment references and skill root paths for their runtime parsers @scenario:yaml-serves-normalized-explicit-values', async () => {
+  const input = {
+    version: '1.0',
+    mcpServers: { tools: { command: 'tools', args: [], env: { TOOL_PATH: '${PATH}' } } },
+    skillSync: {
+      github: {
+        sources: [
+          {
+            id: 'docs',
+            owner: 'example',
+            repo: 'skills',
+            paths: ['.'],
+            credentialKey: 'skills',
+          },
+        ],
+      },
+    },
+  };
+  const load = createCustomConfigLoader({
+    defaultConfigPath: 'librechat.yaml',
+    loadLocal: () => input,
+  });
+  await expect(load(false, { mode: 'reload' })).resolves.toEqual(input);
+});
+
 describe('createCustomConfigLoader interface.theme', () => {
   const originalConfigPath = process.env.CONFIG_PATH;
   let warn: jest.SpyInstance;
@@ -570,4 +738,22 @@ describe('createCustomConfigLoader filters', () => {
     expect(exit).not.toHaveBeenCalled();
     expect(error).not.toHaveBeenCalled();
   });
+});
+
+it('rejects an unsupported output policy even when startup validation is bypassed', async () => {
+  const env = process.env.CONFIG_BYPASS_VALIDATION;
+  const configPath = process.env.CONFIG_PATH;
+  process.env.CONFIG_BYPASS_VALIDATION = 'true';
+  delete process.env.CONFIG_PATH;
+  try {
+    const load = createCustomConfigLoader({
+      defaultConfigPath: fixture('valid'),
+      loadLocal: () => ({ version: '1.3.5', outputProtection: { version: 2 } }),
+    });
+    await expect(load(false)).rejects.toThrow('Invalid configuration containing output protection');
+  } finally {
+    if (env === undefined) delete process.env.CONFIG_BYPASS_VALIDATION;
+    else process.env.CONFIG_BYPASS_VALIDATION = env;
+    if (configPath !== undefined) process.env.CONFIG_PATH = configPath;
+  }
 });

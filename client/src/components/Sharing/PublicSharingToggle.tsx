@@ -1,12 +1,9 @@
 import React from 'react';
-import { Globe, Shield } from 'lucide-react';
+import { Switch, Label } from '@librechat/client';
 import { ResourceType } from 'librechat-data-provider';
-import { Switch, InfoHoverCard, ESide, Label } from '@librechat/client';
 import type { AccessRoleIds } from 'librechat-data-provider';
 import AccessRolesPicker from './AccessRolesPicker';
-import { Collapse } from '~/components/ui';
 import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 
 interface PublicSharingToggleProps {
   isPublic: boolean;
@@ -14,90 +11,32 @@ interface PublicSharingToggleProps {
   onPublicToggle: (isPublic: boolean) => void;
   onPublicRoleChange: (role: AccessRoleIds) => void;
   resourceType?: ResourceType;
+  /** Names the audience as the org. */
+  orgScope?: boolean;
   className?: string;
 }
 
-const accessDescriptions: Partial<
-  Record<
-    ResourceType,
-    'com_ui_agent' | 'com_ui_prompt' | 'com_ui_mcp_server' | 'com_ui_skill' | 'com_ui_shared_link'
-  >
-> = {
-  [ResourceType.AGENT]: 'com_ui_agent',
-  [ResourceType.PROMPTGROUP]: 'com_ui_prompt',
-  [ResourceType.MCPSERVER]: 'com_ui_mcp_server',
-  [ResourceType.REMOTE_AGENT]: 'com_ui_agent',
-  [ResourceType.SKILL]: 'com_ui_skill',
-  [ResourceType.SHARED_LINK]: 'com_ui_shared_link',
-};
-
+/** One row: the audience, the access it gets while shared, and the switch. */
 export default function PublicSharingToggle({
   isPublic,
   publicRole,
   onPublicToggle,
   onPublicRoleChange,
   resourceType = ResourceType.AGENT,
+  orgScope = false,
   className,
 }: PublicSharingToggleProps) {
   const localize = useLocalize();
-
-  const handleToggle = React.useCallback(
-    (checked: boolean) => {
-      onPublicToggle(checked);
-    },
-    [onPublicToggle],
-  );
+  const label = localize(orgScope ? 'com_ui_share_everyone_in_org' : 'com_ui_share_everyone');
 
   return (
     <div className={className}>
-      {/* Main toggle section */}
-      <div className="group relative rounded-lg">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div
-              className={cn(
-                'transition-colors duration-200',
-                isPublic ? 'text-status-info' : 'text-text-secondary',
-              )}
-            >
-              <Globe className="size-5" />
-            </div>
-            <div className="flex items-center gap-2">
-              <Label htmlFor="share-everyone-toggle" className="cursor-pointer text-sm font-medium">
-                {localize('com_ui_share_everyone')}
-              </Label>
-              <InfoHoverCard
-                side={ESide.Top}
-                text={localize('com_ui_share_everyone_description_var', {
-                  resource:
-                    localize(accessDescriptions[resourceType] ?? 'com_ui_resource') ||
-                    localize('com_ui_resource'),
-                })}
-              />
-            </div>
-          </div>
-          <Switch
-            id="share-everyone-toggle"
-            checked={isPublic}
-            onCheckedChange={handleToggle}
-            aria-label={localize('com_ui_share_everyone')}
-          />
-        </div>
-      </div>
-
-      <Collapse open={isPublic} className="pt-4">
-        <div className="flex items-center justify-between bg-transparent">
-          <div className="flex items-center gap-3">
-            <div className="text-status-info">
-              <Shield className="size-5" />
-            </div>
-            <div className="flex flex-col gap-0.5">
-              <Label htmlFor="permission-level" className="text-sm font-medium">
-                {localize('com_ui_everyone_permission_level')}
-              </Label>
-            </div>
-          </div>
-          <div>
+      <div className="flex min-h-10 items-center justify-between gap-3 px-2">
+        <Label htmlFor="share-everyone-toggle" variant="row" className="cursor-pointer">
+          {label}
+        </Label>
+        <div className="flex shrink-0 items-center gap-3">
+          {isPublic && (
             <AccessRolesPicker
               id="permission-level"
               ariaLabel={localize('com_ui_everyone_permission_level')}
@@ -105,9 +44,15 @@ export default function PublicSharingToggle({
               selectedRoleId={publicRole}
               onRoleChange={onPublicRoleChange}
             />
-          </div>
+          )}
+          <Switch
+            id="share-everyone-toggle"
+            checked={isPublic}
+            onCheckedChange={onPublicToggle}
+            aria-label={label}
+          />
         </div>
-      </Collapse>
+      </div>
     </div>
   );
 }

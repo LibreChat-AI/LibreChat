@@ -7,6 +7,7 @@ import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentForm, ExtendedFile } from '~/common';
 import type { BuiltinId } from '../../items/types';
 import OrchestrationHub from '../../../Advanced/OrchestrationHub';
+import { replaceOtherArtifacts } from '../../items/mutations';
 import { useVerifyAgentToolAuth } from '~/data-provider';
 import CodeBackground from '../../../Code/Background';
 import CodeSettings from '../../../Code/Settings';
@@ -54,7 +55,7 @@ const ARTIFACT_MODES: Array<{
 
 interface ArtifactsConfigProps {
   value: string;
-  onChange: (next: string) => void;
+  onChange: (next: ArtifactModes) => void;
 }
 
 function ArtifactsConfig({ value, onChange }: ArtifactsConfigProps) {
@@ -73,7 +74,14 @@ function ArtifactsConfig({ value, onChange }: ArtifactsConfigProps) {
       <Radio
         options={options}
         value={value}
-        onChange={onChange}
+        onChange={(next) => {
+          if (
+            next === ArtifactModes.DEFAULT ||
+            next === ArtifactModes.SHADCNUI ||
+            next === ArtifactModes.CUSTOM
+          )
+            onChange(next);
+        }}
         fullWidth
         aria-labelledby="artifacts-mode-label"
       />
@@ -159,14 +167,14 @@ export default function BuiltinSection({
   description,
 }: Props) {
   const localize = useLocalize();
-  const { control, setValue } = useFormContext<AgentForm>();
+  const { control, getValues, setValue } = useFormContext<AgentForm>();
 
-  const artifactsValue = (useWatch({ control, name: AgentCapabilities.artifacts }) ?? '') as string;
+  const artifactsValue = useWatch({ control, name: AgentCapabilities.artifacts }) ?? '';
   const memoryScope = (useWatch({ control, name: 'memory_scope' }) ?? MemoryScope.user) as string;
 
   let body: React.ReactNode = null;
 
-  if (builtinId === 'subagents' || builtinId === 'handoffs') {
+  if (builtinId === 'subagents' || builtinId === 'subagent_graphs' || builtinId === 'handoffs') {
     body = <OrchestrationHub currentAgentId={agentId} tool={builtinId} />;
   } else if (builtinId === 'execute_code') {
     body = (
@@ -184,7 +192,17 @@ export default function BuiltinSection({
     body = (
       <ArtifactsConfig
         value={artifactsValue}
-        onChange={(next) => setValue(AgentCapabilities.artifacts, next, { shouldDirty: true })}
+        onChange={(value) => {
+          const field = AgentCapabilities.artifacts;
+          const { tools } = replaceOtherArtifacts(
+            { type: 'builtin', field, value },
+            { tools: getValues('tools') },
+          );
+          setValue(field, value, { shouldDirty: true });
+          if (tools) {
+            setValue('tools', tools, { shouldDirty: true });
+          }
+        }}
       />
     );
   } else if (builtinId === 'context') {
@@ -199,7 +217,10 @@ export default function BuiltinSection({
   }
 
   const localizedDescription =
-    description && builtinId !== 'subagents' && builtinId !== 'handoffs'
+    description &&
+    builtinId !== 'subagents' &&
+    builtinId !== 'subagent_graphs' &&
+    builtinId !== 'handoffs'
       ? localize(description as TranslationKeys)
       : '';
 

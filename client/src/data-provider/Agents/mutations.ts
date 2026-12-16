@@ -529,4 +529,18 @@ export const useRevertAgentVersionMutation = (
 
 export const invalidateAgentMarketplaceQueries = (queryClient: QueryClient) => {
   queryClient.invalidateQueries([QueryKeys.marketplaceAgents]);
+  /* Paged lists, such as the workspace's, are keyed by their own page size and search, so
+     the exact keys the mutations patch never reach them; within their stale time they
+     would keep showing an edited or deleted agent. */
+  queryClient.invalidateQueries({
+    predicate: (query) => {
+      const [key, params] = query.queryKey;
+      return (
+        key === QueryKeys.agents &&
+        params != null &&
+        typeof params === 'object' &&
+        (params as t.AgentListParams).limit != null
+      );
+    },
+  });
 };

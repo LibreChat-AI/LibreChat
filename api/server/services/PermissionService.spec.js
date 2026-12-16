@@ -64,6 +64,9 @@ beforeAll(async () => {
   const dbModels = require('~/db/models');
   Object.assign(mongoose.models, dbModels);
 
+  /** Lock acquisition gives a cold index build only 2s, so finish it before the first write. */
+  await mongoose.models.ResourceLock.createIndexes();
+
   AclEntry = dbModels.AclEntry;
   User = dbModels.User;
   Group = dbModels.Group;
@@ -835,7 +838,7 @@ describe('PermissionService', () => {
           resourceType: 'non_existent_type',
         }),
       ).rejects.toThrow(
-        'Invalid resourceType: non_existent_type. Valid types: agent, codeEnvironment, promptGroup, mcpServer, remoteAgent, skill, sharedLink',
+        'Invalid resourceType: non_existent_type. Valid types: agent, codeEnvironment, promptGroup, mcpServer, remoteAgent, skill, artifact, sharedLink',
       );
     });
   });

@@ -16,6 +16,20 @@ const USER_FACING_UPLOAD_ERRORS = [
   ['MB storage limit', 'Extracted text exceeds the storage size limit'],
 ] as const;
 
+/**
+ * Destination rejections thrown by the upload routes. Each is written for end users
+ * and names only the MIME type, so redaction swaps it for a fixed message that omits it.
+ * Anchored on the shared prefix so provider text that happens to share a phrase never
+ * counts as one of these.
+ */
+const DESTINATION_REJECTION_PREFIX = 'Files of type ';
+const DESTINATION_REJECTIONS = [
+  [' cannot be read by ', 'File type cannot be used with this upload destination'],
+  [' are not sent to the model here', 'File type is not supported in this conversation'],
+  [' are saved to an agent as extracted text', 'The context capability is disabled for Agents'],
+  [' cannot be saved to an agent on their own', 'File type cannot be saved to an agent on its own'],
+] as const;
+
 const ASCII_FILENAME_SAFE_PATTERN = /^[a-zA-Z0-9._-]$/;
 const UNSAFE_UNICODE_FILENAME_PATTERN = /[^\p{L}\p{M}\p{N}\p{Emoji}\u200d._-]/gu;
 export const FILENAME_SEGMENT_MAX_BYTES = 255;
@@ -111,6 +125,14 @@ export function resolveUploadErrorMessage(
     return redactDetails
       ? `${defaultMessage}: File limit reached`
       : `${defaultMessage}: ${errorMessage}`;
+  }
+
+  if (errorMessage.startsWith(DESTINATION_REJECTION_PREFIX)) {
+    for (const [fragment, userMessage] of DESTINATION_REJECTIONS) {
+      if (errorMessage.includes(fragment)) {
+        return redactDetails ? userMessage : errorMessage;
+      }
+    }
   }
 
   for (const [fragment, userMessage] of USER_FACING_UPLOAD_ERRORS) {

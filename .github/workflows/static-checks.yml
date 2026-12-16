@@ -151,7 +151,9 @@ jobs:
             runner:
               - 'scripts/i18n*.mts'
               - 'scripts/pre-push*.mts'
+              - 'scripts/staged-checks.test.mts'
               - 'scripts/static-checks.mts'
+              - 'scripts/typecheck*.mts'
               - '.husky/pre-push'
               - '.github/workflows/static-checks.yml'
             unused_packages:
@@ -171,10 +173,10 @@ jobs:
               - '.github/workflows/static-checks.yml'
               - '!**.md'
 
-      - name: Set up Node.js 24.22.3
+      - name: Set up Node.js 24.24.0
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
 
       # Same key and path list as the E2E workflows, so one installed tree per
@@ -196,7 +198,7 @@ jobs:
             packages/api/node_modules
             packages/channel-gateway/node_modules
             api/node_modules
-          key: node-modules-e2e-${{ runner.os }}-24.22.3-${{ hashFiles('package-lock.json') }}
+          key: node-modules-e2e-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         id: install_dependencies
@@ -378,8 +380,9 @@ jobs:
           # script-only PR activates no group — so neither would exercise the
           # execution path this step exists to protect.
           node scripts/static-checks.mts package.json --only json
-          # The pre-push hook, driven through real pushes to local bare remotes.
-          node --test scripts/pre-push.test.mts
+          # The pre-push hook, driven through real pushes to local bare remotes,
+          # and the typecheck fallback it runs when Bun has no `check`.
+          node --test scripts/pre-push.test.mts scripts/staged-checks.test.mts scripts/typecheck.test.mts
 
       - name: Validate ESLint config on config changes
         id: eslint_config
@@ -402,6 +405,12 @@ jobs:
           # whether the changed files still owe what they record, and that needs
           # the diff rather than one file name.
           BASE_SHA=$(jq --raw-output '.pull_request.base.sha // .merge_group.base_sha' "$GITHUB_EVENT_PATH")
+          base=$(git merge-base "$BASE_SHA" HEAD)
+          if ! git diff --quiet "$base" HEAD -- eslint.config.mjs package.json package-lock.json scripts/eslint packages/client client/src/components/ui; then
+            export STATIC_CHECKS_BASE_ROOT="$RUNNER_TEMP/design-base"
+            git worktree add --detach "$STATIC_CHECKS_BASE_ROOT" "$base"
+            (cd "$STATIC_CHECKS_BASE_ROOT" && HUSKY=0 npm ci && npm run build:client-package)
+          fi
           node scripts/static-checks.mts --against "$BASE_SHA" --only suppressions
 
       - name: Check CSS colour literals
@@ -707,7 +716,8 @@ jobs:
         run: |
           if [[ -f "packages/chat/package.json" ]]; then
             cd packages/chat
-            UNUSED=$(depcheck --json | jq -r '.dependencies | join("\n")' || echo "")
+            # Imported by the published bundle through the inlined companion packages.
+            UNUSED=$(depcheck --ignores=use-sync-external-store,zod --json | jq -r '.dependencies | join("\n")' || echo "")
             # Exclude dependencies the package's own scripts invoke
             UNUSED=$(comm -23 <(echo "$UNUSED" | sort) <(jq -r '.scripts // {} | .[]' package.json | tr ' ' '\n' | sort -u) || echo "")
             echo "CHAT_UNUSED<<EOF" >> $GITHUB_ENV
@@ -852,11 +862,11 @@ jobs:
               - 'scripts/eslint/**'
               - '.github/workflows/static-checks.yml'
 
-      - name: Set up Node.js 24.22.3
+      - name: Set up Node.js 24.24.0
         if: steps.paths.outputs.eslint_config == 'true'
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
 
       - name: Install dependencies

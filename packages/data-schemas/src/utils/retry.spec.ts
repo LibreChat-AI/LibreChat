@@ -34,7 +34,7 @@ function enforceSingleIndexBuild(model: Model<IAgentTriggerDeliveryDocument>): {
   const createIndex = collection.createIndex.bind(collection);
   let inFlight = 0;
   let rejected = 0;
-  collection.createIndex = async (fields, options) => {
+  collection.createIndex = async (fields, options?: import('mongodb').CreateIndexesOptions) => {
     if (inFlight > 0) {
       rejected += 1;
       throw indexBuildInProgressError();
@@ -99,7 +99,7 @@ describe('createIndexesWithRetry on a single-index-build engine', () => {
     const createIndex = collection.createIndex.bind(collection);
     let remainingRejections = 6;
     let attempts = 0;
-    collection.createIndex = async (fields, options) => {
+    collection.createIndex = async (fields, options?: import('mongodb').CreateIndexesOptions) => {
       attempts += 1;
       if (remainingRejections > 0) {
         remainingRejections -= 1;
@@ -166,7 +166,7 @@ describe('buildIndexWithRetry on a raw driver collection', () => {
     const createIndex = collection.createIndex.bind(collection);
     let remainingRejections = 3;
     let attempts = 0;
-    collection.createIndex = async (fields, options) => {
+    collection.createIndex = async (fields, options?: import('mongodb').CreateIndexesOptions) => {
       attempts += 1;
       if (remainingRejections > 0) {
         remainingRejections -= 1;

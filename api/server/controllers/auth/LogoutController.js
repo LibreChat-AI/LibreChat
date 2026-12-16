@@ -185,7 +185,7 @@ const logoutController = async (req, res) => {
     return res.status(status).send(response);
   } catch (err) {
     logger.error('[logoutController]', err);
-    return res.status(500).json({ message: err.message });
+    return res.status(500).json({ message: 'Logout failed' });
   }
 };
 

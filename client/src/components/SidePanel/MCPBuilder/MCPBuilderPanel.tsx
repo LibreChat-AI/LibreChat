@@ -1,7 +1,7 @@
 import { useState, useRef, useMemo, useEffect, useId } from 'react';
 import { Plus } from 'lucide-react';
 import { useRecoilValue } from 'recoil';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { SystemRoles, PermissionTypes, Permissions } from 'librechat-data-provider';
 import { Button, FilterInput, OGDialogTrigger, TooltipAnchor } from '@librechat/client';
 import {
@@ -12,12 +12,16 @@ import {
   activateCatalog,
 } from '~/hooks';
 import { PanelFooter, PanelContent, PanelHeader } from '~/components/ui';
+import { INSIGHTS_PATH, isPagePath } from '~/components/Workspace/paths';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import MCPServerCardSkeleton from './MCPServerCardSkeleton';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
 import MCPAdminSettings from './MCPAdminSettings';
 import MCPServerDialog from './MCPServerDialog';
 import MCPServerList from './MCPServerList';
+import MCPServerPage from './Page/Page';
+import { cn } from '~/utils';
 import store from '~/store';
 
 export default function MCPBuilderPanel() {
@@ -28,7 +32,9 @@ export default function MCPBuilderPanel() {
    * drawer, or the insights route collapsing it), so only a visible panel
    * releases its catalog ahead of the background warmup schedule */
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
-  const panelVisible = sidebarExpanded && !location.pathname.startsWith('/insights');
+  const workspace = useWorkspace();
+  const panelVisible =
+    workspace || (sidebarExpanded && !isPagePath(location.pathname, INSIGHTS_PATH));
   useEffect(() => {
     if (panelVisible) {
       activateCatalog('mcpServers');
@@ -48,6 +54,32 @@ export default function MCPBuilderPanel() {
   const addButtonRef = useRef<HTMLButtonElement | null>(null);
   const configDialogProps = getConfigDialogProps();
 
+  /* The workspace shows a server on a page of its own, named by the URL so Back and a reload
+     both land where they should. Beside the sidebar there is no room for a page, so the same
+     fields stay in a dialog. */
+  const [params, setParams] = useSearchParams();
+  const openName = workspace ? params.get('server') : null;
+  /** A new server has its own parameter: any string can be a stored server's name. */
+  const creating = workspace && hasCreateAccess && params.get('create') === 'server';
+  const setOpen = (name: string | null) =>
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('create');
+      if (name == null) {
+        next.delete('server');
+      } else {
+        next.set('server', name);
+      }
+      return next;
+    });
+  const startCreate = () =>
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('server');
+      next.set('create', 'server');
+      return next;
+    });
+
   const filteredServers = useMemo(() => {
     if (!searchQuery.trim()) {
       return availableMCPServers;
@@ -61,18 +93,50 @@ export default function MCPBuilderPanel() {
     });
   }, [availableMCPServers, searchQuery]);
 
+  if (creating || openName != null) {
+    return (
+      <>
+        <MCPServerPage
+          serverName={creating ? null : openName}
+          servers={availableMCPServers}
+          isLoading={isLoading}
+          onLeave={() => setOpen(null)}
+        />
+        {configDialogProps && <MCPConfigDialog {...configDialogProps} />}
+      </>
+    );
+  }
+
   return (
     <div
       role="region"
       aria-labelledby={headingId}
-      className="flex h-full w-full flex-col overflow-hidden pt-2"
+      className={cn('flex h-full w-full flex-col overflow-hidden', !workspace && 'pt-2')}
     >
       {/* Sticky header: title, create, search */}
       <PanelHeader
         title={localize('com_ui_mcp_servers')}
         titleId={headingId}
+        admin={user?.role === SystemRoles.ADMIN && <MCPAdminSettings iconOnly />}
         action={
-          hasCreateAccess && (
+          hasCreateAccess &&
+          (workspace ? (
+            <TooltipAnchor
+              description={localize('com_ui_add_mcp')}
+              side="bottom"
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="size-8 shrink-0"
+                  onClick={startCreate}
+                  aria-label={localize('com_ui_add_mcp')}
+                >
+                  <Plus className="size-4" aria-hidden="true" />
+                </Button>
+              }
+            />
+          ) : (
             <MCPServerDialog
               open={showDialog}
               onOpenChange={setShowDialog}
@@ -97,7 +161,7 @@ export default function MCPBuilderPanel() {
                 />
               </OGDialogTrigger>
             </MCPServerDialog>
-          )
+          ))
         }
         search={
           <FilterInput
@@ -119,13 +183,15 @@ export default function MCPBuilderPanel() {
           servers={filteredServers}
           getServerStatusIconProps={getServerStatusIconProps}
           isFiltered={searchQuery.trim().length > 0}
+          onClearFilter={() => setSearchQuery('')}
+          onOpen={workspace ? setOpen : undefined}
         />
       </PanelContent>
 
       {/* Config Dialog for custom user vars */}
       {configDialogProps && <MCPConfigDialog {...configDialogProps} />}
 
-      {user?.role === SystemRoles.ADMIN && (
+      {user?.role === SystemRoles.ADMIN && !workspace && (
         <PanelFooter>
           <MCPAdminSettings />
         </PanelFooter>

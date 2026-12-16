@@ -5,7 +5,7 @@ import type {
   UIMessagePart,
   UIToolPart,
 } from './parts';
-import type { TMessageContentParts, PartMetadata } from './types/content';
+import type { TMessageContentParts, StreamContentData, PartMetadata } from './types/content';
 import type { TAttachment, TMessage } from './schemas';
 import type { Agents } from './types/agents';
 import {
@@ -1467,10 +1467,27 @@ describe('parts', () => {
         tool_call_id: 'ask-1',
       },
     };
-    const content: TMessageContentParts[] = [
+    const content: NonNullable<TMessage['content']> = [
       { type: ContentTypes.TEXT, text: 'Before I search' },
-      ask as unknown as TMessageContentParts,
+      ask,
     ];
+
+    it('types the pause as message content without accepting it as a stream content frame', () => {
+      const part: Extract<
+        NonNullable<ReturnType<typeof fromUIPart>>,
+        { type: 'ask_user_question' }
+      > = ask;
+      const parts: Extract<
+        ReturnType<typeof fromUIParts>[number],
+        { type: 'ask_user_question' }
+      >[] = [part];
+      const isStreamPart: AskUserQuestionContentPart & { index: number } extends StreamContentData
+        ? true
+        : false = false;
+
+      expect(fromUIParts(toUIParts(parts))).toStrictEqual(parts);
+      expect(isStreamPart).toBe(false);
+    });
 
     it('maps the pause to a data-ask-user-question part and back', () => {
       const part = toUIPart(ask);
@@ -1501,5 +1518,26 @@ describe('parts', () => {
       expect(fromUIMessage(view, message)).toStrictEqual(message);
       expect(fromUIMessage(view)).toStrictEqual(message);
     });
+  });
+});
+
+describe('caller-owned tool handoff metadata', () => {
+  it('round-trips a pending handoff without inventing an output or terminal execution', () => {
+    const content: TMessageContentParts[] = [
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          type: 'tool_call',
+          id: 'client',
+          name: 'web_search',
+          args: '{}',
+          clientToolCall: true,
+        },
+      },
+    ];
+    const parts = toUIParts(content);
+    expect(parts[0]).toMatchObject({ state: 'input-available' });
+    expect(parts[0]).not.toHaveProperty('output');
+    expect(fromUIParts(parts)).toEqual(content);
   });
 });

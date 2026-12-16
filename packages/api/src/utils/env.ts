@@ -15,7 +15,16 @@ import {
   processOpenIDPlaceholders,
   OpenIDReauthRequiredError,
 } from './oidc';
-import { getAdminApiKeyHeader } from '~/mcp/headers';
+import {
+  getBoundUserApiKeyVariable,
+  hasSameUserApiKeyBinding,
+  userApiKeyHeader,
+} from '~/mcp/registry/binding';
+import {
+  getAdminApiKeyHeader,
+  filterUserApiKeyHeaders,
+  isGeneratedUserApiKeyVariable,
+} from '~/mcp/headers';
 
 /**
  * Provenance marker for MCP servers contributed by an Agent Plugins package.
@@ -38,6 +47,7 @@ export function isPluginSourced(config?: { source?: string } | null): boolean {
  */
 const ALLOWED_USER_FIELDS = [
   'id',
+  'idOnTheSource',
   'name',
   'username',
   'email',
@@ -228,6 +238,18 @@ const OPENID_ACCESS_CREDENTIAL_PLACEHOLDER_PATTERN =
   /\{\{LIBRECHAT_OPENID_(?:ACCESS_TOKEN|TOKEN)\}\}/;
 
 /**
+ * Whether resolving these header templates needs the user's OpenID access token. Environment
+ * variables expand first, as in `processSingleValue`, so a `${VAR}` that holds the placeholder counts.
+ */
+export function needsOpenIDAccessToken(headers?: Record<string, string>): boolean {
+  return Object.values(headers ?? {}).some(
+    (value) =>
+      typeof value === 'string' &&
+      OPENID_ACCESS_CREDENTIAL_PLACEHOLDER_PATTERN.test(extractEnvVariable(value)),
+  );
+}
+
+/**
  * Replaces resolvable-but-unresolved placeholders with an empty string so
  * LibreChat's internal template syntax is never sent upstream as if it were
  * real user data (e.g. a gateway trusting a literal
@@ -290,7 +312,7 @@ function processUserPlaceholders(
       }
     }
 
-    value = value.replace(new RegExp(placeholder, 'g'), replacementValue);
+    value = value.replace(new RegExp(placeholder, 'g'), () => replacementValue);
   }
 
   return value;
@@ -319,7 +341,7 @@ function processBodyPlaceholders(value: string, body: RequestBody): string {
 
     const fieldValue = body[field];
     const replacementValue = fieldValue == null ? '' : String(fieldValue);
-    value = value.replace(new RegExp(placeholder, 'g'), replacementValue);
+    value = value.replace(new RegExp(placeholder, 'g'), () => replacementValue);
   }
 
   return value;
@@ -347,7 +369,7 @@ export function processAgentPlaceholders(value: string, agent: Partial<Agent>): 
 
     const fieldValue = agent[field];
     const replacementValue = fieldValue == null ? '' : stripAgentIdSuffix(fieldValue);
-    value = value.replace(new RegExp(placeholder, 'g'), replacementValue);
+    value = value.replace(new RegExp(placeholder, 'g'), () => replacementValue);
   }
 
   return value;
@@ -406,9 +428,11 @@ function processSingleValue({
   /** Runs for both dbSourced and non-dbSourced — it is the only resolution DB-stored servers get */
   if (customUserVars) {
     for (const [varName, varVal] of Object.entries(customUserVars)) {
+      // Custom names may match one token only. Authenticated user fields own their namespace.
+      if (varName.startsWith('LIBRECHAT_') || /[{}]/.test(varName)) continue;
       const escapedVarName = varName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       const placeholderRegex = new RegExp(`\\{\\{${escapedVarName}\\}\\}`, 'g');
-      value = value.replace(placeholderRegex, varVal);
+      value = value.replace(placeholderRegex, () => varVal);
     }
   }
 
@@ -496,19 +520,43 @@ export function processMCPEnv(params: {
   /** Derive dbSourced from explicit param OR from dbId on the options (failsafe for callers that forget the flag) */
   const dbSourced = params.dbSourced === true || !!options.dbId || options.source === 'user';
 
-  /** A shared-server editor can inject old auth-field names into any template. Only
-   *  server-declared variables may resolve, including destination-bound API key fields. */
-  const userManaged = dbSourced || !!options.dbId || options.source === 'user';
   const customUserVars =
-    userManaged && params.customUserVars
+    dbSourced && params.customUserVars
       ? Object.fromEntries(
-          Object.entries(params.customUserVars).filter(([name]) =>
-            Object.prototype.hasOwnProperty.call(options.customUserVars ?? {}, name),
+          Object.entries(params.customUserVars).filter(
+            ([name]) =>
+              !isGeneratedUserApiKeyVariable(name) &&
+              Object.prototype.hasOwnProperty.call(options.customUserVars ?? {}, name),
           ),
         )
       : params.customUserVars;
 
   const newObj: MCPOptions = structuredClone(options);
+  const variable = dbSourced ? getBoundUserApiKeyVariable(options) : undefined;
+  const boundHeader = variable ? userApiKeyHeader(options, variable) : undefined;
+  const boundValue =
+    variable &&
+    params.customUserVars &&
+    Object.prototype.hasOwnProperty.call(params.customUserVars, variable)
+      ? params.customUserVars[variable]
+      : undefined;
+  if (dbSourced) {
+    if (newObj.customUserVars) {
+      for (const name of Object.keys(newObj.customUserVars)) {
+        if (name !== variable && isGeneratedUserApiKeyVariable(name))
+          delete newObj.customUserVars[name];
+      }
+    }
+    if ('headers' in newObj && newObj.headers) {
+      newObj.headers = filterUserApiKeyHeaders(newObj.headers, boundHeader);
+    }
+    if ('oauth_headers' in newObj && newObj.oauth_headers) {
+      newObj.oauth_headers = filterUserApiKeyHeaders(newObj.oauth_headers);
+    }
+    if ('requestHeaders' in newObj && newObj.requestHeaders) {
+      newObj.requestHeaders = filterUserApiKeyHeaders(newObj.requestHeaders);
+    }
+  }
 
   const adminHeader = getAdminApiKeyHeader(newObj.apiKey);
   if (adminHeader) {
@@ -558,6 +606,14 @@ export function processMCPEnv(params: {
   if ('headers' in newObj && newObj.headers) {
     const processedHeaders: Record<string, string> = {};
     for (const [key, originalValue] of Object.entries(newObj.headers)) {
+      if (
+        boundHeader &&
+        key.toLowerCase() === boundHeader.name &&
+        originalValue === boundHeader.value
+      ) {
+        processedHeaders[key] = originalValue;
+        continue;
+      }
       processedHeaders[key] = processSingleValue({
         agent,
         user,
@@ -629,6 +685,20 @@ export function processMCPEnv(params: {
       }
     }
     newObj.oauth = processedOAuth;
+  }
+
+  if (boundHeader && 'headers' in newObj && newObj.headers) {
+    // Resolve ordinary variables first so the credential never follows a dynamic destination.
+    const sameBinding = hasSameUserApiKeyBinding(options, newObj);
+    for (const [key, value] of Object.entries(newObj.headers)) {
+      if (key.toLowerCase() !== boundHeader.name || value !== boundHeader.value) continue;
+      if (!sameBinding) {
+        delete newObj.headers[key];
+      } else if (boundValue != null) {
+        newObj.headers[key] = value.replace(`{{${variable}}}`, () => boundValue);
+      }
+    }
+    if (!sameBinding && variable && newObj.customUserVars) delete newObj.customUserVars[variable];
   }
 
   return newObj;

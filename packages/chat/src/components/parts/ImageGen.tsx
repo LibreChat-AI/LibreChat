@@ -9,6 +9,7 @@ import type {
 import type { JSX } from 'react';
 import { AGENT_STYLE_TOOLS } from '../../core/parts/routing';
 import { useToolCallIntent } from '../../react/parts/intent';
+import { parseImageDimensions } from '../../core/dimensions';
 import useProgress from '../../react/parts/useProgress';
 import { scaleImage } from '../../core/scaleImage';
 import { useToolPreparation } from './preparation';
@@ -137,12 +138,12 @@ export default function ImageGen({
     filename = '',
   } = (attachment as TFile & TAttachmentMetadata) || {};
 
-  /** The size the call asked for, else the attachment's, else a square until both are known. */
-  const width = size?.width ?? imageWidth;
-  const height = size?.height ?? imageHeight;
-  const sized = width !== undefined && height !== undefined;
-  const origWidth = sized ? width : 1024;
-  const origHeight = sized ? height : 1024;
+  /** The size the call asked for, else the attachment's, else a square placeholder while generating. */
+  const requestedDims = parseImageDimensions(size?.width, size?.height);
+  const storedDims = parseImageDimensions(imageWidth, imageHeight);
+  const placeholderDims = requestedDims ?? storedDims;
+  const origWidth = placeholderDims?.width ?? 1024;
+  const origHeight = placeholderDims?.height ?? 1024;
 
   const [dimensions, setDimensions] = useState({ width: 'auto', height: 'auto' });
   const containerRef = useRef<HTMLDivElement>(null);
@@ -236,6 +237,8 @@ export default function ImageGen({
   }, [updateDimensions]);
 
   const isInProgress = progress < 1 && !cancelled;
+  /** Prefer stored file dimensions over requested size; leave unknown images unsized rather than forcing 1:1. */
+  const imageDims = storedDims ?? requestedDims;
 
   return (
     <>
@@ -281,8 +284,8 @@ export default function ImageGen({
               <Image
                 altText={filename}
                 imagePath={filepath}
-                width={Number(dimensions.width?.split('px')[0])}
-                height={Number(dimensions.height?.split('px')[0])}
+                width={imageDims?.width}
+                height={imageDims?.height}
                 args={parsedArgs}
               />
             )}

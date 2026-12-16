@@ -1,16 +1,12 @@
 import { useId, useRef, useState } from 'react';
+import { ExternalLink, Plus } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
-import { ChevronRight, ExternalLink, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   Chip,
-  IconButton,
-  TooltipAnchor,
   SecretInput,
-  Collapsible,
-  CollapsibleTrigger,
-  CollapsibleContent,
+  labelVariants,
   Button,
   Input,
   Label,
@@ -24,10 +20,14 @@ import type {
   SlackWorkspace,
 } from 'librechat-data-provider';
 import type { ReactNode, ChangeEvent } from 'react';
+import type { TranslationKeys } from '~/hooks';
+import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
+import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { useAuthContext, useLocalize } from '~/hooks';
 import Configuration from './Configuration';
 import Loading from './Loading';
+import Entry from './Entry';
 
 /** Organization administrators own the Slack app; operators only provide its callback service. */
 export default function Apps({
@@ -39,15 +39,25 @@ export default function Apps({
   canManage = true,
   configured = true,
   hasMoreWorkspaces = false,
+  nested,
+  onLoadMore,
+  loadingMore = false,
+  loadFailed = false,
 }: {
   principalKey: string;
   busy: boolean;
   onInstall: (appId: string) => void;
   workspaces?: SlackWorkspace[];
-  renderWorkspace?: (workspace: SlackWorkspace, settings?: ReactNode) => ReactNode;
+  renderWorkspace?: (workspace: SlackWorkspace) => ReactNode;
   canManage?: boolean;
   configured?: boolean;
   hasMoreWorkspaces?: boolean;
+  /** Dialogs the workspace rows open; they render inside the app dialog so they stack above it. */
+  nested?: ReactNode;
+  /** Loads the next page of workspaces, so the app dialog can page its own list. */
+  onLoadMore?: () => void;
+  loadingMore?: boolean;
+  loadFailed?: boolean;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -56,12 +66,13 @@ export default function Apps({
   const [form, setForm] = useState<ConfigureSlackApp | null>(null);
   const [confirm, setConfirm] = useState<SlackAppRegistration | null>(null);
   const actionRef = useRef<HTMLElement | null>(null);
+  const rowRef = useRef<HTMLElement | null>(null);
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const submission = useRef<ConfigureSlackApp | null>(null);
   const original = useRef({ name: '', clientId: '' });
   const [saved, setSaved] = useState(false);
   const [search, setSearch] = useState('');
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [managing, setManaging] = useState<string | null>(null);
   const apps = useInfiniteQuery(
     [QueryKeys.slackApps, principalKey],
     ({ pageParam }: { pageParam?: string }) => dataService.getSlackApps(pageParam),
@@ -85,10 +96,10 @@ export default function Apps({
         submission.current = null;
       }
     },
-    onSuccess: async (app) => {
-      setExpanded((current) => ({ ...current, [app.appId]: true }));
+    onSuccess: async () => {
       setSearch('');
       setForm(null);
+      setManaging(null);
       setSaved(true);
       await refresh();
     },
@@ -99,6 +110,7 @@ export default function Apps({
     onSuccess: async () => {
       await refresh();
       setConfirm(null);
+      setManaging(null);
     },
   });
   const disabled = busy || save.isLoading || remove.isLoading || !canManage || !configured;
@@ -136,6 +148,19 @@ export default function Apps({
       (workspace) =>
         workspace.appId === appId && workspace.teamName.toLocaleLowerCase().includes(query),
     );
+  const managedApp = managing ? registrationsById.get(managing) : undefined;
+  const managedChildren = workspaces.filter((workspace) => workspace.appId === managing);
+  const managed = managing != null && appIds.includes(managing);
+  const managedName = (managing && (appName(managing) || managing)) || '';
+  const canInstall = Boolean(
+    managedApp &&
+      canManage &&
+      configured &&
+      page?.canManage &&
+      page.configured &&
+      !hasMoreWorkspaces &&
+      !managedChildren.some((workspace) => workspace.status === 'active'),
+  );
   const edit = (app?: SlackAppRegistration) => {
     save.reset();
     remove.reset();
@@ -176,35 +201,153 @@ export default function Apps({
               edit();
             }}
           >
-            <Plus className="size-4" aria-hidden="true" />
+            <Plus className="size-theme-icon" aria-hidden="true" />
             {localize('com_ui_slack_apps_add')}
           </Button>
         )}
       </div>
       {apps.isInitialLoading && <Loading />}
       {apps.isError && (
-        <div className="flex flex-col items-start gap-2">
-          <Alert variant="error">
-            {localize(channelErrorLabel(apps.error, 'com_ui_slack_apps_error'))}
-          </Alert>
-          <Button
-            variant="outline"
-            disabled={disabled}
-            onClick={() => {
+        <ErrorCard
+          message={localize(channelErrorLabel(apps.error, 'com_ui_slack_apps_error'))}
+          action={{
+            label: localize('com_ui_retry'),
+            disabled,
+            onClick: () => {
               save.reset();
               remove.reset();
               void apps.refetch();
-            }}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </div>
+            },
+          }}
+        />
       )}
       {saved && (
         <Alert variant="success" role="status">
           {localize('com_ui_slack_apps_saved')}
         </Alert>
       )}
+      <OGDialog
+        open={managed}
+        triggerRef={rowRef}
+        onOpenChange={(open) => {
+          if (!open && !busy) setManaging(null);
+        }}
+      >
+        <OGDialogTemplate
+          className="max-w-xl"
+          title={managedName}
+          headerClassName="text-start [overflow-wrap:anywhere]"
+          mainClassName="max-h-[65dvh] overflow-y-auto"
+          showCancelButton={false}
+          footerClassName="hidden"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (rowRef.current?.isConnected) rowRef.current.focus();
+            else headingRef.current?.focus();
+          }}
+          main={
+            <div className="flex flex-col gap-6">
+              <section aria-labelledby={`${id}-app-id`} className="flex flex-col gap-2">
+                <h3 id={`${id}-app-id`} className={labelVariants({ variant: 'section' })}>
+                  {localize('com_ui_slack_apps_app_id')}
+                </h3>
+                <SharedLinkCopyButton
+                  sharedLink={managing ?? ''}
+                  labelledBy={`${id}-app-id`}
+                  align="start"
+                  copyLabel={localize('com_ui_slack_apps_copy_app_id')}
+                  copiedMessage={localize('com_ui_copied')}
+                />
+              </section>
+              {managedApp && (
+                <div className="flex flex-col gap-4">
+                  <div className="flex items-center gap-3">
+                    <h3 className="text-text-primary min-w-0 flex-1 text-sm font-medium">
+                      {localize('com_ui_slack_apps_credentials')}
+                    </h3>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={disabled}
+                      aria-label={localize('com_ui_slack_apps_edit_named', {
+                        0: managedName,
+                      })}
+                      onClick={(event) => {
+                        actionRef.current = event.currentTarget;
+                        edit(managedApp);
+                      }}
+                    >
+                      {localize('com_ui_manage')}
+                    </Button>
+                  </div>
+                  {page?.setup && (
+                    <Configuration
+                      app={managedApp}
+                      setup={page.setup}
+                      tenantId={user?.tenantId || '_'}
+                      disabled={disabled || Boolean(form)}
+                    />
+                  )}
+                </div>
+              )}
+              {(managedChildren.length > 0 || canInstall || hasMoreWorkspaces) && (
+                <div className="flex flex-col gap-3">
+                  <ul
+                    aria-label={localize('com_ui_slack_workspaces_list')}
+                    className="flex flex-col gap-4 empty:hidden"
+                  >
+                    {managedChildren.map((workspace) => renderWorkspace?.(workspace))}
+                  </ul>
+                  {onLoadMore && loadFailed && (
+                    <ErrorCard
+                      message={localize('com_ui_slack_workspaces_error')}
+                      action={{ label: localize('com_ui_retry'), onClick: onLoadMore }}
+                    />
+                  )}
+                  {onLoadMore && (
+                    <ScrollSentinel
+                      hasMore={hasMoreWorkspaces}
+                      loading={loadingMore}
+                      disabled={loadFailed}
+                      onReach={onLoadMore}
+                    />
+                  )}
+                  {canInstall && (
+                    <Button
+                      variant="outline"
+                      className="self-start"
+                      disabled={disabled || Boolean(form)}
+                      onClick={() => managing && onInstall(managing)}
+                    >
+                      <Plus className="size-theme-icon" aria-hidden="true" />
+                      {localize('com_ui_slack_workspaces_connect')}
+                    </Button>
+                  )}
+                </div>
+              )}
+              {nested}
+              {managedApp && (
+                <div className="flex justify-end">
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    disabled={disabled}
+                    aria-label={localize('com_ui_slack_apps_remove_named', { 0: managedName })}
+                    onClick={(event) => {
+                      actionRef.current = event.currentTarget;
+                      remove.reset();
+                      setConfirm(managedApp);
+                    }}
+                  >
+                    {localize('com_ui_slack_apps_remove')}
+                  </Button>
+                </div>
+              )}
+            </div>
+          }
+        />
+      </OGDialog>
       <OGDialog
         open={form !== null && canManage && configured}
         triggerRef={actionRef}
@@ -347,143 +490,45 @@ export default function Apps({
       {query && appIds.length > 0 && !appIds.some(matches) && (
         <p className="text-text-secondary text-sm">{localize('com_ui_slack_search_empty')}</p>
       )}
-      {appIds.filter(matches).map((appId) => {
-        const app = registrationsById.get(appId);
-        const name = appName(appId);
-        const appLabel = name ? `${name} (${appId})` : appId;
-        const children = workspaces.filter((workspace) => workspace.appId === appId);
-        const canInstall =
-          canManage &&
-          configured &&
-          app &&
-          page?.canManage &&
-          page.configured &&
-          !hasMoreWorkspaces &&
-          !children.some((workspace) => workspace.status === 'active');
-        const settings =
-          canManage && configured && app && page?.canManage && page.configured && page.setup ? (
-            <Configuration
-              app={app}
-              setup={page.setup}
-              tenantId={user?.tenantId || '_'}
-              disabled={disabled || Boolean(form)}
+      <ul
+        aria-label={localize('com_ui_slack_apps_title')}
+        className="flex flex-col gap-4 empty:hidden"
+      >
+        {appIds.filter(matches).map((appId) => {
+          const children = workspaces.filter((workspace) => workspace.appId === appId);
+          const active = children.some((workspace) => workspace.status === 'active');
+          let tone: 'success' | 'warning' | 'neutral' = 'neutral';
+          let state = 'com_ui_slack_workspaces_disconnected';
+          if (active) {
+            tone = configured ? 'success' : 'warning';
+            state = configured
+              ? 'com_ui_slack_workspaces_active'
+              : 'com_ui_slack_workspaces_unavailable';
+          }
+          const name = appName(appId) || appId;
+          return (
+            <Entry
+              key={appId}
+              name={name}
+              status={{ tone, label: localize(state as TranslationKeys) }}
+              label={localize('com_ui_slack_manage_named', { 0: name })}
+              onManage={(event) => {
+                rowRef.current = event.currentTarget;
+                setManaging(appId);
+              }}
             />
-          ) : null;
-        const visibleChildren =
-          query && !matchesApp(appId)
-            ? children.filter((workspace) => workspace.teamName.toLocaleLowerCase().includes(query))
-            : children;
-        const open = Boolean(query) || expanded[appId] === true;
-        return (
-          <div key={appId} className="border-border-light rounded-lg border">
-            <Collapsible
-              open={open}
-              onOpenChange={(value) => setExpanded((current) => ({ ...current, [appId]: value }))}
-            >
-              <div className="relative flex items-center gap-2 rounded-lg p-3">
-                <CollapsibleTrigger asChild>
-                  <Button
-                    variant={null}
-                    className="absolute inset-0 h-full w-full"
-                    aria-labelledby={`${id}-${appId}-label`}
-                  />
-                </CollapsibleTrigger>
-                <div className="pointer-events-none relative flex min-w-0 flex-1 items-center gap-2 text-sm">
-                  <ChevronRight
-                    className={open ? 'size-4 shrink-0 rotate-90' : 'size-4 shrink-0'}
-                    aria-hidden="true"
-                  />
-                  <span
-                    id={`${id}-${appId}-label`}
-                    className="flex min-w-0 flex-1 flex-col items-start"
-                  >
-                    <span className="max-w-full truncate font-medium">
-                      {name || localize('com_ui_slack_app')}
-                    </span>
-                    <span className="text-text-secondary max-w-full truncate font-mono text-xs">
-                      {appId}
-                    </span>
-                  </span>
-                </div>
-                {canManage && configured && app && page?.canManage && (
-                  <div className="relative z-10 flex shrink-0 items-center gap-2">
-                    <TooltipAnchor
-                      description={localize('com_ui_slack_apps_update')}
-                      render={
-                        <IconButton
-                          label={localize('com_ui_slack_apps_edit_named', { 0: appLabel })}
-                          variant="ghost"
-                          size="sm"
-                          shape="control"
-                          disabled={disabled}
-                          onClick={(event) => {
-                            actionRef.current = event.currentTarget;
-                            edit(app);
-                          }}
-                        >
-                          <Pencil className="size-4" aria-hidden="true" />
-                        </IconButton>
-                      }
-                    />
-                    <TooltipAnchor
-                      description={localize('com_ui_slack_apps_remove')}
-                      render={
-                        <IconButton
-                          label={localize('com_ui_slack_apps_remove_named', { 0: appLabel })}
-                          variant="ghost"
-                          size="sm"
-                          shape="control"
-                          disabled={disabled}
-                          onClick={(event) => {
-                            actionRef.current = event.currentTarget;
-                            remove.reset();
-                            setConfirm(app);
-                          }}
-                        >
-                          <Trash2 className="size-4" aria-hidden="true" />
-                        </IconButton>
-                      }
-                    />
-                  </div>
-                )}
-              </div>
-              <CollapsibleContent>
-                <div className="border-border-light space-y-3 border-t p-3">
-                  {visibleChildren.map((workspace) => renderWorkspace?.(workspace, settings))}
-                  {(canInstall || ((!children.length || !renderWorkspace) && settings)) && (
-                    <div className="flex flex-wrap items-center gap-2">
-                      {canInstall && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          disabled={disabled || Boolean(form)}
-                          onClick={() => onInstall(appId)}
-                        >
-                          <Plus className="size-4" aria-hidden="true" />
-                          {localize('com_ui_slack_workspaces_connect')}
-                        </Button>
-                      )}
-                      {(!children.length || !renderWorkspace) && settings}
-                    </div>
-                  )}
-                </div>
-              </CollapsibleContent>
-            </Collapsible>
-          </div>
-        );
-      })}
+          );
+        })}
+      </ul>
       {(apps.hasNextPage || hasMoreWorkspaces) && (
         <p className="text-text-secondary text-xs">{localize('com_ui_slack_search_loaded')}</p>
       )}
-      {apps.hasNextPage && (
-        <Button
-          variant="outline"
-          disabled={apps.isFetchingNextPage}
-          onClick={() => void apps.fetchNextPage()}
-        >
-          {localize('com_ui_slack_workspaces_more')}
-        </Button>
-      )}
+      <ScrollSentinel
+        hasMore={apps.hasNextPage === true}
+        loading={apps.isFetchingNextPage}
+        disabled={apps.isError}
+        onReach={() => void apps.fetchNextPage({ cancelRefetch: false })}
+      />
       <OGDialog
         open={confirm !== null && canManage && configured}
         triggerRef={actionRef}

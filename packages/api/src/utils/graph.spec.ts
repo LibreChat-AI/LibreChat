@@ -239,6 +239,27 @@ describe('Graph Token Utilities', () => {
       expect(result).toBe('Primary: resolved-graph-token, Secondary: resolved-graph-token');
     });
 
+    it.each(['sk-abc$$def', 'A$&B', 'x$`y', "x$'y", '$1'])(
+      'should keep literal dollar sequences in the graph token %j',
+      async (accessToken) => {
+        mockExtractOpenIDTokenInfo.mockReturnValue({ accessToken: 'access-token' });
+        mockIsOpenIDTokenValid.mockReturnValue(true);
+        const resolver: GraphTokenResolver = jest.fn().mockResolvedValue({
+          access_token: accessToken,
+          token_type: 'Bearer',
+          expires_in: 3600,
+          scope: 'https://graph.microsoft.com/.default',
+        });
+
+        const result = await resolveGraphTokenPlaceholder(
+          'prefix-{{LIBRECHAT_GRAPH_ACCESS_TOKEN}}-{{LIBRECHAT_GRAPH_ACCESS_TOKEN}}-suffix',
+          { user: mockUser as Partial<IUser> as IUser, graphTokenResolver: resolver },
+        );
+
+        expect(result).toBe(`prefix-${accessToken}-${accessToken}-suffix`);
+      },
+    );
+
     it('should return original value when graph token exchange fails', async () => {
       mockExtractOpenIDTokenInfo.mockReturnValue({ accessToken: 'access-token' });
       mockIsOpenIDTokenValid.mockReturnValue(true);

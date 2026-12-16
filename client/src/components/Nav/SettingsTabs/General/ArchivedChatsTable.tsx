@@ -1,4 +1,5 @@
 import { useState, useCallback, useMemo } from 'react';
+import { useSetAtom } from 'jotai';
 import { Trans } from 'react-i18next';
 import { useRecoilValue } from 'recoil';
 import { Link } from 'react-router-dom';
@@ -23,9 +24,10 @@ import {
   useDeleteConversationMutation,
   useArchiveConvoMutation,
 } from '~/data-provider';
+import { formatDate, logger, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from '~/utils';
 import ConversationEndpointIcon from '~/components/Conversations/ConversationEndpointIcon';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { NotificationSeverity } from '~/common';
-import { formatDate, logger } from '~/utils';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -49,6 +51,7 @@ type ArchivedConversationRow = TConversation & Record<string, unknown>;
 
 export default function ArchivedChatsTable() {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
   const { showToast } = useToastContext();
   const searchState = useRecoilValue(store.search);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
@@ -166,17 +169,20 @@ export default function ArchivedChatsTable() {
         header: localize('com_nav_archive_name'),
         cell: ({ row }) => {
           const { conversationId, title } = row.original;
+          const displayTitle = title?.trim() || localize('com_ui_untitled');
           const link = (
             <Link
               to={`/c/${conversationId ?? ''}`}
               target="_blank"
               rel="noopener noreferrer"
-              className="group text-text-primary focus-visible:ring-text-primary flex min-w-0 items-center gap-1.5 truncate rounded-sm font-medium underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
+              className="group text-text-primary focus-visible:ring-text-primary flex min-w-0 items-center gap-1.5 rounded-sm font-medium underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-hidden"
               aria-label={localize('com_ui_open_archived_chat_new_tab_title', {
-                title: title ?? localize('com_ui_untitled'),
+                title: displayTitle,
               })}
             >
-              <span className="truncate">{title}</span>
+              <span dir="auto" className="truncate">
+                {displayTitle}
+              </span>
               <ExternalLink
                 className="text-text-tertiary group-hover:text-text-secondary size-3.5 shrink-0 transition-colors"
                 aria-hidden="true"
@@ -192,7 +198,12 @@ export default function ArchivedChatsTable() {
                   context="menu-item"
                 />
               </span>
-              {title ? <TooltipAnchor description={title} render={link} /> : link}
+              <TooltipAnchor
+                description={displayTitle}
+                showOnHover={showTooltipOnOverflow}
+                onFocusVisible={suppressUnclippedFocusTooltip}
+                render={link}
+              />
             </div>
           );
         },
@@ -212,7 +223,7 @@ export default function ArchivedChatsTable() {
       },
       {
         id: 'actions',
-        header: localize('com_assistants_actions'),
+        header: localize('com_ui_tools_kind_actions'),
         enableSorting: false,
         cell: ({ row }) => {
           const conversation = row.original;
@@ -233,7 +244,11 @@ export default function ArchivedChatsTable() {
                     aria-label={localize('com_ui_unarchive_conversation')}
                     disabled={isUnarchiving}
                   >
-                    {isUnarchiving ? <Spinner /> : <ArchiveRestore className="size-4" />}
+                    {isUnarchiving ? (
+                      <Spinner aria-hidden="true" />
+                    ) : (
+                      <ArchiveRestore className="size-4" aria-hidden="true" />
+                    )}
                   </Button>
                 }
               />
@@ -249,7 +264,7 @@ export default function ArchivedChatsTable() {
                     }}
                     aria-label={localize('com_ui_delete_conversation_tooltip')}
                   >
-                    <TrashIcon className="size-4" />
+                    <TrashIcon className="size-4" aria-hidden="true" />
                   </Button>
                 }
               />
@@ -295,8 +310,8 @@ export default function ArchivedChatsTable() {
             <OGDialogTitle>
               <Trans
                 i18nKey="com_ui_delete_confirm_strong"
-                values={{ title: deleteConversation?.title }}
-                components={{ strong: <strong /> }}
+                values={{ title: deleteConversation?.title?.trim() || localize('com_ui_untitled') }}
+                components={{ strong: <strong className="wrap-anywhere" /> }}
               />
             </OGDialogTitle>
           </OGDialogHeader>
@@ -310,14 +325,30 @@ export default function ArchivedChatsTable() {
             </Button>
             <Button
               variant="destructive"
-              onClick={() =>
-                deleteMutation.mutate({
-                  conversationId: deleteConversation?.conversationId ?? '',
-                })
-              }
+              onClick={() => {
+                const conversationId = deleteConversation?.conversationId;
+                if (!conversationId) return;
+                if (run(() => deleteMutation.mutate({ conversationId }), conversationId)) {
+                  setIsDeleteOpen(false);
+                }
+              }}
               disabled={deleteMutation.isLoading}
+              aria-busy={deleteMutation.isLoading || undefined}
             >
-              {deleteMutation.isLoading ? <Spinner /> : localize('com_ui_delete')}
+              <span className="inline-grid place-items-center">
+                <span
+                  className={
+                    deleteMutation.isLoading
+                      ? 'col-start-1 row-start-1 opacity-0'
+                      : 'col-start-1 row-start-1'
+                  }
+                >
+                  {localize('com_ui_delete')}
+                </span>
+                {deleteMutation.isLoading && (
+                  <Spinner className="col-start-1 row-start-1 size-4" aria-hidden="true" />
+                )}
+              </span>
             </Button>
           </div>
         </OGDialogContent>

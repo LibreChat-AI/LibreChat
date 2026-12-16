@@ -2,13 +2,14 @@ import { useState, useRef, useMemo, useEffect, useContext, useCallback } from 'r
 import { cn, useLocalize } from '@librechat/client';
 import { Tools, Constants, ContentTypes } from 'librechat-data-provider';
 import { ListChecks, MessageCircleQuestion, TriangleAlert, Users } from 'lucide-react';
-import type { TAttachment, TMessageContentParts } from 'librechat-data-provider';
+import type { TAttachment, StoredContentPart } from 'librechat-data-provider';
 import type { CSSProperties } from 'react';
 import type { ToolMeta } from '../../core/parts/outcome';
 import type { PartWithIndex } from '../../core/content';
 import {
   LoneGroupContext,
   SoleToolContext,
+  DisclosureReportContext,
   GeneratedToolLabelContext,
 } from '../../react/parts/disclosure';
 import { useFoldPath, FoldRail, useRailHover, revealFoldHeader, FoldHeaderContext } from './rail';
@@ -43,7 +44,7 @@ export interface ToolCallGroupProps {
   /** Prose after this batch ends its streaming expansion window. */
   followedByAnswer?: boolean;
   renderPart: (
-    part: TMessageContentParts,
+    part: StoredContentPart,
     idx: number,
     isLastPart: boolean,
     onToolExpand?: () => void,
@@ -390,6 +391,10 @@ export default function ToolCallGroup({
     }
   }, [autoCollapse, userOverride]);
 
+  const report = useContext(DisclosureReportContext);
+  /** Read when told, so the rows inside keep the same `onToolExpand` while the group opens. */
+  const held = useRef({ parts, isExpanded });
+  held.current = { parts, isExpanded };
   const handleToggle = useCallback(() => {
     const nextExpanded = !isExpanded;
     setUserOverride(true);
@@ -398,7 +403,12 @@ export default function ToolCallGroup({
     }
     setIsExpanded(nextExpanded);
     onExpansionChange?.({ isExpanded: nextExpanded, userOverride: true });
-  }, [isExpanded, onExpansionChange]);
+    report?.({
+      kind: 'group',
+      open: nextExpanded,
+      parts: held.current.parts.map(({ part }) => part),
+    });
+  }, [isExpanded, onExpansionChange, report]);
 
   /** The rail stays drawn while the panel animates shut, so a second click on
    *  it must not reopen what the first one closed. */
@@ -415,7 +425,10 @@ export default function ToolCallGroup({
     setShouldRenderBody(true);
     setIsExpanded(true);
     onExpansionChange?.({ isExpanded: true, userOverride: true });
-  }, [onExpansionChange]);
+    if (!held.current.isExpanded) {
+      report?.({ kind: 'group', open: true, parts: held.current.parts.map(({ part }) => part) });
+    }
+  }, [onExpansionChange, report]);
 
   /** The group relays a request for its failures: from the pill beside its
    *  own header when it stands alone, or from a phase above. Either way it
@@ -474,10 +487,16 @@ export default function ToolCallGroup({
    *  tool calls fall back to the user-facing concept of "actions". */
   const resolveGroupLabel = (): string => {
     if (isGroupLive && activitySummary.preparingCount > 0 && activitySummary.executingCount === 0) {
+      /** A batch of subagents being written reads as the agents it is about to start. */
+      if (allSubagents) {
+        return count === 1
+          ? localize('com_ui_starting_one_subagent')
+          : localize('com_ui_starting_n_subagents', { 0: String(count) });
+      }
       if (count === 1) {
         return singleToolLabel
           ? localize('com_ui_tool_preparing', { 0: singleToolLabel })
-          : localize('com_assistants_preparing_action');
+          : localize('com_ui_preparing_action');
       }
       return localize(
         activitySummary.preparingCount === 1
@@ -546,10 +565,10 @@ export default function ToolCallGroup({
           return localize('com_ui_cancelled');
         }
         if (!groupDone) {
-          return localize('com_assistants_running_var', { 0: singleToolLabel });
+          return localize('com_ui_running_var', { 0: singleToolLabel });
         }
         return only?.hasOutput
-          ? localize('com_assistants_completed_function', { 0: singleToolLabel })
+          ? localize('com_ui_completed_function', { 0: singleToolLabel })
           : singleToolLabel;
       }
       return singleToolLabel || localize('com_ui_used_one_tool');

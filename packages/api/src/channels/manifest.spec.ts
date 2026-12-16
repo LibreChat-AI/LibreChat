@@ -30,6 +30,20 @@ it('produces valid Slack display and bot names for long, Unicode and punctuated 
   }
 });
 
+it('keeps internal underscores and trims trailing underscores before limiting the bot name', () => {
+  const underscores = '_'.repeat(50_000);
+  const internal = buildSlackChannelManifest({ ...binding, name: 'x' + underscores + 'z' });
+  expect(internal.features.bot_user.display_name).toBe('x' + '_'.repeat(79));
+  const trailing = buildSlackChannelManifest({ ...binding, name: 'x' + underscores });
+  expect(trailing.features.bot_user.display_name).toBe('x');
+});
+
+it('truncates the visible title at code point boundaries', () => {
+  const manifest = buildSlackChannelManifest({ ...binding, name: '🐙'.repeat(301) });
+  expect(manifest.display_information.name).toBe('🐙'.repeat(35));
+  expect(manifest.features.agent_view?.agent_description).toBe('🐙'.repeat(300));
+});
+
 it('declares only bot capabilities used by channels, without public ingress in Socket Mode', () => {
   const manifest = buildSlackChannelManifest(binding);
   expect(manifest.settings.socket_mode_enabled).toBe(true);

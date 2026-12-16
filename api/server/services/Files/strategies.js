@@ -28,6 +28,7 @@ const {
   deleteFirebaseFile,
   saveBufferToFirebase,
   uploadFileToFirebase,
+  deleteFirebaseObject,
   uploadImageToFirebase,
   processFirebaseAvatar,
   getFirebaseFileStream,
@@ -72,7 +73,7 @@ const {
   prepareAzureImageURL,
   processAzureAvatar,
 } = require('./Azure');
-const { uploadOpenAIFile, deleteOpenAIFile, getOpenAIFileStream } = require('./OpenAI');
+const { deleteOpenAIFile } = require('./OpenAI');
 const { deleteCodeEnvFile, getCodeOutputDownloadStream, uploadCodeEnvFile } = require('./Code');
 const { uploadVectors, deleteVectors } = require('./VectorDB');
 
@@ -90,6 +91,7 @@ const firebaseStrategy = () => ({
   processAvatar: processFirebaseAvatar,
   handleImageUpload: uploadImageToFirebase,
   getDownloadStream: getFirebaseFileStream,
+  deleteByPath: deleteFirebaseObject,
 });
 
 /**
@@ -202,8 +204,8 @@ const openAIStrategy = () => ({
   /** @type {typeof prepareImagesLocal | null} */
   prepareImagePayload: null,
   deleteFile: deleteOpenAIFile,
-  handleFileUpload: uploadOpenAIFile,
-  getDownloadStream: getOpenAIFileStream,
+  handleFileUpload: null,
+  getDownloadStream: null,
 });
 
 /**

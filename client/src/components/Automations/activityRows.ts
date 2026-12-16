@@ -1,0 +1,221 @@
+import { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
+import type {
+  AgentEventType,
+  ConnectionProvider,
+  EventActivity,
+  ScheduleRunStatus,
+  TSchedule,
+  TScheduleRunEntry,
+} from 'librechat-data-provider';
+import type { LocalizeFunction } from '~/common';
+import {
+  CHAT_RUNS,
+  activityRunLabels,
+  eventLabels,
+  outcomeLabels,
+  reasonLabels,
+  replyLabel,
+  skipLabels,
+} from '~/components/SidePanel/Agents/Events/labels';
+
+export type ActivityResultFilter = 'all' | 'success' | 'failed' | 'skipped';
+export type ActivityTone = 'success' | 'error' | 'warning' | 'neutral';
+
+export type ActivityRow = {
+  id: string;
+  automationKey?: string;
+  rawId?: string;
+  fixedPauseRunId?: string;
+  kind: 'schedule' | 'event';
+  provider?: ConnectionProvider;
+  name: string;
+  detail: string;
+  url?: string;
+  linkLabel?: string;
+  extraNote?: string;
+  statusLabel: string;
+  tone: ActivityTone;
+  bucket: Exclude<ActivityResultFilter, 'all'> | 'other';
+  at: string;
+  conversationId?: string;
+} & Record<string, unknown>;
+
+export function providerFromEventType(type: string): ConnectionProvider | undefined {
+  const prefix = type.split('.')[0];
+  if (prefix === 'github' || prefix === 'linear' || prefix === 'webhook') {
+    return prefix;
+  }
+  return undefined;
+}
+
+function classifyRunStatus(status: ScheduleRunStatus): {
+  tone: ActivityTone;
+  bucket: ActivityRow['bucket'];
+} {
+  if (status === 'success') {
+    return { tone: 'success', bucket: 'success' };
+  }
+  if (status === 'error' || status === 'interrupted' || status === 'refused') {
+    return { tone: 'error', bucket: 'failed' };
+  }
+  if (status === 'skipped_overlap' || status === 'skipped_balance' || status === 'skipped_cap') {
+    return { tone: 'warning', bucket: 'skipped' };
+  }
+  return { tone: 'neutral', bucket: 'other' };
+}
+
+function classifyEvent(
+  entry: EventActivity,
+  localize: LocalizeFunction,
+): {
+  statusLabel: string;
+  tone: ActivityTone;
+  bucket: ActivityRow['bucket'];
+} {
+  if (entry.run != null) {
+    const { tone, bucket } = classifyRunStatus(entry.run.status);
+    return {
+      statusLabel: localize(activityRunLabels[entry.run.status]),
+      tone,
+      bucket,
+    };
+  }
+  const statusLabel = localize(
+    entry.reason === 'manual_unconfirmed'
+      ? 'com_ui_events_manual_start_unconfirmed'
+      : outcomeLabels[entry.outcome],
+  );
+  if (entry.outcome === 'failed') {
+    return { statusLabel, tone: 'error', bucket: 'failed' };
+  }
+  if (entry.outcome === 'skipped' || entry.outcome === 'duplicate') {
+    return { statusLabel, tone: 'warning', bucket: 'skipped' };
+  }
+  return { statusLabel, tone: 'neutral', bucket: 'other' };
+}
+
+function eventReason(entry: EventActivity, localize: LocalizeFunction): string | undefined {
+  if (entry.reason === 'manual_unconfirmed') return undefined;
+  if (entry.reason === 'condition' && entry.rule != null) {
+    return localize('com_ui_events_activity_rule', { 0: entry.rule + 1 });
+  }
+  if (entry.reason != null) {
+    const known = skipLabels[entry.reason];
+    return known != null
+      ? localize(known)
+      : localize('com_ui_events_activity_reason_unknown', { 0: entry.reason });
+  }
+  if (entry.run?.reason != null && entry.run.reason in reasonLabels) {
+    return localize(reasonLabels[entry.run.reason as keyof typeof reasonLabels]);
+  }
+  return undefined;
+}
+
+export function buildActivityRows({
+  scheduleRuns,
+  schedulesById,
+  eventEntries,
+  nameOf,
+  localize,
+}: {
+  scheduleRuns: readonly TScheduleRunEntry[];
+  schedulesById: ReadonlyMap<string, TSchedule>;
+  eventEntries: readonly EventActivity[];
+  nameOf: (agentId: string) => string | undefined;
+  localize: LocalizeFunction;
+}): ActivityRow[] {
+  const gone = localize('com_ui_automations_schedule_deleted');
+  const rows: ActivityRow[] = [];
+
+  for (const run of scheduleRuns) {
+    const at = run.firedAt ?? run.scheduledFor;
+    if (!at) {
+      continue;
+    }
+    const schedule = schedulesById.get(run.scheduleId);
+    const agent = schedule != null ? (nameOf(schedule.agent_id) ?? schedule.agent_id) : undefined;
+    const { tone, bucket } = classifyRunStatus(run.status);
+    rows.push({
+      id: `schedule:${run.id}`,
+      automationKey: `schedule:${run.scheduleId}`,
+      rawId: run.scheduleId,
+      ...(schedule?.target === 'fixed' &&
+        (run.status === 'requires_action' || run.status === 'started') && {
+          fixedPauseRunId: run.id,
+        }),
+      kind: 'schedule',
+      name: schedule?.name ?? gone,
+      detail: [localize('com_ui_automations_trigger_schedule'), agent].filter(Boolean).join(' · '),
+      statusLabel: localize(activityRunLabels[run.status]),
+      tone,
+      bucket,
+      at,
+      conversationId:
+        run.conversationId != null && CHAT_RUNS.has(run.status) ? run.conversationId : undefined,
+    });
+  }
+
+  for (const entry of eventEntries) {
+    let name = entry.type;
+    if (entry.type === MANUAL_SUBSCRIPTION_EVENT) {
+      name = localize('com_ui_events_manual_activity');
+    } else if (entry.type in eventLabels) {
+      name = localize(eventLabels[entry.type as AgentEventType]);
+    }
+    const agent = entry.agentId != null ? (nameOf(entry.agentId) ?? entry.agentId) : undefined;
+    const actor =
+      entry.actor != null ? localize('com_ui_events_activity_by', { 0: entry.actor }) : undefined;
+    const { statusLabel, tone, bucket } = classifyEvent(entry, localize);
+    const notes: string[] = [];
+    const reason = eventReason(entry, localize);
+    if (reason != null) {
+      notes.push(reason);
+    }
+    if (entry.run?.reply != null) {
+      notes.push(localize(replyLabel(entry.run.reply)));
+    }
+    rows.push({
+      id: `event:${entry.id}`,
+      automationKey: entry.subscription != null ? `event:${entry.subscription}` : undefined,
+      rawId: entry.subscription,
+      kind: 'event',
+      provider: providerFromEventType(entry.type),
+      name,
+      detail: [agent, entry.url == null ? entry.label : undefined, actor]
+        .filter(Boolean)
+        .join(' · '),
+      url: entry.url,
+      linkLabel: entry.url != null ? entry.label : undefined,
+      extraNote: notes.length > 0 ? notes.join(' · ') : undefined,
+      statusLabel,
+      tone,
+      bucket,
+      at: entry.receivedAt,
+      conversationId:
+        entry.run?.conversationId != null && CHAT_RUNS.has(entry.run.status)
+          ? entry.run.conversationId
+          : undefined,
+    });
+  }
+
+  return rows.sort((a, b) => b.at.localeCompare(a.at));
+}
+
+export function filterActivityRows(
+  rows: readonly ActivityRow[],
+  result: ActivityResultFilter,
+  automation: string,
+): ActivityRow[] {
+  return rows.filter((row) => {
+    if (result !== 'all' && row.bucket !== result) {
+      return false;
+    }
+    if (automation !== 'all' && automation !== '') {
+      if (row.automationKey === automation || row.rawId === automation) {
+        return true;
+      }
+      return false;
+    }
+    return true;
+  });
+}

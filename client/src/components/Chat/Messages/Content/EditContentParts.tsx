@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { NAV_CLEARANCE } from '@librechat/chat/components';
 import { Alert, Button, TextareaAutosize } from '@librechat/client';
 import { useUpdateMessageContentMutation } from 'librechat-data-provider/react-query';
 import { findRerunParent, getPartText, isEditablePart, withPartText } from '@librechat/chat';
@@ -7,8 +8,9 @@ import {
   findMessageById,
   stripReasoningLabelMetadata,
 } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { StoredContentPart, TMessageContentParts } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
+import { usePlaygroundMessageEdit } from '~/components/Chat/Playground/state';
 import { useMessagePartsHost } from '~/Providers/MessagePartsHostContext';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { useLocalize } from '~/hooks';
@@ -24,14 +26,14 @@ type EditablePart = {
 };
 
 type EditContentPartsProps = {
-  content: Array<TMessageContentParts | undefined>;
+  content: Array<StoredContentPart | undefined>;
   contentIndexOffset?: number;
   messageId: string;
   isSubmitting: boolean;
   enterEdit: (cancel?: boolean) => void | null | undefined;
   siblingIdx: number | null;
   setSiblingIdx: (value: number) => void;
-  renderReadOnlyPart: (part: TMessageContentParts, index: number, isLastPart: boolean) => ReactNode;
+  renderReadOnlyPart: (part: StoredContentPart, index: number, isLastPart: boolean) => ReactNode;
 };
 
 export default function EditContentParts({
@@ -101,10 +103,17 @@ export default function EditContentParts({
   /** A rerun replays the parent as the turn's user message, so a model turn with no
    *  user turn behind it — chained onto another model turn, or left at the root by an
    *  import — has none. The action is withheld rather than offered and silently
-   *  refused, the footer says why, and Save still applies. */
+   *  refused, and Save still applies. */
+  const playground = usePlaygroundMessageEdit(
+    editedMessage?.conversationId,
+    !!changedParts.length,
+    isSaving,
+    enterEdit,
+  );
   const canRerun =
-    editedMessage?.isCreatedByUser === true ||
-    findRerunParent(getMessages(), editedMessage?.parentMessageId) != null;
+    !playground &&
+    (editedMessage?.isCreatedByUser === true ||
+      findRerunParent(getMessages(), editedMessage?.parentMessageId) != null);
   /** Only meaningful while a rerun is on offer: it explains why this one is held
    *  back until the edits are saved. A save-only editor reports unsaved changes
    *  instead of an unavailable action's precondition. */
@@ -347,9 +356,7 @@ export default function EditContentParts({
   );
 
   /** Every state shares the footer's one status slot so none can add a row and
-   *  shift the message below it, which orders them by how actionable they are:
-   *  a blocked or pending save first, then why the footer offers no rerun — the
-   *  question a Save-only editor otherwise leaves unanswered. */
+   *  shift the message below it, ordered by how actionable the state is. */
   const getStatusMessage = () => {
     if (hasBlankEdit) {
       return localize('com_ui_message_part_empty');
@@ -359,9 +366,6 @@ export default function EditContentParts({
     }
     if (changedParts.length > 0) {
       return localize('com_ui_unsaved_changes');
-    }
-    if (!canRerun) {
-      return localize('com_ui_rerun_needs_user_turn');
     }
     return '';
   };
@@ -395,7 +399,10 @@ export default function EditContentParts({
             <label
               key={`editor-${messageId}-${absoluteIndex}`}
               dir={chatDirection === 'auto' ? undefined : chatDirection}
-              className="text-text-secondary flex min-w-0 flex-col gap-1.5 text-xs font-medium"
+              className={cn(
+                'text-text-secondary flex min-w-0 flex-col gap-1.5 text-xs font-medium',
+                NAV_CLEARANCE.pad,
+              )}
             >
               {label}
               <TextareaAutosize
@@ -433,7 +440,9 @@ export default function EditContentParts({
       {/* The actions wrap rather than hold one unbreakable row: on a 320px assistant
           turn the identity column and page padding leave less width than the three
           English labels need, and a translated label needs more still. */}
-      <footer className="flex flex-wrap items-center justify-between gap-2">
+      <footer
+        className={cn('flex flex-wrap items-center justify-between gap-2', NAV_CLEARANCE.pad)}
+      >
         <span
           className="text-text-secondary line-clamp-2 min-w-0 flex-1 text-xs"
           aria-live="polite"

@@ -1,11 +1,12 @@
 import { useForm } from 'react-hook-form';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Input,
   Label,
   Button,
   OGDialog,
   OGDialogContent,
+  OGDialogTitle,
   TextareaAutosize,
   useToastContext,
 } from '@librechat/client';
@@ -17,6 +18,8 @@ import {
 } from 'librechat-data-provider';
 import type { TSkill } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import { skillHref } from '~/components/Skills/utils/links';
 import { useCreateSkillMutation } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
@@ -59,6 +62,8 @@ export default function CreateSkillDialog({
 }: CreateSkillDialogProps) {
   const localize = useLocalize();
   const navigate = useNavigate();
+  const { search } = useLocation();
+  const workspace = useWorkspace();
   const { showToast } = useToastContext();
 
   const {
@@ -80,7 +85,7 @@ export default function CreateSkillDialog({
         onCreated(skill);
         return;
       }
-      navigate(`/skills/${skill._id}`);
+      navigate(skillHref(workspace, skill._id, null, search));
     },
     onError: (error: unknown) => {
       const response = (
@@ -164,9 +169,10 @@ export default function CreateSkillDialog({
           onSubmit={handleFormSubmit}
           className="flex max-h-[85vh] min-w-0 flex-col gap-3 overflow-y-auto p-1 sm:gap-4 sm:p-2"
         >
-          <h2 className="text-text-primary text-lg font-bold">
-            {localize('com_ui_skill_write_instructions')}
-          </h2>
+          {/* The dialog's title, so the dialog is announced and found by this name. */}
+          <OGDialogTitle className="text-lg font-bold">
+            {localize('com_ui_skill_create_title')}
+          </OGDialogTitle>
 
           {/* Skill name */}
           <div className="flex flex-col gap-1.5">

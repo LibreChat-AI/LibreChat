@@ -1,12 +1,7 @@
 import { useCallback, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useQueryClient } from '@tanstack/react-query';
-import {
-  QueryKeys,
-  getEndpointField,
-  isAssistantsEndpoint,
-  getDefaultParamsEndpoint,
-} from 'librechat-data-provider';
+import { QueryKeys, getEndpointField, getDefaultParamsEndpoint } from 'librechat-data-provider';
 import type {
   TEndpointsConfig,
   TModelsConfig,
@@ -62,9 +57,6 @@ export default function useAddedResponse(): AddedChatContract {
         newConversation.endpointType = undefined;
       }
 
-      if (!isAssistantsEndpoint(defaultEndpoint)) {
-        newConversation.assistant_id = undefined;
-      }
       const models =
         modelsData?.[defaultEndpoint ?? ''] ??
         queryClient.getQueryData<TModelsConfig>([QueryKeys.models, defaultEndpoint])?.[

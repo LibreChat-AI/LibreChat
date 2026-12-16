@@ -2,6 +2,7 @@ const express = require('express');
 const handlers = require('~/server/services/Channels');
 
 const router = express.Router();
+router.use('/discord', require('./discord'));
 router.use(require('./slack-workspaces'));
 router.use(require('./slack-dispatch'));
 router.use(require('./channels-identity'));

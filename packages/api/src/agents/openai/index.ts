@@ -38,8 +38,11 @@ export * from './types';
 export * from './handlers';
 export {
   createAgentChatCompletion,
+  withChatCompletionOutputAdmission,
+  admitChatCompletionOutputProtection,
   listAgentModels,
   convertMessages,
+  mergeLeadingSystemMessages,
   validateRequest,
   isChatCompletionValidationFailure,
   createErrorResponse,

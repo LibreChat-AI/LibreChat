@@ -28,12 +28,6 @@ const items: AgentItem[] = [
 ];
 
 describe('MarketplaceCatalog', () => {
-  test('renders one card per item', () => {
-    render(<MarketplaceCatalog items={items} selectedIds={new Set()} onToggle={jest.fn()} />);
-    expect(screen.getByText('Code')).toBeInTheDocument();
-    expect(screen.getByText('DALL-E')).toBeInTheDocument();
-  });
-
   test('clicking a card calls onToggle with the item', () => {
     const onToggle = jest.fn();
     render(<MarketplaceCatalog items={items} selectedIds={new Set()} onToggle={onToggle} />);

@@ -68,20 +68,37 @@ export function constructAzureURL({
 
   // Replace INSTANCE_NAME and DEPLOYMENT_NAME placeholders with actual values if available
   if (azureOptions) {
-    finalURL = finalURL.replace('${INSTANCE_NAME}', azureOptions.azureOpenAIApiInstanceName ?? '');
-    finalURL = finalURL.replace(
+    finalURL = finalURL.replaceAll(
+      '${INSTANCE_NAME}',
+      () => azureOptions.azureOpenAIApiInstanceName ?? '',
+    );
+    finalURL = finalURL.replaceAll(
       '${DEPLOYMENT_NAME}',
-      azureOptions.azureOpenAIApiDeploymentName ?? '',
+      () => azureOptions.azureOpenAIApiDeploymentName ?? '',
     );
   }
 
   return finalURL;
 }
 
+const canonicalAzureHost = /\.(?:openai|cognitiveservices|services\.ai)\.azure\.(?:com|us|cn)$/i;
+
 export function isCanonicalAzureURL(baseURL: string): boolean {
   try {
-    return /\.(?:openai|cognitiveservices|services\.ai)\.azure\.(?:com|us|cn)$/i.test(
-      new URL(baseURL).hostname,
+    return canonicalAzureHost.test(new URL(baseURL).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Serverless resource URLs use the OpenAI-compatible transport, not Azure deployments. */
+export function isCanonicalAzureV1URL(baseURL: string): boolean {
+  try {
+    const url = new URL(baseURL);
+    return (
+      url.protocol === 'https:' &&
+      canonicalAzureHost.test(url.hostname) &&
+      (url.pathname === '/openai/v1' || url.pathname === '/openai/v1/')
     );
   } catch {
     return false;

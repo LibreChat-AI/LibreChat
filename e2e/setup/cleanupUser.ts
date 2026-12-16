@@ -2,18 +2,21 @@ import path from 'path';
 import { applyRuntimeEnv } from './runtimeEnv';
 
 type TUser = { email: string; password: string };
-type DatabaseConnection = { connection: { close: () => Promise<void> } };
+type DatabaseConnection = { close: () => Promise<void> };
 
 /**
  * Registers the backend's `~` alias in this process. Playwright's require hook only
  * maps it when `api/jsconfig.json` is the nearest path-config to the requiring file,
  * so a stray `api/tsconfig.json` would otherwise break every backend require here.
+ * `addAlias` leaves `api/package.json` alone: registering from it again in the same process
+ * joins its already-absolute target onto the base on Windows.
  */
 function registerBackendAlias() {
   /* eslint-disable-next-line @typescript-eslint/no-require-imports */
-  require('module-alias')({
-    base: path.dirname(require.resolve('@librechat/backend/package.json')),
-  });
+  require('module-alias').addAlias(
+    '~',
+    path.dirname(require.resolve('@librechat/backend/package.json')),
+  );
 }
 
 export default async function cleanupUser(user: TUser) {
@@ -90,7 +93,7 @@ export default async function cleanupUser(user: TUser) {
     console.error('Error:', error);
   } finally {
     try {
-      await db?.connection.close();
+      await db?.close();
     } catch (error) {
       console.error('Error closing database connection:', error);
     }

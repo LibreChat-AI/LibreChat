@@ -1,7 +1,16 @@
 import axios from 'axios';
 import Anthropic from '@anthropic-ai/sdk';
 import { logger } from '@librechat/data-schemas';
-import { Time, EModelEndpoint, defaultModels, AuthType } from 'librechat-data-provider';
+import {
+  Time,
+  EModelEndpoint,
+  defaultModels,
+  AuthType,
+  FileSources,
+  MAX_MODEL_FETCH_TIMEOUT_MS,
+  DEFAULT_MODEL_FETCH_TIMEOUT_MS,
+} from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { FetchModelsParams } from './models';
 import type { ServerRequest } from '~/types';
 import {
@@ -11,9 +20,12 @@ import {
   getGoogleModels,
   getBedrockModels,
   getAnthropicModels,
+  resolveModelFetchTimeout,
 } from './models';
+import { createSavedSpecTargetResolver } from '~/conversations/target';
 import { createLoadConfigModels } from './config/models';
 import { SCOPED_TOKEN_CONFIG_KEY_PREFIX } from './keys';
+import { createModelsService } from './config/service';
 
 jest.mock('axios');
 
@@ -82,6 +94,231 @@ beforeEach(() => {
   mockTokenConfigSet.mockReset().mockResolvedValue(true);
   mockValidateEndpointURL.mockReset().mockResolvedValue(undefined);
   mockCreateSSRFSafeAgents.mockClear();
+});
+
+describe('catalog discovery for saved target recovery', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each(['recovery-proxy', 'openAI', 'anthropic'])(
+    'keeps discovery failure distinct from confirmed absence for %s',
+    async (endpoint) => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        OPENAI_API_KEY: 'test-key',
+        OPENAI_MODELS: undefined,
+        OPENAI_REVERSE_PROXY: undefined,
+        ANTHROPIC_API_KEY: 'test-key',
+        ANTHROPIC_MODELS: undefined,
+        ANTHROPIC_REVERSE_PROXY: undefined,
+      });
+      const config: AppConfig = {
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: {
+          custom: [
+            {
+              name: 'recovery-proxy',
+              apiKey: 'test-key',
+              baseURL: 'https://proxy.example.test/v1',
+              models: { fetch: true, default: ['gpt-fallback'] },
+            },
+          ],
+        },
+        modelSpecs: {
+          list: [{ name: 'saved-spec', preset: { endpoint, model: 'gpt-fallback' } }],
+        },
+      };
+      const getAppConfig = async () => config;
+      const modelService = createModelsService({
+        getAppConfig,
+        loadDefaultModels: async () => ({}),
+        loadConfigModels: createLoadConfigModels({ getAppConfig, getUserKeyValues: jest.fn() }),
+        defaultEndpointsConfig: {},
+        loadAsyncEndpoints: async () => ({}),
+      });
+      const resolve = createSavedSpecTargetResolver({
+        getAppConfig,
+        getEndpointsConfig: async () => ({ [endpoint]: { order: 0 } }),
+        getEndpointModelsConfig: modelService.getEndpointModelsConfig,
+      });
+      const stored = { endpoint: 'retired-endpoint', spec: 'saved-spec', model: 'gpt-saved' };
+      const req = { config, user: { id: 'owner' } } as ServerRequest;
+      const outage = new Error('Provider timed out');
+
+      mockedAxios.get.mockRejectedValueOnce(outage);
+      const picker = await modelService.getEndpointModelsConfig(req, endpoint);
+      expect(picker[endpoint]?.length).toBeGreaterThan(0);
+
+      mockedAxios.get.mockRejectedValueOnce(outage);
+      await expect(resolve(req, stored)).rejects.toBe(outage);
+
+      mockedAxios.get.mockResolvedValueOnce({ data: { data: [] } });
+      await expect(resolve(req, stored)).resolves.toMatchObject({
+        endpoint,
+        model: 'gpt-fallback',
+      });
+      await expect(
+        modelService.getEndpointModelsConfig(req, endpoint, { strictDiscovery: true }),
+      ).resolves.toEqual({ [endpoint]: [] });
+    },
+  );
+});
+
+describe('built-in saved-spec catalogs', () => {
+  it.each([
+    ['openAI', 'OPENAI', 'gpt-saved'],
+    ['anthropic', 'ANTHROPIC', 'claude-saved'],
+  ])(
+    'reuses the active owner credential for strict %s discovery',
+    async (endpoint, prefix, saved) => {
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        [`${prefix}_API_KEY`]: AuthType.USER_PROVIDED,
+        [`${prefix}_MODELS`]: undefined,
+        [`${prefix}_REVERSE_PROXY`]: 'https://model-fixture.example.test/v1',
+      });
+      const owner = { id: 'owner', tenantId: 'tenant-1' };
+      const config: AppConfig = {
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: {},
+        modelSpecs: {
+          list: [{ name: 'saved-spec', preset: { endpoint, model: 'default-model' } }],
+        },
+      };
+      const getAppConfig = async () => config;
+      const getUserKey = jest.fn().mockResolvedValue('fixture-key');
+      const getUserKeyValues = jest.fn().mockResolvedValue({ apiKey: 'fixture-key' });
+      const modelService = createModelsService({
+        getAppConfig,
+        loadDefaultModels: async () => ({}),
+        loadConfigModels: async () => ({}),
+        defaultEndpointsConfig: {},
+        loadAsyncEndpoints: async () => ({}),
+        credentials: { getUserKey, getUserKeyValues },
+      });
+      const resolve = createSavedSpecTargetResolver({
+        getAppConfig,
+        getEndpointsConfig: async () => ({ [endpoint]: { order: 0 } }),
+        getEndpointModelsConfig: modelService.getEndpointModelsConfig,
+      });
+      const req = () => ({ config, user: owner }) as ServerRequest;
+      const stored = { endpoint: 'retired-endpoint', spec: 'saved-spec', model: saved };
+      const readKey = endpoint === 'openAI' ? getUserKeyValues : getUserKey;
+      const otherReader = endpoint === 'openAI' ? getUserKey : getUserKeyValues;
+      mockedAxios.get.mockClear().mockResolvedValueOnce({ data: { data: [{ id: saved }] } });
+
+      await modelService.getEndpointModelsConfig(req(), endpoint);
+      expect(readKey).not.toHaveBeenCalled();
+      expect(mockedAxios.get).not.toHaveBeenCalled();
+
+      await expect(resolve(req(), stored)).resolves.toMatchObject({ endpoint, model: saved });
+      expect(readKey).toHaveBeenCalledWith({ userId: owner.id, name: endpoint, activeOnly: true });
+      expect(otherReader).not.toHaveBeenCalled();
+      expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+      expect(mockedAxios.get).toHaveBeenCalledWith(
+        'https://model-fixture.example.test/v1/models',
+        expect.objectContaining({
+          headers: expect.objectContaining(
+            endpoint === 'openAI'
+              ? { Authorization: 'Bearer fixture-key' }
+              : { 'x-api-key': 'fixture-key' },
+          ),
+        }),
+      );
+      expect(mockTokenConfigSet).not.toHaveBeenCalled();
+      expect(mockCacheSet).not.toHaveBeenCalled();
+
+      process.env[`${prefix}_MODELS`] = saved;
+      await expect(resolve(req(), stored)).resolves.toMatchObject({ endpoint, model: saved });
+      expect(readKey).toHaveBeenCalledTimes(1);
+      expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+      delete process.env[`${prefix}_MODELS`];
+
+      readKey.mockRejectedValueOnce(new Error('Stored key unavailable'));
+      await expect(resolve(req(), stored)).rejects.toThrow('Stored key unavailable');
+      expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('uses an active owner connection for configured OpenAI proxy discovery', async () => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OPENAI_API_KEY: 'configured-key',
+      OPENAI_REVERSE_PROXY: AuthType.USER_PROVIDED,
+      OPENAI_MODELS: undefined,
+      OPENAI_ORGANIZATION: 'configured-organization',
+    });
+    const endpoint = EModelEndpoint.openAI;
+    const baseURL = 'https://openai-proxy.example.test/v1';
+    const allowedAddresses = ['openai-proxy.example.test'];
+    const owner = { id: 'owner', tenantId: 'tenant-1' };
+    const config: AppConfig = {
+      config: {},
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png',
+      endpoints: {
+        allowedAddresses,
+        all: { headers: { Authorization: 'configured-authorization' } },
+        openAI: { headers: { 'X-Gateway': 'configured-gateway' } },
+      },
+      modelSpecs: { list: [{ name: 'saved-spec', preset: { endpoint, model: 'default-model' } }] },
+    };
+    const getAppConfig = async () => config;
+    const getUserKeyValues = jest.fn().mockResolvedValue({ apiKey: 'fixture-key', baseURL });
+    const service = createModelsService({
+      getAppConfig,
+      loadDefaultModels: async () => ({}),
+      loadConfigModels: async () => ({}),
+      defaultEndpointsConfig: {},
+      loadAsyncEndpoints: async () => ({}),
+      credentials: { getUserKeyValues },
+    });
+    const resolve = createSavedSpecTargetResolver({
+      getAppConfig,
+      getEndpointsConfig: async () => ({ [endpoint]: { order: 0 } }),
+      getEndpointModelsConfig: service.getEndpointModelsConfig,
+    });
+    const req = () => ({ config, user: owner }) as ServerRequest;
+    const stored = { endpoint: 'retired-endpoint', spec: 'saved-spec', model: 'saved-model' };
+    mockedAxios.get.mockClear().mockResolvedValueOnce({ data: { data: [{ id: stored.model }] } });
+
+    await expect(resolve(req(), stored)).resolves.toMatchObject({ endpoint, model: stored.model });
+    expect(getUserKeyValues).toHaveBeenCalledWith({
+      userId: owner.id,
+      name: endpoint,
+      activeOnly: true,
+    });
+    expect(mockValidateEndpointURL).toHaveBeenCalledWith(baseURL, endpoint, allowedAddresses);
+    expect(mockCreateSSRFSafeAgents).toHaveBeenCalledWith(allowedAddresses);
+    expect(mockedAxios.get).toHaveBeenCalledWith(
+      `${baseURL}/models`,
+      expect.objectContaining({
+        headers: { Authorization: 'Bearer fixture-key' },
+        httpAgent: mockHttpAgent,
+        httpsAgent: mockHttpsAgent,
+        maxRedirects: 0,
+        proxy: false,
+      }),
+    );
+    expect(mockCacheSet).not.toHaveBeenCalled();
+    expect(mockTokenConfigSet).not.toHaveBeenCalled();
+
+    getUserKeyValues.mockResolvedValueOnce({ baseURL });
+    await expect(resolve(req(), stored)).rejects.toThrow('OpenAI model catalog unavailable');
+    getUserKeyValues.mockResolvedValueOnce({ apiKey: 'fixture-key' });
+    await expect(resolve(req(), stored)).rejects.toThrow('OpenAI model catalog unavailable');
+    mockValidateEndpointURL.mockRejectedValueOnce(new Error('Destination unavailable'));
+    await expect(resolve(req(), stored)).rejects.toThrow('Destination unavailable');
+    expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+
+    process.env.OPENAI_MODELS = stored.model;
+    await expect(resolve(req(), stored)).resolves.toMatchObject({ endpoint, model: stored.model });
+    expect(getUserKeyValues).toHaveBeenCalledTimes(4);
+    expect(mockedAxios.get).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('custom Anthropic discovery', () => {
@@ -288,7 +525,70 @@ describe('fetchModels', () => {
     expect(models).toEqual(['model-1', 'model-2']);
     expect(mockedAxios.get).toHaveBeenCalledWith(
       expect.stringContaining('https://api.test.com/models'),
-      expect.any(Object),
+      expect.objectContaining({
+        timeout: 5000,
+      }),
+    );
+  });
+
+  it('uses custom timeout when timeout option is provided', async () => {
+    const models = await fetchModels({
+      user: 'user123',
+      apiKey: 'testApiKey',
+      baseURL: 'https://api.test.com',
+      name: 'TestAPI',
+      timeout: 15000,
+    });
+
+    expect(models).toEqual(['model-1', 'model-2']);
+    expect(mockedAxios.get).toHaveBeenCalledWith(
+      expect.stringContaining('https://api.test.com/models'),
+      expect.objectContaining({
+        timeout: 15000,
+      }),
+    );
+  });
+
+  it.each([0, -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'falls back to the default timeout when timeout is invalid (%p)',
+    async (timeout) => {
+      expect(resolveModelFetchTimeout(timeout)).toBe(DEFAULT_MODEL_FETCH_TIMEOUT_MS);
+
+      await fetchModels({
+        user: 'user123',
+        apiKey: 'testApiKey',
+        baseURL: 'https://api.test.com',
+        name: 'TestAPI',
+        timeout,
+      });
+
+      expect(mockedAxios.get).toHaveBeenCalledWith(
+        expect.stringContaining('https://api.test.com/models'),
+        expect.objectContaining({
+          timeout: DEFAULT_MODEL_FETCH_TIMEOUT_MS,
+        }),
+      );
+    },
+  );
+
+  it('clamps timeout above MAX_MODEL_FETCH_TIMEOUT_MS', async () => {
+    expect(resolveModelFetchTimeout(MAX_MODEL_FETCH_TIMEOUT_MS + 50_000)).toBe(
+      MAX_MODEL_FETCH_TIMEOUT_MS,
+    );
+
+    await fetchModels({
+      user: 'user123',
+      apiKey: 'testApiKey',
+      baseURL: 'https://api.test.com',
+      name: 'TestAPI',
+      timeout: MAX_MODEL_FETCH_TIMEOUT_MS + 50_000,
+    });
+
+    expect(mockedAxios.get).toHaveBeenCalledWith(
+      expect.stringContaining('https://api.test.com/models'),
+      expect.objectContaining({
+        timeout: MAX_MODEL_FETCH_TIMEOUT_MS,
+      }),
     );
   });
 
@@ -867,6 +1167,52 @@ describe('fetchModels with Ollama specific logic', () => {
     });
   });
 
+  it('should pass custom timeout to Ollama fetchModels and its OpenAI-compatible fallback', async () => {
+    mockedAxios.get.mockRejectedValueOnce(new Error('Ollama API error'));
+    mockedAxios.get.mockResolvedValueOnce({
+      data: {
+        data: [{ id: 'fallback-model-1' }],
+      },
+    });
+
+    const models = await fetchModels({
+      user: 'user789',
+      apiKey: 'testApiKey',
+      baseURL: 'https://api.ollama.test.com',
+      name: 'OllamaAPI',
+      timeout: 20000,
+    });
+
+    expect(models).toEqual(['fallback-model-1']);
+    expect(mockedAxios.get).toHaveBeenNthCalledWith(1, 'https://api.ollama.test.com/api/tags', {
+      headers: {},
+      timeout: 20000,
+    });
+    expect(mockedAxios.get).toHaveBeenNthCalledWith(
+      2,
+      'https://api.ollama.test.com/models',
+      expect.objectContaining({
+        timeout: 20000,
+      }),
+    );
+  });
+
+  it('should pass custom timeout to Ollama fetchModels when specified', async () => {
+    const models = await fetchModels({
+      user: 'user789',
+      apiKey: 'testApiKey',
+      baseURL: 'https://api.ollama.test.com',
+      name: 'OllamaAPI',
+      timeout: 20000,
+    });
+
+    expect(models).toEqual(['Ollama-Base', 'Ollama-Advanced']);
+    expect(mockedAxios.get).toHaveBeenCalledWith('https://api.ollama.test.com/api/tags', {
+      headers: {},
+      timeout: 20000,
+    });
+  });
+
   it('should pass headers and user object to Ollama fetchModels', async () => {
     const customHeaders = {
       'Content-Type': 'application/json',
@@ -1185,25 +1531,199 @@ describe('getAnthropicModels', () => {
 
 describe('getGoogleModels', () => {
   let originalEnv: NodeJS.ProcessEnv;
+  const defaults = defaultModels[EModelEndpoint.google];
+  const listing = (...ids: string[]) => ({
+    data: { data: ids.map((id) => ({ id: `models/${id}` })) },
+  });
 
   beforeEach(() => {
     originalEnv = { ...process.env };
+    delete process.env.GOOGLE_MODELS;
+    delete process.env.GOOGLE_REVERSE_PROXY;
+    process.env.GOOGLE_KEY = 'test-google-key';
+    mockedAxios.get.mockReset();
   });
 
   afterEach(() => {
     process.env = originalEnv;
   });
 
-  it('returns default models when GOOGLE_MODELS is not set', () => {
-    delete process.env.GOOGLE_MODELS;
-    const models = getGoogleModels();
-    expect(models).toEqual(defaultModels[EModelEndpoint.google]);
+  it('returns default models without discovery unless fetch is enabled', async () => {
+    await expect(getGoogleModels()).resolves.toEqual(defaults);
+    expect(mockedAxios.get).not.toHaveBeenCalled();
   });
 
-  it('returns models from GOOGLE_MODELS when set', () => {
+  it('returns models from GOOGLE_MODELS even when fetch is enabled', async () => {
     process.env.GOOGLE_MODELS = 'gemini-pro, bard ';
-    const models = getGoogleModels();
-    expect(models).toEqual(['gemini-pro', 'bard']);
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual(['gemini-pro', 'bard']);
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no GOOGLE_KEY', { GOOGLE_KEY: '' }],
+    ['a user-provided key', { GOOGLE_KEY: 'user_provided' }],
+    ['GOOGLE_REVERSE_PROXY', { GOOGLE_REVERSE_PROXY: 'https://proxy.example.com' }],
+  ])('returns default models without discovery with %s', async (_label, env) => {
+    Object.assign(process.env, env);
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual(defaults);
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+  });
+
+  it('appends discovered versioned Gemini chat models to the defaults', async () => {
+    process.env.OPENAI_ORGANIZATION = 'org-openai-only';
+    mockedAxios.get.mockResolvedValueOnce(
+      listing(
+        'gemini-2.5-flash',
+        'gemini-2.5-flash-preview-tts',
+        'gemini-2.5-computer-use-preview-10-2025',
+        'gemini-3.1-pro-preview-customtools',
+        'gemini-3.1-flash-image',
+        'gemini-3.5-live-translate-preview',
+        'gemini-3.8-live',
+        'gemini-embedding-2',
+        'gemini-flash-latest',
+        'gemini-omni-1.2-flash',
+        'gemini-4-argon',
+        'gemini-4-xenon',
+        'gemini-4-xenon',
+        'gemma-4-31b-it',
+      ),
+    );
+    // Unlisted defaults stay: Vertex agents validate against this same catalog.
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual([
+      ...defaults,
+      'gemini-4-xenon',
+    ]);
+    expect(mockedAxios.get).toHaveBeenCalledWith(
+      'https://generativelanguage.googleapis.com/v1beta/openai/models',
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer test-google-key' }),
+      }),
+    );
+    expect(mockedAxios.get.mock.calls[0]?.[1]?.headers).not.toHaveProperty('OpenAI-Organization');
+  });
+
+  it('falls back to default models when discovery fails', async () => {
+    mockedAxios.get.mockRejectedValueOnce(new Error('network down'));
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual(defaults);
+  });
+
+  it('returns default models when no listed model can chat', async () => {
+    mockedAxios.get.mockResolvedValueOnce(
+      listing(
+        'gemini-embedding-2',
+        'gemini-2.5-embedding',
+        'gemini-2.5-flash-TTS',
+        'gemma-4-31b-it',
+      ),
+    );
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual(defaults);
+  });
+
+  it('ignores non-string entries in malformed listings without losing default models', async () => {
+    mockedAxios.get.mockResolvedValueOnce({
+      data: { data: [{ id: null }, {}, { id: 'models/gemini-4-xenon' }] },
+    });
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual([
+      ...defaults,
+      'gemini-4-xenon',
+    ]);
+  });
+
+  it('treats whitespace-only GOOGLE_REVERSE_PROXY as unset', async () => {
+    process.env.GOOGLE_REVERSE_PROXY = '   ';
+    mockedAxios.get.mockResolvedValueOnce(listing('gemini-4-xenon'));
+    await expect(getGoogleModels({ fetch: true })).resolves.toEqual([
+      ...defaults,
+      'gemini-4-xenon',
+    ]);
+  });
+
+  it('uses caller-supplied discovery config and fetch client without reading process.env', async () => {
+    process.env.GOOGLE_MODELS = 'env-should-not-win';
+    process.env.GOOGLE_KEY = 'env-key';
+    process.env.GOOGLE_REVERSE_PROXY = 'https://env-proxy.example.com';
+    const customFetch = jest.fn().mockResolvedValue(['models/gemini-4-xenon']);
+
+    await expect(
+      getGoogleModels({
+        fetch: true,
+        apiKey: 'injected-key',
+        reverseProxyUrl: undefined,
+        envModels: undefined,
+        fetchModels: customFetch,
+      }),
+    ).resolves.toEqual([...defaults, 'gemini-4-xenon']);
+
+    expect(customFetch).toHaveBeenCalledWith({
+      apiKey: 'injected-key',
+      baseURL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      name: EModelEndpoint.google,
+      createTokenConfig: false,
+    });
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+
+    // Explicit undefined apiKey suppresses discovery even when process.env.GOOGLE_KEY is set.
+    customFetch.mockClear();
+    await expect(
+      getGoogleModels({
+        fetch: true,
+        apiKey: undefined,
+        reverseProxyUrl: undefined,
+        envModels: undefined,
+        fetchModels: customFetch,
+      }),
+    ).resolves.toEqual(defaults);
+    expect(customFetch).not.toHaveBeenCalled();
+  });
+
+  it('propagates discovery outages under strictDiscovery and preserves saved Google models', async () => {
+    const config: AppConfig = {
+      config: {},
+      fileStrategy: FileSources.local,
+      imageOutputType: 'png',
+      endpoints: { google: { fetch: true } },
+      modelSpecs: {
+        list: [
+          {
+            name: 'google-spec',
+            preset: { endpoint: EModelEndpoint.google, model: 'gemini-2.5-flash' },
+          },
+        ],
+      },
+    };
+    const getAppConfig = async () => config;
+    const modelService = createModelsService({
+      getAppConfig,
+      loadDefaultModels: async () => ({}),
+      loadConfigModels: async () => ({}),
+      defaultEndpointsConfig: {},
+      loadAsyncEndpoints: async () => ({}),
+    });
+    const resolve = createSavedSpecTargetResolver({
+      getAppConfig,
+      getEndpointsConfig: async () => ({ [EModelEndpoint.google]: { order: 0 } }),
+      getEndpointModelsConfig: modelService.getEndpointModelsConfig,
+    });
+    const stored = {
+      endpoint: 'retired-endpoint',
+      spec: 'google-spec',
+      model: 'gemini-4-xenon',
+    };
+    const outage = new Error('Gemini timed out');
+
+    mockedAxios.get.mockRejectedValueOnce(outage);
+    await expect(resolve({ config, user: { id: 'owner' } } as ServerRequest, stored)).rejects.toBe(
+      outage,
+    );
+
+    mockedAxios.get.mockResolvedValueOnce(listing('gemini-4-xenon'));
+    await expect(
+      resolve({ config, user: { id: 'owner' } } as ServerRequest, stored),
+    ).resolves.toMatchObject({
+      endpoint: EModelEndpoint.google,
+      model: 'gemini-4-xenon',
+    });
   });
 });
 
@@ -1417,6 +1937,13 @@ describe('configured model lists skip provider discovery', () => {
     expect(mockedAxios.get).not.toHaveBeenCalled();
   });
 
+  it('returns the configured Google list without requesting /models', async () => {
+    process.env.GOOGLE_KEY = 'test-google-key';
+    const models = await getGoogleModels({ configuredModels: ['gemini-a'], fetch: true });
+    expect(models).toEqual(['gemini-a']);
+    expect(mockedAxios.get).not.toHaveBeenCalled();
+  });
+
   it('still discovers models when no list is configured', async () => {
     mockedAxios.get.mockResolvedValue({ data: { data: [{ id: 'gpt-discovered' }] } });
     await getOpenAIModels({ user: 'user-1' });
@@ -1493,6 +2020,7 @@ describe('fetchModels in-flight sharing', () => {
     ['another base URL', { baseURL: 'https://other.test/v1' }],
     ['another API key', { apiKey: 'other-key' }],
     ['another native provider', { provider: EModelEndpoint.anthropic }],
+    ['another timeout', { timeout: 25_000 }],
   ])('does not share requests that differ by %s', async (_label, other) => {
     const gate = deferred<ModelsResponse>();
     mockedAxios.get.mockReturnValue(gate.promise);
@@ -1587,5 +2115,21 @@ describe('fetchModels in-flight sharing', () => {
       'https://ollama-ok.test/api/tags',
       expect.any(Object),
     );
+  });
+
+  it('shares one request when one caller omits timeout and another explicitly sets the default', async () => {
+    const gate = deferred<ModelsResponse>();
+    mockedAxios.get.mockReturnValue(gate.promise);
+    const params = { apiKey: 'key', baseURL: 'https://same-timeout.test/v1', name: 'SameTimeout' };
+
+    const calls = [
+      fetchModels(params),
+      fetchModels({ ...params, timeout: DEFAULT_MODEL_FETCH_TIMEOUT_MS }),
+    ];
+    await flush();
+    gate.resolve(listing('model-a'));
+
+    await expect(Promise.all(calls)).resolves.toEqual([['model-a'], ['model-a']]);
+    expect(mockedAxios.get).toHaveBeenCalledTimes(1);
   });
 });

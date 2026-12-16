@@ -1,3 +1,5 @@
+const { PassThrough, Readable } = require('node:stream');
+
 jest.mock('axios');
 jest.mock('@librechat/data-schemas', () => ({
   logger: { warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -8,7 +10,7 @@ jest.mock('@librechat/api', () => ({
   applyAxiosProxyConfig: jest.fn(),
   resolveConfigSecret: jest.fn(),
   capSpeechInput: jest.requireActual('@librechat/api').capSpeechInput,
-  pipeSegment: jest.fn(),
+  streamSpeechChunks: jest.requireActual('@librechat/api').streamSpeechChunks,
   pipeToResponse: jest.fn(),
   abortOnClose: jest.requireActual('@librechat/api').abortOnClose,
   createSpeechBudget: jest.requireActual('@librechat/api').createSpeechBudget,
@@ -168,7 +170,6 @@ describe('TTSService input cap', () => {
 
 describe('TTSService chunked speech deadlines', () => {
   it('gives each chunk its own deadline and destroys a started response when a later chunk fails', async () => {
-    const { pipeSegment } = require('@librechat/api');
     const { splitTextIntoChunks } = require('./streamAudio');
     const service = new TTSService();
     jest.spyOn(service, 'getVoice').mockResolvedValue('alloy');
@@ -178,17 +179,16 @@ describe('TTSService chunked speech deadlines', () => {
     ]);
     const ttsRequest = jest
       .spyOn(service, 'ttsRequest')
-      .mockResolvedValueOnce({ data: {} })
+      .mockResolvedValueOnce({ data: Readable.from(['audio-first']) })
       .mockRejectedValueOnce(new Error('Exceeded timeouts.speechMs'));
-    pipeSegment.mockResolvedValue(undefined);
-    const res = {
+    const res = Object.assign(new PassThrough(), {
       headersSent: true,
       status: jest.fn().mockReturnThis(),
       send: jest.fn(),
       setHeader: jest.fn(),
-      once: jest.fn(),
-      destroy: jest.fn(),
-    };
+    });
+    res.resume();
+    const destroySpy = jest.spyOn(res, 'destroy');
 
     await service.processTextToSpeech(
       {
@@ -202,6 +202,96 @@ describe('TTSService chunked speech deadlines', () => {
 
     expect(ttsRequest).toHaveBeenCalledTimes(2);
     expect(ttsRequest.mock.calls[0][4].signal).not.toBe(ttsRequest.mock.calls[1][4].signal);
-    expect(res.destroy).toHaveBeenCalledTimes(1);
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('TTSService read aloud prefetch', () => {
+  it('requests the next chunks before writing the current one, and writes them in order', async () => {
+    const { splitTextIntoChunks } = require('./streamAudio');
+    const service = new TTSService();
+    jest.spyOn(service, 'getVoice').mockResolvedValue('alloy');
+    splitTextIntoChunks.mockReturnValue([
+      { text: 'one', isFinished: false },
+      { text: 'two', isFinished: false },
+      { text: 'three', isFinished: true },
+    ]);
+    const events = [];
+    jest.spyOn(service, 'ttsRequest').mockImplementation(async (_p, _s, { input }) => {
+      events.push(`request ${input}`);
+      return { data: Readable.from([`<${input}>`]) };
+    });
+    const res = Object.assign(new PassThrough(), {
+      status: jest.fn().mockReturnThis(),
+      send: jest.fn(),
+      setHeader: jest.fn(),
+    });
+    let audio = '';
+    res.on('data', (chunk) => {
+      const value = chunk.toString();
+      audio += value;
+      events.push(`write ${value}`);
+    });
+
+    await service.processTextToSpeech(
+      {
+        body: { input: 'a'.repeat(5000) },
+        config: {
+          speech: { tts: { prefetchChunks: 4, openai: { apiKey: 'sk', model: 'tts-1' } } },
+        },
+      },
+      res,
+    );
+
+    expect(audio).toBe('<one><two><three>');
+    expect(events).toEqual([
+      'request one',
+      'request two',
+      'request three',
+      'write <one>',
+      'write <two>',
+      'write <three>',
+    ]);
+  });
+
+  it('preserves serial synthesis by default when speech.tts.prefetchChunks is omitted', async () => {
+    const { splitTextIntoChunks } = require('./streamAudio');
+    const service = new TTSService();
+    jest.spyOn(service, 'getVoice').mockResolvedValue('alloy');
+    splitTextIntoChunks.mockReturnValue([
+      { text: 'one', isFinished: false },
+      { text: 'two', isFinished: false },
+      { text: 'three', isFinished: true },
+    ]);
+    const events = [];
+    jest.spyOn(service, 'ttsRequest').mockImplementation(async (_p, _s, { input }) => {
+      events.push(`request ${input}`);
+      return { data: Readable.from([`<${input}>`]) };
+    });
+    const res = Object.assign(new PassThrough(), {
+      status: jest.fn().mockReturnThis(),
+      send: jest.fn(),
+      setHeader: jest.fn(),
+    });
+    res.on('data', (chunk) => events.push(`write ${chunk.toString()}`));
+
+    await service.processTextToSpeech(
+      {
+        body: { input: 'a'.repeat(5000) },
+        config: {
+          speech: { tts: { openai: { apiKey: 'sk', model: 'tts-1' } } },
+        },
+      },
+      res,
+    );
+
+    expect(events).toEqual([
+      'request one',
+      'write <one>',
+      'request two',
+      'write <two>',
+      'request three',
+      'write <three>',
+    ]);
   });
 });

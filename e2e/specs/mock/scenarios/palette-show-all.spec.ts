@@ -48,6 +48,13 @@ async function openPalette(page: Page) {
   await expect(palette(page)).toBeVisible();
 }
 
+/** File rows sit at the bottom of the windowed palette. */
+async function scrollToFiles(page: Page) {
+  await palette(page)
+    .getByRole('grid')
+    .evaluate((grid) => grid.scrollTo(0, grid.scrollHeight));
+}
+
 async function openShowAll(page: Page, sectionLabel: string, dialogName: string): Promise<Locator> {
   const showAllButton = palette(page).getByRole('button', {
     name: `Show all ${sectionLabel}`,
@@ -146,6 +153,146 @@ async function uploadFile(
 }
 
 test.describe('composer palette show all', () => {
+  test('opens the file catalog while recent files are loading @scenario:files-loading', async ({
+    page,
+  }) => {
+    let resume!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    await page.route(/\/api\/files\?limit=\d+$/, async (route) => {
+      await pending;
+      await route.fulfill({ json: [] });
+    });
+    let releaseServers!: () => void;
+    const scrolling = new Promise<void>((resolve) => {
+      releaseServers = resolve;
+    });
+    await page.route('**/api/mcp/servers', async (route) => {
+      const response = await route.fetch();
+      await scrolling;
+      await route.fulfill({ response });
+    });
+    try {
+      await gotoMockChat(page);
+      await useMockEndpoint(page);
+      await openPalette(page);
+      await expect(palette(page).getByRole('columnheader', { name: 'Your files' })).toBeVisible();
+      await scrollToFiles(page);
+      releaseServers();
+      await expect(palette(page).getByRole('columnheader', { name: 'MCP Servers' })).toBeVisible();
+      await expect(palette(page).locator('[data-row-key="h:files"]')).toHaveCount(1);
+      await openShowAll(page, 'Your files', 'Your files');
+    } finally {
+      releaseServers();
+      resume();
+    }
+  });
+
+  test('carries a bounded file preview into the paginated catalog @scenario:file-preview-handoff', async ({
+    page,
+  }) => {
+    const file = (id: string) => ({
+      file_id: id,
+      filename: `Report-${id}.txt`,
+      type: 'text/plain',
+    });
+    await page.route(/\/api\/files\?limit=\d+$/, (route) =>
+      route.fulfill({ json: [file('recent')] }),
+    );
+    await page.route(/\/api\/files\/catalog\?/, (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const matches = params.get('search') === 'report';
+      const later = params.has('cursor');
+      return route.fulfill({
+        json: {
+          files: matches ? [file(later ? 'later' : 'first')] : [],
+          nextCursor: matches && !later ? 'next' : null,
+        },
+      });
+    });
+    await gotoMockChat(page);
+    await useMockEndpoint(page);
+    await openPalette(page);
+    await expect(async () => {
+      await scrollToFiles(page);
+      await expect(palette(page).getByText('Report-recent.txt')).toBeVisible({ timeout: 500 });
+    }).toPass({ timeout: 10000 });
+    const search = page.getByTestId('composer-palette-search');
+    await search.fill('Report');
+    await expect(palette(page).getByText('Report-first.txt')).toBeVisible();
+    await expect(palette(page).getByText('Report-later.txt')).toHaveCount(0);
+    const dialog = await openShowAll(page, 'Your files', 'Your files');
+    await expect(dialog.getByRole('searchbox')).toHaveValue('Report');
+    await expect(dialog.locator('li', { hasText: 'Report-later.txt' })).toBeVisible();
+  });
+
+  test('can retry failed recent files @scenario:files-error', async ({ page }) => {
+    let failed = true;
+    await page.route(/\/api\/files\?limit=\d+$/, (route) =>
+      route.fulfill(
+        failed
+          ? { status: 503, json: {} }
+          : {
+              json: [{ file_id: 'recovered', filename: 'recovered.pdf', type: 'application/pdf' }],
+            },
+      ),
+    );
+    await gotoMockChat(page);
+    await useMockEndpoint(page);
+    await openPalette(page);
+    const showAll = palette(page).getByRole('button', { name: 'Show all Your files' });
+    await showAll.scrollIntoViewIfNeeded();
+    const retry = palette(page).getByRole('button', { name: 'Couldn’t load files. Retry' });
+    await expect(retry).toBeVisible({ timeout: 25000 });
+    await expect(showAll).toBeVisible();
+    failed = false;
+    await retry.click();
+    await expect(palette(page).getByText('recovered.pdf')).toBeVisible();
+    await expect(retry).toHaveCount(0);
+  });
+
+  test('recovers a partially loaded skills catalog @scenario:skills-error', async ({ page }) => {
+    let failed = true;
+    await page.route(/\/api\/skills\?.*limit=50/, (route) => {
+      const later = new URL(route.request().url()).searchParams.has('cursor');
+      if (later && failed) {
+        return route.fulfill({ status: 503, json: {} });
+      }
+      const name = later ? 'second-page' : 'first-page';
+      return route.fulfill({
+        json: {
+          skills: [
+            { _id: name, name, source: 'deployment', description: 'Palette pagination fixture' },
+          ],
+          has_more: !later,
+          after: later ? null : 'page-two',
+        },
+      });
+    });
+    await gotoMockChat(page);
+    await useMockEndpoint(page);
+    await enableSkills(page);
+    await openPalette(page);
+    await palette(page).getByTestId('composer-palette-search').fill('second-page');
+    const label = 'Couldn’t load all skills. Retry';
+    await expect(palette(page).getByRole('button', { name: label })).toBeVisible({
+      timeout: 25000,
+    });
+    const dialog = await openShowAll(page, 'Skills', 'Skills');
+    await expect(dialog.getByRole('button', { name: /^first-page\b/ })).toBeVisible();
+    await dialog.getByRole('searchbox').fill('second-page');
+    await expect(dialog.getByText('No matches')).toHaveCount(0);
+    await test.info().attach('Partial skills catalog', {
+      body: await dialog.screenshot(),
+      contentType: 'image/png',
+    });
+    failed = false;
+    await dialog.getByRole('button', { name: label }).click();
+    await expect(dialog.getByRole('button', { name: /^second-page\b/ })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: label })).toHaveCount(0);
+  });
+
   test('matches the composer bounds beside an expanded sidebar @scenario:palette-matches-composer-bounds', async ({
     page,
   }) => {
@@ -299,7 +446,16 @@ test.describe('composer palette show all', () => {
 
     await views.getByRole('radio', { name: 'All', exact: true }).click();
     const search = dialog.getByRole('searchbox', { name: 'Search files', exact: true });
+    const filtered = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname.endsWith('/api/files/catalog') &&
+        url.searchParams.get('search') === docName.toLowerCase() &&
+        response.ok()
+      );
+    });
     await search.fill(docName);
+    await filtered;
     await expect(dialog.locator('li', { hasText: docName })).toHaveCount(1);
     await expect(dialog.locator('li', { hasText: imageName })).toHaveCount(0);
 

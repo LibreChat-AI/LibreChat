@@ -395,10 +395,10 @@ export const defaultAppearance: IThemeAppearance = Object.freeze({
   spaceCompact: '0.375rem',
   spaceNormal: '0.75rem',
   disabledStyle: 'dim',
-  fontFamily: 'Inter, sans-serif',
+  fontFamily: "Inter, 'Inter Fallback', sans-serif",
   monoFontFamily:
     "'Roboto Mono', ui-monospace, SFMono-Regular, Menlo, 'Cascadia Mono', 'Liberation Mono', Consolas, monospace",
-  displayFontFamily: 'Inter, sans-serif',
+  displayFontFamily: "Inter, 'Inter Fallback', sans-serif",
   textXs: '0.75rem',
   textSm: '0.875rem',
   textBase: '1rem',
@@ -423,7 +423,7 @@ export const defaultAppearance: IThemeAppearance = Object.freeze({
   dialogTitleSize: '1.125rem',
   dialogTitleLeading: '1',
   dialogTitleFontWeight: '600',
-  dialogTitleFontFamily: 'Inter, sans-serif',
+  dialogTitleFontFamily: "Inter, 'Inter Fallback', sans-serif",
   scrimOpacity: '0.8',
   alertScrimOpacity: '0.9',
   modalScrimOpacity: '0.65',
@@ -608,11 +608,12 @@ function withComposableShadows(appearance: IThemeAppearance): IThemeAppearance {
   );
 }
 
-/** The Button heights are drawn inside `max()` to hold the 24px target floor, where a unitless
+/** Target dimensions are drawn inside `max()` to hold the 24px target floor, where a unitless
  *  `0` is a number and would void the declaration, so it is written as the length it means. */
 const flooredAppearanceKeys: ReadonlyArray<keyof IThemeAppearance> = [
   'buttonHeight',
   'buttonHeightSm',
+  'tabMinWidth',
 ];
 
 function withFloorableLengths(appearance: IThemeAppearance): IThemeAppearance {

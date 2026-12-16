@@ -4,7 +4,26 @@ import { CopyButton } from '@librechat/chat/components';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import { useLiveAnnouncer } from '~/Providers';
 
-export default function SharedLinkCopyButton({ sharedLink }: { sharedLink: string }) {
+/** A read-only value with its copy action at the end. Without `id` or `labelledBy` it names
+ *  itself the shared link, as in the Share dialog. */
+export default function SharedLinkCopyButton({
+  sharedLink,
+  id,
+  labelledBy,
+  describedBy,
+  copyLabel,
+  copiedMessage,
+  align = 'end',
+}: {
+  sharedLink: string;
+  id?: string;
+  labelledBy?: string;
+  describedBy?: string;
+  copyLabel?: string;
+  copiedMessage?: string;
+  /** `end` keeps a long link's end in view; `start` suits values read from their start. */
+  align?: 'start' | 'end';
+}) {
   const localize = useLocalize();
   const { announcePolite } = useLiveAnnouncer();
   const [isCopied, setIsCopied] = useState(false);
@@ -19,7 +38,7 @@ export default function SharedLinkCopyButton({ sharedLink }: { sharedLink: strin
       return;
     }
 
-    announcePolite({ message: localize('com_ui_link_copied'), isStatus: true });
+    announcePolite({ message: copiedMessage ?? localize('com_ui_link_copied'), isStatus: true });
   };
 
   return (
@@ -28,16 +47,20 @@ export default function SharedLinkCopyButton({ sharedLink }: { sharedLink: strin
       <Input
         type="text"
         readOnly
+        id={id}
         value={sharedLink}
-        aria-label={localize('com_ui_shared_link')}
+        aria-label={id || labelledBy ? undefined : localize('com_ui_shared_link')}
+        aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
         onFocus={(event) => event.currentTarget.select()}
-        className="bg-surface-secondary text-text-primary h-11 rounded-xl pr-12 text-end text-sm"
+        data-align={align === 'start' ? 'start' : undefined}
+        className="bg-surface-secondary text-text-primary h-11 rounded-xl pr-12 text-end text-sm data-[align=start]:text-start"
         data-testid="shared-link-url"
       />
       <CopyButton
         iconOnly
         isCopied={isCopied}
-        label={localize('com_ui_copy_link')}
+        label={copyLabel ?? localize('com_ui_copy_link')}
         copiedLabel={localize('com_ui_copied')}
         onClick={handleCopy}
         className="absolute inset-e-1.5 top-1/2 size-8 -translate-y-1/2"

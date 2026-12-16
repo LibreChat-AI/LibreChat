@@ -11,7 +11,7 @@ const Container = ({
 }): React.ReactElement => (
   <div
     data-message-text
-    className="flex min-h-[1.25rem] flex-col items-start gap-3 overflow-visible [[data-message-text]+&]:mt-5"
+    className="flex min-h-[1.25rem] max-w-full min-w-0 flex-col items-start gap-3 overflow-visible [[data-message-text]+&]:mt-5"
     dir="auto"
   >
     {message?.isCreatedByUser === true && (

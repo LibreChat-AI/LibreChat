@@ -95,6 +95,26 @@ mono family to Inconsolata over a real fallback stack, and raises every surface 
 `shadow.1`, at 0.15 alpha in light mode and 0.6 in dark. Select it for a deployment with
 `interface.theme: clickhouse` in `librechat.yaml`.
 
+### Deployment themes
+
+Set `interface.theme` in `librechat.yaml` to a bundled name such as `clickhouse`, or supply a
+versioned definition using semantic roles:
+
+```yaml
+interface:
+  theme:
+    version: 1
+    name: custom
+    modes:
+      light:
+        colors:
+          rgb-surface-primary: '243 247 250'
+```
+
+Omitted roles inherit the defaults. `ChatRoot` reads the deployment theme from the backend startup
+config and applies it inside `.librechat`. Bundled fonts ship with `standalone.css`. No host CSS is
+needed. A valid `ThemeDefinition` passed to `ChatRoot` overrides deployment data.
+
 `themeRGB`, `REACT_APP_THEME_*`, and the existing localStorage keys remain supported through legacy
 adapters. Theme application removes only variables owned by the theme module when a theme is reset.
 
@@ -440,7 +460,10 @@ Each status family has a foreground, a `-subtle` background, a `-border`, and a
 - `border-border-field-focus` - A form field's edge while it holds focus, under
   `fieldFocusStyle: border`. Follows `focus-control` when a theme names only that.
 - Form fields and labels - `h-theme-field` (`fieldHeight`) sizes `Input`, `Dropdown`
-  and `ControlCombobox`. `fieldFocusStyle` picks the focus treatment: `ring` (the
+  and `ControlCombobox`. On touch devices, where field text never drops under 16px,
+  `h-theme-field`, `h-theme-field-lg` and `h-theme-auth-field` never draw under 24px,
+  so a small UI scale or a compact theme keeps a line of room for that text; a field a
+  caller sizes itself keeps its own height. `fieldFocusStyle` picks the focus treatment: `ring` (the
   default) draws the keyboard-only focus ring, and `border` swaps the field's edge
   to `border-field-focus` on any focus, adding a 1px ring in that color on keyboard
   focus so the indicator keeps the 2px focus floor, through the

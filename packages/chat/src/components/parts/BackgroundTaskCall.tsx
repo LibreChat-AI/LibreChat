@@ -11,6 +11,7 @@ import BackgroundTaskCard from './BackgroundTaskCard';
 import useServerIcons from '../../react/parts/icons';
 import { useToolPreparation } from './preparation';
 import useToolCallState from './useToolCallState';
+import { AttachmentGroup } from './Attachment';
 import OutputRenderer from './OutputRenderer';
 import { TOOL_ROW_CLASSES } from './rows';
 import ProgressText from './ProgressText';
@@ -231,7 +232,14 @@ export default function BackgroundTaskCall({
           )}
         </div>
       </div>
-      {!hideAttachments && attachments && attachments.length > 0 && renderAttachments(attachments)}
+      {!hideAttachments &&
+        attachments &&
+        attachments.length > 0 &&
+        (renderAttachments ? (
+          renderAttachments(attachments)
+        ) : (
+          <AttachmentGroup attachments={attachments} />
+        ))}
     </>
   );
 }

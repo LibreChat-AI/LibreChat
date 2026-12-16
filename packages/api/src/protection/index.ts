@@ -14,3 +14,20 @@ export * from './private/submission';
 export * from './private/view';
 export * from './private/copy';
 export * from './private/admission';
+export {
+  requiresAssistantProtection,
+  allowsAssistantSideEffects,
+  runAssistantSideEffect,
+  rejectProtectedAssistantSteer,
+  assistantBatchJob,
+  admitAssistantRequest,
+  isInteractiveAssistantRequest,
+  excludeAssistantPrefix,
+  settleAssistantPrefix,
+  assistantFailureNotice,
+  processAssistantStream,
+  authorizeAssistantResume,
+  authorizeAssistantFailureContent,
+  createAssistantReplayGuard,
+  projectAssistantReplayEvent,
+} from './assistant';

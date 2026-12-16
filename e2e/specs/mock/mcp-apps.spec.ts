@@ -17,7 +17,7 @@ import { expect, test, unroute } from './fixtures';
 
 const MCP_SERVER_TITLE = 'E2E MCP App';
 const LEGACY_FRAME_TITLE = 'MCP HTML Resource (Embedded Content)';
-const CHAT_ORIGIN = new URL(process.env.E2E_BASE_URL || 'http://127.0.0.1:3080').origin;
+const CHAT_ORIGIN = new URL(process.env.E2E_BASE_URL || 'http://127.0.0.1:3180').origin;
 const MCP_APP_ORIGIN = `http://127.0.0.1:${process.env.E2E_MCP_APP_PORT || '8768'}`;
 const MCP_APP_LINK_ORIGIN = `http://localhost:${process.env.E2E_MCP_APP_PORT || '8768'}`;
 const LABEL_SERVER = `http://127.0.0.1:${process.env.E2E_LABEL_PORT || '8889'}`;
@@ -74,7 +74,7 @@ type PersistedState = {
   conversationId: string;
   label: string;
   retryLabel: string;
-  messageFingerprint: string;
+  messages: unknown;
   uiFingerprint: string;
 };
 type SharePayload = {
@@ -146,10 +146,30 @@ function fingerprintUI(messages: StoredMessage[]) {
     .digest('hex');
 }
 
-function fingerprintMessages(messages: StoredMessage[]) {
-  return createHash('sha256')
-    .update(JSON.stringify(canonicalize(messages)))
-    .digest('hex');
+/** The history once its last answer is saved as finished and holds `text`. The text is on screen
+ *  while it streams, before that final save, so a single read can catch an earlier version. */
+async function getFinishedMessages(
+  page: Page,
+  token: string,
+  conversationId: string,
+  text: string,
+): Promise<StoredMessage[]> {
+  let messages: StoredMessage[] = [];
+  await expect
+    .poll(
+      async () => {
+        messages = await getMessages(page, token, conversationId);
+        const last = messages.at(-1);
+        return (
+          last?.isCreatedByUser === false &&
+          last.unfinished === false &&
+          JSON.stringify(last).includes(text)
+        );
+      },
+      { timeout: 30_000, message: `the answer "${text}" should be saved as finished` },
+    )
+    .toBe(true);
+  return messages;
 }
 
 function writeState(state: PersistedState) {
@@ -277,11 +297,10 @@ async function expectConnectedApp(
   await expect(view).toBeVisible({ timeout: 30_000 });
   const open = view.getByRole('button', { name: 'Open app' });
   if (await open.count()) {
-    // Pre-scroll before clicking a sibling View: Chrome can drop Playwright's first click when
-    // scrolling past an active sandbox iframe and dispatch it to the old focused frame.
+    // Activate the host button by keyboard so an active sandbox frame cannot intercept
+    // a coordinate click while the browser scrolls the conversation after a reload.
     await open.scrollIntoViewIfNeeded();
-    await open.boundingBox();
-    await open.click();
+    await open.press('Enter');
     await expect(view.getByRole('button', { name: 'Close app' })).toBeVisible();
   }
   const app = appFrame(page, toolName, occurrence);
@@ -454,7 +473,7 @@ test.describe('MCP Apps full integration', () => {
     expect(sandboxUrl).toBeTruthy();
     expect(new URL(sandboxUrl!).origin).not.toBe(new URL(page.url()).origin);
     expect(new URL(sandboxUrl!).origin).toBe(
-      new URL(process.env.E2E_MCP_SANDBOX_URL || 'http://localhost:3080/api/mcp/sandbox').origin,
+      new URL(process.env.E2E_MCP_SANDBOX_URL || 'http://localhost:3180/api/mcp/sandbox').origin,
     );
     await expect(outerFrame).toHaveAttribute(
       'sandbox',
@@ -725,13 +744,35 @@ test.describe('MCP Apps full integration', () => {
     await expect(legacyFrameElement).toHaveCSS('height', '120px');
 
     await expect(page.getByTestId('stop-generation-button')).toHaveCount(0);
+    // Activate by keyboard: a coordinate click issued right after Playwright scrolls the sandboxed
+    // frame into view can be routed to the stale hit-test target and never reach the frame.
+    const legacyAction = legacyFrame.getByTestId('legacy-action');
+    await legacyAction.focus();
+    await expect(legacyAction).toBeFocused();
+    await legacyAction.press('Enter');
+    await expect(legacyFrame.getByTestId('legacy-expanded')).toBeVisible();
+    await expect(
+      messagesView(page).getByText('Review the message requested by this embedded app'),
+    ).toBeVisible();
+    await expect(
+      messagesView(page).getByText('Requested tool: legacy_action', { exact: false }),
+    ).toBeVisible();
+    expect(
+      (await readEvents(page)).filter((event) => event.method === 'tools/call:legacy_action'),
+    ).toHaveLength(0);
+
     const legacyActionGeneration = page.waitForResponse(
       (response) =>
         response.request().method() === 'POST' &&
         /^\/api\/(agents|ask)\//.test(new URL(response.url()).pathname),
       { timeout: 30_000 },
     );
-    await legacyFrame.getByTestId('legacy-action').click();
+    const sendLegacyAction = messagesView(page).getByRole('button', {
+      name: 'Send as new message',
+    });
+    await sendLegacyAction.focus();
+    await expect(sendLegacyAction).toBeFocused();
+    await sendLegacyAction.press('Enter');
     expect((await legacyActionGeneration).ok()).toBeTruthy();
     await expect(legacyFrame.getByTestId('legacy-expanded')).toBeVisible();
     await expect(legacyFrameElement).toHaveCSS('height', '360px');
@@ -751,7 +792,12 @@ test.describe('MCP Apps full integration', () => {
     const conversationPath = new URL(page.url()).pathname;
     const conversationId = conversationPath.split('/').pop();
     expect(conversationId).toMatch(/^[0-9a-fA-F-]{36}$/);
-    const persistedMessages = await getMessages(page, token, conversationId!);
+    const persistedMessages = await getFinishedMessages(
+      page,
+      token,
+      conversationId!,
+      'E2E legacy action complete',
+    );
     const persistedResources = uiResources(persistedMessages);
     expect(persistedResources.map((resource) => resource.uri).sort()).toEqual([
       'ui://e2e/app.html',
@@ -768,7 +814,7 @@ test.describe('MCP Apps full integration', () => {
       conversationId: conversationId!,
       label,
       retryLabel,
-      messageFingerprint: fingerprintMessages(persistedMessages),
+      messages: canonicalize(persistedMessages),
       uiFingerprint: fingerprintUI(persistedMessages),
     });
 
@@ -785,16 +831,17 @@ test.describe('MCP Apps full integration', () => {
       (await readEvents(page)).filter((event) => event.method.startsWith('resources/read:show_')),
     ).toEqual([]);
 
-    // A delivered pagehide signal tears down the inner frame.
-    await app.getByTestId('detach-view').click();
-    const navigatedFrame = page
-      .locator('iframe[title="MCP App: show_app"]')
-      .first()
-      .contentFrame()
-      .locator('iframe');
-    await expect(navigatedFrame).toHaveCount(0);
+    const target = page.locator('iframe[data-e2e-navigation-target]');
+    const tagTarget = () =>
+      outerFrame.evaluate((frame) => frame.setAttribute('data-e2e-navigation-target', ''));
+    await tagTarget();
+    // The View can disappear while the click is still being handled. Schedule it in the frame.
+    await app.getByTestId('detach-view').evaluate<void, void, HTMLButtonElement>((button) => {
+      window.setTimeout(() => button.click(), 0);
+    });
+    await expect(target).toBeHidden();
 
-    // Drop detach delivery at the outer boundary to test the independent load challenge.
+    // Suppress detach delivery to exercise the independent navigation fallback.
     await page.addInitScript(() => {
       if (location.pathname !== '/api/mcp/sandbox') return;
       let dropped = 0;
@@ -812,7 +859,9 @@ test.describe('MCP Apps full integration', () => {
     });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expectConnectedApp(page, label);
-    await app.getByTestId('detach-view').click();
+    await app
+      .getByTestId('detach-view')
+      .evaluate<void, void, HTMLButtonElement>((button) => button.click());
     await expect
       .poll(() =>
         outerFrame
@@ -821,30 +870,12 @@ test.describe('MCP Apps full integration', () => {
           .evaluate(() => Reflect.get(window, '__mcpAppDroppedDetaches')),
       )
       .toBe(1);
-    await expect(navigatedFrame).toHaveCount(1);
-    await app.getByTestId('navigate-view').click();
-    await expect(navigatedFrame).toHaveCount(1);
-    await expect.poll(() => app.locator('body').evaluate(() => location.href)).toBe('about:blank');
-    const navigatedRead = page
-      .waitForRequest((request) => new URL(request.url()).pathname === '/api/mcp/resources/read', {
-        timeout: 1500,
-      })
-      .then(
-        () => true,
-        () => false,
-      );
-    await app.locator('body').evaluate(() => {
-      window.parent.postMessage(
-        {
-          jsonrpc: '2.0',
-          id: 'navigated-document',
-          method: 'resources/read',
-          params: { uri: 'ui://e2e/details/current' },
-        },
-        '*',
-      );
+    await tagTarget();
+    await expect(target).toBeVisible();
+    await app.getByTestId('navigate-view').evaluate<void, void, HTMLButtonElement>((button) => {
+      window.setTimeout(() => button.click(), 0);
     });
-    expect(await navigatedRead).toBe(false);
+    await expect(target).toBeHidden();
     await expect(page.getByRole('alertdialog')).toHaveCount(0);
 
     const share = await createShare(page, conversationId!);
@@ -1038,7 +1069,7 @@ test.describe('MCP Apps full integration', () => {
 
     const token = await getAccessToken(page);
     const persistedMessages = await getMessages(page, token, state.conversationId);
-    expect(fingerprintMessages(persistedMessages)).toBe(state.messageFingerprint);
+    expect(canonicalize(persistedMessages)).toEqual(state.messages);
     expect(fingerprintUI(persistedMessages)).toBe(state.uiFingerprint);
     const persistedText = JSON.stringify(persistedMessages);
     expect(persistedText).toContain(`E2E MCP App result: ${state.label}`);

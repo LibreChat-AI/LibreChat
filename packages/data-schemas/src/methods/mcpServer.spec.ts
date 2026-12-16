@@ -507,6 +507,23 @@ describe('MCPServer Model Tests', () => {
   });
 
   describe('updateMCPServer', () => {
+    test('@scenario:replaced-config returns the config actually replaced by each writer', async () => {
+      const created = await methods.createMCPServer({
+        config: createSSEConfig('Audit', 'Initial'),
+        author: authorId,
+      });
+      const first = createSSEConfig('Audit', 'First');
+      const second = createSSEConfig('Audit', '$literal description');
+      await methods.updateMCPServer(created.serverName, { config: first });
+
+      const change = await methods.replaceMCPServerConfig(created.serverName, second);
+
+      expect(change?.previous.config).toEqual(first);
+      expect(change?.next).toEqual(await methods.findMCPServerByServerName(created.serverName));
+      expect(change?.next.config).toEqual(second);
+      expect(await methods.replaceMCPServerConfig('missing', second)).toBeNull();
+    });
+
     test('should update server config', async () => {
       const created = await methods.createMCPServer({
         config: createSSEConfig('Update Test', 'Original description'),
@@ -926,6 +943,20 @@ describe('tenant-scoped durable name reservations', () => {
     expect(await run('b', async () => methods.createMCPServer({ config, author }))).toMatchObject({
       serverName: 'shared-2',
     });
+  });
+
+  it('keeps large tenantless reservations retired without exhausting the numeric range', async () => {
+    const collection = mongoose.models.MCPName.collection;
+    await collection.insertMany([
+      { name: 'shared-9007199254740991' },
+      { name: 'shared-9007199254740992' },
+      { name: 'shared-2' },
+    ]);
+    for (const tenantId of ['a', 'b']) {
+      expect(
+        await run(tenantId, async () => methods.createMCPServer({ config, author })),
+      ).toMatchObject({ serverName: 'shared-3' });
+    }
   });
 
   it('migrates the global index while preserving unattributable retired names', async () => {

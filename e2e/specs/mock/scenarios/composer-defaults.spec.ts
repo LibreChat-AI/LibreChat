@@ -90,10 +90,10 @@ test.describe('composer defaults', () => {
     await accountMenuButton.click();
 
     const accountMenu = page.getByRole('menu');
-    const filesItem = accountMenu.getByRole('menuitem', { name: 'My Files', exact: true });
+    const filesItem = accountMenu.getByRole('menuitem', { name: 'File library', exact: true });
     await expect(filesItem).toBeVisible();
     await filesItem.click();
-    await expect(page.getByRole('dialog', { name: 'My Files' })).toHaveCount(1);
+    await expect(page.getByRole('dialog', { name: 'File library' })).toHaveCount(1);
   });
 
   test('closing the file manager returns focus to its opener @scenario:closing-the-file-manager-returns-focus-to-its-opener', async ({
@@ -112,11 +112,11 @@ test.describe('composer defaults', () => {
 
     const filesItem = page
       .getByRole('menu')
-      .getByRole('menuitem', { name: 'My Files', exact: true });
+      .getByRole('menuitem', { name: 'File library', exact: true });
     await expect(filesItem).toBeVisible();
     await filesItem.click();
 
-    const dialog = page.getByRole('dialog', { name: 'My Files' });
+    const dialog = page.getByRole('dialog', { name: 'File library' });
     await expect(dialog).toHaveCount(1);
 
     /** The menu that held the opener is gone by the time the dialog captures

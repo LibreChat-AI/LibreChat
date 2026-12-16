@@ -2,16 +2,16 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import type { MarkdownExtensions, MessagePartsHost } from '../../../react/host';
+import type { LazyImport } from '../../../react/lazy';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
+import { LazyImportProvider } from '../../../react/lazy';
+import { initEnglish } from '../../../__fixtures__/i18n';
 import Markdown from '../Markdown';
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => key,
-}));
+beforeAll(initEnglish);
 
 beforeAll(() => {
   window.IntersectionObserver = class {
@@ -62,12 +62,41 @@ const extensions: MarkdownExtensions = {
 
 describe('Markdown', () => {
   it('draws a reply with the package’s elements, and highlights its code once the plugin loads', async () => {
-    const { container } = draw('# Title\n\nSome **bold** text.\n\n```python\nprint(1)\n```\n');
-    expect(screen.getByRole('heading', { name: 'Title' })).toHaveAttribute('dir', 'auto');
-    expect(screen.getByText('bold').tagName).toBe('STRONG');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let pluginImport: Promise<unknown> | undefined;
+    const lazy: LazyImport = (load) => {
+      const pending = gate.then(load);
+      pluginImport = pending;
+      return pending;
+    };
+
+    const { container } = render(
+      <LazyImportProvider value={lazy}>
+        <MessagePartsHostProvider host={createMessagePartsHost()}>
+          <Markdown
+            content={'# Title\n\nSome **bold** text.\n\n```python\nprint(1)\n```\n'}
+            isLatestMessage={false}
+          />
+        </MessagePartsHostProvider>
+      </LazyImportProvider>,
+    );
     const code = container.querySelector('code.hljs.language-python');
-    expect(code).toHaveTextContent('print(1)');
-    await waitFor(() => expect(code?.querySelector('[class^="hljs-"]')).not.toBeNull());
+    try {
+      expect(screen.getByRole('heading', { name: 'Title' })).toHaveAttribute('dir', 'auto');
+      expect(screen.getByText('bold').tagName).toBe('STRONG');
+      expect(code).toHaveTextContent('print(1)');
+      expect(code?.querySelector('[class^="hljs-"]')).toBeNull();
+      expect(pluginImport).toBeDefined();
+    } finally {
+      await act(async () => {
+        release();
+        await pluginImport;
+      });
+    }
+    expect(code?.querySelector('[class^="hljs-"]')).toBeInTheDocument();
   });
 
   it('holds the thinking cursor for the latest message until it has text', () => {
@@ -122,6 +151,73 @@ describe('Markdown', () => {
   it('renders a host’s syntax as written when the host adds nothing', () => {
     const { container } = draw('Ask [[ada]] about it.');
     expect(container).toHaveTextContent('Ask [[ada]] about it.');
+  });
+
+  describe('a reply that cites its sources', () => {
+    const cited =
+      'North **grew**\ue202turn0search0 fast \\ue200\\ue202turn0search1\\ue202turn1news2\\ue201.\n\n' +
+      '\ue203West followed.\ue204\ue202turn0file0\n\n`\\ue202turn0search0` and turn0search0 stay.';
+    const streamed = (overrides: Partial<MessagePartsHost> = {}, reply = cited) => {
+      const host = createMessagePartsHost({
+        useMessage: () => ({ messageId: 'm', isSubmitting: true }),
+        ...overrides,
+      });
+      const view = (content: string) => (
+        <MessagePartsHostProvider host={host}>
+          <Markdown content={content} isLatestMessage={true} />
+        </MessagePartsHostProvider>
+      );
+      const { container, rerender } = render(view(reply.slice(0, 1)));
+      return [...reply].map((_, index) => {
+        rerender(view(reply.slice(0, index + 1)));
+        return container.textContent ?? '';
+      });
+    };
+
+    it('reads without markers where nothing draws them, and keeps them in code', () => {
+      const { container } = draw(cited);
+      expect([...container.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+        'North grew fast.',
+        'West followed.',
+        '\\ue202turn0search0 and turn0search0 stay.',
+      ]);
+    });
+
+    it('never shows a part of a marker while it streams', () => {
+      const prose = streamed().map((text) => text.split('followed.')[0]);
+      expect(prose.filter((text) => /[\\\ue200-\ue206]|turn|ue2/.test(text))).toEqual([]);
+      expect(prose[prose.length - 1]).toContain('North grew fast.');
+    });
+
+    it('streams code as written, whatever its lines end in', () => {
+      const code = 'echo a \\\n  \\ue202turn0search0 \\ue202tur';
+      const fence = '```\n';
+      const steps = streamed({}, fence + code);
+      [...code].forEach((_, index) => {
+        expect(steps[fence.length + index]).toContain(code.slice(0, index + 1).trimEnd());
+      });
+    });
+
+    it('reaches a host that draws citations as it was written, saved and at every step', () => {
+      const seen: string[] = [];
+      const citing: MarkdownExtensions = {
+        remarkPlugins: [
+          () => (tree: TextNode) => {
+            const read = (node: TextNode): string =>
+              (node.type === 'text' ? (node.value ?? '') : '') +
+              (node.children ?? []).map(read).join('');
+            seen.push(read(tree));
+          },
+        ],
+        elements: { citation: () => null },
+      };
+      const overrides = { markdownExtensions: () => citing };
+      const { container } = draw('Grew.\ue202turn0search0', overrides);
+      expect(seen).toEqual(['Grew.\ue202turn0search0']);
+      expect(container).toHaveTextContent('Grew.\ue202turn0search0');
+      const steps = streamed(overrides);
+      expect(steps[cited.indexOf('turn0') + 2]).toBe('North grew\ue202tur');
+    });
   });
 
   it('keeps every block of a message that streams', () => {

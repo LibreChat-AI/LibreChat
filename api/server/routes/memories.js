@@ -1,5 +1,4 @@
 const express = require('express');
-const { isValidMemoryKey } = require('@librechat/data-schemas');
 const {
   countTokens,
   generateCheckAccess,
@@ -14,6 +13,8 @@ const {
   PermissionBits,
   ResourceType,
   Permissions,
+  isValidMemoryKey,
+  MEMORY_KEY_ERROR_MESSAGE,
 } = require('librechat-data-provider');
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
@@ -191,7 +192,7 @@ router.post('/', createMemoryMiddleware, async (req, res) => {
 
   if (!isValidMemoryKey(key.trim())) {
     return res.status(400).json({
-      error: 'Key must only contain lowercase letters and underscores.',
+      error: MEMORY_KEY_ERROR_MESSAGE,
     });
   }
 
@@ -330,7 +331,7 @@ router.patch('/:key', updateMemoryMiddleware, async (req, res) => {
 
   if (newKey !== urlKey && !isValidMemoryKey(newKey)) {
     return res.status(400).json({
-      error: 'Key must only contain lowercase letters and underscores.',
+      error: MEMORY_KEY_ERROR_MESSAGE,
     });
   }
 

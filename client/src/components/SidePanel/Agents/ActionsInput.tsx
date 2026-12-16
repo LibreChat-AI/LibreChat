@@ -29,10 +29,9 @@ import type {
 import type { ActionAuthForm } from '~/common';
 import type { Spec } from './ActionsTable';
 import { ActionsTable, ActionsTableSkeleton, columns } from './ActionsTable';
-import ActionCallback from '~/components/SidePanel/Builder/ActionCallback';
+import ActionCallback from '~/components/SidePanel/Agents/ActionCallback';
 import { useUpdateAgentAction } from '~/data-provider';
 import { useLocalize } from '~/hooks';
-import { logger } from '~/utils';
 
 const debouncedValidation = debounce(
   (input: string, callback: (result: ValidationResult) => void) => {
@@ -111,7 +110,7 @@ export default function ActionsInput({
     onSuccess(data) {
       const wasCreate = !action?.action_id;
       showToast({
-        message: localize('com_assistants_update_actions_success'),
+        message: localize('com_ui_update_action_success'),
         status: 'success',
       });
       reset();
@@ -122,14 +121,13 @@ export default function ActionsInput({
     },
     onError(error) {
       showToast({
-        message: (error as Error).message || localize('com_assistants_update_actions_error'),
+        message: (error as Error).message || localize('com_ui_update_action_error'),
         status: 'error',
       });
     },
   });
 
   const saveAction = handleSubmit((authFormData) => {
-    logger.log('actions', 'saving action', authFormData);
     const currentAgentId = agent_id ?? '';
     if (!currentAgentId) {
       // alert user?
@@ -280,7 +278,7 @@ export default function ActionsInput({
       {(data || showSkeleton) && (
         <div className="mt-4 flex min-h-0 flex-1 flex-col">
           <Label className="mb-1 shrink-0 font-medium">
-            {localize('com_assistants_available_actions')}
+            {localize('com_ui_available_actions')}
           </Label>
           <div className="min-h-0 flex-1 overflow-y-auto">
             {data ? <ActionsTable columns={columns} data={data} /> : <ActionsTableSkeleton />}
@@ -313,7 +311,7 @@ export default function ActionsInput({
               {localize('com_ui_enter_openapi_schema')}
             </OGDialogDescription>
           </OGDialogHeader>
-          <div className="border-border-control bg-surface-secondary focus-within:border-border-heavy flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border">
+          <div className="border-border-control bg-surface-secondary focus-within:border-border-heavy flex min-h-0 flex-1 flex-col overflow-hidden rounded-lg border transition-colors motion-reduce:transition-none">
             <Textarea
               variant="transparent"
               value={inputValue}

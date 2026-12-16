@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useContext, useEffect, useMemo, useRef } from 'react';
 import { visit } from 'unist-util-visit';
 import { useLocation } from 'react-router-dom';
-import { useIsPartsPreview } from '@librechat/chat/react';
+import { ArtifactRevisionsContext, useIsPartsPreview } from '@librechat/chat/react';
 import type { Extension } from 'mdast-util-from-markdown';
 import type { ReactNode } from 'react';
 import type { Plugin } from 'unified';
@@ -85,6 +85,7 @@ export function Artifact({
   const { messageId, isSubmitting, isLatestMessage, nextType } = useMessageContext();
   const { getNextIndex, resetCounter, provisionalEnd } = useArtifactContext();
   const index = useRef(getNextIndex(false)).current;
+  const revision = useContext(ArtifactRevisionsContext)?.[index] ?? 0;
   useEffect(resetCounter);
 
   const streaming = isSubmitting === true && isLatestMessage !== false && nextType == null;
@@ -108,10 +109,11 @@ export function Artifact({
             type: normalizedType,
             messageId,
             index,
+            revision,
             content,
             lastUpdateTime: Date.now(),
           },
-    [id, identifier, displayTitle, normalizedType, messageId, index, content],
+    [id, identifier, displayTitle, normalizedType, messageId, index, revision, content],
   );
 
   if (title == null && type == null && identifier == null) {

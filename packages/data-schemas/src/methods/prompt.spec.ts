@@ -171,9 +171,9 @@ async function setupTestData() {
 
 /** Helper: grant permission via direct AclEntry.create */
 async function grantPermission(params: {
-  principalType: string;
+  principalType: PrincipalType;
   principalId: mongoose.Types.ObjectId | string;
-  resourceType: string;
+  resourceType: ResourceType;
   resourceId: mongoose.Types.ObjectId | string;
   accessRoleId: string;
   grantedBy: mongoose.Types.ObjectId | string;
@@ -199,7 +199,7 @@ async function grantPermission(params: {
 /** Helper: check permission via getUserPrincipals + hasPermission */
 async function checkPermission(params: {
   userId: mongoose.Types.ObjectId | string;
-  resourceType: string;
+  resourceType: ResourceType;
   resourceId: mongoose.Types.ObjectId | string;
   requiredPermission: number;
   includePublic?: boolean;

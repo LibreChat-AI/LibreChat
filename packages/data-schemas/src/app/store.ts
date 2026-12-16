@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { PrincipalType } from 'librechat-data-provider';
 import type { PrincipalModel, TCustomConfig } from 'librechat-data-provider';
 import type { ConfigLocation, ConfigPathSegments } from './paths';
@@ -18,6 +19,7 @@ import {
 import { parseFieldPath, parseConfigPath, ConfigPathError } from './paths';
 import { BASE_CONFIG_PRINCIPAL_ID } from '~/admin/capabilities';
 import { getSafeErrorFields } from '~/utils/errors';
+import { isSameConfigValue } from './changes';
 import logger from '~/config/winston';
 
 /**
@@ -76,6 +78,8 @@ export interface ConfigRecord {
   isActive: boolean;
   /** Incremented by every write; `0` for a legacy document that never had it. */
   configVersion: number;
+  /** Verified section fingerprints; missing or stale entries carry no trust. */
+  platformSections?: Record<string, string>;
   tenantId?: string;
   createdAt?: Date;
   updatedAt?: Date;
@@ -85,7 +89,9 @@ export interface ConfigRecord {
 export type ConfigDraft = Pick<
   ConfigRecord,
   'principalModel' | 'priority' | 'overrides' | 'tombstones' | 'isActive'
->;
+> & {
+  platformSections?: Record<string, string>;
+};
 
 /** The parts of a document that name its principal and its tombstones. */
 export type ConfigTombstones = Pick<
@@ -360,6 +366,62 @@ function toDraft(
   };
 }
 
+/** Whether writing `draft` over `current` would leave the stored document as it is. */
+function isUnchangedDraft(current: ConfigRecord, draft: ConfigDraft): boolean {
+  return (
+    draft.priority === current.priority &&
+    draft.isActive === current.isActive &&
+    draft.principalModel === current.principalModel &&
+    isSameConfigValue(draft.overrides, current.overrides) &&
+    isSameConfigValue(draft.tombstones, current.tombstones)
+  );
+}
+
+/** Fingerprints cover both values and tombstones; old replicas cannot silently preserve trust after an edit. */
+export function getPlatformSectionFingerprint(
+  section: string,
+  state: Pick<ConfigRecord, 'overrides' | 'tombstones'>,
+): string {
+  const canonical = (value: unknown): unknown => {
+    if (Array.isArray(value)) {
+      return value.map(canonical);
+    }
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(
+        Object.entries(value)
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([key, item]) => [key, canonical(item)]),
+      );
+    }
+    return value;
+  };
+  const overrides: unknown = Object.getOwnPropertyDescriptor(state.overrides, section)?.value;
+  const tombstones = state.tombstones
+    .filter((path) => path === section || path.startsWith(`${section}.`))
+    .sort();
+  return createHash('sha256')
+    .update(JSON.stringify(canonical([overrides ?? null, tombstones])))
+    .digest('hex');
+}
+
+/** Only fingerprints matching the content of this section remain authoritative. */
+export function verifiedPlatformSections(
+  state: Pick<ConfigRecord, 'overrides' | 'tombstones'> & { configVersion?: number },
+  sections?: Record<string, string>,
+): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(sections ?? {}).filter(
+      ([section, fingerprint]) =>
+        section !== '__proto__' &&
+        section !== 'constructor' &&
+        section !== 'prototype' &&
+        typeof fingerprint === 'string' &&
+        fingerprint ===
+          `${state.configVersion ?? 0}:${getPlatformSectionFingerprint(section, state)}`,
+    ),
+  );
+}
+
 /** Everything a stored document carries over to another principal or into a rewrite. */
 export function toConfigDraft(record: ConfigRecord): ConfigDraft {
   return {
@@ -367,6 +429,7 @@ export function toConfigDraft(record: ConfigRecord): ConfigDraft {
     priority: record.priority,
     ...toConfigOverrideState(record),
     isActive: record.isActive,
+    platformSections: record.platformSections,
   };
 }
 
@@ -445,7 +508,7 @@ export interface ConfigOperations {
     principal: ConfigPrincipal,
     fieldPaths: ConfigPathInputs,
     options?: ConfigWriteOptions,
-  ): Promise<ConfigRecord | null>;
+  ): Promise<ConfigWriteOutcome | null>;
   deleteConfig(
     principal: ConfigPrincipal,
     options?: ConfigLifecycleOptions,
@@ -576,7 +639,10 @@ export function createConfigOperations(store: ConfigStore): ConfigOperations {
     return outcome.written ? outcome.record : null;
   }
 
-  /** Sets dotted field paths, clearing the tombstones they write over. Creates the document. */
+  /**
+   * Sets dotted field paths, clearing the tombstones they write over. Creates the document; one
+   * that already holds every value is returned as stored, without a write.
+   */
   async function setFields(
     principal: ConfigPrincipal,
     principalModel: PrincipalModel,
@@ -588,19 +654,18 @@ export function createConfigOperations(store: ConfigStore): ConfigOperations {
       segments: parseFieldPath(fieldPath),
       value,
     }));
-    const outcome = await mutate(
+    const outcome = await mutate<ConfigRecord>(
       principal,
-      (current) => ({
-        draft: toDraft(
-          principal,
-          current,
-          setConfigFields(toConfigOverrideState(current), writes),
-          { principalModel, priority },
-        ),
-      }),
+      (current) => {
+        const state = setConfigFields(toConfigOverrideState(current), writes);
+        const draft = toDraft(principal, current, state, { principalModel, priority });
+        return current && isUnchangedDraft(current, draft)
+          ? { draft: null, result: current }
+          : { draft };
+      },
       options,
     );
-    return writtenRecord(outcome);
+    return outcome.written ? outcome.record : outcome.result;
   }
 
   /** Tombstones every path in one write (a secret and its preview companion together). */
@@ -627,25 +692,31 @@ export function createConfigOperations(store: ConfigStore): ConfigOperations {
     return writtenRecord(outcome);
   }
 
-  /** Removes every path in one write, pruning emptied parents. `null` when there is no document. */
+  /**
+   * Removes every path in one write, pruning emptied parents, and reports whether it changed the
+   * document: one that holds none of the paths is not written. `null` when there is no document.
+   */
   async function unsetFields(
     principal: ConfigPrincipal,
     fieldPaths: ConfigPathInputs,
     options?: ConfigWriteOptions,
-  ): Promise<ConfigRecord | null> {
+  ): Promise<ConfigWriteOutcome | null> {
     const paths = toPathList(fieldPaths);
-    const outcome = await mutate<null>(
+    const outcome = await mutate<ConfigWriteOutcome | null>(
       principal,
       (current) => {
         if (!current) {
           return { draft: null, result: null };
         }
         const state = unsetConfigPaths(toConfigOverrideState(current), paths);
-        return { draft: toDraft(principal, current, state, current) };
+        const draft = toDraft(principal, current, state, current);
+        return isUnchangedDraft(current, draft)
+          ? { draft: null, result: { config: current, changed: false } }
+          : { draft };
       },
       options,
     );
-    return outcome.written ? outcome.record : null;
+    return outcome.written ? { config: outcome.record, changed: true } : outcome.result;
   }
 
   /** Deletes the principal's document; `null` when there is none (or `expectEmpty` refused). */

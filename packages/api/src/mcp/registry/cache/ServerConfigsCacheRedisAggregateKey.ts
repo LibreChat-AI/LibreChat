@@ -31,7 +31,7 @@ ${PRESERVE_EMPTY_ARRAYS_LUA}
 local operation = ARGV[1]
 local serverName = ARGV[2]
 local encoded = redis.call('GET', KEYS[1])
-local sentinel = emptyArraySentinel(encoded, ARGV[3])
+local sentinel = emptyArraySentinel(encoded, ARGV[3], serverName)
 local envelope
 if encoded then
   envelope = cjson.decode(protectEmptyArrays(encoded, sentinel))

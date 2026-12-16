@@ -1,32 +1,50 @@
 import type { TConversationTag } from 'librechat-data-provider';
+import { useWorkspace } from '~/components/Workspace/presentation';
+import { TileGrid } from '~/components/Workspace/Tile';
 import BookmarkEmptyState from './BookmarkEmptyState';
+import { VirtualGrid } from '~/components/ui';
+import BookmarkTile from './BookmarkTile';
 import BookmarkCard from './BookmarkCard';
 import { useLocalize } from '~/hooks';
 
 interface BookmarkListProps {
   bookmarks: TConversationTag[];
+  /** Every bookmark in order, whatever the search leaves in `bookmarks`. */
+  rows: TConversationTag[];
   moveRow: (dragIndex: number, hoverIndex: number) => void;
   isFiltered?: boolean;
+  onClearFilter?: () => void;
 }
 
 export default function BookmarkList({
   bookmarks,
+  rows,
   moveRow,
   isFiltered = false,
+  onClearFilter,
 }: BookmarkListProps) {
   const localize = useLocalize();
+  const workspace = useWorkspace();
 
   if (bookmarks.length === 0) {
-    return <BookmarkEmptyState isFiltered={isFiltered} />;
+    return <BookmarkEmptyState isFiltered={isFiltered} onClearFilter={onClearFilter} />;
+  }
+
+  if (workspace) {
+    return (
+      <TileGrid label={localize('com_ui_bookmarks')}>
+        {bookmarks.map((bookmark) => (
+          <BookmarkTile key={bookmark._id} bookmark={bookmark} rows={rows} moveRow={moveRow} />
+        ))}
+      </TileGrid>
+    );
   }
 
   return (
-    <div className="space-y-2" role="list" aria-label={localize('com_ui_bookmarks')}>
+    <VirtualGrid label={localize('com_ui_bookmarks')} gap={2} estimateSize={48}>
       {bookmarks.map((bookmark) => (
-        <div key={bookmark._id} role="listitem">
-          <BookmarkCard bookmark={bookmark} position={bookmark.position} moveRow={moveRow} />
-        </div>
+        <BookmarkCard key={bookmark._id} bookmark={bookmark} rows={rows} moveRow={moveRow} />
       ))}
-    </div>
+    </VirtualGrid>
   );
 }

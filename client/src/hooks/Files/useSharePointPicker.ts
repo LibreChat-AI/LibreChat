@@ -7,6 +7,14 @@ import { useGetStartupConfig } from '~/data-provider';
 import useSharePointToken from './useSharePointToken';
 import store from '~/store';
 
+function getPickerOrigin(base: string) {
+  try {
+    return new URL(base).origin;
+  } catch {
+    return undefined;
+  }
+}
+
 interface UseSharePointPickerProps {
   containerNode: HTMLDivElement | null;
   onFilesSelected?: (files: any[]) => void;
@@ -37,6 +45,8 @@ export default function useSharePointPicker({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const portRef = useRef<MessagePort | null>(null);
   const channelIdRef = useRef<string>('');
+  /** Names the open waiting on a token, so a close or a newer open can call it off. */
+  const requestRef = useRef(0);
 
   const { data: startupConfig } = useGetStartupConfig();
 
@@ -44,12 +54,11 @@ export default function useSharePointPicker({
   const isEntraIdUser = user?.provider === 'openid';
 
   const {
-    token,
+    getToken,
     isLoading: isTokenLoading,
     error: tokenError,
   } = useSharePointToken({
     enabled: isEntraIdUser && !disabled && !!sharePointBaseUrl,
-    purpose: 'Pick',
   });
 
   const generateChannelId = useCallback(() => {
@@ -79,7 +88,8 @@ export default function useSharePointPicker({
             const command = message.data.data;
 
             switch (command.command) {
-              case 'authenticate':
+              case 'authenticate': {
+                const token = await getToken();
                 if (token?.access_token) {
                   port.postMessage({
                     type: 'result',
@@ -104,6 +114,7 @@ export default function useSharePointPicker({
                   });
                 }
                 break;
+              }
 
               case 'close':
                 port.postMessage({
@@ -120,20 +131,21 @@ export default function useSharePointPicker({
                 const items = command.items || command.files || [];
 
                 if (items && items.length > 0) {
-                  const selectedFiles = items.map((item: any) => ({
-                    id: item.id || item.shareId || item.driveItem?.id,
-                    name: item.name || item.driveItem?.name,
-                    size: item.size || item.driveItem?.size,
-                    webUrl: item.webUrl || item.driveItem?.webUrl,
-                    downloadUrl:
-                      item.downloadUrl || item.driveItem?.['@microsoft.graph.downloadUrl'],
-                    driveId:
-                      item.driveId ||
-                      item.parentReference?.driveId ||
-                      item.driveItem?.parentReference?.driveId,
-                    itemId: item.id || item.driveItem?.id,
-                    sharePointItem: item,
-                  }));
+                  const selectedFiles = items.map((item: any) => {
+                    const file = item.driveItem ?? item;
+                    return {
+                      id: item.id || item.shareId || file.id,
+                      name: item.name || file.name,
+                      size: item.size ?? file.size,
+                      webUrl: item.webUrl || file.webUrl,
+                      driveId:
+                        file.parentReference?.driveId ||
+                        file.driveId ||
+                        item.parentReference?.driveId ||
+                        item.driveId,
+                      itemId: file.id || item.id,
+                    };
+                  });
 
                   if (onFilesSelected) {
                     onFilesSelected(selectedFiles);
@@ -180,17 +192,22 @@ export default function useSharePointPicker({
         console.error('Error processing port message:', error);
       }
     },
-    [token, onFilesSelected, showToast, onClose],
+    [getToken, onFilesSelected, showToast, onClose],
   );
 
   // Initialization message handler - establishes MessagePort communication
   const initMessageHandler = useCallback(
     (event: MessageEvent) => {
-      // Check if this message is from our iframe
-      if (event.source && event.source === iframeRef.current?.contentWindow) {
+      if (
+        sharePointBaseUrl &&
+        event.origin === getPickerOrigin(sharePointBaseUrl) &&
+        event.source &&
+        event.source === iframeRef.current?.contentWindow &&
+        !portRef.current
+      ) {
         const message = event.data;
 
-        if (message.type === 'initialize' && message.channelId === channelIdRef.current) {
+        if (message?.type === 'initialize' && message.channelId === channelIdRef.current) {
           // Get the MessagePort from the event
           portRef.current = event.ports[0];
 
@@ -209,20 +226,26 @@ export default function useSharePointPicker({
         }
       }
     },
-    [portMessageHandler],
+    [sharePointBaseUrl, portMessageHandler],
   );
 
   const openSharePointPicker = async () => {
-    if (!token) {
+    if (!containerNode) {
+      console.error('No container ref provided for SharePoint picker');
+      return;
+    }
+
+    const request = ++requestRef.current;
+    const token = await getToken();
+    if (request !== requestRef.current) {
+      return;
+    }
+
+    if (!token?.access_token) {
       showToast({
         message: 'Unable to access SharePoint. Please ensure you are logged in with Microsoft.',
         status: 'error',
       });
-      return;
-    }
-
-    if (!containerNode) {
-      console.error('No container ref provided for SharePoint picker');
       return;
     }
 
@@ -279,6 +302,7 @@ export default function useSharePointPicker({
       iframe.style.background = '#F5F5F5';
       iframe.style.border = 'none';
       iframe.title = 'SharePoint File Picker';
+      iframe.classList.add('rr-block');
       iframe.setAttribute(
         'sandbox',
         'allow-same-origin allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox',
@@ -293,6 +317,7 @@ export default function useSharePointPicker({
 
       iframe.src = 'about:blank';
       iframe.onload = () => {
+        iframe.onload = null;
         const win = iframe.contentWindow;
         if (!win) return;
 
@@ -306,6 +331,7 @@ export default function useSharePointPicker({
         const form = win.document.createElement('form');
         form.setAttribute('action', url);
         form.setAttribute('method', 'POST');
+        form.classList.add('rr-block');
 
         const tokenInput = win.document.createElement('input');
         tokenInput.setAttribute('type', 'hidden');
@@ -327,6 +353,7 @@ export default function useSharePointPicker({
   const activeEventListenerRef = useRef<((event: MessageEvent) => void) | null>(null);
 
   const cleanup = useCallback(() => {
+    requestRef.current += 1;
     if (activeEventListenerRef.current) {
       window.removeEventListener('message', activeEventListenerRef.current);
       activeEventListenerRef.current = null;
@@ -356,7 +383,9 @@ export default function useSharePointPicker({
     cleanup();
   }, [cleanup]);
 
-  const isAvailable = startupConfig?.sharePointFilePickerEnabled && isEntraIdUser && !tokenError;
+  /** A failed token request does not disable the picker: the next open asks for a token again. */
+  const isAvailable =
+    startupConfig?.sharePointFilePickerEnabled && isEntraIdUser && !disabled && !!sharePointBaseUrl;
 
   return {
     openSharePointPicker: isAvailable ? openSharePointPicker : () => {},

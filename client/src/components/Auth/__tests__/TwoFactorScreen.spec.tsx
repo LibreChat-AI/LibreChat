@@ -2,6 +2,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { ErrorTypes } from 'librechat-data-provider';
 import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import TwoFactorScreen from '../TwoFactorScreen';
+import { retryLogout } from '~/utils/logout';
 
 const mockShowToast = jest.fn();
 const mockVerify = jest.fn();
@@ -107,4 +108,32 @@ it('does not finish authentication without both the session token and user', () 
   renderScreen();
   act(() => mockVerifyOptions?.onSuccess({ token: 'verified-token' }));
   expect(mockCompleteAuthentication).not.toHaveBeenCalled();
+});
+
+it('verifies the code only after the logout retry in flight has answered', async () => {
+  jest.clearAllMocks();
+  let answer: () => void = () => undefined;
+  retryLogout(
+    () =>
+      new Promise<void>((resolve) => {
+        answer = resolve;
+      }),
+  );
+  renderScreen();
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_use_backup_code' }));
+  fireEvent.change(
+    screen.getByRole('textbox', { name: 'com_ui_backup_code_verification_required' }),
+    { target: { value: 'deadbeef' } },
+  );
+  fireEvent.click(screen.getByTestId('login-button'));
+
+  await waitFor(() => expect(screen.getByTestId('login-button')).toBeDisabled());
+  expect(mockVerify).not.toHaveBeenCalled();
+
+  await act(async () => {
+    answer();
+  });
+  await waitFor(() =>
+    expect(mockVerify).toHaveBeenCalledWith({ tempToken: 'temp-token', backupCode: 'deadbeef' }),
+  );
 });

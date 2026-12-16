@@ -5,6 +5,7 @@ import { cn, Button, MorphIcon, useLocalize, TooltipAnchor } from '@librechat/cl
 import type { MouseEvent, FocusEvent, NamedExoticComponent } from 'react';
 import type { SummaryContentPart } from 'librechat-data-provider';
 import { useMessagePartsHost } from '../react/host';
+import { NAV_CLEARANCE } from './parts/rows';
 
 type SummaryProps = Pick<
   SummaryContentPart,
@@ -73,7 +74,12 @@ const SummaryButton = memo(
     const fontSize = useFontSize();
 
     return (
-      <div className="group/summary flex w-full items-center justify-between gap-2">
+      <div
+        className={cn(
+          'group/summary flex w-full items-center justify-between gap-2',
+          NAV_CLEARANCE.pad,
+        )}
+      >
         <Button
           variant="disclosure-line"
           onClick={onClick}
@@ -88,7 +94,7 @@ const SummaryButton = memo(
             />
             <ChevronDown
               className={cn(
-                'icon-sm text-text-primary absolute transform-gpu opacity-0 transition-all duration-300 group-hover/button:opacity-100',
+                'icon-sm text-text-primary transition-chevron absolute transform-gpu opacity-0 duration-200 ease-out group-hover/button:opacity-100 motion-reduce:transition-none',
                 isExpanded && 'rotate-180',
               )}
               aria-hidden="true"
@@ -154,6 +160,7 @@ const FloatingSummaryBar = memo(
       <div
         className={cn(
           'absolute right-3 bottom-3 flex items-center gap-2 transition-opacity duration-150',
+          NAV_CLEARANCE.edge,
           isVisible ? 'opacity-100' : 'pointer-events-none opacity-0',
         )}
       >
@@ -297,13 +304,16 @@ const Summary: NamedExoticComponent<SummaryProps> = memo(
             role="region"
             aria-label={label}
             aria-hidden={!isExpanded || undefined}
+            {...(isExpanded ? {} : { inert: '' })}
             className={cn(
-              'grid transition-all duration-300 ease-out',
-              isExpanded ? 'mb-4 grid-rows-[1fr]' : 'grid-rows-[0fr]',
+              'grid transition-opacity duration-150 ease-out motion-reduce:transition-none',
+              isExpanded ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0',
             )}
           >
-            <div className="relative overflow-hidden">
-              <SummaryContent meta={meta}>{text}</SummaryContent>
+            <div className="relative min-h-0 overflow-hidden">
+              <div className="pb-4">
+                <SummaryContent meta={meta}>{text}</SummaryContent>
+              </div>
               <FloatingSummaryBar
                 isVisible={isBarVisible && isExpanded}
                 onClick={handleClick}

@@ -21,7 +21,7 @@ type IconButtonVariantProps = {
 
 const iconButtonVariants: (props?: IconButtonVariantProps & ClassProp) => string = cva(
   [
-    'inline-flex shrink-0 items-center justify-center text-text-primary transition-colors duration-theme-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-control focus-visible:ring-offset-2 focus-visible:ring-offset-surface-primary disabled:pointer-events-none disabled:opacity-50',
+    'min-h-theme-target min-w-theme-target inline-flex shrink-0 items-center justify-center text-text-primary transition-colors duration-theme-fast focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-focus-control focus-visible:ring-offset-2 focus-visible:ring-offset-surface-primary disabled:pointer-events-none disabled:opacity-50',
     disabledFillClasses,
   ],
   {
@@ -45,10 +45,10 @@ const iconButtonVariants: (props?: IconButtonVariantProps & ClassProp) => string
         ),
       },
       size: {
-        xs: 'size-6',
-        sm: 'size-8',
-        md: 'size-9',
-        lg: 'size-10',
+        xs: 'size-theme-icon-button-xs',
+        sm: 'size-theme-icon-button-sm',
+        md: 'size-theme-control',
+        lg: 'size-theme-button',
         theme: 'size-theme-control',
       },
       shape: {

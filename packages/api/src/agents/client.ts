@@ -5,6 +5,7 @@ import {
   DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS,
 } from 'librechat-data-provider';
 import {
+  TitleMethod,
   labelContentByAgent,
   extractImageDimensions,
   getTokenCountForMessage,
@@ -19,7 +20,9 @@ import type { Agent, TMessage } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
 import { getSafeErrorMetadata, mergeQuotedText, formatQuotesAsMarkdown } from '~/utils';
 import Tokenizer, { getExactCountWork } from '~/utils/tokenizer';
+import { cacheTokenCounts } from '~/utils/tokenCountCache';
 import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
+import { describeEvent } from './events/turn';
 
 export const omitTitleOptions: Set<string> = new Set([
   'stream',
@@ -32,6 +35,66 @@ export const omitTitleOptions: Set<string> = new Set([
   'maxOutputTokens',
   'additionalModelRequestFields',
 ]);
+
+/**
+ * Sanitizes resolved LLM options for conversation title generation: strips
+ * streaming/thinking/output-cap fields, preserves Anthropic header carriers,
+ * and removes Responses `modelKwargs.text` on structured title calls so
+ * `@langchain/openai`'s last-spread `modelKwargs` does not overwrite the
+ * `json_schema` `response_format` attached by `withStructuredOutput`.
+ */
+export function prepareTitleClientOptions({
+  llmConfig,
+  configOptions,
+  titleMethod,
+}: {
+  llmConfig?: Record<string, unknown> | null;
+  configOptions?: Record<string, unknown> | null;
+  titleMethod?: string;
+}): Record<string, unknown> {
+  const source: Record<string, unknown> = { ...(llmConfig ?? {}) };
+  if (configOptions) {
+    source.configuration = configOptions;
+  }
+
+  if (source.maxTokens != null) {
+    delete source.maxTokens;
+  }
+
+  const rawKwargs = source.modelKwargs;
+  if (rawKwargs != null && typeof rawKwargs === 'object' && !Array.isArray(rawKwargs)) {
+    const kwargs = { ...(rawKwargs as Record<string, unknown>) };
+    delete kwargs.max_completion_tokens;
+    delete kwargs.max_output_tokens;
+    if (source.useResponsesApi === true && titleMethod !== TitleMethod.COMPLETION) {
+      delete kwargs.text;
+    }
+    if (Object.keys(kwargs).length > 0) {
+      source.modelKwargs = kwargs;
+    } else {
+      delete source.modelKwargs;
+    }
+  }
+
+  /** `omitTitleOptions` drops the Anthropic `clientOptions` carrier (thinking,
+   *  streaming, etc.), which would also drop its `defaultHeaders`; preserve the
+   *  original `clientOptions` object so gateway/reverse-proxy metadata still
+   *  reaches title requests (the proxy may require it for auth/routing). Restore
+   *  the SAME object reference, not a copy: the Vertex `createClient` closure from
+   *  `getLLMConfig` closes over this object, so `resolveConfigHeaders` must mutate
+   *  the very object the client is built from. */
+  const anthropicClientOptions = source.clientOptions as { defaultHeaders?: unknown } | undefined;
+
+  const prepared: Record<string, unknown> = Object.fromEntries(
+    Object.entries(source).filter(([key]) => !omitTitleOptions.has(key)),
+  );
+
+  if (anthropicClientOptions?.defaultHeaders != null && prepared.clientOptions == null) {
+    prepared.clientOptions = anthropicClientOptions;
+  }
+
+  return prepared;
+}
 
 export function payloadParser({
   req,
@@ -74,6 +137,7 @@ const BASE64_BYTES_PER_PDF_PAGE = 75_000;
 const PDF_TOKENS_PER_PAGE_CLAUDE = 2000;
 const PDF_TOKENS_PER_PAGE_OPENAI = 1500;
 const URL_DOCUMENT_FALLBACK_TOKENS = 2000;
+const BINARY_DOCUMENT_BYTES_PER_TOKEN = 4;
 
 type ContentBlock = {
   type?: string;
@@ -163,6 +227,73 @@ export function prependContextText(
   );
 }
 
+/**
+ * Appends context text to a formatted message: joined after its string content or its last
+ * text part, or added as a trailing text part when it has neither. Like `prependContextText`,
+ * array content is replaced, never edited in place.
+ */
+function appendContextText(
+  formattedMessage: FormattedMessageWithContent,
+  text: string,
+  separator = '\n\n',
+): void {
+  const { content } = formattedMessage;
+  if (typeof content === 'string') {
+    formattedMessage.content = content.length > 0 ? `${content}${separator}${text}` : text;
+    return;
+  }
+  if (!Array.isArray(content)) {
+    return;
+  }
+  let index = -1;
+  content.forEach((part, position) => {
+    if (part.type === ContentTypes.TEXT && typeof part.text === 'string') index = position;
+  });
+  if (index < 0) {
+    formattedMessage.content = [...content, { type: ContentTypes.TEXT, text }];
+    return;
+  }
+  formattedMessage.content = content.map((part, position) =>
+    position === index ? { ...part, text: `${part.text}${separator}${text}` } : part,
+  );
+}
+
+/** What a message needs from the caller once its own context was added to the model's copy. */
+export interface AddedContext {
+  /** The model's copy holds more than the stored text: a token count stored from the text
+   *  alone undercounts it, so the message is counted again from the model's copy. */
+  recount: boolean;
+  /** The model's copy holds text the memory agent must not read: the memory payload is built
+   *  from separate copies without it. */
+  memoryCopy: boolean;
+}
+
+const NONE: AddedContext = Object.freeze({ recount: false, memoryCopy: false });
+const EVENT: AddedContext = Object.freeze({ recount: true, memoryCopy: true });
+
+/**
+ * Appends what an outside event was about to the first message of the turn an event
+ * subscription started, after the subscription's prompt, as labelled data (`describeEvent`).
+ * Applied to that message on every turn that reads it, as quotes are, so the model keeps the
+ * event when the run continues or its owner replies later. The stored text stays the prompt,
+ * which is what the conversation shows.
+ *
+ * Returns what the caller must do about it: count the message again, since a count stored
+ * from the text leaves the event out, and give the memory agent copies without it, since
+ * outside text must not become a remembered fact about the user. Nothing for any other message.
+ */
+export function appendEvent(
+  formattedMessage: FormattedMessageWithContent,
+  trigger?: TMessage['trigger'] | null,
+): AddedContext {
+  const block = describeEvent(trigger);
+  if (block == null) {
+    return NONE;
+  }
+  appendContextText(formattedMessage, block);
+  return EVENT;
+}
+
 export function prependFileContext(
   formattedMessage: FormattedMessageWithContent,
   fileContext?: string | null,
@@ -237,6 +368,23 @@ function estimateImageBlockTokens(block: ContentBlock, isClaude: boolean): numbe
   return estimateImageDataTokens(base64Data, isClaude);
 }
 
+/**
+ * A base64 document that is neither a PDF nor an image reaches the model as its contents, not as
+ * base64: a textual one is counted by its decoded text, a binary one (Office formats) by its
+ * decoded size. Tokenizing the base64 itself would count about twice a text file's real tokens.
+ */
+function estimateBase64DocumentTokens(
+  data: string,
+  mime: string,
+  countTokens?: (text: string) => number,
+): number {
+  if (!mime.startsWith('text/')) {
+    return Math.ceil((data.length * 3) / 4 / BINARY_DOCUMENT_BYTES_PER_TOKEN);
+  }
+  const text = Buffer.from(data, 'base64').toString('utf8');
+  return countTokens != null ? countTokens(text) : Math.ceil(text.length / 4);
+}
+
 function estimateDocumentBlockTokens(
   block: ContentBlock,
   isClaude: boolean,
@@ -256,7 +404,7 @@ function estimateDocumentBlockTokens(
       if (mime.startsWith('image/')) {
         return estimateImageDataTokens(block.data, isClaude);
       }
-      return countTokens != null ? countTokens(block.data) : Math.ceil(block.data.length / 4);
+      return estimateBase64DocumentTokens(block.data, mime, countTokens);
     }
     return URL_DOCUMENT_FALLBACK_TOKENS;
   }
@@ -276,9 +424,7 @@ function estimateDocumentBlockTokens(
       if (mime.startsWith('image/')) {
         return estimateImageDataTokens(block.source.data, isClaude);
       }
-      return countTokens != null
-        ? countTokens(block.source.data)
-        : Math.ceil(block.source.data.length / 4);
+      return estimateBase64DocumentTokens(block.source.data, mime, countTokens);
     }
     if (block.source.type === 'url') {
       return URL_DOCUMENT_FALLBACK_TOKENS;
@@ -303,6 +449,14 @@ function estimateDocumentBlockTokens(
 }
 
 /**
+ * Audio and video priced by duration, inferred from the encoded size, with the margin the agents
+ * SDK's own counter adds, so the precomputed budget and the SDK's recount agree.
+ */
+function estimateTimedTokens(block: Record<string, unknown>): number {
+  return Math.ceil(estimateTimedMediaBlockTokens(block) * IMAGE_TOKEN_SAFETY_MARGIN);
+}
+
+/**
  * Google/Vertex native media blocks (`{ type: 'media', mimeType, data | fileUri }`), as built by
  * the file encoders and YouTube links. Mirrors the agents SDK's media accounting so these blocks
  * are not skipped by the precomputed context budget.
@@ -316,8 +470,7 @@ function estimateMediaBlockTokens(
   const data = typeof block.data === 'string' && block.data.length > 0 ? block.data : undefined;
 
   if (mime.startsWith('audio/') || mime.startsWith('video/')) {
-    const timed = estimateTimedMediaBlockTokens({ ...block, mimeType: mime });
-    return Math.ceil(timed * IMAGE_TOKEN_SAFETY_MARGIN);
+    return estimateTimedTokens({ ...block, mimeType: mime });
   }
   if (data == null) {
     return mime.startsWith('image/') ? 1024 : URL_DOCUMENT_FALLBACK_TOKENS;
@@ -343,7 +496,7 @@ function estimateMediaBlockTokens(
 
 /**
  * Single-pass token counter for formatted messages (plain objects with role/content/name).
- * Handles text, tool_call, image, and document content types in one iteration,
+ * Handles text, tool_call, image, document, audio and video content types in one iteration,
  * then applies Claude correction when applicable.
  */
 export function countFormattedMessageTokens(
@@ -392,6 +545,14 @@ export function countFormattedMessageTokens(
 
         if (type === 'media') {
           numTokens += estimateMediaBlockTokens(block, isClaude, countTokens);
+          continue;
+        }
+
+        /** OpenAI-compatible audio and video (OpenRouter, custom endpoints configured for media),
+         *  priced like `media`: the generic branch below skips a nested payload object and would
+         *  tokenize a bare data URL as text. */
+        if (type === ContentTypes.INPUT_AUDIO || type === ContentTypes.VIDEO_URL) {
+          numTokens += estimateTimedTokens(block);
           continue;
         }
 
@@ -556,8 +717,11 @@ function createMessageTokenCounter(
 
 export async function createCachedTokenCounter(
   encoding: Parameters<typeof Tokenizer.getTokenCount>[1],
+  cache?: Parameters<typeof cacheTokenCounts>[1],
 ): Promise<TokenCounter> {
-  const countTokens = await Tokenizer.createExactTokenCounter(encoding ?? 'o200k_base');
+  const countTokens = await Tokenizer.createBudgetTokenCounter(encoding ?? 'o200k_base', (count) =>
+    cacheTokenCounts(count, cache),
+  );
   return markTokenCounterCacheCompatible(createMessageTokenCounter(encoding, countTokens));
 }
 

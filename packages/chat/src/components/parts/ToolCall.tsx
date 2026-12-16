@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { PartMetadata, TAttachment } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
+import type { ToolInfo } from '../partTypes';
 import {
   LoneGroupContext,
   SoleToolContext,
@@ -29,6 +30,7 @@ import ToolIcon, { getToolIconType } from './ToolIcon';
 import useRowHandoff from '../../react/parts/handoff';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
+import { AttachmentGroup } from './Attachment';
 import { useFailedReveal } from './reveal';
 import ToolCallInfo from './ToolCallInfo';
 import ProgressText from './ProgressText';
@@ -39,6 +41,7 @@ const INFO_PANEL_CLASS = `${toolPanelSpacingClassName} border-border-light bg-su
 
 export type ToolCallProps = {
   initialProgress: number;
+  clientToolCall?: true;
   isLast?: boolean;
   isSubmitting: boolean;
   toolCallId?: string;
@@ -56,10 +59,13 @@ export type ToolCallProps = {
   toolDispatchedAt?: PartMetadata['toolDispatchedAt'];
   toolPreparationDurationMs?: PartMetadata['toolPreparationDurationMs'];
   toolExecutionDurationMs?: PartMetadata['toolExecutionDurationMs'];
+  /** Draws the expanded body in place of the parameters and output. */
+  info?: ToolInfo;
 };
 
 export default function ToolCall({
   initialProgress = 0.1,
+  clientToolCall,
   isLast = false,
   isSubmitting,
   toolCallId,
@@ -77,6 +83,7 @@ export default function ToolCall({
   toolDispatchedAt,
   toolPreparationDurationMs,
   toolExecutionDurationMs,
+  info: Info,
 }: ToolCallProps): ReactNode {
   const {
     localize,
@@ -105,6 +112,9 @@ export default function ToolCall({
   const { function_name, domain, isMCPToolCall, mcpServerName } = useMemo(() => {
     if (typeof name !== 'string') {
       return { function_name: '', domain: null, isMCPToolCall: false, mcpServerName: '' };
+    }
+    if (clientToolCall) {
+      return { function_name: name, domain: null, isMCPToolCall: false, mcpServerName: '' };
     }
     if (name.includes(Constants.mcp_delimiter)) {
       const [func, server = ''] = splitToolCallName(name, mcpServerNames);
@@ -139,7 +149,7 @@ export default function ToolCall({
       isMCPToolCall: false,
       mcpServerName: '',
     };
-  }, [name, parsedAuthUrl, mcpServerNames]);
+  }, [name, clientToolCall, parsedAuthUrl, mcpServerNames]);
 
   const displayFunctionName = useMemo(
     () =>
@@ -147,8 +157,10 @@ export default function ToolCall({
        *  above, so re-parsing it would classify an MCP function that happens to
        *  share a built-in's name (`read_file`, `set_memory`) as that native
        *  tool and show, and announce, an unrelated label. */
-      isMCPToolCall ? function_name : getToolDisplayLabel(function_name, localize, mcpServerNames),
-    [function_name, isMCPToolCall, localize, mcpServerNames],
+      isMCPToolCall || clientToolCall
+        ? function_name
+        : getToolDisplayLabel(function_name, localize, mcpServerNames),
+    [function_name, isMCPToolCall, clientToolCall, localize, mcpServerNames],
   );
   const mcpIconUrl = isMCPToolCall ? iconUrlForServer(mcpServerName) : undefined;
 
@@ -192,7 +204,8 @@ export default function ToolCall({
    * `hasError`, so output parsing cannot demote a stopped step back into an
    * in-flight state.
    */
-  const isClosed = runStepStatus != null;
+  const clientToolPending = clientToolCall === true && output == null;
+  const isClosed = runStepStatus != null || clientToolPending;
 
   const args = useMemo(() => {
     if (typeof _args === 'string') {
@@ -234,6 +247,7 @@ export default function ToolCall({
    */
   const phase = resolveToolCallPhase({
     runStepStatus,
+    clientToolPending,
     displayProgress: rawProgress,
     reportedProgress: initialProgress,
     isSubmitting,
@@ -386,8 +400,8 @@ export default function ToolCall({
   let inProgressText =
     intent ??
     (displayFunctionName
-      ? localize('com_assistants_running_var', { 0: displayFunctionName })
-      : localize('com_assistants_running_action'));
+      ? localize('com_ui_running_var', { 0: displayFunctionName })
+      : localize('com_ui_running_action'));
   if (toolDispatchedAt != null) {
     inProgressText = localize('com_ui_tool_calling', { 0: subject });
   } else if (preparing) {
@@ -395,7 +409,7 @@ export default function ToolCall({
       preparationText ??
       (displayFunctionName
         ? localize('com_ui_tool_preparing', { 0: displayFunctionName })
-        : localize('com_assistants_preparing_action'));
+        : localize('com_ui_preparing_action'));
   }
 
   const getFinishedText = () => {
@@ -416,16 +430,19 @@ export default function ToolCall({
         ? localize('com_ui_failed_subject', { 0: failedSubject })
         : localize('com_ui_failed');
     }
+    if (phase === 'delegated') {
+      return localize('com_ui_client_tool_requested', { 0: displayFunctionName });
+    }
     if (intent != null) {
       return intent;
     }
     if (isMCPToolCall === true) {
-      return localize('com_assistants_completed_function', { 0: displayFunctionName });
+      return localize('com_ui_completed_function', { 0: displayFunctionName });
     }
     if (domain != null && domain && domain.length !== Constants.ENCODED_DOMAIN_LENGTH) {
-      return localize('com_assistants_completed_action', { 0: domain });
+      return localize('com_ui_completed_action', { 0: domain });
     }
-    return localize('com_assistants_completed_function', { 0: displayFunctionName });
+    return localize('com_ui_completed_function', { 0: displayFunctionName });
   };
 
   if (!isLast && (!function_name || function_name.length === 0) && !output) {
@@ -448,8 +465,8 @@ export default function ToolCall({
               return inProgressText;
             }
             return displayFunctionName
-              ? localize('com_assistants_running_var', { 0: displayFunctionName })
-              : localize('com_assistants_running_action');
+              ? localize('com_ui_running_var', { 0: displayFunctionName })
+              : localize('com_ui_running_action');
           }
           return getFinishedText();
         })()}
@@ -481,7 +498,7 @@ export default function ToolCall({
             phaseStepId={stepId}
             icon={
               <ToolIcon
-                type={getToolIconType(name)}
+                type={getToolIconType(clientToolCall ? '' : name)}
                 iconUrl={mcpIconUrl}
                 isAnimating={phase === 'running'}
               />
@@ -506,7 +523,11 @@ export default function ToolCall({
         <div className="min-h-0 overflow-hidden" ref={expandRef}>
           {hasInfo && shouldRenderBody && (
             <div className={INFO_PANEL_CLASS}>
-              <ToolCallInfo input={args ?? ''} output={output} />
+              {Info ? (
+                <Info name={name} args={args ?? ''} output={output} />
+              ) : (
+                <ToolCallInfo input={args ?? ''} output={output} />
+              )}
             </div>
           )}
         </div>
@@ -535,7 +556,11 @@ export default function ToolCall({
       {!hideAttachments &&
         attachments != null &&
         attachments.length > 0 &&
-        renderAttachments(attachments)}
+        (renderAttachments ? (
+          renderAttachments(attachments)
+        ) : (
+          <AttachmentGroup attachments={attachments} />
+        ))}
     </>
   );
 }

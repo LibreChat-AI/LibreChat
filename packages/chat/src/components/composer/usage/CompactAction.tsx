@@ -12,6 +12,8 @@ export interface CompactActionProps {
   compact: () => void;
   canCompact: boolean;
   isCompacting: boolean;
+  isQueued?: boolean;
+  isSubmitting?: boolean;
 }
 
 /**
@@ -23,15 +25,28 @@ function CompactAction({
   compact,
   canCompact,
   isCompacting,
+  isQueued,
+  isSubmitting,
   reclaimableTokens,
 }: CompactActionProps): React.JSX.Element {
   const localize = useLocalize();
   const descriptionId = useId();
-  const description = localize('com_ui_context_compact_info');
+  const description = localize(
+    isSubmitting && !isCompacting
+      ? 'com_ui_context_compaction_queue_info'
+      : 'com_ui_context_compact_info',
+  );
   const hasReclaimableTokens = normalizeTokenCount(reclaimableTokens) > 0;
 
+  let label = localize('com_ui_context_compact');
+  if (isCompacting) {
+    label = localize('com_ui_context_compacting');
+  } else if (isQueued) {
+    label = localize('com_ui_context_compaction_queued');
+  }
+
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3" data-usage-stage="footer">
+    <div className="flex flex-wrap items-center justify-between gap-3">
       {hasReclaimableTokens && (
         <span className="text-text-secondary text-xs tabular-nums">
           {localize('com_ui_context_reclaimable', { 0: formatTokens(reclaimableTokens ?? 0) })}
@@ -48,7 +63,7 @@ function CompactAction({
             size="sm"
             onClick={compact}
             disabled={!canCompact}
-            aria-busy={isCompacting}
+            aria-busy={isCompacting || isQueued}
             aria-describedby={descriptionId}
             className={hasReclaimableTokens ? 'ms-auto shrink-0' : 'w-full'}
           >
@@ -57,9 +72,7 @@ function CompactAction({
             ) : (
               <ScrollText className="size-4" aria-hidden="true" />
             )}
-            {isCompacting
-              ? localize('com_ui_context_compacting')
-              : localize('com_ui_context_compact')}
+            {label}
           </Button>
         }
       />

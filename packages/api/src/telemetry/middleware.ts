@@ -1,18 +1,26 @@
-import { SpanStatusCode, trace } from '@opentelemetry/api';
-import type { Span, Attributes } from '@opentelemetry/api';
-import type { NextFunction, Response } from 'express';
-import type { ServerRequest } from '~/types';
+import {
+  context,
+  isSpanContextValid,
+  propagation,
+  SpanKind,
+  SpanStatusCode,
+  trace,
+} from '@opentelemetry/api';
+import type { Attributes, Context, Span } from '@opentelemetry/api';
+import type { NextFunction, Request, Response } from 'express';
 import {
   createRedisRequestTelemetry,
   finishRedisRequestTelemetry,
   runWithRedisRequestTelemetry,
 } from '~/cache/redisTelemetry';
+import { getDeferredArrival, getTelemetryRequestSpan, setTelemetryRequestSpan } from './requests';
 import { getErrorType, getSafeSpanException } from './safeException';
 import { CONFIG_DIGEST_ATTRIBUTE, getConfigDigest } from './digest';
-import { getTelemetryRequestSpan } from './sdk';
 import { DEFAULT_HEALTH_PATH } from './config';
 
 const CLIENT_CLOSED_REQUEST_STATUS_CODE = 499;
+
+type TelemetryRequest = Request<unknown> & { user?: { id?: string; tenantId?: string } };
 
 type ExpressErrorValue =
   | Error
@@ -25,23 +33,23 @@ type ExpressErrorValue =
   | null
   | undefined;
 
-function getUserId(req: ServerRequest): string | undefined {
+function getUserId(req: TelemetryRequest): string | undefined {
   return req.user?.id;
 }
 
-function getTenantId(req: ServerRequest): string | undefined {
+function getTenantId(req: TelemetryRequest): string | undefined {
   return req.user?.tenantId;
 }
 
-function isHealthPath(req: ServerRequest): boolean {
+function isHealthPath(req: TelemetryRequest): boolean {
   return req.path === DEFAULT_HEALTH_PATH;
 }
 
-function isApiPath(req: ServerRequest): boolean {
+function isApiPath(req: TelemetryRequest): boolean {
   return req.path === '/api' || req.path.startsWith('/api/');
 }
 
-function getRoutePath(req: ServerRequest): string {
+function getRoutePath(req: TelemetryRequest): string {
   const routePath = req.route?.path;
   if (typeof routePath === 'string') {
     return `${req.baseUrl}${routePath}`;
@@ -58,7 +66,7 @@ function getRoutePath(req: ServerRequest): string {
   return 'spa_fallback';
 }
 
-function setIdentityAttributes(span: Span, req: ServerRequest): void {
+function setIdentityAttributes(span: Span, req: TelemetryRequest): void {
   const userId = getUserId(req);
   const tenantId = getTenantId(req);
 
@@ -81,7 +89,7 @@ function setIdentityAttributes(span: Span, req: ServerRequest): void {
 
 function setCompletionAttributes(
   span: Span,
-  req: ServerRequest,
+  req: TelemetryRequest,
   res: Response,
   aborted = false,
 ): void {
@@ -104,7 +112,11 @@ function setCompletionAttributes(
   }
 }
 
-export function telemetryMiddleware(req: ServerRequest, res: Response, next: NextFunction): void {
+export function telemetryMiddleware(
+  req: TelemetryRequest,
+  res: Response,
+  next: NextFunction,
+): void {
   if (isHealthPath(req)) {
     next();
     return;
@@ -148,9 +160,58 @@ export function telemetryMiddleware(req: ServerRequest, res: Response, next: Nex
   runWithRedisRequestTelemetry(redisTelemetry, next);
 }
 
+/**
+ * Opens the inbound span the HTTP instrumentation withheld from a chat request, and continues
+ * inside it. Call only once the tenant's policy allows host telemetry. Work that outlives the
+ * response keeps this context, so the whole turn shares one trace. A request that passes the
+ * gate again already has its span and keeps it.
+ */
+export function runWithRequestSpan(
+  req: TelemetryRequest,
+  res: Response,
+  parent: Context,
+  next: () => void,
+): void {
+  const current = trace.getSpanContext(parent);
+  if (current && isSpanContextValid(current)) {
+    context.with(parent, next);
+    return;
+  }
+
+  const inbound = propagation.extract(parent, req.headers);
+  const span = trace
+    .getTracer('librechat.telemetry')
+    .startSpan(req.method, { kind: SpanKind.SERVER, startTime: getDeferredArrival(req) }, inbound);
+  const scope = trace.setSpan(inbound, span);
+  if (!span.isRecording()) {
+    context.with(scope, next);
+    return;
+  }
+
+  setTelemetryRequestSpan(req, span);
+  const end = () => {
+    if (req.route) {
+      span.updateName(`${req.method} ${getRoutePath(req)}`);
+    }
+    span.end();
+  };
+  context.with(scope, () =>
+    telemetryMiddleware(req, res, () => {
+      if (res.destroyed) {
+        /** The client left while policy was loading, so `close` has already fired. */
+        setCompletionAttributes(span, req, res, !res.writableEnded);
+        end();
+      } else {
+        res.once('close', end);
+      }
+      next();
+    }),
+  );
+}
+
 export function telemetryErrorMiddleware(
   err: ExpressErrorValue,
-  req: ServerRequest,
+  req: TelemetryRequest,
   _res: Response,
   next: NextFunction,
 ): void {

@@ -5,6 +5,7 @@ import type { ServerSentEvent } from '~/types';
 export interface GuardedWriter {
   write(chunk: string): boolean | void;
   writableEnded?: boolean;
+  headersSent?: boolean;
   destroyed?: boolean;
 }
 
@@ -22,6 +23,18 @@ export function writeGuarded(res: GuardedWriter, chunk: string): boolean {
 }
 
 /**
+ * Writes a chunk only to a response that is already streaming. One whose headers are
+ * unsent is still owed its JSON body, and a write would send the headers first.
+ * @returns whether the chunk was handed to the transport.
+ */
+export function writeStreaming(res: GuardedWriter, chunk: string): boolean {
+  if (res.headersSent !== true) {
+    return false;
+  }
+  return writeGuarded(res, chunk);
+}
+
+/**
  * Sends a Server-Sent Event to the client.
  * Empty-string StreamEvent data is silently dropped.
  */
@@ -35,9 +48,9 @@ export function sendEvent(res: ServerResponse, event: ServerSentEvent): void {
 /**
  * Sends error data in Server Sent Events format and ends the response.
  * @param res - The server response.
- * @param message - The error message.
+ * @param message - The error message, or `{ text }` for a client-displayed error.
  */
-export function handleError(res: ServerResponse, message: string): void {
+export function handleError(res: ServerResponse, message: string | { text: string }): void {
   writeGuarded(res, `event: error\ndata: ${JSON.stringify(message)}\n\n`);
   res.end();
 }

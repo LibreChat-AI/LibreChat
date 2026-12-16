@@ -1,0 +1,102 @@
+import { createRef } from 'react';
+import { Provider } from 'jotai';
+import { dataService } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import type { AdminConnections } from 'librechat-data-provider';
+import { leave } from '~/components/Events/pending';
+import Detail from '../Detail';
+
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  dataService: {
+    ...jest.requireActual('librechat-data-provider').dataService,
+    getAgentEventSetupConnections: jest.fn(),
+    markAgentEventConnection: jest.fn(),
+    startAgentEventInstall: jest.fn(),
+  },
+}));
+jest.mock('~/components/Events/pending', () => ({
+  ...jest.requireActual('~/components/Events/pending'),
+  leave: jest.fn(() => true),
+}));
+jest.mock('~/hooks', () => ({
+  useLocalize: () => (key: string) => key,
+}));
+
+const list = {
+  tokens: true,
+  tokenSignIn: '/api/agents/events/github/token/sign-in',
+  connections: [
+    {
+      id: 'c1',
+      provider: 'github',
+      kind: 'github_token',
+      account: { id: '1', name: 'octocat' },
+      status: 'suspended',
+      operatorSuspended: true,
+    },
+  ],
+} as unknown as AdminConnections;
+
+describe('Detail', () => {
+  it('lets a manager resume a token account from its own dialog and still paste a token when sign-in is offered', async () => {
+    jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue(list);
+    jest.mocked(dataService.markAgentEventConnection).mockResolvedValue({} as never);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Provider>
+          <Detail
+            open
+            provider="github"
+            access={{ read: true, manage: true, use: true }}
+            pull={false}
+            onOpenChange={() => {}}
+            triggerRef={createRef()}
+          />
+        </Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'octocat' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'com_ui_events_connection_resume' }));
+    await waitFor(() =>
+      expect(dataService.markAgentEventConnection).toHaveBeenCalledWith('c1', { status: 'active' }),
+    );
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_events_way_github_token_instead' }),
+    );
+    expect(await screen.findByLabelText('com_ui_events_token_field')).toBeInTheDocument();
+  });
+
+  it('offers the authorize flow for a GitHub app that is already installed', async () => {
+    jest.mocked(dataService.getAgentEventSetupConnections).mockResolvedValue({
+      connections: [],
+      providers: [{ provider: 'github', configured: true }],
+    } as unknown as AdminConnections);
+    jest.mocked(dataService.startAgentEventInstall).mockResolvedValue({
+      url: 'https://github.test/install',
+      authorize: 'https://github.test/authorize',
+    } as never);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Provider>
+          <Detail
+            open
+            provider="github"
+            access={{ read: true, manage: true, use: true }}
+            pull={false}
+            onOpenChange={() => {}}
+            triggerRef={createRef()}
+          />
+        </Provider>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'com_ui_integrations_already_installed' }),
+    );
+    await waitFor(() =>
+      expect(leave).toHaveBeenCalledWith('https://github.test/authorize', expect.any(Function)),
+    );
+  });
+});

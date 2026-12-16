@@ -116,7 +116,12 @@ async function getLocalFileURL({ fileName, basePath = 'images' }) {
   return toLocalUrlPath(basePath, fileName);
 }
 
-const deleteLocalFile = (req, file) => createLocalFileDeleter({ deleteRagFile, logger })(req, file);
+const deleteLocalFile = (req, file) =>
+  createLocalFileDeleter({
+    deleteRagFile,
+    hasOtherImageReference: require('~/models').hasOtherImageReference,
+    logger,
+  })(req, file);
 
 /**
  * Uploads a file to the specified upload directory.

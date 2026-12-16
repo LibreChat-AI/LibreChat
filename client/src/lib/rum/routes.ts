@@ -14,10 +14,6 @@ function normalizeSegment(segment: string, previous: string | undefined): string
     return ':shareId';
   }
 
-  if (previous === 'assistants') {
-    return ':assistantId';
-  }
-
   if (UUID.test(segment) || OBJECT_ID.test(segment)) {
     return ':id';
   }

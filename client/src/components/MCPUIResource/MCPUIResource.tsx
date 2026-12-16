@@ -2,7 +2,6 @@ import React from 'react';
 import { useOptionalMessagesConversation, useOptionalMessagesOperations } from '~/Providers';
 import { useConversationUIResources } from '~/hooks/Messages/useConversationUIResources';
 import UIResourceRenderer, { isSupportedUIResource } from './Renderer';
-import { handleUIAction } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 interface MCPUIResourceProps {
@@ -43,7 +42,7 @@ export function MCPUIResource(props: MCPUIResourceProps) {
       <span className="mx-1 inline-block w-full align-middle">
         <UIResourceRenderer
           resource={uiResource}
-          onUIAction={async (result) => handleUIAction(result, ask)}
+          onSubmit={ask}
           htmlProps={{
             autoResizeIframe: { width: true, height: true },
           }}

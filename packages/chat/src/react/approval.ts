@@ -2,9 +2,11 @@ import { createElement, createContext, useContext } from 'react';
 import { atomFamily } from 'jotai/utils';
 import { atom, useAtomValue } from 'jotai';
 import { Constants } from 'librechat-data-provider';
-import type { Agents, TEphemeralAgent, TMessage } from 'librechat-data-provider';
+import type { Agents, CodeApprovalMode, TEphemeralAgent, TMessage } from 'librechat-data-provider';
+import type { Atom, WritableAtom } from 'jotai';
 import type { ReactNode } from 'react';
 import type { Family } from './steer/family';
+import { activeGenerationCreatedAtByConvoId } from './steer/atoms';
 
 /**
  * The server-owned pending action for one conversation.
@@ -21,6 +23,66 @@ export const pendingApprovalActionFamily: Family<Agents.PendingAction | null> = 
 export const approvalPanelOpenFamily: Family<boolean> = atomFamily((_conversationId: string) =>
   atom(false),
 );
+
+/** A mode the reader picked for a conversation, compared by identity. */
+export type ApprovalPick = { conversationId: string; mode: CodeApprovalMode };
+
+/** What this view knows about the mode of a run it attached to, or its reader's own pick since.
+ *  `savedAt` is absent while the pick's save is in flight. */
+export type RunApproval =
+  | { createdAt: number; mode: CodeApprovalMode }
+  | { pick: ApprovalPick; savedAt?: number };
+
+/**
+ * The code approval mode of the run a view attached to, per conversation. Only an attached run
+ * needs one: a turn this view sends runs under the mode it already shows. A pick replaces the
+ * entry, so the conversation's own mode is shown again.
+ */
+export const runApprovalFamily: Family<RunApproval | null> = atomFamily((_conversationId: string) =>
+  atom<RunApproval | null>(null),
+);
+
+/** The mode the attached live run is deciding its gated calls under, while that run is live. */
+export const liveApprovalModeFamily: Family<
+  CodeApprovalMode | undefined,
+  Atom<CodeApprovalMode | undefined>
+> = atomFamily((conversationId: string) =>
+  atom((get) => {
+    const run = get(runApprovalFamily(conversationId));
+    if (run == null || 'pick' in run) return undefined;
+    return run.createdAt === get(activeGenerationCreatedAtByConvoId(conversationId))
+      ? run.mode
+      : undefined;
+  }),
+);
+
+/** Marks a pick's save as settled, unless a later pick replaced it. */
+export const settleApprovalPickAtom: WritableAtom<null, [ApprovalPick], void> = atom(
+  null,
+  (get, set, pick) => {
+    const entry = runApprovalFamily(pick.conversationId);
+    const current = get(entry);
+    if (current == null || !('pick' in current) || current.pick !== pick) return;
+    set(entry, { pick, savedAt: Date.now() });
+  },
+);
+
+/** Records what a status asked for at `askedAt` said about a run. A pick stands unless the status
+ *  was asked for after the pick's save settled: any earlier one may have missed it. */
+export const attachRunApprovalAtom: WritableAtom<
+  null,
+  [{ conversationId: string; createdAt: number; mode?: CodeApprovalMode; askedAt?: number }],
+  void
+> = atom(null, (get, set, { conversationId, createdAt, mode, askedAt }) => {
+  const entry = runApprovalFamily(conversationId);
+  const current = get(entry);
+  const missed =
+    current != null &&
+    'pick' in current &&
+    (askedAt == null || current.savedAt == null || askedAt <= current.savedAt);
+  if (missed) return;
+  set(entry, mode == null ? null : { createdAt, mode });
+});
 
 /**
  * True while the composer's review panel is open on this tool-approval action.
@@ -49,6 +111,7 @@ export interface ApprovalResumeFields {
   conversationId: string;
   /** Exact paused generation, when the client has observed it. */
   generationCreatedAt?: number;
+  resumeCodeApprovalMode?: CodeApprovalMode;
   endpoint?: string | null;
   endpointType?: string | null;
   agent_id?: string | null;

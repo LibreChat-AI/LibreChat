@@ -1,8 +1,8 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useMemo } from 'react';
 import type { TUser } from 'librechat-data-provider';
+import { useAvatar, useImageLoad, normalizeImageSrc } from '~/hooks';
 import { Skeleton } from './Skeleton';
-import { useAvatar } from '~/hooks';
-import { pxToRem } from '~/utils';
+import { cn, pxToRem } from '~/utils';
 import { UserIcon } from '~/svgs';
 
 export interface AvatarProps {
@@ -21,80 +21,66 @@ const Avatar: React.FC<AvatarProps> = ({
   showDefaultWhenEmpty = true,
 }) => {
   const avatarSrc = useAvatar(user);
-  const [imageLoaded, setImageLoaded] = useState(false);
-  const [imageError, setImageError] = useState(false);
-
-  const avatarSeed = useMemo(
-    () => user?.avatar || user?.username || user?.email || '',
-    [user?.avatar, user?.username, user?.email],
+  const candidateSrc = useMemo(
+    () => normalizeImageSrc(user?.avatar) ?? (avatarSrc || null),
+    [user?.avatar, avatarSrc],
   );
 
-  const altText = useMemo(
-    () => alt || `${user?.name || user?.username || user?.email || ''}'s avatar`,
-    [alt, user?.name, user?.username, user?.email],
-  );
+  const { src, showImage, isLoaded, imgRef, onLoad, onError } = useImageLoad(candidateSrc);
 
-  const imageSrc = useMemo(() => {
-    if (!avatarSeed || imageError) return '';
-    return (user?.avatar ?? '') || avatarSrc || '';
-  }, [user?.avatar, avatarSrc, avatarSeed, imageError]);
+  const isDecorative = alt === '';
+  const hasExplicitAlt = typeof alt === 'string' && alt.trim().length > 0;
+  const altText = useMemo(() => {
+    if (alt !== undefined) {
+      return alt;
+    }
+    const label = user?.name?.trim() || user?.username?.trim() || user?.email?.trim() || '';
+    return label ? `${label}'s avatar` : 'Avatar';
+  }, [alt, user?.name, user?.username, user?.email]);
 
-  const handleImageLoad = useCallback(() => {
-    setImageLoaded(true);
-  }, []);
+  const dimension = pxToRem(size);
 
-  const handleImageError = useCallback(() => {
-    setImageError(true);
-    setImageLoaded(false);
-  }, []);
-
-  const DefaultAvatar = useCallback(
-    () => (
-      <div
-        style={{
-          width: pxToRem(size),
-          height: pxToRem(size),
-        }}
-        className={`bg-avatar-fill text-avatar-text ring-avatar-edge/10 relative flex items-center justify-center rounded-full p-1 ring-1 ${className}`}
-        aria-hidden="true"
-      >
-        <UserIcon />
-      </div>
-    ),
-    [size, className],
-  );
-
-  if (avatarSeed.length === 0 && showDefaultWhenEmpty) {
-    return <DefaultAvatar />;
-  }
-
-  if (avatarSeed.length > 0 && !imageError) {
+  if (showImage && src != null) {
     return (
-      <div className="relative" style={{ width: pxToRem(size), height: pxToRem(size) }}>
-        {!imageLoaded && (
-          <Skeleton
-            className="rounded-full"
-            style={{ width: pxToRem(size), height: pxToRem(size) }}
-          />
-        )}
+      <div
+        className="relative shrink-0 overflow-hidden rounded-full"
+        style={{ width: dimension, height: dimension }}
+      >
+        {!isLoaded && <Skeleton className="absolute inset-0 rounded-full" aria-hidden="true" />}
 
         <img
-          style={{
-            width: pxToRem(size),
-            height: pxToRem(size),
-          }}
-          className={`rounded-full ${imageLoaded ? 'block' : 'hidden'} ${className}`}
-          src={imageSrc}
+          key={src}
+          ref={imgRef}
+          className={cn(
+            'h-full w-full rounded-full object-cover',
+            isLoaded ? 'opacity-100' : 'opacity-0',
+            className,
+          )}
+          src={src}
           alt={altText}
-          onLoad={handleImageLoad}
-          onError={handleImageError}
+          aria-hidden={isDecorative ? true : undefined}
+          onLoad={onLoad}
+          onError={onError}
         />
       </div>
     );
   }
 
-  if (imageError && showDefaultWhenEmpty) {
-    return <DefaultAvatar />;
+  if (showDefaultWhenEmpty) {
+    return (
+      <div
+        style={{ width: dimension, height: dimension }}
+        className={cn(
+          'bg-avatar-fill text-avatar-text ring-avatar-edge/10 relative flex shrink-0 items-center justify-center rounded-full p-1 ring-1',
+          className,
+        )}
+        role={hasExplicitAlt ? 'img' : undefined}
+        aria-label={hasExplicitAlt ? alt : undefined}
+        aria-hidden={hasExplicitAlt ? undefined : true}
+      >
+        <UserIcon />
+      </div>
+    );
   }
 
   return null;

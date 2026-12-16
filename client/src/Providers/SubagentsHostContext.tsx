@@ -36,6 +36,7 @@ import {
 } from '~/data-provider/Subagents/content';
 import ApprovalProvider from '~/components/Chat/Messages/Content/ApprovalContext';
 import useNavigateToConvo from '~/hooks/Conversations/useNavigateToConvo';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import { useConfiguredFooter } from '~/components/Chat/Footer';
 import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
@@ -88,7 +89,10 @@ function useTaskContent(
     data: query.data,
     isError: query.isError,
     isUnavailable: query.isUnavailable,
-    refetch: () => void query.refetch(),
+    /** React Query settles a failed read into `isError` instead of rejecting. */
+    refetch: async () => {
+      await query.refetch();
+    },
   };
 }
 
@@ -162,9 +166,10 @@ function useContinueChat(
   handlers: Parameters<SubagentsHost['useContinueChat']>[0],
 ): ReturnType<SubagentsHost['useContinueChat']> {
   const mutation = useForkConvoMutation(handlers);
+  const run = useSetAtom(runPlaygroundAction);
   return {
     mutate: ({ conversationId, messageId }: SubagentContinueVariables) =>
-      mutation.mutate({ conversationId, messageId, option: ForkOptions.DIRECT_PATH }),
+      run(() => mutation.mutate({ conversationId, messageId, option: ForkOptions.DIRECT_PATH })),
     isLoading: mutation.isLoading,
   };
 }

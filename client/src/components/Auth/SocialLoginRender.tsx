@@ -89,13 +89,8 @@ function SocialLoginRender({
         enabled={startupConfig.openidLoginEnabled}
         serverDomain={startupConfig.serverDomain}
         oauthPath="openid"
-        Icon={() =>
-          startupConfig.openidImageUrl ? (
-            <img src={startupConfig.openidImageUrl} alt="OpenID Logo" className="h-5 w-5" />
-          ) : (
-            <OpenIDIcon />
-          )
-        }
+        Icon={OpenIDIcon}
+        imageUrl={startupConfig.openidImageUrl}
         label={startupConfig.openidLabel}
         id="openid"
       />
@@ -106,13 +101,8 @@ function SocialLoginRender({
         enabled={startupConfig.samlLoginEnabled}
         serverDomain={startupConfig.serverDomain}
         oauthPath="saml"
-        Icon={() =>
-          startupConfig.samlImageUrl ? (
-            <img src={startupConfig.samlImageUrl} alt="SAML Logo" className="h-5 w-5" />
-          ) : (
-            <SamlIcon />
-          )
-        }
+        Icon={SamlIcon}
+        imageUrl={startupConfig.samlImageUrl}
         label={startupConfig.samlLabel ? startupConfig.samlLabel : localize('com_auth_saml_login')}
         id="saml"
       />

@@ -80,7 +80,17 @@ export type EventApplierInit = {
    * the frame's message is a row the list does not hold, and is added.
    */
   turn?: () => TSubmission | undefined;
+  /**
+   * What the caller knows of who writes the reply being started. The frames that start one name
+   * its messages, and a snapshot at most its agent, so without this the reply has no author until
+   * its final frame. `model` is the model or agent the stream named, when it named one. Only
+   * fields the reply lacks are filled.
+   */
+  author?: (model?: string) => ReplyAuthor;
 };
+
+/** The fields of a reply that say who writes it. */
+export type ReplyAuthor = Partial<Pick<TMessage, 'endpoint' | 'model' | 'sender'>>;
 
 export type EventApplier = {
   /**
@@ -127,6 +137,20 @@ const besideTypes = new Set<ChatEvent['type']>([
 ]);
 
 const isBesideFrame = (event: ChatEvent): event is BesideFrame => besideTypes.has(event.type);
+
+/** A reply with the author fields it lacks filled in from what the caller knows. */
+function withAuthor(reply: TMessage, read: EventApplierInit['author']): TMessage {
+  if (read == null) {
+    return reply;
+  }
+  const author = read(reply.model ?? undefined);
+  return {
+    ...reply,
+    endpoint: reply.endpoint ?? author.endpoint,
+    model: reply.model ?? author.model,
+    sender: reply.sender ?? author.sender,
+  };
+}
 
 const isOutputDelta = (event: StepEvent): boolean =>
   event.event === StepEvents.ON_MESSAGE_DELTA || event.event === StepEvents.ON_REASONING_DELTA;
@@ -247,6 +271,7 @@ function createdSubmission(
   data: ChatCreatedFrame,
   messages: TMessage[],
   drawn?: TMessage,
+  author?: EventApplierInit['author'],
 ): EventSubmission {
   const loaded = messages.find((message) => message.messageId === data.message.messageId) ?? drawn;
   const { turn } = data;
@@ -320,12 +345,14 @@ function createdSubmission(
       answered = true;
     }
   }
-  const initialResponse =
+  const initialResponse = withAuthor(
     placeholder ??
-    buildCreatedInitialResponse({
-      initialResponse: { text: '', isCreatedByUser: false } as TMessage,
-      userMessage,
-    });
+      buildCreatedInitialResponse({
+        initialResponse: { text: '', isCreatedByUser: false } as TMessage,
+        userMessage,
+      }),
+    author,
+  );
   /** The server's word on the turn's shape, where it gives one; else what the list implies. */
   const regenerated = turn != null ? turn.isRegenerate === true || anchored : anchored || answered;
   const listed = loaded != null || anchored ? messages : [...messages, userMessage];
@@ -605,7 +632,7 @@ export function createEventApplier(init: EventApplierInit = {}): EventApplier {
     const asides = aside;
     reset();
     const drawn = drawnMessage(init.turn?.(), data, ctx.messages);
-    const next = createdSubmission(data, ctx.messages, drawn);
+    const next = createdSubmission(data, ctx.messages, drawn, init.author);
     asked = drawn?.messageId;
     /** The list with the turn's message in it, which a regeneration's steps build on. */
     if (next.messages !== ctx.messages) {
@@ -645,6 +672,9 @@ export function createEventApplier(init: EventApplierInit = {}): EventApplier {
         conversationId,
       ) as EventSubmission);
     const next = buildResumeEventSubmission(previous, previous.userMessage, resumeState);
+    if (next.initialResponse != null) {
+      next.initialResponse = withAuthor(next.initialResponse, init.author);
+    }
     submission = next;
     named(next);
     /** The run's usage so far, which a chat that joins late did not watch arrive: its totals,
@@ -654,6 +684,23 @@ export function createEventApplier(init: EventApplierInit = {}): EventApplier {
       init.usage?.contextHandler(resumeState.contextUsage, next);
     }
     init.usage?.seedLiveFromContent(resumeState.aggregatedContent, next);
+
+    /**
+     * The first step builds its reply on the last row, as `createdSubmission` says. Where the list
+     * still ends on an earlier turn's reply, that one would lend this reply its author.
+     */
+    const tail = ctx.messages[ctx.messages.length - 1];
+    const replyId = next.initialResponse?.messageId;
+    if (
+      next.isRegenerate !== true &&
+      replyId != null &&
+      tail != null &&
+      tail.isCreatedByUser !== true &&
+      tail.messageId !== previous.initialResponse?.messageId &&
+      !ctx.messages.some((message) => message.messageId === replyId)
+    ) {
+      ctx.write([...ctx.messages, next.initialResponse]);
+    }
 
     for (const runStep of resumeState.runSteps ?? []) {
       step({ event: StepEvents.ON_RUN_STEP, data: runStep });
@@ -713,8 +760,16 @@ export function createEventApplier(init: EventApplierInit = {}): EventApplier {
     } else if (event.type === 'step') {
       step(event.data as StepEvent);
     } else if (event.type === 'final') {
-      /** The final frame is authoritative; a held copy of the stream must not land on top of it. */
-      drop();
+      /**
+       * The reply a final frame carries is authoritative, so a held copy of the stream must not
+       * land on top of it. A frame that carries none only says the run is over, and the tokens
+       * still held may be all there is of its end.
+       */
+      if (event.data.responseMessage == null) {
+        flush();
+      } else {
+        drop();
+      }
       /**
        * A turn that streamed nothing still holds the empty reply it was drawn with, under the
        * id it had before the server named one. The frame's reply is that reply, so it takes its

@@ -1,6 +1,6 @@
 import { Skeleton } from '@librechat/client';
 
-/** Mirrors MemoryCard: key + agent badge on the first row, value + date on the second */
+/** Mirrors the list: the card, with key and agent badge on the first row and value and date on the second */
 export default function MemoryCardSkeleton({ count = 6 }: { count?: number }) {
   return (
     <div className="flex flex-col gap-2" aria-hidden="true">

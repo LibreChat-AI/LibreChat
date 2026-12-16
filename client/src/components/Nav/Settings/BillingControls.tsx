@@ -1,13 +1,23 @@
-import { Skeleton } from '@librechat/client';
+import { Skeleton, InfoHoverCard, ESide } from '@librechat/client';
 import AutoRefillSettings from '../SettingsTabs/Balance/AutoRefillSettings';
 import useBalanceSummary from '~/hooks/useBalanceSummary';
+import Meter from '~/components/Balance/Meter';
 import { formatBalanceAmount } from '~/utils';
-import Balance from '~/components/Balance';
 import { useLocalize } from '~/hooks';
 
 /** The same reading the context gauge shows, so both surfaces agree. */
 export function TokenCredits() {
-  return <Balance />;
+  const localize = useLocalize();
+  const { enabled, state, currency } = useBalanceSummary();
+  if (!enabled) {
+    return null;
+  }
+  return (
+    <div className="flex items-start gap-3">
+      <Meter state={state} currency={currency} className="min-w-0 flex-1" />
+      <InfoHoverCard side={ESide.Top} icon="info" text={localize('com_ui_usage_explainer')} />
+    </div>
+  );
 }
 
 export function AutoRefill() {
@@ -48,11 +58,7 @@ export function AutoRefill() {
     );
   }
 
-  if (
-    lastRefill === undefined ||
-    refillIntervalUnit === undefined ||
-    refillIntervalValue === undefined
-  ) {
+  if (refillIntervalUnit === undefined || refillIntervalValue === undefined) {
     return (
       <div className="text-text-destructive text-sm">
         {localize('com_nav_balance_auto_refill_error')}

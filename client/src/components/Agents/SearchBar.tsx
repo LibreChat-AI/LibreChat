@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { X } from 'lucide-react';
-import { Button, FilterInput } from '@librechat/client';
+import { FilterInput } from '@librechat/client';
 import { useDebounce, useLocalize } from '~/hooks';
 
 /**
@@ -28,15 +27,19 @@ interface SearchBarProps {
 const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '' }) => {
   const localize = useLocalize();
   const [searchTerm, setSearchTerm] = useState(value);
+  const [syncedValue, setSyncedValue] = useState(value);
   const inputRef = useRef<HTMLInputElement>(null);
+
+  /* Adopt a search changed from outside (a Clear button, browser history) during render.
+     Done in an effect, the debounce below would still hold the old text in that pass and
+     write it straight back. */
+  if (value !== syncedValue) {
+    setSyncedValue(value);
+    setSearchTerm(value);
+  }
 
   // Debounced search value (300ms delay)
   const debouncedSearchTerm = useDebounce(searchTerm, 300);
-
-  // Update internal state when props change
-  useEffect(() => {
-    setSearchTerm(value);
-  }, [value]);
 
   // Trigger search when debounced value changes
   useEffect(() => {
@@ -76,7 +79,9 @@ const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '' }
         ref={inputRef}
         value={searchTerm}
         onChange={handleChange}
-        className="focus-visible:ring-text-primary pe-10 focus-visible:ring-2 focus-visible:ring-inset"
+        containerClassName="min-w-0 w-full"
+        className="focus-visible:ring-text-primary min-w-0 focus-visible:ring-2 focus-visible:ring-inset"
+        onClear={handleClear}
         aria-describedby="search-instructions search-results-count"
         autoComplete="off"
         spellCheck="false"
@@ -86,19 +91,6 @@ const SearchBar: React.FC<SearchBarProps> = ({ value, onSearch, className = '' }
       <div id="search-instructions" className="sr-only">
         {localize('com_agents_search_instructions')}
       </div>
-      {/* Show clear button only when search has value - Google style */}
-      {searchTerm && (
-        <Button
-          variant="quiet"
-          size="icon-sm"
-          type="button"
-          onClick={handleClear}
-          className="absolute end-0.5 top-1/2 -translate-y-1/2 rounded-md transition-none"
-          aria-label={localize('com_agents_clear_search')}
-        >
-          <X className="size-4" aria-hidden="true" />
-        </Button>
-      )}
     </div>
   );
 };

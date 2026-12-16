@@ -1,0 +1,158 @@
+/* Layout of a full-page editor: the agent and the skill share it.
+ *
+ * It is plain CSS rather than utilities because two things here have no shared primitive:
+ * the page switches between one and two columns by its own width, and the first column
+ * pins to the page and stretches its main field to fill what is left of the screen.
+ * Colors, type and controls all come from the primitives.
+ *
+ * A page marks its root `data-page` (with `data-workspace-wide` inside the workspace) and
+ * its parts `data-page-panes`, `data-page-form`, `data-page-columns`, `data-page-main`,
+ * `data-page-side`, `data-page-fill` (a section that holds the stretching field),
+ * `data-page-field` (that field) and `data-page-banner`. */
+
+/* One spacing set for the bar, the banners and the columns. */
+[data-page],
+[data-page-bar],
+[data-workspace]:has([data-page]) {
+  --page-gutter: 1rem;
+}
+
+/* The editor spans the page: the bar and the columns start and end at the same gutter
+   the other full-page sections use, with no centered column and no side margins. */
+[data-workspace]:has([data-page]) {
+  --workspace-gutter: var(--page-gutter);
+  --workspace-bar-max: none;
+}
+
+[data-page] {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+}
+
+/* A page outside the workspace carries its own bar, spaced like the workspace's. */
+[data-page-bar] {
+  display: flex;
+  height: 3.5rem;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0.5rem;
+  padding-inline: var(--page-gutter);
+}
+
+/* The panes scroll as one page with a single scrollbar; neither pane scrolls on its own. */
+[data-page-panes] {
+  display: grid;
+  min-height: 0;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  overflow-y: auto;
+  container: page-panes / size;
+}
+
+[data-page-form] {
+  min-width: 0;
+  container: page-build / inline-size;
+}
+
+[data-page-columns] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2rem var(--page-gutter);
+  padding: 1.5rem var(--page-gutter);
+}
+
+[data-page-main],
+[data-page-side] {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2rem;
+}
+
+[data-page-fill] {
+  display: flex;
+  flex-direction: column;
+}
+
+[data-page-field] {
+  display: flex;
+  min-height: 18rem;
+  flex-direction: column;
+}
+
+/* A control that rides on a heading belongs to the column nearest the pane beside the form:
+   `data-page-split='single'` on the first column's heading while the form is one column,
+   `data-page-split='split'` on the second column's once it is two. */
+[data-page-columns] [data-page-split='split'] {
+  display: none;
+}
+
+/* Two columns once the form itself is wide enough for both. */
+@container page-build (min-width: 68.5rem) {
+  [data-page-columns] [data-page-split='single'] {
+    display: none;
+  }
+
+  [data-page-columns] [data-page-split='split'] {
+    display: inline-flex;
+  }
+
+  [data-page-columns] {
+    /* The form takes the larger share and the settings the rest, both growing with the
+       page instead of sitting at fixed widths in the middle of it. */
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    align-items: start;
+  }
+}
+
+/* With room to spare, the first column stays put while the page scrolls, and the main
+   field takes what is left of the visible height. */
+@container page-panes (min-height: 55rem) {
+  @container page-build (min-width: 68.5rem) {
+    [data-page-main] {
+      position: sticky;
+      top: 1.5rem;
+      height: calc(100cqh - 3rem);
+    }
+
+    [data-page-fill],
+    [data-page-field] {
+      min-height: 0;
+      flex: 1;
+    }
+  }
+}
+
+@media (min-width: 48rem) {
+  [data-page],
+  [data-page-bar],
+  [data-workspace]:has([data-page]) {
+    --page-gutter: 1.5rem;
+  }
+}
+
+[data-page-banner] {
+  padding: 0.75rem var(--page-gutter) 0;
+}
+
+/* Phone: every control in the editor and its bar is a 44px target. The primitives size for
+   a pointer and have no touch size of their own, so the page asks for the minimum here
+   and leaves their appearance alone. A file chip's remove control keeps its small mark and
+   reaches the target size with an invisible area of its own. */
+@media (max-width: 47.99rem) {
+  [data-page]
+    :is(
+      button:not([data-remove-file]),
+      [role='radio'],
+      [role='combobox'],
+      input:not([type='file'])
+    ),
+  [data-workspace]:has([data-page]) [data-workspace-bar] button,
+  [data-workspace]:has([data-page]) [data-workspace-bar] a {
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+}

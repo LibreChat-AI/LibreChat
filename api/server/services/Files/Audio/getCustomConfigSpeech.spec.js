@@ -13,6 +13,28 @@ const createResponse = () => {
 };
 
 describe('getCustomConfigSpeech', () => {
+  it.each([0, 2])(
+    'exposes the entry limit %i without enabling an external engine',
+    async (limit) => {
+      const res = createResponse();
+      await getCustomConfigSpeech({ config: { speech: { tts: { cacheMaxEntries: limit } } } }, res);
+      expect(res.send).toHaveBeenCalledWith({
+        sttExternal: false,
+        ttsExternal: false,
+        cacheMaxEntries: limit,
+      });
+    },
+  );
+
+  it('does not enable an external engine when only prefetchChunks is set', async () => {
+    const res = createResponse();
+    await getCustomConfigSpeech({ config: { speech: { tts: { prefetchChunks: 2 } } } }, res);
+    expect(res.send).toHaveBeenCalledWith({
+      sttExternal: false,
+      ttsExternal: false,
+    });
+  });
+
   it.each(['openai', 'azureOpenAI'])(
     'normalizes the legacy STT provider "%s" to the external engine',
     async (engineSTT) => {

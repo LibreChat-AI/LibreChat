@@ -20,7 +20,7 @@ interface MCPConfigDialogProps {
   onOpenChange: (isOpen: boolean) => void;
   fieldsSchema: Record<string, ConfigFieldDetail>;
   initialValues: Record<string, string>;
-  onSave: (updatedValues: Record<string, string>) => void;
+  onSave: (updatedValues: Record<string, string | null>) => void;
   isSubmitting?: boolean;
   onRevoke?: () => void;
   serverName: string;

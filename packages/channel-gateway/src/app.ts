@@ -4,8 +4,10 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ChannelBundle, Logger } from './types';
 import type { GatewayRuntimeConfig } from './config';
 import type { ReviewInteraction } from './review';
+import type { SlackChannels } from './providers';
 import { eventTimestampUs, normalizeEvent, parseEnvelope, parseWebhookRequest } from './events';
 import { ServiceError } from './transport';
+import { ingressReaders } from './config';
 import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
 import { SlackHTTPServer } from './http';
@@ -76,6 +78,7 @@ export class GatewayApp {
         (this.config.SLACK_TRANSPORT !== 'socket_mode' ||
           (this.connected && this.socketAppId !== undefined)),
       capacity: 64,
+      readers: ingressReaders(this.config),
       log,
       match: (path) => {
         const route = path.match(/^\/slack\/(events|interactions)\/([^/]+)\/([^/]+)$/);
@@ -112,6 +115,7 @@ export class GatewayApp {
     interactive: boolean,
     parent?: AbortSignal,
     verifiedBundle?: ChannelBundle,
+    channels?: SlackChannels,
   ): Promise<object | undefined> {
     if (this.active >= 64) throw new Error('Gateway capacity exhausted');
     this.active++;
@@ -249,7 +253,9 @@ export class GatewayApp {
       }
       let event;
       try {
-        event = normalizeEvent(envelope, bundle);
+        event = channels
+          ? channels.normalize(envelope, bundle.channel.slack.botUserId)
+          : normalizeEvent(envelope, bundle);
       } catch (error) {
         if (nativeStop) this.log.warn('native_stop_event_rejected');
         throw error;

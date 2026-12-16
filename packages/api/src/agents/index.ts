@@ -1,5 +1,8 @@
+export * from './access';
 export * from './avatars';
+export * from './authorizeTools';
 export * from './attachments';
+export * from './attachable';
 export * from './chain';
 export * from './callerCapabilities';
 export * from './client';
@@ -8,34 +11,80 @@ export * from './checkpointer';
 export * from './checkpoints/deletion';
 export * from './compatibility';
 export * from './compaction';
+export * from './stop';
+export * from './queuedCompaction';
 export * from './contact';
+export * from './content';
 export * from './context';
+export * from './contextUpdates';
+export * from './historyPrompt';
 export * from './control';
 export * from './conversation';
 export * from './creates';
 export * from './deletion';
 export * from './discovery';
+export * from './duplicateMCP';
 export * from './edges';
 export * from './errors';
 export * from './eventRetention';
 export * from './envelope';
 export * from './authority';
+export * from './keyRuns';
+export * from './events/subject';
+export {
+  canPersistEventFireError,
+  getInitializedAgentJobMetadata,
+  persistEventTurnSnapshot,
+  shouldPersistEventInitializationError,
+} from './events/project';
+export * from './events/reconcile';
+export * from './events/outcome';
+export { createRedeliverer } from './events/redeliver';
+export type { Redeliverer, RedeliverDeps } from './events/redeliver';
+export { createRenewer } from './events/renew';
+export type { Renewer, RenewerDeps, RenewPass } from './events/renew';
+export { createConnectionSharing } from './events/sharing';
+export type {
+  Unowned,
+  SharingUser,
+  ConnectionSharing,
+  ConnectionSharingDeps,
+} from './events/sharing';
+export * from './events/handlers';
+export { createManualActivity, createManualCapSettlement } from './events/manual';
+export * from './events/setup';
+export * from './events/sources';
+export * from './events/tokens';
+export * from './events/receive';
+export { createProviders } from './events/providers';
+export { createAnswerReader, createReplySources } from './events/reply';
+export type { ReplyDeps } from './events/reply';
+export { createCancel } from './events/cancel';
+export type { CancelDeps, Cancelled } from './events/cancel';
+export type { Providers } from './events/providers';
+export * from './events/watch';
 export * from './execution';
 export * from './files';
 export * from './handlers';
 export * from './guard';
+export * from './grants';
 export * from './harvest';
 export * from './backgroundCompletion';
+export * from './balance';
 export * from './backgroundClaims';
 export * from './backgroundCompletionWakeup';
+export * from './completionBranch';
 export * from './initialize';
 export * from './instructions';
 export * from './legacy';
+export * from './limits';
 export * from './listing';
 export * from './listingAvatars';
 export * from './lazySubagents';
 export * from './lazyHistory';
 export * from './memory';
+export * from './builder';
+export * from './markers';
 export * from './management';
 export * from './failures';
 export * from './marketplace';
@@ -51,6 +100,7 @@ export * from './input';
 export * from './plan';
 export * from './policy';
 export * from './prewarm';
+export * from './promptCache';
 export * from './ptc';
 export * from './openai';
 export * from './transactions';
@@ -61,6 +111,7 @@ export * from './responses';
 export * from './skills';
 export * from './specs';
 export * from './toggles';
+export * from './ephemeral';
 export * from './phases';
 export * from './stepBudget';
 export * from './startup';
@@ -83,9 +134,11 @@ export * from './sdk';
 export * from './convoPersistence';
 export * from './testHook';
 export * from './tools';
+export * from './summary';
 export * from './validation';
 export * from './added';
 export * from './load';
+export { createPrimaryAgentAccess } from './authorized';
 export * from './sender';
 export * from './hitl';
 export * from './hooks';
@@ -100,6 +153,7 @@ export { backgroundTaskRegistry, registerBackgroundTaskShutdown } from './backgr
 export * from './workspace';
 export * from './reasoningLabels';
 export * from './refusal';
+export * from './truncation';
 export * from './toolValidation';
 export * from './toolTiming';
 export * from './remote';
@@ -114,3 +168,12 @@ export * from './turn';
 
 export { createSdkFileHost, createChatSdkFileSession } from './remoteSdk/attachments';
 export type { SdkFileHost, SdkFileSession } from './remoteSdk/attachments';
+
+export * from './sessions/tools';
+export * from './sessions/contract';
+export * from './sessions/send';
+
+export * from './sessions/start';
+
+export * from './sessions/budget';
+export * from './sessions/spend';

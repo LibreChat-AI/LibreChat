@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from '@testing-library/react';
-import type { Agent, TModelSpec } from 'librechat-data-provider';
+import type { Agent, TModelSpec, TEndpointsConfig } from 'librechat-data-provider';
 import type { FavoriteModel } from '~/store/favorites';
+import { LocaleProvider } from '~/Providers/LocaleContext';
 import FavoriteItem from '../FavoriteItem';
 
 const mockRemoveFavoriteAgent = jest.fn();
@@ -48,6 +49,9 @@ const baseAgent: Agent = {
 } as unknown as Agent;
 
 const baseModel: FavoriteModel = { model: 'gpt-5', endpoint: 'openai' };
+const endpointsConfig: TEndpointsConfig = {
+  openai: { order: 0, modelLabels: { 'gpt-5': 'GPT-5' } },
+};
 
 const baseSpec: TModelSpec = {
   name: 'my-spec',
@@ -90,6 +94,22 @@ describe('FavoriteItem', () => {
       expect(screen.getByTestId('minimal-icon')).toBeInTheDocument();
     });
 
+    it('renders the configured model label while retaining the model id for selection', () => {
+      const onSelectEndpoint = jest.fn();
+      render(
+        <FavoriteItem
+          type="model"
+          item={baseModel}
+          endpointsConfig={endpointsConfig}
+          onSelectEndpoint={onSelectEndpoint}
+        />,
+      );
+
+      expect(screen.getByText('GPT-5')).toBeInTheDocument();
+      fireEvent.click(screen.getByTestId('favorite-item'));
+      expect(onSelectEndpoint).toHaveBeenCalledWith('openai', { model: 'gpt-5' });
+    });
+
     it('has aria-label formatted as "<model> (com_ui_model)"', () => {
       render(<FavoriteItem type="model" item={baseModel} />);
       expect(screen.getByRole('button', { name: 'gpt-5 (com_ui_model)' })).toBeInTheDocument();
@@ -125,6 +145,22 @@ describe('FavoriteItem', () => {
       render(<FavoriteItem type="spec" item={baseSpec} />);
       expect(
         screen.getByRole('button', { name: 'My Model Spec (com_ui_model_spec)' }),
+      ).toBeInTheDocument();
+    });
+
+    it('resolves localized spec labels for display text and aria-label', () => {
+      const localizedSpec: TModelSpec = {
+        ...baseSpec,
+        label: { en: 'Smart Assistant', de: 'Intelligenter Assistent' },
+      };
+      render(
+        <LocaleProvider locale="de-DE">
+          <FavoriteItem type="spec" item={localizedSpec} />
+        </LocaleProvider>,
+      );
+      expect(screen.getByText('Intelligenter Assistent')).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'Intelligenter Assistent (com_ui_model_spec)' }),
       ).toBeInTheDocument();
     });
 

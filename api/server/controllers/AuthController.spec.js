@@ -1,3 +1,9 @@
+jest.mock('~/server/services/Config', () => ({
+  getAppConfig: jest.fn(async () => ({
+    twoFactor: { setupTtlSeconds: 45, loginChallengeTtlSeconds: 45 },
+  })),
+}));
+
 let mockActiveTenantId;
 const mockRunAsSystem = jest.fn(async (fn) => {
   const previousTenantId = mockActiveTenantId;
@@ -17,13 +23,19 @@ const mockTenantStorageRun = jest.fn(async (context, fn) => {
     mockActiveTenantId = previousTenantId;
   }
 });
-jest.mock('@librechat/data-schemas', () => ({
-  logger: { error: jest.fn(), debug: jest.fn(), warn: jest.fn(), info: jest.fn() },
-  runAsSystem: (fn) => mockRunAsSystem(fn),
-  tenantStorage: { run: (context, fn) => mockTenantStorageRun(context, fn) },
-}));
-jest.mock('~/server/services/GraphTokenService', () => ({
-  getGraphApiToken: jest.fn(),
+jest.mock('@librechat/data-schemas', () => {
+  const actual = jest.requireActual('@librechat/data-schemas');
+  return {
+    logger: { error: jest.fn(), debug: jest.fn(), warn: jest.fn(), info: jest.fn() },
+    runAsSystem: (fn) => mockRunAsSystem(fn),
+    tenantStorage: { run: (context, fn) => mockTenantStorageRun(context, fn) },
+    hashToken: actual.hashToken,
+    REFRESH_TOKEN_ROTATED: actual.REFRESH_TOKEN_ROTATED,
+    DEFAULT_SESSION_EXPIRY: actual.DEFAULT_SESSION_EXPIRY,
+  };
+});
+jest.mock('~/server/services/OboTokenService', () => ({
+  exchangeOboToken: jest.fn(),
 }));
 jest.mock('~/server/services/AuthService', () => ({
   clearOpenIDAuthTokens: jest.fn(),
@@ -48,6 +60,8 @@ jest.mock('~/models', () => ({
   updateUser: jest.fn(),
   findUser: jest.fn(),
   deleteTokens: jest.fn(),
+  generateToken: jest.fn(),
+  generateRefreshToken: jest.fn(),
 }));
 jest.mock('~/server/services/RefreshTokenBridge', () => ({
   OPENID_REFRESH_BRIDGE_GRACE_MS: 60 * 1000,
@@ -130,7 +144,7 @@ const http = require('node:http');
 const { createHash } = require('node:crypto');
 const openIdClient = require('openid-client');
 const jwt = require('jsonwebtoken');
-const { logger } = require('@librechat/data-schemas');
+const { logger, REFRESH_TOKEN_ROTATED } = require('@librechat/data-schemas');
 const {
   isEnabled,
   clearCloudFrontCookies,
@@ -146,7 +160,7 @@ const {
   resetPasswordController,
   resetPasswordRequestController,
 } = require('./AuthController');
-const { getGraphApiToken } = require('~/server/services/GraphTokenService');
+const { exchangeOboToken } = require('~/server/services/OboTokenService');
 const {
   clearOpenIDAuthTokens,
   getOpenIDAppAuthToken,
@@ -168,6 +182,8 @@ const {
   deleteAllUserSessions,
   deletePasskeysByUser,
   awaitAuthUserDocEviction,
+  generateToken,
+  generateRefreshToken,
 } = require('~/models');
 const {
   createRefreshTokenBridgeFlightKey,
@@ -221,8 +237,8 @@ describe('OpenID logout refresh chain', () => {
         `session:${identityContext.openidSubject}:${refreshToken}`,
     );
     createRefreshTokenBridgeFlightKey.mockImplementation(
-      ({ oldRefreshToken, userId, openidIssuer }) =>
-        `bridge:${userId}:${openidIssuer}:${oldRefreshToken}`,
+      ({ oldRefreshToken, userId, openidIssuer, signIn }) =>
+        `${signIn ? 'sign-in' : 'bridge'}:${userId}:${openidIssuer}:${oldRefreshToken}`,
     );
     const acceptedIdentity = {
       appUserId: 'user-2',
@@ -259,6 +275,7 @@ describe('OpenID logout refresh chain', () => {
         'recorded-publication-key',
         'session:subject-1:rt-predecessor',
         'bridge:user-1:https://issuer.example.com:rt-predecessor',
+        'sign-in:user-1:https://issuer.example.com:rt-predecessor',
       ],
       ttl: 60_000,
     });
@@ -266,8 +283,10 @@ describe('OpenID logout refresh chain', () => {
       keys: [
         'session:subject-1:rt-successor-1',
         'bridge:user-1:https://issuer.example.com:rt-successor-1',
+        'sign-in:user-1:https://issuer.example.com:rt-successor-1',
         'session:subject-2:rt-successor-1',
         'bridge:user-2:https://issuer-2.example.com:rt-successor-1',
+        'sign-in:user-2:https://issuer-2.example.com:rt-successor-1',
       ],
       ttl: 60_000,
     });
@@ -275,8 +294,10 @@ describe('OpenID logout refresh chain', () => {
       keys: [
         'session:subject-1:rt-successor-2',
         'bridge:user-1:https://issuer.example.com:rt-successor-2',
+        'sign-in:user-1:https://issuer.example.com:rt-successor-2',
         'session:subject-2:rt-successor-2',
         'bridge:user-2:https://issuer-2.example.com:rt-successor-2',
+        'sign-in:user-2:https://issuer-2.example.com:rt-successor-2',
       ],
       ttl: 60_000,
     });
@@ -285,10 +306,23 @@ describe('OpenID logout refresh chain', () => {
 
 describe('graphTokenController', () => {
   let req, res;
+  const policy = 'https://tenant.sharepoint.com/AllSites.Read';
+  const pickerToken = jwt.sign(
+    { aud: '00000003-0000-0ff1-ce00-000000000000', scp: 'AllSites.Read' },
+    'test-key',
+  );
+  const originalEnv = process.env;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    isEnabled.mockReturnValue(true);
+    process.env = {
+      ...originalEnv,
+      ENABLE_SHAREPOINT_FILEPICKER: 'true',
+      OPENID_REUSE_TOKENS: 'true',
+      SHAREPOINT_BASE_URL: 'https://tenant.sharepoint.com',
+      SHAREPOINT_PICKER_SHAREPOINT_SCOPE: policy,
+    };
+    isEnabled.mockImplementation((value) => value === 'true');
     assertOpenIDRefreshSessionGenerationAvailable.mockResolvedValue(true);
     claimOpenIDRefreshFlightDelivery.mockResolvedValue({
       status: 'completed',
@@ -308,30 +342,31 @@ describe('graphTokenController', () => {
         },
       },
       headers: { authorization: 'Bearer app-jwt-which-is-id-token' },
-      query: { scopes: 'https://graph.microsoft.com/.default' },
+      query: { scopes: policy },
     };
 
     res = {
+      setHeader: jest.fn(),
       status: jest.fn().mockReturnThis(),
       json: jest.fn(),
     };
 
-    getGraphApiToken.mockResolvedValue({
-      access_token: 'graph-access-token',
+    exchangeOboToken.mockResolvedValue({
+      access_token: pickerToken,
       token_type: 'Bearer',
       expires_in: 3600,
     });
   });
 
+  afterEach(() => {
+    process.env = originalEnv;
+  });
+
   it('should pass federatedTokens.access_token as OBO assertion, not the auth header bearer token', async () => {
     await graphTokenController(req, res);
 
-    expect(getGraphApiToken).toHaveBeenCalledWith(
-      req.user,
-      'federated-access-token',
-      'https://graph.microsoft.com/.default',
-    );
-    expect(getGraphApiToken).not.toHaveBeenCalledWith(
+    expect(exchangeOboToken).toHaveBeenCalledWith(req.user, 'federated-access-token', policy);
+    expect(exchangeOboToken).not.toHaveBeenCalledWith(
       expect.anything(),
       'app-jwt-which-is-id-token',
       expect.anything(),
@@ -342,9 +377,10 @@ describe('graphTokenController', () => {
     await graphTokenController(req, res);
 
     expect(res.json).toHaveBeenCalledWith({
-      access_token: 'graph-access-token',
+      access_token: pickerToken,
       token_type: 'Bearer',
       expires_in: 3600,
+      scope: policy,
     });
   });
 
@@ -373,10 +409,8 @@ describe('graphTokenController', () => {
       ownerId: 'publication-owner',
       deliveryId: 'delivery-1',
     });
-    expect(getGraphApiToken).toHaveBeenCalled();
-    expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({ access_token: 'graph-access-token' }),
-    );
+    expect(exchangeOboToken).toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ access_token: pickerToken }));
     expect(releaseOpenIDRefreshFlightDelivery).toHaveBeenCalledWith({
       key: 'publication-key',
       ownerId: 'publication-owner',
@@ -475,7 +509,7 @@ describe('graphTokenController', () => {
 
     await graphTokenController(req, res);
 
-    expect(getGraphApiToken).not.toHaveBeenCalled();
+    expect(exchangeOboToken).not.toHaveBeenCalled();
     expect(clearOpenIDAuthTokens).toHaveBeenCalledWith(req, res, undefined, 'tenant-1');
     expect(res.status).toHaveBeenCalledWith(401);
   });
@@ -485,7 +519,7 @@ describe('graphTokenController', () => {
 
     await graphTokenController(req, res);
 
-    expect(getGraphApiToken).not.toHaveBeenCalled();
+    expect(exchangeOboToken).not.toHaveBeenCalled();
     expect(clearOpenIDAuthTokens).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(401);
   });
@@ -507,9 +541,9 @@ describe('graphTokenController', () => {
 
     await graphTokenController(req, res);
 
-    expect(getGraphApiToken).toHaveBeenCalled();
+    expect(exchangeOboToken).toHaveBeenCalled();
     expect(res.json).not.toHaveBeenCalledWith(
-      expect.objectContaining({ access_token: 'graph-access-token' }),
+      expect.objectContaining({ access_token: pickerToken }),
     );
     expect(releaseOpenIDRefreshFlightDelivery).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(401);
@@ -522,16 +556,67 @@ describe('graphTokenController', () => {
     await graphTokenController(req, res);
 
     expect(res.status).toHaveBeenCalledWith(403);
-    expect(getGraphApiToken).not.toHaveBeenCalled();
+    expect(exchangeOboToken).not.toHaveBeenCalled();
   });
 
   it('should return 403 when OPENID_REUSE_TOKENS is not enabled', async () => {
-    isEnabled.mockReturnValue(false);
+    process.env.OPENID_REUSE_TOKENS = 'false';
 
     await graphTokenController(req, res);
 
     expect(res.status).toHaveBeenCalledWith(403);
-    expect(getGraphApiToken).not.toHaveBeenCalled();
+    expect(exchangeOboToken).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'https://graph.microsoft.com/.default',
+    'https://tenant.sharepoint.com/.default',
+    'https://tenant.sharepoint.com/AllSites.Read https://graph.microsoft.com/Files.Read.All',
+    ['https://tenant.sharepoint.com/AllSites.Read'],
+    { all: 'https://tenant.sharepoint.com/AllSites.Read' },
+  ])('rejects an unapproved scope request %p before exchange', async (scopes) => {
+    req.query.scopes = scopes;
+    await graphTokenController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(exchangeOboToken).not.toHaveBeenCalled();
+    expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'no-store');
+  });
+
+  it('rejects a configured .default scope before exchange', async () => {
+    process.env.SHAREPOINT_PICKER_SHAREPOINT_SCOPE = 'https://tenant.sharepoint.com/.default';
+    req.query.scopes = process.env.SHAREPOINT_PICKER_SHAREPOINT_SCOPE;
+    await graphTokenController(req, res);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(exchangeOboToken).not.toHaveBeenCalled();
+  });
+
+  it('rejects token exchange when the picker is disabled', async () => {
+    delete process.env.ENABLE_SHAREPOINT_FILEPICKER;
+    await graphTokenController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(exchangeOboToken).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { aud: '00000003-0000-0ff1-ce00-000000000000', scp: 'AllSites.Read AllSites.Write' },
+    {
+      aud: '00000003-0000-0ff1-ce00-000000000000',
+      scp: 'AllSites.Read',
+      roles: ['Sites.Read.All'],
+    },
+    { aud: '00000003-0000-0000-c000-000000000000', scp: 'AllSites.Read' },
+    { aud: '00000003-0000-0ff1-ce00-000000000000' },
+    'opaque-token',
+  ])('withholds an exchange result with unapproved or unverifiable grants %p', async (claims) => {
+    const returned = typeof claims === 'string' ? claims : jwt.sign(claims, 'test-key');
+    exchangeOboToken.mockResolvedValue({ access_token: returned, expires_in: 3600, scope: policy });
+
+    await graphTokenController(req, res);
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json).not.toHaveBeenCalledWith(expect.objectContaining({ access_token: returned }));
   });
 
   it('should return 400 when scopes query param is missing', async () => {
@@ -540,7 +625,7 @@ describe('graphTokenController', () => {
     await graphTokenController(req, res);
 
     expect(res.status).toHaveBeenCalledWith(400);
-    expect(getGraphApiToken).not.toHaveBeenCalled();
+    expect(exchangeOboToken).not.toHaveBeenCalled();
   });
 
   it('should return 401 when federatedTokens.access_token is missing', async () => {
@@ -549,7 +634,7 @@ describe('graphTokenController', () => {
     await graphTokenController(req, res);
 
     expect(res.status).toHaveBeenCalledWith(401);
-    expect(getGraphApiToken).not.toHaveBeenCalled();
+    expect(exchangeOboToken).not.toHaveBeenCalled();
   });
 
   it('should return 401 when federatedTokens is absent entirely', async () => {
@@ -558,17 +643,17 @@ describe('graphTokenController', () => {
     await graphTokenController(req, res);
 
     expect(res.status).toHaveBeenCalledWith(401);
-    expect(getGraphApiToken).not.toHaveBeenCalled();
+    expect(exchangeOboToken).not.toHaveBeenCalled();
   });
 
-  it('should return 500 when getGraphApiToken throws', async () => {
-    getGraphApiToken.mockRejectedValue(new Error('OBO exchange failed'));
+  it('should return 500 when exchangeOboToken throws', async () => {
+    exchangeOboToken.mockRejectedValue(new Error('OBO exchange failed'));
 
     await graphTokenController(req, res);
 
     expect(res.status).toHaveBeenCalledWith(500);
     expect(res.json).toHaveBeenCalledWith({
-      message: 'Failed to obtain Microsoft Graph token',
+      message: 'SharePoint integration request failed',
     });
   });
 });
@@ -2683,6 +2768,8 @@ describe('refreshController – LibreChat path', () => {
     process.env.JWT_REFRESH_SECRET = refreshSecret;
     process.env.NODE_ENV = 'test';
     setAuthTokens.mockResolvedValue('local-app-token');
+    generateToken.mockResolvedValue('local-app-token');
+    generateRefreshToken.mockResolvedValue('rotated-refresh-token');
     findSession.mockResolvedValue({ _id: 'session-id', expiration: new Date(Date.now() + 60_000) });
     isTwoFactorEnrollmentRequired.mockReturnValue(false);
 
@@ -2698,6 +2785,7 @@ describe('refreshController – LibreChat path', () => {
       status: jest.fn().mockReturnThis(),
       send: jest.fn().mockReturnThis(),
       redirect: jest.fn(),
+      cookie: jest.fn(),
       clearCookie: jest.fn(),
     };
   });
@@ -2732,12 +2820,18 @@ describe('refreshController – LibreChat path', () => {
     await refreshController(req, res);
 
     const sentPayload = res.send.mock.calls[0][0];
-    expect(setAuthTokens).toHaveBeenCalledWith(
-      'local-user-id',
-      res,
+    expect(generateRefreshToken).toHaveBeenCalledWith(
       expect.objectContaining({ expiration: expect.any(Date) }),
-      req,
     );
+    expect(res.cookie).toHaveBeenCalledWith(
+      'refreshToken',
+      'rotated-refresh-token',
+      expect.objectContaining({ httpOnly: true }),
+    );
+    expect(setCloudFrontAuthCookies).toHaveBeenCalledWith(req, res, expect.any(Object), {
+      userId: 'local-user-id',
+    });
+    expect(setAuthTokens).not.toHaveBeenCalled();
     expect(sentPayload).toEqual({
       token: 'local-app-token',
       user: {
@@ -2762,6 +2856,8 @@ describe('refreshController – LibreChat path', () => {
     expect(generateTwoFactorSetupToken).toHaveBeenCalledWith(
       'local-user-id',
       process.env.JWT_SECRET,
+      { setupTtlSeconds: 45, loginChallengeTtlSeconds: 45 },
+      undefined,
     );
     expect(res.send).toHaveBeenCalledWith({
       code: 'TWO_FACTOR_ENROLLMENT_REQUIRED',
@@ -2774,9 +2870,9 @@ describe('refreshController – LibreChat path', () => {
         userId: 'local-user-id',
         refreshToken: expect.any(String),
       },
-      { lean: false },
+      { lean: false, graceMs: 60_000 },
     );
-    expect(setAuthTokens).not.toHaveBeenCalled();
+    expect(generateRefreshToken).not.toHaveBeenCalled();
     expect(deleteSession).toHaveBeenCalledWith({ sessionId: 'session-id' });
     expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
     expect(clearCloudFrontCookies).toHaveBeenCalledWith(res, {
@@ -2797,8 +2893,8 @@ describe('refreshController – LibreChat path', () => {
 
   /**
    * `findSession` resolves before anything is minted, so recovery landing in that gap is caught by
-   * neither gate: the token handed back postdates `credentialsChangedAt`, and `setAuthTokens` re-saves
-   * the very session document recovery had already deleted.
+   * neither gate: the token handed back postdates `credentialsChangedAt`, so only the check that
+   * runs after minting can withdraw it.
    */
   describe('a password reset landing after the session lookup', () => {
     const racingRead = (user) => {
@@ -2812,7 +2908,7 @@ describe('refreshController – LibreChat path', () => {
 
       await refreshController(req, res);
 
-      expect(setAuthTokens).toHaveBeenCalled();
+      expect(generateRefreshToken).toHaveBeenCalled();
       expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: 'local-user-id' });
       expect(res.status).toHaveBeenCalledWith(401);
       expect(res.send).toHaveBeenCalledWith('Refresh token expired or not found for this user');
@@ -2827,10 +2923,11 @@ describe('refreshController – LibreChat path', () => {
 
       await refreshController(req, res);
 
-      expect(setAuthTokens).toHaveBeenCalled();
+      expect(generateRefreshToken).toHaveBeenCalled();
       expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: 'local-user-id' });
       expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
-      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.status).toHaveBeenCalledWith(401);
+      expect(res.send).toHaveBeenCalledWith('Refresh token expired or not found for this user');
       expect(res.send).not.toHaveBeenCalledWith(
         expect.objectContaining({ token: 'local-app-token' }),
       );
@@ -2858,7 +2955,7 @@ describe('refreshController – LibreChat path', () => {
           order.push('recheck');
           return {};
         });
-      setAuthTokens.mockImplementationOnce(async () => {
+      generateToken.mockImplementationOnce(async () => {
         order.push('mint');
         return 'local-app-token';
       });
@@ -2885,7 +2982,7 @@ describe('refreshController – LibreChat path', () => {
     await refreshController(req, res);
 
     /** Promotion lands before revocation, so the cutoff is what denies the older cookie. */
-    expect(setAuthTokens).not.toHaveBeenCalled();
+    expect(generateRefreshToken).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
   });
@@ -2917,7 +3014,7 @@ describe('refreshController – LibreChat path', () => {
 
     await refreshController(req, res);
 
-    expect(setAuthTokens).toHaveBeenCalled();
+    expect(generateRefreshToken).toHaveBeenCalled();
     expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ token: 'local-app-token' }));
   });
 
@@ -2932,7 +3029,7 @@ describe('refreshController – LibreChat path', () => {
 
     await refreshController(req, res);
 
-    expect(setAuthTokens).toHaveBeenCalled();
+    expect(generateRefreshToken).toHaveBeenCalled();
   });
 
   it('does not issue an enrollment token for a revoked local refresh session', async () => {
@@ -2947,7 +3044,7 @@ describe('refreshController – LibreChat path', () => {
     await refreshController(req, res);
 
     expect(generateTwoFactorSetupToken).not.toHaveBeenCalled();
-    expect(setAuthTokens).not.toHaveBeenCalled();
+    expect(generateRefreshToken).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.send).toHaveBeenCalledWith('Refresh token expired or not found for this user');
   });
@@ -2964,7 +3061,7 @@ describe('refreshController – LibreChat path', () => {
     await refreshController(req, res);
 
     expect(generateTwoFactorSetupToken).not.toHaveBeenCalled();
-    expect(setAuthTokens).not.toHaveBeenCalled();
+    expect(generateRefreshToken).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.send).toHaveBeenCalledWith('Refresh token expired or not found for this user');
   });
@@ -2984,7 +3081,7 @@ describe('refreshController – LibreChat path', () => {
 
     await refreshController(req, res);
 
-    expect(setAuthTokens).not.toHaveBeenCalled();
+    expect(generateRefreshToken).not.toHaveBeenCalled();
     expect(res.clearCookie).toHaveBeenCalledWith('session_hint');
     expect(res.status).toHaveBeenCalledWith(401);
   });
@@ -3003,8 +3100,45 @@ describe('refreshController – LibreChat path', () => {
 
     await refreshController(req, res);
 
-    expect(setAuthTokens).toHaveBeenCalled();
+    expect(generateRefreshToken).toHaveBeenCalled();
     expect(res.clearCookie).not.toHaveBeenCalledWith('session_hint');
+  });
+
+  it('serves a refresh token another tab just rotated without rotating it again', async () => {
+    getUserById.mockResolvedValue({ _id: 'local-user-id', provider: 'local' });
+    const presented = req.headers.cookie.replace('refreshToken=', '');
+    findSession.mockResolvedValue({
+      _id: 'session-id',
+      expiration: new Date(Date.now() + 60_000),
+      previousRefreshTokens: [
+        { hash: createHash('sha256').update(presented).digest('hex'), rotatedAt: new Date() },
+      ],
+    });
+
+    await refreshController(req, res);
+
+    expect(generateRefreshToken).not.toHaveBeenCalled();
+    expect(res.cookie).not.toHaveBeenCalled();
+    expect(setCloudFrontAuthCookies).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ token: 'local-app-token' }));
+  });
+
+  it('serves a refresh that lost the rotation to a concurrent one without logging an error', async () => {
+    getUserById.mockResolvedValue({ _id: 'local-user-id', provider: 'local' });
+    generateRefreshToken.mockRejectedValueOnce(
+      Object.assign(new Error('Refresh token was already rotated'), {
+        code: REFRESH_TOKEN_ROTATED,
+      }),
+    );
+
+    await refreshController(req, res);
+
+    expect(findSession).toHaveBeenCalledTimes(2);
+    expect(res.cookie).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.send).toHaveBeenCalledWith(expect.objectContaining({ token: 'local-app-token' }));
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it('preserves CI refresh compatibility without session lookup', async () => {

@@ -11,7 +11,7 @@ const {
 } = require('~/models');
 const { findAccessibleResources } = require('~/server/services/PermissionService');
 const { getAppConfig } = require('~/server/services/Config/app');
-const { requireJwtAuth } = require('~/server/middleware');
+const { checkBan, requireJwtAuth } = require('~/server/middleware');
 
 const router = express.Router();
 
@@ -31,7 +31,7 @@ const checkRemoteAgentsUse = generateCheckAccess({
   getRoleByName,
 });
 
-router.post('/', requireJwtAuth, checkRemoteAgentsUse, handlers.createApiKey);
+router.post('/', requireJwtAuth, checkBan, checkRemoteAgentsUse, handlers.createApiKey);
 
 router.get('/', requireJwtAuth, checkRemoteAgentsUse, handlers.listApiKeys);
 

@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { isDeepStrictEqual } from 'node:util';
 import { isValidObjectIdString } from '@librechat/data-schemas';
 import {
   CODE_WORKSPACE_ID_PATTERN,
+  MAX_ADDITIONAL_CODE_WORKSPACES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
   MemoryScope,
   SkillsScope,
@@ -11,8 +13,9 @@ import {
   ViolationTypes,
   ErrorTypes,
   MAX_SUBAGENT_GRAPH_NODES,
-  MAX_GRAPH_SUBAGENT_MEMBERS,
+  graphSubagentSchema,
   sdkRuntimeBindingSchema,
+  getSubagentGraphMemberCount,
 } from 'librechat-data-provider';
 import type {
   Agent,
@@ -21,15 +24,18 @@ import type {
   AgentSubagentsConfig,
   AgentInstructionsPrompt,
 } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import { isEndpointWithheld } from '~/endpoints/config/availability';
 import { getToolOptionsLimitError } from './options';
+import { AgentModelPolicyError } from './errors';
 
 /**
  * Permissive Request alias used by {@link validateAgentModel}. Accepts either
  * the default Express `Request` or the project-specific `ServerRequest`
  * (see `~/types/http`), whose `params` type is widened to `unknown`.
  */
-type LooseRequest = Request<unknown, unknown, unknown>;
+type LooseRequest = Request<unknown, unknown, unknown> & { config?: AppConfig };
 
 /** A string enum schema over the literal union `T`. */
 type EnumOf<T extends string> = z.ZodEnum<{ [K in T]: K }>;
@@ -43,6 +49,11 @@ const agentCodeWorkspaceIdSchema: z.ZodUnion<readonly [z.ZodLiteral<''>, z.ZodSt
   z.literal(''),
   z.string().regex(CODE_WORKSPACE_ID_PATTERN),
 ]);
+
+const agentAdditionalWorkspaceIdsSchema: z.ZodArray<z.ZodString> = z
+  .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
+  .max(MAX_ADDITIONAL_CODE_WORKSPACES)
+  .refine((ids) => new Set(ids).size === ids.length, 'Additional workspace IDs must be unique');
 
 /** Avatar schema shared between create and update */
 export const agentAvatarSchema: z.ZodObject<{
@@ -168,165 +179,10 @@ export const agentToolOptionsSchema: z.ZodOptional<
  * loading). The UI enforces the same cap, so legitimate payloads never hit
  * the bound.
  */
-const graphSubagentEdgeSchema = z
-  .object({
-    from: z.union([z.string(), z.array(z.string()).min(1)]),
-    to: z.union([z.string(), z.array(z.string()).min(1)]),
-    description: z.string().optional(),
-    edgeType: z.literal('direct'),
-    prompt: z.string().optional(),
-    excludeResults: z.boolean().optional(),
-  })
-  .strict();
-
-function validateGraphSubagentTopology(graph: {
-  type: string;
-  agent_ids: string[];
-  edges: Array<{
-    from: string | string[];
-    to: string | string[];
-    prompt?: string;
-    excludeResults?: boolean;
-  }>;
-  entry_agent_id: string;
-  result_agent_id: string;
-}): string | undefined {
-  const memberIds = new Set(graph.agent_ids);
-  if (memberIds.size !== graph.agent_ids.length) {
-    return `Graph subagent "${graph.type}" contains duplicate member IDs.`;
-  }
-  const reservedMemberIds = new Set([
-    '__start__',
-    '__end__',
-    'messages',
-    'agentMessages',
-    'subagentResult',
-  ]);
-  const invalidMemberId = graph.agent_ids.find(
-    (agentId) => reservedMemberIds.has(agentId) || agentId.includes('|') || agentId.includes(':'),
-  );
-  if (invalidMemberId) {
-    return `Graph subagent "${graph.type}" member "${invalidMemberId}" is reserved by the graph runtime.`;
-  }
-  if (!memberIds.has(graph.entry_agent_id) || !memberIds.has(graph.result_agent_id)) {
-    return `Graph subagent "${graph.type}" entry and result must reference configured members.`;
-  }
-  const adjacency = new Map(graph.agent_ids.map((agentId) => [agentId, new Set<string>()]));
-  const reverse = new Map(graph.agent_ids.map((agentId) => [agentId, new Set<string>()]));
-  const incomingGroups = new Map<string, string[][]>();
-  const directedEdges = new Set<string>();
-  for (const edge of graph.edges) {
-    const sources = Array.isArray(edge.from) ? edge.from : [edge.from];
-    const destinations = Array.isArray(edge.to) ? edge.to : [edge.to];
-    if (
-      new Set(sources).size !== sources.length ||
-      new Set(destinations).size !== destinations.length
-    ) {
-      return `Graph subagent "${graph.type}" edge endpoints must be unique.`;
-    }
-    if (edge.excludeResults === true && !edge.prompt) {
-      return `Graph subagent "${graph.type}" cannot exclude results without an edge prompt.`;
-    }
-    if (edge.prompt && destinations.length !== 1) {
-      return `Graph subagent "${graph.type}" prompted edges must have one destination.`;
-    }
-    for (const agentId of [...sources, ...destinations]) {
-      if (!memberIds.has(agentId)) {
-        return `Graph subagent "${graph.type}" references unknown member "${agentId}".`;
-      }
-    }
-    for (const destination of destinations) {
-      const groups = incomingGroups.get(destination) ?? [];
-      groups.push(sources);
-      incomingGroups.set(destination, groups);
-      for (const source of sources) {
-        if (source === destination) {
-          return `Graph subagent "${graph.type}" cannot contain self-edges.`;
-        }
-        const edgeKey = `${source}\0${destination}`;
-        if (directedEdges.has(edgeKey)) {
-          return `Graph subagent "${graph.type}" contains duplicate edges.`;
-        }
-        directedEdges.add(edgeKey);
-        adjacency.get(source)?.add(destination);
-        reverse.get(destination)?.add(source);
-      }
-    }
-  }
-  for (const [destination, groups] of incomingGroups) {
-    const sources = reverse.get(destination);
-    if (sources && sources.size > 1 && (groups.length !== 1 || groups[0].length !== sources.size)) {
-      return `Graph subagent "${graph.type}" fan-in to "${destination}" must use one array-valued source edge.`;
-    }
-  }
-  const roots = graph.agent_ids.filter((agentId) => reverse.get(agentId)?.size === 0);
-  const sinks = graph.agent_ids.filter((agentId) => adjacency.get(agentId)?.size === 0);
-  if (roots.length !== 1 || roots[0] !== graph.entry_agent_id) {
-    return `Graph subagent "${graph.type}" must use entry_agent_id as its only root.`;
-  }
-  if (sinks.length !== 1 || sinks[0] !== graph.result_agent_id) {
-    return `Graph subagent "${graph.type}" must use result_agent_id as its only sink.`;
-  }
-  const remainingIncoming = new Map(
-    graph.agent_ids.map((agentId) => [agentId, reverse.get(agentId)?.size ?? 0]),
-  );
-  const ready = roots.slice();
-  let visitedCount = 0;
-  while (ready.length > 0) {
-    const source = ready.pop();
-    if (source === undefined) {
-      continue;
-    }
-    visitedCount++;
-    for (const destination of adjacency.get(source) ?? []) {
-      const count = (remainingIncoming.get(destination) ?? 0) - 1;
-      remainingIncoming.set(destination, count);
-      if (count === 0) {
-        ready.push(destination);
-      }
-    }
-  }
-  if (visitedCount !== memberIds.size) {
-    return `Graph subagent "${graph.type}" must be acyclic and fully connected.`;
-  }
-  const isSimpleChain = graph.agent_ids.every(
-    (agentId) => (adjacency.get(agentId)?.size ?? 0) <= 1 && (reverse.get(agentId)?.size ?? 0) <= 1,
-  );
-  if (
-    !isSimpleChain &&
-    graph.edges.some(
-      (edge) =>
-        edge.prompt && (Array.isArray(edge.to) ? edge.to[0] : edge.to) !== graph.result_agent_id,
-    )
-  ) {
-    return `Graph subagent "${graph.type}" prompts in a branched graph must target result_agent_id.`;
-  }
-  return undefined;
-}
-
-const graphSubagentSchema = z
-  .object({
-    type: z.string().trim().min(1),
-    name: z.string().trim().min(1),
-    description: z.string().trim().min(1),
-    agent_ids: z.array(z.string()).min(1).max(MAX_GRAPH_SUBAGENT_MEMBERS),
-    edges: z.array(graphSubagentEdgeSchema),
-    entry_agent_id: z.string(),
-    result_agent_id: z.string(),
-  })
-  .superRefine((graph, ctx) => {
-    const error = validateGraphSubagentTopology(graph);
-    if (error) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: error,
-      });
-    }
-  });
-
 export const agentSubagentsSchema: z.ZodOptional<z.ZodType<AgentSubagentsConfig>> = z
   .object({
     enabled: z.boolean().optional(),
+    graphsEnabled: z.boolean().optional(),
     allowSelf: z.boolean().optional(),
     shareFiles: z.boolean().optional(),
     agent_ids: z.array(z.string()).optional(),
@@ -349,7 +205,6 @@ export const agentSubagentsSchema: z.ZodOptional<z.ZodType<AgentSubagentsConfig>
       });
     }
     const reservedTypes = new Set(subagents.agent_ids ?? []);
-    const configuredAgentIds = new Set(subagents.agent_ids ?? []);
     if (subagents.allowSelf !== false) {
       reservedTypes.add('self');
     }
@@ -366,11 +221,8 @@ export const agentSubagentsSchema: z.ZodOptional<z.ZodType<AgentSubagentsConfig>
         });
       }
       reservedTypes.add(graph.type);
-      for (const agentId of graph.agent_ids) {
-        configuredAgentIds.add(agentId);
-      }
     }
-    if (configuredAgentIds.size > MAX_SUBAGENT_GRAPH_NODES) {
+    if (getSubagentGraphMemberCount(subagents) > MAX_SUBAGENT_GRAPH_NODES) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: `Subagent configuration exceeds the maximum of ${MAX_SUBAGENT_GRAPH_NODES} unique agents`,
@@ -378,6 +230,19 @@ export const agentSubagentsSchema: z.ZodOptional<z.ZodType<AgentSubagentsConfig>
     }
   })
   .optional();
+
+/** Unchanged subagent settings need neither a fresh grant nor a write. */
+export function omitUnchangedSubagents(
+  update: { subagents?: AgentSubagentsConfig },
+  stored: AgentSubagentsConfig | undefined,
+): void {
+  if (update.subagents == null || stored == null) {
+    return;
+  }
+  if (isDeepStrictEqual(update.subagents, stored)) {
+    delete update.subagents;
+  }
+}
 
 /** Base agent schema with all common fields */
 const agentCodeEnvironmentIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
@@ -446,6 +311,7 @@ type AgentBaseShape = {
   skills_enabled: z.ZodOptional<z.ZodBoolean>;
   skill_authoring_enabled: z.ZodOptional<z.ZodBoolean>;
   skills_scope: z.ZodOptional<z.ZodEnum<typeof SkillsScope>>;
+  text_only: z.ZodOptional<z.ZodBoolean>;
   memory_scope: z.ZodOptional<z.ZodEnum<typeof MemoryScope>>;
   /** @deprecated Use edges instead */
   agent_ids: z.ZodOptional<z.ZodArray<z.ZodString>>;
@@ -457,6 +323,7 @@ type AgentBaseShape = {
   code_environment_id: z.ZodOptional<z.ZodString>;
   code_environment_ids: z.ZodOptional<typeof agentCodeEnvironmentIdsSchema>;
   code_workspace_id: z.ZodOptional<typeof agentCodeWorkspaceIdSchema>;
+  code_additional_workspace_ids: z.ZodOptional<typeof agentAdditionalWorkspaceIdsSchema>;
   repositoryInstructions: z.ZodOptional<EnumOf<'prefer' | 'defer' | 'off'>>;
   git_identity: typeof agentGitIdentitySchema;
   sdk_runtime: z.ZodOptional<z.ZodNullable<typeof sdkRuntimeBindingSchema>>;
@@ -483,6 +350,7 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   skills_enabled: z.boolean().optional(),
   skill_authoring_enabled: z.boolean().optional(),
   skills_scope: z.nativeEnum(SkillsScope).optional(),
+  text_only: z.boolean().optional(),
   memory_scope: z.nativeEnum(MemoryScope).optional(),
   /** @deprecated Use edges instead */
   agent_ids: z.array(z.string()).optional(),
@@ -494,6 +362,7 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   code_environment_id: agentCodeEnvironmentIdSchema.optional(),
   code_environment_ids: agentCodeEnvironmentIdsSchema.optional(),
   code_workspace_id: agentCodeWorkspaceIdSchema.optional(),
+  code_additional_workspace_ids: agentAdditionalWorkspaceIdsSchema.optional(),
   repositoryInstructions: z.enum(['prefer', 'defer', 'off']).optional(),
   git_identity: agentGitIdentitySchema,
   artifacts: z.string().optional(),
@@ -514,8 +383,8 @@ export const agentCreateSchema: z.ZodObject<
     tools: z.ZodDefault<z.ZodOptional<z.ZodArray<z.ZodString>>>;
   }
 > = agentBaseSchema.extend({
-  provider: z.string(),
-  model: z.string().nullable(),
+  provider: z.string().min(1),
+  model: z.string().min(1).nullable(),
   tools: z.array(z.string()).optional().default([]),
 });
 
@@ -532,10 +401,11 @@ export const agentUpdateSchema: z.ZodObject<
   avatar: z.union([agentAvatarSchema, z.null()]).optional(),
   code_environment_id: agentCodeEnvironmentIdSchema.nullable().optional(),
   code_workspace_id: agentCodeWorkspaceIdSchema.optional(),
+  code_additional_workspace_ids: agentAdditionalWorkspaceIdsSchema.optional(),
   repositoryInstructions: z.enum(['prefer', 'defer', 'off']).optional(),
   git_identity: agentGitIdentityUpdateSchema,
-  provider: z.string().optional(),
-  model: z.string().nullable().optional(),
+  provider: z.string().min(1).optional(),
+  model: z.string().min(1).nullable().optional(),
 });
 
 export interface ValidateAgentModelParams {
@@ -547,7 +417,7 @@ export interface ValidateAgentModelParams {
    * so a request never loads the model lists of endpoints none of its agents use.
    */
   getEndpointModels: (endpoint: string) => Promise<TModelsConfig>;
-  logViolation: (
+  logViolation?: (
     req: LooseRequest,
     res: Response,
     type: string,
@@ -575,6 +445,27 @@ export async function validateAgentModel(
   params: ValidateAgentModelParams,
 ): Promise<ValidateAgentModelResult> {
   const { req, res, agent, getEndpointModels, logViolation } = params;
+  return checkAgentModel(agent, getEndpointModels, {
+    config: req.config,
+    onMismatch: async () => {
+      const { ILLEGAL_MODEL_REQ_SCORE: score = 1 } = process.env ?? {};
+      const type = ViolationTypes.ILLEGAL_MODEL_REQUEST;
+      await logViolation?.(
+        req,
+        res,
+        type,
+        { type, model: agent.model, endpoint: agent.provider },
+        score,
+      );
+    },
+  });
+}
+
+async function checkAgentModel(
+  agent: Agent,
+  getEndpointModels: ValidateAgentModelParams['getEndpointModels'],
+  options: { config?: AppConfig | null; onMismatch?: () => Promise<void> } = {},
+): Promise<ValidateAgentModelResult> {
   const { model, provider: endpoint } = agent;
 
   if (!model) {
@@ -596,7 +487,8 @@ export async function validateAgentModel(
     };
   }
 
-  const availableModels = modelsConfig[resolveModelCatalogKey(endpoint, modelsConfig)];
+  const catalogKey = resolveModelCatalogKey(endpoint, modelsConfig);
+  const availableModels = modelsConfig[catalogKey];
   if (!availableModels) {
     return {
       isValid: false,
@@ -612,15 +504,19 @@ export async function validateAgentModel(
     return { isValid: true };
   }
 
-  const { ILLEGAL_MODEL_REQ_SCORE: score = 1 } = process.env ?? {};
-  const type = ViolationTypes.ILLEGAL_MODEL_REQUEST;
-  const errorMessage = {
-    type,
-    model,
-    endpoint,
-  };
+  /** A filter-managed endpoint serving no models is unavailable, not being asked for an illegal
+   *  model: a violation would penalize the owner of a stored agent naming an endpoint that no
+   *  longer serves it. */
+  if (isEndpointWithheld(options.config, catalogKey, availableModels)) {
+    return {
+      isValid: false,
+      error: {
+        message: `{ "type": "${ErrorTypes.ENDPOINT_MODELS_NOT_LOADED}", "info": "${endpoint}" }`,
+      },
+    };
+  }
 
-  await logViolation(req, res, type, errorMessage, score);
+  await options.onMismatch?.();
 
   return {
     isValid: false,
@@ -628,4 +524,15 @@ export async function validateAgentModel(
       message: `{ "type": "${ViolationTypes.ILLEGAL_MODEL_REQUEST}", "info": "${endpoint}|${model}" }`,
     },
   };
+}
+
+/** Enforces the primary remote agent's model policy before provider initialization. */
+export async function assertAgentModelAllowed({
+  agent,
+  getEndpointModels,
+}: Pick<ValidateAgentModelParams, 'agent' | 'getEndpointModels'>): Promise<void> {
+  const result = await checkAgentModel(agent, getEndpointModels);
+  if (!result.isValid) {
+    throw new AgentModelPolicyError();
+  }
 }

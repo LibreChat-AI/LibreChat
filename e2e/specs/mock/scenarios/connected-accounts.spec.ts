@@ -3,7 +3,7 @@ import { accountButton } from './ui-scale.helpers';
 import { expect, test } from '../fixtures';
 
 /**
- * The Connected Accounts row in Settings > Account. The mock config has no pull request OAuth
+ * The Connected Accounts row in Settings > Integrations > GitHub. The mock config has no pull request OAuth
  * app, so startup is told one is configured and the connection endpoints are answered here:
  * each test drives the row through the states a real server reports.
  */
@@ -40,8 +40,10 @@ async function openConnectedAccounts(page: Page) {
   await (await accountButton(page)).click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: /Settings/ });
-  await settings.getByRole('tab', { name: 'Account' }).click();
-  const row = settings.getByRole('group', { name: 'GitHub' });
+  await settings.getByRole('tab', { name: 'Integrations' }).click();
+  await settings.getByTestId('integration-github').click();
+  const github = page.getByRole('dialog', { name: 'GitHub', exact: true });
+  const row = github.getByRole('group', { name: 'GitHub' });
   await expect(row).toBeVisible();
   return row;
 }

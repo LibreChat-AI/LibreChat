@@ -3,15 +3,21 @@ import {
   useMemo,
   useState,
   useEffect,
-  useReducer,
   useContext,
+  useCallback,
   createContext,
   useLayoutEffect,
+  useSyncExternalStore,
 } from 'react';
 import { useRecoilValue } from 'recoil';
+import { QueryKeys, MutationKeys } from 'librechat-data-provider';
 import { notifyManager, useQueryClient } from '@tanstack/react-query';
-import { QueryKeys, MutationKeys, isBundledThemeName } from 'librechat-data-provider';
-import { ThemeProvider, fromLegacyTheme, validateThemeDefinition } from '@librechat/client';
+import {
+  ThemeProvider,
+  fromLegacyTheme,
+  resolveDeploymentTheme,
+  validateThemeDefinition,
+} from '@librechat/client';
 import type { TInterfaceConfig, TRefreshTokenResponse } from 'librechat-data-provider';
 import type { IThemeRGB, ThemeDefinition } from '@librechat/client';
 import type { ComponentProps } from 'react';
@@ -29,37 +35,9 @@ import {
 } from './themeCache';
 import { getThemeFromEnv } from '~/utils/getThemeFromEnv';
 import { useGetStartupConfig } from '~/data-provider';
-import { bundledThemes } from './bootVersion';
 import store from '~/store';
 
 type DeploymentThemeValue = TInterfaceConfig['theme'];
-
-/**
- * Resolves `interface.theme` from librechat.yaml to a theme definition: a bundled
- * name, or an inline definition that passes the registry's validation. Anything
- * else is reported once and ignored, so a bad value falls back to today's theme.
- */
-export function resolveDeploymentTheme(theme: DeploymentThemeValue): ThemeDefinition | undefined {
-  if (theme == null) {
-    return undefined;
-  }
-
-  if (typeof theme === 'string') {
-    const definition = isBundledThemeName(theme) ? bundledThemes[theme] : undefined;
-    if (!definition) {
-      console.warn(`[DeploymentTheme] Ignoring unknown interface.theme "${theme}"`);
-    }
-    return definition;
-  }
-
-  const definition = theme as ThemeDefinition;
-  const errors = validateThemeDefinition(definition);
-  if (errors.length > 0) {
-    console.warn(`[DeploymentTheme] Ignoring invalid interface.theme: ${errors.join('; ')}`);
-    return undefined;
-  }
-  return definition;
-}
 
 /** A corrupt entry reads as absent, so the next storage adapter still gets its turn. */
 const parseStored = (key: string): unknown => {
@@ -112,21 +90,26 @@ export function readStoredTheme(): StoredTheme | undefined {
  * observer from the query it was reading; only a re-render rebinds it to the
  * rebuilt one. The cache event is checked by key alone, since it fires for every
  * query in the app, and the re-render is deferred past the render that built it.
+ * It is a store update because those commit synchronously, as the query's own answers
+ * do: with a plain state update, the login page could paint its answer before this
+ * observer was back on the query, for a frame without the deployment theme.
  */
 function useRebindOnStartupConfigRebuild() {
   const queryClient = useQueryClient();
-  const [, rebind] = useReducer((count: number) => count + 1, 0);
-  useEffect(
-    () =>
+  const rebuilds = useRef(0);
+  const subscribe = useCallback(
+    (rebind: () => void) =>
       queryClient.getQueryCache().subscribe(
         notifyManager.batchCalls((event) => {
           if (event.type === 'added' && event.query.queryKey[0] === QueryKeys.startupConfig) {
+            rebuilds.current += 1;
             rebind();
           }
         }),
       ),
     [queryClient],
   );
+  useSyncExternalStore(subscribe, () => rebuilds.current);
 }
 
 /**
@@ -262,7 +245,12 @@ export default function DeploymentTheme({ children }: { children: React.ReactNod
         shell,
       });
   const configTheme = decision.theme;
-  const themeDefinition = useMemo(() => resolveDeploymentTheme(configTheme), [configTheme]);
+  const themeDefinition = useMemo(() => {
+    const definition = resolveDeploymentTheme(configTheme);
+    if (configTheme != null && !definition)
+      console.warn('[DeploymentTheme] Ignoring invalid interface.theme');
+    return definition;
+  }, [configTheme]);
 
   /** Storage is an external system, so the cache follows the decision after the commit. */
   const cacheAction = decision.cache;

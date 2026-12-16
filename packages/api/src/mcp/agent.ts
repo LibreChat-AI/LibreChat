@@ -1,3 +1,4 @@
+import type { MCPAgentTools } from './apps/scope';
 import type { MCPManager } from './MCPManager';
 import type { RequestBody } from '~/types';
 import { withMCPAgentContext } from './request';
@@ -8,12 +9,35 @@ export type AgentMCPToolInvoker = (
   invocation: ToolInvocation,
 ) => ReturnType<MCPManager['callTool']>;
 
-/** Own the tool identity across construction, runtime overrides, and invocation retries. */
-export function createAgentMCPTool<T extends { agentId?: string; requestBody?: RequestBody }, R>(
-  input: T,
-  construct: (bound: T & { invokeTool: AgentMCPToolInvoker }) => R,
-): R {
-  const agentId = input.agentId;
+/**
+ * The tools an agent has in this run. A parallel agent reaches tool loading with its saved keys
+ * already replaced by loaded tools, and only the run's registry still names them.
+ */
+export function getMCPAgentTools({
+  tools = [],
+  registry,
+  serverNames,
+}: {
+  tools?: readonly unknown[];
+  registry?: Pick<Map<string, unknown>, 'keys'>;
+  serverNames: readonly string[];
+}): MCPAgentTools {
+  const saved = tools.filter((key): key is string => typeof key === 'string');
+  return { keys: [...new Set([...saved, ...(registry?.keys() ?? [])])], serverNames };
+}
+
+/** Own the tool identity and request-scoped invocation options across construction and retries. */
+export function createAgentMCPTool<
+  T extends {
+    agentId?: string;
+    /** Every tool key saved on the agent, not just the one being built. */
+    agentTools?: MCPAgentTools;
+    requestBody?: RequestBody;
+    imageInputMimeTypes?: readonly string[];
+  },
+  R,
+>(input: T, construct: (bound: T & { invokeTool: AgentMCPToolInvoker }) => R): R {
+  const { agentId, agentTools, imageInputMimeTypes } = input;
   return construct({
     ...input,
     requestBody: withMCPAgentContext(input.requestBody, agentId),
@@ -21,6 +45,10 @@ export function createAgentMCPTool<T extends { agentId?: string; requestBody?: R
       manager.callTool({
         ...invocation,
         requestBody: withMCPAgentContext(invocation.requestBody, agentId),
+        ...(agentId && agentTools && { agent: { id: agentId, tools: agentTools } }),
+        ...(imageInputMimeTypes !== undefined && invocation.imageInputMimeTypes === undefined
+          ? { imageInputMimeTypes }
+          : {}),
       }),
   });
 }

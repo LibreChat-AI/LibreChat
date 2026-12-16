@@ -57,7 +57,15 @@ export default function KeyGrant({
         <Label htmlFor={selectId} className="text-sm font-medium">
           {localize('com_ui_agent')}
         </Label>
-        {list.isLoading && <Spinner aria-label={localize('com_ui_loading')} />}
+        {list.isLoading && (
+          <span
+            role="status"
+            className="text-text-secondary inline-flex items-center gap-2 text-xs"
+          >
+            <Spinner size={16} className="size-4" />
+            <span className="sr-only">{localize('com_ui_loading')}</span>
+          </span>
+        )}
         {/* Nothing below can be asked for until an agent is picked, so a list that could not
             be read is said here, with a way to try again. A stale list stays usable. */}
         {!list.isLoading && list.isError && agents == null && (

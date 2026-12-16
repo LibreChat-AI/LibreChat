@@ -35,6 +35,13 @@ describe('ChannelsDialog', () => {
     expect(screen.getByRole('status')).toHaveTextContent('com_ui_channels_catalog_empty');
   });
 
+  it('lists Discord beside Slack only when it is permitted', async () => {
+    const { onSelect } = renderDialog({ discord: true });
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    await userEvent.setup().click(screen.getByRole('button', { name: /com_ui_discord_name/ }));
+    expect(onSelect).toHaveBeenCalledWith('discord');
+  });
+
   it('renders nothing while closed', () => {
     renderDialog({ open: false });
     expect(screen.queryByRole('dialog')).toBeNull();

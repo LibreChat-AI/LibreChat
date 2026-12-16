@@ -8,6 +8,7 @@ const mockAccess = jest.fn(() => (req, res, next) => {
 });
 jest.mock('~/server/middleware', () => ({
   canAccessAgentResource: (...args) => mockAccess(...args),
+  checkBan: (_req, _res, next) => next(),
   requireJwtAuth: (req, res, next) => {
     if (req.headers['x-test-owner'] !== 'yes') return res.sendStatus(401);
     next();
@@ -62,8 +63,44 @@ jest.mock('~/server/services/Channels', () => {
       ),
     ),
     feedbackHandlers: { reaction: handler('reaction') },
+    linkHandlers: {
+      ...Object.fromEntries(
+        ['summary', 'page', 'revoke', 'revokeAll'].map((name) => [name, handler(`links.${name}`)]),
+      ),
+      known: (req, _res, next) =>
+        ['slack', 'discord'].includes(req.params.provider) ? next() : next('route'),
+    },
   };
 });
+const mockLimited = [];
+jest.mock('~/server/services/DiscordLimits', () => {
+  const limiter = (name) => (_req, _res, next) => {
+    mockLimited.push(name);
+    next();
+  };
+  return Object.fromEntries(
+    ['reads', 'writes', 'inspect', 'page'].map((name) => [name, limiter(name)]),
+  );
+});
+jest.mock('~/server/services/DiscordManagement', () =>
+  Object.fromEntries(
+    [
+      'callback',
+      'agentBindings',
+      'binding',
+      'bind',
+      'unbind',
+      'commands',
+      'applications',
+      'guilds',
+      'disconnect',
+      'configure',
+      'remove',
+      'connect',
+      'cancel',
+    ].map((name) => [name, (_req, res) => res.json({ handler: `discord.${name}` })]),
+  ),
+);
 
 const app = express();
 app.use(express.json());
@@ -116,11 +153,13 @@ it('requires browser authentication and same-origin checks before link acceptanc
   const denied = await request(app).post('/channels/links/accept').expect(401);
   expect(denied.status).toBe(401);
   await request(app).post('/channels/links/accept').set('x-test-owner', 'yes').expect(403);
+  mockLimited.length = 0;
   await request(app)
     .post('/channels/links/accept')
     .set('x-test-owner', 'yes')
     .set('Origin', 'https://fixture.example')
     .expect(200, { handler: 'identity.accept' });
+  expect(mockLimited).toEqual(['writes']);
 });
 
 it('requires feature policy and Agent SHARE for management routes', async () => {
@@ -135,4 +174,32 @@ it('requires feature policy and Agent SHARE for management routes', async () => 
     .set('x-test-enabled', 'yes')
     .set('x-test-share', 'yes')
     .expect(200, { handler: 'create' });
+});
+
+it.each([
+  ['/channels/discord/agents/agent/bindings', 'discord.agentBindings', ['reads']],
+  ['/channels/discord/agents/agent/binding?inspect=true', 'discord.binding', ['inspect']],
+  ['/channels/discord/apps/1/commands?revision=r', 'discord.commands', ['reads']],
+  ['/channels/discord/apps', 'discord.applications', ['reads']],
+  ['/channels/discord/guilds', 'discord.guilds', ['reads']],
+  ['/channels/links', 'identity.list', ['reads']],
+  ['/channels/links/summary', 'links.summary', ['reads']],
+  ['/channels/links/discord', 'links.page', ['page']],
+])('GET %s runs %s behind the Discord read limiters %j', async (path, handler, limiters) => {
+  mockLimited.length = 0;
+  await request(app).get(path).set('x-test-owner', 'yes').expect(200, { handler });
+  expect(mockLimited).toEqual(limiters);
+});
+
+it.each([
+  ['/channels/links/discord/link', 'links.revoke'],
+  ['/channels/links/slack', 'links.revokeAll'],
+])('DELETE %s runs %s behind the Discord write limiter', async (path, handler) => {
+  mockLimited.length = 0;
+  await request(app)
+    .delete(path)
+    .set('x-test-owner', 'yes')
+    .set('Origin', 'https://fixture.example')
+    .expect(200, { handler });
+  expect(mockLimited).toEqual(['writes']);
 });

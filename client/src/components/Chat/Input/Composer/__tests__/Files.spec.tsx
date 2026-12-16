@@ -1,5 +1,7 @@
 import React from 'react';
+import axios from 'axios';
 import { RecoilRoot } from 'recoil';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TFile } from 'librechat-data-provider';
 import FileGrid from '../Files';
@@ -20,7 +22,7 @@ const mockRefetch = jest.fn();
 const mockFetchPreview = jest.fn();
 
 jest.mock('~/data-provider', () => ({
-  useGetFiles: () => ({ data: mockFiles, refetch: mockRefetch, ...mockQueryState }),
+  useFileCatalog: jest.requireActual('~/data-provider/Files/queries').useFileCatalog,
   useFilePreviewBlob: () => ({ refetch: mockFetchPreview }),
   useFilePreview: () => ({ refetch: jest.fn() }),
   useFileDownload: () => ({ refetch: jest.fn() }),
@@ -42,9 +44,18 @@ jest.mock('~/hooks', () => ({
 
 const renderGrid = (props: Partial<React.ComponentProps<typeof FileGrid>> = {}) => {
   const onAttach = jest.fn();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, cacheTime: 0 } } });
   render(
     <RecoilRoot>
-      <FileGrid query="" view="all" onAttach={onAttach} {...props} />
+      <QueryClientProvider client={client}>
+        <FileGrid
+          query=""
+          view="all"
+          onAttach={onAttach}
+          source={{ files: mockFiles ?? [], refetch: mockRefetch, ...mockQueryState }}
+          {...props}
+        />
+      </QueryClientProvider>
     </RecoilRoot>,
   );
   return { onAttach };
@@ -69,6 +80,35 @@ describe('FileGrid', () => {
     expect(cards[1]).toHaveTextContent('PDF · 2.0 KB');
   });
 
+  it('retries the next catalog page and appends its files (@scenario:more)', async () => {
+    const get = jest
+      .spyOn(axios, 'get')
+      .mockResolvedValueOnce({
+        data: { files: [file({ file_id: '1', filename: 'first.txt' })], nextCursor: '42.cursor' },
+      })
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce({
+        data: { files: [file({ file_id: '2', filename: 'older.txt' })], nextCursor: null },
+      });
+    try {
+      renderGrid({ source: undefined, query: '.txt', view: 'documents' });
+      expect(await screen.findByText('first.txt')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_load_more' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+      expect(await screen.findByText('older.txt')).toBeInTheDocument();
+      expect(screen.getByText('first.txt')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'com_ui_load_more' })).toBeNull();
+      expect(get.mock.calls.map(([, config]) => config?.params)).toEqual([
+        { search: '.txt', view: 'documents', cursor: undefined },
+        { search: '.txt', view: 'documents', cursor: '42.cursor' },
+        { search: '.txt', view: 'documents', cursor: '42.cursor' },
+      ]);
+      expect(get.mock.calls[0][0]).toMatch(/\/api\/files\/catalog$/);
+    } finally {
+      get.mockRestore();
+    }
+  });
+
   it('offers a preview for images and PDFs only', () => {
     renderGrid();
     expect(
@@ -83,7 +123,9 @@ describe('FileGrid', () => {
   });
 
   it('filters by kind and by name', () => {
-    renderGrid({ view: 'images' });
+    renderGrid({
+      view: 'images',
+    });
     expect(within(screen.getByRole('list')).getAllByRole('listitem')).toHaveLength(1);
   });
 
@@ -93,7 +135,9 @@ describe('FileGrid', () => {
       file({ file_id: 'mp3', filename: 'memo.mp3', type: 'audio/mpeg' }),
       file({ file_id: 'mp4', filename: 'clip.mp4', type: 'video/mp4' }),
     ];
-    renderGrid({ view: 'documents' });
+    renderGrid({
+      view: 'documents',
+    });
     const list = within(screen.getByRole('list'));
     expect(list.getAllByRole('listitem')).toHaveLength(2);
     expect(list.queryByText('memo.mp3')).not.toBeInTheDocument();
@@ -101,14 +145,18 @@ describe('FileGrid', () => {
   });
 
   it('matches a search against the file name', () => {
-    renderGrid({ query: 'repo' });
+    renderGrid({
+      query: 'repo',
+    });
     const cards = within(screen.getByRole('list')).getAllByRole('listitem');
     expect(cards).toHaveLength(1);
     expect(cards[0]).toHaveTextContent('report.pdf');
   });
 
   it('says so when nothing matches', () => {
-    renderGrid({ query: 'nothing-here' });
+    renderGrid({
+      query: 'nothing-here',
+    });
     expect(screen.getByRole('status')).toHaveTextContent('com_ui_composer_no_results');
   });
 

@@ -5,20 +5,32 @@ import React from 'react';
 import remarkGfm from 'remark-gfm';
 import ReactMarkdown from 'react-markdown';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { TAttachment, TUser } from 'librechat-data-provider';
+import type { TAttachment, TMessage, TUser } from 'librechat-data-provider';
 import type { MessagePartsHost } from '../../../react/host';
+import {
+  ConversationFilesContext,
+  ConversationFilesProvider,
+  MediaContext,
+  MediaBaseContext,
+  ProtectedImageContext,
+} from '../../../react/parts/media';
+import {
+  buildFilesByName,
+  buildAttachmentsByName,
+  buildConversationFilesByName,
+} from '../../../core/media';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { markdownElements, markdownPreviewElements } from '../elements';
 import { CodeBlockProvider } from '../../../react/parts/codeIndex';
 import { MessagePartsHostProvider } from '../../../react/host';
-import { buildAttachmentsByName } from '../../../core/media';
-import { MediaContext } from '../../../react/parts/media';
+import { resetImageCaches } from '../../../core/dimensions';
 import { triggerDownload } from '../../../core/download';
+import { initEnglish } from '../../../__fixtures__/i18n';
+import MarkdownErrorBoundary from '../Boundary';
+import { sandboxUrlTransform } from '../url';
+import MarkdownLite from '../Lite';
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => key,
-}));
+beforeAll(initEnglish);
 
 jest.mock('../../../core/download', () => ({
   ...jest.requireActual('../../../core/download'),
@@ -33,6 +45,28 @@ beforeAll(() => {
 });
 
 type Elements = typeof markdownElements;
+
+function drawSandboxLink(
+  href: string,
+  turnFiles: TAttachment[] = [],
+  conversationFiles: TAttachment[] = [],
+  overrides: Partial<MessagePartsHost> = {},
+) {
+  const conversation = buildConversationFilesByName([
+    { attachments: conversationFiles } as unknown as TMessage,
+  ]);
+  return render(
+    <MessagePartsHostProvider host={createMessagePartsHost(overrides)}>
+      <ConversationFilesContext.Provider value={conversation}>
+        <MediaContext.Provider value={{ filesByName: buildFilesByName(turnFiles) }}>
+          <ReactMarkdown components={markdownElements} urlTransform={sandboxUrlTransform}>
+            {`[link text](${href})`}
+          </ReactMarkdown>
+        </MediaContext.Provider>
+      </ConversationFilesContext.Provider>
+    </MessagePartsHostProvider>,
+  );
+}
 
 function draw(
   text: string,
@@ -64,7 +98,7 @@ describe('markdown code', () => {
     expect(blocks).toHaveLength(2);
     expect(blocks[0]).toHaveClass('language-python');
     expect(blocks[0]).toHaveTextContent('print(1)');
-    expect(screen.getAllByRole('button', { name: 'com_ui_copy_code' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: 'Copy code' })).toHaveLength(2);
     expect(screen.getByText('inline').tagName).toBe('CODE');
     expect(screen.getByText('inline')).not.toHaveClass('hljs');
   });
@@ -183,7 +217,10 @@ describe('markdown links', () => {
     });
     fireEvent.click(screen.getByRole('link', { name: 'report' }));
     await waitFor(() =>
-      expect(toast).toHaveBeenCalledWith({ status: 'error', message: 'com_ui_download_error' }),
+      expect(toast).toHaveBeenCalledWith({
+        status: 'error',
+        message: 'Error downloading file. The file may have been deleted.',
+      }),
     );
     expect(triggerDownload).not.toHaveBeenCalled();
     quiet.mockRestore();
@@ -204,6 +241,10 @@ describe('markdown links', () => {
 });
 
 describe('markdown images, blocks and tables', () => {
+  beforeEach(() => {
+    resetImageCaches();
+  });
+
   it('resolves an image a run produced by the name the reply gives it', () => {
     const attachment = { filename: 'chart.png', filepath: '/images/u1/chart.png' } as TAttachment;
     draw('![Chart](chart.png)', {}, markdownElements, [attachment]);
@@ -213,8 +254,240 @@ describe('markdown images, blocks and tables', () => {
     );
   });
 
-  it('leaves an image source no attachment answers to as written', () => {
+  it('forwards valid stored attachment dimensions onto MarkdownImage without stretching unknown external images', () => {
+    const sized = {
+      filename: 'chart.png',
+      filepath: '/images/u1/chart.png',
+      width: 800,
+      height: 450,
+    } as unknown as TAttachment;
+    const { rerender } = draw(
+      '![Chart](chart.png)\n\n![Exact](/images/u1/chart.png)\n\n![Badge](https://example.test/badge.png)',
+      {},
+      markdownElements,
+      [sized],
+    );
+
+    const chartImg = screen.getByRole('img', { name: 'Chart' });
+    expect(chartImg).toHaveAttribute('width', '800');
+    expect(chartImg).toHaveAttribute('height', '450');
+    expect(chartImg).toHaveClass('h-auto', 'max-w-full');
+
+    const exactImg = screen.getByRole('img', { name: 'Exact' });
+    expect(exactImg).toHaveAttribute('width', '800');
+    expect(exactImg).toHaveAttribute('height', '450');
+
+    expect(screen.queryByRole('img', { name: 'Badge' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Badge/ }));
+    const badgeImg = screen.getByRole('img', { name: 'Badge' });
+    expect(badgeImg).not.toHaveAttribute('width');
+    expect(badgeImg).not.toHaveAttribute('height');
+
+    // Simulate natural decode of unknown external image and verify cache reuse on remount
+    Object.defineProperty(badgeImg, 'naturalWidth', { value: 160, configurable: true });
+    Object.defineProperty(badgeImg, 'naturalHeight', { value: 48, configurable: true });
+    fireEvent.load(badgeImg);
+
+    rerender(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <MediaContext.Provider value={{}}>
+          <CodeBlockProvider>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownElements}>
+              {'![Badge](https://example.test/badge.png)'}
+            </ReactMarkdown>
+          </CodeBlockProvider>
+        </MediaContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Badge/ }));
+    const cachedBadge = screen.getByRole('img', { name: 'Badge' });
+    expect(cachedBadge).toHaveAttribute('width', '160');
+    expect(cachedBadge).toHaveAttribute('height', '48');
+  });
+
+  it('requires consent for a relative image resolved against a cross-origin document base', () => {
+    const base = document.createElement('base');
+    base.href = 'https://external.example/';
+    document.head.append(base);
+    try {
+      draw('![Logo](logo.png)');
+      expect(screen.queryByRole('img', { name: 'Logo' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Logo/ }));
+      expect(screen.getByRole('img', { name: 'Logo' })).toHaveAttribute(
+        'src',
+        'https://external.example/logo.png',
+      );
+    } finally {
+      base.remove();
+    }
+  });
+
+  it('requires consent for a protected-looking path when a cross-origin base has no loader', () => {
+    const base = document.createElement('base');
+    base.href = 'https://external.example/';
+    document.head.append(base);
+    try {
+      draw('![Logo](/images/abcde0123456789abcde0123/logo.png)');
+      expect(screen.getByRole('button', { name: /Logo/ })).toBeInTheDocument();
+      expect(screen.queryByRole('img', { name: 'Logo' })).not.toBeInTheDocument();
+    } finally {
+      base.remove();
+    }
+  });
+
+  it('renders linked-image consent as a separate button', () => {
+    draw('[**![Badge](https://external.example/badge.png) View the report**](https://example.com)');
+    const button = screen.getByRole('button', { name: /Badge/ });
+    expect(button.closest('a')).toBeNull();
+    expect(screen.getByRole('link', { name: 'View the report' })).toHaveAttribute(
+      'href',
+      'https://example.com',
+    );
+    button.focus();
+    fireEvent.click(button);
+    const image = screen.getByRole('img', { name: 'Badge' });
+    expect(image).toHaveFocus();
+    fireEvent.error(image);
+    expect(screen.getByTestId('markdown-image-fallback')).toHaveFocus();
+  });
+
+  it('uses the image description as the label for an image-only link', () => {
+    draw('[![Quarterly report](https://external.example/badge.png)](https://example.com)');
+    expect(screen.getByRole('link', { name: 'Quarterly report' })).toHaveAttribute(
+      'href',
+      'https://example.com',
+    );
+  });
+
+  it('uses the authenticated loader for absolute protected media on an embedded backend', async () => {
+    const src = '/images/abcde0123456789abcde0123/chart.png';
+    const backend = 'https://librechat.example';
+    const load = jest.fn().mockRejectedValue(new Error('test image unavailable'));
+    const MarkdownImg = markdownElements.img;
+    render(
+      <MediaBaseContext.Provider value={backend}>
+        <ProtectedImageContext.Provider value={load}>
+          <MarkdownImg src={`${backend}${src}`} alt="Chart" />
+          <MarkdownImg src={`${backend}/untrusted.png`} alt="Remote" />
+          <MarkdownImg src="/logo.png" alt="Same origin" />
+        </ProtectedImageContext.Provider>
+      </MediaBaseContext.Provider>,
+    );
+    expect(load).toHaveBeenCalledWith(src, expect.any(AbortSignal));
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /Remote/ })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Same origin' })).toHaveAttribute('src', '/logo.png');
+    await screen.findByTestId('markdown-image-fallback');
+  });
+
+  it('requires consent for both spellings of cross-origin media without a loader', () => {
+    const backend = 'https://librechat.example';
+    const path = '/images/abcde0123456789abcde0123/chart.png';
+    const MarkdownImg = markdownElements.img;
+    render(
+      <MediaBaseContext.Provider value={backend}>
+        <MarkdownImg src={path} alt="Relative" />
+        <MarkdownImg src={`${backend}${path}`} alt="Absolute" />
+      </MediaBaseContext.Provider>,
+    );
+    expect(screen.getByRole('button', { name: /Relative/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Absolute/ })).toBeInTheDocument();
+    expect(screen.queryAllByRole('img')).toHaveLength(0);
+  });
+
+  it('prompts again when streaming changes the external URL', () => {
+    const MarkdownImg = markdownElements.img;
+    const { rerender } = render(<MarkdownImg src="//example.test/a.png" alt="Chart" />);
+    expect(screen.queryByRole('img', { name: 'Chart' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Chart/ }));
+    expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(
+      'src',
+      'http://example.test/a.png',
+    );
+
+    rerender(<MarkdownImg src="https://example.test/b.png" alt="Chart" />);
+    expect(screen.queryByRole('img', { name: 'Chart' })).not.toBeInTheDocument();
+  });
+
+  it('rejects corrupted attachment dimensions and preserves explicit props and lazy loading', () => {
+    const MarkdownImg = markdownElements.img;
+    const corrupt = {
+      filename: 'broken-meta.png',
+      filepath: '/images/u1/broken-meta.png',
+      width: -200,
+      height: 0,
+    } as unknown as TAttachment;
+
+    const { rerender } = render(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <MediaContext.Provider value={{ attachmentsByName: buildAttachmentsByName([corrupt]) }}>
+          <MarkdownImg
+            src="broken-meta.png"
+            alt="Corrupt metadata"
+            loading="lazy"
+            decoding="async"
+          />
+        </MediaContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+
+    const img = screen.getByRole('img', { name: 'Corrupt metadata' });
+    expect(img).not.toHaveAttribute('width');
+    expect(img).not.toHaveAttribute('height');
+    expect(img).toHaveAttribute('loading', 'lazy');
+    expect(img).toHaveAttribute('decoding', 'async');
+
+    rerender(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <MediaContext.Provider value={{ attachmentsByName: buildAttachmentsByName([corrupt]) }}>
+          <MarkdownImg src="broken-meta.png" alt="Explicit dims" width={640} height={360} />
+        </MediaContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+    const explicitImg = screen.getByRole('img', { name: 'Explicit dims' });
+    expect(explicitImg).toHaveAttribute('width', '640');
+    expect(explicitImg).toHaveAttribute('height', '360');
+  });
+
+  it('renders an inline semantic fallback on load error and recovers when src changes', () => {
+    const MarkdownImg = markdownElements.img;
+    const { rerender } = render(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <a href="https://example.test/docs">
+          <MarkdownImg src="/images/u1/missing.png" alt="Quarterly revenue chart" />
+        </a>
+      </MessagePartsHostProvider>,
+    );
+
+    const img = screen.getByRole('img', { name: 'Quarterly revenue chart' });
+    fireEvent.error(img);
+
+    const fallback = screen.getByTestId('markdown-image-fallback');
+    expect(fallback.tagName).toBe('SPAN');
+    expect(fallback).toHaveAttribute('role', 'img');
+    expect(fallback).toHaveAttribute('aria-label', 'Quarterly revenue chart — Image unavailable');
+    expect(fallback).toHaveTextContent('Quarterly revenue chart');
+    expect(fallback).toHaveTextContent('Image unavailable');
+    expect(screen.getByRole('link')).toContainElement(fallback);
+
+    rerender(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <a href="https://example.test/docs">
+          <MarkdownImg src="/images/u1/recovered.png" alt="Quarterly revenue chart" />
+        </a>
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.queryByTestId('markdown-image-fallback')).not.toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Quarterly revenue chart' })).toHaveAttribute(
+      'src',
+      '/images/u1/recovered.png',
+    );
+  });
+
+  it('does not fetch an unmatched external image until the reader requests it', () => {
     draw('![Logo](https://example.test/logo.png)');
+    expect(screen.queryByRole('img', { name: 'Logo' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Logo/ }));
     expect(screen.getByRole('img', { name: 'Logo' })).toHaveAttribute(
       'src',
       'https://example.test/logo.png',
@@ -238,5 +511,180 @@ describe('markdown images, blocks and tables', () => {
     const frame = container.querySelector('.markdown-table-wrapper');
     expect(frame).toHaveAttribute('dir', 'rtl');
     expect(frame?.querySelector('table')).not.toBeNull();
+  });
+});
+
+describe('markdown sandbox links', () => {
+  const deck = {
+    filename: 'deck.pptx',
+    filepath: '/api/files/code/download/sess/abc/deck.pptx',
+    conversationId: 'c1',
+  } as unknown as TAttachment;
+  const variant = (file_id: string) =>
+    ({
+      ...deck,
+      file_id,
+      filepath: `/api/files/code/download/sess/${file_id}/deck.pptx`,
+    }) as unknown as TAttachment;
+
+  it('links the attachment a sandbox path names, as an ordinary link without a host renderer', () => {
+    drawSandboxLink('/mnt/data/deck.pptx', [deck]);
+    expect(screen.getByRole('link', { name: 'link text' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it('resolves the sandbox: scheme the same way', () => {
+    drawSandboxLink('sandbox:/mnt/data/deck.pptx', [deck]);
+    expect(screen.getByRole('link', { name: 'link text' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it('hands the file to the host renderer for its own download', () => {
+    const renderFileLink = jest.fn(({ children }) => <button type="button">{children}</button>);
+    drawSandboxLink('/mnt/data/deck.pptx', [deck], [], { renderFileLink });
+    expect(screen.getByRole('button', { name: 'link text' })).toBeInTheDocument();
+    expect(renderFileLink).toHaveBeenCalledWith(
+      expect.objectContaining({ href: deck.filepath, filename: 'deck.pptx' }),
+    );
+  });
+
+  it('renders plain text for a sandbox path nothing matches', () => {
+    const { container } = drawSandboxLink('/mnt/data/missing.pptx', [deck]);
+    expect(container.querySelector('a')).toBeNull();
+    expect(screen.getByText('link text')).toBeInTheDocument();
+  });
+
+  it('falls back to a file an earlier turn produced', () => {
+    drawSandboxLink('/mnt/data/deck.pptx', [], [deck]);
+    expect(screen.getByRole('link', { name: 'link text' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it("prefers the turn's own file over the conversation's", () => {
+    drawSandboxLink('/mnt/data/deck.pptx', [deck], [variant('old')]);
+    expect(screen.getByRole('link', { name: 'link text' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it('renders plain text when neither the turn nor the conversation has the file', () => {
+    const { container } = drawSandboxLink('/mnt/data/deck.pptx');
+    expect(container.querySelector('a')).toBeNull();
+    expect(screen.getByText('link text')).toBeInTheDocument();
+  });
+
+  it("does not fall back when the turn's own files name the basename ambiguously", () => {
+    const { container } = drawSandboxLink(
+      '/mnt/data/deck.pptx',
+      [variant('first'), variant('other')],
+      [variant('third')],
+    );
+    expect(container.querySelector('a')).toBeNull();
+  });
+
+  it('resolves sandbox:/// and mixed-case SANDBOX: links', () => {
+    drawSandboxLink('SANDBOX:///mnt/data/deck.pptx', [deck]);
+    expect(screen.getByRole('link', { name: 'link text' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it('falls back to a plain link when renderFileLink returns null', () => {
+    const renderFileLink = jest.fn(() => null);
+    drawSandboxLink('/mnt/data/deck.pptx', [deck], [], { renderFileLink });
+    expect(renderFileLink).toHaveBeenCalledTimes(1);
+    const link = screen.getByRole('link', { name: 'link text' });
+    expect(link).toHaveAttribute('href', deck.filepath);
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('resolves cross-turn links from the referencing message ancestry rather than later messages or sibling branches', () => {
+    const ROOT = '00000000-0000-0000-0000-000000000000';
+    const v1 = variant('v1');
+    const v2 = variant('v2');
+    const sibling = variant('sibling');
+    const messages = [
+      { messageId: 'm1', parentMessageId: ROOT, attachments: [v1] },
+      { messageId: 'm2', parentMessageId: 'm1', attachments: [] },
+      { messageId: 'm3', parentMessageId: 'm2', attachments: [v2] },
+      { messageId: 'm2-branch', parentMessageId: 'm1', attachments: [sibling] },
+    ] as unknown as TMessage[];
+
+    render(
+      <MessagePartsHostProvider
+        host={createMessagePartsHost({ useMessage: () => ({ messageId: 'm2' }) })}
+      >
+        <ConversationFilesProvider messages={messages}>
+          <MediaContext.Provider value={{ filesByName: buildFilesByName([]) }}>
+            <ReactMarkdown components={markdownElements} urlTransform={sandboxUrlTransform}>
+              {'[earlier deck](/mnt/data/deck.pptx)'}
+            </ReactMarkdown>
+          </MediaContext.Provider>
+        </ConversationFilesProvider>
+      </MessagePartsHostProvider>,
+    );
+
+    expect(screen.getByRole('link', { name: 'earlier deck' })).toHaveAttribute('href', v1.filepath);
+  });
+
+  it('resolves sandbox:/mnt/data/ images through sandboxUrlTransform', () => {
+    const chart = {
+      filename: 'chart.png',
+      filepath: '/api/files/code/download/sess/img/chart.png',
+      conversationId: 'c1',
+    } as unknown as TAttachment;
+    render(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <MediaContext.Provider value={{ attachmentsByName: buildAttachmentsByName([chart]) }}>
+          <ReactMarkdown components={markdownElements} urlTransform={sandboxUrlTransform}>
+            {'![Chart](sandbox:/mnt/data/chart.png)'}
+          </ReactMarkdown>
+        </MediaContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute('src', chart.filepath);
+  });
+
+  it('resolves sandbox: links inside MarkdownLite', () => {
+    render(
+      <MessagePartsHostProvider host={createMessagePartsHost()}>
+        <MediaContext.Provider value={{ filesByName: buildFilesByName([deck]) }}>
+          <MarkdownLite content="[lite deck](sandbox:/mnt/data/deck.pptx)" />
+        </MediaContext.Provider>
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.getByRole('link', { name: 'lite deck' })).toHaveAttribute('href', deck.filepath);
+  });
+
+  it('resolves sandbox: links in MarkdownErrorBoundary recovery', () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    const Boom = () => {
+      throw new Error('boom');
+    };
+    try {
+      render(
+        <MessagePartsHostProvider host={createMessagePartsHost()}>
+          <MediaContext.Provider value={{ filesByName: buildFilesByName([deck]) }}>
+            <MarkdownErrorBoundary content="[recovered deck](sandbox:/mnt/data/deck.pptx)">
+              <Boom />
+            </MarkdownErrorBoundary>
+          </MediaContext.Provider>
+        </MessagePartsHostProvider>,
+      );
+      expect(screen.getByRole('link', { name: 'recovered deck' })).toHaveAttribute(
+        'href',
+        deck.filepath,
+      );
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
+describe('sandboxUrlTransform', () => {
+  it.each([
+    ['sandbox:/mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['sandbox:///mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['SANDBOX:/mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['https://example.com/a', 'https://example.com/a'],
+    ['/mnt/data/deck.pptx', '/mnt/data/deck.pptx'],
+    ['sandbox:/etc/passwd', ''],
+    ['sandbox://evil.com/mnt/data/deck.pptx', ''],
+    ['javascript:alert(1)', ''],
+  ])('transforms %s to %s', (url, expected) => {
+    expect(sandboxUrlTransform(url)).toBe(expected);
   });
 });

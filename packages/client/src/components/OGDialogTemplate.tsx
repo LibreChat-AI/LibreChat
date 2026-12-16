@@ -61,6 +61,7 @@ type DialogTemplateProps = {
    */
   selection?: SelectionProps | ReactNode;
   className?: string;
+  size?: 'default' | 'roomy';
   overlayClassName?: string;
   headerClassName?: string;
   mainClassName?: string;
@@ -85,6 +86,7 @@ const OGDialogTemplate: ForwardRefExoticComponent<
     buttons,
     selection,
     className,
+    size = 'default',
     leftButtons,
     description = '',
     mainClassName,
@@ -114,7 +116,7 @@ const OGDialogTemplate: ForwardRefExoticComponent<
         disabled={isLoading}
         className={`${
           selectClasses ?? defaultSelect
-        } h-theme-button flex items-center justify-center rounded-lg border-none px-4 py-2 text-sm disabled:opacity-80 max-sm:order-first max-sm:w-full sm:order-none`}
+        } h-theme-button flex items-center justify-center rounded-lg border-none px-4 py-2 text-sm disabled:opacity-80`}
       >
         {isLoading === true ? (
           <Spinner className="size-theme-icon" />
@@ -136,7 +138,11 @@ const OGDialogTemplate: ForwardRefExoticComponent<
       onEscapeKeyDown={onEscapeKeyDown}
       onInteractOutside={onInteractOutside}
       ref={ref}
-      className={cn('bg-surface-dialog text-text-primary w-11/12', className ?? '')}
+      className={cn(
+        'bg-surface-dialog text-text-primary w-11/12',
+        size === 'roomy' && 'gap-6 py-(--theme-dialog-padding-x)',
+        className,
+      )}
       onClick={(e) => e.stopPropagation()}
     >
       <OGDialogHeader className={cn(headerClassName ?? '')}>
@@ -147,7 +153,9 @@ const OGDialogTemplate: ForwardRefExoticComponent<
           </OGDialogDescription>
         )}
       </OGDialogHeader>
-      <div className={cn('px-0 py-2', mainClassName)}>{main != null ? main : null}</div>
+      <div className={cn('px-0', size === 'default' && 'py-2', mainClassName)}>
+        {main != null ? main : null}
+      </div>
       <OGDialogFooter className={footerClassName}>
         {leftButtons != null ? (
           <div className="me-auto flex flex-row gap-2">{leftButtons}</div>

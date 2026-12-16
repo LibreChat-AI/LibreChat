@@ -14,7 +14,10 @@ import logger from '~/config/winston';
 type SkillRow = ISkillDocument & { _id: Types.ObjectId };
 const LEGACY_BACKFILL_BATCH_SIZE = 100;
 const pendingCleanupFilter = {
-  $or: [{ state: { $ne: 'committed' } }, { state: 'committed', cleanedAt: { $exists: false } }],
+  $or: [
+    { state: { $ne: 'committed' as const } },
+    { state: 'committed' as const, cleanedAt: { $exists: false } },
+  ],
 };
 type IntentInput = {
   skillId: string;

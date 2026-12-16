@@ -11,12 +11,26 @@ export function scaleImage({
   containerRef: { readonly current: HTMLDivElement | null };
 }): { width: string; height: string } {
   const container = containerRef.current;
-  if (!container) {
+  if (
+    !container ||
+    !Number.isFinite(originalWidth) ||
+    originalWidth <= 0 ||
+    !Number.isFinite(originalHeight) ||
+    originalHeight <= 0
+  ) {
     return { width: 'auto', height: 'auto' };
   }
 
   const containerWidth = container.clientWidth;
   const maxHeight = window.innerHeight * MAX_HEIGHT_VH;
+  if (
+    !Number.isFinite(containerWidth) ||
+    containerWidth <= 0 ||
+    !Number.isFinite(maxHeight) ||
+    maxHeight <= 0
+  ) {
+    return { width: 'auto', height: 'auto' };
+  }
   const aspectRatio = originalWidth / originalHeight;
 
   let width = Math.min(originalWidth, containerWidth);

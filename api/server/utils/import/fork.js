@@ -3,6 +3,7 @@ const {
   cloneLineage,
   saveCopiedMessage,
   createNativeCopyPreflight,
+  createNativeFork,
   withoutTraceRefs,
   isTemporaryRecord,
   resolveSharedForkSelection,
@@ -12,11 +13,12 @@ const {
   transferNativeCopyProvenance,
 } = require('@librechat/api');
 const { logger, tenantStorage } = require('@librechat/data-schemas');
-const { EModelEndpoint, Constants, ForkOptions } = require('librechat-data-provider');
+const { EModelEndpoint, Constants } = require('librechat-data-provider');
 const {
   getConvo,
   getAgents,
   getMessages,
+  getMessagesByCursor,
   getRoleByName,
   getUserPrincipals,
   getSharedForkSnapshot,
@@ -73,127 +75,17 @@ function cloneMessagesWithTimestamps(
   return idMapping;
 }
 
-/**
- *
- * @param {object} params - The parameters for the importer.
- * @param {string} params.originalConvoId - The ID of the conversation to fork.
- * @param {string} params.targetMessageId - The ID of the message to fork from.
- * @param {string} params.requestUserId - The ID of the user making the request.
- * @param {string} [params.newTitle] - Optional new title for the forked conversation uses old title if not provided
- * @param {string} [params.option=''] - Optional flag for fork option
- * @param {boolean} [params.records=false] - Optional flag for returning actual database records or resulting conversation and messages.
- * @param {boolean} [params.splitAtTarget=false] - Optional flag for splitting the messages at the target message level.
- * @param {string} [params.latestMessageId] - latestMessageId - Required if splitAtTarget is true.
- * @param {boolean} [params.excludeFiles=false] - Copy without uploads or code outputs, so a branch whose
- *   attachments keep failing can continue without any of them.
- * @param {object} [params.interfaceConfig] - Runtime interface config used to apply retention to cloned records.
- * @param {object} [params.filters] - Source-aware content filters applied before cloned records are persisted.
- * @param {object} [params.legacyPii] - Legacy messageFilter.pii applied before cloned records are persisted.
- * @param {(userId: string, interfaceConfig?: object, filters?: object, legacyPii?: object) => ImportBatchBuilder} [params.builderFactory] - Optional factory function for creating an ImportBatchBuilder instance.
- * @returns {Promise<TForkConvoResponse>} The response after forking the conversation.
- */
-async function forkConversation({
-  originalConvoId,
-  targetMessageId: targetId,
-  requestUserId,
-  newTitle,
-  option = ForkOptions.TARGET_LEVEL,
-  records = false,
-  splitAtTarget = false,
-  latestMessageId,
-  excludeFiles = false,
-  filters,
-  legacyPii,
-  builderFactory = createImportBatchBuilder,
-  interfaceConfig,
-}) {
-  try {
-    const originalConvo = await getConvo(requestUserId, originalConvoId);
-    let originalMessages = await getMessages(
-      {
-        user: requestUserId,
-        conversationId: originalConvoId,
-      },
-      '+privateTextTokens',
-    );
-
-    let targetMessageId = targetId;
-    if (splitAtTarget && !latestMessageId) {
-      throw new Error('Latest `messageId` is required for forking from target message.');
-    } else if (splitAtTarget) {
-      originalMessages = splitAtTargetLevel(originalMessages, targetId);
-      targetMessageId = latestMessageId;
-    }
-
-    const importBatchBuilder =
-      legacyPii == null
-        ? builderFactory(requestUserId, interfaceConfig, filters)
-        : builderFactory(requestUserId, interfaceConfig, filters, legacyPii);
-    importBatchBuilder.sourceIsTemporary = isTemporaryRecord(originalConvo);
-    importBatchBuilder.startConversation(originalConvo.endpoint ?? EModelEndpoint.openAI);
-
-    let messagesToClone = [];
-
-    if (option === ForkOptions.DIRECT_PATH) {
-      // Direct path only
-      messagesToClone = BaseClient.getMessagesForConversation({
-        messages: originalMessages,
-        parentMessageId: targetMessageId,
-      });
-    } else if (option === ForkOptions.INCLUDE_BRANCHES) {
-      // Direct path and siblings
-      messagesToClone = getAllMessagesUpToParent(originalMessages, targetMessageId);
-    } else if (option === ForkOptions.TARGET_LEVEL || !option) {
-      // Direct path, siblings, and all descendants
-      messagesToClone = getMessagesUpToTargetLevel(originalMessages, targetMessageId);
-    }
-
-    cloneMessagesWithTimestamps(messagesToClone, importBatchBuilder, {
-      /** A human continuation is an ordinary conversation snapshot, not another
-       * durable child executor. Preserve visible history while dropping the
-       * task protocol and private serialized model transcript. */
-      detachSubagentRuntime: originalConvo.subagentThread != null,
-      nativeCopy: true,
-      excludeFiles,
-    });
-
-    const result = importBatchBuilder.finishConversation(
-      newTitle || originalConvo.title,
-      new Date(),
-      forkFileScope(excludeFiles).conversation(originalConvo),
-    );
-    await importBatchBuilder.saveBatch();
-    logger.debug(
-      `user: ${requestUserId} | New conversation "${
-        newTitle || originalConvo.title
-      }" forked from conversation ID ${originalConvoId}`,
-    );
-
-    if (!records) {
-      return result;
-    }
-
-    const conversation = await getConvo(requestUserId, result.conversation.conversationId);
-    const messages = await getMessages(
-      {
-        user: requestUserId,
-        conversationId: conversation.conversationId,
-      },
-      '-privateTextTokens',
-    );
-
-    return {
-      conversation,
-      messages,
-    };
-  } catch (error) {
-    logger.error(
-      `user: ${requestUserId} | Error forking conversation from original ID ${originalConvoId}`,
-      error,
-    );
-    throw error;
-  }
-}
+const { forkConversation, forkConversationWithAnchor, readForkTranscript } = createNativeFork({
+  getConvo,
+  getMessages,
+  getMessagesByCursor,
+  builderFactory: createImportBatchBuilder,
+  directPath: BaseClient.getMessagesForConversation,
+  targetLevel: getMessagesUpToTargetLevel,
+  splitAtLevel: splitAtTargetLevel,
+  clone: cloneMessagesWithTimestamps,
+  logger,
+});
 
 /**
  * Retrieves all messages up to the root from the target message and its neighbors.
@@ -608,7 +500,9 @@ async function duplicateConversation({
 }
 
 module.exports = {
+  readForkTranscript,
   forkConversation,
+  forkConversationWithAnchor,
   splitAtTargetLevel,
   duplicateConversation,
   forkSharedConversation,

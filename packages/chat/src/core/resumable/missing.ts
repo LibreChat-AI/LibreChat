@@ -1,5 +1,6 @@
 import { Constants } from 'librechat-data-provider';
 import type { TMessage } from 'librechat-data-provider';
+import type { StreamStatusResponse } from './host';
 import type { TerminalContext } from './terminal';
 import {
   restoreLiveStatus,
@@ -40,44 +41,15 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
       isInitialNewConversation(sub.submission),
   });
   host.events.clearStepMaps();
-  let persistedMessages: TMessage[] | undefined;
-  if (convoId) {
-    try {
-      await host.cache.invalidateMessages(convoId, 'none');
-      if (!sub.isCurrent()) {
-        return;
-      }
-      // The first stream can finish before CREATED mounts the saved-chat query.
-      const fetched = await host.cache.fetchMessages(convoId, true);
-      if (!sub.isCurrent()) {
-        return;
-      }
-      if (Array.isArray(fetched)) {
-        persistedMessages = fetched;
-      }
-    } catch (error) {
-      if (!sub.isCurrent()) {
-        return;
-      }
-      host.logger.warn('ResumableSSE', 'Could not reconcile persisted messages after 404', {
-        conversationId: convoId,
-        error,
-      });
-    }
-    host.cache.removeStreamStatus(convoId);
-  }
+  if (convoId) host.cache.removeStreamStatus(convoId);
   const recoveryConvoId = convoId ?? currentStreamId;
-  const reconciledIds = new Set(persistedMessages ? host.steers.appliedIds(persistedMessages) : []);
-  if (persistedMessages) {
-    host.steers.settleApplied(recoveryConvoId, persistedMessages);
-  }
-
   // The status replay is owner-gated and non-destructive; creating a
   // recovered follow-up consumes its exact source. Prefer these
   // authoritative leftovers over guessing from local chips.
+  let status: StreamStatusResponse | undefined;
   let confirmedV2Terminal = false;
   try {
-    const status = await host.fetchStatus(recoveryConvoId);
+    status = await host.fetchStatus(recoveryConvoId);
     if (!sub.isCurrent()) {
       return;
     }
@@ -132,6 +104,47 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
     confirmedV2Terminal =
       generationProtocolVersion === GENERATION_PROTOCOL_VERSION &&
       supportsGenerationProtocolV2(status);
+  } catch (error) {
+    if (!sub.isCurrent()) {
+      return;
+    }
+    host.logger.warn('ResumableSSE', 'Could not recover parked steers after 404', {
+      conversationId: recoveryConvoId,
+      error,
+    });
+  }
+
+  let persistedMessages: TMessage[] | undefined;
+  if (convoId) {
+    try {
+      await host.cache.invalidateMessages(convoId, 'none');
+      if (!sub.isCurrent()) {
+        return;
+      }
+      // The first stream can finish before CREATED mounts the saved-chat query.
+      const fetched = await host.cache.fetchMessages(convoId, true);
+      if (!sub.isCurrent()) {
+        return;
+      }
+      if (Array.isArray(fetched)) {
+        persistedMessages = fetched;
+      }
+    } catch (error) {
+      if (!sub.isCurrent()) {
+        return;
+      }
+      host.logger.warn('ResumableSSE', 'Could not reconcile persisted messages after 404', {
+        conversationId: convoId,
+        error,
+      });
+    }
+  }
+  const reconciledIds = new Set(persistedMessages ? host.steers.appliedIds(persistedMessages) : []);
+  if (persistedMessages) {
+    host.steers.settleApplied(recoveryConvoId, persistedMessages);
+  }
+
+  if (status != null) {
     const canRecoverTerminalSteers = generationProtocolVersion === 1 || confirmedV2Terminal;
     const unrecovered = canRecoverTerminalSteers ? (status.unrecoveredSteers ?? []) : [];
     if (unrecovered.length > 0) {
@@ -149,14 +162,6 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
         }
       }
     }
-  } catch (error) {
-    if (!sub.isCurrent()) {
-      return;
-    }
-    host.logger.warn('ResumableSSE', 'Could not recover parked steers after 404', {
-      conversationId: recoveryConvoId,
-      error,
-    });
   }
 
   host.cache.removeActiveJob(currentStreamId);
@@ -191,7 +196,10 @@ export async function recoverMissingStream(ctx: TerminalContext): Promise<void> 
   // may hold only the unfinished snapshot saved when the pane left, so a
   // marker that read leaves unresolved or stopped outlives this end for the
   // next visit, which reads history after the job is known to be done.
-  const detached = host.pane.resolveDetachedEnd(recoveryConvoId, persistedMessages);
+  const detached =
+    status?.active === false
+      ? host.pane.resolveDetachedEnd(recoveryConvoId, persistedMessages, status.terminalOutcome)
+      : { resolvable: true, end: null };
   const detachedResolvable = detached.resolvable;
   const detachedEnd = detached.end;
   host.pane.publishRunEnd(

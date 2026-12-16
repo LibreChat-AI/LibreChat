@@ -65,6 +65,11 @@ export enum PermissionTypes {
    */
   SKILLS = 'SKILLS',
   /**
+   * Type for Artifact Library Permissions: stored artifacts with their own versions and sharing.
+   * Artifacts written inside a chat message are not affected.
+   */
+  ARTIFACTS = 'ARTIFACTS',
+  /**
    * Type for Shared Link Permissions
    */
   SHARED_LINKS = 'SHARED_LINKS',
@@ -72,6 +77,14 @@ export enum PermissionTypes {
    * Type for Scheduled Chats Permissions
    */
   SCHEDULES = 'SCHEDULES',
+  /**
+   * Type for Chat Project Permissions
+   */
+  PROJECTS = 'PROJECTS',
+  /**
+   * Type for Agent Event Subscriptions Permissions
+   */
+  AGENT_EVENTS = 'AGENT_EVENTS',
 }
 
 /**
@@ -95,8 +108,11 @@ export const PERMISSION_TYPE_INTERFACE_FIELDS: Record<PermissionTypes, string> =
   [PermissionTypes.MCP_SERVERS]: 'mcpServers',
   [PermissionTypes.REMOTE_AGENTS]: 'remoteAgents',
   [PermissionTypes.SKILLS]: 'skills',
+  [PermissionTypes.ARTIFACTS]: 'artifacts',
   [PermissionTypes.SHARED_LINKS]: 'sharedLinks',
   [PermissionTypes.SCHEDULES]: 'schedules',
+  [PermissionTypes.PROJECTS]: 'projects',
+  [PermissionTypes.AGENT_EVENTS]: 'agentEvents',
 };
 
 /** Set of interface config field names that correspond to role permissions. */
@@ -121,6 +137,7 @@ export const RUNTIME_CONFIG_INTERFACE_FIELDS = new Set<string>(['schedules']);
  *   'create'        → Permissions.CREATE    (agents, prompts, mcpServers, remoteAgents)
  *   'share'         → Permissions.SHARE     (agents, prompts, mcpServers, remoteAgents)
  *   'public'        → Permissions.SHARE_PUBLIC (agents, prompts, mcpServers, remoteAgents)
+ *   'shareGroups'   → Permissions.SHARE_GROUPS (agents, prompts, mcpServers, remoteAgents, skills, artifacts)
  *   'users'         → Permissions.VIEW_USERS   (peoplePicker only)
  *   'groups'        → Permissions.VIEW_GROUPS  (peoplePicker only)
  *   'roles'         → Permissions.VIEW_ROLES   (peoplePicker only)
@@ -131,6 +148,7 @@ export const PERMISSION_SUB_KEYS = new Set([
   'create',
   'share',
   'public',
+  'shareGroups',
   'users',
   'groups',
   'roles',
@@ -147,6 +165,11 @@ export enum Permissions {
   READ = 'READ',
   READ_AUTHOR = 'READ_AUTHOR',
   SHARE = 'SHARE',
+  /**
+   * Can share with groups and roles. `SHARE` alone covers specific people on the
+   * resource types in `SHARE_SCOPE_TYPES`; a role without this field inherits `SHARE`.
+   */
+  SHARE_GROUPS = 'SHARE_GROUPS',
   /** Can disable if desired */
   OPT_OUT = 'OPT_OUT',
   VIEW_USERS = 'VIEW_USERS',
@@ -166,6 +189,7 @@ export const promptPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
   [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
   [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TPromptPermissions = z.infer<typeof promptPermissionsSchema>;
@@ -188,6 +212,7 @@ export const agentPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
   [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
   [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TAgentPermissions = z.infer<typeof agentPermissionsSchema>;
@@ -238,6 +263,7 @@ export const mcpServersPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
   [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
   [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
   [Permissions.CONFIGURE_OBO]: z.boolean().default(false),
 });
@@ -247,6 +273,7 @@ export const remoteAgentsPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(false),
   [Permissions.CREATE]: z.boolean().default(false),
   [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
   [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TRemoteAgentsPermissions = z.infer<typeof remoteAgentsPermissionsSchema>;
@@ -255,15 +282,53 @@ export const skillPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
   [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
   [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TSkillPermissions = z.infer<typeof skillPermissionsSchema>;
+
+export const artifactPermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(true),
+  [Permissions.CREATE]: z.boolean().default(true),
+  [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
+  [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
+});
+export type TArtifactPermissions = z.infer<typeof artifactPermissionsSchema>;
 
 export const schedulesPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
 });
 export type TSchedulesPermissions = z.infer<typeof schedulesPermissionsSchema>;
+
+export const projectsPermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(true),
+  [Permissions.CREATE]: z.boolean().default(true),
+});
+export type TProjectsPermissions = z.infer<typeof projectsPermissionsSchema>;
+
+/**
+ * Whether a role's stored permissions allow a Chat Projects action. Projects predate the
+ * permission type, so a role with no `PROJECTS` entry, or one missing the field, holds the
+ * schema default (allowed) instead of losing projects on upgrade. `USE` is required for every
+ * action, so a role that may create but not use projects may do neither.
+ */
+export function hasProjectsPermission(
+  permissions: Partial<Record<string, Partial<Record<string, boolean>> | undefined>> | undefined,
+  permission: Permissions.USE | Permissions.CREATE,
+): boolean {
+  const stored = permissions?.[PermissionTypes.PROJECTS];
+  const allows = (field: Permissions.USE | Permissions.CREATE) => stored?.[field] ?? true;
+  return allows(Permissions.USE) && (permission === Permissions.USE || allows(permission));
+}
+
+/** Off until an operator turns it on: a subscription runs an agent on text outsiders write. */
+export const agentEventsPermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(false),
+  [Permissions.CREATE]: z.boolean().default(false),
+});
+export type TAgentEventsPermissions = z.infer<typeof agentEventsPermissionsSchema>;
 
 export const sharedLinksPermissionsSchema = z.object({
   [Permissions.CREATE]: z.boolean().default(true),
@@ -289,6 +354,9 @@ export const permissionsSchema = z.object({
   [PermissionTypes.MCP_SERVERS]: mcpServersPermissionsSchema,
   [PermissionTypes.REMOTE_AGENTS]: remoteAgentsPermissionsSchema,
   [PermissionTypes.SKILLS]: skillPermissionsSchema,
+  [PermissionTypes.ARTIFACTS]: artifactPermissionsSchema,
   [PermissionTypes.SHARED_LINKS]: sharedLinksPermissionsSchema,
   [PermissionTypes.SCHEDULES]: schedulesPermissionsSchema,
+  [PermissionTypes.PROJECTS]: projectsPermissionsSchema,
+  [PermissionTypes.AGENT_EVENTS]: agentEventsPermissionsSchema,
 });

@@ -266,36 +266,6 @@ describe('AppService', () => {
     });
   });
 
-  it('should correctly configure Assistants endpoint based on custom config', async () => {
-    const config: Partial<TCustomConfig> = {
-      endpoints: {
-        [EModelEndpoint.assistants]: {
-          disableBuilder: true,
-          pollIntervalMs: 5000,
-          timeoutMs: 30000,
-          supportedIds: ['id1', 'id2'],
-          privateAssistants: false,
-        },
-      },
-    };
-
-    const result = await AppService({ config });
-
-    expect(result).toEqual(
-      expect.objectContaining({
-        endpoints: expect.objectContaining({
-          [EModelEndpoint.assistants]: expect.objectContaining({
-            disableBuilder: true,
-            pollIntervalMs: 5000,
-            timeoutMs: 30000,
-            supportedIds: expect.arrayContaining(['id1', 'id2']),
-            privateAssistants: false,
-          }),
-        }),
-      }),
-    );
-  });
-
   it('should correctly configure Agents endpoint based on custom config', async () => {
     const config: Partial<TCustomConfig> = {
       endpoints: {
@@ -366,36 +336,6 @@ describe('AppService', () => {
           }),
           [EModelEndpoint.openAI]: expect.objectContaining({
             titleConvo: true,
-          }),
-        }),
-      }),
-    );
-  });
-
-  it('should correctly configure minimum Azure OpenAI Assistant values', async () => {
-    const assistantGroups = [azureGroups[0], { ...azureGroups[1], assistants: true }];
-    const config = {
-      endpoints: {
-        [EModelEndpoint.azureOpenAI]: {
-          groups: assistantGroups,
-          assistants: true,
-        },
-      },
-    };
-
-    process.env.WESTUS_API_KEY = 'westus-key';
-    process.env.EASTUS_API_KEY = 'eastus-key';
-
-    const result = await AppService({ config });
-    expect(result).toEqual(
-      expect.objectContaining({
-        endpoints: expect.objectContaining({
-          [EModelEndpoint.azureAssistants]: expect.objectContaining({
-            capabilities: expect.arrayContaining([
-              expect.any(String),
-              expect.any(String),
-              expect.any(String),
-            ]),
           }),
         }),
       }),
@@ -512,11 +452,6 @@ describe('AppService', () => {
           titlePrompt: 'Custom title prompt for conversation',
           titlePromptTemplate: 'Summarize this conversation: {{conversation}}',
         },
-        [EModelEndpoint.assistants]: {
-          titleMethod: 'functions',
-          titlePrompt: 'Generate a title for this assistant conversation',
-          titlePromptTemplate: 'Assistant conversation template: {{messages}}',
-        },
         [EModelEndpoint.azureOpenAI]: {
           groups: azureGroups,
           titleConvo: true,
@@ -540,12 +475,6 @@ describe('AppService', () => {
             titleMethod: 'structured',
             titlePrompt: 'Custom title prompt for conversation',
             titlePromptTemplate: 'Summarize this conversation: {{conversation}}',
-          }),
-          // Check Assistants endpoint configuration
-          [EModelEndpoint.assistants]: expect.objectContaining({
-            titleMethod: 'functions',
-            titlePrompt: 'Generate a title for this assistant conversation',
-            titlePromptTemplate: 'Assistant conversation template: {{messages}}',
           }),
           // Check Azure OpenAI endpoint configuration
           [EModelEndpoint.azureOpenAI]: expect.objectContaining({
@@ -853,40 +782,6 @@ describe('AppService updating app config and issuing warnings', () => {
         balance: config.balance,
       }),
     );
-  });
-
-  it('should apply the assistants endpoint configuration correctly to app config', async () => {
-    const config: Partial<TCustomConfig> = {
-      endpoints: {
-        assistants: {
-          version: 'v2',
-          retrievalModels: ['gpt-4', 'gpt-3.5-turbo'],
-          capabilities: [],
-          disableBuilder: true,
-          pollIntervalMs: 5000,
-          timeoutMs: 30000,
-          supportedIds: ['id1', 'id2'],
-        },
-      },
-    };
-
-    const result = await AppService({ config });
-
-    expect(result).toEqual(
-      expect.objectContaining({
-        endpoints: expect.objectContaining({
-          assistants: expect.objectContaining({
-            disableBuilder: true,
-            pollIntervalMs: 5000,
-            timeoutMs: 30000,
-            supportedIds: ['id1', 'id2'],
-          }),
-        }),
-      }),
-    );
-
-    // Verify excludedIds is undefined when not provided
-    expect(result.endpoints!.assistants!.excludedIds).toBeUndefined();
   });
 
   it('should not parse environment variable references in OCR config', async () => {

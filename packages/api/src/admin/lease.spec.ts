@@ -117,7 +117,11 @@ describe('withLease', () => {
     );
   });
 
-  it('never invokes the callback when acquisition remains denied through the wait limit', async () => {
+  it.each([
+    [undefined, 3],
+    [30, 5],
+    [500, 2],
+  ])('@scenario:lease-poll polls at %s ms within the wait limit', async (pollMs, attempts) => {
     jest.useFakeTimers();
     const lease = {
       acquireResourceLock: jest.fn().mockResolvedValue(false),
@@ -125,14 +129,14 @@ describe('withLease', () => {
       releaseResourceLock: jest.fn(),
     };
     const callback = jest.fn(async () => 'x');
-    const denied = withLease(lease, 'k', callback, { waitMs: 100 });
+    const denied = withLease(lease, 'k', callback, { waitMs: 100, pollMs });
 
     await Promise.all([
       expect(denied).rejects.toMatchObject({ code: 'RESOURCE_PERMISSIONS_BUSY' }),
       jest.advanceTimersByTimeAsync(100),
     ]);
 
-    expect(lease.acquireResourceLock).toHaveBeenCalledTimes(3);
+    expect(lease.acquireResourceLock).toHaveBeenCalledTimes(attempts);
     expect(callback).not.toHaveBeenCalled();
     expect(lease.renewResourceLock).not.toHaveBeenCalled();
     expect(lease.releaseResourceLock).not.toHaveBeenCalled();

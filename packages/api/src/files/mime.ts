@@ -1,3 +1,4 @@
+import { EToolResources, isSvgMimeType } from 'librechat-data-provider';
 import type { Metadata } from 'sharp';
 
 /**
@@ -96,4 +97,76 @@ export function sniffImageMimeType(buffer: Buffer): string | undefined {
     return 'image/tiff';
   }
   return undefined;
+}
+
+/**
+ * Raster image types that storage may record and serve for an object. Anything else keeps the
+ * storage default (`application/octet-stream`): serving an uploader-reported `text/html` or
+ * `image/svg+xml` as such would let the browser render it as an active document from the
+ * storage origin, while a raster type is only ever displayed as an image.
+ */
+const INLINE_IMAGE_TYPES: ReadonlyMap<string, string> = new Map([
+  ['avif', 'image/avif'],
+  ['bmp', 'image/bmp'],
+  ['gif', 'image/gif'],
+  ['jpeg', 'image/jpeg'],
+  ['jpg', 'image/jpeg'],
+  ['png', 'image/png'],
+  ['webp', 'image/webp'],
+]);
+
+const inlineImageTypes = new Set(INLINE_IMAGE_TYPES.values());
+
+/**
+ * Resolves the content type to store a file with: the reported type when it is a raster image
+ * type, otherwise the raster type named by the file's extension, otherwise `undefined`.
+ */
+export function getInlineImageType(fileName: string, reported?: string | null): string | undefined {
+  const type = reported?.split(';')[0].trim().toLowerCase();
+  if (type && inlineImageTypes.has(type)) {
+    return type;
+  }
+  const dot = fileName.lastIndexOf('.');
+  if (dot === -1) {
+    return undefined;
+  }
+  return INLINE_IMAGE_TYPES.get(fileName.slice(dot + 1).toLowerCase());
+}
+
+/**
+ * Whether an SVG upload should keep its original bytes instead of being rasterized.
+ * Only an explicit code-interpreter choice skips conversion: an inferred destination is
+ * re-routed per turn and may still reach a vision provider, which cannot read SVG.
+ */
+export function shouldStoreOriginalSvg(
+  mimeType?: string | null,
+  toolResource?: string | null,
+): boolean {
+  return toolResource === EToolResources.execute_code && isSvgMimeType(mimeType);
+}
+
+/**
+ * Whether an agent upload should go through the raster image conversion pipeline.
+ * Explicit code-interpreter SVGs bypass conversion so the sandbox receives the original `.svg`.
+ */
+export function shouldConvertAgentUploadImage(
+  mimeType?: string | null,
+  toolResource?: string | null,
+): boolean {
+  return Boolean(mimeType?.startsWith('image')) && !shouldStoreOriginalSvg(mimeType, toolResource);
+}
+
+/**
+ * Storage base folder for an agent upload. Unconverted SVGs stay under `uploads` rather
+ * than `images` so object stores and CDNs never place active SVG documents on an inline image path.
+ */
+export function resolveAgentUploadBasePath(
+  inferredMimeType?: string | null,
+  mimeType?: string | null,
+  toolResource?: string | null,
+): 'images' | 'uploads' {
+  if (shouldStoreOriginalSvg(mimeType, toolResource)) {
+    return 'uploads';
+  }
+  return inferredMimeType?.startsWith('image') ? 'images' : 'uploads';
 }

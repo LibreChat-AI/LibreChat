@@ -1,4 +1,5 @@
 import {
+  normalizeServerName,
   Constants,
   splitMCPToolKey,
   splitToolCallName,
@@ -332,5 +333,14 @@ describe('stripServerNamePrefixes', () => {
     /** A remainder containing `_action_` in the tool half does not flip and
      *  still strips. */
     expect(stripServerNamePrefix('acme_do_action_thing', 'acme')).toBe('do_action_thing');
+  });
+});
+
+describe('normalizeServerName', () => {
+  it('preserves the existing spelling and fallback for long runs of underscores', () => {
+    const run = '_'.repeat(100_000);
+    expect(normalizeServerName(run)).toBe(run);
+    expect(normalizeServerName(`!${run}server${run}v2${run}?`)).toBe(`server${run}v2`);
+    expect(normalizeServerName('!!')).toBe('server_1056');
   });
 });

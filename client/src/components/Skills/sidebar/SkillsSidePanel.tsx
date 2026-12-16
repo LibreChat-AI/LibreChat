@@ -1,7 +1,8 @@
 import { useState, useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
-import { useParams } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import type { TSkillListResponse } from 'librechat-data-provider';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { PanelContent, ListLoading } from '~/components/ui';
 import SkillListSkeleton from '../lists/SkillListSkeleton';
 import { useSkillsInfiniteQuery } from '~/data-provider';
@@ -24,7 +25,8 @@ interface SkillsSidePanelProps {
  */
 
 export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
-  const { skillId: activeSkillId } = useParams();
+  const [params] = useSearchParams();
+  const activeSkillId = params.get('skill') ?? undefined;
   const [searchTerm, setSearchTerm] = useState('');
   const [sectionOpen, setSectionOpen] = useState(true);
   const debouncedSearch = useDebounce(searchTerm, 250);
@@ -42,12 +44,13 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
 
   /** A collapsed sidebar keeps this panel mounted, so stop draining pages into it */
   const sidebarExpanded = useRecoilValue(store.sidebarExpanded);
+  const workspace = useWorkspace();
 
   const { containerRef } = useNavScrolling<TSkillListResponse>({
     nextCursor,
     isFetchingNext: listQuery.isFetchingNextPage,
     fetchNextPage: listQuery.fetchNextPage,
-    enabled: sidebarExpanded && sectionOpen,
+    enabled: (workspace || sidebarExpanded) && sectionOpen,
   });
 
   return (
@@ -55,6 +58,7 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
       className={cn(
         'border-border-light flex h-full w-full flex-col overflow-hidden border-e pt-2',
         className,
+        workspace && 'pt-0',
       )}
     >
       <FilterSkills searchTerm={searchTerm} onSearchChange={(e) => setSearchTerm(e.target.value)} />
@@ -71,6 +75,8 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
           activeSkillId={activeSkillId}
           sectionOpen={sectionOpen}
           onSectionOpenChange={setSectionOpen}
+          isFiltered={debouncedSearch.trim().length > 0}
+          onClearFilter={() => setSearchTerm('')}
         />
         {/* Appending the next page, so the loaded rows stay put */}
         {listQuery.isFetchingNextPage && <ListLoading />}

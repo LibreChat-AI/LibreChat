@@ -1,6 +1,7 @@
 const { maxWorkers, workerIdleMemoryLimit } = require('../config/jest.workers.cjs');
 
 const esModules = [
+  'mongodb',
   '@librechat/agents',
   'openid-client',
   'oauth4webapi',
@@ -11,6 +12,7 @@ const esModules = [
   '@mistralai/mistralai',
   '@modelcontextprotocol/ext-apps',
   'uuid',
+  'sse\\.js',
   'sanitize-html',
   'htmlparser2',
   'domhandler',
@@ -21,14 +23,18 @@ const esModules = [
 ].join('|');
 
 module.exports = {
-  testEnvironment: 'node',
+  testEnvironment: require.resolve('../config/jest.environment.cjs'),
   clearMocks: true,
   roots: ['<rootDir>'],
   coverageDirectory: 'coverage',
   maxWorkers,
   workerIdleMemoryLimit,
   testTimeout: 30000, // 30 seconds timeout for all tests
-  setupFiles: ['./test/jestSetup.js', './test/__mocks__/logger.js'],
+  setupFiles: [
+    './test/jestSetup.js',
+    './test/__mocks__/logger.js',
+    require.resolve('../config/jest.setup.mongo.cjs'),
+  ],
   moduleNameMapper: {
     '~/(.*)': '<rootDir>/$1',
     '~/data/auth.json': '<rootDir>/__mocks__/auth.mock.json',
@@ -39,6 +45,7 @@ module.exports = {
     '\\.[cm]?[jt]sx?$': [
       'babel-jest',
       {
+        plugins: ['@babel/plugin-transform-dynamic-import'],
         presets: [
           ['@babel/preset-env', { targets: { node: 'current' } }],
           '@babel/preset-typescript',

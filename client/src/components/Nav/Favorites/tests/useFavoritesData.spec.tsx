@@ -28,7 +28,6 @@ jest.mock('~/data-provider', () => ({
 }));
 
 jest.mock('~/Providers', () => ({
-  useAssistantsMapContext: () => ({}),
   useAgentsMapContext: () => mockAgentsMap,
 }));
 

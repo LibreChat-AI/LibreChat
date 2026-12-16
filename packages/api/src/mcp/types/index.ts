@@ -99,6 +99,7 @@ export type MCPToolCallResponse =
 
 export type Provider =
   | 'google'
+  | 'vertexai'
   | 'anthropic'
   | 'openai'
   | 'azureopenai'
@@ -205,6 +206,8 @@ export type ParsedServerConfig = MCPOptions & {
   source?: MCPServerSource;
   /** True if access is only via agent (not directly shared with user) */
   consumeOnly?: boolean;
+  /** Ids of the agents that give this user the server, set with `consumeOnly` on a single lookup. */
+  conveyedBy?: string[];
   /** True when inspection failed at startup; the server is known but not fully initialized */
   inspectionFailed?: boolean;
   /**
@@ -333,6 +336,12 @@ export interface RequestScopedMCPConnectionStore {
   cleanupStarted?: boolean;
   /** Completion cutoff: no new occurrence dispatch or connection may begin. */
   quiesceStarted?: boolean;
+}
+
+export interface MCPInstructionsOptions {
+  requestScopedConnections?: RequestScopedMCPConnectionStore;
+  agentId?: string;
+  capabilityProfile?: import('../capabilities').MCPClientCapabilityProfile;
 }
 
 export interface OAuthStartOptions {

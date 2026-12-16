@@ -1,6 +1,8 @@
 const express = require('express');
 const {
+  rejectReservedPluginAuth,
   createUserPreferencesHandler,
+  createDisplayNameHandler,
   preAuthTenantMiddleware,
   requirePreAuthTenantContext,
 } = require('@librechat/api');
@@ -28,7 +30,7 @@ const {
 } = require('~/server/middleware');
 
 const settings = require('./settings');
-const { updateUserStatefulCodeEnvironment } = require('~/models');
+const { updateUserStatefulCodeEnvironment, updateUser } = require('~/models');
 
 const router = express.Router();
 
@@ -39,9 +41,10 @@ const updateUserPreferences = createUserPreferencesHandler({
 router.use('/settings', settings);
 router.get('/', requireJwtAuth, getUserController);
 router.patch('/preferences', requireJwtAuth, configMiddleware, updateUserPreferences);
+router.patch('/name', requireJwtAuth, strictConfigMiddleware, createDisplayNameHandler(updateUser));
 router.get('/terms', requireJwtAuth, getTermsStatusController);
 router.post('/terms/accept', requireJwtAuth, acceptTermsController);
-router.post('/plugins', requireJwtAuth, updateUserPluginsController);
+router.post('/plugins', requireJwtAuth, rejectReservedPluginAuth, updateUserPluginsController);
 router.delete('/delete', requireJwtAuth, canDeleteAccount, configMiddleware, deleteUserController);
 router.post(
   '/email/change',

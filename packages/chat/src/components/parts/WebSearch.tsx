@@ -1,13 +1,11 @@
 import { useContext, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Tools } from 'librechat-data-provider';
-import { ChevronDown, Globe, Info } from 'lucide-react';
+import { ChevronDown, Globe } from 'lucide-react';
 import {
   Button,
-  HoverCard,
-  HoverCardContent,
-  HoverCardPortal,
-  HoverCardTrigger,
+  ESide,
+  InfoHoverCard,
   Shimmer,
   disclosureChevronVariants,
   useLocalize,
@@ -30,13 +28,17 @@ import { collectSources, getCleanDomain, getUniqueDomainSources } from './source
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { parseJsonField } from '../../core/parts/parseJsonField';
 import { useToolCallIntent } from '../../react/parts/intent';
+import { useSearchContext } from '../../react/parts/search';
+import { NAV_CLEARANCE, ROW_GLYPH_SLOT } from './rows';
 import useRowHandoff from '../../react/parts/handoff';
+import Favicon, { StackedFavicons } from './Favicon';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
 import { isError } from '../../core/parts/output';
-import { ROW_GLYPH_SLOT } from './rows';
+import { HeaderActionSlotContext } from './slot';
+import SearchVerticals from './verticals';
 import { classes } from './classes';
-import Favicon from './Favicon';
+import ToolCall from './ToolCall';
 
 /** What the app's tool card renders when a search fails. */
 export type WebSearchFailedCall = {
@@ -86,22 +88,7 @@ function SourceFaviconStack({ sources }: { sources: ValidSource[] }) {
   );
 }
 
-export default function WebSearch({
-  initialProgress: progress = 0.1,
-  isSubmitting,
-  isLast,
-  args,
-  output,
-  attachments,
-  hideAttachments = false,
-  onExpand,
-  runStepStatus,
-  searchResults,
-  headerSlot = null,
-  renderStackedFavicons,
-  renderVerticals,
-  renderFailedCall,
-}: {
+export type WebSearchProps = {
   isLast?: boolean;
   isSubmitting: boolean;
   args?: string | Record<string, unknown>;
@@ -121,7 +108,30 @@ export default function WebSearch({
   renderVerticals?: (attachments?: TAttachment[]) => ReactNode;
   /** The app's tool card for a failed search. Absent, a failure renders nothing. */
   renderFailedCall?: (props: WebSearchFailedCall) => ReactNode;
-}): ReactNode {
+};
+
+/** What a web search call gives its card; the rest the card reads from where it is drawn. */
+export type WebSearchCallProps = Omit<
+  WebSearchProps,
+  'searchResults' | 'headerSlot' | 'renderStackedFavicons' | 'renderVerticals' | 'renderFailedCall'
+>;
+
+export default function WebSearch({
+  initialProgress: progress = 0.1,
+  isSubmitting,
+  isLast,
+  args,
+  output,
+  attachments,
+  hideAttachments = false,
+  onExpand,
+  runStepStatus,
+  searchResults,
+  headerSlot = null,
+  renderStackedFavicons,
+  renderVerticals,
+  renderFailedCall,
+}: WebSearchProps): ReactNode {
   const localize = useLocalize();
   /** Model-authored live label (web_search carries `intent` natively);
    *  persists as the settled label like the other tool cards. */
@@ -301,56 +311,41 @@ export default function WebSearch({
             'opacity-0 group-focus-within/websearch:opacity-100 group-hover/websearch:opacity-100',
         )}
       >
-        <HoverCard openDelay={50} open={showDetails} onOpenChange={setShowDetails}>
-          {/* Composed through `asChild` so the shared Button owns the
-            rounding, hover fill, focus ring and motion (and gives a real
-            <button> instead of Radix's default anchor). The reveal lives on
-            the wrapper so the button itself stays a quiet icon control. */}
-          <HoverCardTrigger asChild>
-            <Button
-              variant="quiet"
-              size="icon-inline"
-              className="cursor-help"
-              onFocus={() => setShowDetails(true)}
-              onBlur={() => setShowDetails(false)}
-              aria-label={localize('com_ui_web_search_details')}
-            >
-              <Info className="size-3.5" aria-hidden="true" />
-            </Button>
-          </HoverCardTrigger>
-          <HoverCardPortal>
-            <HoverCardContent side="top" className="z-[999] w-80">
-              <div className="max-h-[60vh] space-y-2 overflow-y-auto">
-                {query && (
-                  <div>
-                    <div className="text-text-secondary text-3xs font-medium tracking-wide uppercase">
-                      {localize('com_ui_search_query')}
-                    </div>
-                    <div className="text-text-primary mt-0.5 text-sm">{query}</div>
+        <InfoHoverCard
+          side={ESide.Top}
+          label={localize('com_ui_web_search_details')}
+          onOpenChange={setShowDetails}
+          content={
+            <>
+              {query && (
+                <div>
+                  <div className="text-text-secondary text-3xs font-medium tracking-wide uppercase">
+                    {localize('com_ui_search_query')}
                   </div>
-                )}
-                <div className="text-text-secondary text-xs">
-                  {localize(
-                    sourceCount === 1 ? 'com_ui_web_search_source' : 'com_ui_web_search_sources',
-                    { count: sourceCount },
-                  )}
+                  <div className="text-text-primary mt-0.5 text-sm">{query}</div>
                 </div>
-                {answerBox && (answerBox.title || answerText) && (
-                  <div className="border-border-inset border-t pt-2">
-                    {answerBox.title && (
-                      <div className="text-text-primary text-sm font-medium">{answerBox.title}</div>
-                    )}
-                    {answerText && (
-                      <div className="text-text-secondary mt-1 text-xs leading-relaxed">
-                        {answerText}
-                      </div>
-                    )}
-                  </div>
+              )}
+              <div className="text-text-secondary text-xs">
+                {localize(
+                  sourceCount === 1 ? 'com_ui_web_search_source' : 'com_ui_web_search_sources',
+                  { count: sourceCount },
                 )}
               </div>
-            </HoverCardContent>
-          </HoverCardPortal>
-        </HoverCard>
+              {answerBox && (answerBox.title || answerText) && (
+                <div className="border-border-inset border-t pt-2">
+                  {answerBox.title && (
+                    <div className="text-text-primary text-sm font-medium">{answerBox.title}</div>
+                  )}
+                  {answerText && (
+                    <div className="text-text-secondary mt-1 text-xs leading-relaxed">
+                      {answerText}
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          }
+        />
       </div>
     );
 
@@ -359,7 +354,13 @@ export default function WebSearch({
         <span className="sr-only" aria-live="polite" aria-atomic="true">
           {completedText}
         </span>
-        <div className={classes('relative flex items-center gap-1.5', bare ? 'h-0' : 'my-1.5 h-5')}>
+        <div
+          className={classes(
+            'relative flex items-center gap-1.5',
+            NAV_CLEARANCE.pad,
+            bare ? 'h-0' : 'my-1.5 h-5',
+          )}
+        >
           {!bare && (
             <Button
               ref={rowRef}
@@ -471,5 +472,35 @@ export default function WebSearch({
       </span>
       <Shimmer className="tool-status-text min-w-0 truncate font-medium">{progressText}</Shimmer>
     </div>
+  );
+}
+
+const renderStack = ({ sources, start }: WebSearchStackProps): ReactNode => (
+  <StackedFavicons sources={sources} start={start} />
+);
+
+const renderVerticalStrips = (attachments?: TAttachment[]): ReactNode => (
+  <SearchVerticals attachments={attachments} />
+);
+
+const renderFailed = (failed: WebSearchFailedCall): ReactNode => <ToolCall {...failed} />;
+
+/**
+ * A web search call as the package draws it: the message's streaming results from
+ * `SearchContext`, the fold header's slot, stacked site icons, the image, shopping and place
+ * strips, and the generic tool card for a failed search.
+ */
+export function WebSearchCall(props: WebSearchCallProps): ReactNode {
+  const { searchResults } = useSearchContext();
+  const headerSlot = useContext(HeaderActionSlotContext);
+  return (
+    <WebSearch
+      {...props}
+      searchResults={searchResults}
+      headerSlot={headerSlot}
+      renderStackedFavicons={renderStack}
+      renderVerticals={renderVerticalStrips}
+      renderFailedCall={renderFailed}
+    />
   );
 }

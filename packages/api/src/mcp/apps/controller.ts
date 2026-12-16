@@ -167,7 +167,7 @@ function getAdmittedMCPAllowlists(request: MCPAppsRequest): MCPAppAllowlists {
   return {
     allowedDomains,
     allowedAddresses,
-    useSSRFProtection: !Array.isArray(allowedDomains) || allowedDomains.length === 0,
+    useSSRFProtection: true,
   };
 }
 
@@ -256,6 +256,7 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
             return result;
           },
           limits,
+          user,
         );
         if (canWriteResponse(response)) {
           response.json(result);
@@ -314,6 +315,7 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
           return result;
         },
         limits,
+        user,
       );
       if (canWriteResponse(response)) {
         response.json(result);

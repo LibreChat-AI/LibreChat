@@ -57,9 +57,84 @@ describe('executeAgentRun', () => {
       }),
     ).resolves.toBe('done');
 
-    expect(execute).toHaveBeenCalledWith(expect.objectContaining({ runId: 'run-1' }));
+    expect(execute).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: 'run-1' }),
+      expect.objectContaining({ admitBalance: expect.any(Function) }),
+    );
     expect(manager.completeJob).toHaveBeenCalledWith('run-1', undefined, 10);
     expect(manager.markProviderExecutionDrained).toHaveBeenCalledWith('run-1', 10, 'provider-1');
+  });
+
+  it('holds a balance admission until the run has settled, then releases it', async () => {
+    const order: string[] = [];
+    const release = jest.fn(async () => {
+      order.push('release');
+    });
+    const admit = jest.fn(async () => ({ reservationId: 'hold', release }));
+    manager.completeJob.mockImplementation(async () => {
+      order.push('settle');
+      return true;
+    });
+    const admission = {
+      req: {},
+      res: {},
+      user: 'user-1',
+      agent: { model: 'gpt-4o-mini' },
+      prompt: 'hello',
+    };
+
+    await executeAgentRun({
+      envelope: createEnvelope(),
+      runId: 'run-1',
+      conversationId: 'conversation-1',
+      isPrincipalActive: async () => true,
+      balance: { admit },
+      execute: async (_execution, scope) => {
+        await scope.admitBalance(admission);
+        order.push('execute');
+        return 'done';
+      },
+    });
+
+    expect(admit).toHaveBeenCalledWith(admission);
+    expect(order).toEqual(['execute', 'settle', 'release']);
+  });
+
+  it('settles a run whose balance admission is refused, holding nothing', async () => {
+    const refusal = new Error('insufficient');
+    const handleExecutionError = jest.fn(async () => 'refused');
+
+    await expect(
+      executeAgentRun({
+        envelope: createEnvelope(),
+        runId: 'run-1',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        balance: { admit: async () => Promise.reject(refusal) },
+        execute: async (_execution, scope) => {
+          await scope.admitBalance({ req: {}, res: {}, user: 'user-1', agent: {}, prompt: '' });
+          return 'done';
+        },
+        handleExecutionError,
+      }),
+    ).resolves.toBe('refused');
+    expect(handleExecutionError).toHaveBeenCalledWith(refusal, expect.any(AbortSignal));
+    expect(manager.completeJob).toHaveBeenCalledWith('run-1', 'Remote agent execution failed', 10);
+  });
+
+  it('admits nothing for a run given no balance', async () => {
+    await expect(
+      executeAgentRun({
+        envelope: createEnvelope(),
+        runId: 'run-1',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        execute: async (_execution, scope) => {
+          await scope.admitBalance({ req: {}, res: {}, user: 'user-1', agent: {}, prompt: '' });
+          return 'done';
+        },
+      }),
+    ).resolves.toBe('done');
   });
 
   it('aborts the enrolled run when the transport closes', async () => {

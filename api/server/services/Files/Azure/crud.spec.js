@@ -19,14 +19,59 @@ jest.mock('@librechat/api', () => ({
   assertRemoteFileURL: jest.fn((url) => url),
   getSafeErrorMetadata: (...args) => mockGetSafeErrorMetadata(...args),
   getAzureContainerClient: (...args) => mockGetAzureContainerClient(...args),
+  stripAzureBlobURL: jest.requireActual('../../../../../packages/api/src/cdn/azure-url')
+    .stripAzureBlobURL,
   getRemoteFileFetchMaxBytes: jest.fn(() => 1024),
   getRemoteFileFetchTimeoutMs: jest.fn(() => 1000),
   assertRemoteFileContentLength: jest.fn(),
 }));
 
 const { logger } = require('@librechat/data-schemas');
-const { getAzureFileStream, deleteFileFromAzure } = require('./crud');
+const { BlobServiceClient, BlockBlobClient } = require('@azure/storage-blob');
+const {
+  getAzureFileStream,
+  deleteFileFromAzure,
+  getAzureURL,
+  saveBufferToAzure,
+} = require('./crud');
 const { deleteRagFile } = require('@librechat/api');
+
+describe('Azure blob addresses', () => {
+  const endpoint = 'https://account.blob.core.windows.net';
+  const key = Buffer.alloc(32, 1).toString('base64');
+  const account = `DefaultEndpointsProtocol=https;AccountName=account;AccountKey=${key};EndpointSuffix=core.windows.net`;
+  const signed = `BlobEndpoint=${endpoint};SharedAccessSignature=sv=2020-08-04&ss=b&srt=sco&sp=rwdlac&se=2030-01-01T00%3A00%3A00Z&sig=example`;
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([signed, account])(
+    'returns a bare lookup address for a configured client',
+    async (connection) => {
+      const client = BlobServiceClient.fromConnectionString(connection);
+      mockGetAzureContainerClient.mockResolvedValueOnce(client.getContainerClient('files'));
+      const result = await getAzureURL({ fileName: 'file.txt', userId: 'owner' });
+      expect(result).toBe(`${endpoint}/files/images/owner/file.txt`);
+    },
+  );
+
+  it('returns a bare upload address without changing the authenticated client', async () => {
+    const client = BlobServiceClient.fromConnectionString(signed);
+    const container = client.getContainerClient('files');
+    mockGetAzureContainerClient.mockResolvedValueOnce(container);
+    jest.spyOn(container, 'createIfNotExists').mockResolvedValue({ succeeded: true });
+    const upload = jest.spyOn(BlockBlobClient.prototype, 'uploadData').mockResolvedValue({});
+    const result = await saveBufferToAzure({
+      userId: 'owner',
+      buffer: Buffer.from('a'),
+      fileName: 'file.txt',
+    });
+    expect(result).toBe(`${endpoint}/files/images/owner/file.txt`);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(
+      client.getContainerClient('files').getBlockBlobClient('images/owner/file.txt').url,
+    ).toContain('sig=');
+  });
+});
 
 describe('getAzureFileStream', () => {
   it('downloads private blobs through the authenticated Azure client', async () => {

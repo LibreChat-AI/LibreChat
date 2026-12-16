@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
 import { ContentTypes } from 'librechat-data-provider';
-import type { TMessageContentParts } from 'librechat-data-provider';
+import type { StoredContentPart } from 'librechat-data-provider';
 import type { RefObject } from 'react';
 
-type Held = TMessageContentParts | { part: TMessageContentParts } | undefined;
+type Held = StoredContentPart | { part: StoredContentPart } | undefined;
 
 /**
  * The parts each fold in the thread holds, by the fold's root element. A fold that is closed

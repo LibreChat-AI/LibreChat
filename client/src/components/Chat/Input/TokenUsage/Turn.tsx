@@ -1,10 +1,12 @@
 import { useMemo } from 'react';
 import { Info } from 'lucide-react';
+import * as Ariakit from '@ariakit/react';
 import { atom, useAtomValue } from 'jotai';
 import { Constants } from 'librechat-data-provider';
 import { activeUsageResponseIdFamily, pendingUsageFamily } from '@librechat/chat/react';
 import { registry, stickyUsage, readPersistedUsage, pendingToBranchUsage } from '@librechat/chat';
 import {
+  Flyout,
   ContextUsage as Usage,
   ContextUsagePopover as UsagePopover,
 } from '@librechat/chat/components';
@@ -48,8 +50,9 @@ function TurnDetails({
   );
 }
 
-export default function Turn({ message, conversationId, isLast }: MessageUsageProps) {
+export default function Turn({ message, conversationId, isLast, children }: MessageUsageProps) {
   const localize = useLocalize();
+  const menu = Ariakit.useMenuContext();
   const { data: config } = useGetStartupConfig();
   const conversationKey = conversationId ?? message.conversationId ?? Constants.NEW_CONVO;
   const messageId = message.messageId;
@@ -78,7 +81,30 @@ export default function Turn({ message, conversationId, isLast }: MessageUsagePr
   ) {
     return null;
   }
+  if (children != null) return <>{children}</>;
   const label = localize('com_ui_context_turn_usage');
+  const icon = <Info className="size-4.75" aria-hidden="true" />;
+  const details = (
+    <TurnDetails
+      message={message}
+      conversationId={conversationKey}
+      showCost={config.interface?.contextCost === true}
+      currency={config.interface?.currency}
+    />
+  );
+
+  if (menu != null) {
+    return (
+      <Flyout
+        label={label}
+        icon={icon}
+        testId="message-usage-button"
+        className="w-max max-w-[min(18rem,92vw)] min-w-56"
+      >
+        <div className="p-2">{details}</div>
+      </Flyout>
+    );
+  }
 
   return (
     <UsagePopover
@@ -87,16 +113,9 @@ export default function Turn({ message, conversationId, isLast }: MessageUsagePr
       cardLabel={label}
       triggerVariant={isLast ? 'message-hover' : 'message-hover-reveal'}
       testId="message-usage-button"
-      trigger={() => <Info className="size-4.75" aria-hidden="true" />}
+      trigger={() => icon}
     >
-      <div className="w-72 max-w-full" data-usage-stage="details">
-        <TurnDetails
-          message={message}
-          conversationId={conversationKey}
-          showCost={config.interface?.contextCost === true}
-          currency={config.interface?.currency}
-        />
-      </div>
+      <div className="w-72 max-w-full">{details}</div>
     </UsagePopover>
   );
 }

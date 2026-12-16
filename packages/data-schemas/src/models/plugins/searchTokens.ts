@@ -58,7 +58,7 @@ export function applySearchTokens(schema: Schema, fields: readonly SearchTokenFi
     },
   );
 
-  schema.pre('insertMany', function (next, docs: unknown) {
+  schema.pre('insertMany', function (docs: unknown) {
     if (Array.isArray(docs)) {
       for (const doc of docs as Array<Record<string, unknown>>) {
         for (const field of fields) {
@@ -66,6 +66,5 @@ export function applySearchTokens(schema: Schema, fields: readonly SearchTokenFi
         }
       }
     }
-    next();
   });
 }

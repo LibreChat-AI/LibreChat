@@ -19,6 +19,33 @@ import { buildResponse, createResponseTracker } from '../handlers';
 import { createResponseAccountingCollector } from '../accounting';
 import { buildRunToolSet } from '~/agents/tools';
 
+describe('Responses storage intent validation', () => {
+  it.each(['false', 'true', null, 0, 1, {}, []].map((store) => [store]))(
+    'rejects malformed store=%p instead of coercing storage intent',
+    (store) => {
+      expect(validateResponseRequest({ model: 'agent', input: 'hello', store })).toEqual({
+        valid: false,
+        error: 'store must be a boolean',
+      });
+    },
+  );
+
+  it('preserves the background storage requirement', () => {
+    expect(
+      validateResponseRequest({ model: 'agent', input: 'hello', background: true, store: false }),
+    ).toEqual({ valid: false, error: 'background responses require store: true' });
+    expect(
+      validateResponseRequest({ model: 'agent', input: 'hello', background: true, store: true })
+        .valid,
+    ).toBe(true);
+  });
+
+  it.each([undefined, false, true])('preserves supported store=%p', (store) => {
+    const request = { model: 'agent', input: 'hello', ...(store === undefined ? {} : { store }) };
+    expect(validateResponseRequest(request)).toEqual({ valid: true, request });
+  });
+});
+
 describe('response usage aggregation', () => {
   const context: ResponseContext = {
     responseId: 'resp_test',
@@ -689,6 +716,7 @@ describe('convertInputToMessages', () => {
         content: [
           {
             type: 'tool_call',
+            responseItemId: 'fc_1',
             tool_call: {
               id: 'call_abc',
               name: 'get_weather',
@@ -727,8 +755,21 @@ describe('convertInputToMessages', () => {
     const result = convertInputToMessages(input);
     expect(result).toHaveLength(1);
     expect(result[0].content).toEqual([
-      { type: 'tool_call', tool_call: { id: 'call_a', name: 'first', args: '{}', output: 'a' } },
-      { type: 'tool_call', tool_call: { id: 'call_b', name: 'second', args: '{}', output: 'b' } },
+      {
+        type: 'tool_call',
+        responseItemId: 'fc_1',
+        tool_call: { id: 'call_a', name: 'first', args: '{}', output: 'a' },
+      },
+      {
+        type: 'tool_call',
+        responseItemId: 'fc_2',
+        tool_call: {
+          id: 'call_b',
+          name: 'second',
+          args: '{}',
+          output: 'b',
+        },
+      },
     ]);
   });
 
@@ -831,6 +872,42 @@ describe('tool call argument attribution', () => {
 
     expect(aggregator.toolCalls.get('toolu_lookup')?.arguments).toBe('{"database":"default"}');
     expect(aggregator.toolCalls.get('toolu_submit')?.arguments).toBe('{"sql":"SELECT 1"}');
+  });
+
+  it('records a call that only a delta opens and completes its arguments from the finished message', () => {
+    const aggregator = createResponseAggregator();
+    const handlers = createAggregatorEventHandlers(aggregator);
+
+    handlers.on_run_step.handle('on_run_step', {
+      id: 'step_1',
+      stepDetails: { type: 'tool_calls', tool_calls: [{ id: 'call_a', name: 'submit_sql' }] },
+    });
+    /* A later call of the batch has no run step of its own; its continuation lands on a step the
+       resolver has never seen. */
+    handlers.on_run_step_delta.handle('on_run_step_delta', {
+      id: 'step_2',
+      delta: {
+        type: 'tool_calls',
+        tool_calls: [{ id: 'call_b', name: 'submit_sql', index: 1, args: '{"sql": ' }],
+      },
+    });
+    handlers.on_run_step_delta.handle('on_run_step_delta', {
+      id: 'step_3',
+      delta: { type: 'tool_calls', tool_calls: [{ index: 1, args: '"SELECT 2"}' }] },
+    });
+    handlers.on_chat_model_end.handle('on_chat_model_end', {
+      output: {
+        tool_calls: [
+          { id: 'call_a', args: { sql: 'SELECT 1' } },
+          { id: 'call_b', args: { sql: 'SELECT 2' } },
+        ],
+      },
+    });
+
+    expect([...aggregator.toolCalls.values()]).toEqual([
+      { id: 'call_a', name: 'submit_sql', arguments: '{"sql":"SELECT 1"}' },
+      { id: 'call_b', name: 'submit_sql', arguments: '{"sql":"SELECT 2"}' },
+    ]);
   });
 
   it('separates two calls made in one step under provider content-block indexes', () => {
@@ -1074,6 +1151,7 @@ describe('content-array function_call_output', () => {
         content: [
           {
             type: 'tool_call',
+            responseItemId: call.id,
             tool_call: {
               id: call.call_id,
               name: call.name,
@@ -1123,9 +1201,11 @@ describe('content-array function_call_output', () => {
         expect.objectContaining({ source: 'file', field: 'name', text: 'report.pdf' }),
       ]),
     );
-    expect(fileFragments([{ type: 'message', role: 'user', content: parts } as InputItem])).toEqual(
-      toolOutput,
-    );
+    for (const type of ['message', undefined] as const) {
+      expect(fileFragments([{ type, role: 'user', content: parts } as InputItem])).toEqual(
+        toolOutput,
+      );
+    }
     expect(
       extractResponseInputFileContent(
         inputFor([{ type: 'input_image', image_url: 'data:image/png;base64,AA==' }]),
@@ -1163,6 +1243,7 @@ describe('client tool continuation replay', () => {
         content: [
           {
             type: 'tool_call',
+            responseItemId: 'fc_1',
             tool_call: {
               id: CALL_ID,
               name: TOOL_NAME,
@@ -1360,6 +1441,42 @@ describe('reported tools and tool_choice', () => {
     ]);
   });
 
+  it('rejects a combined schema that exceeds the structural work limit at ingress', () => {
+    const tools = ['first', 'second'].map((name) => ({
+      type: 'function',
+      name,
+      parameters: { type: 'object', examples: Array(30_000).fill({}) },
+    }));
+    expect(
+      validateResponseRequest({ model: 'agent_test', input: 'hi', tools: tools.slice(0, 1) }),
+    ).toMatchObject({ valid: true });
+    const validation = validateResponseRequest({ model: 'agent_test', input: 'hi', tools });
+    expect(validation.valid).toBe(false);
+    expect(
+      validateResponseRequest(
+        { model: 'agent_test', input: 'hi', tools },
+        { toolSchemaLimits: { maxValues: 80_000 } },
+      ).valid,
+    ).toBe(true);
+    if (!validation.valid) {
+      expect(validation.error).toBe(
+        'function tool parameters exceed the allowed schema size or depth',
+      );
+    }
+  });
+
+  it('rejects deep schemas before downstream recursive processing', () => {
+    let schema: object = { type: 'string' };
+    for (let level = 0; level < 65; level++) schema = { anyOf: [schema] };
+    expect(
+      validateResponseRequest({
+        model: 'agent_test',
+        input: 'hi',
+        tools: [{ type: 'function', name: 'lookup', parameters: schema }],
+      }),
+    ).toMatchObject({ valid: false });
+  });
+
   it('rejects a malformed tools entry at ingress', () => {
     expect(
       validateResponseRequest({ model: 'agent_test', input: 'hi', tools: ['submit_sql'] }),
@@ -1411,5 +1528,115 @@ describe('nullable numeric request controls', () => {
     expect(validateResponseRequest(request)).toEqual({ valid: true, request });
     expect(request).not.toHaveProperty('temperature');
     expect(request).not.toHaveProperty('max_output_tokens');
+  });
+});
+
+describe('Responses event handlers MCP identity capture', () => {
+  const agentToolContexts = new Map([
+    [
+      'primary',
+      {
+        toolRegistry: {
+          get: (name: string) =>
+            name === 'gitlab-get_mcp_server_version_mcp_bar'
+              ? { mcpRawServerName: 'bar' }
+              : undefined,
+        },
+      },
+    ],
+    [
+      'handoff',
+      {
+        mcpAvailableTools: {
+          'Connector: Company': {
+            query_mcp_Connector__Company: { function: {} },
+          },
+        },
+      },
+    ],
+  ]);
+
+  it('records live per-agent MCP identities on tracker without stamping client tools', () => {
+    const res = { write: jest.fn(), end: jest.fn() } as unknown as ServerResponse;
+    const tracker = createResponseTracker();
+    const context = createResponseContext({ model: 'agent-1', input: 'hi' });
+    const { handlers } = createResponsesEventHandlers({
+      res,
+      context,
+      tracker,
+      clientToolNames: new Set(['client_mcp_bar']),
+      agentToolContexts,
+      defaultAgentId: 'primary',
+    });
+
+    handlers.on_run_step.handle(
+      'on_run_step',
+      {
+        id: 'step_1',
+        stepDetails: {
+          type: 'tool_calls',
+          tool_calls: [
+            { id: 'call_1', name: 'gitlab-get_mcp_server_version_mcp_bar' },
+            { id: 'call_client', name: 'client_mcp_bar' },
+          ],
+        },
+      },
+      undefined,
+    );
+    handlers.on_run_step.handle(
+      'on_run_step',
+      {
+        id: 'step_2',
+        stepDetails: {
+          type: 'tool_calls',
+          tool_calls: [{ id: 'call_2', name: 'query_mcp_Connector__Company' }],
+        },
+      },
+      { agent_id: 'handoff' },
+    );
+
+    expect(tracker.mcpServerNames.get('call_1')).toBe('bar');
+    expect(tracker.mcpServerNames.get('call_2')).toBe('Connector__Company');
+    expect(tracker.mcpServerNames.has('call_client')).toBe(false);
+    expect(tracker.items[0]).not.toHaveProperty('mcpServerName');
+  });
+
+  it('records live per-agent MCP identities on aggregator without stamping client tools', () => {
+    const aggregator = createResponseAggregator();
+    const handlers = createAggregatorEventHandlers(aggregator, {
+      agentToolContexts,
+      defaultAgentId: 'primary',
+      clientToolNames: new Set(['client_mcp_bar']),
+    });
+
+    handlers.on_run_step.handle(
+      'on_run_step',
+      {
+        id: 'step_1',
+        stepDetails: {
+          type: 'tool_calls',
+          tool_calls: [
+            { id: 'call_1', name: 'gitlab-get_mcp_server_version_mcp_bar', args: '{}' },
+            { id: 'call_client', name: 'client_mcp_bar', args: '{}' },
+          ],
+        },
+      },
+      { agent_id: 'primary' },
+    );
+    handlers.on_run_step.handle(
+      'on_run_step',
+      {
+        id: 'step_2',
+        stepDetails: {
+          type: 'tool_calls',
+          tool_calls: [{ id: 'call_2', name: 'query_mcp_Connector__Company', args: '{}' }],
+        },
+      },
+      { agent_id: 'handoff' },
+    );
+
+    expect(aggregator.mcpServerNames.get('call_1')).toBe('bar');
+    expect(aggregator.mcpServerNames.get('call_2')).toBe('Connector__Company');
+    expect(aggregator.mcpServerNames.has('call_client')).toBe(false);
   });
 });

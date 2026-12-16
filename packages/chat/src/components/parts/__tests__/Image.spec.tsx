@@ -15,9 +15,22 @@ jest.mock('@librechat/client', () => ({
       .flat(Infinity)
       .filter((c): c is string => typeof c === 'string' && c.length > 0)
       .join(' '),
+  Button: ({
+    children,
+    ...props
+  }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: string; size?: string }) => (
+    <button {...props}>{children}</button>
+  ),
   Skeleton: ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
     <div data-testid="skeleton" className={className} {...props} />
   ),
+  useLocalize: () => (key: string) => {
+    const labels: Record<string, string> = {
+      com_ui_image_unavailable: 'Image unavailable',
+      com_ui_download: 'Download',
+    };
+    return labels[key] ?? key;
+  },
 }));
 
 jest.mock('../DialogImage', () => ({
@@ -97,17 +110,82 @@ describe('Image', () => {
       expect(skeleton.className).toContain('inset-0');
     });
 
-    it('marks URL as painted on load and skips skeleton on rerender', () => {
-      const { rerender } = render(<Image {...defaultProps} width={512} height={512} />);
+    it('marks URL as painted on load, removes skeleton immediately, and caches natural dimensions for remount', () => {
+      const { unmount } = render(<Image {...defaultProps} width={512} height={512} />);
       const img = screen.getByRole('img');
 
       expect(screen.getByTestId('skeleton')).toBeInTheDocument();
 
+      Object.defineProperty(img, 'naturalWidth', { value: 800, configurable: true });
+      Object.defineProperty(img, 'naturalHeight', { value: 400, configurable: true });
       fireEvent.load(img);
 
-      // Rerender same component — skeleton should not show (URL painted)
-      rerender(<Image {...defaultProps} width={512} height={512} />);
       expect(screen.queryByTestId('skeleton')).not.toBeInTheDocument();
+      unmount();
+
+      // Remount without explicit dims — cached natural dimensions reserve aspect ratio and skip skeleton
+      render(<Image {...defaultProps} />);
+      const remountBtn = screen.getByRole('button');
+      expect(remountBtn).toHaveClass('chat-image-sized');
+      expect(remountBtn.style.getPropertyValue('--chat-image-ratio')).toBe('0.5');
+      expect(screen.queryByTestId('skeleton')).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ['negative width', -200, 400],
+      ['negative height', 400, -200],
+      ['zero width', 0, 400],
+      ['zero height', 400, 0],
+      ['NaN', Number.NaN, 400],
+      ['Infinity', Number.POSITIVE_INFINITY, 400],
+    ])('rejects corrupted metadata (%s) instead of reserving a broken box', (_label, w, h) => {
+      render(<Image {...defaultProps} width={w} height={h} />);
+      const button = screen.getByRole('button');
+      expect(button).not.toHaveClass('chat-image-sized');
+      expect(button.style.getPropertyValue('--chat-image-ratio')).toBe('');
+      expect(screen.queryByTestId('skeleton')).not.toBeInTheDocument();
+    });
+  });
+
+  describe('load failure fallback', () => {
+    it('replaces broken image and skeleton with a semantic fallback preserving alt text and download button', () => {
+      const { rerender } = render(
+        <Image
+          imagePath="/images/missing.png"
+          altText="Quarterly diagram"
+          width={800}
+          height={600}
+        />,
+      );
+      expect(screen.getByTestId('skeleton')).toBeInTheDocument();
+
+      fireEvent.error(screen.getByRole('img', { name: 'Quarterly diagram' }));
+
+      expect(screen.queryByTestId('skeleton')).not.toBeInTheDocument();
+      const fallback = screen.getByTestId('image-error-fallback');
+      expect(fallback).toHaveTextContent('Quarterly diagram');
+      expect(fallback).toHaveTextContent('Image unavailable');
+      expect(
+        screen.getByRole('img', { name: 'Quarterly diagram — Image unavailable' }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('button', { name: 'Download Quarterly diagram' }),
+      ).toBeInTheDocument();
+
+      // Changing imagePath clears the error state for the new image
+      rerender(
+        <Image
+          imagePath="/images/recovered.png"
+          altText="Quarterly diagram"
+          width={800}
+          height={600}
+        />,
+      );
+      expect(screen.queryByTestId('image-error-fallback')).not.toBeInTheDocument();
+      expect(screen.getByRole('img', { name: 'Quarterly diagram' })).toHaveAttribute(
+        'src',
+        '/images/recovered.png',
+      );
     });
   });
 

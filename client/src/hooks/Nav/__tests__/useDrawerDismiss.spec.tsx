@@ -5,7 +5,7 @@ import {
   SIDEBAR_TRANSITION,
   TRANSITION_MS,
 } from '~/components/UnifiedSidebar/constants';
-import { markDrawerAnimationStart, notifyDrawerSlide } from '../useDrawerSwipe';
+import { markDrawerAnimationStart, notifyDrawerCatch, notifyDrawerSlide } from '../useDrawerSwipe';
 import { OPEN_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerDismiss from '../useDrawerDismiss';
 
@@ -474,6 +474,24 @@ describe('useDrawerDismiss', () => {
       expect(document.activeElement).not.toBe(opener);
     });
 
+    it('forgets the focus a close owed when the drawer is caught and reopened', () => {
+      const opener = addOpener();
+      const { result, rerender } = setup({ expanded: true, isSmallScreen: true });
+      rerender({ expanded: false, isSmallScreen: true, prefersReducedMotion: false });
+
+      act(() => {
+        notifyDrawerCatch();
+        notifyDrawerSlide(true);
+      });
+      rerender({ expanded: true, isSmallScreen: true, prefersReducedMotion: false });
+      act(() => {
+        jest.advanceTimersByTime(TRANSITION_MS);
+      });
+
+      expect(result.current.isSliding).toBe(false);
+      expect(document.activeElement).not.toBe(opener);
+    });
+
     it('does not arm under reduced motion, where the slide snaps', () => {
       const { result } = setup({
         expanded: false,
@@ -485,6 +503,33 @@ describe('useDrawerDismiss', () => {
         notifyDrawerSlide(false);
       });
 
+      expect(result.current.isSliding).toBe(false);
+    });
+
+    it('holds the guard across TRANSITION_MS while a caught slide is being dragged, then releases on settle', () => {
+      const { result, rerender } = setup({ expanded: true, isSmallScreen: true });
+      rerender({ expanded: false, isSmallScreen: true, prefersReducedMotion: false });
+      expect(result.current.isSliding).toBe(true);
+
+      act(() => {
+        jest.advanceTimersByTime(100);
+        notifyDrawerCatch();
+      });
+
+      // Past the original TRANSITION_MS deadline, the drawer and scrim stay mounted for the drag
+      act(() => {
+        jest.advanceTimersByTime(TRANSITION_MS * 2);
+      });
+      expect(result.current.isSliding).toBe(true);
+
+      // Releasing to close re-arms the settle timer and finishes cleanly
+      act(() => {
+        notifyDrawerSlide(false);
+      });
+      expect(result.current.isSliding).toBe(true);
+      act(() => {
+        jest.advanceTimersByTime(TRANSITION_MS);
+      });
       expect(result.current.isSliding).toBe(false);
     });
   });

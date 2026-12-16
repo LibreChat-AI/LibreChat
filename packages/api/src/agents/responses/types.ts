@@ -8,8 +8,8 @@
  * @see https://openresponses.org/specification
  */
 
+import type { ResponseAccounting, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { StoredResponseRecord } from '@librechat/data-schemas';
-import type { ResponseAccounting } from 'librechat-data-provider';
 
 export type ResponseResumeAdmissionResult =
   | {
@@ -175,28 +175,28 @@ export type ReasoningContent = ReasoningTextContent;
 
 /** System message input item */
 export interface SystemMessageItemParam {
-  type: 'message';
+  type?: 'message';
   role: 'system';
   content: string | InputContent[];
 }
 
 /** Developer message input item */
 export interface DeveloperMessageItemParam {
-  type: 'message';
+  type?: 'message';
   role: 'developer';
   content: string | InputContent[];
 }
 
 /** User message input item */
 export interface UserMessageItemParam {
-  type: 'message';
+  type?: 'message';
   role: 'user';
   content: string | InputContent[];
 }
 
 /** Assistant message input item */
 export interface AssistantMessageItemParam {
-  type: 'message';
+  type?: 'message';
   role: 'assistant';
   content: string | ModelContent[];
 }
@@ -204,7 +204,7 @@ export interface AssistantMessageItemParam {
 /** Function call input item (for providing context) */
 export interface FunctionCallItemParam {
   type: 'function_call';
-  id: string;
+  id?: string;
   call_id: string;
   name: string;
   arguments: string;
@@ -466,7 +466,13 @@ export interface IncompleteDetails {
 
 /** Error object */
 export interface ResponseError {
-  type: 'server_error' | 'invalid_request' | 'not_found' | 'model_error' | 'too_many_requests';
+  type:
+    | 'server_error'
+    | 'invalid_request'
+    | 'not_found'
+    | 'model_error'
+    | 'too_many_requests'
+    | 'insufficient_quota';
   code?: string;
   message: string;
   param?: string;
@@ -494,6 +500,11 @@ export interface Response {
   };
   /** LibreChat extension; never inferred from the Agent ID in `model`. */
   accounting?: ResponseAccounting;
+  /**
+   * LibreChat extension: MCP servers the agent selected that did not load. On a response the
+   * run went without them (each `skipped`); on a failed one, why it was refused.
+   */
+  mcp?: ScheduleMCPOutcome[];
   /** Response ID */
   id: string;
 
@@ -831,6 +842,8 @@ export interface ResponseContext {
    * echoed back on the response. Absent until the run resolves them.
    */
   tools?: FunctionTool[];
+  /** MCP servers the run went without, or was refused for, once its tools have loaded. */
+  mcp?: ScheduleMCPOutcome[];
 }
 
 /** Validation result for requests */

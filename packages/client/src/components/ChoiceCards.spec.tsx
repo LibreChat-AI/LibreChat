@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { readFileSync } from 'node:fs';
 import userEvent from '@testing-library/user-event';
 import { render, screen } from '@testing-library/react';
 import { ChoiceCards } from './ChoiceCards';
@@ -78,5 +80,15 @@ describe('ChoiceCards', () => {
 
     await user.click(screen.getByText('Beta'));
     expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it('starts the pick badge animation from 0.95 with ease-out and disables it under reduced motion', () => {
+    const css = readFileSync(join(__dirname, 'ChoiceCards.css'), 'utf8');
+    expect(css).toContain('animation: choice-in 180ms cubic-bezier(0.23, 1, 0.32, 1) both;');
+    expect(css).toContain('transform: scale(0.95);');
+    expect(css).not.toContain('scale(0.8)');
+    expect(css).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)[\s\S]*\.choice-badge[\s\S]*animation: none;/,
+    );
   });
 });

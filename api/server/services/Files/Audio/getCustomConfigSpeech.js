@@ -1,3 +1,4 @@
+const { getPublicTTSSettings } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
 const { getAppConfig } = require('~/server/services/Config');
 
@@ -45,10 +46,9 @@ async function getCustomConfigSpeech(req, res) {
     }
 
     const sttExternal = !!appConfig.speech?.stt;
-    const ttsExternal = !!appConfig.speech?.tts;
     let settings = {
       sttExternal,
-      ttsExternal,
+      ...getPublicTTSSettings(appConfig.speech?.tts),
     };
 
     if (!appConfig.speech?.speechTab) {

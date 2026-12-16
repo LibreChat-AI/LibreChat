@@ -5,8 +5,11 @@ export default {
   coveragePathIgnorePatterns: ['/node_modules/', '/dist/'],
   testPathIgnorePatterns: ['/node_modules/', '/dist/', '/misc/'],
   transformIgnorePatterns: [
-    '/node_modules/(?!mdast-util-|micromark|decode-named-character-reference|devlop|longest-streak|unist-util-|zwitch|character-(?:entities|reference)|parse-entities|stringify-entities|is-(?:alphanumerical|alphabetical|decimal|hexadecimal)|ccount|markdown-table|escape-string-regexp)',
+    '/node_modules/(?!mongodb/|mdast-util-|micromark|decode-named-character-reference|devlop|longest-streak|unist-util-|zwitch|character-(?:entities|reference)|parse-entities|stringify-entities|is-(?:alphanumerical|alphabetical|decimal|hexadecimal)|ccount|markdown-table|escape-string-regexp)',
   ],
+  transform: {
+    '\\.[cm]?[jt]sx?$': ['babel-jest', { plugins: ['@babel/plugin-transform-dynamic-import'] }],
+  },
   coverageReporters: ['text', 'cobertura'],
   testResultsProcessor: 'jest-junit',
   moduleNameMapper: {
@@ -24,7 +27,11 @@ export default {
   // Download the in-memory MongoDB binary once, before workers fork: on a cold
   // cache the parallel downloads race their final rename and fail whole suites.
   globalSetup: '<rootDir>/jest.globalSetup.mjs',
-  setupFiles: ['<rootDir>/../../config/jest.setup.logging.cjs'],
+  testEnvironment: '<rootDir>/../../config/jest.environment.cjs',
+  setupFiles: [
+    '<rootDir>/../../config/jest.setup.logging.cjs',
+    '<rootDir>/../../config/jest.setup.mongo.cjs',
+  ],
   maxWorkers,
   workerIdleMemoryLimit,
   restoreMocks: true,
