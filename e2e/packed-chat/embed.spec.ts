@@ -302,6 +302,32 @@ test("an agent in the picker carries the host's line about it", async ({ page })
   await expect(page.getByTestId('chat-agent-picker')).toHaveText(/^Sales analyst$/);
 });
 
+test("the host's hint is shown whole in a narrow panel and leaves the field's name alone", async ({
+  page,
+}) => {
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  await expect(field).toHaveAttribute('placeholder', 'Ask anything, use @ for context');
+
+  /** The empty field beside the same field with one letter in it, which takes one line. */
+  const shown = async (width: number) => {
+    await page
+      .getByRole('complementary', { name: 'Docked chat' })
+      .evaluate((panel, size) => (panel.style.width = `${size}px`), width);
+    await field.fill('a');
+    const line = await field.evaluate((box) => box.clientHeight);
+    await field.fill('');
+    return field.evaluate(
+      (box, height) => ({
+        wraps: box.clientHeight > height,
+        cut: box.scrollHeight > box.clientHeight || box.scrollWidth > box.clientWidth,
+      }),
+      line,
+    );
+  };
+  expect(await shown(350)).toEqual({ wraps: false, cut: false });
+  expect(await shown(250)).toEqual({ wraps: true, cut: false });
+});
+
 test("an @ in the message offers the host's own records and writes the one picked", async ({
   page,
 }) => {

@@ -773,7 +773,7 @@ elements between them, render the parts yourself. This is `ChatPanel`, written o
 
 | Part                | What it owns                                                                                                                        | Its props                                                                                                               |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `ChatPanelRoot`     | The connection, the open chat, theme and translations. One around every other part                                                  | `ChatPanel`'s, without `enterToSend`, `messageActions`, `showScrollButton`                                              |
+| `ChatPanelRoot`     | The connection, the open chat, theme and translations. One around every other part                                                  | `ChatPanel`'s, without `enterToSend`, `mentions`, `placeholder`, `messageActions`, `showScrollButton`                   |
 | `ChatPanelHistory`  | The reader's chats, loading, failure and retry                                                                                      | `children`: rows after the last chat                                                                                    |
 | `ChatPanelMain`     | The box that takes the height the history leaves, as the page's `main`                                                              | `children`                                                                                                              |
 | `ChatPanelHeader`   | The band above the messages                                                                                                         | `children`                                                                                                              |
@@ -785,7 +785,7 @@ elements between them, render the parts yourself. This is `ChatPanel`, written o
 | `ChatPanelMessages` | The messages, their toolbars and the scrolling                                                                                      | `actions` and `scrollButton`, as `messageActions` and `showScrollButton`; `children`: the next two parts                |
 | `ChatPanelAction`   | A button of your own in each message's toolbar, after LibreChat's. Not in `ChatPanel`                                               | `label`, `icon`, `when`, `onSelect`                                                                                     |
 | `ChatPanelFork`     | Branching the chat into a new one, in the menu of each message's toolbar. Not in `ChatPanel`                                        | None                                                                                                                    |
-| `ChatPanelComposer` | The text field, send and stop                                                                                                       | `enterToSend`, `mentions`                                                                                               |
+| `ChatPanelComposer` | The text field, send and stop                                                                                                       | `enterToSend`, `mentions`, `placeholder`                                                                                |
 
 - A part works anywhere below the root, inside your own elements too. `ChatPanelLanding`,
   `ChatPanelMessages` and `ChatPanelComposer` go in `ChatPanelThread`, and `ChatPanelAction` and
@@ -833,6 +833,19 @@ toolbars:
   </ChatPanelMain>
 </ChatPanelRoot>
 ```
+
+### A hint in the message field
+
+`placeholder`, on `ChatPanel` and `ChatPanelComposer`, is shown while the message field is empty.
+Without it the field is blank.
+
+```tsx
+<ChatPanel {...connection} placeholder="Ask anything, use @ for context" />
+```
+
+It is plain text, and you translate it yourself. A text longer than the field is wide wraps, and the
+field returns to one line once the reader types, so keep it short for a narrow panel. Screen readers
+still name the field as the message input, in the panel's language.
 
 ### Offering your own records with `@`
 

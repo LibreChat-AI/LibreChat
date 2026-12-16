@@ -33,6 +33,30 @@ describe('ChatComposer', () => {
   });
 });
 
+describe('the placeholder', () => {
+  it('is absent unless given', () => {
+    render(<ChatComposer ready onSend={jest.fn()} />);
+    expect(screen.getByRole('textbox')).not.toHaveAttribute('placeholder');
+  });
+
+  it('follows the prop and leaves the draft and the accessible name alone', () => {
+    const view = (placeholder?: string) => (
+      <ChatComposer ready onSend={jest.fn()} placeholder={placeholder} />
+    );
+    const { rerender } = render(view('Ask anything, use @ for context'));
+    const field = screen.getByRole('textbox', { name: 'Message input' });
+    expect(field).toHaveAttribute('placeholder', 'Ask anything, use @ for context');
+    expect(field).toHaveValue('');
+    expect(screen.getByTestId('composer-send-button')).toBeDisabled();
+
+    fireEvent.change(field, { target: { value: 'Which regions grew?' } });
+    rerender(view('Ask about sales'));
+    expect(screen.getByRole('textbox', { name: 'Message input' })).toBe(field);
+    expect(field).toHaveAttribute('placeholder', 'Ask about sales');
+    expect(field).toHaveValue('Which regions grew?');
+  });
+});
+
 describe('ChatComposer while its own turn runs', () => {
   it('empties the field and shows Stop until the turn ends', async () => {
     let finish: (accepted: boolean) => void = () => undefined;

@@ -18,6 +18,8 @@ export type ChatComposerProps = {
   enterToSend?: boolean;
   /** What an `@` typed in the message offers. Without sources it is ordinary text. */
   mentions?: readonly ChatMentionSource[];
+  /** Shown while the field is empty. The field keeps its own accessible name. */
+  placeholder?: string;
   /** Return true when the turn is accepted. A rejected turn keeps its draft. */
   onSend: (text: string) => Promise<boolean>;
   /** Stops the running turn; with nothing typed, the send control becomes Stop. */
@@ -34,6 +36,7 @@ export function ChatComposer({
   ready,
   enterToSend = true,
   mentions,
+  placeholder,
   onSend,
   onStop,
   draft: held,
@@ -159,6 +162,7 @@ export function ChatComposer({
           return 'none';
         }}
         ariaLabel={localize('com_ui_message_input')}
+        placeholder={placeholder}
         submitLabel={localize('com_nav_send_message')}
         {...stopProps}
       />
