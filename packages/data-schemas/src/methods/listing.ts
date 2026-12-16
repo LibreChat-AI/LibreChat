@@ -867,11 +867,13 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     const ListingVersion = mongoose.models.ListingVersion as Model<IListingVersionDocument>;
     const Listing = mongoose.models.Listing as Model<IListingDocument>;
     /** Every listing that carried the content, however many versions share it: one removed is enough. */
-    const listings = await ListingVersion.distinct('listingId', { payloadHash });
+    const listings = await ListingVersion.distinct('listingId', { payloadHash }).read('primary');
     if (listings.length === 0) {
       return false;
     }
-    const removed = await Listing.exists({ _id: { $in: listings }, state: 'removed' });
+    const removed = await Listing.exists({ _id: { $in: listings }, state: 'removed' }).read(
+      'primary',
+    );
     return removed != null;
   }
 
