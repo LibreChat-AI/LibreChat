@@ -164,6 +164,14 @@ const EXPIRED = /timed? ?out|expired/i;
 const isDeclined = (flow: SignInFlow | null | undefined): boolean =>
   flow?.status === 'FAILED' && DECLINED.test(flow.error ?? '');
 
+/** How an attempt the user did not complete ended, as far as its record says so. */
+function readAnswer(flow: SignInFlow | null | undefined): 'declined' | 'timed_out' | undefined {
+  /** Still waiting: nobody came back to it. */
+  if (flow?.status === 'PENDING') return 'timed_out';
+  if (isDeclined(flow)) return 'declined';
+  return flow?.status === 'FAILED' && EXPIRED.test(flow.error ?? '') ? 'timed_out' : undefined;
+}
+
 /**
  * Why a sign-in did not complete, from the flow record every replica shares: the provider's
  * callback may have been received by another process, and only its record says what came back.
@@ -175,12 +183,11 @@ async function readFailure(
   failedBefore: number | undefined,
 ): Promise<'declined' | 'timed_out' | 'failed'> {
   const flow = await flows.getFlowState(flowId, OAUTH_FLOW);
-  /** Still waiting, or its record ran out: nobody came back to it. */
-  if (!flow || flow.status === 'PENDING') return 'timed_out';
+  /** Its record ran out: nobody came back to it. */
+  if (!flow) return 'timed_out';
   /** A failure kept from an earlier sign-in says nothing about this one. */
-  if (flow.status !== 'FAILED' || flow.createdAt === failedBefore) return 'failed';
-  if (isDeclined(flow)) return 'declined';
-  return EXPIRED.test(flow.error ?? '') ? 'timed_out' : 'failed';
+  if (flow.status === 'FAILED' && flow.createdAt === failedBefore) return 'failed';
+  return readAnswer(flow) ?? 'failed';
 }
 
 export interface MCPSignInConnection {
@@ -241,11 +248,29 @@ export function createMCPSignIns({
   const shared = (context && asked.get(context)) ?? new Map<string, Promise<MCPSignInOutcome>>();
   if (context) asked.set(context, shared);
 
+  const readFlow = (serverName: string) =>
+    flowManager.getFlowState(
+      MCPOAuthHandler.generateFlowId(userId, serverName, tenantId),
+      OAUTH_FLOW,
+    );
+  /** Read as the load ends: in a long turn the record can run out before the model calls. */
+  const answers = new Map<string, Promise<ReturnType<typeof readAnswer>>>();
+  for (const serverName of servers) {
+    if (!prompted.has(serverName)) continue;
+    answers.set(
+      serverName,
+      readFlow(serverName).then(readAnswer, () => undefined),
+    );
+  }
+
   const ask = async (serverName: string, call: MCPSignInCall): Promise<MCPSignInOutcome> => {
     const flowId = MCPOAuthHandler.generateFlowId(userId, serverName, tenantId);
-    const before = await flowManager.getFlowState(flowId, OAUTH_FLOW);
-    /** The user was asked when the turn started and said no. Asking again would nag. */
-    if (prompted.has(serverName) && isDeclined(before)) return 'declined';
+    const [answer, before] = await Promise.all([answers.get(serverName), readFlow(serverName)]);
+    /**
+     * The user was asked when the turn started and said no, or did not answer. Asking again would
+     * nag, and wait as long again. Once they have signed in after all, connecting asks nothing.
+     */
+    if (answer && before?.status !== 'COMPLETED') return answer;
     const failedBefore = before?.status === 'FAILED' ? before.createdAt : undefined;
     const guard = guardUnattendedOAuth(call.signal);
     const prompt = createMCPInitializationOAuthPrompts({ ...transport, userId, call }).forServer(

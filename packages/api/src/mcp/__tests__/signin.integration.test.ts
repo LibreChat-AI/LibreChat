@@ -198,6 +198,8 @@ const failsWith =
     if (flow) await MCPOAuthHandler.failFlowAndDeleteStateMapping(FLOW_ID, flow, flows, reason);
   };
 
+const ignores: Person = async () => undefined;
+
 const own: LCTool = {
   name: 'clock',
   description: 'Tells the time.',
@@ -228,6 +230,7 @@ describe('a sign-in the model asks for', () => {
     server = {},
     toolApproval,
     toolOptions,
+    turnStart,
     overrides,
   }: {
     script: (Call[] | string)[];
@@ -237,6 +240,8 @@ describe('a sign-in the model asks for', () => {
     server?: OAuthTestServerOptions;
     toolApproval?: TToolApprovalPolicy;
     toolOptions?: Parameters<typeof registerMCPSignInTools>[0]['toolOptions'];
+    /** What the person does with a prompt shown before the model runs, if there is one. */
+    turnStart?: Person;
     overrides?: Partial<CreateMCPSignInsParams>;
   }) {
     oauth = await createOAuthMCPServer(server);
@@ -244,6 +249,7 @@ describe('a sign-in the model asks for', () => {
     await model.start();
     const flows = new FlowStateManager<MCPOAuthTokens>(new Keyv(), {
       ttl: 60_000,
+      monitorTimeout: turnStart === ignores ? 1_000 : 60_000,
       ci: true,
       retainedFailureTypes: ['mcp_oauth'],
     });
@@ -286,12 +292,20 @@ describe('a sign-in the model asks for', () => {
       connections.push(connection);
       return { success: true };
     });
+    if (turnStart) {
+      const oauthStart = async (authURL: string) =>
+        void setTimeout(() => void turnStart(authURL, { flows, store }), 20);
+      const signal = new AbortController().signal;
+      await connect(SERVER, { signal, oauthStart, oauthEnd: async () => undefined }).catch(
+        () => undefined,
+      );
+    }
     const signIns = attended
       ? createMCPSignIns({
           servers: [SERVER],
           attended: true,
           oauthServers: new Set([SERVER]),
-          prompted: new Set(),
+          prompted: new Set(turnStart ? [SERVER] : []),
           context: {},
           userId: USER_ID,
           flowManager: flows,
@@ -454,6 +468,36 @@ describe('a sign-in the model asks for', () => {
     expect(f.prompts).toHaveLength(1);
     expect(f.connect).toHaveBeenCalledTimes(1);
     expect(model.lastTools).toEqual(['clock', SIGN_IN]);
+  });
+
+  it.each([
+    ['refused', failsWith('access_denied'), 'declined to sign in to'],
+    ['ignored', ignores, 'did not finish signing in to'],
+  ])('does not repeat a prompt the user %s when the turn started', async (_label, person, text) => {
+    const f = await setUp({
+      script: [[{ name: SIGN_IN }], [{ name: SIGN_IN }], 'Sorry.'],
+      turnStart: person,
+    });
+    expect(f.connect).toHaveBeenCalledTimes(1);
+    await f.start();
+
+    expect(model.results).toEqual([expect.stringContaining(text), expect.stringContaining(text)]);
+    expect(f.prompts).toEqual([]);
+    expect(f.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('connects without a prompt for a user who signed in when the turn started', async () => {
+    const f = await setUp({
+      script: [[{ name: SIGN_IN }], [{ name: ECHO, args: { message: 'hello' } }], 'Noted.'],
+      turnStart: signsIn,
+    });
+    await f.start();
+
+    expect(model.results).toEqual([
+      `Signed in to "${SERVER}". Its tools are now available: ${ECHO}.`,
+      expect.stringContaining('echo: hello'),
+    ]);
+    expect(f.prompts).toEqual([]);
   });
 
   it('asks once for two calls in one step', async () => {

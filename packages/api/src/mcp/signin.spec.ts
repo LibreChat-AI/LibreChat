@@ -92,6 +92,61 @@ describe('createMCPSignIns', () => {
     expect(f.connect).not.toHaveBeenCalled();
   });
 
+  it.each<[string, Flow]>([
+    ['ran out', { status: 'FAILED', createdAt: 1, error: 'mcp_oauth flow timed out' }],
+    ['is still open', { status: 'PENDING', createdAt: 1 }],
+  ])('does not ask again when the prompt of the turn start %s', async (_label, state) => {
+    const f = fixture({ prompted: new Set(['Notes']) });
+    f.flow.state = state;
+    const signIns = createMCPSignIns(f.params);
+    expect(await f.call(signIns)).toBe('timed_out');
+    /** A long turn outlives the record. */
+    f.flow.state = null;
+    expect(await f.call(signIns, undefined, 'later')).toBe('timed_out');
+    expect(f.connect).not.toHaveBeenCalled();
+    expect(f.sent).toEqual([]);
+  });
+
+  it('remembers an unanswered prompt whose record ran out before the first call', async () => {
+    const f = fixture({ prompted: new Set(['Notes']) });
+    f.flow.state = { status: 'PENDING', createdAt: 1 };
+    const signIns = createMCPSignIns(f.params);
+    f.flow.state = null;
+    expect(await f.call(signIns)).toBe('timed_out');
+    expect(f.connect).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Flow, Flow]>([
+    [
+      'signed in when the turn started, but got no tools',
+      { status: 'COMPLETED', createdAt: 1 },
+      { status: 'COMPLETED', createdAt: 1 },
+    ],
+    [
+      'signed in after the prompt of the turn start ran out',
+      { status: 'PENDING', createdAt: 1 },
+      { status: 'COMPLETED', createdAt: 1 },
+    ],
+    [
+      'met an error when the turn started',
+      { status: 'FAILED', createdAt: 1, error: 'server_error' },
+      { status: 'FAILED', createdAt: 1, error: 'server_error' },
+    ],
+  ])('connects for a user who %s', async (_label, atStart, atCall) => {
+    const f = fixture({ prompted: new Set(['Notes']) });
+    f.flow.state = atStart;
+    const signIns = createMCPSignIns(f.params);
+    f.flow.state = atCall;
+    expect(await f.call(signIns)).toBe('signed_in');
+    expect(f.connect).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks a user who left a prompt unanswered in an earlier turn', async () => {
+    const f = fixture();
+    f.flow.state = { status: 'FAILED', createdAt: 1, error: 'mcp_oauth flow timed out' };
+    expect(await f.call(createMCPSignIns(f.params))).toBe('signed_in');
+  });
+
   it('asks a user who declined in an earlier turn', async () => {
     const f = fixture();
     f.flow.state = { status: 'FAILED', createdAt: 1, error: 'access_denied' };
