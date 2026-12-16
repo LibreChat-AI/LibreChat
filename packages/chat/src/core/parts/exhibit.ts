@@ -76,9 +76,23 @@ export function artifactLine(
 const REFUSED = /^\{"saved":false,/;
 const REFUSED_CODE = /"error":\{"code":"(\w+)"/;
 
-/** The code of a refusal. The writers report one as an ordinary result, not as a failed call. */
+/** An answer that does not say whether the change was saved, such as after a lost connection. */
+const UNKNOWN = /^\{"error":\{/;
+/** Stands for every answer of that kind. */
+export const UNKNOWN_OUTCOME = 'unavailable';
+
+/**
+ * Why a writer did not report a saved version. The writers answer with an ordinary result then,
+ * not with a failed call.
+ */
 export function parseRefusal(output: string | null | undefined): string | undefined {
-  return output && REFUSED.test(output) ? (output.match(REFUSED_CODE)?.[1] ?? '') : undefined;
+  if (!output) {
+    return undefined;
+  }
+  if (UNKNOWN.test(output)) {
+    return UNKNOWN_OUTCOME;
+  }
+  return REFUSED.test(output) ? (output.match(REFUSED_CODE)?.[1] ?? '') : undefined;
 }
 
 /** What these calls published, each artifact once, at its newest version. */

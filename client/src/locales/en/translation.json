@@ -2336,6 +2336,7 @@
   "com_ui_exhibit_link_title": "Open this link?",
   "com_ui_exhibit_loading": "Loading artifact",
   "com_ui_exhibit_newest": "Show the newest version",
+  "com_ui_exhibit_outcome_unknown": "failed, but the change may have been saved",
   "com_ui_exhibit_outdated": "This is version {{0}}. The newest is version {{1}}.",
   "com_ui_exhibit_pruned": "This version is no longer kept",
   "com_ui_exhibit_pruned_info": "Only a limited number of older versions is kept for each artifact.",

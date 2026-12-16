@@ -138,6 +138,13 @@ it('names the artifact and shows its text while it arrives', () => {
   expect(links()).toEqual([]);
 });
 
+it('says so when it is not known whether the change was saved', () => {
+  const output = JSON.stringify({ error: { code: 'unavailable', message: 'Read it first.' } });
+  draw([call({ name: 'update_artifact', output })]);
+  expect(screen.getByText(/may have been saved/)).toBeInTheDocument();
+  expect(screen.queryByText(/not saved/)).not.toBeInTheDocument();
+});
+
 it.each([
   ['version_conflict', 'not saved, someone else changed it'],
   ['edits_failed', 'not saved, some edits did not match'],

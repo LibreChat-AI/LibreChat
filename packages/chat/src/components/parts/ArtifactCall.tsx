@@ -8,6 +8,7 @@ import {
   artifactLine,
   parseRefusal,
   parsePublished,
+  UNKNOWN_OUTCOME,
   parseFileChanges,
 } from '../../core/parts/exhibit';
 import DiffView, { buildEditPreviewDiff, diffPreviewText } from './DiffView';
@@ -30,7 +31,8 @@ type RefusalLabel =
   | 'com_ui_exhibit_refused_edits'
   | 'com_ui_exhibit_refused_syntax'
   | 'com_ui_exhibit_refused_conflict'
-  | 'com_ui_exhibit_refused_forbidden';
+  | 'com_ui_exhibit_refused_forbidden'
+  | 'com_ui_exhibit_outcome_unknown';
 
 const REFUSALS: ReadonlyMap<string, RefusalLabel> = new Map([
   ['not_found', 'com_ui_exhibit_refused_gone'],
@@ -39,6 +41,7 @@ const REFUSALS: ReadonlyMap<string, RefusalLabel> = new Map([
   ['syntax_error', 'com_ui_exhibit_refused_syntax'],
   ['version_conflict', 'com_ui_exhibit_refused_conflict'],
   ['forbidden', 'com_ui_exhibit_refused_forbidden'],
+  [UNKNOWN_OUTCOME, 'com_ui_exhibit_outcome_unknown'],
 ]);
 
 const PANE = 'max-h-[18.75rem] overflow-auto font-mono text-xs';
