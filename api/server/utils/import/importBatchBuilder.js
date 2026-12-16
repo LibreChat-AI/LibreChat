@@ -9,6 +9,7 @@ const {
   resolveImportTagCounts,
   getNativeCopyInspectionTokens,
   saveNativeCopyMessages,
+  stripCopiedConversationFields,
 } = require('@librechat/api');
 const {
   getTenantId,
@@ -153,7 +154,7 @@ class ImportBatchBuilder {
   finishConversation(title, createdAt, originalConvo = {}, defaultModel) {
     const fallbackModel =
       defaultModel ?? FALLBACK_MODEL_BY_ENDPOINT[this.endpoint] ?? openAISettings.model.default;
-    const convo = {
+    const convo = stripCopiedConversationFields({
       ...originalConvo,
       user: this.requestUserId,
       conversationId: this.conversationId,
@@ -167,16 +168,7 @@ class ImportBatchBuilder {
       ...(originalConvo.tags != null && {
         tags: resolveImportTagCounts(this.getRetentionFields(), originalConvo.tags),
       }),
-    };
-    convo._id && delete convo._id;
-    delete convo.subagentThread;
-    /* A fork or duplicate starts its own unread history; carrying the source
-       conversation's catch-up state over would light a dot on a never-read copy. */
-    delete convo.lastResponseAt;
-    delete convo.lastResponseMessageId;
-    delete convo.lastResponseIsManual;
-    delete convo.isMarkedUnread;
-    delete convo.lastSeenAt;
+    });
     this.conversations.push(convo);
 
     return { conversation: convo, messages: this.messages };

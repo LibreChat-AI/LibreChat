@@ -35,6 +35,7 @@ export type ListTrashedFilesOptions = Scope &
 
 interface FileTrashMethods {
   isTrashedFilePath(userId: string, paths: string[]): Promise<boolean>;
+  /** Takes local paths, and full URLs for images kept in remote storage. */
   isTrashedImagePath(userId: string, paths: string[]): Promise<boolean>;
   hasOtherImageReference(userId: string, path: string, fileId: string): Promise<boolean>;
   trashFile(target: Target, now: Date, purgeAfter: Date): Promise<boolean>;
@@ -58,8 +59,8 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     );
   }
 
-  // Query and fragment decorate a local image URL without identifying different bytes.
-  function physicalPaths(userId: string, paths: string[]) {
+  // Query and fragment decorate an image URL without identifying different bytes.
+  function physicalPaths(userId: string, paths: string[], remote = false) {
     const prefix = `/images/${userId}/`;
     const clean = [...new Set(paths.map((path) => path.split(/[?#]/, 1)[0]))];
     return clean
@@ -67,7 +68,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
         const index = path.lastIndexOf(prefix);
         const name = index < 0 ? '' : path.slice(index + prefix.length);
         return (
-          path.startsWith('/') &&
+          (remote ? /^https?:\/\//.test(path) : path.startsWith('/')) &&
           name !== '' &&
           name !== '.' &&
           name !== '..' &&
@@ -81,9 +82,14 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
     return (
       (await files().exists({
         user: userId,
-        source: { $in: ['local', null] },
-        filepath: { $in: physicalPaths(userId, paths) },
         trashedAt: { $ne: null },
+        $or: [
+          { source: { $in: ['local', null] }, filepath: { $in: physicalPaths(userId, paths) } },
+          {
+            source: { $nin: ['local', null] },
+            filepath: { $in: physicalPaths(userId, paths, true) },
+          },
+        ],
       })) != null
     );
   }

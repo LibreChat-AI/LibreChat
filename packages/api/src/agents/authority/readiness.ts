@@ -121,6 +121,8 @@ export function skipUnready(outcome: ScheduleMCPOutcome): ScheduleMCPOutcome {
 /** What one request's tool loads found: why servers failed, and the ones each agent went without. */
 interface Load {
   causes: Map<string, MCPFailure>;
+  /** The last error each server threw, to find the server whose error stopped a load. */
+  errors: Map<string, unknown>;
   outcomes: Map<string, ScheduleMCPOutcome>;
 }
 
@@ -130,7 +132,7 @@ const loads = new WeakMap<object, Load>();
 function loadOf(context: object): Load {
   let load = loads.get(context);
   if (load == null) {
-    load = { causes: new Map(), outcomes: new Map() };
+    load = { causes: new Map(), errors: new Map(), outcomes: new Map() };
     loads.set(context, load);
   }
   return load;
@@ -146,8 +148,9 @@ export function noteMCPLoadFailure(
   cause: MCPFailureCause,
 ): void {
   if (context == null) return;
-  const { causes } = loadOf(context);
+  const { causes, errors } = loadOf(context);
   if (!causes.has(server)) causes.set(server, mcpFailure(cause));
+  if ('error' in cause) errors.set(server, cause.error);
 }
 
 /** Notes a reconnect that gave no tools, by the reason it reports. */
@@ -199,6 +202,23 @@ export function endMCPLoad(
       ...failure,
     });
   }
+}
+
+/**
+ * Records the server whose error stopped an agent's tool load before `endMCPLoad` was reached.
+ * Agents share one context, so only the server that threw this error is the stopped agent's.
+ */
+export function stopMCPLoad(
+  context: object | null | undefined,
+  agentId: string | undefined,
+  error: unknown,
+): void {
+  const errors = context == null ? undefined : loads.get(context)?.errors;
+  if (errors == null) return;
+  const unloaded: MCPUnloaded[] = [];
+  for (const [server, thrown] of errors)
+    if (thrown === error) unloaded.push({ server, listed: false });
+  endMCPLoad(context, agentId, unloaded);
 }
 
 /** One agent's tool load, as the service loading it reports each server it goes without. */

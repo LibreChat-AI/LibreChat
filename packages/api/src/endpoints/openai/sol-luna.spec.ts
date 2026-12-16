@@ -30,7 +30,7 @@ const azure = {
 
 const models = [
   { model: 'gpt-6-sol', cost: 0.8915 },
-  { model: 'gpt-6.1-sol', cost: 0.8915 },
+  { model: 'gpt-6.1-sol', cost: 0.8715 },
   { model: 'gpt-6.1-terra', cost: 0.43575 },
   { model: 'gpt-6-luna', cost: 0.044575 },
 ];

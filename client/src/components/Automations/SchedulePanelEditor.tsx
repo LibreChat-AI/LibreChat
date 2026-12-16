@@ -324,7 +324,7 @@ function SchedulePanelBody({
   const registerGuard = useCallback((go: () => void, onCancel?: () => void) => {
     setPendingLeave({ go: () => go(), cancel: onCancel });
   }, []);
-  const guardId = useRegisterLeaveGuard(unsaved, registerGuard);
+  const guardId = useRegisterLeaveGuard(unsaved, registerGuard, { panel: true });
   const askBeforeLeaving = useAskBeforeLeaving();
   const askOtherLeaveGuards = useAskOtherLeaveGuards(guardId);
 

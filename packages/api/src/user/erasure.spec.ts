@@ -12,6 +12,7 @@ import {
   createMethods,
   tenantStorage,
   createSkillDeletionPersistenceAdapter,
+  createConnections,
   createSubscriptions,
   logger,
 } from '@librechat/data-schemas';
@@ -136,7 +137,26 @@ async function seedUser(userId: mongoose.Types.ObjectId) {
     oldRefreshTokenHash: `hash-${user}`,
     encryptedNewRefreshToken: 'encrypted',
   });
-  return { skillId, mcpServerId, legacyServerId };
+  const created = await methods.createArtifact(
+    {
+      author: userId,
+      title: 'Report',
+      kind: 'html',
+      files: [{ path: 'index.html', content: user }],
+    },
+    { fileSize: 1000, versionSize: 1000, files: 5, versions: 5, labelled: 5, uploads: 5 },
+  );
+  if (!created.ok) throw new Error(created.error.code);
+  const { _id: artifactId, artifactId: artifact } = created.value.artifact;
+  await methods.grantPermission(
+    PrincipalType.USER,
+    userId,
+    ResourceType.ARTIFACT,
+    artifactId,
+    OWNER_BITS,
+    userId,
+  );
+  return { skillId, mcpServerId, legacyServerId, artifact };
 }
 
 function createDeps() {
@@ -158,6 +178,7 @@ function createDeps() {
     openCheckpointDeletion: jest.fn(async () => checkpointDeletion),
     deleteSharedLinks: deleteAllSharedLinksWithCleanup,
     deleteSubscriptions: createSubscriptions(mongoose).purge,
+    withdrawTokenConnections: createConnections(mongoose).withdrawAdded,
     deleteStoredFiles: jest.fn(async (files: ErasureFile[]) => {
       order.push('deleteStoredFiles');
       return { deletedFileIds: files.map((file) => file.file_id), failedFileIds: [] };
@@ -199,7 +220,7 @@ describe('eraseUserData', () => {
     const userId = new mongoose.Types.ObjectId();
     const otherId = new mongoose.Types.ObjectId();
     const user = userId.toString();
-    const { skillId } = await seedUser(userId);
+    const { skillId, artifact } = await seedUser(userId);
     const other = await seedUser(otherId);
     for (const owner of [userId, otherId]) {
       await model('Balance').insertOne({ user: owner, tokenCredits: 1 });
@@ -238,6 +259,8 @@ describe('eraseUserData', () => {
     expect(await methods.getSkillById(skillId)).toBeNull();
     expect(await count('Skill', { _id: skillId, deletionNeedsJournal: true })).toBe(1);
     expect(await count('SkillFile', { skillId })).toBe(1);
+    expect(await methods.getArtifact(artifact)).toBeNull();
+    expect(await count('ArtifactVersion', { artifactId: artifact })).toBe(0);
     expect(await count('MCPServer', { author: userId })).toBe(0);
     expect(deps.invalidateMCPServerTools).toHaveBeenCalledWith(`acl-${user}`);
     expect(deps.invalidateMCPServerTools).toHaveBeenCalledWith(`legacy-${user}`);
@@ -255,6 +278,7 @@ describe('eraseUserData', () => {
     expect(await count('AgentEventSubscription', { user: userId })).toBe(0);
 
     expect(await count('Skill', { _id: other.skillId })).toBe(1);
+    expect(await methods.getArtifactSnapshot(other.artifact)).not.toBeNull();
     expect(await count('MCPServer', { author: otherId })).toBe(2);
     expect(await count('SharedLink', { user: otherId.toString() })).toBe(1);
     expect(await count('File', { user: otherId })).toBe(2);
@@ -291,6 +315,53 @@ describe('eraseUserData', () => {
     expect(getFiles).toHaveBeenNthCalledWith(2, { user }, undefined, { _id: 1 }, 1, {
       includeTrashed: true,
     });
+  });
+
+  it('withdraws event connections made with the account token, and no others', async () => {
+    const userId = new mongoose.Types.ObjectId();
+    const otherId = new mongoose.Types.ObjectId();
+    const connections = createConnections(mongoose);
+    const add = (createdBy: string) =>
+      connections.token({
+        account: { id: '42', name: 'octocat' },
+        token: 'github_pat_example_token',
+        secret: 'a-webhook-secret-of-some-length',
+        createdBy,
+      });
+    const { own, others } = await tenantStorage.run({ tenantId: 'tenant-1' }, async () => {
+      await connections.bind({
+        provider: 'github',
+        installation: '7',
+        account: { id: '1', name: 'acme' },
+        createdBy: userId.toString(),
+      });
+      return { own: await add(userId.toString()), others: await add(otherId.toString()) };
+    });
+    if (!own.resourceId) throw new Error('The connection has no access entries to share');
+    await methods.grantPermission(
+      PrincipalType.USER,
+      otherId,
+      ResourceType.EVENT_CONNECTION,
+      own.resourceId,
+      1,
+      userId,
+    );
+    const { plain } = createDeps();
+    const erase = () => eraseAccountData({ userId: userId.toString() }, plain);
+
+    /** A later step fails: the connection stays withdrawn and the retry leaves it as it is. */
+    jest.spyOn(plain, 'deleteSchedulesByUser').mockRejectedValueOnce(new Error('unavailable'));
+    await expect(erase()).rejects.toThrow('unavailable');
+    expect(await count('AgentEventConnection', { id: own.id, status: 'suspended' })).toBe(1);
+    await erase();
+
+    await expect(connections.held(own.id)).resolves.toMatchObject({
+      connection: { removing: true, status: 'suspended' },
+      revision: 1,
+    });
+    await expect(connections.pending(10)).resolves.toEqual([own.id]);
+    expect(await count('AgentEventConnection', { id: others.id, status: 'active' })).toBe(1);
+    expect(await count('AgentEventConnection', { installation: '7', status: 'active' })).toBe(1);
   });
 
   it('keeps the transaction ledger when the operator retains it', async () => {

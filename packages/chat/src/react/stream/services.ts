@@ -132,8 +132,11 @@ export type TemplateServices = {
 
 /** The app's file, memory and preview caches a streamed turn keeps in step. */
 export type FileServices = {
-  /** Records an attachment a tool produced (a file, a memory update, a preview). */
-  onAttachment: (attachment: TAttachment) => void;
+  /**
+   * Records an attachment a tool produced (a file, a memory update, a preview). `replayed` marks
+   * one that a resumed stream sends again: the reader may have changed what it made since.
+   */
+  onAttachment: (attachment: TAttachment, replayed?: boolean) => void;
 };
 
 /** The pane a set of event services writes for. */

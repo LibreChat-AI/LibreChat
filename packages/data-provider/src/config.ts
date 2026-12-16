@@ -216,6 +216,9 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   openapi: 'operator',
   conversationList: 'operator',
   skillDeletion: 'startup',
+  'exhibits.sweep': 'startup',
+  'exhibits.origin': 'startup',
+  'exhibits.uploadConcurrency': 'operator',
   passwordHashing: 'startup',
   includedTools: 'operator',
   filteredTools: 'operator',
@@ -228,6 +231,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'registration.oauthStateTtlMs': 'startup',
   'server.readiness.checks.redis': 'startup',
   'server.readiness.checks.oidc': 'startup',
+  'server.streams': 'startup',
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.sessionRunBudget': 'operator',
@@ -995,6 +999,9 @@ export enum AgentCapabilities {
   /** Agent Builder tools; off unless listed in `endpoints.agents.capabilities`. Read-only
    * unless `endpoints.agents.builder` lists write operations. */
   agent_builder = 'agent_builder',
+  /** Tools for the artifact library; off unless listed in `endpoints.agents.capabilities`. Also
+   * needs `exhibits.enabled` and `exhibits.origin.url`. */
+  artifact_tools = 'artifact_tools',
 }
 
 export const baseEndpointSchema = z.object({
@@ -4588,6 +4595,22 @@ export const interfaceSchema = z
         }),
       ])
       .optional(),
+    /**
+     * Seeds the ARTIFACTS role permissions at startup: who may use, create and share artifacts
+     * of the library. Artifacts written inside a chat message are not affected.
+     */
+    artifacts: z
+      .union([
+        z.boolean(),
+        z.object({
+          use: z.boolean().optional(),
+          create: z.boolean().optional(),
+          share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
+          public: z.boolean().optional(),
+        }),
+      ])
+      .optional(),
     sharedLinks: z
       .union([
         z.boolean(),
@@ -4784,7 +4807,7 @@ export const interfaceSchema = z
       public: false,
     },
     temporaryChat: true,
-    autoSubmitFromUrl: true,
+    autoSubmitFromUrl: false,
     colorModeFromUrl: false,
     runCode: true,
     webSearch: true,
@@ -4834,6 +4857,12 @@ export const interfaceSchema = z
       share: false,
       public: false,
       defaultActiveOnShare: false,
+    },
+    artifacts: {
+      use: true,
+      create: true,
+      share: false,
+      public: false,
     },
     sharedLinks: {
       create: true,
@@ -5001,6 +5030,8 @@ export type TMCPAppOperationLimits = {
   maxBytes: number;
   timeoutMs: number;
   maxActive: number;
+  /** One user's share of `maxActive`. Unset means half of it, rounded up. */
+  maxActivePerUser?: number;
 };
 
 export const DEFAULT_MCP_APP_OPERATION_LIMITS: TMCPAppOperationLimits = {
@@ -5098,6 +5129,8 @@ export type ArchiveFileKey = {
 };
 
 export type TStartupConfig = {
+  /** Derived from the signed-in user's effective interface policy. */
+  autoSubmitFromUrlOptIn?: boolean;
   archiveFileKeys?: ArchiveFileKey[];
   conversationTitleOwnershipVersion?: typeof CONVERSATION_TITLE_OWNERSHIP_VERSION;
   appTitle: string;
@@ -6049,8 +6082,17 @@ export const serverReadinessChecksSchema = z
   })
   .strict();
 
+export const streamRuntimeReconcileAttemptsSchema = z.number().int().min(1).max(32).default(8);
+
 const serverConfigSchema = z
   .object({
+    streams: z
+      .object({
+        /** Maximum confirmation reads when a generation changes during runtime recovery. */
+        maxRuntimeReconcileAttempts: streamRuntimeReconcileAttemptsSchema,
+      })
+      .strict()
+      .optional(),
     readiness: z
       .object({ checks: serverReadinessChecksSchema.default({ redis: true, oidc: false }) })
       .strict()
@@ -6148,6 +6190,68 @@ export const protectedSearchPoolSchema = z
   })
   .strict();
 
+/**
+ * Section for the standalone artifact library, separate from the `artifacts` agent
+ * capability that renders artifacts written inside a message. Readers go through this
+ * constant, so the key is spelled in one place.
+ */
+export const EXHIBITS_CONFIG_KEY = 'exhibits';
+
+export const exhibitsConfigSchema = z
+  .object({
+    /** While this is false, every artifact route answers 404. Can be set for a role or tenant. */
+    enabled: z.boolean().default(false),
+    /** Largest file in MB. A single request is also bound by the server's 3 MB body limit. */
+    fileSizeLimit: z.number().positive().max(100).default(2),
+    /** Largest total of one version's files in MB. */
+    versionSizeLimit: z.number().positive().max(1_000).default(20),
+    maxFiles: z.number().int().min(1).max(1_000).default(200),
+    /** Newest versions kept per artifact. Older ones stay only if they have a label. */
+    maxVersions: z.number().int().min(1).max(1_000).default(200),
+    maxLabelled: z.number().int().min(0).max(1_000).default(100),
+    /** Artifacts one user may create. Creates at the same moment can slightly exceed it. */
+    maxPerUser: z.number().int().min(0).default(1_000),
+    /** Large files of one publish that are uploaded to file storage at the same time. */
+    uploadConcurrency: z.number().int().min(1).max(100).default(5),
+    /**
+     * Where the content of artifacts is served. They are pages a model or another user wrote, so
+     * this must not be the address of LibreChat. Without it artifacts cannot be shown.
+     */
+    origin: z
+      .object({
+        /** `{artifact}` in place of the first label gives every artifact a host of its own. */
+        url: z.string().optional(),
+        /** Origins that may show artifacts in a frame. Default: `DOMAIN_CLIENT`. */
+        frameAncestors: z.array(z.string()).optional(),
+      })
+      .strict()
+      .optional(),
+    /** What one call of an agent's artifact tools may carry, in KB. Files on disk are not affected. */
+    tools: z
+      .object({
+        /** Text a model may write in one call. It is generated token by token, and held in memory. */
+        inlineLimit: z.number().int().min(1).max(2_048).default(128),
+        /** Text of one file that a read returns at a time. */
+        readLimit: z.number().int().min(1).max(1_024).default(64),
+      })
+      .strict()
+      .default({ inlineLimit: 128, readLimit: 64 }),
+    /** Background removal of content that deleted artifacts and pruned versions left behind. */
+    sweep: z
+      .object({
+        intervalMs: z.number().int().min(1_000).max(2_147_483_647).default(300_000),
+        /** Rows read at a time; a pass continues until nothing is due. */
+        batchSize: z.number().int().min(1).max(1_000).default(100),
+        /** Rows handled at the same time, which bounds parallel deletions in file storage. */
+        concurrency: z.number().int().min(1).max(100).default(5),
+      })
+      .strict()
+      .default({ intervalMs: 300_000, batchSize: 100, concurrency: 5 }),
+  })
+  .strict();
+
+export type TExhibitsConfig = z.infer<typeof exhibitsConfigSchema>;
+
 export const configSchema = z.object({
   sessionHandoff: z.boolean().default(false),
   protectedSearch: z
@@ -6235,6 +6339,7 @@ export const configSchema = z.object({
       batchSize: DEFAULT_SKILL_DELETION_BATCH_SIZE,
       recheckIntervalMs: 3_600_000,
     })),
+  [EXHIBITS_CONFIG_KEY]: exhibitsConfigSchema.default(() => exhibitsConfigSchema.parse({})),
   secureImageLinks: z.boolean().optional(),
   imageOutputType: z.nativeEnum(EImageOutputType).default(EImageOutputType.PNG),
   conversationList: conversationListConfigSchema.default(() =>
@@ -6325,6 +6430,7 @@ export const configSchema = z.object({
             .positive()
             .max(256)
             .default(DEFAULT_MCP_APP_OPERATION_LIMITS.maxActive),
+          maxActivePerUser: z.number().int().positive().max(256).optional(),
         })
         .prefault({}),
     })
@@ -6604,8 +6710,8 @@ export const alternateName = {
   [KnownEndpoints.helicone]: 'Helicone',
 };
 
-const responsesOnlyOpenAIModels = ['gpt-6-astra'];
-/** Tool calls with Sol, Luna and Terra require the Responses API. */
+/** Tool calls with Astra, Sol, Luna and Terra require the Responses API. */
+const responsesOnlyOpenAIModels = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra'];
 const responsesReasoningOpenAIModels = [
   'gpt-6.2-sol',
   'gpt-6.1-sol',
@@ -6689,6 +6795,7 @@ const sharedAnthropicModels = [
  * availability); Opus 4.1 has no global profile, so it uses `us.`.
  */
 export const bedrockModels = [
+  'global.anthropic.claude-fable-5-2',
   'global.anthropic.claude-fable-5-1',
   'global.anthropic.claude-fable-5',
   'global.anthropic.claude-opus-5-5',
@@ -6736,6 +6843,7 @@ export const defaultModels = {
   ],
   [EModelEndpoint.google]: [
     // Gemini 4 Models
+    'gemini-4-carbon',
     'gemini-4-neon',
     'gemini-4-hydrogen',
     'gemini-4-argon',

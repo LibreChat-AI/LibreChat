@@ -1,7 +1,9 @@
 import { tenantStorage } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import { authenticateFixedDispatch, createScheduleDispatch, fixedDispatchDigest } from './dispatch';
+import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { generateFixedScheduleToken } from '../crypto/jwt';
+import { retainedOutcome } from './types';
 
 const scope = { userId: 'owner', tenantId: 'tenant' };
 const owner = {
@@ -52,6 +54,7 @@ function setup(signed = true) {
   const getFixedScheduleJob = jest.fn();
   const claim = { assert: jest.fn(), attach: jest.fn(), release: jest.fn(async () => {}) };
   const claimConversation = jest.fn(async () => claim);
+  const updateMetadata = jest.fn();
   const dispatch = createScheduleDispatch(
     req,
     {
@@ -65,15 +68,60 @@ function setup(signed = true) {
       createJob: jest.fn(),
       getJob: jest.fn(),
       getJobStore: jest.fn(),
-      updateMetadata: jest.fn(),
+      updateMetadata,
       markProviderExecutionDrained: mark,
       claimConversation,
     },
     jest.fn(),
     record,
   );
-  return { dispatch, getFixedScheduleJob, mark, record, body, claim, claimConversation };
+  return {
+    dispatch,
+    getFixedScheduleJob,
+    mark,
+    record,
+    body,
+    claim,
+    claimConversation,
+    updateMetadata,
+  };
 }
+
+describe('a run whose process ends before it settles', () => {
+  const receipt = {
+    server: 'calendar',
+    detail: 'unattended_auth_required',
+    status: 'mcp_reauth_required',
+  };
+  const encoded = `mcp_reauth_required: ${JSON.stringify([receipt])}`;
+
+  it.each([
+    ['the error the run recorded', undefined, 'error', 'Provider failed'],
+    ['the reason a run was interrupted', undefined, 'interrupted', 'Schedule deleted'],
+    ['an authorization receipt over a plain message', encoded, 'error', encoded],
+  ] as const)('leaves %s for the reconciler', async (_name, held, status, error) => {
+    const store = new InMemoryJobStore();
+    const job = await store.createJob(owner.streamId, scope.userId, 'conversation');
+    try {
+      if (held)
+        await store.updateJob(owner.streamId, {
+          scheduleOutcome: 'error',
+          scheduleOutcomeError: held,
+        });
+      const { dispatch, updateMetadata } = setup();
+      updateMetadata.mockImplementation((streamId, metadata) =>
+        store.updateJob(streamId, metadata),
+      );
+      const message = status === 'interrupted' ? 'Schedule deleted' : 'Provider failed';
+      await dispatch.stage({ status, error: message }, owner.streamId, job.createdAt, jest.fn());
+
+      const retained = await store.getJob(owner.streamId);
+      expect(retainedOutcome(retained, 'success')).toEqual({ status, error });
+    } finally {
+      await store.destroy();
+    }
+  });
+});
 
 it.each(['background', 'initialization'] as const)(
   'drains pending writes and the exact provider before settling %s',

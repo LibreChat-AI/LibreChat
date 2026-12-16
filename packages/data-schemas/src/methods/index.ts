@@ -83,6 +83,7 @@ import { createKeyMethods, type KeyMethods } from './key';
 import { createFileStorageMethods } from './fileStorage';
 import { createFileMethods } from './file';
 export { createFileStorageMethods } from './fileStorage';
+export type { ServedArtifactFile } from './exhibit/serve';
 /* Memories */
 import { createMemoryMethods, type MemoryMethods } from './memory';
 /* Tool Favorites */
@@ -257,6 +258,7 @@ import {
 } from './triggerDelivery';
 import { createSkillSyncMethods, type SkillSyncMethods } from './skillSync';
 import { createSkillLifecycleMethods, type SkillLifecycleMethods } from './skillLifecycle';
+import { createExhibitMethods, type ExhibitMethods } from './exhibit';
 import type {
   SkillSyncStatusInput,
   SkillSyncCredentialSummary,
@@ -400,6 +402,7 @@ export type AllMethods = {
   SkillMethods &
   SkillSyncMethods &
   SkillLifecycleMethods &
+  ExhibitMethods &
   AgentTriggerDeliveryMethods &
   AgentQueuedTurnMethods &
   ScheduleMethods &
@@ -678,6 +681,7 @@ export function createMethods(
     ...skillMethods,
     ...createSkillSyncMethods(mongoose),
     ...createSkillLifecycleMethods(mongoose),
+    ...createExhibitMethods(mongoose, aclEntryMethods),
     ...agentTriggerDeliveryMethods,
     ...agentQueuedTurnMethods,
     ...createScheduleMethods(mongoose),
@@ -782,6 +786,7 @@ export type {
   UpsertSkillSyncCredentialInput,
   SkillSyncMethods,
   SkillLifecycleMethods,
+  ExhibitMethods,
   AgentTriggerDeliveryMethods,
   AgentQueuedTurnMethods,
   AgentTriggerProducerLeaseStatus,

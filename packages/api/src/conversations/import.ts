@@ -52,6 +52,39 @@ export function isConversationImportError(error: unknown): error is Conversation
   return error instanceof ConversationImportError;
 }
 
+/**
+ * Drops source-only conversation metadata that must not carry onto a fork, duplicate, or import:
+ * database identity (`_id`), subagent parent-child lineage (`subagentThread`), sidebar pin state
+ * (`pinned`), and unread/catch-up state (`lastResponseAt`, `lastResponseMessageId`,
+ * `lastResponseIsManual`, `isMarkedUnread`, `lastSeenAt`).
+ */
+export function stripCopiedConversationFields<T extends Record<string, unknown>>(
+  conversation: T,
+): Omit<
+  T,
+  | '_id'
+  | 'subagentThread'
+  | 'pinned'
+  | 'lastResponseAt'
+  | 'lastResponseMessageId'
+  | 'lastResponseIsManual'
+  | 'isMarkedUnread'
+  | 'lastSeenAt'
+> {
+  const {
+    _id: _droppedId,
+    subagentThread: _subagentThread,
+    pinned: _pinned,
+    lastResponseAt: _lastResponseAt,
+    lastResponseMessageId: _lastResponseMessageId,
+    lastResponseIsManual: _lastResponseIsManual,
+    isMarkedUnread: _isMarkedUnread,
+    lastSeenAt: _lastSeenAt,
+    ...kept
+  } = conversation;
+  return kept;
+}
+
 export function assertConversationImportWriteSize(batch: ConversationImportWriteBatch): void {
   const assertDocumentSize = (document: Document): void => {
     let size: number;

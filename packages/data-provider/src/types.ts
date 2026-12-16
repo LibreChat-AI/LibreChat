@@ -140,7 +140,10 @@ export type TEphemeralAgent = {
 };
 
 export type TPayload = Partial<TMessage> &
-  Partial<TEndpointOption> & {
+  Partial<Omit<TEndpointOption, 'endpoint' | 'endpointType'>> & {
+    /** A built-in endpoint, or the name a deployment gave a custom one. */
+    endpoint?: string | null;
+    endpointType?: string | null;
     isEdited?: boolean;
     isContinued: boolean;
     isRegenerate?: boolean;
@@ -443,6 +446,7 @@ export type TChatProjectFile = {
   filename?: string;
   type?: string;
   bytes?: number;
+  createdAt?: string;
   availability: 'ready' | 'unavailable';
 };
 

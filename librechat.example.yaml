@@ -16,14 +16,14 @@ cache: true
 #       redis: true
 #       oidc: true
 
-# Upgrade every replica before enabling regional role caching, then restart all
-# replicas together with the same setting. Mixed settings use different cache keys.
-# To disable it again, stop all replicas, clear the ROLES namespace in each backing
-# Redis store, then restart with roleCache.enabled set to false.
-# Enable change streams on the roles collection before starting watchers; cold role
-# reads and watchers use the primary database. Cached entries expire even if events
-# are missed. Set changeStreamsEnabled: false to retain TTL-only caching during a
-# source outage. These settings take effect on restart.
+# Role entries expire and use generation fencing by default. For a rolling
+# upgrade from a version with unfenced roles, first enable roleCache on every
+# old replica and restart them with changeStreamsEnabled: false. Otherwise
+# drain the old fleet before admitting requests on the new version. Do not
+# mix unfenced readers and writers with the upgraded fleet.
+# Before rolling back to an unfenced deployment, stop its API replicas and
+# clear only the ROLES cache namespace in each backing cache.
+# Enable change streams on the roles collection before starting the watcher.
 # roleCache:
 #   enabled: true
 #   changeStreamsEnabled: true
@@ -329,9 +329,11 @@ interface:
   # historyCacheRecent: 1
   # Your own logo wherever LibreChat shows its logo: sign-in and registration, OAuth and channel
   # link pages (default: the bundled logo). Each value is an http(s) URL or a path served by the
-  # app, such as /assets/logo.svg after mounting the file into client/dist/assets. The bundled
-  # logo returns if an image fails to load. Each field also reads an environment variable when
-  # the yaml leaves it unset: APP_LOGO_URL, APP_LOGO_DARK_URL and APP_ICON_URL.
+  # app, such as assets/logo.svg after mounting the file into client/dist/assets. A path without a
+  # leading slash starts where the app is served, also under a subdirectory such as /chat; a
+  # leading slash starts at the root of the host. The bundled logo returns if an image fails to
+  # load. Each field also reads an environment variable when the yaml leaves it unset:
+  # APP_LOGO_URL, APP_LOGO_DARK_URL and APP_ICON_URL.
   # logo:
   #   url: https://example.com/logo.svg
   #   # Shown instead of url in dark mode.
@@ -571,6 +573,15 @@ interface:
   # agentEvents:
   #   use: true
   #   create: true
+  # Artifact library: stored artifacts with their own versions and sharing. These settings do
+  # not affect artifacts written inside a chat message (the `artifacts` agent capability).
+  # Only an explicit setting changes a role that already exists.
+  # artifacts:
+  #   use: true
+  #   create: true
+  #   share: false
+  #   shareGroups: false
+  #   public: false
   # Remote Agents configuration
   # Controls user permissions for remote agents with external API support
   # remoteAgents:
@@ -1016,11 +1027,8 @@ actions:
 
 # Definition of custom endpoints
 endpoints:
-  # agents:
-    # Per-run token count reuse. Set either limit to 0 to disable it.
-    # tokenCountCache:
-    #   maxEntries: 512
-    #   maxCodeUnits: 4194304
+  # Per-run token count reuse. Set either limit to 0 to disable it.
+  # agents: { tokenCountCache: { maxEntries: 512, maxCodeUnits: 4194304 } }
   # (optional) How long the admin config catalog reuses a scope's model lists while its endpoint
   # config is unchanged, in milliseconds. Defaults to 120000 (two minutes), at most 3600000 (one
   # hour); 0 resolves them on every read (a fetched list may still come from the two-minute
@@ -1191,7 +1199,7 @@ endpoints:
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
   #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr"]
   #   # The following capabilities are opt-in and must be added explicitly:
-  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder"
+  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
   #   # (optional) Settings for the Agent Builder tools ("agent_builder" capability).
   #   builder:
@@ -1654,8 +1662,10 @@ endpoints:
   #     # Option 1: Simple array (legacy format - model name = deployment name)
   #     # Use this if you want the technical model IDs to show in the UI
   #     # models:
+  #     #   - "claude-fable-5-2"
   #     #   - "claude-fable-5-1"
   #     #   - "claude-fable-5"
+  #     #   - "claude-opus-5-5"
   #     #   - "claude-opus-5"
   #     #   - "claude-opus-4-8"
   #     #   - "claude-sonnet-4-6"
@@ -1668,10 +1678,14 @@ endpoints:
   #     # The deploymentName is the actual Vertex AI model ID used for API calls
   #     # You can use friendly names (avoid spaces for cleaner YAML) or technical IDs as keys
   #     models:
+  #       claude-fable-5.2:
+  #         deploymentName: claude-fable-5-2
   #       claude-fable-5.1:
   #         deploymentName: claude-fable-5-1
   #       claude-fable-5:
   #         deploymentName: claude-fable-5
+  #       claude-opus-5.5:
+  #         deploymentName: claude-opus-5-5
   #       claude-opus-5:
   #         deploymentName: claude-opus-5
   #       claude-opus-4.8:
@@ -2221,6 +2235,37 @@ endpoints:
 #     # language: en            # Result language code (default: 'all')
 #     # timeRange: month        # 'day', 'month', or 'year'
 #     # timeout: 10000          # HTTP request timeout in milliseconds (1-120000, default: 10000)
+
+# Artifact library: stored artifacts with their own versions, sharing and API (/api/artifacts).
+# Off by default. Artifacts written inside a chat message work without it and are not affected.
+# Who may use, create and share artifacts is set under `interface.artifacts`. Titles, file names
+# and text are checked against the `files` rules of `filters`.
+# exhibits:
+#   enabled: true            # (default: false) while false, every artifact route answers 404
+#   fileSizeLimit: 2         # Largest file in MB. A single request is also limited to 3 MB
+#   versionSizeLimit: 20     # Largest total of one version's files in MB
+#   maxFiles: 200            # Files in one version
+#   maxVersions: 200         # Newest versions kept per artifact. Labelled ones are kept on top
+#   maxLabelled: 100         # Labelled versions per artifact
+#   maxPerUser: 1000         # Artifacts one user may create
+#   # Agents get the artifact tools when "artifact_tools" is in `endpoints.agents.capabilities`,
+#   # `enabled` and `origin.url` are set here, the role may use artifacts, and "artifact_tools" is
+#   # in the agent's tools ("Artifact Library" in the agent panel). They replace the older
+#   # artifacts prompt of that agent. Not ready for users yet: artifacts are saved, but a chat
+#   # cannot open them so far.
+#   tools:                   # Limits of one call of an agent's artifact tools, in KB
+#     inlineLimit: 128       # Text the model may write in one call
+#     readLimit: 64          # Text of a file returned at a time
+#   # The settings below are read from this file only, not from admin overrides.
+#   uploadConcurrency: 5     # Large files of one publish sent to file storage at the same time
+#   origin:                  # Where artifacts are shown, never the address of LibreChat: a model or
+#                            # another user wrote these pages. Without it they cannot be shown
+#     url: https://artifacts.example.com # must reach this server; {artifact}.example.com gives each its own host
+#     frameAncestors: [https://chat.example.com] # default: DOMAIN_CLIENT
+#   sweep:                   # Removal of content that deleted artifacts and old versions leave behind
+#     intervalMs: 300000
+#     batchSize: 100
+#     concurrency: 5
 
 # Memory configuration for user memories
 # memory:

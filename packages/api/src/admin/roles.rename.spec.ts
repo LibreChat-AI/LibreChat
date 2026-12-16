@@ -562,30 +562,46 @@ describe('role rename moves what is keyed by the role name', () => {
     });
   });
 
-  it('rolls everything back with 409 when a profile for the new name appears mid-rename', async () => {
-    await seedRole('editor');
-    const before = await keyedBy('editor');
-    /** The profile lands after the pre-check, between the role update and the profile move. */
-    const handlers = createHandlers({
-      renameConfigPrincipal: async (principalType, from, to) => {
-        await methods.patchConfigFields(principalType, to, PrincipalModel.ROLE, {
-          'interface.customWelcome': 'racer',
-        });
-        return methods.moveRoleProfile(principalType, from, to);
-      },
-    });
+  it.each([false, true])(
+    'rolls back with 409 when a profile appears mid-rename (eviction fails: %s)',
+    async (evictionFails) => {
+      await seedRole('editor');
+      const before = await keyedBy('editor');
+      /** The profile lands after the pre-check, between the role update and the profile move. */
+      const invalidate = jest.fn().mockRejectedValue(new Error('cache unavailable'));
+      const recovery = dataSchemas.createMethods(mongoose).withRoleRecovery(invalidate);
+      const handlers = createHandlers({
+        ...(evictionFails && { settleRoleRename: recovery.settleRoleRename }),
+        renameConfigPrincipal: async (principalType, from, to) => {
+          await methods.patchConfigFields(principalType, to, PrincipalModel.ROLE, {
+            'interface.customWelcome': 'racer',
+          });
+          return methods.moveRoleProfile(principalType, from, to);
+        },
+      });
 
-    const res = await rename(handlers, 'editor', { name: 'writer', description: 'Renamed' });
+      const res = await rename(handlers, 'editor', { name: 'writer', description: 'Renamed' });
 
-    expect(res.statusCode).toBe(409);
-    expect(res.body?.code).toBe('ROLE_CONFIG_CONFLICT');
-    expect(await keyedBy('editor')).toEqual(before);
-    const writer = await keyedBy('writer');
-    expect(writer.role).toBeNull();
-    expect(writer.grants).toEqual([]);
-    expect(writer.aclEntries).toEqual([]);
-    expect((await rename(createHandlers(), 'editor', { name: 'another' })).statusCode).toBe(200);
-  });
+      expect(res.statusCode).toBe(409);
+      expect(res.body?.code).toBe('ROLE_CONFIG_CONFLICT');
+      expect(await keyedBy('editor')).toEqual(before);
+      const writer = await keyedBy('writer');
+      expect(writer.role).toBeNull();
+      expect(writer.grants).toEqual([]);
+      expect(writer.aclEntries).toEqual([]);
+      if (evictionFails) {
+        expect(invalidate).toHaveBeenCalled();
+        const role = await mongoose.models.Role.findOne({ name: 'editor' })
+          .select('+rename')
+          .lean();
+        expect(role).toMatchObject({ rename: { from: 'editor', to: 'writer', pending: false } });
+      } else {
+        expect((await rename(createHandlers(), 'editor', { name: 'another' })).statusCode).toBe(
+          200,
+        );
+      }
+    },
+  );
 
   it('@scenario:destination-conflict rejects an independent destination profile when the journaled source was deleted', async () => {
     await seedRole('editor');

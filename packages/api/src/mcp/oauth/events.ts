@@ -28,7 +28,7 @@ export interface OAuthPromptReader {
   /**
    * Supplied by the execution boundary when nobody can follow a prompt: a remote agent API run
    * whose response answers an API client and that has no generation stream for its owner to
-   * follow in LibreChat.
+   * follow in LibreChat, or a run an event started, whose stream nobody is watching.
    */
   unattended?: boolean;
 }

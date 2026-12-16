@@ -12,6 +12,7 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export { isArtifactCursor } from './methods/exhibit/read';
 export {
   createSearchSourceStorage,
   createSearchOwnerReader,

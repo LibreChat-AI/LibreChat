@@ -245,6 +245,33 @@ describe('handleFrame', () => {
 });
 
 describe('handleSync', () => {
+  it('hands over the attachments a run sent before this reader joined, for the resumed reply', async () => {
+    const { host, emit } = attach({ isResume: true });
+    const data = { file_id: 'file-1', messageId: 'r-1', conversationId: 'c-1', toolCallId: 't-1' };
+    await emit({
+      type: 'sync',
+      data: {
+        sync: true,
+        resumeState: {
+          runSteps: [],
+          userMessage: { messageId: 'u-1', parentMessageId: 'root', text: 'Hello' },
+          responseMessageId: 'r-1',
+          conversationId: 'c-1',
+        },
+        pendingEvents: [{ event: 'attachment', data }],
+      },
+    } as ChatEvent);
+    expect(host.events.attachmentHandler).toHaveBeenCalledTimes(1);
+    expect(host.events.attachmentHandler).toHaveBeenCalledWith({
+      data,
+      replayed: true,
+      submission: expect.objectContaining({
+        initialResponse: expect.objectContaining({ messageId: 'r-1' }),
+      }),
+    });
+    expect(host.events.stepHandler).not.toHaveBeenCalled();
+  });
+
   it('keeps the summary placeholder pending when sync replaces the replayed run step', async () => {
     const { host, emit } = attach({ isResume: true });
     host.messages.set([userMessage, submission.initialResponse as TMessage]);

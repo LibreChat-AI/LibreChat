@@ -1,0 +1,165 @@
+import {
+  Constants,
+  ErrorTypes,
+  ContentTypes,
+  ViolationTypes,
+  endedWithoutSummary,
+} from 'librechat-data-provider';
+import type { StoredContentPart } from 'librechat-data-provider';
+import type { ChatFinishResult } from '../../core/chat';
+import type { ChatStream } from '../../core/types';
+import type { ChatTurnEnding } from './events';
+import type { ChatLink } from './controller';
+import { classifyErrorText } from '../../core/errors/classify';
+
+/** What a reply came to. */
+type Ending = Pick<ChatTurnEnding, 'phase' | 'responseId' | 'tools' | 'code'>;
+
+let codes: ReadonlySet<string> | undefined;
+
+/** Built on first use: a module must not read `librechat-data-provider` while loading. */
+const isKnown = (code: string): boolean => {
+  codes ??= new Set<string>([...Object.values(ErrorTypes), ...Object.values(ViolationTypes)]);
+  return codes.has(code);
+};
+
+/**
+ * The code LibreChat names a failure by, wherever the failure carries it. Nothing else of it is
+ * returned: a provider's own words can repeat what the reader wrote.
+ */
+export function failureCode(failure: unknown): string | undefined {
+  if (typeof failure === 'string') {
+    const found = classifyErrorText(failure);
+    const code = found.kind === 'payload' ? found.code : undefined;
+    return code !== undefined && isKnown(code) ? code : undefined;
+  }
+  if (failure === null || typeof failure !== 'object') {
+    return undefined;
+  }
+  const own = failureCode(JSON.stringify(failure));
+  if (own !== undefined) {
+    return own;
+  }
+  for (const value of Object.values(failure)) {
+    const code = typeof value === 'string' ? failureCode(value) : undefined;
+    if (code !== undefined) {
+      return code;
+    }
+  }
+  return undefined;
+}
+
+/** The name of each tool call in a reply, in order. */
+export function toolNames(
+  content: readonly (StoredContentPart | null | undefined)[] | undefined,
+): string[] {
+  const names: string[] = [];
+  for (const part of content ?? []) {
+    if (part?.type !== ContentTypes.TOOL_CALL || !part.tool_call) {
+      continue;
+    }
+    const call = part.tool_call;
+    const name = 'name' in call ? call.name : undefined;
+    if (name) {
+      names.push(name);
+    }
+  }
+  return names;
+}
+
+/**
+ * Reads how a reply ended, the way the server does when it is asked later. `code` is what the
+ * stream named a failure by.
+ */
+function endingOf(
+  { message, isAbort, isError, reconcileReason }: ChatFinishResult,
+  code?: string,
+): Ending {
+  const read = message && {
+    responseId: message.messageId,
+    tools: toolNames(message.content),
+  };
+  if (reconcileReason === 'generation_replaced') {
+    return { phase: 'stopped', code: 'replaced' };
+  }
+  if (isAbort || message?.unfinished === true || endedWithoutSummary(message?.content)) {
+    return { phase: 'stopped', ...read };
+  }
+  if (isError || message?.error === true) {
+    return { phase: 'failed', ...read, code: code ?? failureCode(message?.text) };
+  }
+  return { phase: 'finished', ...read };
+}
+
+/** The reply a transcript follows, from the moment it is known until its ending has been told. */
+export type Reply = {
+  turnId(): string | undefined;
+  /** Follows a reply: the one sent at `sentAt`, or one found running. */
+  join(stream: ChatStream, sentAt?: number): void;
+  /** Leaves its ending to be asked of the server; `over` when the server said nothing runs. */
+  leave(over?: boolean): void;
+  /** The stream ended. `terminal` when its last frame said how; otherwise the server is asked. */
+  end(result: ChatFinishResult, terminal: boolean, code?: string): void;
+  /** Nothing is followed any more. */
+  clear(): void;
+};
+
+type Run = { turnId?: string; createdAt?: number; sentAt?: number; live: boolean };
+
+export function followReply(
+  watcher: () => Pick<ChatLink, 'follow' | 'lose' | 'end'> | undefined,
+  conversation: () => string,
+): Reply {
+  let run: Run | undefined;
+  const leave = (over = false) => {
+    if (!run) {
+      return;
+    }
+    const { turnId, createdAt, sentAt } = run;
+    const conversationId = conversation();
+    run.live = false;
+    if (turnId && createdAt !== undefined && conversationId !== Constants.NEW_CONVO) {
+      const resumed = sentAt === undefined;
+      watcher()?.lose({ turnId, createdAt, conversationId, resumed }, over);
+    }
+  };
+  return {
+    leave,
+    turnId: () => run?.turnId,
+    clear() {
+      run = undefined;
+    },
+    join({ streamId, generationCreatedAt: createdAt }, sentAt) {
+      const turnId = streamId && createdAt != null ? `${streamId}:${createdAt}` : undefined;
+      if (run && turnId !== undefined && turnId === run.turnId) {
+        run.live = true;
+      } else {
+        leave();
+        run = { turnId, createdAt, sentAt, live: true };
+      }
+      if (turnId !== undefined) {
+        watcher()?.follow(turnId);
+      }
+    },
+    end(result, terminal, code) {
+      if (!run?.live) {
+        return;
+      }
+      if (!terminal && (result.isDisconnect || result.isSettled || result.isError)) {
+        leave(result.isSettled);
+        return;
+      }
+      const { turnId, sentAt } = run;
+      run = undefined;
+      watcher()?.end({
+        type: 'turn',
+        conversationId: conversation(),
+        turnId,
+        resumed: sentAt === undefined,
+        left: false,
+        ...endingOf(result, code),
+        durationMs: sentAt === undefined ? undefined : Date.now() - sentAt,
+      });
+    },
+  };
+}

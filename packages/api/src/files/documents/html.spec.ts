@@ -519,6 +519,7 @@ describe('Office HTML producers', () => {
           idPrefix: 'lc-mf0-',
           maxRecords: 250,
           maxCanvasDimension: 512,
+          maxSvgBytes: 256 * 1024,
           timeoutMs: expect.any(Number),
           signal: expect.any(AbortSignal),
           startupTimeoutMs: 10_000,

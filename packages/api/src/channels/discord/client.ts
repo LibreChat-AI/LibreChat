@@ -545,17 +545,26 @@ export function createDiscordProviderClient(deps: {
   ): Promise<VerifiedDiscordApplication> {
     snowflake(input.applicationId);
     credential(input.botToken);
-    const [app, bot] = await Promise.all([
-      lookup(
-        'application',
-        '/applications/@me',
-        input.botToken,
-        applicationSchema,
-        input.fresh,
-        input.applicationId,
-      ),
-      lookup('bot', '/users/@me', input.botToken, botSchema, input.fresh, input.applicationId),
-    ]);
+    /**
+     * One after the other: until Discord has named the rate limit buckets of a token's routes,
+     * the pacer sends their reads one at a time, and a read waiting there uses up its timeout.
+     */
+    const app = await lookup(
+      'application',
+      '/applications/@me',
+      input.botToken,
+      applicationSchema,
+      input.fresh,
+      input.applicationId,
+    );
+    const bot = await lookup(
+      'bot',
+      '/users/@me',
+      input.botToken,
+      botSchema,
+      input.fresh,
+      input.applicationId,
+    );
     if (
       app.id !== input.applicationId ||
       (app.bot !== undefined && app.bot.id !== bot.id) ||

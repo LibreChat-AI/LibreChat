@@ -588,10 +588,7 @@ async function omissionCase(
   );
 }
 
-/**
- * A key's event run names the server it went without in `run.mcp`. An event run
- * may instead wait for the owner's sign-in, which shows as `run.status: paused`.
- */
+/** A key's event run never waits for a sign-in: it names the server it went without in `run.mcp`. */
 async function omissionEventCase(agent: string): Promise<Result> {
   const { result, id } = await eventCase(agent);
   if (result.outcome !== 'pass' || id == null) return result;
@@ -606,13 +603,12 @@ async function omissionEventCase(agent: string): Promise<Result> {
         reply,
         `run ${String(run.status)}; run.mcp: ${entries.map((item) => String(item.server)).join(', ')} mcp_reauth_required`,
       );
-    if (run.status === 'paused') return pass(reply, 'run paused waiting for the owner to sign in');
     if (run.status !== 'running')
       return fail(reply, `run ${String(run.status)} without run.mcp naming the server`);
     if (Date.now() > deadline)
       return fail(
         reply,
-        `run still running after ${timeoutMs / 1000} s, neither paused nor naming the server in run.mcp`,
+        `run still running after ${timeoutMs / 1000} s without run.mcp naming the server`,
       );
     await sleep(2000);
   }
@@ -1224,7 +1220,7 @@ const cases: Case[] = [
   {
     id: '2.signin.events',
     title: 'MCP · needs a new sign-in · event',
-    plan: 'POST /events → 202; GET /events/:id until run.mcp names the server mcp_reauth_required (or the run pauses for sign-in)',
+    plan: 'POST /events → 202; GET /events/:id until run.mcp names the server mcp_reauth_required',
     needs: ['LIVE_AGENT_SIGNIN'],
     run: () => omissionEventCase(A('LIVE_AGENT_SIGNIN')),
   },

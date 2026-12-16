@@ -75,8 +75,14 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
       workspace.status === 'disconnected'
         ? dataService.removeSlackWorkspace(workspace.workspaceId, workspace.revision)
         : dataService.disconnectSlackWorkspace(workspace.workspaceId, workspace.revision),
-    onSuccess: () => setManaging(null),
-    onSettled: async () => {
+    /* A finished action closes both dialogs at once, and the list catches up behind them. */
+    onSuccess: () => {
+      setConfirm(null);
+      setManaging(null);
+      void refresh();
+    },
+    /* A failed one stays until the list is read again, so a retry carries the current revision. */
+    onError: async () => {
       try {
         await refresh();
       } finally {
@@ -446,6 +452,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (actionRef.current?.isConnected) actionRef.current.focus();
+            else if (workspaceRef.current?.isConnected) workspaceRef.current.focus();
             else if (settingsRef.current?.isConnected) settingsRef.current.focus();
             else headingRef.current?.focus();
           }}

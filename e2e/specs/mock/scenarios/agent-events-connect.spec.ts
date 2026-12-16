@@ -196,6 +196,9 @@ test.describe('connecting an account for agent events from the app', () => {
       'Event subscriptions that stop: 0. Watched pull requests that stop: 0.',
     );
     await ask.getByRole('button', { name: 'Remove' }).click();
+    /* Until the removal is answered the question hides this dialog, whose rows then count zero. */
+    await expect(ask).toHaveCount(0);
+    await expect(removeDialog).toBeVisible();
     await expect(removeDialog.getByTestId('event-connection')).toHaveCount(0);
     expect((await connections(request, token)).connections).toEqual([]);
   });

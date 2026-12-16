@@ -124,6 +124,11 @@ describe('isBackgroundEligibleToolName', () => {
       'image_gen_oai',
       'image_edit_oai',
       CHECK_BACKGROUND_TASK_NAME,
+      'create_artifact',
+      'update_artifact',
+      'read_artifact',
+      'list_artifacts',
+      'artifact_guide',
       'lc_transfer_to_researcher',
     ]) {
       expect(isBackgroundEligibleToolName(name)).toBe(false);

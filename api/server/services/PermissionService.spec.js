@@ -838,7 +838,7 @@ describe('PermissionService', () => {
           resourceType: 'non_existent_type',
         }),
       ).rejects.toThrow(
-        'Invalid resourceType: non_existent_type. Valid types: agent, codeEnvironment, promptGroup, mcpServer, remoteAgent, skill, sharedLink',
+        'Invalid resourceType: non_existent_type. Valid types: agent, codeEnvironment, promptGroup, mcpServer, remoteAgent, skill, artifact, sharedLink',
       );
     });
   });

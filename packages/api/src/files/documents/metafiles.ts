@@ -17,7 +17,7 @@ export interface MetafileSessionOptions {
 export interface MetafileConverterSession {
   toSvg(bytes: ArrayBuffer, options: MetafileConvertOptions): Promise<string | null>;
   close(): Promise<void>;
-  /** False once the session's worker exited/crashed and needs replacement before the next entry. */
+  /** False once the session's process exited/crashed and needs replacement before the next entry. */
   readonly alive?: boolean;
 }
 
@@ -25,6 +25,7 @@ export interface MetafileConvertOptions {
   idPrefix: string;
   maxRecords: number;
   maxCanvasDimension: number;
+  maxSvgBytes?: number;
   timeoutMs: number;
   signal?: AbortSignal;
   startupTimeoutMs?: number;
@@ -253,6 +254,7 @@ async function convertToDataUri(
           idPrefix: `lc-mf${index}-`,
           maxRecords: limits.maxRecords,
           maxCanvasDimension: limits.maxCanvasDimension,
+          maxSvgBytes: limits.maxSvgBytes,
           timeoutMs: remainingMs,
           signal: controller.signal,
           startupTimeoutMs: limits.maxStartupMs,

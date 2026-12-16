@@ -109,6 +109,12 @@ describe('useEventHandlers live-state cleanup', () => {
       data: attachment,
       submission: { initialResponse: { messageId: 'response-1' } } as EventSubmission,
     });
-    expect(services.files.onAttachment).toHaveBeenCalledWith(attachment);
+    expect(services.files.onAttachment).toHaveBeenLastCalledWith(attachment, undefined);
+    result.current.attachmentHandler({
+      data: attachment,
+      submission: { initialResponse: { messageId: 'response-1' } } as EventSubmission,
+      replayed: true,
+    });
+    expect(services.files.onAttachment).toHaveBeenLastCalledWith(attachment, true);
   });
 });

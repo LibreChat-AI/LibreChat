@@ -560,6 +560,46 @@ describe('Conversation Operations', () => {
       expect(saved).toHaveProperty('initial_agent_id', null);
     });
 
+    it('bulkSaveConvos strips pinned on insert and preserves an existing pin on update', async () => {
+      const insertedId = uuidv4();
+      const existingId = uuidv4();
+
+      await methods.bulkSaveConvos([
+        {
+          conversationId: insertedId,
+          user: mockCtx.userId,
+          endpoint: EModelEndpoint.openAI,
+          pinned: true,
+        },
+      ]);
+      const inserted = await Conversation.findOne({
+        conversationId: insertedId,
+        user: mockCtx.userId,
+      }).lean();
+      expect(inserted).not.toHaveProperty('pinned');
+
+      await saveConvo(mockCtx, {
+        conversationId: existingId,
+        endpoint: EModelEndpoint.openAI,
+      });
+      await setConvoPinned(mockCtx.userId, existingId, true);
+      await methods.bulkSaveConvos([
+        {
+          conversationId: existingId,
+          user: mockCtx.userId,
+          endpoint: EModelEndpoint.openAI,
+          title: 'Re-imported',
+          pinned: false,
+        },
+      ]);
+      const updated = await Conversation.findOne({
+        conversationId: existingId,
+        user: mockCtx.userId,
+      }).lean();
+      expect(updated?.title).toBe('Re-imported');
+      expect(updated?.pinned).toBe(true);
+    });
+
     it('does not reassign membership or Project counts from a stale save payload', async () => {
       const projectA = await ChatProject.create({
         user: mockCtx.userId,

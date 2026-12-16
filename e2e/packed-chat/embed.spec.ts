@@ -1,0 +1,303 @@
+import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
+
+const headers = { Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' };
+const fixture = async (page: Page, action: 'reset' | 'finish') =>
+  expect(
+    (await page.request.post(`/deployment/embed/api/fixture/${action}`, { headers })).ok(),
+  ).toBe(true);
+
+async function send(page: Page, text: string) {
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  await field.fill(text);
+  await field.press('Enter');
+}
+
+/** The requests that started a turn: where each went, and what it named. */
+function starts(page: Page) {
+  const sent: Record<string, unknown>[] = [];
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (request.method() === 'POST' && /\/api\/agents\/chat\/[^/]+$/.test(path)) {
+      const { endpoint, endpointType, agent_id, model, spec, conversationId } =
+        request.postDataJSON();
+      const named = { endpoint, endpointType, agent_id, model, spec, conversationId };
+      sent.push({ path: decodeURIComponent(path.split('/').pop() ?? ''), ...named });
+    }
+  });
+  return sent;
+}
+
+test.beforeEach(async ({ page }) => {
+  await page.goto('/?theme=embed');
+  await page.evaluate(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+  await fixture(page, 'reset');
+  await page.reload();
+});
+
+test('a new chat runs on the default and keeps its transcript when it gets an id', async ({
+  page,
+}) => {
+  const sent = starts(page);
+  await expect(page.getByTestId('chat-agent-picker')).toHaveText(/General help/);
+  await send(page, 'pricing');
+  await expect(page.getByText('Answer 1 from Workspace models standard')).toBeVisible();
+  await expect(page.getByTestId('chat-id')).toHaveText('embed-new-1');
+  await expect(page.getByTestId('status')).toHaveText('running ready');
+  expect(sent).toEqual([
+    {
+      path: 'Workspace models',
+      endpoint: 'Workspace models',
+      endpointType: 'custom',
+      agent_id: undefined,
+      model: 'standard',
+      spec: 'general',
+      conversationId: undefined,
+    },
+  ]);
+  const prompt = page.locator('.message-render').first();
+  await prompt.evaluate((node) => node.setAttribute('data-kept', ''));
+  await expect(page.locator('.message-render').last()).toContainText('General help');
+  await fixture(page, 'finish');
+  await expect(page.getByTestId('status')).toHaveText('ready ready');
+  await expect(prompt).toHaveAttribute('data-kept', '');
+  await expect(page.getByTestId('title')).toHaveText('About pricing');
+  await expect(page.getByRole('button', { name: 'About pricing' })).toHaveAttribute(
+    'aria-current',
+    'true',
+  );
+  await expect(page.getByTestId('events')).toHaveText('conversation:created');
+
+  /* The page remembers the chat, so a reload opens it and its next turn needs no pick. */
+  await page.reload();
+  await expect(page.getByText('Answer 1 from Workspace models standard')).toBeVisible();
+  await expect(page.getByTestId('status')).toHaveText('ready ready');
+  await send(page, 'more');
+  await expect(page.getByText('Answer 2 from Workspace models standard')).toBeVisible();
+  expect(sent[1]).toMatchObject({ spec: 'general', conversationId: 'embed-new-1' });
+  expect(sent[1].agent_id).toBeUndefined();
+});
+
+test('a saved chat runs on its own agent, whatever new chats use', async ({ page }) => {
+  const sent = starts(page);
+  await page.getByRole('button', { name: 'Open analysis' }).click();
+  await expect(page.getByText('Stored answer about Quarterly analysis')).toBeVisible();
+  await expect(page.getByTestId('title')).toHaveText('Quarterly analysis');
+  await expect(page.getByTestId('opened')).toHaveText('yes');
+  await expect(page.getByTestId('chat-agent-picker')).toHaveText(/Sales analyst/);
+  await send(page, 'next');
+  await expect(page.getByText('Answer 1 from Sales analyst')).toBeVisible();
+  expect(sent[0]).toMatchObject({ path: 'agents', agent_id: 'agent_analyst' });
+  await fixture(page, 'finish');
+  await page.getByRole('button', { name: 'Start over' }).click();
+  await expect(page.getByTestId('chat-agent-picker')).toHaveText(/General help/);
+  await expect(page.getByTestId('events')).toHaveText('conversation:opened conversation:cleared');
+});
+
+test('a chat whose agent is gone waits for another choice, which is remembered', async ({
+  page,
+}) => {
+  const sent = starts(page);
+  await page.getByRole('button', { name: 'Old notes' }).click();
+  await expect(page.getByText('Stored answer about Old notes')).toBeVisible();
+  await expect(page.getByTestId('status')).toHaveText('ready unavailable');
+  await page.getByRole('textbox', { name: 'Saisie du message' }).fill('hello');
+  const button = page.getByRole('button', { name: 'Envoyer un message' });
+  await expect(button).toBeDisabled();
+  await page.getByTestId('chat-agent-picker').click();
+  await expect(page.getByRole('menuitemradio')).toHaveText([/General help/, /Sales analyst/]);
+  await page.getByRole('menuitemradio', { name: 'Sales analyst' }).click();
+  await button.click();
+  await expect(page.getByText('Answer 1 from Sales analyst')).toBeVisible();
+  expect(sent[0]).toMatchObject({ agent_id: 'agent_analyst', conversationId: 'embed-retired' });
+  await page.getByRole('button', { name: 'Start over' }).click();
+  await page.reload();
+  await expect(page.getByTestId('chat-agent-picker')).toHaveText(/Sales analyst/);
+});
+
+test('a remembered agent that is gone falls back to the default', async ({ page }) => {
+  await page.evaluate(() =>
+    localStorage.setItem(
+      'workspace:target',
+      JSON.stringify({ endpoint: 'agents', agentId: 'agent_retired' }),
+    ),
+  );
+  await page.reload();
+  await expect(page.getByTestId('chat-agent-picker')).toHaveText(/General help/);
+  await expect(page.getByTestId('status')).toHaveText('ready ready');
+  await expect(page.getByTestId('events')).toHaveText('target:fallback');
+});
+
+test('the same chat and its running reply move between two panels', async ({ page }) => {
+  await send(page, 'pricing');
+  await expect(page.getByText('Answer 1 from Workspace models standard')).toBeVisible();
+  await page.getByRole('button', { name: 'Expand' }).click();
+  const full = page.getByRole('region', { name: 'Full chat' });
+  await expect(full.getByText('Answer 1 from Workspace models standard')).toBeVisible();
+  await expect(page.getByTestId('status')).toHaveText('running ready');
+  await fixture(page, 'finish');
+  await expect(page.getByTestId('status')).toHaveText('ready ready');
+  await expect(page.getByTestId('chat-id')).toHaveText('embed-new-1');
+  await expect(page.getByTestId('events')).toHaveText('conversation:created');
+});
+
+test('the host sends one turn into a chat it opens, and hears of it while the reply runs', async ({
+  page,
+}) => {
+  const sent = starts(page);
+  await page.getByRole('button', { name: 'Ask in analysis' }).click();
+  await expect(page.getByTestId('sent')).toHaveText('embed-analysis');
+  await expect(page.getByTestId('status')).toHaveText('running ready');
+  await expect(page.getByText('Stored answer about Quarterly analysis')).toBeVisible();
+  await expect(page.getByText('Answer 1 from Sales analyst')).toBeVisible();
+  await page.getByRole('button', { name: 'Ask in analysis' }).click();
+  await expect(page.getByTestId('sent')).toHaveText('busy');
+  await fixture(page, 'finish');
+  await expect(page.getByTestId('status')).toHaveText('ready ready');
+  expect(sent).toHaveLength(1);
+  await expect(page.getByTestId('turns')).toHaveText(
+    'accepted embed-analysis, finished embed-analysis',
+  );
+});
+
+test('the host hears how a reply ended after the reader left its chat', async ({ page }) => {
+  await page.getByRole('button', { name: 'Ask in analysis' }).click();
+  await expect(page.getByTestId('turns')).toHaveText('accepted embed-analysis');
+  await page.getByRole('button', { name: 'Start over' }).click();
+  await expect(page.getByTestId('chat-id')).toHaveText('none');
+  await fixture(page, 'finish');
+  await expect(page.getByTestId('turns')).toHaveText(
+    'accepted embed-analysis, finished embed-analysis after leaving',
+    { timeout: 15000 },
+  );
+});
+
+test('a suggestion fills the composer, and unsent text survives the frame and a reload', async ({
+  page,
+}) => {
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const suggestion = page.getByRole('button', { name: 'Suggest pricing' });
+  await suggestion.click();
+  await expect(field).toHaveValue('pricing in May');
+  await page.getByRole('button', { name: 'Expand' }).click();
+  await expect(page.getByRole('region', { name: 'Full chat' }).getByRole('textbox')).toHaveValue(
+    'pricing in May',
+  );
+  await page.reload();
+  await expect(field).toHaveValue('pricing in May');
+  await field.press('Enter');
+  await expect(page.getByText('Answer 1 from Workspace models standard')).toBeVisible();
+  await expect(suggestion).toHaveCount(0);
+  await fixture(page, 'finish');
+  await page.reload();
+  await expect(page.getByTestId('status')).toHaveText('ready ready');
+  await expect(field).toHaveValue('');
+});
+
+test('an edited prompt the server refuses stays open and in view', async ({ page }) => {
+  const rows = Array.from({ length: 12 }, (_, index) => ({
+    messageId: `row-${index}`,
+    parentMessageId: index ? `row-${index - 1}` : '00000000-0000-0000-0000-000000000000',
+    conversationId: 'embed-analysis',
+    isCreatedByUser: index % 2 === 0,
+    sender: index % 2 ? 'Sales analyst' : 'User',
+    text: `Row ${index}. ${'The figures for the quarter by region. '.repeat(6)}`,
+    createdAt: new Date(Date.UTC(2026, 10, 24, 12, index)).toISOString(),
+  }));
+  await page.route('**/api/messages/embed-analysis', (route) => route.fulfill({ json: rows }));
+  await page.route(/\/api\/agents\/chat\/[^/]+$/, (route) =>
+    route.request().method() === 'POST'
+      ? route.fulfill({ status: 400, json: { message: 'refused' } })
+      : route.fallback(),
+  );
+  await page.getByRole('button', { name: 'Open analysis' }).click();
+  await expect(page.getByText('Row 11.')).toBeInViewport();
+  const prompt = page.locator('#row-0');
+  await prompt.hover();
+  await prompt.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const editor = page.getByRole('region', { name: 'Modifier le message' });
+  const field = editor.getByRole('textbox');
+  await field.fill('Only the last quarter');
+  await field.press('Control+Enter');
+  await expect(editor.getByRole('alert')).toBeVisible();
+  /* Longer than the trip to the end that a send starts. */
+  await page.waitForTimeout(1000);
+  await expect(field).toBeInViewport();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue('Only the last quarter');
+});
+
+test('rows of the host work from the keyboard in the menu and the history', async ({ page }) => {
+  const picker = page.getByTestId('chat-agent-picker');
+  await picker.focus();
+  await page.keyboard.press('Enter');
+  const row = page.getByRole('menuitem', { name: 'Create an agent' });
+  await expect(page.getByRole('menuitemradio', { name: 'Sales analyst' })).toBeVisible();
+  /* The menu is on screen before it takes the focus, and a key pressed until then misses it. */
+  await expect(page.getByRole('menuitemradio', { name: 'General help' })).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(row).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(row).toHaveCount(0);
+  await expect(page.getByTestId('events')).toHaveText('create');
+  await page.getByRole('button', { name: 'See all chats' }).press('Enter');
+  await expect(page.getByTestId('events')).toHaveText('create all');
+});
+
+test('the host filters the history it replaced', async ({ page }) => {
+  await expect(page.getByRole('button', { name: 'Quarterly analysis' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Archived report' })).toHaveCount(0);
+});
+
+test("the toolbar takes a button of the host's, and forks the chat into a new one", async ({
+  page,
+}) => {
+  await page.getByRole('button', { name: 'Open analysis' }).click();
+  const reply = page.locator('.message-render').last();
+  await expect(reply).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open in report' })).toHaveCount(1);
+  await reply.hover();
+  /* The toolbar's buttons are laid out differently on a wide and a narrow page. */
+  const own = reply.getByRole('button', { name: 'Open in report' });
+  const copy = reply.getByRole('button', { name: 'Copier dans le presse-papiers' });
+  for (const width of [1280, 900]) {
+    await page.setViewportSize({ width, height: 720 });
+    const size = await copy.boundingBox();
+    expect(size).not.toBeNull();
+    await expect.poll(async () => (await own.boundingBox())?.height).toBe(size?.height);
+    expect((await own.boundingBox())?.width).toBe(size?.width);
+  }
+  await copy.click();
+  await reply.getByRole('button', { name: 'Open in report' }).click();
+  await expect(page.getByTestId('done')).toHaveText(
+    'copy embed-analysis-2, report embed-analysis embed-analysis-2',
+  );
+
+  await reply.getByRole('button', { name: 'Plus d’options' }).press('Enter');
+  await page.getByRole('menuitem', { name: 'Créer une branche' }).press('Enter');
+  await page
+    .getByRole('menu', { name: 'Créer une branche' })
+    .getByRole('button', { name: 'Créer une branche', exact: true })
+    .click();
+  await expect(page.getByTestId('chat-id')).toHaveText('embed-analysis-fork');
+  await expect(page.getByRole('status').getByText(/créée avec succès/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Quarterly analysis, forked' })).toHaveAttribute(
+    'aria-current',
+    'true',
+  );
+  await expect(page.getByRole('textbox', { name: 'Saisie du message' })).toBeFocused();
+  await expect(page.getByTestId('events')).toHaveText(/conversation:forked$/);
+  /* The notice leaves by itself, and never covers the host's page. */
+  await expect(page.getByText(/créée avec succès/)).toHaveCount(0);
+});
+
+test("an agent in the picker carries the host's line about it", async ({ page }) => {
+  await page.getByTestId('chat-agent-picker').click();
+  const row = page.getByRole('menuitemradio', { name: 'Sales analyst' });
+  await expect(row).toContainText('Knows the sales figures');
+  await row.click();
+  await expect(page.getByTestId('chat-agent-picker')).toHaveText(/^Sales analyst$/);
+});

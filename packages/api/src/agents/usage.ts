@@ -206,7 +206,7 @@ export function createUsageCollector(provider?: string): {
     const usage =
       getModelEndUsage(message) ??
       (message?.response_metadata != null
-        ? mapCollectedMetadataToUsage([message.response_metadata])[0]
+        ? mapCollectedMetadataToUsage([message.response_metadata], provider)[0]
         : undefined);
     if (usage != null) {
       collected.push(provider != null ? { ...usage, provider } : usage);

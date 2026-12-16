@@ -48,7 +48,10 @@ class MockIntersectionObserver {
 const originalIO = global.IntersectionObserver;
 let jotaiStore = createStore();
 
-function renderButton({ enabled = true }: { enabled?: boolean } = {}) {
+function renderButton({
+  enabled = true,
+  isGliding,
+}: { enabled?: boolean; isGliding?: () => boolean } = {}) {
   const scrollable = document.createElement('div');
   const messagesEnd = document.createElement('div');
   scrollable.appendChild(messagesEnd);
@@ -62,6 +65,7 @@ function renderButton({ enabled = true }: { enabled?: boolean } = {}) {
         messagesEndRef={{ current: messagesEnd }}
         scrollHandler={jest.fn()}
         onNearBottomChange={jest.fn()}
+        isGliding={isGliding}
         overlayHeight={0}
       />
     </Provider>,
@@ -107,6 +111,31 @@ describe('ScrollButton', () => {
 
     scrollAway();
     expect(button()).toBeInTheDocument();
+  });
+
+  describe('while the reader is taken to the end', () => {
+    it('never appears when they arrive', () => {
+      let gliding = true;
+      renderButton({ isGliding: () => gliding });
+      scrollAway();
+      act(() => void jest.advanceTimersByTime(VISIBILITY_DEBOUNCE * 2));
+      expect(button()).toBeNull();
+      gliding = false;
+      act(() => {
+        MockIntersectionObserver.last().trigger(true);
+        jest.advanceTimersByTime(VISIBILITY_DEBOUNCE + 1);
+      });
+      expect(button()).toBeNull();
+    });
+
+    it('appears once they broke off on the way', () => {
+      let gliding = true;
+      renderButton({ isGliding: () => gliding });
+      scrollAway();
+      gliding = false;
+      act(() => void jest.advanceTimersByTime(VISIBILITY_DEBOUNCE + 1));
+      expect(button()).toBeInTheDocument();
+    });
   });
 
   /* A pause panel floats up from the composer over the same corner; rather

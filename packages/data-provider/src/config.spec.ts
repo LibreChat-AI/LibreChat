@@ -45,6 +45,30 @@ import {
   isSafeLinkUrl,
 } from './config';
 
+describe('stream runtime reconciliation', () => {
+  it('accepts a startup-only override and defaults the stream block to eight attempts', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['server.streams']).toBe('startup');
+    expect(
+      configSchema.parse({ version: '1.3.18', server: { streams: {} } }).server.streams,
+    ).toEqual({ maxRuntimeReconcileAttempts: 8 });
+    expect(
+      configSchema.parse({
+        version: '1.3.18',
+        server: { streams: { maxRuntimeReconcileAttempts: 2 } },
+      }).server.streams,
+    ).toEqual({ maxRuntimeReconcileAttempts: 2 });
+  });
+
+  it.each([0, 1.5, 33, Infinity, '2'])('rejects an invalid attempt limit %p', (value) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.3.18',
+        server: { streams: { maxRuntimeReconcileAttempts: value } },
+      }).success,
+    ).toBe(false);
+  });
+});
+
 describe('local configuration cache limits', () => {
   it('defaults an explicit block and keeps the policy deployment-only', () => {
     expect(configSchema.parse({ version: '1.3.18' }).configCache).toBeUndefined();
@@ -3403,7 +3427,12 @@ describe('MCP Apps configuration', () => {
           maxAdmissionRequestsPerMinute: 480,
           maxActiveViews: 7,
           maxActionPreviewChars: 32768,
-          operationLimits: { maxBytes: 6 * 1024 * 1024, timeoutMs: 45_000, maxActive: 8 },
+          operationLimits: {
+            maxBytes: 6 * 1024 * 1024,
+            timeoutMs: 45_000,
+            maxActive: 8,
+            maxActivePerUser: 3,
+          },
           url: 'https://mcp-sandbox.example.com/api/mcp/sandbox',
         },
       }).mcpAppSandbox,
@@ -3415,7 +3444,12 @@ describe('MCP Apps configuration', () => {
       maxAdmissionRequestsPerMinute: 480,
       maxActiveViews: 7,
       maxActionPreviewChars: 32768,
-      operationLimits: { maxBytes: 6 * 1024 * 1024, timeoutMs: 45_000, maxActive: 8 },
+      operationLimits: {
+        maxBytes: 6 * 1024 * 1024,
+        timeoutMs: 45_000,
+        maxActive: 8,
+        maxActivePerUser: 3,
+      },
       url: 'https://mcp-sandbox.example.com/api/mcp/sandbox',
     });
     for (const mcpAppSandbox of [
@@ -3444,6 +3478,8 @@ describe('MCP Apps configuration', () => {
       { operationLimits: { timeoutMs: 10 * 60_000 + 1 } },
       { operationLimits: { maxActive: 0 } },
       { operationLimits: { maxActive: 257 } },
+      { operationLimits: { maxActivePerUser: 0 } },
+      { operationLimits: { maxActivePerUser: 257 } },
       { url: '/api/mcp/sandbox' },
       { url: 'ftp://mcp-sandbox.example.com/api/mcp/sandbox' },
     ]) {

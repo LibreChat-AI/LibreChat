@@ -1294,10 +1294,9 @@ export function createAgentMethods(
     access?: AgentGraphAccessContext,
   ) => Promise<AgentGraphNode[]>;
   createAgent: (agentData: AgentGrantInput) => Promise<IAgent>;
-  getAgentIdsByMCPServerName: (serverName: string) => Promise<Types.ObjectId[]>;
   getAgentsByMCPServerName: (
     serverName: string,
-  ) => Promise<Array<Pick<IAgent, '_id' | 'author' | 'mcpServerGrants'>>>;
+  ) => Promise<Array<Pick<IAgent, '_id' | 'id' | 'author' | 'mcpServerGrants'>>>;
   getAgentsWithMCPServerNames: () => Promise<
     Array<Pick<IAgent, '_id' | 'author' | 'mcpServerNames' | 'mcpServerGrants'>>
   >;
@@ -1704,23 +1703,16 @@ export function createAgentMethods(
     );
   }
 
-  /** Returns the ids of every agent referencing `serverName`, the candidate set
-   *  for agent-mediated MCP access checks. Index-covered by `mcpServerNames`. */
-  async function getAgentIdsByMCPServerName(serverName: string): Promise<Types.ObjectId[]> {
-    const Agent = mongoose.models.Agent as Model<IAgent>;
-    const agents = await Agent.find({ mcpServerNames: serverName }, { _id: 1 }).lean<
-      Array<Pick<IAgent, '_id'>>
-    >();
-    return agents.map((agent) => agent._id);
-  }
-
+  /** Every agent referencing `serverName`, the candidate set for agent-mediated MCP access
+   *  checks. Index-covered by `mcpServerNames`. */
   async function getAgentsByMCPServerName(
     serverName: string,
-  ): Promise<Array<Pick<IAgent, '_id' | 'author' | 'mcpServerGrants'>>> {
+  ): Promise<Array<Pick<IAgent, '_id' | 'id' | 'author' | 'mcpServerGrants'>>> {
     const Agent = createAgentModel(mongoose);
-    return await Agent.find({ mcpServerNames: serverName }, { author: 1, mcpServerGrants: 1 }).lean<
-      Array<Pick<IAgent, '_id' | 'author' | 'mcpServerGrants'>>
-    >();
+    return await Agent.find(
+      { mcpServerNames: serverName },
+      { id: 1, author: 1, mcpServerGrants: 1 },
+    ).lean<Array<Pick<IAgent, '_id' | 'id' | 'author' | 'mcpServerGrants'>>>();
   }
 
   /** Loads only the fields a models list shows, never the unbounded `versions` history. */
@@ -3480,7 +3472,6 @@ export function createAgentMethods(
     resolveAgentGraphAccess,
     getAgentGraphNodes,
     createAgent,
-    getAgentIdsByMCPServerName,
     getAgentsByMCPServerName,
     getAgentsWithMCPServerNames,
     getAgentModelSummaries,

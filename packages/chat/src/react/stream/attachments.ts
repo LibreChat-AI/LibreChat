@@ -22,23 +22,30 @@ const searchSnapshotKeyOf = (attachment: TAttachment): string | undefined => {
   return `${Tools.web_search}:${agentId}:${toolCallId}:${turn ?? 0}:${stepId}`;
 };
 
-/** Applies one streamed attachment event. */
-export type AttachmentHandler = (event: { data: TAttachment; submission: EventSubmission }) => void;
+/**
+ * Applies one streamed attachment event. `replayed` marks one that a resumed stream sends again,
+ * which this client may already hold from before its connection dropped.
+ */
+export type AttachmentHandler = (event: {
+  data: TAttachment;
+  submission: EventSubmission;
+  replayed?: boolean;
+}) => void;
 
 /**
  * Collects attachments that arrive while a message streams, by message id, ahead of the saved
  * copy. `onAttachment` lets the host update its own caches (file lists, memories, previews) for
- * each event before it is merged.
+ * each event before it is merged, and tells it when the event is a replay.
  */
 export function useAttachmentHandler(
-  onAttachment?: (attachment: TAttachment) => void,
+  onAttachment?: (attachment: TAttachment, replayed?: boolean) => void,
 ): AttachmentHandler {
   const setAttachmentsMap = useSetAtom(messageAttachmentsMapAtom);
 
-  return ({ data }) => {
+  return ({ data, replayed }) => {
     const { messageId } = data;
 
-    onAttachment?.(data);
+    onAttachment?.(data, replayed);
 
     setAttachmentsMap((prevMap) => {
       const messageAttachments =
@@ -130,6 +137,19 @@ export function useAttachmentHandler(
           const merged = [...messageAttachments];
           merged[existingIndex] = data;
           return { ...prevMap, [messageId]: merged };
+        }
+      }
+      /** A replay of a result with no key of its own repeats the held one exactly. */
+      if (replayed) {
+        const serialized = JSON.stringify(data);
+        const held = messageAttachments.some(
+          (a) =>
+            a.type === data.type &&
+            a.toolCallId === data.toolCallId &&
+            JSON.stringify(a) === serialized,
+        );
+        if (held) {
+          return prevMap;
         }
       }
       return {

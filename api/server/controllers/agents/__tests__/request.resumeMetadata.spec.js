@@ -371,6 +371,7 @@ jest.mock('@librechat/api', () => ({
   ensureEventTurnConversation: jest.requireActual('@librechat/api').ensureEventTurnConversation,
   getInitializedAgentJobMetadata:
     jest.requireActual('@librechat/api').getInitializedAgentJobMetadata,
+  getStartedCodeApprovalMode: jest.requireActual('@librechat/api').getStartedCodeApprovalMode,
   persistEventTurnSnapshot: jest.requireActual('@librechat/api').persistEventTurnSnapshot,
   shouldPersistEventInitializationError:
     jest.requireActual('@librechat/api').shouldPersistEventInitializationError,
@@ -655,6 +656,38 @@ describe('ResumableAgentController resume metadata', () => {
     mockGetAgentEventActorDetachedAction.mockResolvedValue(null);
     mockClaimAgentEventActorSuspension.mockResolvedValue({ status: 'claimed' });
     mockSettleAgentEventActorSuspension.mockResolvedValue({ status: 'settled' });
+  });
+
+  it.each([
+    ['ask', undefined],
+    ['ask', 'bypass'],
+    ['acceptEdits', 'acceptEdits'],
+    ['fullAccess', 'fullAccess'],
+  ])('records the run as %s when the request asks for %s', async (recorded, requested) => {
+    mockGenerationJobManager.claimGeneration.mockImplementationOnce(
+      async (_user, _request, streamId, conversationId) =>
+        wonGenerationClaim({ streamId, conversationId }),
+    );
+    await AgentController(
+      {
+        user: { id: 'user-123' },
+        body: {
+          text: 'Run',
+          messageId: 'incoming-user-message',
+          conversationId: 'new',
+          clientRequestId: 'approval-mode-request',
+          ...(requested != null && { codeApprovalMode: requested }),
+          endpointOption: { endpoint: 'agents', modelOptions: { model: 'agent-1' } },
+        },
+        config: {},
+      },
+      createResumableResponse(),
+      jest.fn(),
+      jest.fn().mockRejectedValue(new Error('stop after enrollment')),
+      null,
+    );
+    const options = mockGenerationJobManager.createJob.mock.calls[0][3];
+    expect(options.initialMetadata.codeApprovalMode).toBe(recorded);
   });
 
   it.each([true, false])(
@@ -1434,6 +1467,7 @@ describe('ResumableAgentController resume metadata', () => {
           preemptCapable: true,
           steerQuotesCapable: true,
           agent_id: undefined,
+          codeApprovalMode: 'ask',
           isTemporary: true,
           responseMessageId: expect.stringMatching(/^[0-9a-f-]{36}$/),
           mcpRequestBody: {

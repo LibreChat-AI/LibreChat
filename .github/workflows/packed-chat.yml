@@ -10,6 +10,7 @@ on:
       - 'e2e/packed-chat/**'
       - 'scripts/**'
       - 'package-lock.json'
+      - '.github/workflows/chat.yml'
       - '.github/workflows/packed-chat.yml'
   merge_group:
     types: [checks_requested]
@@ -33,6 +34,7 @@ jobs:
           node-version: '24.24.0'
           cache: npm
       - run: node scripts/chat-release-notes.mjs
+      - run: node --test scripts/chat-release.test.mts
       - run: npm ci --no-audit --no-fund
       - run: npm run build:data-provider && npm run build:client-package
       - working-directory: packages/chat

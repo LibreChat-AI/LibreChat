@@ -366,11 +366,6 @@
       "count": 1
     }
   },
-  "client/src/components/Projects/ProjectCreateDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/Prompts/dialogs/VariableDialog.tsx": {
     "shadcn/no-restyle": {
       "count": 1
@@ -424,11 +419,6 @@
   },
   "client/src/components/Sharing/PeoplePicker/SearchPicker.tsx": {
     "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Sharing/PublicSharingToggle.tsx": {
-    "shadcn/no-restyle": {
       "count": 1
     }
   },
@@ -697,7 +687,7 @@
   },
   "client/src/components/ui/AdminSettingsDialog.tsx": {
     "shadcn/no-restyle": {
-      "count": 3
+      "count": 2
     },
     "shadcn/require-static-classes": {
       "count": 1

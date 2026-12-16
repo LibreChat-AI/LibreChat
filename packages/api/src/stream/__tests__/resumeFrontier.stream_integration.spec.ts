@@ -30,6 +30,35 @@ const delta = (text: string): t.ServerSentEvent => ({
   data: { id: STEP_ID, delta: { content: { type: 'text', text } } },
 });
 
+const TOOL_STEP_ID = 'step-tool';
+
+const argsDelta = (args: string): t.ServerSentEvent => ({
+  event: 'on_run_step_delta',
+  data: {
+    id: TOOL_STEP_ID,
+    delta: { type: 'tool_calls', tool_calls: [{ index: 0, id: 'call-1', name: 'search', args }] },
+  },
+});
+
+/** The aggregator skips a nameless chunk, so no snapshot holds it and it must be delivered. */
+const NAMELESS = { index: 1, args: 'nameless' };
+
+const withNameless = (args: string): t.ServerSentEvent => ({
+  event: 'on_run_step_delta',
+  data: {
+    id: TOOL_STEP_ID,
+    delta: {
+      type: 'tool_calls',
+      tool_calls: [{ index: 0, id: 'call-1', name: 'search', args }, NAMELESS],
+    },
+  },
+});
+
+const deltaArgs = (event: t.ServerSentEvent): string[] => {
+  const data = (event as { data?: { delta?: { tool_calls?: Array<{ args?: string }> } } }).data;
+  return data?.delta?.tool_calls?.map(({ args }) => args ?? '') ?? [];
+};
+
 const PROMPT_EVENT = 'on_run_step_delta';
 
 const PROMPT: t.ServerSentEvent = {
@@ -44,12 +73,13 @@ const deltaText = (event: t.ServerSentEvent): string => {
 
 /**
  * A resuming client holds the sync frame's snapshot, then its pending events, then what the
- * subscription delivers. On the replica that hosts the run the snapshot is the run's own
- * content, so every delta has to land in exactly one of the three.
+ * subscription delivers, so every delta has to land in exactly one of the three. On the replica
+ * that hosts the run the snapshot is the run's own content; on any other it is rebuilt from the
+ * durable log.
  *
  * Run with: USE_REDIS=true npx jest resumeFrontier
  */
-describe('Resume snapshot frontier on the hosting replica (real Redis)', () => {
+describe('Resume snapshot frontier (real Redis)', () => {
   let originalEnv: NodeJS.ProcessEnv;
   let ioredisClient: Redis | Cluster | null = null;
   let dynamicKeyvClient: unknown = null;
@@ -228,5 +258,144 @@ describe('Resume snapshot frontier on the hosting replica (real Redis)', () => {
       const { prompts } = await resumeWhileStreaming('after-subscribe', attachment);
       expect(prompts).toBe(1);
     });
+  });
+
+  describe('on a replica that does not host the run', () => {
+    /**
+     * `late` replays frames the owner published before the viewer subscribed once it has
+     * subscribed. Redis Cluster does this when the bus carries a publication to the viewer's
+     * node after the SUBSCRIBE; a standalone server never does.
+     */
+    async function resumeElsewhere(late: 'none' | 'every frame' | 'the last frame') {
+      const start = (redisSubscriber?: Redis | Cluster) => {
+        const services = createStreamServices({
+          useRedis: true,
+          redisClient: ioredisClient!,
+          redisSubscriber,
+        });
+        const manager = new GenerationJobManagerClass();
+        manager.configure(services);
+        manager.initialize();
+        return { manager, services };
+      };
+      const subscriber = ioredisClient!.duplicate() as Redis | Cluster;
+      const recorder = ioredisClient!.duplicate() as Redis | Cluster;
+      const owner = start();
+      const viewer = start(subscriber);
+      const streamId = `resume-elsewhere-${late.replaceAll(' ', '-')}-${Date.now()}`;
+
+      const frames: Array<[channel: string, message: string]> = [];
+      const published = async (text: string): Promise<void> => {
+        const deadline = Date.now() + 3000;
+        while (!frames.some(([, message]) => message.includes(text)) && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      };
+      const channel = `stream:{${streamId}}:events`;
+      recorder.on('message', (from: string, message: string) => frames.push([from, message]));
+      await recorder.subscribe(channel);
+
+      await owner.manager.createJob(streamId, 'user-1');
+      const { contentParts, aggregateContent } = createContentAggregator();
+      owner.manager.setContentParts(streamId, contentParts as Agents.MessageContentComplex[]);
+      const emit = async (event: t.ServerSentEvent): Promise<void> => {
+        aggregateContent(event as unknown as AggregatedEvent);
+        await owner.manager.emitChunk(streamId, event);
+      };
+      await emit({
+        event: 'on_run_step',
+        data: { id: STEP_ID, runId: 'run-1', index: 0, stepDetails: { type: 'message_creation' } },
+      });
+      await emit({
+        event: 'on_run_step',
+        data: {
+          id: TOOL_STEP_ID,
+          runId: 'run-1',
+          index: 1,
+          stepDetails: {
+            type: 'tool_calls',
+            tool_calls: [{ id: 'call-1', name: 'search', args: '', type: 'tool_call' }],
+          },
+        },
+      });
+      await emit(argsDelta('{"a":'));
+      await emit(delta('one '));
+      await published('one ');
+
+      const getResumeState = viewer.manager.getResumeState.bind(viewer.manager);
+      jest.spyOn(viewer.manager, 'getResumeState').mockImplementation(async (...args) => {
+        const state = await getResumeState(...args);
+        await emit(argsDelta('1,'));
+        await emit(delta('two '));
+        await published('two ');
+        return state;
+      });
+      const transport = viewer.services.eventTransport;
+      const sync = transport.syncReorderBuffer!.bind(transport);
+      jest.spyOn(transport, 'syncReorderBuffer').mockImplementation(async (...args) => {
+        if (late !== 'none') {
+          const delayed = late === 'every frame' ? frames.slice() : frames.slice(-1);
+          delayed.forEach((frame) => subscriber.emit('message', ...frame));
+        }
+        await sync(...args);
+        await emit(withNameless('"b":'));
+        await emit(delta('three '));
+      });
+
+      const live: t.ServerSentEvent[] = [];
+      const { subscription, resumeState, pendingEvents } = await viewer.manager.subscribeWithResume(
+        streamId,
+        (event) => live.push(event),
+      );
+      expect(subscription).not.toBeNull();
+      const frame = JSON.parse(JSON.stringify({ resumeState, pendingEvents })) as {
+        resumeState: t.ResumeState;
+        pendingEvents: t.ServerSentEvent[];
+      };
+      subscription!.activate();
+      await emit(argsDelta('2}'));
+      await emit(delta('four'));
+      const deadline = Date.now() + 3000;
+      while (!live.some((event) => deltaText(event) === 'four') && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      const snapshot = (frame.resumeState.aggregatedContent ?? []) as Array<{
+        text?: string;
+        tool_call?: { args?: string };
+      }>;
+      const received = [...frame.pendingEvents, ...live];
+      const client = (snapshot[0]?.text ?? '') + received.map(deltaText).join('');
+      const chunks = received.flatMap(deltaArgs);
+      const named = chunks.filter((chunk) => chunk !== NAMELESS.args);
+      const args = (snapshot[1]?.tool_call?.args ?? '') + named.join('');
+      subscription!.unsubscribe();
+      await Promise.all([viewer.manager.destroy(), owner.manager.destroy()]);
+      subscriber.disconnect();
+      recorder.disconnect();
+      return {
+        client,
+        args,
+        nameless: chunks.length - named.length,
+        steps: frame.resumeState.runSteps.map((step) => step.id),
+        liveSteps: live.filter((event) => 'event' in event && event.event === 'on_run_step'),
+      };
+    }
+
+    test.each(['none', 'every frame', 'the last frame'] as const)(
+      'each delta reaches the resuming client exactly once when the frames arriving late are: %s',
+      async (late) => {
+        if (!ioredisClient) {
+          console.warn('Redis not available, skipping test');
+          return;
+        }
+        const { client, args, nameless, steps, liveSteps } = await resumeElsewhere(late);
+        expect(client).toBe('one two three four');
+        expect(args).toBe('{"a":1,"b":2}');
+        expect(nameless).toBe(1);
+        expect(steps).toEqual([STEP_ID, TOOL_STEP_ID]);
+        expect(liveSteps).toEqual([]);
+      },
+    );
   });
 });

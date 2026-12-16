@@ -117,7 +117,7 @@ describe('restoreExecutionContext', () => {
         manual: false,
         resumed: true,
       },
-      unattended: false,
+      unattended: true,
     });
     expect(Object.isFrozen(context)).toBe(true);
     expect(getSourceKey(context)).toBe('key-1');
@@ -255,6 +255,16 @@ describe('createRemoteExecutionContext', () => {
 });
 
 describe('whether anybody can follow a sign-in prompt', () => {
+  const trigger = (body: Record<string, unknown>) =>
+    createTriggerExecutionContext({ user, _isAgentTrigger: true, body });
+  const event = (source: Record<string, unknown>) => ({
+    id: 'event-1',
+    type: 'review.submitted',
+    occurredAt: 1_000,
+    source,
+  });
+  const posted = event({ type: 'remote_api_key', id: 'key-1' });
+  const subject = { kind: 'key' as const, id: 'key-1' };
   const remote = (background: boolean) =>
     createRemoteExecutionContext({
       principal: { userId: 'owner' },
@@ -270,6 +280,41 @@ describe('whether anybody can follow a sign-in prompt', () => {
     [
       'a resumed scheduled run',
       restoreExecutionContext({ user: { id: 'owner', tenantId: 'tenant' } }, job),
+      false,
+    ],
+    [
+      'a run an API key posted an event for',
+      trigger({ clientRequestId: 'trigger_abc', agentTrigger: { event: posted } }),
+      true,
+    ],
+    [
+      "a later event of that key's conversation",
+      trigger({ agentEventDelivery: { deliveryKey: 'trigger_def', event: posted } }),
+      true,
+    ],
+    [
+      "the turn that reports a key run's background work",
+      trigger({
+        clientRequestId: 'trigger_ghi',
+        agentEvent: event({ type: 'internal', id: 'background-tool-completion' }),
+        agentCompletion: { version: 1, trigger: { subject } },
+      }),
+      true,
+    ],
+    [
+      'a resumed key run',
+      restoreExecutionContext(
+        { user },
+        { userId: 'owner', tenantId: 'tenant', agent_id: 'agent_x', trigger: { subject } },
+      ),
+      true,
+    ],
+    [
+      'a turn the owner queued',
+      trigger({
+        clientRequestId: 'trigger_jkl',
+        agentEvent: event({ type: 'internal', id: 'agent-queued-turn' }),
+      }),
       false,
     ],
   ])('is decided where the run enters: %s', (_label, context, expected) => {
@@ -386,7 +431,7 @@ describe('createTriggerExecutionContext', () => {
         manual: false,
         resumed: false,
       },
-      unattended: false,
+      unattended: true,
     });
     expect(Object.isFrozen(context)).toBe(true);
     expect(getSourceKey(context)).toBe('key-1');
@@ -504,7 +549,7 @@ describe('createTriggerExecutionContext', () => {
           manual: false,
           resumed: false,
         },
-        unattended: false,
+        unattended: true,
       });
       expect(Object.isFrozen(context?.source)).toBe(true);
       expect(getSourceKey(context)).toBe('key-1');

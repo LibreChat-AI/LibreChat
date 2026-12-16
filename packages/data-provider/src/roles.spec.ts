@@ -96,6 +96,7 @@ describe('roleDefaults', () => {
           permType === PermissionTypes.PROMPTS ||
           permType === PermissionTypes.AGENTS ||
           permType === PermissionTypes.SKILLS ||
+          permType === PermissionTypes.ARTIFACTS ||
           permType === PermissionTypes.SHARED_LINKS ||
           permType === PermissionTypes.SCHEDULES ||
           permType === PermissionTypes.PROJECTS;
@@ -159,6 +160,35 @@ describe('roleDefaults', () => {
         PermissionTypes.SKILLS
       ] as Record<string, boolean>;
       expect(userSkills).toEqual({
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      });
+    });
+  });
+
+  describe('ARTIFACTS permission defaults', () => {
+    it('grants ADMIN all artifact library permissions by default', () => {
+      const admin = roleDefaults[SystemRoles.ADMIN].permissions[
+        PermissionTypes.ARTIFACTS
+      ] as Record<string, boolean>;
+      expect(admin).toEqual({
+        [Permissions.USE]: true,
+        [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_GROUPS]: true,
+        [Permissions.SHARE_PUBLIC]: true,
+      });
+    });
+
+    it('grants USER USE+CREATE but no sharing by default', () => {
+      const user = roleDefaults[SystemRoles.USER].permissions[PermissionTypes.ARTIFACTS] as Record<
+        string,
+        boolean
+      >;
+      expect(user).toEqual({
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
         [Permissions.SHARE]: false,

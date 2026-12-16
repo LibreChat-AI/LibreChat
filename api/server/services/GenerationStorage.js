@@ -8,13 +8,14 @@ const {
 const methods = require('~/models');
 const { getAppConfig } = require('./Config');
 
-module.exports = () =>
+module.exports = (appConfig) =>
   GenerationJobManager.configure(
     createApiGenerationStorage({
       streams: createStreamServices(),
       fence: createGenerationFenceStorage(mongoose),
       methods,
       config: () => getAppConfig({ baseOnly: true }),
+      appConfig,
       keepCompleted: process.env.STREAM_KEEP_COMPLETED_JOBS,
     }),
   );

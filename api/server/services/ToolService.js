@@ -79,8 +79,8 @@ const {
   resolveMCPClientCapabilityProfile,
   getOutboundTimeoutMs,
   setMissingCodeFilesContext,
-  resolveAgentBuilderTools,
-  AGENT_BUILDER_CAPABILITY_GATES,
+  resolveMarkerTools,
+  MARKER_CAPABILITY_GATES,
 } = require('@librechat/api');
 const {
   Time,
@@ -167,7 +167,7 @@ const toolCapabilityGates = {
   [Tools.file_search]: AgentCapabilities.file_search,
   [Tools.execute_code]: AgentCapabilities.execute_code,
   [Tools.web_search]: AgentCapabilities.web_search,
-  ...AGENT_BUILDER_CAPABILITY_GATES,
+  ...MARKER_CAPABILITY_GATES,
 };
 
 /**
@@ -537,8 +537,13 @@ async function loadToolDefinitionsWrapper({
     }
     return true;
   };
-  const { tools: filteredTools, agentBuilderEnabled } = resolveAgentBuilderTools({
+  const {
+    tools: filteredTools,
+    agentBuilderEnabled,
+    artifactToolsEnabled,
+  } = resolveMarkerTools({
     tools: agent.tools,
+    config: req.config,
     checkCapability,
     canUseTool,
     filter: isDefinitionToolAllowed,
@@ -1207,6 +1212,7 @@ async function loadToolDefinitionsWrapper({
     hasDeferredTools,
     deferredToolsEnabled,
     agentBuilderEnabled,
+    artifactToolsEnabled,
     mcpToolAliases,
     actionsEnabled,
     primedCodeFiles,
@@ -1283,7 +1289,7 @@ async function loadAgentTools({
         !agent.tools?.some(isExpectedMCPTool)
       ) {
         // A strict run stopped at a server's credential is refused with the servers' state.
-        throw asMCPLoadError(req, error);
+        throw asMCPLoadError(req, error, agent.id);
       }
       throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name, error));
     }
@@ -1346,8 +1352,9 @@ async function loadAgentTools({
     }
     return true;
   };
-  const { tools: _agentTools } = resolveAgentBuilderTools({
+  const { tools: _agentTools } = resolveMarkerTools({
     tools: agent.tools,
+    config: req.config,
     checkCapability,
     canUseTool,
     filter: isAgentToolAllowed,

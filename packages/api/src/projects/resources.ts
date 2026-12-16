@@ -251,6 +251,12 @@ export async function listChatProjectFileViews(params: {
   const { fileIds, byId } = await loadProjectFiles(params);
   return fileIds.map((file_id) => {
     const file = byId.get(file_id);
+    let createdAt: string | undefined;
+    if (file?.createdAt instanceof Date) {
+      createdAt = file.createdAt.toISOString();
+    } else if (typeof file?.createdAt === 'string') {
+      createdAt = file.createdAt;
+    }
     return {
       file_id,
       ...(file
@@ -258,6 +264,7 @@ export async function listChatProjectFileViews(params: {
             ...(typeof file.filename === 'string' ? { filename: file.filename } : {}),
             ...(typeof file.type === 'string' ? { type: file.type } : {}),
             ...(typeof file.bytes === 'number' ? { bytes: file.bytes } : {}),
+            ...(createdAt != null ? { createdAt } : {}),
           }
         : {}),
       availability: getChatProjectFileAvailability(file),
