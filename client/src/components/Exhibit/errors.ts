@@ -7,3 +7,9 @@ export function artifactError(error: unknown): TArtifactError['error'] | undefin
     ? error.response?.data?.error
     : undefined;
 }
+
+/** Deleted or no longer shared with this person. The server does not always say which. */
+export function isArtifactGone(error: unknown): boolean {
+  const code = artifactError(error)?.code;
+  return code === 'not_found' || code === 'forbidden';
+}

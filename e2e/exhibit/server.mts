@@ -1,6 +1,8 @@
 import http from 'node:http';
 import express from 'express';
-import { build, createServer } from 'vite';
+import { createServer } from 'vite';
+import { promisify } from 'node:util';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -22,6 +24,18 @@ export interface ExhibitServer {
 }
 
 const root = (path: string): string => fileURLToPath(new URL(`../../${path}`, import.meta.url));
+/** In a process of its own: the memory of a build, some gigabytes, would stay with the server. */
+const build = (config: string, ...options: string[]) =>
+  promisify(execFile)(process.execPath, [
+    root('node_modules/vite/bin/vite.js'),
+    'build',
+    '--config',
+    root(config),
+    '--logLevel',
+    'error',
+    ...options,
+  ]);
+
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 /**
@@ -60,13 +74,9 @@ export async function startExhibitServer({
     throw new Error('The artifact origin could not be set up');
   }
   const readerDir = root('e2e/exhibit/.reader');
-  await build({
-    configFile: root('client/vite.exhibit.config.ts'),
-    logLevel: 'error',
-    build: { outDir: readerDir },
-  });
+  await build('client/vite.exhibit.config.ts', '--outDir', readerDir);
   if (panel) {
-    await build({ configFile: root('e2e/exhibit/panel/vite.config.mts'), logLevel: 'error' });
+    await build('e2e/exhibit/panel/vite.config.mts');
   }
   const [reader, view, shim, gallery] = await Promise.all([
     module.loadReaderBundle(readerDir),

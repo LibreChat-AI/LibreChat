@@ -11,15 +11,12 @@ export default function Outdated({
   newest,
   canRestore,
   onShow,
-  onConflict,
 }: {
   artifactId: string;
   version: number;
   newest: number;
   canRestore: boolean;
   onShow: (version: number) => void;
-  /** Someone else has published, so `newest` is out of date. */
-  onConflict: () => void;
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
@@ -46,9 +43,6 @@ export default function Outdated({
               isConflict ? 'com_ui_exhibit_restore_conflict' : 'com_ui_exhibit_restore_error',
             ),
           });
-          if (isConflict) {
-            onConflict();
-          }
         },
       },
     );

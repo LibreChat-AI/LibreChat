@@ -1,21 +1,24 @@
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { TArtifactAddress, TArtifactKind } from 'librechat-data-provider';
 import type { ArtifactAddress } from './Viewer';
-import { useArtifactAddressQuery, useNewestArtifactQuery } from '~/data-provider/Exhibits';
+import {
+  useArtifactQuery,
+  useNewestArtifactQuery,
+  useArtifactAddressQuery,
+} from '~/data-provider/Exhibits';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
-import { artifactError } from './errors';
+import { artifactError, isArtifactGone } from './errors';
 import Versions from './Versions';
 import Outdated from './Outdated';
 import Viewer from './Viewer';
 
 function addressOf(data: TArtifactAddress | undefined, error: unknown): ArtifactAddress {
   if (error) {
-    const code = artifactError(error)?.code;
-    if (code === 'version_not_found') {
+    if (artifactError(error)?.code === 'version_not_found') {
       return { status: 'pruned' };
     }
-    return { status: code === 'not_found' || code === 'forbidden' ? 'gone' : 'error' };
+    return { status: isArtifactGone(error) ? 'gone' : 'error' };
   }
   return data
     ? { status: 'ready', url: data.url, expiresAt: Date.parse(data.expiresAt) }
@@ -45,14 +48,14 @@ export default function Panel({
   quiet,
 }: PanelProps) {
   const { data, error, refetch } = useArtifactAddressQuery(artifactId, version);
-  /** Keeps the title and the versions in place while another version loads. */
-  const [known, setKnown] = useState(data?.artifact);
-  if (data && data.artifact !== known) {
-    setKnown(data.artifact);
-  }
+  /** Also keeps the title and the versions in place while another version loads. */
+  const { data: latest, error: latestError } = useArtifactQuery(artifactId, data !== undefined);
+  const known = latest?.artifact;
   const isPruned = artifactError(error)?.code === 'version_not_found';
   const { error: newestError, refetch: findNewest } = useNewestArtifactQuery(artifactId, version);
-  const address = addressOf(data, (isPruned && newestError) || error);
+  /** Only a clear answer ends what is shown. Not being able to ask does not. */
+  const hasEnded = data !== undefined && isArtifactGone(latestError);
+  const address = addressOf(data, hasEnded ? latestError : (isPruned && newestError) || error);
 
   const load = useCallback(async () => {
     if (!isPruned) {
@@ -77,7 +80,8 @@ export default function Panel({
       quiet={quiet}
       onRenew={load}
       actions={
-        known && (
+        known &&
+        address.status !== 'gone' && (
           <>
             <Versions artifactId={artifactId} version={version} onShow={onShow} />
             {can(PermissionBits.SHARE) && (
@@ -100,7 +104,6 @@ export default function Panel({
             newest={newest}
             canRestore={can(PermissionBits.EDIT)}
             onShow={onShow}
-            onConflict={refetch}
           />
         )
       }
