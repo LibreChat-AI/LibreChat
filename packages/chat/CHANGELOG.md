@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.15
 
 - The `turn` event that ends a reply has `firstTextMs`, the time from sending to the first text of the answer. Reasoning and tool calls are not text, so the time they take before it counts.
 - A reply the reader left for another chat now ends with the same `reason`, `tools`, `code` and `durationMs` as one in the open chat, so `output_limit` is told there too. The panel reads the saved reply for that, with one more request for each reply that was left (`loadMessage` in `ChatBackend`). `durationMs` needs a LibreChat server that says when the turn ended.
 - A reply that was left, and followed by a newer turn before the panel asked about it, no longer ends without an event.
+- After a click in the message list, the arrow and page keys scroll it again. The list takes the focus for that, without a ring and without a stop of its own for Tab.
+- Asks for `@radix-ui/react-dialog` `^1.3.1`.
 
 ## 0.1.0-next.14
 
