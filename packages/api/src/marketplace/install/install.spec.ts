@@ -668,6 +668,25 @@ describe('marketplace install', () => {
     expect(hidden.body.requirements[0].name).toBeUndefined();
   });
 
+  it('retries skill override cleanup after the copy disappears', async () => {
+    const id = await seedSkill();
+    const res = await post(`/listings/${id}/install`, { idempotencyKey: 'retry-cleanup' }).expect(
+      200,
+    );
+    const target = res.body.targetId;
+    const spy = jest
+      .spyOn(methods, 'unsetSkillState')
+      .mockRejectedValueOnce(new Error('interrupted'));
+    const remove = () =>
+      request(app()).delete(`/api/marketplace/listings/${id}/install`).send({ deleteCopy: true });
+    await remove();
+    spy.mockRestore();
+    await remove().expect(200);
+    expect(await count('User', { _id: VIEWER, [`skillStates.${target}`]: { $exists: true } })).toBe(
+      0,
+    );
+  });
+
   it('does not count overrides of deleted skills toward the skill-state limit', async () => {
     const id = await seedSkill();
     const orphans = Object.fromEntries(
@@ -2141,6 +2160,25 @@ describe('marketplace install takedown and repair', () => {
         isBanned: async () => false,
         ...over,
       }).runOnce();
+
+    it('keeps a granted copy on exhaustion after delete access was revoked', async () => {
+      const id = await seedListing('prompt', 'summary', promptPayload);
+      await post(`/listings/${id}/install`, { idempotencyKey: 'granted' }).expect(200);
+      await runAsSystem(() =>
+        mongoose.models.Install.updateOne(
+          { listingId: id },
+          { $set: { state: 'pending', attempts: 10, updatedAt: new Date(Date.now() - 3_600_000) } },
+          { timestamps: false },
+        ),
+      );
+      await sweep({
+        maxAttempts: 1,
+        checkPermission: async ({ requiredPermission }) =>
+          requiredPermission === PermissionBits.VIEW,
+      });
+      expect(await count('Install', { state: 'failed' })).toBe(1);
+      expect(await count('PromptGroup')).toBe(1);
+    });
 
     it('makes no copy once the listing is unlisted', async () => {
       const { id } = await stalePending();

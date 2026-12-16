@@ -140,6 +140,7 @@ export interface SkillInstallDeps {
   ) => Promise<boolean>;
   /** Drops the user's override for a skill; a removed copy would otherwise keep a slot. */
   unsetSkillState: (userId: string, skillId: string) => Promise<void>;
+  beginSkillDeletion: (id: string) => Promise<unknown>;
   deleteSkill: (id: string) => Promise<unknown>;
   grantPermission: PublishDeps['grantPermission'];
 }
@@ -460,14 +461,17 @@ export function createSkillInstaller(deps: SkillInstallDeps): MarketplaceInstall
       }
       return sync(context);
     },
-    async remove({ targetId }) {
-      const author = (await deps.getSkillById(targetId, true))?.author?.toString();
-      /** The override goes after the delete, so a failed delete leaves the copy as the user had it. */
-      await deps.deleteSkill(targetId);
-      if (author) {
-        await deps.unsetSkillState(author, targetId);
-        await deps.invalidateUserDoc(author);
+    removeWhenMissing: true,
+    async remove({ targetId, userId }) {
+      // Hide the skill before dropping its override. Finalization can untrack the install,
+      // so use the row's user and finish cleanup before handing it to the deletion service.
+      await deps.beginSkillDeletion(targetId);
+      try {
+        await deps.unsetSkillState(userId, targetId);
+      } finally {
+        await deps.invalidateUserDoc(userId);
       }
+      await deps.deleteSkill(targetId);
     },
     async existing(targetIds) {
       return new Set(await deps.getExistingSkillIds(targetIds));

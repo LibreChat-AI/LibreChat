@@ -1,5 +1,6 @@
 import { logger, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import {
+  PermissionBits,
   Permissions,
   PermissionTypes,
   ListingErrorCodes,
@@ -248,7 +249,22 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     }
     const target = { targetId: row.targetId, userId: row.userId, listingId: row.listingId };
     /** A shared target's grant is revoked even when already gone: a retry after a failed fence still runs it. */
-    if (installer && (installer.sharedTarget || (await installer.exists(target)))) {
+    const present = installer && !installer.sharedTarget && (await installer.exists(target));
+    const permitted = (requiredPermission: number) =>
+      deps.checkPermission({
+        userId: row.userId,
+        resourceId: row.targetId,
+        resourceType: row.targetType,
+        requiredPermission,
+      });
+    const removable =
+      present &&
+      ((!row.grantVersion && !(await permitted(PermissionBits.VIEW))) ||
+        (await permitted(PermissionBits.DELETE)));
+    if (
+      installer &&
+      (installer.sharedTarget || removable || (!present && installer.removeWhenMissing))
+    ) {
       /** The lease can lapse during the existence check: a successor's finished copy is not ours to remove. */
       if (!held()) {
         return;

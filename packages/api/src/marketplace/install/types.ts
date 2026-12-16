@@ -87,6 +87,8 @@ export interface MarketplaceInstaller {
    * row's `targetId` is only its key, and uninstalling always revokes the user's grant.
    */
   sharedTarget?: boolean;
+  /** Cleanup still owed after the target is no longer visible. */
+  removeWhenMissing?: boolean;
   /** Whether the copy (or the user's grant) exists, whole or in part. */
   exists(target: InstallTarget): Promise<boolean>;
   /** The ids among `targetIds` whose copy exists, in one query; browse prefers it to `exists` per row. */

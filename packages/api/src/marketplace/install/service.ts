@@ -341,6 +341,9 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
              * The abandoned install lets go of the skills it switched on, as an uninstall does. It
              * runs before the copy goes, so a failure leaves the copy and its install row for the retry.
              */
+            if (granted && !(await permitted(PermissionBits.DELETE))) {
+              return true;
+            }
             if (installer.release) {
               await installer.release({ ...target, installId: row._id }, true);
               if (!held()) {
@@ -348,7 +351,11 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
               }
             }
             /** A shared grant is revoked even when already gone: revoking also fences caches and connections. */
-            if (installer.sharedTarget || (await installer.exists(target))) {
+            if (
+              installer.sharedTarget ||
+              installer.removeWhenMissing ||
+              (await installer.exists(target))
+            ) {
               /** The lease can lapse during the existence read, so it is checked again here. */
               if (!held()) {
                 return false;
@@ -951,6 +958,7 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         const pending = row.state === 'pending';
         const removes =
           installer?.sharedTarget === true ||
+          (installer?.removeWhenMissing && !(await installer.exists(target))) ||
           (pending && !row.grantVersion && !(await can(caller, row, PermissionBits.VIEW))) ||
           ((options.deleteCopy || pending) && (await can(caller, row, PermissionBits.DELETE)));
         if (removes && installer) {
@@ -978,7 +986,11 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         }
         if (removes && installer) {
           /** A grant is revoked even when it is already gone: revoking also fences caches and connections. */
-          if (installer.sharedTarget || (await installer.exists(target))) {
+          if (
+            installer.sharedTarget ||
+            installer.removeWhenMissing ||
+            (await installer.exists(target))
+          ) {
             /** The lease can lapse during the existence read, so it is checked again here. */
             if (!held()) {
               return fail(ListingErrorCodes.INSTALL_CONFLICT);
