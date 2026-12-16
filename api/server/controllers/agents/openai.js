@@ -134,6 +134,7 @@ const agentKeyRuns = require('~/server/services/Agents/keyRuns');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
 const getAgent = createMarketplaceAwareAgentLoader(db.getAgent);
+const getVersionedAgent = createMarketplaceAwareAgentLoader(db.getAgentWithVersionCount);
 
 const filterFilesByRemoteAgentAccess = (params) =>
   filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT });
@@ -716,7 +717,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         },
         {
           getAgent,
-          getVersionedAgent: db.getAgentWithVersionCount,
+          getVersionedAgent,
           loadToolsForSignal,
           getAppConfig,
           buildAgentToolContext,

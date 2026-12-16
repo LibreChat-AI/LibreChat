@@ -157,6 +157,7 @@ const { resolveConversationTitle } = require('~/server/services/Endpoints/titleP
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
 const getAgent = createMarketplaceAwareAgentLoader(db.getAgent);
+const getVersionedAgent = createMarketplaceAwareAgentLoader(db.getAgentWithVersionCount);
 
 const filterFilesByRemoteAgentAccess = (params) =>
   filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT });
@@ -843,7 +844,7 @@ const executeResponse = async (envelope, { req, res }) => {
         },
         {
           getAgent,
-          getVersionedAgent: db.getAgentWithVersionCount,
+          getVersionedAgent,
           loadToolsForSignal,
           getAppConfig,
           buildAgentToolContext,
