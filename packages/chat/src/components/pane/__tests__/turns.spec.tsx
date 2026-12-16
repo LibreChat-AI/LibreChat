@@ -332,6 +332,33 @@ describe('turn events', () => {
     expect(turns()[1]).toMatchObject({ phase: 'stopped', reason: 'unknown' });
   });
 
+  it.each([
+    ['took', { body: { success: true, aborted: 'new-chat' } }, 'user'],
+    ['refused', { status: 500 }, 'unknown'],
+    [
+      'found too late',
+      { body: { success: false, settled: true, terminalStatus: 'aborted' } },
+      'unknown',
+    ],
+  ])('wait for the answer to a stop, which the server %s', async (_how, answer, reason) => {
+    let settle = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    routes['POST /api/agents/chat/abort'] = { ...answer, held };
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    await ask();
+    await write(runs('new-chat'));
+    await act(async () => stop());
+    await write(final('new-chat', { unfinished: true }, { aborted: true }));
+    expect(brief()).toEqual(['accepted send']);
+    await act(async () => settle());
+    await waitFor(() => expect(turns()).toHaveLength(2));
+    expect(turns()[1]).toMatchObject({ phase: 'stopped', reason, conversationId: 'new-chat' });
+  });
+
   it('tell an error that ends a running reply', async () => {
     const chat = create();
     render(panel(chat));
@@ -430,15 +457,21 @@ describe('a reply the panel stops following', () => {
   });
 
   it.each([
-    ['the reader', true, 'user'],
-    ['something else', false, 'unknown'],
-  ])('tells a stop by %s', async (_who, own, reason) => {
+    ['the reader', { body: { success: true, aborted: 'new-chat' } }, 'user'],
+    ['something else', undefined, 'unknown'],
+    ['something else, after a stop the server refused', { status: 500 }, 'unknown'],
+  ])('tells a stop by %s', async (_who, answer, reason) => {
+    let settle = (): void => undefined;
+    const held = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    routes['POST /api/agents/chat/abort'] = { ...answer, held };
     const chat = create();
     render(panel(chat));
     await ready(chat);
     await ask();
     await write(runs('new-chat'));
-    if (own) {
+    if (answer) {
       const button = screen.getByRole('button', { name: 'com_nav_stop_generating' });
       await act(async () => fireEvent.click(button));
     }
@@ -447,6 +480,7 @@ describe('a reply the panel stops following', () => {
       body: { ...body, terminalOutcome: { ...body.terminalOutcome, status: 'aborted' } },
     };
     act(() => void chat.open(id));
+    await act(async () => settle());
     await ready(chat);
     await waitFor(() => expect(turns()).toHaveLength(2), { timeout: 4000 });
     expect(turns()[1]).toMatchObject({ phase: 'stopped', reason, left: true });

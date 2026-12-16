@@ -6,8 +6,8 @@ import { statusOf, isDenied } from './backend';
 export type Run = Pick<ChatTurnEnding, 'conversationId' | 'resumed'> & {
   turnId: string;
   createdAt: number;
-  /** The reader pressed Stop before the panel stopped following it. */
-  asked?: boolean;
+  /** Whether a stop asked for in this panel ended it, which its answer can still say later. */
+  stop?: { readonly own: boolean };
 };
 
 /** Reads the server's view of a conversation's reply. */
@@ -61,13 +61,13 @@ export function createRuns(tell: (ending: ChatTurnEnding) => void): Runs {
   };
 
   /** Reports what the status says of a run; whether there is nothing more to ask. */
-  const read = ({ turnId, createdAt, asked, ...run }: Run, status: ChatStreamStatus): boolean => {
+  const read = ({ turnId, createdAt, stop, ...run }: Run, status: ChatStreamStatus): boolean => {
     const outcome = status.terminalOutcome;
     if (outcome?.createdAt === createdAt) {
       end({
         type: 'turn',
         phase: phases[outcome.status],
-        ...(outcome.status === 'aborted' && { reason: asked ? 'user' : 'unknown' }),
+        ...(outcome.status === 'aborted' && { reason: stop?.own ? 'user' : 'unknown' }),
         ...run,
         turnId,
         left: true,

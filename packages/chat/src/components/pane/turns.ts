@@ -6,9 +6,9 @@ import {
   endedWithoutSummary,
 } from 'librechat-data-provider';
 import type { StoredContentPart, TMessage } from 'librechat-data-provider';
+import type { ChatAbortResult, ChatStream } from '../../core/types';
 import type { ChatTurnEnding, ChatTurnReason } from './events';
 import type { ChatFinishResult } from '../../core/chat';
-import type { ChatStream } from '../../core/types';
 import type { ChatLink } from './controller';
 import { classifyErrorText } from '../../core/errors/classify';
 
@@ -79,21 +79,21 @@ function reachedLimit({ finish_reason, content }: TMessage): boolean {
   );
 }
 
-/** Why a reply was cut short, as far as it is known. `asked`: the reader pressed Stop here. */
-function cutBy(message: TMessage | undefined, asked: boolean): ChatTurnReason {
+/** Why a reply was cut short, as far as it is known. `own`: a stop asked for here did it. */
+function cutBy(message: TMessage | undefined, own: boolean): ChatTurnReason {
   if (message?.finish_reason === Constants.TOOL_CALL_LIMIT_FINISH_REASON) {
     return 'tool_call_limit';
   }
-  return asked ? 'user' : 'unknown';
+  return own ? 'user' : 'unknown';
 }
 
 /**
  * Reads how a reply ended, the way the server does when it is asked later. `code` is what the
- * stream named a failure by, and `asked` whether the reader pressed Stop here.
+ * stream named a failure by, and `own` whether a stop asked for here ended it.
  */
 function endingOf(
   { message, isAbort, isError, reconcileReason }: ChatFinishResult,
-  asked: boolean,
+  own: boolean,
   code?: string,
 ): Ending {
   const read = message && {
@@ -104,7 +104,7 @@ function endingOf(
     return { phase: 'stopped', reason: 'replaced', code: 'replaced' };
   }
   if (isAbort || message?.unfinished === true || endedWithoutSummary(message?.content)) {
-    return { phase: 'stopped', reason: cutBy(message, asked), ...read };
+    return { phase: 'stopped', reason: cutBy(message, own), ...read };
   }
   if (isError || message?.error === true) {
     return { phase: 'failed', ...read, code: code ?? failureCode(message?.text) };
@@ -118,8 +118,8 @@ export type Reply = {
   turnId(): string | undefined;
   /** Follows a reply: the one sent at `sentAt`, or one found running. */
   join(stream: ChatStream, sentAt?: number): void;
-  /** Whether the reader asked the server to stop it; `false` once the server did not take that. */
-  stop(asked: boolean): void;
+  /** The reader asked the server to stop it, which is what it answers. */
+  stop(answer: Promise<ChatAbortResult>): void;
   /** Leaves its ending to be asked of the server; `over` when the server said nothing runs. */
   leave(over?: boolean): void;
   /** The stream ended. `terminal` when its last frame said how; otherwise the server is asked. */
@@ -128,13 +128,20 @@ export type Reply = {
   clear(): void;
 };
 
+/** The stops the reader asked for of one reply. */
+type Stop = {
+  /** The server took one: not refused, and not too late for a reply that had ended. */
+  own: boolean;
+  /** Settles once the last one is answered. */
+  answered?: Promise<void>;
+};
+
 type Run = {
   turnId?: string;
   createdAt?: number;
   sentAt?: number;
   live: boolean;
-  /** The reader pressed Stop. */
-  asked?: boolean;
+  stop: Stop;
 };
 
 export function followReply(
@@ -146,12 +153,12 @@ export function followReply(
     if (!run) {
       return;
     }
-    const { turnId, createdAt, sentAt, asked = false } = run;
+    const { turnId, createdAt, sentAt, stop } = run;
     const conversationId = conversation();
     run.live = false;
     if (turnId && createdAt !== undefined && conversationId !== Constants.NEW_CONVO) {
       const resumed = sentAt === undefined;
-      watcher()?.lose({ turnId, createdAt, conversationId, resumed, asked }, over);
+      watcher()?.lose({ turnId, createdAt, conversationId, resumed, stop }, over);
     }
   };
   return {
@@ -160,10 +167,24 @@ export function followReply(
     clear() {
       run = undefined;
     },
-    stop(asked) {
-      if (run) {
-        run.asked = asked;
+    stop(answer) {
+      const stop = run?.stop;
+      if (!stop) {
+        return;
       }
+      const answered = answer
+        .then(
+          ({ success }) => {
+            stop.own ||= success;
+          },
+          () => undefined,
+        )
+        .then(() => {
+          if (stop.answered === answered) {
+            stop.answered = undefined;
+          }
+        });
+      stop.answered = answered;
     },
     join({ streamId, generationCreatedAt: createdAt }, sentAt) {
       const turnId = streamId && createdAt != null ? `${streamId}:${createdAt}` : undefined;
@@ -171,7 +192,7 @@ export function followReply(
         run.live = true;
       } else {
         leave();
-        run = { turnId, createdAt, sentAt, live: true };
+        run = { turnId, createdAt, sentAt, live: true, stop: { own: false } };
       }
       if (turnId !== undefined) {
         watcher()?.follow(turnId);
@@ -185,17 +206,28 @@ export function followReply(
         leave(result.isSettled);
         return;
       }
-      const { turnId, sentAt, asked = false } = run;
+      const { turnId, sentAt, stop } = run;
       run = undefined;
-      watcher()?.end({
-        type: 'turn',
-        conversationId: conversation(),
-        turnId,
-        resumed: sentAt === undefined,
-        left: false,
-        ...endingOf(result, asked, code),
-        durationMs: sentAt === undefined ? undefined : Date.now() - sentAt,
-      });
+      const link = watcher();
+      const conversationId = conversation();
+      const durationMs = sentAt === undefined ? undefined : Date.now() - sentAt;
+      const tell = () =>
+        link?.end({
+          type: 'turn',
+          conversationId,
+          turnId,
+          resumed: sentAt === undefined,
+          left: false,
+          ...endingOf(result, stop.own, code),
+          durationMs,
+        });
+      /* The last frame of a stopped reply can come before the answer to the stop, and only the
+         answer says whose stop it was. */
+      if (stop.answered) {
+        void stop.answered.then(tell);
+      } else {
+        tell();
+      }
     },
   };
 }

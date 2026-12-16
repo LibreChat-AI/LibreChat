@@ -576,11 +576,9 @@ function Recovery({
         abort(request) {
           if (!backend.abort)
             return Promise.reject(new Error('Transcript cannot stop a generation'));
-          reply.stop(true);
-          return backend.abort(request).catch((error: unknown) => {
-            reply.stop(false);
-            throw error;
-          });
+          const answer = backend.abort(request);
+          reply.stop(answer);
+          return answer;
         },
       },
       async prepareRequest({ chatId, input, trigger, messageId, messages }) {
