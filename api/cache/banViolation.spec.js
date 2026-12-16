@@ -1,9 +1,11 @@
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { ViolationTypes } = require('librechat-data-provider');
+const { keyvMongo } = require('@librechat/api');
 const { deleteAllUserSessions } = require('~/models');
 const getLogStores = require('./getLogStores');
 const banViolation = require('./banViolation');
+const checkBan = require('~/server/middleware/checkBan');
 
 // Mock deleteAllUserSessions since we're testing ban logic, not session deletion
 jest.mock('~/models', () => ({
@@ -105,6 +107,52 @@ describe('banViolation', () => {
       expect(req.ip).toBe(ip);
     },
   );
+
+  it('keeps the rate-limit response path when ban persistence fails', async () => {
+    const banLogs = getLogStores(ViolationTypes.BAN);
+    const set = jest.spyOn(banLogs, 'set').mockRejectedValueOnce(new Error('database unavailable'));
+    try {
+      errorMessage.violation_count = 20;
+      await expect(banViolation(req, res, errorMessage)).resolves.toBeUndefined();
+      expect(errorMessage.ban).toBeUndefined();
+      expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
+    } finally {
+      set.mockRestore();
+    }
+  });
+
+  it('treats an expired Keyv ban as absent even when deleting it fails', async () => {
+    const banLogs = getLogStores(ViolationTypes.BAN);
+    const get = jest.spyOn(keyvMongo, 'get').mockResolvedValueOnce({
+      value: { expiresAt: 1 },
+      expires: 1,
+    });
+    const remove = jest
+      .spyOn(keyvMongo, 'delete')
+      .mockRejectedValueOnce(new Error('delete failed'));
+    try {
+      await expect(banLogs.get(errorMessage.user_id)).resolves.toBeUndefined();
+      expect(remove).toHaveBeenCalled();
+    } finally {
+      get.mockRestore();
+      remove.mockRestore();
+    }
+  });
+
+  it('fails closed when the authoritative Mongo ban read rejects', async () => {
+    const err = new Error('database unavailable');
+    const get = jest.spyOn(keyvMongo, 'get').mockImplementation(async (key) => {
+      if (key.includes('ban-cache-v2')) return undefined;
+      throw err;
+    });
+    const next = jest.fn();
+    try {
+      await checkBan({ ...req, user: { id: errorMessage.user_id } }, res, next);
+      expect(next).toHaveBeenCalledWith(err);
+    } finally {
+      get.mockRestore();
+    }
+  });
 
   it('still bans the IP when an ordinary request sends a trigger header', async () => {
     req.headers = { 'x-lc-agent-trigger': '1' };

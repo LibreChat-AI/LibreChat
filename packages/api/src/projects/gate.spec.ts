@@ -43,7 +43,7 @@ describe('every project lookup goes through the access rule', () => {
       'packages/data-schemas/src/methods/chatProject.ts',
       // The access rule
       'packages/data-schemas/src/methods/chatProjectAccess.ts',
-      // Takes deleted files out of their owner's projects
+      // Takes deleted files out of every project that refers to them
       'packages/data-schemas/src/methods/file.ts',
       // Finds which files a project still holds; shows nobody anything
       'packages/data-schemas/src/methods/retentionFiles.ts',
@@ -53,14 +53,19 @@ describe('every project lookup goes through the access rule', () => {
 
   it('uses the owner-only lookup and the raw grant only where listed', () => {
     expect(using(/\bgetOwnedChatProject\b/)).toEqual([
-      'api/server/routes/projects.js',
-      // Project files, which only the owner can list and attach
-      'packages/api/src/projects/handlers.ts',
       'packages/data-schemas/src/methods/chatProject.ts',
     ]);
     expect(using(/\bgetChatProjectGrant\(/)).toEqual([
       'packages/api/src/projects/access.ts',
       'packages/data-schemas/src/methods/chatProjectAccess.ts',
+    ]);
+  });
+
+  it('lets only files of an authorized project be searched in the name of their owner', () => {
+    expect(using(/\bmarkProjectFile\(/)).toEqual([
+      // Files of the project resolved for this turn
+      'packages/api/src/agents/initialize.ts',
+      'packages/api/src/files/rag/owner.ts',
     ]);
   });
 });

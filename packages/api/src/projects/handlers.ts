@@ -9,6 +9,7 @@ import {
   MAX_AVAILABLE_PROJECT_FILES_LIMIT,
   parseAvailableProjectFilesCursor,
   logger,
+  projectFileRefs,
   isValidObjectIdString,
 } from '@librechat/data-schemas';
 import type {
@@ -18,6 +19,7 @@ import type {
   AvailableProjectFilesResult,
   ChatProjectMethods,
   ChatProjectViewer,
+  IChatProject,
   ChatProjectSortBy,
   ChatProjectErrorCode,
   ChatProjectSortDirection,
@@ -26,12 +28,13 @@ import type {
 } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
+import type { AccessibleProject, ProjectGrantDeps } from './access';
 import type { GetProjectFiles } from './resources';
-import type { ProjectGrantDeps } from './access';
-import { toRuntimeFile, listChatProjectFileViews } from './resources';
+import type { ServeFile } from '~/files/serve';
+import { toRuntimeFile, findChatProjectFile, listChatProjectFileViews } from './resources';
 import { checkProjectAccess, withoutOwnerActivity } from './access';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { normalizeLimit, queryString } from '~/utils';
-import { isSameChatProjectTenant } from './context';
 
 const CHAT_PROJECT_CONFLICT = 'Project revision conflict';
 const PROJECT_NOT_FOUND = 'Project not found';
@@ -77,7 +80,6 @@ type ProjectHandlerDependencies = Pick<
   ChatProjectMethods,
   | 'listChatProjects'
   | 'createChatProject'
-  | 'getOwnedChatProject'
   | 'updateChatProject'
   | 'deleteChatProject'
   | 'assignConversationToProject'
@@ -87,6 +89,7 @@ type ProjectHandlerDependencies = Pick<
   ProjectGrantDeps & {
     isRagEnabled?: () => boolean;
     getProjectFiles: GetProjectFiles;
+    serveFile: ServeFile;
     getAvailableProjectFiles: (
       options: AvailableProjectFilesOptions,
     ) => Promise<AvailableProjectFilesResult>;
@@ -105,6 +108,10 @@ const refuse = (res: Response, code: 'not_found' | 'forbidden'): Response =>
   code === 'forbidden'
     ? res.status(403).json({ error: PROJECT_FORBIDDEN })
     : res.status(404).json({ error: PROJECT_NOT_FOUND });
+
+/** What a write answers with: everybody but the owner without the owner's chat statistics. */
+const toAnswer = (project: IChatProject, owner: boolean): AccessibleProject =>
+  owner ? project : withoutOwnerActivity(project);
 
 const normalizeString = (value: string | null | undefined): string =>
   typeof value === 'string' ? value.trim() : '';
@@ -202,6 +209,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
   updateProject: (req: ProjectRequest, res: Response) => Promise<Response>;
   deleteProject: (req: ProjectRequest, res: Response) => Promise<Response>;
   listProjectFiles: (req: ProjectRequest, res: Response) => Promise<Response>;
+  openProjectFile: (req: ProjectRequest, res: Response) => Promise<Response | void>;
   listAvailableProjectFiles: (req: ProjectRequest, res: Response) => Promise<Response>;
   addProjectFile: (req: ProjectRequest, res: Response) => Promise<Response>;
   removeProjectFile: (req: ProjectRequest, res: Response) => Promise<Response>;
@@ -353,7 +361,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       if (!project) {
         return res.status(404).json({ error: PROJECT_NOT_FOUND });
       }
-      return res.status(200).json(access.owner ? project : withoutOwnerActivity(project));
+      return res.status(200).json(toAnswer(project, access.owner));
     } catch (error) {
       if (error instanceof Error && error.message === CHAT_PROJECT_CONFLICT) {
         return res.status(409).json({
@@ -372,20 +380,61 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     }
 
     try {
-      const project = await deps.getOwnedChatProject(getUserId(req), projectId);
-      if (!project || !isSameChatProjectTenant(project.tenantId, req.user?.tenantId)) {
-        return res.status(404).json({ error: PROJECT_NOT_FOUND });
+      const access = await checkProjectAccess(getViewer(req), projectId, 'content', deps);
+      if (!access.ok) {
+        return refuse(res, access.error.code);
       }
       const files = await listChatProjectFileViews({
-        project,
-        userId: getUserId(req),
-        tenantId: project.tenantId,
+        files: projectFileRefs(access.project),
+        tenantId: access.project.tenantId,
         getProjectFiles: deps.getProjectFiles,
       });
       return res.status(200).json(files);
     } catch (error) {
       logger.error('[projects] Error listing project files', error);
       return res.status(500).json({ error: 'Error listing project files' });
+    }
+  }
+
+  /**
+   * Opens one of the project's files (`?download=true` saves it). The person who added it may be
+   * somebody else, so access is checked on every request and the stored file is found through the
+   * project alone.
+   */
+  async function openProjectFile(req: ProjectRequest, res: Response): Promise<Response | void> {
+    const { projectId, fileId } = req.params;
+    if (!isValidObjectIdString(projectId)) {
+      return res.status(404).json({ error: PROJECT_NOT_FOUND });
+    }
+
+    try {
+      const access = await checkProjectAccess(getViewer(req), projectId, 'content', deps);
+      if (!access.ok) {
+        return refuse(res, access.error.code);
+      }
+      const file = await findChatProjectFile({
+        fileId,
+        files: projectFileRefs(access.project),
+        tenantId: access.project.tenantId,
+        getProjectFiles: deps.getProjectFiles,
+      });
+      if (file == null) {
+        return res.status(404).json({ error: PROJECT_FILE_UNAVAILABLE });
+      }
+      return await deps.serveFile(req, res, file, {
+        disposition: queryString(req.query.download) === 'true' ? 'attachment' : 'inline',
+        text: file.text,
+      });
+    } catch (error) {
+      logger.error('[projects] Error opening project file', getSafeErrorMetadata(error));
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      for (const header of ['ETag', 'Content-Type', 'Content-Disposition']) {
+        res.removeHeader(header);
+      }
+      return res.status(500).json({ error: 'Error opening project file' });
     }
   }
 
@@ -403,15 +452,15 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
 
     try {
       parseAvailableProjectFilesCursor(cursor);
-      const userId = getUserId(req);
-      const project = await deps.getOwnedChatProject(userId, projectId);
-      if (!project || !isSameChatProjectTenant(project.tenantId, req.user?.tenantId)) {
-        return res.status(404).json({ error: PROJECT_NOT_FOUND });
+      const access = await checkProjectAccess(getViewer(req), projectId, 'edit', deps);
+      if (!access.ok) {
+        return refuse(res, access.error.code);
       }
+      /** An editor picks from their own library, as the owner does. */
       const result = await deps.getAvailableProjectFiles({
-        userId,
-        tenantId: project.tenantId ?? null,
-        excludedFileIds: project.file_ids ?? [],
+        userId: getUserId(req),
+        tenantId: access.project.tenantId ?? null,
+        excludedFileIds: access.project.file_ids ?? [],
         limit,
         cursor: cursor ?? null,
         search: queryString(req.query.search),
@@ -444,16 +493,21 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     }
 
     try {
+      const access = await checkProjectAccess(getViewer(req), projectId, 'edit', deps);
+      if (!access.ok) {
+        return refuse(res, access.error.code);
+      }
       const project = await deps.addChatProjectFile(
-        getUserId(req),
+        access.project.user,
         projectId,
         fileId,
         req.config?.projects,
+        getUserId(req),
       );
       if (!project) {
         return res.status(404).json({ error: PROJECT_NOT_FOUND });
       }
-      return res.status(200).json(project);
+      return res.status(200).json(toAnswer(project, access.owner));
     } catch (error) {
       if (error instanceof Error && error.message === PROJECT_FILE_UNAVAILABLE) {
         return res.status(400).json({ error: PROJECT_FILE_UNAVAILABLE });
@@ -487,11 +541,15 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     }
 
     try {
-      const project = await deps.removeChatProjectFile(getUserId(req), projectId, fileId);
+      const access = await checkProjectAccess(getViewer(req), projectId, 'edit', deps);
+      if (!access.ok) {
+        return refuse(res, access.error.code);
+      }
+      const project = await deps.removeChatProjectFile(access.project.user, projectId, fileId);
       if (!project) {
         return res.status(404).json({ error: PROJECT_NOT_FOUND });
       }
-      return res.status(200).json(project);
+      return res.status(200).json(toAnswer(project, access.owner));
     } catch (error) {
       logger.error('[projects] Error removing project file', error);
       return res.status(500).json({ error: 'Error removing project file' });
@@ -524,6 +582,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     updateProject,
     deleteProject,
     listProjectFiles,
+    openProjectFile,
     listAvailableProjectFiles,
     addProjectFile,
     removeProjectFile,

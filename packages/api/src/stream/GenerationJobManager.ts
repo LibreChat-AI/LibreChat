@@ -3854,7 +3854,7 @@ class GenerationJobManagerClass {
   getJobTerminalOutcome(job: t.GenerationJob): Agents.TerminalOutcome | undefined {
     return terminalOutcome(
       job.status,
-      { ...job.metadata, createdAt: job.createdAt },
+      { ...job.metadata, createdAt: job.createdAt, completedAt: job.completedAt },
       job.finalEvent,
     );
   }

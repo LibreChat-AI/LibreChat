@@ -177,6 +177,7 @@ import { admitCurrentFileBudget } from './files/budget';
 import { allowsFileResource } from '~/files/consumers';
 import { applyDeferredToolLoading } from './deferral';
 import { applyTurnDelivery } from './files/delivery';
+import { markProjectFile } from '~/files/rag/owner';
 import { generateArtifactsPrompt } from '~/prompts';
 import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
@@ -416,18 +417,17 @@ async function resolveRuntimeProjectFiles({
   filters?: AppConfig['filters'];
 }): Promise<TFile[]> {
   const files = await resolveChatProjectFiles({
-    project: context,
+    files: context.files,
     resources: context.resources,
-    userId: scope.userId,
     tenantId: scope.tenantId ?? undefined,
     getProjectFiles,
   });
   if (!hasActiveFilePolicy(filters) || files.length === 0) {
-    return files;
+    return files.map(markProjectFile);
   }
+  const ready = new Set(files.map((file) => file.file_id));
   const policyFiles = await resolveChatProjectPolicyFiles({
-    project: { file_ids: files.map((file) => file.file_id) },
-    userId: scope.userId,
+    files: context.files.filter((file) => ready.has(file.file_id)),
     tenantId: scope.tenantId ?? undefined,
     getProjectFiles,
   });
@@ -448,7 +448,7 @@ async function resolveRuntimeProjectFiles({
     }
   }
   assertModelBoundContent({ filters, files: policyFiles });
-  return policyFiles.map(toRuntimeFile);
+  return policyFiles.map((file) => markProjectFile(toRuntimeFile(file)));
 }
 
 /**
@@ -2207,7 +2207,6 @@ export async function initializeAgent(
     runtime.chatProjectContextResourcesPromise ??=
       params.req?.chatProjectContextResourcesPromise ??
       hydrateChatProjectContextResources(runtime.chatProjectContext, {
-        userId: requestFileOwnerScope.userId,
         tenantId: requestFileOwnerScope.tenantId,
         getProjectFiles: db.getProjectFiles,
       });

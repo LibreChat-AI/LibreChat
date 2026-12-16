@@ -1,9 +1,39 @@
 import { logger } from '@librechat/data-schemas';
+import type { Response } from 'express';
 import type { UserDocumentId } from './verification';
+import type { ServerRequest } from '~/types/http';
 import { getSafeErrorMetadata } from '../utils/errors';
 
 export const PASSWORD_RESET_REQUEST_MESSAGE: string =
   'If an account with that email exists, a password reset link has been sent to it.';
+
+export class PasswordResetBanLookupError extends Error {
+  constructor(cause: unknown) {
+    super('Password reset ban lookup failed', { cause });
+    this.name = 'PasswordResetBanLookupError';
+  }
+}
+
+export function createPasswordResetRequestController(
+  requestReset: (req: ServerRequest) => Promise<{ message: string } | Error>,
+): (req: ServerRequest, res: Response) => Promise<Response> {
+  return async (req: ServerRequest, res: Response) => {
+    try {
+      const result = await requestReset(req);
+      return res.status(result instanceof Error ? 400 : 200).json(result);
+    } catch (error) {
+      if (error instanceof PasswordResetBanLookupError) {
+        logger.error(
+          '[resetPasswordRequestController] Failed to check account ban',
+          getSafeErrorMetadata(error.cause),
+        );
+        return res.status(200).json({ message: PASSWORD_RESET_REQUEST_MESSAGE });
+      }
+      logger.error('[resetPasswordRequestController]', getSafeErrorMetadata(error));
+      return res.status(400).json({ message: 'Something went wrong' });
+    }
+  };
+}
 
 interface PasswordResetRecipient {
   _id: UserDocumentId;
@@ -21,6 +51,7 @@ interface ResetTokenQuery {
 }
 
 export interface PasswordResetRequestDeps {
+  accountIsBanned: (id: UserDocumentId) => Promise<boolean>;
   deleteTokens: (query: ResetTokenQuery) => Promise<{ deletedCount?: number }>;
   createToken: (data: {
     userId: UserDocumentId;
@@ -53,6 +84,14 @@ export async function issuePasswordReset(
 ): Promise<{ message: string }> {
   if (!emailEnabled || !user) {
     return { message: PASSWORD_RESET_REQUEST_MESSAGE };
+  }
+
+  try {
+    if (await deps.accountIsBanned(user._id)) {
+      return { message: PASSWORD_RESET_REQUEST_MESSAGE };
+    }
+  } catch (error) {
+    throw new PasswordResetBanLookupError(error);
   }
 
   await Promise.all([

@@ -106,3 +106,43 @@ export const useArtifactVersionsQuery = (id: string, enabled: boolean) => {
     },
   );
 };
+
+/** Text as it was stored, or null for a file that is not text. */
+function decode(content: ArrayBuffer): string | null {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(content);
+    return text.includes('\0') ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The text of one file of a version. A version never changes, so it is not asked for again while
+ * it is shown, but it is each time it is opened, because access may have ended.
+ */
+export const useArtifactFileQuery = (
+  id: string,
+  version: number,
+  path: string,
+  enabled: boolean,
+) => {
+  const client = useQueryClient();
+  return useQuery<{ text: string | null }>(
+    [QueryKeys.artifactFile, id, version, path],
+    async () => {
+      const content = await dataService.getArtifactFile(id, version, path);
+      return { text: decode(await content.arrayBuffer()) };
+    },
+    {
+      enabled,
+      retry: false,
+      cacheTime: 0,
+      staleTime: Infinity,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+      /** The artifact itself may be gone, which the panel says once it has asked. */
+      onError: () => void client.invalidateQueries([QueryKeys.artifact, id]),
+    },
+  );
+};

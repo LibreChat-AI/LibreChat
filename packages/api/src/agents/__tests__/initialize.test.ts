@@ -171,6 +171,7 @@ import { getOpenAILLMConfig } from '~/endpoints/openai/llm';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
 import { selectCodeFiles } from '~/files/code/priming';
+import { getProjectFileOwner, markProjectFile } from '~/files/rag/owner';
 import { primeResources } from '../resources';
 import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
@@ -610,7 +611,7 @@ describe('initializeAgent: ChatProject context', () => {
     projectId: 'project-1',
     contextRevision: 3,
     instructions: 'Prefer concise project answers.',
-    file_ids: ['project-file'],
+    files: [{ file_id: 'project-file', user: 'user-1' }],
     resources: [toCanonicalProjectResource(canonicalFile)],
   };
   const projectFilePolicy: FiltersConfig = {
@@ -715,7 +716,9 @@ describe('initializeAgent: ChatProject context', () => {
 
     const childConfig = result.agentConfigs.get('child-agent');
     expect(childConfig?.additional_instructions).toContain(projectContext.instructions);
-    expect(childConfig?.tool_resources?.[EToolResources.file_search]?.files).toEqual([projectFile]);
+    expect(childConfig?.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+      markProjectFile(projectFile),
+    ]);
   });
   it('propagates Project guidance and files to a saved graph member through real initialization', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
@@ -784,7 +787,9 @@ describe('initializeAgent: ChatProject context', () => {
 
     const graphMember = primaryConfig.subagentGraphConfigs?.[0]?.memberConfigs[0];
     expect(graphMember?.additional_instructions).toContain(projectContext.instructions);
-    expect(graphMember?.tool_resources?.[EToolResources.file_search]?.files).toEqual([projectFile]);
+    expect(graphMember?.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+      markProjectFile(projectFile),
+    ]);
   });
 
   it('adds ready Project files only to enabled File Search resources', async () => {
@@ -805,12 +810,43 @@ describe('initializeAgent: ChatProject context', () => {
     );
 
     expect(result.tool_resources).toEqual({
-      [EToolResources.file_search]: { files: [projectFile] },
+      [EToolResources.file_search]: { files: [markProjectFile(projectFile)] },
     });
     expect(result.tool_resources?.[EToolResources.file_search]).not.toHaveProperty('file_ids');
     expect(agent.tools).toEqual(originalTools);
     expect(agent).not.toHaveProperty('tool_resources');
     expect(db.getFiles).not.toHaveBeenCalled();
+  });
+  it('looks Project files up with the person who added them and keeps their name', async () => {
+    const { agent, loadTools, db } = createMocks();
+    agent.tools = [Tools.file_search];
+    const added = { ...canonicalFile, user: 'editor' };
+    const runtime = projectRuntime();
+    runtime.appConfig.filters = projectFilePolicy;
+    runtime.chatProjectContext = {
+      ...projectContext,
+      files: [{ file_id: added.file_id, user: 'editor' }],
+      resources: [toCanonicalProjectResource(added)],
+    };
+    const getProjectFiles = jest.fn().mockResolvedValue([added]);
+
+    const result = await initializeAgent(
+      {
+        runtime,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        useChatProjectContext: true,
+      },
+      { ...db, getProjectFiles },
+    );
+
+    expect(getProjectFiles).toHaveBeenCalledWith(
+      expect.objectContaining({ files: [{ file_id: added.file_id, user: 'editor' }] }),
+    );
+    const files = result.tool_resources?.[EToolResources.file_search]?.files;
+    expect(files?.map(getProjectFileOwner)).toEqual(['editor']);
   });
   it('queues cleared Project files for the first search in a new conversation', async () => {
     const { agent, loadTools, db } = createMocks();
@@ -904,7 +940,7 @@ describe('initializeAgent: ChatProject context', () => {
       runtime.appConfig.filters = filters;
       runtime.chatProjectContext = {
         ...projectContext,
-        file_ids: projectFiles.map((file) => file.file_id),
+        files: projectFiles.map(({ file_id, user }) => ({ file_id, user })),
         resources: projectFiles.map(toCanonicalProjectResource),
       };
       const getFiles = jest.fn().mockResolvedValue(persistent);
@@ -1180,7 +1216,9 @@ describe('initializeAgent: ChatProject context', () => {
     );
 
     expect(loadTools).toHaveBeenCalledWith(expect.objectContaining({ tools: [Tools.file_search] }));
-    expect(result.tool_resources?.[EToolResources.file_search]?.files).toEqual([projectFile]);
+    expect(result.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+      markProjectFile(projectFile),
+    ]);
   });
 
   it('does not hydrate or inject Project files when file_search is role-disabled', async () => {
@@ -3839,7 +3877,7 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
             projectId: 'project-1',
             contextRevision: 1,
             instructions: '',
-            file_ids: [projectFile.file_id],
+            files: [{ file_id: projectFile.file_id, user: projectFile.user }],
             resources: [
               {
                 file_id: projectFile.file_id,
@@ -3865,7 +3903,7 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
 
     expect(loadTools).toHaveBeenCalledTimes(2);
     expect(loadTools.mock.calls[0][0].tool_resources).toEqual({
-      [EToolResources.file_search]: { files: [projectFile] },
+      [EToolResources.file_search]: { files: [markProjectFile(projectFile)] },
     });
     expect(loadTools.mock.calls[1][0].tools).toEqual([]);
     expect(loadTools.mock.calls[1][0].tool_resources).toBeUndefined();
@@ -9203,7 +9241,7 @@ describe('initializeAgent: conversation image fallback for image-edit tools', ()
       projectId: 'project-1',
       contextRevision: 1,
       instructions: '',
-      file_ids: [projectFile.file_id],
+      files: [{ file_id: projectFile.file_id, user: projectFile.user }],
       resources: [toCanonicalProjectResource(projectFile)],
     } as unknown as ServerRequest['chatProjectContext'];
 

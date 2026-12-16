@@ -3,6 +3,7 @@ const { logger } = require('@librechat/data-schemas');
 const { Time, CacheKeys, ViolationTypes } = require('librechat-data-provider');
 const {
   logFile,
+  BanLogStore,
   keyvMongo,
   cacheConfig,
   sessionCache,
@@ -45,9 +46,10 @@ const namespaces = {
   [ViolationTypes.VERIFY_EMAIL_LIMIT]: violationCache(ViolationTypes.VERIFY_EMAIL_LIMIT),
   [ViolationTypes.RESET_PASSWORD_LIMIT]: violationCache(ViolationTypes.RESET_PASSWORD_LIMIT),
   [ViolationTypes.ILLEGAL_MODEL_REQUEST]: violationCache(ViolationTypes.ILLEGAL_MODEL_REQUEST),
-  [ViolationTypes.BAN]: new Keyv({
+  [ViolationTypes.BAN]: new BanLogStore({
     store: keyvMongo,
     namespace: CacheKeys.BANS,
+    throwOnErrors: true,
     ttl: cacheConfig.BAN_DURATION,
   }),
 

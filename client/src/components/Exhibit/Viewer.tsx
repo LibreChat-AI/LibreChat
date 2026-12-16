@@ -2,6 +2,7 @@ import type { TArtifactKind } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import Loading from './Loading';
 import Notice from './Notice';
+import { cn } from '~/utils';
 import Frame from './Frame';
 import Shell from './Shell';
 
@@ -30,6 +31,8 @@ export interface ViewerProps {
   notice?: ReactNode;
   /** Shown until the artifact is there for the first time, in place of a spinner. */
   cover?: ReactNode;
+  /** Shown over the artifact, which stays loaded below it with what was done in it. */
+  code?: ReactNode;
 }
 
 /** The panel that shows one version of a standalone artifact, read-only. */
@@ -45,19 +48,25 @@ export default function Viewer({
   actions,
   notice,
   cover,
+  code,
 }: ViewerProps) {
   return (
     <Shell title={title} kind={kind} onClose={onClose} quiet={quiet} actions={actions}>
       {notice}
       {address.status === 'ready' ? (
-        <Frame
-          key={`${artifactId}:${version}`}
-          title={title}
-          url={address.url}
-          expiresAt={address.expiresAt}
-          onRenew={onRenew}
-          cover={cover}
-        />
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div className={cn('flex min-h-0 flex-1 flex-col', code && 'invisible')}>
+            <Frame
+              key={`${artifactId}:${version}`}
+              title={title}
+              url={address.url}
+              expiresAt={address.expiresAt}
+              onRenew={onRenew}
+              cover={cover}
+            />
+          </div>
+          {code && <div className="bg-surface-primary absolute inset-0 flex flex-col">{code}</div>}
+        </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           {address.status === 'loading' && <Loading cover={cover} />}

@@ -1,7 +1,8 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { Spinner } from '@librechat/client';
+import { CodeXml, Eye } from 'lucide-react';
 import { parseDraft } from '@librechat/chat/react';
+import { Button, Spinner, TooltipAnchor } from '@librechat/client';
 import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { TArtifactAddress, TArtifactKind } from 'librechat-data-provider';
 import type { ArtifactAddress } from './Viewer';
@@ -19,6 +20,7 @@ import Versions from './Versions';
 import Outdated from './Outdated';
 import Drawing from './Drawing';
 import Viewer from './Viewer';
+import Code from './Code';
 
 function addressOf(data: TArtifactAddress | undefined, error: unknown): ArtifactAddress {
   if (error) {
@@ -58,6 +60,8 @@ export default function Panel({
   drawn,
 }: PanelProps) {
   const localize = useLocalize();
+  const [isCode, setCode] = useState(false);
+  const [path, setPath] = useState<string | null>(null);
   const isChanging = useAtomValue(changingAtom).has(artifactId);
   const { data, error, refetch } = useArtifactAddressQuery(artifactId, version);
   /** Also keeps the title and the versions in place while another version loads. */
@@ -79,6 +83,8 @@ export default function Panel({
     }
   }, [isPruned, findNewest, onShow, refetch]);
 
+  const codeLabel = localize(isCode ? 'com_ui_preview' : 'com_ui_show_code');
+  const CodeIcon = isCode ? Eye : CodeXml;
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
   const draft = useMemo(() => (drawn ? parseDraft(drawn) : null), [drawn]);
   const newest = known?.currentVersion ?? version;
@@ -93,6 +99,12 @@ export default function Panel({
       quiet={quiet}
       onRenew={load}
       cover={draft && <Drawing draft={draft} title={title} />}
+      code={
+        isCode &&
+        data && (
+          <Code artifactId={artifactId} version={data.version} path={path} onChoose={setPath} />
+        )
+      }
       actions={
         known &&
         address.status !== 'gone' && (
@@ -103,6 +115,22 @@ export default function Panel({
                 <span className="@max-md/exhibit:sr-only">{localize('com_ui_updating')}</span>
               </span>
             )}
+            <TooltipAnchor
+              side="bottom"
+              description={codeLabel}
+              render={
+                <Button
+                  size="icon"
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setCode(!isCode)}
+                  aria-label={codeLabel}
+                  className="size-9"
+                >
+                  <CodeIcon className="size-4" aria-hidden="true" />
+                </Button>
+              }
+            />
             <Versions artifactId={artifactId} version={version} onShow={onShow} />
             {can(PermissionBits.SHARE) && (
               <GenericGrantAccessDialog

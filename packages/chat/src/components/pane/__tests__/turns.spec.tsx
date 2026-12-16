@@ -123,6 +123,21 @@ const final = (conversationId: string, fields: object = {}, frame: object = {}) 
   },
   ...frame,
 });
+const step = {
+  event: 'on_run_step',
+  data: {
+    id: 'step',
+    runId: 'answer-2',
+    index: 0,
+    type: 'message_creation',
+    stepDetails: { type: 'message_creation', message_creation: { message_id: 'step' } },
+    usage: null,
+  },
+};
+const delta = (text: string) => ({
+  event: 'on_message_delta',
+  data: { id: 'step', delta: { content: [{ type: 'text', text }] } },
+});
 const turns = () => events.filter((event) => event.type === 'turn');
 const brief = () =>
   turns().map((event) => ('trigger' in event ? `${event.phase} ${event.trigger}` : event.phase));
@@ -170,11 +185,56 @@ describe('turn events', () => {
         left: false,
         responseId: 'answer-2',
         durationMs: expect.any(Number),
+        firstTextMs: expect.any(Number),
         tools: ['search', 'search'],
         ...same,
       },
     ]);
     expect(JSON.stringify(events)).not.toContain(SECRET);
+  });
+
+  it('time the first text of the answer, past the reasoning and tool calls before it', async () => {
+    const now = jest.spyOn(Date, 'now');
+    const at = (ms: number) => now.mockReturnValue(1_000_000 + ms);
+    at(0);
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    await ask();
+    at(100);
+    await write(runs('new-chat'));
+    at(400);
+    await write(step, {
+      event: 'on_reasoning_delta',
+      data: { id: 'step', delta: { content: [{ type: 'think', think: SECRET }] } },
+    });
+    at(900);
+    await write(delta(' \n'));
+    at(1500);
+    await write(delta('North'));
+    at(2500);
+    await write(delta(' led.'));
+    at(3000);
+    await write(final('new-chat'));
+    await waitFor(() => expect(turns()).toHaveLength(2));
+    expect(turns()[1]).toMatchObject({ firstTextMs: 1500, durationMs: 3000 });
+    now.mockRestore();
+  });
+
+  it.each<[string, object, object, boolean]>([
+    ['came whole', {}, {}, true],
+    ['was only reasoning', { text: '', content: [{ type: 'think', think: SECRET }] }, {}, false],
+    ['failed', { error: true, text: SECRET }, {}, false],
+  ])('time the text of a reply that %s', async (_how, fields, frame, timed) => {
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    await ask();
+    await write(runs('new-chat'));
+    await write(final('new-chat', fields, frame));
+    await waitFor(() => expect(turns()).toHaveLength(2));
+    const [, told] = turns();
+    expect('firstTextMs' in told && told.firstTextMs !== undefined).toBe(timed);
   });
 
   it('say where the text of a message came from', async () => {
@@ -484,6 +544,58 @@ describe('a reply the panel stops following', () => {
     await ready(chat);
     await waitFor(() => expect(turns()).toHaveLength(2), { timeout: 4000 });
     expect(turns()[1]).toMatchObject({ phase: 'stopped', reason, left: true });
+  });
+
+  it('tells of one at the output limit what it tells in an open chat', async () => {
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    await ask();
+    await write(runs('new-chat'));
+    await write(step, delta('North'));
+    const { body } = over(3000);
+    routes['GET /api/agents/chat/status/new-chat'] = {
+      body: { ...body, terminalOutcome: { ...body.terminalOutcome, completedAt: 8000 } },
+    };
+    const { responseMessage } = final('new-chat', {
+      finish_reason: 'length',
+      content: [
+        { type: 'tool_call', tool_call: { id: 'one', name: 'search', args: SECRET } },
+        { type: 'text', text: SECRET },
+      ],
+    });
+    routes['GET /api/messages/new-chat/answer-2'] = { body: [responseMessage] };
+    act(() => void chat.open(id));
+    await ready(chat);
+    await waitFor(() => expect(turns()).toHaveLength(2), { timeout: 4000 });
+    expect(turns()[1]).toEqual({
+      type: 'turn',
+      phase: 'finished',
+      reason: 'output_limit',
+      conversationId: 'new-chat',
+      turnId: 'new-chat:3000',
+      resumed: false,
+      left: true,
+      responseId: 'answer-2',
+      tools: ['search'],
+      durationMs: 5000,
+      firstTextMs: expect.any(Number),
+    });
+    expect(JSON.stringify(events)).not.toContain(SECRET);
+  });
+
+  it('tells how it ended when a newer turn already runs there', async () => {
+    const chat = create();
+    render(panel(chat));
+    await ready(chat);
+    await ask();
+    await write(runs('new-chat'));
+    routes['GET /api/agents/chat/status/new-chat'] = { body: { active: true, createdAt: 4000 } };
+    routes['GET /api/messages/new-chat/answer-2'] = { body: [final('new-chat').responseMessage] };
+    act(() => void chat.open(id));
+    await ready(chat);
+    await waitFor(() => expect(turns()).toHaveLength(2), { timeout: 4000 });
+    expect(turns()[1]).toMatchObject({ phase: 'finished', responseId: 'answer-2', left: true });
   });
 
   it('is not asked about for a host that does not listen', async () => {

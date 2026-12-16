@@ -1099,10 +1099,10 @@ onEvent={(event) => {
 }}
 ```
 
-| `phase`                              | When                             | What it carries                                                               |
-| ------------------------------------ | -------------------------------- | ----------------------------------------------------------------------------- |
-| `accepted`, `refused`, `unconfirmed` | Once for each turn that went out | `trigger`, `origin`, `draft`, `replacesId`, `target`, and `code` when refused |
-| `finished`, `failed`, `stopped`      | At most once for each reply      | `reason`, `responseId`, `durationMs`, `tools`, `resumed`, `left` and `code`   |
+| `phase`                              | When                             | What it carries                                                                            |
+| ------------------------------------ | -------------------------------- | ------------------------------------------------------------------------------------------ |
+| `accepted`, `refused`, `unconfirmed` | Once for each turn that went out | `trigger`, `origin`, `draft`, `replacesId`, `target`, and `code` when refused              |
+| `finished`, `failed`, `stopped`      | At most once for each reply      | `reason`, `responseId`, `firstTextMs`, `durationMs`, `tools`, `resumed`, `left` and `code` |
 
 - `trigger` is `send`, `edit` (a prompt edited and sent again), `regenerate` or `continue`. For a
   `send`, `draft` tells text the reader `typed` from text the host `set`, and from host text the
@@ -1118,21 +1118,26 @@ onEvent={(event) => {
   | `output_limit`    | The model reached the limit of what it may write. The `phase` is `finished` for these |
 
   LibreChat saves a reply that reached the output limit as a whole one, so look for `output_limit` on
-  `finished`. A reply the panel had left (`left: true`) cannot tell that it did. Later versions may
-  name more reasons.
+  `finished`. Later versions may name more reasons.
 
+- `firstTextMs` is how long the reader waited for the first text of the answer, in milliseconds from
+  sending. Reasoning and tool calls are not text: when they come first, the time they take is
+  part of it. What the model writes before a tool call is. It is absent when no text came, when the reader left
+  the chat before any did, and for a reply found running. `durationMs` runs from sending to the end.
 - Both kinds carry the same `turnId`, which also names the turn in another tab and after a reload. In
   a new chat `conversation` `created` comes first, with that `turnId` too. The result of `chat.send`
   comes after the turn's event.
 - A reply that outlives its place on screen still ends. When the reader opens another chat, or the
   connection drops, the panel asks the server how the reply is doing, less and less often, and tells
-  the ending with `left: true`. It needs a mounted panel with an `onEvent` for that. `resumed: true` marks a reply the
-  panel found running.
+  the ending with `left: true`. It needs a mounted panel with an `onEvent` for that. The event carries
+  the same as in an open chat: the panel reads the saved reply once (`loadMessage`), and the server says how
+  long the turn took. Where it cannot read the reply, `tools`, `code` and the two limits are missing;
+  an older server does not say the time. `resumed: true` marks a reply the panel found running.
 - A new chat whose first turn was refused has no id, in the event and in the snapshot, because the
   server has no such chat. Where the server did save the failed turn, `conversation` `created` follows
   with the id. To write something of your own to a chat, such as a tag, wait for `finished`: at
   `created` the server may not have stored the chat yet.
-- A reply can end without an event: the page was closed, or the server no longer knows how it ended.
+- A reply can end without an event: the page was closed, or the server kept nothing of it.
 - `code` is one of LibreChat's own error codes, or `target_unavailable`, or `stopped` for a turn the
   reader stopped before it ran, or `replaced` for a reply a newer turn took the place of. Other errors have none, because their text can repeat what was asked.
 
@@ -1169,6 +1174,7 @@ const extendBackend = (stock: ChatBackend) => ({
 | `getConversation`, `getAgent`                                                                     | Yes. `undefined` switches them off: the last reply then names the target                                     |
 | `getStartupConfig`, `updateMessage`, `updateFeedback`, `forkConversation`, downloads and previews | Yes, with the same result shape; optional ones may be `undefined`                                            |
 | `loadMessages`                                                                                    | With care: return the whole message tree, or branches and reruns break                                       |
+| `loadMessage`                                                                                     | Yes. `undefined` switches it off: the ending of a reply that was left then says less                         |
 | `sendMessages`, `reconnectToStream`, `getStatus`, `resume`, `abort`                               | No: the panel's recovery depends on how the stock calls behave. To add fields to a send, use `extendPayload` |
 
 ### Message actions

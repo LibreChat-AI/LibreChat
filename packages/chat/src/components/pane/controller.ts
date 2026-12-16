@@ -8,9 +8,9 @@ import type {
   Deliver,
 } from './events';
 import type { ChatSubmitOptions, ChatSubmitResult, Sender, TurnResult } from './send';
+import type { AskStatus, LoadReply, Run } from './runs';
 import type { ComposerDraft } from '../composer/draft';
 import type { DraftStorage } from './drafts';
-import type { AskStatus, Run } from './runs';
 import type { ChatTarget } from './target';
 import { isSubmittableMessage } from '../../core/turns/draft';
 import { reportListenerError } from '../../core/listeners';
@@ -118,7 +118,7 @@ export type ChatLink = {
   /** Takes the controller over and delivers its events; returns the release. */
   attach(deliver: Deliver): () => void;
   /** How this panel reads what became of a reply nobody follows any more; nothing to not read it. */
-  watch(ask: AskStatus | undefined): void;
+  watch(ask: AskStatus | undefined, load?: LoadReply): void;
   getView(): ChatView;
   subscribe(listener: () => void): () => void;
   /** The reader opened a chat, or started a new one. */
@@ -201,6 +201,7 @@ type Sending = Outgoing &
 type Attachment = {
   deliver: Deliver;
   ask?: AskStatus;
+  load?: LoadReply;
   /** What this panel showed when a newer one took the controller over. */
   held?: ChatView;
   /** What this panel's transcript last reported, and for which seat. */
@@ -639,7 +640,7 @@ export function createChatController({
           }
           const drove = index === attachments.length - 1;
           attachments.splice(index, 1);
-          runs.use(newest()?.ask);
+          runs.use(newest()?.ask, newest()?.load);
           abandon(attachment, drove);
           if (attachments.length < 2) {
             clearTimeout(overlap);
@@ -763,13 +764,14 @@ export function createChatController({
         const draft = origin === 'host' ? 'set' : drafts.source();
         sending = { ...turn, origin, ...(turn.trigger === 'send' && { draft }), by: own, key };
       },
-      watch(ask) {
+      watch(ask, load) {
         if (!own) {
           return;
         }
         own.ask = ask;
+        own.load = load;
         if (current()) {
-          runs.use(ask);
+          runs.use(ask, load);
         }
       },
       follow(turnId) {
