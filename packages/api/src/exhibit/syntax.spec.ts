@@ -195,6 +195,7 @@ describe('checkSyntax', () => {
       ['attributes without quotes', '<a href=x.html class=b>a</a>'],
       ['repeated attributes', '<p id="a" id="b">a</p>'],
       ['bare ampersands and angle brackets', '<p>R&D, 1 < 2, a<3, &nope;</p>'],
+      ['halves of broken emoji', '<p>\uDC00\uDC00</p>'],
       ['event attributes', '<button onclick="go(">a</button>'],
       ['a self-closing div', '<div/><br/><img src="a.png"/>'],
       ['a comment with dashes', '<!-- a -- b --><!---->'],
