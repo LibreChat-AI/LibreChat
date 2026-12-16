@@ -3,7 +3,6 @@
 ## Unreleased
 
 - Opening a chat mounts what its thread holds once. It was drawn, taken down and drawn again as soon as the panel began to follow the chat, so every row, a host's own parts among them, mounted twice.
-- Opening a chat reads its messages once, unless the server says that a reply ended in the last few minutes, which may have been read too early. A host's `reconnectToStream` can call `onIdle` with the status it read to get the same.
 - A new chat the reader left before it had a title gets its name in the history once the server has written one. It used to keep the server's placeholder until the history was read again for another reason.
 
 ## 0.1.0-next.15

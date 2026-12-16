@@ -385,11 +385,7 @@ export function createGenerationTransport(init: GenerationTransportInit): ChatTr
           if (request.abortSignal?.aborted) return null;
           throw error;
         }
-        if (request.abortSignal?.aborted === true) {
-          return null;
-        }
-        if (!status.active) {
-          request.onIdle?.(status);
+        if (!status.active || request.abortSignal?.aborted === true) {
           return null;
         }
         /** The caller named a generation; a different one running is not the one it asked for. */

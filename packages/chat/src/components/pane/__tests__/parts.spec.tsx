@@ -179,65 +179,17 @@ describe('the panel', () => {
     expect(screen.getByText('North led.')).toBe(drawn);
   });
 
-  describe('reads the messages of a chat it opens', () => {
-    const written = { ...reply, updatedAt: new Date(5000).toISOString() };
-    const ended = {
-      active: false,
-      status: 'complete',
-      terminalOutcome: {
-        createdAt: 3000,
-        status: 'complete',
-        userMessageId: 'prompt',
-        responseMessageId: 'reply',
+  it('shows a reply that ended before the panel asked what runs', async () => {
+    /* An older server answers the same whether nothing ran or a reply has just ended. */
+    const bodies = [[prompt]];
+    routes['GET /api/messages/saved-chat'] = {
+      get body() {
+        return bodies.shift() ?? [prompt, reply];
       },
     };
-    it.each<[string, TMessage[], object, number]>([
-      ['once when nothing ran lately', [prompt, reply], { active: false }, 1],
-      ['again when a reply ended after they were read', [prompt], ended, 2],
-      /* The server can write a reply once more before its run is over. */
-      ['again when they hold the reply that ended last', [prompt, written], ended, 2],
-      [
-        'again when the last run ended without a word of its reply',
-        [prompt, reply],
-        { active: false, status: 'error' },
-        2,
-      ],
-    ])('%s', async (_when, messages, status, reads) => {
-      const bodies = [messages];
-      routes['GET /api/messages/saved-chat'] = {
-        get body() {
-          return bodies.shift() ?? [prompt, written];
-        },
-      };
-      routes['GET /api/agents/chat/status/saved-chat'] = { body: status };
-      const chat = createChatController({ conversationId: 'saved-chat' });
-      render(<ChatPanel {...connection} chat={chat} />);
-      await screen.findByText('North led.');
-      await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 100))));
-      expect(
-        server.calls.filter(({ route }) => route.startsWith('GET /api/messages')),
-      ).toHaveLength(reads);
-    });
-
-    it('again in a thread that left and came back, which still holds the old ones', async () => {
-      const chat = createChatController({ conversationId: 'saved-chat' });
-      const view = (thread: boolean) => (
-        <ChatPanelRoot {...connection} chat={chat}>
-          {thread && (
-            <ChatPanelThread>
-              <ChatPanelMessages />
-            </ChatPanelThread>
-          )}
-        </ChatPanelRoot>
-      );
-      const { rerender } = render(view(true));
-      await screen.findByText('North led.');
-      await ready(chat);
-      rerender(view(false));
-      routes['GET /api/messages/saved-chat'] = { body: [prompt, { ...reply, text: 'East led.' }] };
-      rerender(view(true));
-      expect(await screen.findByText('East led.')).toBeInTheDocument();
-    });
+    const chat = createChatController({ conversationId: 'saved-chat' });
+    render(<ChatPanel {...connection} chat={chat} />);
+    expect(await screen.findByText('North led.')).toBeInTheDocument();
   });
 
   it('opens a chat started in a thread that left and came back', async () => {

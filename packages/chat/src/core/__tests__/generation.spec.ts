@@ -148,24 +148,6 @@ describe('createGenerationTransport', () => {
     expect(idle).not.toHaveBeenCalled();
   });
 
-  it('hands over the status that says nothing runs, and only that one', async () => {
-    const onIdle = jest.fn();
-    await setup({ active: false }).transport.reconnectToStream({ chatId: 'thread 1', onIdle });
-    expect(onIdle).toHaveBeenCalledTimes(1);
-    expect(onIdle).toHaveBeenCalledWith(expect.objectContaining({ active: false }));
-
-    const other = setup().transport;
-    await other.reconnectToStream({ chatId: 'thread 1', generationCreatedAt: 1000, onIdle });
-    const controller = new AbortController();
-    controller.abort();
-    await setup({ active: false }).transport.reconnectToStream({
-      chatId: 'thread 1',
-      abortSignal: controller.signal,
-      onIdle,
-    });
-    expect(onIdle).toHaveBeenCalledTimes(1);
-  });
-
   it('yields the frames in wire order and ends with the final one', async () => {
     const { transport, attachments } = setup();
     const opening = transport.reconnectToStream({ chatId: 'thread 1' });

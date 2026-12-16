@@ -4,12 +4,12 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Constants, ErrorTypes, EModelEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
 import type { ChatErrorData, TAttachment, TMessage, TPayload } from 'librechat-data-provider';
 import type { MutableRefObject, ReactElement, ReactNode } from 'react';
-import type { ChatStreamStatus, ChatTrigger } from '../../core/types';
 import type { ChatFinishResult, ChatState } from '../../core/chat';
 import type { ChatLink, ChatPhase, Outgoing } from './controller';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatTurnStart, ChatTurnTrigger } from './events';
 import type { ChatSubmitResult, TurnResult } from './send';
+import type { ChatTrigger } from '../../core/types';
 import type { ChatTarget } from './target';
 import type { SpecPreset } from './config';
 import type { Carried } from './rerun';
@@ -164,7 +164,6 @@ function Transcript({
       backend={backend}
       id={conversationId}
       initial={initial}
-      fresh={query.isFetchedAfterMount}
       refetch={query.refetch}
       route={route ?? (agentId ? { target: agentTarget(agentId), picked: true } : undefined)}
       watcher={watcher}
@@ -305,18 +304,10 @@ function createFlag(): Flag {
   };
 }
 
-/**
- * Whether messages read before a status hold all the server has: it runs nothing, and no reply ended
- * lately. One that did can have been read before its last write, and nothing in it tells.
- */
-const isQuiet = ({ status, terminalOutcome }: ChatStreamStatus): boolean =>
-  status === undefined && !terminalOutcome;
-
 function Recovery({
   backend,
   id,
   initial,
-  fresh,
   refetch,
   route,
   watcher,
@@ -325,13 +316,10 @@ function Recovery({
 }: Pick<TranscriptProps, 'backend' | 'route' | 'watcher' | 'sessionKey' | 'children'> & {
   id: string;
   initial: TMessage[];
-  /** Read for this transcript, and not kept from one that was here before. */
-  fresh: boolean;
   refetch: () => Promise<{ data?: TMessage[]; isError: boolean; error: unknown }>;
 }): ReactElement {
   const client = useQueryClient();
   const [seed] = useState(initial);
-  const [read] = useState(fresh);
   const host = useRef({ route, watcher });
   useEffect(() => {
     host.current = { route, watcher };
@@ -496,8 +484,6 @@ function Recovery({
         };
       },
     });
-    /** Whether the messages are the ones just read, with nothing sent or joined since. */
-    let untouched = read;
     let refreshedWithoutStream = false;
     let mayBeUnsaved = false;
     let receivedTerminal = false;
@@ -537,28 +523,19 @@ function Recovery({
           receivedTerminal = false;
           refreshedWithoutStream = false;
           attaching = true;
-          const first = untouched;
-          untouched = false;
-          let idle: ChatStreamStatus | undefined;
-          const stream = await backend.reconnectToStream({
-            ...request,
-            onIdle: (status) => {
-              idle = status;
-            },
-          });
+          const stream = await backend.reconnectToStream(request);
           refreshedWithoutStream = !stream && !request.abortSignal?.aborted;
           if (stream && !disposed) reply.join(stream);
           if (refreshedWithoutStream) {
             reply.leave(true);
             reply.clear();
-            if (!first || !idle || !isQuiet(idle)) await reconcile();
+            await reconcile();
           }
           return stream;
         },
         async sendMessages(request) {
           if (!backend.sendMessages) throw new Error('Transcript cannot send messages');
           applier.reset();
-          untouched = false;
           mayBeUnsaved = false;
           receivedTerminal = false;
           refreshedWithoutStream = false;
@@ -730,7 +707,7 @@ function Recovery({
       follow.dispose();
       applier.reset();
     };
-  }, [backend, client, id, read, refetch, refreshing, seed, sessionKey]);
+  }, [backend, client, id, refetch, refreshing, seed, sessionKey]);
   /** The same functions for the life of the chat: every row reads them, so new ones would
    *  re-render the whole thread. */
   const controls = useMemo(() => {
