@@ -200,15 +200,28 @@ const textOf = (source: unknown, key: string): string | undefined => {
   return typeof value === 'string' && value !== '' ? value : undefined;
 };
 
+/** The run of the subagent a call is in. It keeps its id when it goes on after an approval. */
+function childRunOf(configurable: unknown): string | undefined {
+  const context = isRecord(configurable) ? configurable.executionContext : undefined;
+  const ancestry = isRecord(context) ? context.ancestry : undefined;
+  return Array.isArray(ancestry)
+    ? textOf(ancestry[ancestry.length - 1], 'subagentRunId')
+    : undefined;
+}
+
 /**
  * What the executor passes next to the arguments. A subagent has a run and a thread of its own,
  * so the ids of the person's chat come from the request body it inherits.
  *
  * The key recognises a call that a resumed run executes again. Some providers number their calls
  * from zero in every turn, so the id of the call is not enough: the key also holds the person,
- * the response message, the tool and its arguments. Without an id there is no key.
+ * the response message, the agent and its run as a subagent, since several can answer in one
+ * message, the tool and its arguments. Without an id there is no key.
  */
-function readRuntime(runtime: unknown, call: { userId: string; name: string; input: unknown }) {
+function readRuntime(
+  runtime: unknown,
+  call: { userId: string; agentId?: string; name: string; input: unknown },
+) {
   const toolCall = isRecord(runtime) ? runtime.toolCall : undefined;
   const metadata = isRecord(runtime) ? runtime.metadata : undefined;
   const configurable = isRecord(runtime) ? runtime.configurable : undefined;
@@ -218,7 +231,15 @@ function readRuntime(runtime: unknown, call: { userId: string; name: string; inp
 
   const messageId = idOf('messageId', 'run_id');
   const toolCallId = textOf(runtime, 'toolCallId') ?? textOf(toolCall, 'id');
-  const identity = JSON.stringify([call.userId, messageId, toolCallId, call.name, call.input]);
+  const identity = JSON.stringify([
+    call.userId,
+    messageId,
+    call.agentId,
+    childRunOf(configurable),
+    toolCallId,
+    call.name,
+    call.input,
+  ]);
   return {
     key: messageId && toolCallId ? createHash('sha256').update(identity).digest('hex') : undefined,
     origin: { messageId, toolCallId, conversationId: idOf('conversationId', 'thread_id') },
@@ -271,7 +292,12 @@ export function createArtifactToolResolver({
       const { id, role = '', tenantId, idOnTheSource = null } = user;
       const caller = { config, user: { id, role, tenantId, idOnTheSource } };
       return spec.create(deps, (runtime, input) => {
-        const { key, origin, signal } = readRuntime(runtime, { userId: id, name, input });
+        const { key, origin, signal } = readRuntime(runtime, {
+          userId: id,
+          agentId: agent?.id,
+          name,
+          input,
+        });
         const model = agent?.model ?? undefined;
         const made = { by: 'model' as const, model, agentId: agent?.id, ...origin };
         return { caller, signal, call: { key, origin: made } };
