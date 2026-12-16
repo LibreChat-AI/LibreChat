@@ -490,6 +490,8 @@ interface:
   #   mcpPreflightTimeoutMs: 300000
   #   # Exact operator-owned OBO MCP server names whose owners may authorize a
   #   # separate offline refresh grant for their schedules. Empty by default.
+  #   # An enrolled grant carries the full consent of the LibreChat app
+  #   # registration used for the OBO exchange, not only the configured scopes.
   #   oboServers: []
   #   # Require every schedule to be filed under a chat project. Enforced on
   #   # create/update AND at each fire, so turning it on stops (auto-disables)

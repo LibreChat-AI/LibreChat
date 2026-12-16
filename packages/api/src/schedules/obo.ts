@@ -76,14 +76,38 @@ export interface GrantResponse {
   scope?: string;
 }
 
-interface GrantProvider {
-  clientId: string;
-  issuer: string;
-  tokenEndpoint: string;
-  authorizationEndpoint: string;
-  exchange: (assertion: string, scopes: string) => Promise<GrantResponse>;
-  refresh: (refreshToken: string, scopes: string, signal?: AbortSignal) => Promise<GrantResponse>;
+/** Target chosen by the host for one scheduled OBO credential. */
+export interface ScheduledOboGrantTarget {
+  readonly mcpServer: string;
+  readonly scopes: string;
+  readonly url: string;
 }
+
+/** OAuth provider returned by a host override for one scheduled OBO target. */
+export interface ScheduledOboGrantProvider {
+  readonly clientId: string;
+  readonly issuer: string;
+  readonly tokenEndpoint: string;
+  readonly authorizationEndpoint: string;
+  readonly exchange: (assertion: string, scopes: string) => Promise<GrantResponse>;
+  readonly refresh: (
+    refreshToken: string,
+    scopes: string,
+    signal?: AbortSignal,
+  ) => Promise<GrantResponse>;
+}
+
+/**
+ * Selects an OAuth client for one target. Returning null or undefined falls back to the default
+ * provider built from `getOpenIdConfig()`.
+ */
+export type GetScheduledOboGrantProvider = (
+  target: ScheduledOboGrantTarget,
+) =>
+  | ScheduledOboGrantProvider
+  | null
+  | undefined
+  | Promise<ScheduledOboGrantProvider | null | undefined>;
 
 interface StoredGrant {
   version: 1;
@@ -124,6 +148,8 @@ export interface ScheduledOboServiceDeps {
   getRoleByName: CheckAccessParams['getRoleByName'];
   agentAccess: (agentId: string, user: IUser) => Promise<'ok' | 'missing' | 'forbidden'>;
   getOpenIdConfig: () => OpenIdConfig | null;
+  /** Optional per-target provider override; absent, every target uses `getOpenIdConfig()`. */
+  getGrantProvider?: GetScheduledOboGrantProvider;
   requestGrant: (
     config: OpenIdConfig,
     grantType: string,
@@ -162,7 +188,7 @@ interface ResolvedTarget {
 interface AuthorizedRead {
   user: IUser;
   config: ParsedServerConfig;
-  provider: GrantProvider;
+  provider: ScheduledOboGrantProvider;
 }
 
 function missingGrant(): OboTokenResolutionError {
@@ -367,7 +393,7 @@ export function createScheduledOboService(deps: ScheduledOboServiceDeps): Schedu
       .digest('hex');
   };
 
-  const getProvider = (): GrantProvider | null => {
+  const defaultProvider = (): ScheduledOboGrantProvider | null => {
     const config = deps.getOpenIdConfig();
     if (!config) return null;
     const issuer = config.serverMetadata();
@@ -394,6 +420,30 @@ export function createScheduledOboService(deps: ScheduledOboServiceDeps): Schedu
           signal,
         ),
     };
+  };
+
+  const getProvider = async (
+    target: ScheduledOboGrantTarget,
+  ): Promise<ScheduledOboGrantProvider | null> => {
+    if (!deps.getGrantProvider) return defaultProvider();
+    let provider: ScheduledOboGrantProvider | null | undefined;
+    try {
+      provider = await deps.getGrantProvider(Object.freeze({ ...target }));
+    } catch (error) {
+      throw retryableRefreshFailure(error);
+    }
+    if (provider == null) return defaultProvider();
+    if (
+      !provider.clientId ||
+      !provider.issuer ||
+      !provider.tokenEndpoint ||
+      !provider.authorizationEndpoint ||
+      typeof provider.exchange !== 'function' ||
+      typeof provider.refresh !== 'function'
+    ) {
+      return null;
+    }
+    return provider;
   };
 
   const getEffectiveConfig = async (user: IUser) => {
@@ -621,12 +671,20 @@ export function createScheduledOboService(deps: ScheduledOboServiceDeps): Schedu
     ) {
       throw missingGrant();
     }
-    const provider = getProvider();
+    const provider = await getProvider({
+      mcpServer: target.mcpServer,
+      scopes: target.scopes,
+      url: target.url,
+    });
     if (!provider) throw missingGrant();
     return { user, config, provider };
   };
 
-  const bindingOf = (user: IUser, config: ParsedServerConfig, provider: GrantProvider) => ({
+  const bindingOf = (
+    user: IUser,
+    config: ParsedServerConfig,
+    provider: ScheduledOboGrantProvider,
+  ) => ({
     server_url: config.url!,
     scopes: config.obo!.scopes,
     openid_subject: user.openidId!,
@@ -885,7 +943,7 @@ export function createScheduledOboService(deps: ScheduledOboServiceDeps): Schedu
     userId: string,
     scheduleId: string,
   ): Promise<TScheduledOboTarget[]> => {
-    if (!deps.previewKey || !getProvider()) return [];
+    if (!deps.previewKey || (!deps.getGrantProvider && !defaultProvider())) return [];
     const [user, schedule] = await Promise.all([
       deps.getUser(userId),
       deps.getSchedule(scheduleId, userId),

@@ -11,6 +11,7 @@ jest.mock('@librechat/data-schemas', () => {
 });
 
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
+import { decryptV2 } from '@librechat/data-schemas';
 import type { AppConfig, IUser, IToken } from '@librechat/data-schemas';
 import type { ParsedServerConfig } from '../mcp/types';
 import type { ScheduleGrantRow, ScheduledOboServiceDeps } from './obo';
@@ -362,6 +363,86 @@ describe('scheduled OBO grants', () => {
       scheduledObo: true,
       access_token: 'downstream-access',
     });
+  });
+
+  it('uses a host-selected grant provider per target and binds enrollment to its client', async () => {
+    const customExchange = jest.fn(async () => ({
+      access_token: 'custom-downstream',
+      refresh_token: 'custom-refresh',
+      expires_in: 3600,
+      refresh_token_expires_in: 86400,
+    }));
+    const customRefresh = jest.fn(async () => ({
+      access_token: 'custom-refreshed',
+      refresh_token: 'custom-rotated',
+      expires_in: 3600,
+      refresh_token_expires_in: 86400,
+    }));
+    const customProvider = {
+      clientId: 'custom-client',
+      issuer: 'https://custom-idp.example.test',
+      tokenEndpoint: 'https://custom-idp.example.test/token',
+      authorizationEndpoint: 'https://custom-idp.example.test/authorize',
+      exchange: customExchange,
+      refresh: customRefresh,
+    };
+    const getGrantProvider = jest.fn(async (target: { mcpServer: string }) =>
+      target.mcpServer === SERVER ? customProvider : null,
+    );
+    const { service, deps, store, requestGrant } = setup({ getGrantProvider });
+    await enroll(service);
+    expect(getGrantProvider).toHaveBeenCalledWith({
+      mcpServer: SERVER,
+      scopes: SCOPES,
+      url: URL,
+    });
+    expect(customExchange).toHaveBeenCalledWith(
+      'live-session-assertion',
+      `${SCOPES} offline_access`,
+    );
+    expect(requestGrant).not.toHaveBeenCalled();
+    const [row] = [...store.rows.values()];
+    const stored = JSON.parse(await decryptV2(row.token));
+    expect(stored.client_id).toBe('custom-client');
+    expect(stored.issuer).toBe('https://custom-idp.example.test');
+
+    const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60 * 1000);
+    try {
+      const provider = await service.resolve(user, { context: tenantContext, target });
+      await expect(provider!()).resolves.toMatchObject({
+        scheduledObo: true,
+        access_token: 'custom-refreshed',
+      });
+      expect(customRefresh).toHaveBeenCalledWith('custom-refresh', SCOPES, undefined);
+      expect(requestGrant).not.toHaveBeenCalled();
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    getGrantProvider.mockResolvedValueOnce({ ...customProvider, clientId: 'other-client' });
+    const changed = await service.resolve(user, { context: tenantContext, target });
+    await expect(changed!()).rejects.toMatchObject({
+      reason: 'missing_upstream_provider',
+      retryable: false,
+    });
+    expect(deps.getGrantProvider).toBe(getGrantProvider);
+  });
+
+  it('falls back to the default OpenID provider when a host selector returns nothing', async () => {
+    const getGrantProvider = jest.fn(async () => undefined);
+    const { service, requestGrant, store } = setup({ getGrantProvider });
+    await enroll(service);
+    expect(requestGrant).toHaveBeenCalledWith(
+      expect.anything(),
+      'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      expect.objectContaining({
+        assertion: 'live-session-assertion',
+        scope: `${SCOPES} offline_access`,
+      }),
+    );
+    const [row] = [...store.rows.values()];
+    const stored = JSON.parse(await decryptV2(row.token));
+    expect(stored.client_id).toBe('librechat-client');
   });
 
   it('refreshes an expired grant through the refresh-token grant and persists rotation', async () => {

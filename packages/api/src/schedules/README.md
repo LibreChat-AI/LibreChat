@@ -128,6 +128,22 @@ OBO credential grants credential access, not permission to call a tool the
 schedule's grant does not allow. Provider acceptance and live recurring runs
 across expiry still need deployment verification.
 
+The default exchange and refresh provider uses the interactive LibreChat OpenID
+client from `getOpenIdConfig()`. For Entra ID, the requested `obo.scopes` do not
+narrow the resulting token: the downstream grant carries the full consent of the
+app registration that redeems it. To use a narrower or per-server client, a host
+calling `createScheduledOboService` can supply the optional
+`getGrantProvider(target)` dependency. `target` contains `mcpServer`, `scopes`
+and the exact resolved `url`. The function can return a provider with its own
+`clientId`, `issuer`, `tokenEndpoint`, `authorizationEndpoint`, `exchange` and
+`refresh`, or `null`/`undefined` to fall back to the default `getOpenIdConfig()`
+provider. The client ID, issuer and token endpoint are part of the stored grant
+binding, so changing the selected provider requires fresh enrollment.
+
+Scheduled grants are encrypted with the server-wide `CREDS_KEY`, like existing
+MCP OAuth tokens. An operator who controls both the database and `CREDS_KEY` can
+decrypt them, so choose the `oboServers` allowlist accordingly.
+
 ## Which tools an enrolled schedule may call
 
 When `interface.schedules.mcpConsent.enabled` is on, the schedule's owner decides, in one of
