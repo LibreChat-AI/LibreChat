@@ -158,6 +158,7 @@ export interface AgentInstallDeps {
     active: boolean,
     limit: number,
     keep?: (skillId: string) => boolean,
+    agentId?: string,
   ) => Promise<boolean>;
   invalidateUserDoc: (userId: string) => Promise<void>;
   /**
@@ -488,6 +489,7 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
           true,
           MAX_SKILL_STATES,
           isDeployment,
+          context.targetId,
         );
         if (!on) {
           return false;

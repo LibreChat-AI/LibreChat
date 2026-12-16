@@ -8,6 +8,7 @@ import type { ReadOptions } from './listing';
 import {
   toId,
   recountInstalls,
+  createSkillLease,
   markInstallsDirty,
   recountDirtyInstalls,
   releaseSkillActivations,
@@ -151,6 +152,7 @@ export interface ListingInstallMethods {
     active: boolean,
     limit: number,
     keep?: (skillId: string) => boolean,
+    agentId?: string,
   ) => Promise<boolean>;
   /** Drops one skill override, so a removed copy no longer counts toward the limit. */
   unsetSkillState: (userId: Id, skillId: Id) => Promise<void>;
@@ -237,6 +239,7 @@ export function createListingInstallMethods(
   mongoose: typeof import('mongoose'),
   deps: ListingInstallDeps,
 ): ListingInstallMethods {
+  const skillLease = createSkillLease(mongoose);
   const Install = () => mongoose.models.Install as Model<IInstall>;
   const Listing = () => mongoose.models.Listing as Model<IListing>;
   const Version = () => mongoose.models.ListingVersion as Model<IListingVersion>;
@@ -529,6 +532,31 @@ export function createListingInstallMethods(
     active: boolean,
     limit: number,
     keep?: (skillId: string) => boolean,
+    agentId?: string,
+  ): Promise<boolean> {
+    if (agentId) {
+      return skillLease(skillId, async (fence) => {
+        /** A delayed activation cannot switch a skill back on after the agent released it. */
+        if (
+          !(await Install()
+            .exists({ userId, targetId: skillId, activatedBy: agentId })
+            .read('primary'))
+        ) {
+          return false;
+        }
+        await fence();
+        return writeSkillState(userId, skillId, active, limit, keep);
+      });
+    }
+    return writeSkillState(userId, skillId, active, limit, keep);
+  }
+
+  async function writeSkillState(
+    userId: Id,
+    skillId: Id,
+    active: boolean,
+    limit: number,
+    keep?: (skillId: string) => boolean,
   ): Promise<boolean> {
     const User = mongoose.models.User as Model<IUser>;
     const key = `skillStates.${skillId}`;
@@ -726,20 +754,23 @@ export function createListingInstallMethods(
     if (!targetId) {
       return null;
     }
-    const owner = { $addToSet: { activatedBy: agentId } };
-    const created = await Install().updateOne(
-      { userId, listingId, targetId, idempotencyKey: key },
-      owner,
-    );
-    if (created.matchedCount > 0) {
-      return 'created';
-    }
-    /** A row once owned stays joinable after its last owner goes, so a release cannot strand a new consumer. */
-    const joined = await Install().updateOne(
-      { userId, listingId, targetId, activatedBy: { $exists: true } },
-      owner,
-    );
-    return joined.matchedCount > 0 ? 'joined' : null;
+    return skillLease(targetId, async (fence) => {
+      const owner = { $addToSet: { activatedBy: agentId } };
+      const created = await Install().updateOne(
+        { userId, listingId, targetId, idempotencyKey: key },
+        owner,
+      );
+      if (created.matchedCount > 0) {
+        return 'created';
+      }
+      /** A row once owned stays joinable after its last owner goes, so a release cannot strand a new consumer. */
+      await fence();
+      const joined = await Install().updateOne(
+        { userId, listingId, targetId, activatedBy: { $exists: true } },
+        owner,
+      );
+      return joined.matchedCount > 0 ? 'joined' : null;
+    });
   }
 
   async function touchInstall(id: Id): Promise<void> {
@@ -788,7 +819,7 @@ export function createListingInstallMethods(
     releaseInstallAttempt,
     claimSkillActivation,
     releaseSkillActivations: (userId, agentIds, except) =>
-      releaseSkillActivations(mongoose, userId, agentIds, except),
+      releaseSkillActivations(skillLease, mongoose, userId, agentIds, except),
     touchInstall,
     listExhaustedInstalls,
   };

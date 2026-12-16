@@ -3,7 +3,26 @@ import type { InstallState, ResourceType } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { IInstall, IListing } from '~/types';
 
+import { createResourceLockMethods } from './resourceLock';
+import { withStoredLease } from '~/utils/lease';
+import logger from '~/config/winston';
+
 type Id = string | Types.ObjectId;
+
+type SkillLease = <T>(id: Id, work: (fence: () => Promise<void>) => Promise<T>) => Promise<T>;
+
+/** Claims, activation and release of the same installed copy share one database lease. */
+export function createSkillLease(mongoose: typeof import('mongoose')): SkillLease {
+  const locks = createResourceLockMethods(mongoose);
+  return (id, work) =>
+    withStoredLease(locks, `listing-skill:${id}`, work, {
+      busy: () => new Error('Skill activation in progress'),
+      unavailable: () => {
+        throw new Error('Skill activation lock unavailable');
+      },
+      releaseFailure: () => logger.warn('Could not release the skill activation lock'),
+    });
+}
 
 export const toId = (id: Id): Types.ObjectId | null =>
   Types.ObjectId.isValid(id) ? new Types.ObjectId(id.toString()) : null;
@@ -174,6 +193,7 @@ export async function untrackInstalls(
  * changed, so the caller can refresh the user's cached document.
  */
 export async function releaseSkillActivations(
+  locked: SkillLease,
   mongoose: typeof import('mongoose'),
   userId: Id,
   agentIds: string[],
@@ -193,26 +213,13 @@ export async function releaseSkillActivations(
   const owners = new Set(agentIds);
   const rows = await Install.find(
     { userId, activatedBy: { $in: agentIds }, ...(kept && { targetId: { $nin: kept } }) },
-    { targetId: 1, activatedBy: 1 },
+    { targetId: 1 },
   )
     .read('primary')
-    .lean<Array<Pick<IInstall, '_id' | 'targetId' | 'activatedBy'>>>();
+    .lean<Array<Pick<IInstall, '_id' | 'targetId'>>>();
   const excluded = agentIds.map(toId).filter((id): id is Types.ObjectId => id !== null);
   let changed = false;
-  for (const { _id, targetId, activatedBy } of rows) {
-    const held = (activatedBy ?? []).filter((owner) => owners.has(owner));
-    if (held.length === 0) {
-      continue;
-    }
-    /** Pull only if another owner remains. Concurrent releases cannot both remove the last
-     * owner, and an interruption leaves that owner discoverable until cleanup succeeds. */
-    const owned = { _id, targetId, activatedBy: { $in: held } };
-    const others = { activatedBy: { $elemMatch: { $nin: held } } };
-    const release = { $pullAll: { activatedBy: held } };
-    const shared = await Install.updateOne({ ...owned, $and: [others] }, release);
-    if (shared.matchedCount || !(await Install.exists(owned).read('primary'))) {
-      continue;
-    }
+  for (const { _id, targetId } of rows) {
     const skillId = targetId.toString();
     const used = await Agent.exists({
       author: userId,
@@ -220,23 +227,29 @@ export async function releaseSkillActivations(
       _id: { $nin: excluded },
       'marketplace.listingId': { $exists: false },
     }).read('primary');
-    if (used == null) {
-      /** Only an override the activation wrote is turned off, so no state cap applies. */
-      const key = `skillStates.${skillId}`;
-      const { modifiedCount } = await User.updateOne(
-        { _id: userId, [key]: { $exists: true } },
-        { $set: { [key]: false } },
-      );
-      changed ||= modifiedCount > 0;
-      /** A consumer that joined while this ran keeps the skill on, whichever write landed last. */
-      if (
-        modifiedCount > 0 &&
-        (await Install.exists({ _id, targetId, ...others }).read('primary'))
-      ) {
-        await User.updateOne({ _id: userId }, { $set: { [key]: true } });
+    await locked(targetId, async (fence) => {
+      /** Re-read after acquiring the lease. A claim or another release may have finished meanwhile. */
+      const filter = { _id, userId, targetId, activatedBy: { $in: agentIds } };
+      const row = await Install.findOne(filter, { activatedBy: 1 })
+        .read('primary')
+        .lean<Pick<IInstall, 'activatedBy'>>();
+      if (!row) {
+        return;
       }
-    }
-    await Install.updateOne(owned, release);
+      if (!used && row.activatedBy?.every((id) => owners.has(id))) {
+        /** Keep the last owner until switch-off succeeds so an interrupted release can resume. */
+        const key = `skillStates.${skillId}`;
+        await fence();
+        const { matchedCount } = await User.updateOne(
+          { _id: userId, [key]: { $exists: true } },
+          { $set: { [key]: false } },
+        );
+        /** A prior attempt may have switched it off before refreshing the cache. */
+        changed ||= matchedCount > 0;
+      }
+      await fence();
+      await Install.updateOne(filter, { $pullAll: { activatedBy: agentIds } });
+    });
   }
   return changed;
 }

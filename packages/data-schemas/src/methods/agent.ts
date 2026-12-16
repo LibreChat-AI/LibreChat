@@ -31,7 +31,7 @@ import {
   slicePackedIds,
 } from '~/utils/authorOrder';
 import { evictAuthUserDocsForUsers, isAuthUserDocCacheEnabled } from '~/utils/eviction';
-import { releaseSkillActivations, untrackInstalls } from './installs';
+import { createSkillLease, releaseSkillActivations, untrackInstalls } from './installs';
 import { withCodeEnvironmentReferences } from './codeEnvironment';
 import { OWNER_ACL_PERMISSION_BIT_SUPERSETS } from './aclEntry';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
@@ -1407,6 +1407,7 @@ export function createAgentMethods(
   }) => Promise<string[]>;
 } {
   const { removeAllPermissions, getActions, getSoleOwnedResourceIds, isExternalSkillId } = deps;
+  const skillLease = createSkillLease(mongoose);
 
   function codeEnvironmentReferences(data: Record<string, unknown>): string[] {
     return [
@@ -2324,7 +2325,9 @@ export function createAgentMethods(
       /** A marketplace copy lets go of the skills it keeps on before it goes, so a failure keeps it for the retry. */
       let released: boolean | undefined;
       try {
-        released = await releaseSkillActivations(mongoose, agent.author, [agent._id.toString()]);
+        released = await releaseSkillActivations(skillLease, mongoose, agent.author, [
+          agent._id.toString(),
+        ]);
       } finally {
         if (released !== false) {
           await evictAuthUserDocsForUsers(deps.getCache, [agent.author]);
@@ -2456,6 +2459,7 @@ export function createAgentMethods(
       let released: boolean | undefined;
       try {
         released = await releaseSkillActivations(
+          skillLease,
           mongoose,
           userObjectId,
           aclResourceIds.map((id) => id.toString()),

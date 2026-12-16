@@ -3041,6 +3041,17 @@ describe('marketplace agent install', () => {
       .send({ deleteCopy: true })
       .expect(200);
 
+    /** An activation already in flight cannot bring the skill back after its owner left. */
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      methods.setSkillState(
+        VIEWER,
+        bound!.skills[0],
+        true,
+        200,
+        undefined,
+        installed.body.targetId,
+      ),
+    );
     const user = await mongoose.models.User.findById(VIEWER).lean<{
       skillStates?: Record<string, boolean>;
     }>();
