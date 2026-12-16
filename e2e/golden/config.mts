@@ -1,0 +1,82 @@
+/** The one model endpoint; its provider is scripted (`provider.mts`). */
+export const PROVIDER = 'Golden';
+
+/** Turns are scripted per model, so each role in a case has a model of its own. */
+export const MODELS = {
+  main: 'golden-main',
+  child: 'golden-child',
+  other: 'golden-other',
+  title: 'golden-title',
+} as const;
+
+/** The whole server configuration. Written as JSON, which is also YAML. */
+export function createConfig(urls: { provider: string; mcp: string }): Record<string, unknown> {
+  const { host } = new URL(urls.mcp);
+  const server = (path: string, headers?: Record<string, string>) => ({
+    type: 'streamable-http',
+    url: `${urls.mcp}/${path}`,
+    startup: false,
+    ...(path !== 'locked' && { requiresOAuth: false }),
+    ...(headers && { headers }),
+  });
+  return {
+    version: '1.3.11',
+    cache: true,
+    interface: {
+      remoteAgents: { use: true, create: true },
+      schedules: { use: true, minIntervalMinutes: 1 },
+      multiConvo: true,
+    },
+    mcpSettings: { allowedDomains: [urls.mcp], allowedAddresses: [host] },
+    mcpServers: {
+      plain: server('plain'),
+      bound: server('bound', {
+        'X-Golden-User': '{{LIBRECHAT_USER_ID}}',
+        'X-Golden-Agent': '{{LIBRECHAT_AGENT_ID}}',
+        'X-Golden-Conversation': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
+        'X-Golden-Message': '{{LIBRECHAT_BODY_MESSAGEID}}',
+      }),
+      parented: server('parented', {
+        'X-Golden-Conversation': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
+        'X-Golden-Parent': '{{LIBRECHAT_BODY_PARENTMESSAGEID}}',
+      }),
+      locked: {
+        ...server('locked'),
+        requiresOAuth: true,
+        oauth: {
+          authorization_url: `${urls.mcp}/authorize`,
+          token_url: `${urls.mcp}/token`,
+          client_id: 'golden',
+        },
+      },
+    },
+    endpoints: {
+      agents: {
+        capabilities: [
+          'deferred_tools',
+          'subagents',
+          'subagent_graphs',
+          'actions',
+          'tools',
+          'chain',
+          'artifacts',
+          'artifact_tools',
+          'ask_user_question',
+          'run_in_background',
+        ],
+        remoteApi: { background: { enabled: true } },
+        toolApproval: { enabled: true, mode: 'bypass', ask: ['mcp:plain:guarded'] },
+      },
+      custom: [
+        {
+          name: PROVIDER,
+          apiKey: 'golden-provider-key',
+          baseURL: urls.provider,
+          models: { default: Object.values(MODELS), fetch: false },
+          titleConvo: false,
+          modelDisplayLabel: PROVIDER,
+        },
+      ],
+    },
+  };
+}
