@@ -113,7 +113,7 @@ export const LANDING_GRACE_MS = 60_000;
 
 /** Default for `marketplace.moderation.settleAttempts`: write-and-check rounds settling a listing's state. */
 export const SETTLE_ATTEMPTS = 5;
-/** Lost compare-and-set rounds a report recount retries before settling for its last read. */
+/** Default compare-and-set budget for a report recount. */
 const REPORT_RECOUNT_ATTEMPTS = 5;
 const PUBLISHABLE_STATES: IListing['state'][] = ['draft', 'pending', 'rejected', 'published'];
 /** Why an erased account's listings are removed; the detail read and relist treat it as any removal. */
@@ -138,13 +138,12 @@ export async function syncReportCount(
   if (!id || !Report || !Listing) {
     return 0;
   }
-  let count = 0;
   for (let attempt = 0; attempt < attempts; attempt++) {
     /** Read stored total before counting so the count is never older than the CAS predicate. */
     const listing = await Listing.findOne({ _id: id }, { stats: 1 })
       .read('primary')
       .lean<Pick<IListing, 'stats'>>();
-    count = await Report.countDocuments({ listingId: id, state: 'open' }).read('primary');
+    const count = await Report.countDocuments({ listingId: id, state: 'open' }).read('primary');
     const known = listing?.stats?.reports ?? 0;
     if (!listing || count === known) {
       return count;
@@ -160,7 +159,8 @@ export async function syncReportCount(
       return count;
     }
   }
-  return count;
+  /** Keep any pending marker when every conditional write lost to another recount. */
+  throw new Error('Listing report recount did not settle');
 }
 
 /** `primary` reads from the primary, for a read that gates a write and must not see a lagging secondary. */
@@ -924,10 +924,22 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
     }
     const Report = mongoose.models.ListingReport as Model<IListingReportDocument> | undefined;
     if (Report) {
-      const reported = await Report.distinct('listingId', { reporterId: user }).read('primary');
-      await Report.deleteMany({ reporterId: user });
-      for (const listingId of reported) {
-        await syncReportCount(mongoose, listingId, attempts);
+      /** Scrub the content immediately. The resolved rows keep the listing IDs for a retry
+       * if erasure stops before all the open-report totals have been reconciled. */
+      const scrubbed = await Report.updateMany(
+        { reporterId: user },
+        { $set: { state: 'resolved', reason: ERASED_REASON }, $unset: { note: '' } },
+      );
+      if (scrubbed.matchedCount > 0) {
+        const markers = { reporterId: user, state: 'resolved', reason: ERASED_REASON };
+        const reported = await Report.distinct('listingId', markers).read('primary');
+        for (const listingId of reported) {
+          await syncReportCount(mongoose, listingId, attempts);
+        }
+        await Report.deleteMany({ ...markers, listingId: { $in: reported } });
+        if (await Report.exists({ reporterId: user }).read('primary')) {
+          throw new Error('Reports changed during account erasure');
+        }
       }
     }
     return Math.max(marked.modifiedCount, removed.modifiedCount);

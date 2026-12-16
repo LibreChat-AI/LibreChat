@@ -16,7 +16,7 @@ export const COUNTED_INSTALL_STATES: readonly InstallState[] = [
   'disabled',
 ];
 
-/** Lost compare-and-set rounds a recount retries before settling for its last read. */
+/** Default compare-and-set budget for an install recount. */
 const RECOUNT_ATTEMPTS = 5;
 
 /** Sets a listing's install count to its counted install rows; see `recountListingInstalls`. */
@@ -31,13 +31,12 @@ export async function recountInstalls(
   if (!id) {
     return 0;
   }
-  let count = 0;
   for (let attempt = 0; attempt < attempts; attempt++) {
     /** The stored value is read before the count, so a count taken after it is never older than what the write is conditioned on. */
     const listing = await Listing.findOne({ _id: id }, { stats: 1 })
       .read('primary')
       .lean<Pick<IListing, 'stats'>>();
-    count = await Install.countDocuments({
+    const count = await Install.countDocuments({
       listingId: id,
       state: { $in: [...COUNTED_INSTALL_STATES] },
     }).read('primary');
@@ -64,7 +63,8 @@ export async function recountInstalls(
       return count;
     }
   }
-  return count;
+  /** Keep any pending marker when every conditional write lost to another recount. */
+  throw new Error('Listing install recount did not settle');
 }
 
 /**

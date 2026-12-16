@@ -59,6 +59,35 @@ describe('listing reports', () => {
     });
   });
 
+  it('finishes interrupted report recounts when account erasure resumes', async () => {
+    await inTenant('t-erase-retry', async () => {
+      const listing = await createPublished();
+      const reporterId = new Types.ObjectId();
+      const listings = createListingMethods(mongoose);
+      await moderation.reportListing({
+        listingId: listing._id,
+        reporterId,
+        reason: 'broken',
+        note: 'private',
+      });
+      const reports = mongoose.models.ListingReport;
+      const failure = jest.spyOn(reports, 'countDocuments').mockImplementationOnce(() => {
+        throw new Error('interrupted');
+      });
+      try {
+        await expect(listings.eraseOwnerListings(reporterId)).rejects.toThrow('interrupted');
+      } finally {
+        failure.mockRestore();
+      }
+      expect(await reports.exists({ reporterId, note: 'private' })).toBeNull();
+      await listings.eraseOwnerListings(reporterId);
+      expect(await reports.exists({ reporterId })).toBeNull();
+      expect(
+        await mongoose.models.Listing.exists({ _id: listing._id, 'stats.reports': 0 }),
+      ).not.toBeNull();
+    });
+  });
+
   it('binds a report to the viewed approved version and refuses unapproved or foreign ones', async () => {
     await inTenant('t-report-version', async () => {
       const listing = await createPublished();
