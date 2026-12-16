@@ -14,9 +14,9 @@ type Mention = {
   end: number;
   /** The source a pick opened, in place of the ones the list starts with. */
   source?: ChatMentionSource;
-  /** Where the caret was when Enter was pressed with nothing to pick yet. The message is sent if
+  /** What was selected when Enter was pressed with nothing to pick yet. The message is sent if
    *  that stays so. */
-  entered?: number;
+  entered?: { start: number; end: number };
 };
 
 /** How long a remembered Enter waits for the sources. */
@@ -176,9 +176,13 @@ export function useMentionField({
             },
             onSelect: ({ currentTarget: { selectionStart, selectionEnd } }) => {
               if (!mention) return;
+              const { entered } = mention;
               if (selectionStart <= mention.start || selectionEnd > mention.end) {
                 setMention(undefined);
-              } else if (waiting && selectionEnd !== mention.entered) {
+              } else if (
+                entered &&
+                (selectionStart !== entered.start || selectionEnd !== entered.end)
+              ) {
                 setMention({ ...mention, entered: undefined });
               }
             },
@@ -210,7 +214,10 @@ export function useMentionField({
       if (event.key !== 'Enter' && event.key !== 'Tab') return false;
       if (!found) {
         if (!pending || event.key === 'Tab' || !enterToSend) return false;
-        if (!waiting) setMention({ ...mention, entered: event.currentTarget.selectionEnd });
+        if (!waiting) {
+          const { selectionStart: start, selectionEnd: end } = event.currentTarget;
+          setMention({ ...mention, entered: { start, end } });
+        }
         return true;
       }
       pick(rows[active]);

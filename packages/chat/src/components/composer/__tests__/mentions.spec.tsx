@@ -335,6 +335,14 @@ describe('Enter while a search runs and nothing is there to pick', () => {
         fireEvent.keyUp(field());
       },
     ],
+    [
+      'selecting backwards from the caret',
+      () => {
+        field().setSelectionRange(7, 8, 'backward');
+        fireEvent.select(field());
+        fireEvent.keyUp(field());
+      },
+    ],
   ])('is forgotten by %s', async (_what, change) => {
     const { onSend } = mount({ mentions: remote().mentions });
     type('see @');
