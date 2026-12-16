@@ -87,7 +87,7 @@ const unattendedText = (server: string): string =>
   `The "${server}" MCP server is attached to you, but it needs the user to sign in and nobody can do that during this run. Its tools are not available. If the task needs them, say so in your answer.`;
 
 const attendedText = (server: string): string =>
-  `The "${server}" MCP server is attached to you, but the user has not signed in to it, so its tools are not listed. Call this only when the task needs that server: it asks the user to sign in, and the server's tools become available once they have.`;
+  `The "${server}" MCP server is attached to you, but the user has not signed in to it, so its tools are not listed. Calling this interrupts the user with a sign-in request; once they have signed in, the server's tools become available. Call it when the user asks for something stored in that server or asks for a change there. Do not call it for writing, planning or questions you can answer from the conversation, your own knowledge or your other tools, even if the server could add to the answer.`;
 
 const FAILURE_TEXT: Record<Exclude<MCPSignInOutcome, 'signed_in'>, (server: string) => string> = {
   declined: (server) =>
