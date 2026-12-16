@@ -14,10 +14,19 @@ export type ChatPanelComposerProps = {
    * sources the same objects from render to render. Without sources, `@` is ordinary text.
    */
   mentions?: readonly ChatMentionSource[];
+  /**
+   * A hint shown while the field is empty, in the reader's language. None by default. Assistive
+   * technology still names the field as the message input.
+   */
+  placeholder?: string;
 };
 
 /** Where the reader writes: it sends under the end of the visible branch, and stops a reply. */
-export function ChatPanelComposer({ enterToSend, mentions }: ChatPanelComposerProps): ReactElement {
+export function ChatPanelComposer({
+  enterToSend,
+  mentions,
+  placeholder,
+}: ChatPanelComposerProps): ReactElement {
   const localize = useLocalize();
   const { link, view, refresh } = usePanel('ChatPanelComposer');
   const { landing, tail, send, stop, recovering } = useThread('ChatPanelComposer');
@@ -37,6 +46,7 @@ export function ChatPanelComposer({ enterToSend, mentions }: ChatPanelComposerPr
           onFocused={link.focused}
           enterToSend={enterToSend}
           mentions={mentions}
+          placeholder={placeholder}
           ready={send != null && targetStatus === 'ready' && !recovering}
           onStop={recovering ? stop : undefined}
           onSend={async (text) => {

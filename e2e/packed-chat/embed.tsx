@@ -154,7 +154,7 @@ export function Embed(): ReactElement {
               }
             />
           </ChatPanelMessages>
-          <ChatPanelComposer mentions={mentions} />
+          <ChatPanelComposer mentions={mentions} placeholder="Ask anything, use @ for context" />
         </ChatPanelThread>
       </ChatPanelMain>
     </ChatPanelRoot>

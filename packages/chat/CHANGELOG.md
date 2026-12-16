@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `ChatPanel` and `ChatPanelComposer` take `placeholder`, a hint shown while the message field is empty. Without it the field stays blank, as before.
+
 ## 0.1.0-next.13
 
 - Every entry can be imported in plain Node as an ES module, such as by a server or a test without a DOM. `/host`, `/components` and `/markdown` threw `document is not defined`. Drawing a panel still needs a browser.
