@@ -32,6 +32,8 @@ const CHUNK_DELAY_MS = Number(process.env.MOCK_LLM_CHUNK_DELAY_MS) || 10;
 
 const CREATE_SKILL_MARKER = 'E2E_CREATE_SKILL:';
 const EDIT_SKILL_MARKER = 'E2E_EDIT_SKILL:';
+/** Followed by JSON, `{"name","args"}`: the call to make, up to the end of the message. */
+const ARTIFACT_CALL_MARKER = 'E2E_ARTIFACT_CALL:';
 const ASSERT_SKILLS_MARKER = 'E2E_ASSERT_SKILLS:';
 const ASSERT_MANUAL_SKILL_MARKER = 'E2E_ASSERT_MANUAL_SKILL:';
 const INVOKE_SKILL_MARKER = 'E2E_INVOKE_SKILL:';
@@ -1677,6 +1679,20 @@ function fileAuthoringResponses(operation, toolNames) {
         type: 'tool_call',
       },
     ],
+  };
+}
+
+/** Makes one call of the artifact tools, as the prompt spells it out, and then answers. */
+function artifactCallResponses(text, toolNames) {
+  const { name, args } = JSON.parse(
+    text.slice(text.indexOf(ARTIFACT_CALL_MARKER) + ARTIFACT_CALL_MARKER.length),
+  );
+  if (!toolNames.has(name)) {
+    return { responses: [`E2E artifact call unavailable: ${name} was not advertised.`] };
+  }
+  return {
+    responses: ['', `E2E ${name} done`],
+    toolCalls: [{ id: `call_e2e_${name}_${Date.now()}`, name, args, type: 'tool_call' }],
   };
 }
 
@@ -4550,6 +4566,10 @@ function resolveResponses({ graph, messages, text, toolNames }) {
       },
       toolNames,
     );
+  }
+
+  if (text.includes(ARTIFACT_CALL_MARKER)) {
+    return artifactCallResponses(text, toolNames);
   }
 
   const backgroundDispatchName = getMarkerValue(text, BACKGROUND_DISPATCH_MARKER);

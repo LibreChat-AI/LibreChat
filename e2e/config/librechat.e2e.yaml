@@ -59,6 +59,13 @@ rateLimits:
 
 # __E2E_MCP_APP_SANDBOX__
 
+# The library of artifacts, shown from a host of its own. Browsers resolve every name under
+# `localhost` to this machine. exhibit.spec.ts opens one in a chat.
+exhibits:
+  enabled: true
+  origin:
+    url: http://artifacts.localhost:3180
+
 mcpSettings:
   # __E2E_MCP_APPS_SETTING__
   # Deliberately excludes the e2e-http origin below, so that server is blocked
@@ -230,6 +237,7 @@ endpoints:
       - file_search
       - web_search
       - artifacts
+      - artifact_tools
       - subagents
       - subagent_graphs
       - actions

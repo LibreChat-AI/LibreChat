@@ -135,6 +135,10 @@ test('shows a page that sets no background on white, as a browser does', async (
 test('shows a document with table, code, diagram, math and its own image', async ({
   page: tab,
 }) => {
+  const blocked: string[] = [];
+  tab.on('console', (message) => {
+    if (/content security policy/i.test(message.text())) blocked.push(message.text());
+  });
   const reader = await open(tab, 'document');
   await expect(state(tab)).toHaveText('shown');
   await expect(reader.locator('h1')).toHaveText('Moving the seed catalogue');
@@ -143,6 +147,8 @@ test('shows a document with table, code, diagram, math and its own image', async
   await expect(reader.locator('[data-part=diagram] svg')).toBeVisible();
   await expect(reader.locator('.katex-display')).toBeVisible();
   await expect(reader.locator('pre .katex')).toHaveCount(0);
+  /** The page blocks nothing that its own reader asks for, the fonts of a formula included. */
+  expect(blocked).toEqual([]);
   const image = reader.locator('img');
   await expect(image).toHaveCount(1);
   expect(await image.evaluate((img: HTMLImageElement) => img.decode().then(() => 1))).toBe(1);

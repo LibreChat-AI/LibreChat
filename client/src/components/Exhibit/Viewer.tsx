@@ -33,6 +33,8 @@ export interface ViewerProps {
   /** Asks for the address again and answers with it, or after `pruned` for another version. */
   onRenew: () => Promise<string | undefined>;
   onClose: () => void;
+  /** Leaves the focus where it is. Set where the panel opened without being asked for. */
+  quiet?: boolean;
   /** Between the title and the close button. */
   actions?: ReactNode;
   /** Between the header and the artifact. */
@@ -48,6 +50,7 @@ export default function Viewer({
   address,
   onRenew,
   onClose,
+  quiet = false,
   actions,
   notice,
 }: ViewerProps) {
@@ -55,11 +58,17 @@ export default function Viewer({
   const heading = useRef<HTMLHeadingElement>(null);
   const headingId = useId();
 
+  /** Read when the panel opens. What changes later is not another opening. */
+  const isQuiet = useRef(quiet);
   useEffect(() => {
     const opener = document.activeElement;
-    heading.current?.focus();
+    if (!isQuiet.current) {
+      heading.current?.focus();
+    }
     return () => {
-      if (opener instanceof HTMLElement && opener.isConnected) {
+      /** Only the focus that went away with the panel. A person who is elsewhere stays there. */
+      const isLost = document.activeElement === null || document.activeElement === document.body;
+      if (isLost && opener instanceof HTMLElement && opener.isConnected) {
         opener.focus();
       }
     };
@@ -75,7 +84,7 @@ export default function Viewer({
           onClose();
         }
       }}
-      className="bg-surface-primary text-text-primary flex h-full w-full flex-col overflow-hidden"
+      className="bg-surface-primary text-text-primary @container/exhibit flex h-full w-full flex-col overflow-hidden"
     >
       <header className="border-border-light bg-surface-primary-alt flex h-13 shrink-0 items-center gap-3 border-b px-3">
         <h2
@@ -86,9 +95,12 @@ export default function Viewer({
         >
           {title}
         </h2>
-        <span className="text-text-secondary shrink-0 text-xs">{localize(KINDS[kind])}</span>
+        <span className="text-text-secondary shrink-0 text-xs @max-sm/exhibit:hidden">
+          {localize(KINDS[kind])}
+        </span>
         <div className="ms-auto flex shrink-0 items-center gap-1">
-          {actions}
+          {/* A panel beside a narrow chat can get so small that only the way out fits. */}
+          <div className="flex items-center gap-1 @max-3xs/exhibit:hidden">{actions}</div>
           <Button
             size="icon"
             variant="ghost"
