@@ -2,6 +2,7 @@ import express from 'express';
 import type { Router } from 'express';
 import type {
   TArtifact,
+  TArtifactVersion,
   TArtifactVersionSummary,
 } from '../../packages/data-provider/src/types/exhibits.ts';
 import type { Fixture } from './versions.mts';
@@ -51,6 +52,18 @@ export function createLibrary(
   const shelves: Record<string, Shelf> = {
     garden: { permissions: VIEW | EDIT, versions: editions() },
     visitor: { permissions: VIEW, versions: editions() },
+    assorted: {
+      permissions: VIEW,
+      versions: [
+        {
+          files: {
+            ...current,
+            'photo.png': '\u0000 not text',
+            'visits.csv': 'month,visits\n'.repeat(100_000),
+          },
+        },
+      ],
+    },
     contested: { permissions: VIEW | EDIT, versions: editions(), contested: true },
   };
 
@@ -74,6 +87,15 @@ export function createLibrary(
     label: versions[number - 1]?.label,
     createdBy: { user: 'ana' },
     createdAt: new Date(Date.UTC(2026, 11, 1, 9) + number * DAY_MS).toISOString(),
+  });
+
+  const versionOf = (shelf: Shelf, number: number): TArtifactVersion => ({
+    ...summaryOf(shelf, number),
+    files: Object.entries(shelf.versions[number - 1]?.files ?? {}).map(([path, content]) => ({
+      path,
+      sha256: '',
+      size: Buffer.byteLength(content),
+    })),
   });
 
   const router = express.Router();
@@ -122,8 +144,17 @@ export function createLibrary(
       url,
       expiresAt: new Date(expiresAt).toISOString(),
       artifact: artifactOf(params.id, shelf),
-      version: summaryOf(shelf, number),
+      version: versionOf(shelf, number),
     });
+  });
+  router.get('/:id/versions/:number/files/*path', ({ params }, res) => {
+    const files = shelves[params.id].versions[Number(params.number) - 1]?.files ?? {};
+    const path = [params.path].flat().join('/');
+    if (!Object.hasOwn(files, path)) {
+      res.status(404).json({ error: { code: 'file_not_found' } });
+      return;
+    }
+    res.type('application/octet-stream').send(Buffer.from(files[path]));
   });
 
   return {

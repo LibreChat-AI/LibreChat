@@ -21,6 +21,7 @@ jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   const replaced = {
     getArtifact: jest.fn(),
+    getArtifactFile: jest.fn(),
     publishArtifact: jest.fn(),
     getArtifactAddress: jest.fn(),
     listArtifactVersions: jest.fn(),
