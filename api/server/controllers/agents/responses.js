@@ -594,12 +594,6 @@ const executeResponse = async (envelope, { req, res }) => {
         chatProjectContext: req.chatProjectContext,
       });
 
-      const mcpRequestBody = createMCPRuntimeRequestBody({
-        messageId: responseId,
-        conversationId,
-        codeEnvironmentMode: codeEnvironmentDecision.mode,
-        codeWorkspaces: codeEnvironmentDecision.codeWorkspaces,
-      });
       const agentsEConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
       const ordinaryToolCancellationEnabled =
         agentsEConfig?.backgroundTasks?.ordinaryToolCancellation === true;
@@ -613,6 +607,13 @@ const executeResponse = async (envelope, { req, res }) => {
         buildResponseInputChain(submitted, previousMessageId, previousMessages),
       );
       const parentMessageId = inputChain.parentMessageId;
+      const mcpRequestBody = createMCPRuntimeRequestBody({
+        messageId: responseId,
+        conversationId,
+        parentMessageId,
+        codeEnvironmentMode: codeEnvironmentDecision.mode,
+        codeWorkspaces: codeEnvironmentDecision.codeWorkspaces,
+      });
       if (request.previous_response_id) {
         assertModelBoundContent({
           onTraversalFailure: reportLocatorTraversalFailure,

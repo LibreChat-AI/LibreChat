@@ -19,7 +19,12 @@ export type MCPFailure = Pick<ScheduleMCPOutcome, 'detail'> & {
 };
 
 /** A cause a tool load names without an error. */
-export type MCPLoadReason = MCPReinitializeFailureReason | 'not_configured' | 'not_permitted';
+export type MCPLoadReason =
+  | MCPReinitializeFailureReason
+  | 'not_configured'
+  | 'not_permitted'
+  /** The server's templates need a request value this run does not have. */
+  | 'request_value_missing';
 
 /** What a server failed with: an error, with whether it asked for sign-in, or a named cause. */
 export type MCPFailureCause = { error: unknown; reauth?: boolean } | { reason: MCPLoadReason };
@@ -29,6 +34,7 @@ const REASONS: Readonly<Record<MCPLoadReason, MCPFailure['status']>> = {
   credentials_rejected: 'mcp_reauth_required',
   missing_custom_user_vars: 'mcp_configuration_missing',
   not_configured: 'mcp_configuration_missing',
+  request_value_missing: 'mcp_configuration_missing',
   not_permitted: 'mcp_permission_denied',
   unreachable: 'mcp_unavailable',
   initialization_failed: 'mcp_unavailable',
@@ -154,17 +160,26 @@ export function noteMCPLoadFailure(
   if ('error' in cause) errors.set(server, cause.error);
 }
 
-/** Notes a reconnect that gave no tools, by the reason it reports. */
+/**
+ * Notes a reconnect that gave no tools, by the reason it reports. One put off until its templates
+ * have their request values was never tried, so the run lacks configuration; the server is not down.
+ */
 export function noteMCPReinit(
   context: object | null | undefined,
   server: string,
   result:
-    | { availableTools?: object | null; failureReason?: MCPReinitializeFailureReason }
+    | {
+        availableTools?: object | null;
+        failureReason?: MCPReinitializeFailureReason;
+        connectionDeferred?: boolean;
+      }
     | null
     | undefined,
 ): void {
   if (result?.availableTools != null) return;
-  noteMCPLoadFailure(context, server, { reason: result?.failureReason ?? 'initialization_failed' });
+  const fallback =
+    result?.connectionDeferred === true ? 'request_value_missing' : 'initialization_failed';
+  noteMCPLoadFailure(context, server, { reason: result?.failureReason ?? fallback });
 }
 
 /** A server an agent's tool load ended without; `listed` when its catalog loaded but lacked them. */

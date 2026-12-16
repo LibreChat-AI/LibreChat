@@ -74,6 +74,21 @@ describe('a request tool load', () => {
     ]);
   });
 
+  it('records a server put off for a missing request value as configuration, not as down', () => {
+    const context = {};
+    const load = createMCPLoad(context);
+    load.reinit('templated', { availableTools: null, connectionDeferred: true });
+    load.reinit('down', { availableTools: null });
+    load.end('agent_a', [
+      { server: 'templated', listed: false },
+      { server: 'down', listed: false },
+    ]);
+    expect(readMCPLoad(context)).toEqual([
+      { server: 'templated', agentId: 'agent_a', status: 'mcp_configuration_missing' },
+      { server: 'down', agentId: 'agent_a', status: 'mcp_unavailable' },
+    ]);
+  });
+
   it('records a server still waiting for its user to sign in as needing sign-in', () => {
     const context = {};
     endMCPLoad(context, 'agent_a', [{ server: 'warehouse', listed: false }], ['warehouse']);
