@@ -697,7 +697,7 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 | `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition`                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `@librechat/chat/host`           | `ChatPanel`, `ChatPanelProps`, and its parts: `ChatPanelRoot`, `ChatPanelHistory`, `ChatPanelMain`, `ChatPanelHeader`, `ChatPanelNew`, `ChatPanelPicker`, `ChatPanelLink`, `ChatPanelThread`, `ChatPanelLanding`, `ChatPanelMessages`, `ChatPanelAction`, `ChatPanelFork`, `ChatPanelComposer`, with `ChatPanelRootProps`, `ChatPanelPickerProps`, `ChatPanelLinkProps`, `ChatPanelMessagesProps`, `ChatPanelActionProps`, `ChatPanelComposerProps`, `ChatMentionSource`, `ChatMentionOption`, `ChatMentionPick` |
-| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelDescribe`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnReason`, `ChatTurnTrigger`, `ChatAction`, `ChatDisclosure`                                                                                                                                                                                    |
+| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelDescribe`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnReason`, `ChatTurnTrigger`, `ChatFailureCause`, `ChatAction`, `ChatDisclosure`                                                                                                                                                                |
 | `@librechat/chat/host`           | `ResourceSlotProps`, `UIResource`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `@librechat/chat/clickhouse`     | `ClickHouseToolCard`, `clickHouseToolInfo`, `isClickHouseServer`, `ClickHouseToolCardProps`, `ClickHouseToolInfoOptions`, `ClickHouseChartProps`, `ClickHouseQueryActionsProps`, `ChartConfig`, `ChartType`                                                                                                                                                                                                                                                                                                      |
@@ -1030,6 +1030,7 @@ function Workspace() {
   `{ opened: false, conversationId, code }` with the code `not_found`, `unavailable` (it could not be
   read; try again), `superseded` (another chat was opened first) or `closed` (the account changed).
   It waits for a panel to load the chat, and never rejects.
+- A failure the reader can do something about has a `cause`, below.
 - `getSnapshot()` has `conversationId`, `title`, `target`, `targetStatus`, `status` and `error`. A
   new chat's `conversationId` is `null` until its first turn runs, and the transcript stays mounted
   when it gets one. A chat that no longer exists ends as `status: 'failed'`, `error: 'not_found'`.
@@ -1076,6 +1077,28 @@ The promise settles as soon as the server runs the turn, not when the reply ends
 | `load_failed`          | The chat could not be opened                                                                                                                      |
 | `superseded`, `closed` | Another chat was opened, or the account changed, before it went out                                                                               |
 
+**Signed out, or at a limit.** Two failures are the reader's to solve, so they have a `cause`, a
+`ChatFailureCause`:
+
+| `cause`   | When                                                                                                               |
+| --------- | ------------------------------------------------------------------------------------------------------------------ |
+| `sign_in` | The server answered 401                                                                                            |
+| `limit`   | It answered 429, or named LibreChat's own `message_limit`, `concurrent` or `token_balance`. Not a provider's limit |
+
+The snapshot has it while the last load or turn failed for that reason, whoever started it, and loses
+it with the next try. The results of `open` and `send` and the `turn` events `refused` and `failed` have
+it too. Any other failure has none. The panel tells the reader which of the two it is, and keeps its Retry.
+
+```tsx
+useEffect(
+  () =>
+    chat.subscribe(() => {
+      if (chat.getSnapshot().cause === 'sign_in') openSignIn();
+    }),
+  [chat],
+);
+```
+
 **Unsent text.** A controller keeps the open chat's unsent text while no panel is mounted. Give it a
 storage and each chat keeps its own, also after a reload:
 `createChatController({ drafts: sessionStorage })`. The keys are
@@ -1100,10 +1123,10 @@ onEvent={(event) => {
 }}
 ```
 
-| `phase`                              | When                             | What it carries                                                                            |
-| ------------------------------------ | -------------------------------- | ------------------------------------------------------------------------------------------ |
-| `accepted`, `refused`, `unconfirmed` | Once for each turn that went out | `trigger`, `origin`, `draft`, `replacesId`, `target`, and `code` when refused              |
-| `finished`, `failed`, `stopped`      | At most once for each reply      | `reason`, `responseId`, `firstTextMs`, `durationMs`, `tools`, `resumed`, `left` and `code` |
+| `phase`                              | When                             | What it carries                                                                                     |
+| ------------------------------------ | -------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `accepted`, `refused`, `unconfirmed` | Once for each turn that went out | `trigger`, `origin`, `draft`, `replacesId`, `target`, and `code` and `cause` when refused           |
+| `finished`, `failed`, `stopped`      | At most once for each reply      | `reason`, `responseId`, `firstTextMs`, `durationMs`, `tools`, `resumed`, `left`, `code` and `cause` |
 
 - `trigger` is `send`, `edit` (a prompt edited and sent again), `regenerate` or `continue`. For a
   `send`, `draft` tells text the reader `typed` from text the host `set`, and from host text the

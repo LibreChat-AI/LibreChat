@@ -6,11 +6,13 @@ import type { TConversation, TFeedback, TMessage } from 'librechat-data-provider
 import type { KeyboardEvent, Provider, ReactElement } from 'react';
 import type { PrimitiveAtom } from 'jotai';
 import type { MessageBodySlotProps } from '../../react/messages/host';
+import type { ChatFailureCause } from '../../core/errors/cause';
 import type { Disclosure } from '../../react/parts/disclosure';
 import type { ToolbarAction } from '../messages/HoverButtons';
 import type { ChatAction } from './events';
 import type { Carried } from './rerun';
 import { useMessagePartsHost } from '../../react/host';
+import { causeKeys } from '../../core/errors/cause';
 import { EditorSurface } from '../messages/Editor';
 import Container from '../parts/Container';
 
@@ -58,7 +60,12 @@ export function withheldControls(
 }
 
 /** An edited prompt the server did not run, because it failed or the reader stopped it. */
-export type Unsent = { messageId: string; text: string; stopped: boolean };
+export type Unsent = {
+  messageId: string;
+  text: string;
+  stopped: boolean;
+  cause?: ChatFailureCause;
+};
 
 /** Holds that edit for its editor, which has left the page by the time the server answers. */
 export const createUnsent = (): PrimitiveAtom<Unsent | null> => atom<Unsent | null>(null);
@@ -87,7 +94,7 @@ export type RowActions = {
     text: string,
     parentMessageId: string,
     source: Carried,
-    back: (stopped: boolean) => void,
+    back: (stopped: boolean, cause?: ChatFailureCause) => void,
   ) => void;
   unsent: PrimitiveAtom<Unsent | null>;
   /** Saves new text for a prompt; rejects when the server refused it. */
@@ -181,8 +188,8 @@ export function PromptEditor({ text, message, enterEdit }: MessageBodySlotProps)
     }
     const parent = message.parentMessageId ?? Constants.NO_PARENT;
     close();
-    actions.rerun(draft, parent, message, (stopped) => {
-      setUnsent({ messageId, text: draft, stopped });
+    actions.rerun(draft, parent, message, (stopped, cause) => {
+      setUnsent({ messageId, text: draft, stopped, cause });
       enterEdit(false);
     });
   };
@@ -202,6 +209,7 @@ export function PromptEditor({ text, message, enterEdit }: MessageBodySlotProps)
     }
   };
 
+  const refusal = own?.cause ? causeKeys[own.cause] : 'com_ui_composer_send_failed';
   const canRerun = actions?.rerun != null;
   const canSave = actions?.save != null;
   return (
@@ -212,7 +220,7 @@ export function PromptEditor({ text, message, enterEdit }: MessageBodySlotProps)
         header={
           (failed || (own && !own.stopped)) && (
             <Alert variant="error">
-              {localize(failed ? 'com_ui_save_message_error' : 'com_ui_composer_send_failed')}
+              {localize(failed ? 'com_ui_save_message_error' : refusal)}
             </Alert>
           )
         }

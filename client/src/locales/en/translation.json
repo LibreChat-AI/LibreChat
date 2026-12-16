@@ -2012,6 +2012,8 @@
   "com_ui_change_version": "Change Version",
   "com_ui_chat": "Chat",
   "com_ui_chat_connection_lost": "The connection to this reply was lost. Retry to catch up with it.",
+  "com_ui_chat_limit_reached": "You have reached a usage limit. Please try again later.",
+  "com_ui_chat_signed_out": "You are signed out. Sign in again, then retry.",
   "com_ui_chat_rerun_failed": "Could not get a new reply. Please try again.",
   "com_ui_chat_options": "Chat options",
   "com_ui_chat_options_link_active": "Chat options, link active",

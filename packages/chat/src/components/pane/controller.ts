@@ -8,6 +8,7 @@ import type {
   Deliver,
 } from './events';
 import type { ChatSubmitOptions, ChatSubmitResult, Sender, TurnResult } from './send';
+import type { ChatFailureCause } from '../../core/errors/cause';
 import type { AskStatus, LoadReply, Run } from './runs';
 import type { ComposerDraft } from '../composer/draft';
 import type { DraftStorage } from './drafts';
@@ -38,6 +39,9 @@ export type ChatSnapshot = {
   status: 'loading' | 'ready' | 'running' | 'paused' | 'failed';
   /** Why a chat failed to open. */
   error: 'not_found' | 'unavailable' | null;
+  /** There while the last thing that failed, a load or a turn, did so because the reader is signed
+   *  out or has reached a limit. The next try takes it away. */
+  cause?: ChatFailureCause;
 };
 
 /**
@@ -51,6 +55,7 @@ export type ChatOpenResult =
       opened: false;
       conversationId: string;
       code: 'not_found' | 'unavailable' | 'superseded' | 'closed';
+      cause?: ChatFailureCause;
     };
 
 /**
@@ -108,7 +113,7 @@ export type ChatView = {
 };
 
 /** What the transcript on screen is doing. */
-export type ChatPhase = Pick<ChatSnapshot, 'status' | 'error'>;
+export type ChatPhase = Pick<ChatSnapshot, 'status' | 'error' | 'cause'>;
 
 /**
  * One mounted panel's side of a controller. While a newer panel is attached to the same
@@ -158,6 +163,8 @@ export type ChatLink = {
   draft: ComposerDraft;
   /** Stores the unsent text now, as when the page may be closing. */
   flush(): void;
+  /** A control that had the focus is gone, so the composer is to take it. */
+  focus(): void;
   /** The composer took the focus. */
   focused(): void;
   /** Offers the transcript on screen for the host's sends; returns the withdrawal. */
@@ -328,7 +335,8 @@ export function createChatController({
       sameTarget(held.target, snapshot.target) &&
       held.targetStatus === snapshot.targetStatus &&
       held.status === snapshot.status &&
-      held.error === snapshot.error;
+      held.error === snapshot.error &&
+      held.cause === snapshot.cause;
     const picked = from.pick !== undefined;
     if (
       same &&
@@ -394,20 +402,33 @@ export function createChatController({
       tell({ ...sent, phase: 'unconfirmed', conversationId });
       return;
     }
+    const { cause } = result;
     const reason = result.code === 'refused' ? code : result.code;
-    tell({ ...sent, phase: 'refused', conversationId, code: reason });
+    tell({
+      ...sent,
+      phase: 'refused',
+      conversationId,
+      code: reason,
+      ...(cause && { cause }),
+    });
   };
 
   /** Answers the host about the chats it opened, as far as the state now says. */
   const answer = () => {
     const { conversationId: open, phase } = state;
+    const { cause } = phase;
     const waiting = openings;
     openings = waiting.filter(({ id }) => id === open && phase.status === 'loading');
     for (const { id, settle } of waiting) {
       if (id !== open) {
         settle({ opened: false, conversationId: id, code: 'superseded' });
       } else if (phase.status === 'failed') {
-        settle({ opened: false, conversationId: id, code: phase.error ?? 'unavailable' });
+        settle({
+          opened: false,
+          conversationId: id,
+          code: phase.error ?? 'unavailable',
+          ...(cause && { cause }),
+        });
       } else if (phase.status !== 'loading') {
         settle({ opened: true, conversationId: id });
       }
@@ -456,13 +477,13 @@ export function createChatController({
 
   /** Hands a waiting turn to the transcript on screen, once the chat it is for is there. */
   function advance() {
-    const { target, targetStatus, status } = view.snapshot;
+    const { target, targetStatus, status, cause } = view.snapshot;
     const panel = newest();
     if (!command || command.by || !panel || status === 'loading') {
       return;
     }
     if (status === 'failed') {
-      finish({ accepted: false, code: 'load_failed' });
+      finish({ accepted: false, code: 'load_failed', ...(cause && { cause }) });
     } else if (status !== 'ready') {
       finish({ accepted: false, code: 'busy' });
     } else if (
@@ -810,6 +831,11 @@ export function createChatController({
       },
       draft: drafts,
       flush: drafts.flush,
+      focus() {
+        if (current()) {
+          commit({ focus: true });
+        }
+      },
       focused() {
         if (current()) {
           commit({ focus: false });

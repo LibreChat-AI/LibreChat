@@ -12,10 +12,11 @@ import type { ChatTurnEnding, ChatTurnReason } from './events';
 import type { ChatFinishResult } from '../../core/chat';
 import type { ChatLink } from './controller';
 import { classifyErrorText } from '../../core/errors/classify';
+import { causeOf } from '../../core/errors/cause';
 import { toParts } from '../../core/steps/text';
 
 /** What a reply came to. */
-type Ending = Pick<ChatTurnEnding, 'phase' | 'reason' | 'responseId' | 'tools' | 'code'>;
+type Ending = Pick<ChatTurnEnding, 'phase' | 'reason' | 'responseId' | 'tools' | 'code' | 'cause'>;
 
 let codes: ReadonlySet<string> | undefined;
 
@@ -151,7 +152,9 @@ export function endingOf(
     return { phase: 'stopped', reason: cutBy(message, own), ...read };
   }
   if (isError || message?.error === true) {
-    return { phase: 'failed', ...read, code: code ?? failureCode(message?.text) };
+    const named = code ?? failureCode(message?.text);
+    const cause = causeOf({ code: named });
+    return { phase: 'failed', ...read, code: named, ...(cause && { cause }) };
   }
   const limited = message !== undefined && reachedLimit(message);
   return { phase: 'finished', ...(limited && { reason: 'output_limit' }), ...read };
