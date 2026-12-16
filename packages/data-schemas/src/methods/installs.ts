@@ -167,10 +167,12 @@ export async function untrackInstalls(
     return;
   }
   const Install = mongoose.models.Install as Model<IInstall>;
-  const rows = await Install.find(
-    { targetType, targetId: { $in: ids }, state: { $in: [...COUNTED_INSTALL_STATES] } },
-    { listingId: 1 },
-  )
+  const copies = {
+    targetType,
+    targetId: { $in: ids },
+    state: { $in: [...COUNTED_INSTALL_STATES] },
+  };
+  const rows = await Install.find(copies, { listingId: 1 })
     .read('primary')
     .lean<Array<Pick<IInstall, '_id' | 'listingId'>>>();
   if (rows.length === 0) {
@@ -181,7 +183,8 @@ export async function untrackInstalls(
     mongoose,
     rows.map((row) => row.listingId),
   );
-  await Install.deleteMany({ _id: { $in: rows.map((row) => row._id) } });
+  /** A reinstall may have moved the same row to a fresh copy since the read. */
+  await Install.deleteMany({ ...copies, _id: { $in: rows.map((row) => row._id) } });
 }
 
 /**

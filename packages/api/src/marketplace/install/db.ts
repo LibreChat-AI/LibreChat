@@ -122,7 +122,7 @@ export interface InstallDb {
     versionId: string;
     dependencies?: Record<string, string> | null;
   }) => Promise<boolean>;
-  deleteInstall: (id: string) => Promise<boolean>;
+  deleteInstall: (id: string, targetId: string) => Promise<boolean>;
   /** Marks the listing's install count as owed a recount, before a row enters or leaves the counted states. */
   markInstallsDirty: (listingId: string) => Promise<void>;
   /** System work: recounts up to `limit` marked listings; returns how many settled. */

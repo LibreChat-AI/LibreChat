@@ -962,6 +962,32 @@ describe('marketplace install', () => {
     expect(await count('Install')).toBe(1);
   });
 
+  it('keeps a prompt reinstalled during cleanup of the deleted copy', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const install = () =>
+      post(`/listings/${id}/install`, { idempotencyKey: 'k-rebuild' }).expect(200);
+    const first = await install();
+    const remove = mongoose.models.Install.deleteMany.bind(mongoose.models.Install);
+    const spy = jest.spyOn(mongoose.models.Install, 'deleteMany').mockImplementationOnce(((
+      ...args: Parameters<typeof remove>
+    ) =>
+      (async () => {
+        const rebuilt = await install();
+        expect(rebuilt.body.targetId).not.toBe(first.body.targetId);
+        return remove(...args);
+      })()) as never);
+    try {
+      await tenantStorage.run({ tenantId: TENANT }, () =>
+        methods.deletePromptGroup({ _id: first.body.targetId }),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    const status = await request(app()).get(`/api/marketplace/listings/${id}/install`).expect(200);
+    expect(status.body.installed).toBe(true);
+    expect(status.body.targetId).not.toBe(first.body.targetId);
+  });
+
   it('settles the install count in the repair sweep, including a recount a stopped request left owed', async () => {
     const id = await seedListing('prompt', 'summarize', promptPayload);
     await post(`/listings/${id}/install`, { idempotencyKey: 'k-count' }).expect(200);

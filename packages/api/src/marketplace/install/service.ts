@@ -957,7 +957,16 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
         if (counted(row.state)) {
           await db.markInstallsDirty(row.listingId);
         }
-        await db.deleteInstall(row._id);
+        if (!held()) {
+          return fail(ListingErrorCodes.INSTALL_CONFLICT);
+        }
+        /** Removing the copy can already have untracked it. Never delete a replacement. */
+        if (
+          !(await db.deleteInstall(row._id, row.targetId)) &&
+          (await db.getInstall(caller.user.id, listingId))
+        ) {
+          return fail(ListingErrorCodes.INSTALL_CONFLICT);
+        }
         let copy: UninstallCopy = 'none';
         if (installer != null && !installer.sharedTarget) {
           copy = removes ? 'deleted' : 'kept';

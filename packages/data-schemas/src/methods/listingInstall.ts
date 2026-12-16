@@ -126,7 +126,7 @@ export interface ListingInstallMethods {
     dependencies?: Record<string, string> | null;
     error?: { code: string };
   }) => Promise<InstallRow | null>;
-  deleteInstall: (id: Id) => Promise<boolean>;
+  deleteInstall: (id: Id, targetId: Id) => Promise<boolean>;
   /**
    * Removes every install row of a user (account erasure) and recounts the installs of the
    * listings they were on. The copies themselves are the user's own data and go with the user.
@@ -507,8 +507,8 @@ export function createListingInstallMethods(
     return prev && toRecord(prev);
   }
 
-  async function deleteInstall(id: Id): Promise<boolean> {
-    const result = await Install().deleteOne({ _id: id });
+  async function deleteInstall(id: Id, targetId: Id): Promise<boolean> {
+    const result = await Install().deleteOne({ _id: id, targetId });
     return result.deletedCount > 0;
   }
 
