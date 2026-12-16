@@ -58,21 +58,24 @@ export default function Outdated({
       <p className="text-text-secondary grow basis-56">
         {localize('com_ui_exhibit_outdated', { 0: version, 1: newest })}
       </p>
-      {canRestore && (
-        <Button
-          ref={trigger}
-          size="sm"
-          type="button"
-          variant="outline"
-          disabled={isLoading}
-          onClick={() => setAsking(true)}
-        >
-          {localize('com_ui_exhibit_restore')}
+      {/* One group, so that a narrow panel moves the buttons below the text together. */}
+      <div className="flex flex-wrap gap-2">
+        {canRestore && (
+          <Button
+            ref={trigger}
+            size="sm"
+            type="button"
+            variant="outline"
+            disabled={isLoading}
+            onClick={() => setAsking(true)}
+          >
+            {localize('com_ui_exhibit_restore')}
+          </Button>
+        )}
+        <Button size="sm" type="button" variant="outline" onClick={() => onShow(newest)}>
+          {localize('com_ui_exhibit_newest')}
         </Button>
-      )}
-      <Button size="sm" type="button" variant="outline" onClick={() => onShow(newest)}>
-        {localize('com_ui_exhibit_newest')}
-      </Button>
+      </div>
       <OGDialog open={isAsking} onOpenChange={setAsking} triggerRef={trigger}>
         <OGDialogTemplate
           showCloseButton={false}

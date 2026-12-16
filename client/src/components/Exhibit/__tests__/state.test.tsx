@@ -8,7 +8,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { activeRunFamily, activeSubagentPanel, sideChatRequestAtom } from '@librechat/chat/react';
 import type { StoredContentPart } from 'librechat-data-provider';
 import type { LibraryArtifact } from '@librechat/chat/react';
-import { ExhibitSlotContext, exhibitAtom, offerExhibitAtom } from '../state';
+import {
+  exhibitAtom,
+  offerExhibitAtom,
+  ExhibitSlotContext,
+  showExhibitVersionAtom,
+} from '../state';
 import { undockedArtifacts } from '~/components/Artifacts/state';
 import { ChatSurfaceHarness } from 'test/harness';
 import stores from '~/store';
@@ -45,6 +50,28 @@ describe('what a reply being written has published', () => {
     store.set(activeRunFamily(0), 'run-2');
     offer(other);
     expect(shown()).toMatchObject(other);
+  });
+
+  it('replaces one that came by itself when a later run has a new one', () => {
+    offer(artifact);
+    offer(other);
+    expect(shown()).toMatchObject(artifact);
+
+    store.set(activeRunFamily(0), 'run-2');
+    offer(other);
+    expect(shown()).toEqual({ ...other, quiet: true });
+  });
+
+  it('leaves one there that the reader has opened, also after it moved on to a new version', () => {
+    store.set(exhibitAtom, artifact);
+    offer({ ...artifact, version: 2 });
+    offer(other);
+    expect(shown()).toMatchObject({ artifactId: artifact.artifactId, version: 2 });
+
+    store.set(exhibitAtom, { ...artifact, version: 2, quiet: true });
+    store.set(showExhibitVersionAtom, 1);
+    offer(other);
+    expect(shown()).toMatchObject({ artifactId: artifact.artifactId, version: 1 });
   });
 
   it('moves on from the version before, and leaves a reader of an older one there', () => {

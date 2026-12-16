@@ -17,10 +17,14 @@ import {
   PlaygroundEditingContext,
 } from '@librechat/chat/react';
 import type { ActiveSubagentPanel, SideChat } from '@librechat/chat/react';
+import {
+  ExhibitSlotContext,
+  exhibitAtom,
+  showExhibitVersionAtom,
+} from '~/components/Exhibit/state';
 import useArtifactsRegistryLifetime from '~/hooks/Artifacts/useArtifactsRegistryLifetime';
 import { useSessionSubagentSelection } from '~/components/Chat/Session/foreground';
 import { MessageSurfaceContext } from '~/components/Chat/Messages/ui/surface';
-import { ExhibitSlotContext, exhibitAtom } from '~/components/Exhibit/state';
 import useArtifactsLiveReply from '~/hooks/Artifacts/useArtifactsLiveReply';
 import DragDropWrapper from '~/components/Chat/Input/Files/DragDropWrapper';
 import UndockedArtifacts from '~/components/Artifacts/UndockedArtifacts';
@@ -110,10 +114,7 @@ export default function Presentation({
   const exhibit = useAtomValue(exhibitAtom);
   const setExhibit = useSetAtom(exhibitAtom);
   const closeExhibit = useCallback(() => setExhibit(null), [setExhibit]);
-  const showExhibitVersion = useCallback(
-    (version: number) => setExhibit((current) => current && { ...current, version }),
-    [setExhibit],
-  );
+  const showExhibitVersion = useSetAtom(showExhibitVersionAtom);
   const previousConversationIdRef = useRef<string | null>(null);
 
   const latestMessageId = useLatestMessageId(0);

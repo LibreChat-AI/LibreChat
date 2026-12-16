@@ -76,7 +76,7 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
     return (
       <div
         className={cn(
-          'text-text-secondary my-1.5 flex flex-wrap items-center gap-x-2.5 text-sm',
+          'text-text-secondary mt-1.5 mb-3 flex flex-wrap items-center gap-x-2.5 text-sm',
           ARTIFACT_ROW_NAV_SPACING,
         )}
       >
@@ -89,7 +89,7 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
     <div
       className={cn(
         TOOL_ROW_CLASSES,
-        'group/artifact text-text-secondary text-sm',
+        'group/artifact text-text-secondary mb-3 text-sm',
         ARTIFACT_ROW_NAV_SPACING,
       )}
     >
