@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useAtom } from 'jotai';
 import { Minus, Plus } from 'lucide-react';
 import { Button, clampUiScale } from '@librechat/client';
+import Row from '~/components/Nav/Settings/Row';
 import { uiScaleAtom } from '~/store/uiScale';
 import { useLocalize } from '~/hooks';
 
@@ -71,13 +72,8 @@ export default function UiScaleSelector() {
   };
 
   return (
-    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-      <div id={labelId}>{localize('com_nav_ui_scale')}</div>
-      <div
-        className="flex max-w-full flex-wrap items-center gap-2"
-        role="group"
-        aria-labelledby={labelId}
-      >
+    <Row id={labelId} label={localize('com_nav_ui_scale')}>
+      <div className="flex items-center gap-2" role="group" aria-labelledby={labelId}>
         <Button
           variant="outline"
           size="icon"
@@ -107,6 +103,6 @@ export default function UiScaleSelector() {
           <Plus className="size-4" aria-hidden="true" />
         </Button>
       </div>
-    </div>
+    </Row>
   );
 }
