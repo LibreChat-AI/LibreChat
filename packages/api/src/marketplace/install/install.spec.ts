@@ -3692,7 +3692,11 @@ describe('marketplace agent install', () => {
     try {
       const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-mcp-auth' });
       const waiting = await request(app()).get(`/api/marketplace/listings/${id}/install`);
-      expect(waiting.body.state).toBe('needs_auth');
+      const copy = await mongoose.models.Agent.findById(installed.body.targetId);
+      expect(waiting.body).toMatchObject({
+        state: 'needs_auth',
+        agentSetup: { agentId: copy!.id, servers: ['docs-copy'] },
+      });
       pendingMCPAuth = false;
 
       const status = await request(app()).get(`/api/marketplace/listings/${id}/install`);

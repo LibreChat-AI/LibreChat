@@ -866,10 +866,10 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
       await settle();
       return outcome;
     },
-    async needsAuth({ targetId, userId }) {
-      const copy = await deps.getAgent({ _id: targetId });
+    async auth({ targetId, userId }) {
+      const copy = await deps.getAgent({ _id: targetId }, { versions: 0 }, { primary: true });
       if (!copy) {
-        return false;
+        return { pending: false };
       }
       const stored = await deps.getActions({ agentId: copy.id }, true);
       const missing = stored.some(
@@ -878,9 +878,7 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
           action.metadata.auth.type !== 'none' &&
           !hasCredentials(action, action.metadata.auth.type),
       );
-      if (missing) {
-        return true;
-      }
+
       /** An OAuth action needs the user's sign-in until a token (or its refresh token) is stored; checked at once. */
       const signins = await Promise.all(
         stored.flatMap((action) =>
@@ -889,16 +887,15 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
             : [],
         ),
       );
-      if (signins.includes(false)) {
-        return true;
-      }
+
       /**
        * Marketplace servers answer for this user; a server the deployment configures has no
        * per-user answer here, so the recorded state stands unless something else is known.
        * The servers are independent, so they are asked at once.
        */
+      const names = copy.mcpServerNames ?? [];
       const answers = await Promise.all(
-        (copy.mcpServerNames ?? []).map(async (name) => {
+        names.map(async (name) => {
           const server = await deps.findMCPServerByServerName(name);
           if (!server?.listingId) {
             return undefined;
@@ -906,10 +903,12 @@ export function createAgentInstaller(deps: AgentInstallDeps): MarketplaceInstall
           return deps.listingMCP.needsAuth(server.listingId.toString(), userId);
         }),
       );
-      if (answers.includes(true)) {
-        return true;
-      }
-      return answers.includes(undefined) ? undefined : false;
+      const servers = names.filter((_, index) => answers[index] === true);
+      const pending = missing || signins.includes(false) || servers.length > 0;
+      return {
+        pending: pending || !answers.includes(undefined) ? pending : undefined,
+        agentSetup: { agentId: copy.id, servers },
+      };
     },
     async remove({ targetId }) {
       /** Decides whether a copy is deleted: a lagging secondary must not hide one just made. */

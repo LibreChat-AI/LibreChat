@@ -85,8 +85,8 @@ export function createMCPServerInstaller(deps: MCPServerInstallDeps): Marketplac
         }),
       );
     },
-    async needsAuth(target) {
-      return deps.listingMCP.needsAuth(target.listingId, target.userId);
+    async auth(target) {
+      return { pending: await deps.listingMCP.needsAuth(target.listingId, target.userId) };
     },
     async create(context) {
       const server = await deps.listingMCP.current(context.listingId);

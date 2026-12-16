@@ -1,8 +1,10 @@
 import { useEffect } from 'react';
+import { Link } from 'react-router-dom';
 import { KeyRound } from 'lucide-react';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
 import { Alert, Button, InfoHoverCard } from '@librechat/client';
+import type { TListingInstall } from 'librechat-data-provider';
 import ServerInitializationSection from '~/components/MCP/ServerInitializationSection';
 import { getMCPControlState } from '~/components/MCP/mcpServerUtils';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
@@ -16,7 +18,7 @@ import Retry from './Retry';
  * reports, never by title, so a same-titled server of the user's own is not shown instead.
  * The live server can still be on an older version after an activation failure.
  */
-export default function Connect({ serverName }: { serverName?: string }) {
+function Server({ serverName }: { serverName?: string }) {
   const localize = useLocalize();
   const manager = useMCPServerManager({});
   const { isError, isFetching, refetch } = useMCPServersQuery();
@@ -74,6 +76,33 @@ export default function Connect({ serverName }: { serverName?: string }) {
         </Button>
       )}
       {configProps && <MCPConfigDialog {...configProps} />}
+    </div>
+  );
+}
+
+export default function Connect({
+  serverName,
+  agentSetup,
+}: Pick<TListingInstall, 'serverName' | 'agentSetup'>) {
+  const localize = useLocalize();
+  if (!agentSetup) {
+    return serverName ? (
+      <Server serverName={serverName} />
+    ) : (
+      <Alert variant="warning">{localize('com_marketplace_needs_auth')}</Alert>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      <Link
+        to={`/workspace/agents?agent=${encodeURIComponent(agentSetup.agentId)}`}
+        className="text-text-primary w-fit text-sm underline"
+      >
+        {localize('com_marketplace_agent_settings')}
+      </Link>
+      {agentSetup.servers.map((name) => (
+        <Server key={name} serverName={name} />
+      ))}
     </div>
   );
 }

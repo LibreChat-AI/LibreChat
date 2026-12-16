@@ -294,11 +294,11 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
     <div className="flex flex-col gap-3" aria-live="polite">
       <Alert variant="success">{localize(doneKey)}</Alert>
       {kept && <Alert variant="warning">{localize('com_marketplace_uninstall_kept')}</Alert>}
-      {result?.state === 'needs_auth' && listing.kind === 'mcpServer' && (
-        <Connect serverName={result.serverName ?? polled?.serverName} />
-      )}
-      {result?.state === 'needs_auth' && listing.kind !== 'mcpServer' && (
-        <Alert variant="warning">{localize('com_marketplace_needs_auth')}</Alert>
+      {result?.state === 'needs_auth' && (
+        <Connect
+          serverName={result.serverName ?? polled?.serverName}
+          agentSetup={result.agentSetup ?? polled?.agentSetup}
+        />
       )}
       {listing.kind === 'skill' && result?.targetId != null && <TurnOn skillId={result.targetId} />}
     </div>

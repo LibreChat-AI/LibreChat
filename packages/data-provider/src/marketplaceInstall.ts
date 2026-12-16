@@ -97,6 +97,8 @@ export interface TListingInstall {
   updateIncomplete?: boolean;
   /** MCP installs: the marketplace server's name, the identity the client connects to. */
   serverName?: string;
+  /** The installed agent editor and the servers on that copy still awaiting credentials. */
+  agentSetup?: { agentId: string; servers: string[] };
   /** What the listing's latest version needs installed first, for the install dialog. */
   requirements?: TListingRequirement[];
 }

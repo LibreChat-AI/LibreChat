@@ -107,8 +107,9 @@ export interface MarketplaceInstaller {
    * Whether the user still has to supply credentials for the copy, read at view time so a user
    * who connected after installing reads `active`. Without it the recorded state stands.
    */
-  /** Whether the user still has credentials to enter; `undefined` keeps the recorded state. */
-  needsAuth?(target: InstallTarget): Promise<boolean | undefined>;
+  auth?(
+    target: InstallTarget,
+  ): Promise<{ pending: boolean | undefined; agentSetup?: TListingInstall['agentSetup'] }>;
   /** Extra fields the install view carries for this kind (an MCP server's name). */
   describe?(target: InstallTarget): Promise<Partial<TListingInstall>>;
 }

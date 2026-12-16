@@ -130,8 +130,7 @@ function Body({ detail }: { detail: TListingDetail }) {
   const offered = listing.state === 'published';
   const stateKey = STATES[listing.state];
   const { icon: Icon, one } = KINDS[listing.kind];
-  const connecting =
-    installed && listing.kind === 'mcpServer' && status.data?.state === 'needs_auth';
+  const connecting = installed && status.data?.state === 'needs_auth';
   const author = listing.author?.name;
   const isOwner = listing.mine === true;
   /** Only a live listing the caller does not own can be reported. */
@@ -170,7 +169,9 @@ function Body({ detail }: { detail: TListingDetail }) {
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
                 <Chip tone="surface">{localize(one)}</Chip>
                 {stateKey != null && <Chip tone="warning">{localize(stateKey)}</Chip>}
-                {installed && <Chip tone="success">{localize('com_marketplace_installed')}</Chip>}
+                {installed && !connecting && (
+                  <Chip tone="success">{localize('com_marketplace_installed')}</Chip>
+                )}
                 {recordState != null && <Chip tone="warning">{localize(recordState)}</Chip>}
                 <span className="text-text-secondary text-xs">{facts.join(' · ')}</span>
               </div>
@@ -253,8 +254,8 @@ function Body({ detail }: { detail: TListingDetail }) {
         </Alert>
       )}
       {connecting && (
-        <Section id="marketplace-connect" title={localize('com_marketplace_needs_auth')}>
-          <Connect serverName={status.data?.serverName} />
+        <Section id="marketplace-connect" title={localize('com_marketplace_setup_required')}>
+          <Connect serverName={status.data?.serverName} agentSetup={status.data?.agentSetup} />
         </Section>
       )}
       <Section id="marketplace-overview" title={localize('com_marketplace_overview')}>

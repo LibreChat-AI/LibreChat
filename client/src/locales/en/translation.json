@@ -42,6 +42,8 @@
   "com_ch_x_axis": "X Axis",
   "com_ch_y_axis": "Y Axis",
   "com_marketplace_actions": "Actions",
+  "com_marketplace_agent_settings": "Open agent settings",
+  "com_marketplace_setup_required": "Setup required",
   "com_marketplace_all_categories": "All categories",
   "com_marketplace_by": "by {{0}}",
   "com_marketplace_cap_action": "Calls the action {{0}}",

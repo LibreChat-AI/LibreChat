@@ -307,33 +307,44 @@ describe('Marketplace promoted rail', () => {
 });
 
 describe('Listing detail', () => {
-  it('offers configuration for the live server when the latest version drops its key', async () => {
-    mockService.getListing.mockResolvedValue({
-      listing: listing('live', 'mcpServer'),
-      version: { version: 2, payload: {}, capabilities: [], requires: [] },
-      versions: [{ version: 2 }],
-    });
-    mockService.getListingInstall.mockResolvedValue({
-      installed: true,
-      state: 'needs_auth',
-      serverName: 'live',
-      version: 1,
-      updateAvailable: true,
-    });
-    render(
-      <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-      >
-        <MemoryRouter initialEntries={['/l/live']}>
-          <Routes>
-            <Route path="/l/:slug" element={<Detail />} />
-          </Routes>
-        </MemoryRouter>
-      </QueryClientProvider>,
-    );
+  it.each(['mcpServer', 'agent'] as const)(
+    'offers live setup for an installed %s after the latest version drops its key',
+    async (kind) => {
+      mockService.getListing.mockResolvedValue({
+        listing: listing('live', kind),
+        version: { version: 2, payload: {}, capabilities: [], requires: [] },
+        versions: [{ version: 2 }],
+      });
+      mockService.getListingInstall.mockResolvedValue({
+        installed: true,
+        state: 'needs_auth',
+        ...(kind === 'agent'
+          ? { agentSetup: { agentId: 'agent_copy', servers: ['live'] } }
+          : { serverName: 'live' }),
+        version: 1,
+        updateAvailable: true,
+      });
+      render(
+        <QueryClientProvider
+          client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        >
+          <MemoryRouter initialEntries={['/l/live']}>
+            <Routes>
+              <Route path="/l/:slug" element={<Detail />} />
+            </Routes>
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
 
-    expect(await screen.findByRole('button', { name: 'Configure live' })).toBeVisible();
-  });
+      expect(await screen.findByRole('button', { name: 'Configure live' })).toBeVisible();
+      if (kind === 'agent') {
+        expect(screen.getByRole('link', { name: 'Open agent settings' })).toHaveAttribute(
+          'href',
+          '/workspace/agents?agent=agent_copy',
+        );
+      }
+    },
+  );
 
   it('offers no Install action on a taken down listing and shows its state', async () => {
     mockService.getListing.mockResolvedValue({

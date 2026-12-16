@@ -414,9 +414,12 @@ export function createInstallService(deps: InstallServiceDeps): InstallService {
     const extra = (await installer.describe?.(target)) ?? {};
     /** The user's own credentials decide `needs_auth`, not what the install recorded. */
     let state = base.state;
-    if (installer.needsAuth && (state === 'active' || state === 'needs_auth')) {
+    if (installer.auth && (state === 'active' || state === 'needs_auth')) {
       try {
-        const pending = await installer.needsAuth(target);
+        const { pending, agentSetup } = await installer.auth(target);
+        if (agentSetup && (pending ?? state === 'needs_auth')) {
+          extra.agentSetup = agentSetup;
+        }
         if (pending !== undefined) {
           state = pending ? 'needs_auth' : 'active';
         }
