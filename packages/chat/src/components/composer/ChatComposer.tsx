@@ -67,6 +67,8 @@ export function ChatComposer({
     sources: mentions,
     text,
     disabled: pending,
+    enterToSend,
+    submit: () => void send(),
     replace,
   });
   const stopProps: ComposerStopProps = onStop

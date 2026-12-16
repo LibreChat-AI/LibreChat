@@ -216,21 +216,6 @@ describe('an @ in the composer', () => {
     expect(onSend).toHaveBeenCalledWith('why is @timestamp');
   });
 
-  it('holds Enter while a search runs, and Shift+Enter breaks the line', async () => {
-    let answer: (found: readonly Table[]) => void = () => undefined;
-    const search = () => new Promise<readonly Table[]>((resolve) => (answer = resolve));
-    const { onSend } = mount({ mentions: [{ ...tables, search }] });
-    type('@');
-    press('Enter');
-    expect(onSend).not.toHaveBeenCalled();
-    const broken = createEvent.keyDown(field(), { key: 'Enter', shiftKey: true });
-    fireEvent(field(), broken);
-    expect(broken.defaultPrevented).toBe(false);
-    await act(async () => answer(rows));
-    press('Enter');
-    expect(field()).toHaveValue('@table(t1) ');
-  });
-
   it('searches again when a source changes, not when only the array does', () => {
     const { update } = mount();
     type('@vis');
@@ -265,6 +250,144 @@ function execCommand(_command: string, _ui?: boolean, insert = ''): boolean {
   fireEvent.input(target);
   return true;
 }
+
+describe('Enter while a search runs and nothing is there to pick', () => {
+  /** A source that answers when told to, and otherwise never. */
+  const remote = () => {
+    const asked: Array<{ query: string; answer: (found: readonly Table[]) => Promise<void> }> = [];
+    const search = (query: string) =>
+      new Promise<readonly Table[]>((resolve) => {
+        asked.push({ query, answer: (found) => act(async () => resolve(found)) });
+      });
+    return { asked, mentions: [{ ...tables, search }] };
+  };
+  const wait = (ms: number) => act(async () => void jest.advanceTimersByTime(ms));
+
+  beforeEach(() => jest.useFakeTimers());
+  afterEach(() => jest.useRealTimers());
+
+  it('sends the message once when no source ever answers', async () => {
+    const { onSend } = mount({ mentions: remote().mentions });
+    type('why is @');
+    type('why is @timestamp');
+    press('Enter');
+    /* The last letter's key comes up after Enter went down, which moves no caret. */
+    fireEvent.select(field());
+    fireEvent.keyUp(field(), { key: 'p' });
+    press('Enter');
+    await wait(999);
+    expect(onSend).not.toHaveBeenCalled();
+    await wait(1);
+    expect(onSend).toHaveBeenCalledWith('why is @timestamp');
+    expect(field()).toHaveValue('');
+    await wait(5000);
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends it once nothing matches, also when pressed before the source was asked', async () => {
+    const { asked, mentions } = remote();
+    const { onSend } = mount({ mentions });
+    type('why is @');
+    await asked[0].answer(rows);
+    type('why is @timestamp');
+    expect(asked).toHaveLength(1);
+    press('Enter');
+    await wait(150);
+    expect(asked[1].query).toBe('timestamp');
+    expect(onSend).not.toHaveBeenCalled();
+    await asked[1].answer([]);
+    expect(onSend).toHaveBeenCalledWith('why is @timestamp');
+    await wait(5000);
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows options that come first, and picks and sends nothing by itself', async () => {
+    const { asked, mentions } = remote();
+    const { onSend } = mount({ mentions });
+    type('@');
+    press('Enter');
+    await asked[0].answer(rows);
+    await wait(5000);
+    expect(options()).toHaveLength(3);
+    expect(field()).toHaveValue('@');
+    expect(onSend).not.toHaveBeenCalled();
+    press('Enter');
+    expect(field()).toHaveValue('@table(t1) ');
+  });
+
+  it('picks what is shown already, whatever else is searched', () => {
+    const { mentions } = remote();
+    mount({ mentions: [{ ...mentions[0], id: 'slow' }, tables] });
+    type('@');
+    type('@vis');
+    press('Enter');
+    expect(field()).toHaveValue('@table(t3) ');
+  });
+
+  it.each([
+    ['typing', () => type('see @orde')],
+    ['Escape', () => press('Escape')],
+    [
+      'the caret moving',
+      () => {
+        field().setSelectionRange(5, 5);
+        fireEvent.select(field());
+        fireEvent.keyUp(field());
+      },
+    ],
+  ])('is forgotten by %s', async (_what, change) => {
+    const { onSend } = mount({ mentions: remote().mentions });
+    type('see @');
+    type('see @ord');
+    press('Enter');
+    change();
+    await wait(5000);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('is forgotten when another chat takes the place of this one', async () => {
+    const draft = createDraft();
+    const { onSend, unmount } = mount({ draft, mentions: remote().mentions });
+    type('see @');
+    press('Enter');
+    unmount();
+    const other = mount({ draft, mentions: remote().mentions });
+    await wait(5000);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(other.onSend).not.toHaveBeenCalled();
+    expect(field()).toHaveValue('see @');
+  });
+
+  it('is forgotten when the text is replaced, and sends at once when the reader leaves', async () => {
+    const draft = createDraft();
+    const { onSend } = mount({ draft, mentions: remote().mentions });
+    type('see @');
+    press('Enter');
+    act(() => draft.setText('Another text'));
+    await wait(5000);
+    expect(onSend).not.toHaveBeenCalled();
+
+    type('and @');
+    press('Enter');
+    await act(async () => void fireEvent.blur(field()));
+    expect(onSend).toHaveBeenCalledWith('and @');
+    await wait(5000);
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['Shift+Enter', { shiftKey: true }, {}],
+    ['Enter where it does not send', {}, { enterToSend: false }],
+  ])('leaves %s to break the line', async (_key, init, props) => {
+    const { onSend } = mount({ mentions: remote().mentions, ...props });
+    type('@');
+    const broken = createEvent.keyDown(field(), { key: 'Enter', ...init });
+    fireEvent(field(), broken);
+    expect(broken.defaultPrevented).toBe(false);
+    await wait(5000);
+    expect(onSend).not.toHaveBeenCalled();
+  });
+});
 
 describe.each([
   ['the composer writes it', undefined],

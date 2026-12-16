@@ -14,7 +14,13 @@ type Mention = {
   end: number;
   /** The source a pick opened, in place of the ones the list starts with. */
   source?: ChatMentionSource;
+  /** Where the caret was when Enter was pressed with nothing to pick yet. The message is sent if
+   *  that stays so. */
+  entered?: number;
 };
+
+/** How long a remembered Enter waits for the sources. */
+const PATIENCE = 1000;
 
 /** What may stand before the `@` of an email address, where no list should open. */
 const ADDRESS = /[\w.%+@-]/;
@@ -32,7 +38,9 @@ function follow(mention: Mention, to: string, caret: number): Mention | undefine
     caret <= end &&
     to.slice(0, start + 1) === from.slice(0, start + 1) &&
     to.slice(end) === from.slice(mention.end);
-  return kept && !/^\s|\n/.test(typed) ? { ...mention, text: to, end } : undefined;
+  return kept && !/^\s|\n/.test(typed)
+    ? { ...mention, text: to, end, entered: undefined }
+    : undefined;
 }
 
 const nowhere: readonly ChatMentionSource[] = [];
@@ -59,12 +67,18 @@ export function useMentionField({
   sources = nowhere,
   text,
   disabled,
+  enterToSend,
+  submit,
   replace,
 }: {
   field: RefObject<HTMLTextAreaElement>;
   sources?: readonly ChatMentionSource[];
   text: string;
   disabled: boolean;
+  /** Whether Enter sends. Otherwise it breaks the line, also while a search runs. */
+  enterToSend: boolean;
+  /** Sends the message as it is, if it can be sent. */
+  submit: () => void;
   /** Writes over a stretch of the message and leaves the caret behind what was written. */
   replace: (start: number, end: number, insert: string) => void;
 }): MentionField {
@@ -94,6 +108,32 @@ export function useMentionField({
   useEffect(() => {
     if (passed || (mention && !open)) setMention(undefined);
   }, [passed, mention, open]);
+
+  const latest = useRef(submit);
+  useLayoutEffect(() => {
+    latest.current = submit;
+  });
+  /** An edit, Escape, the caret moving and another chat each end the wait. */
+  const waiting = open && mention.entered !== undefined;
+  const found = rows.length > 0;
+  useEffect(() => {
+    if (!waiting) return;
+    if (found) {
+      /* What came late is shown. The Enter was not meant for it. */
+      setMention((known) => known && { ...known, entered: undefined });
+      return;
+    }
+    const send = () => {
+      setMention(undefined);
+      latest.current();
+    };
+    if (!pending) {
+      send();
+      return;
+    }
+    const timer = setTimeout(send, PATIENCE);
+    return () => clearTimeout(timer);
+  }, [waiting, found, pending]);
 
   function write(start: number, end: number, insert: string) {
     writing.current = true;
@@ -130,11 +170,16 @@ export function useMentionField({
             'aria-autocomplete': 'list',
             'aria-controls': shown ? list : undefined,
             'aria-activedescendant': shown && rows.length > 0 ? rowId(list, active) : undefined,
-            onBlur: () => setMention(undefined),
+            onBlur: () => {
+              setMention(undefined);
+              if (waiting) submit();
+            },
             onSelect: ({ currentTarget: { selectionStart, selectionEnd } }) => {
               if (!mention) return;
               if (selectionStart <= mention.start || selectionEnd > mention.end) {
                 setMention(undefined);
+              } else if (waiting && selectionEnd !== mention.entered) {
+                setMention({ ...mention, entered: undefined });
               }
             },
           }
@@ -163,7 +208,11 @@ export function useMentionField({
         return true;
       }
       if (event.key !== 'Enter' && event.key !== 'Tab') return false;
-      if (rows.length === 0) return pending && event.key === 'Enter';
+      if (!found) {
+        if (!pending || event.key === 'Tab' || !enterToSend) return false;
+        if (!waiting) setMention({ ...mention, entered: event.currentTarget.selectionEnd });
+        return true;
+      }
       pick(rows[active]);
       return true;
     },

@@ -870,6 +870,9 @@ const mentions = [reports];
   searches again when one changes, which is how records that arrive later get in.
 - No list opens inside an email address, or for pasted text. Names may have spaces: the list closes
   at a space once nothing fits. Escape closes it and leaves the text.
+- Enter picks from the options that are shown. With none yet while a search runs, it waits: the
+  message is sent as typed once nothing is found or a second has passed. Options that arrive first
+  are shown, and the reader chooses. Typing, Escape or moving the caret takes the Enter back.
 
 The message is sent and stored as the text you insert. To draw that text as something else in the
 transcript, use `markdownExtensions`.
