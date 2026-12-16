@@ -330,21 +330,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').resolveAdmittedCodeEnvironmentDecision(...args),
   resolvePersistableCodeEnvironmentDecision: (...args) =>
     jest.requireActual('@librechat/api').resolvePersistableCodeEnvironmentDecision(...args),
-  createMCPRuntimeRequestBody: ({
-    messageId,
-    conversationId,
-    parentMessageId,
-    codeEnvironmentMode,
-    codeWorkspaces,
-  }) => ({
-    messageId,
-    conversationId,
-    ...(codeEnvironmentMode !== undefined && { codeEnvironmentMode }),
-    ...(codeWorkspaces !== undefined && { codeWorkspaces }),
-    ...(parentMessageId !== undefined && {
-      parentMessageId: parentMessageId ?? '00000000-0000-0000-0000-000000000000',
-    }),
-  }),
+  createMCPRuntimeRequestBody: (...args) =>
+    jest.requireActual('@librechat/api').createMCPRuntimeRequestBody(...args),
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
   buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),
   buildAgentContextAttachmentsByAgentId: (...args) =>
@@ -1496,6 +1483,31 @@ describe('createResponse controller', () => {
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ store: true }));
   });
 
+  it('hands MCP the same parent message its reply is saved with', async () => {
+    const api = require('@librechat/api');
+    const db = require('~/models');
+    api.validateResponseRequest.mockReturnValueOnce({ request: { ...req.body, store: true } });
+    api.convertInputToMessages.mockReturnValueOnce([
+      { role: 'user', content: 'Hello', messageId: 'input-chain' },
+    ]);
+
+    await createResponse(req, res);
+
+    const requestBody = {
+      messageId: 'resp_mock-123',
+      conversationId: expect.any(String),
+      parentMessageId: 'input-chain',
+      codeEnvironmentMode: 'without_attached',
+    };
+    expect(api.initializeAgent.mock.calls.at(-1)[0].requestBody).toEqual(requestBody);
+    expect(api.createRun.mock.calls.at(-1)[0].requestBody).toEqual(requestBody);
+    expect(db.saveMessage).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ messageId: 'resp_mock-123', parentMessageId: 'input-chain' }),
+      expect.anything(),
+    );
+  });
+
   it('continues a stored response ID in its owner-scoped conversation', async () => {
     const api = require('@librechat/api');
     const db = require('~/models');
@@ -1758,6 +1770,7 @@ describe('createResponse controller', () => {
           requestBody: {
             messageId: 'resp_mock-123',
             conversationId: expect.any(String),
+            parentMessageId: expect.any(String),
             codeEnvironmentMode: 'without_attached',
           },
         }),
