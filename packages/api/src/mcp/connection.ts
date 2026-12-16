@@ -1100,8 +1100,8 @@ export interface MCPToolsSnapshot {
   complete: boolean;
   /** Authentication rejection observed by this exact catalog read. */
   authenticationError?: unknown;
-  /** What ended this read while the connection has no catalog to fall back on. Unset when the
-   * caller cancelled it, or when a server that declares no tools did not refuse access. */
+  /** What ended this read on a connection that never gave a full list. Unset when the caller
+   * cancelled it, or when a server that declares no tools did not refuse access. */
   failure?: unknown;
   /** Ordering ticket reserved before this snapshot's `tools/list`; app scope only. */
   publicationRevision?: string;
@@ -1121,6 +1121,8 @@ export class MCPConnection extends EventEmitter {
   private options: t.MCPOptions;
   private transport: Transport | null = null; // Make this nullable
   private connectionState: t.ConnectionState = 'disconnected';
+  /** Set by the first full tool list: its reader keeps that catalog when a later read fails. */
+  private hasListedTools = false;
   private connectPromise: Promise<void> | null = null;
   private readonly MAX_RECONNECT_ATTEMPTS = 3;
   public readonly serverName: string;
@@ -2903,12 +2905,15 @@ export class MCPConnection extends EventEmitter {
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     let totalBytes = 0;
-    const snapshot = (complete: boolean, authenticationError?: unknown): MCPToolsSnapshot => ({
-      tools: allTools,
-      complete,
-      ...(authenticationError != null && { authenticationError }),
-      ...ordering,
-    });
+    const snapshot = (complete: boolean, authenticationError?: unknown): MCPToolsSnapshot => {
+      this.hasListedTools ||= complete;
+      return {
+        tools: allTools,
+        complete,
+        ...(authenticationError != null && { authenticationError }),
+        ...ordering,
+      };
+    };
 
     for (let page = 1; page <= maxPages; page++) {
       const exhaustedBudget = getToolsListBudgetExceededReason(
@@ -3009,10 +3014,7 @@ export class MCPConnection extends EventEmitter {
   }
 
   private leavesNoCatalog(error: unknown, signal?: AbortSignal): boolean {
-    if (
-      signal?.aborted === true ||
-      this.publishedToolListSnapshot?.epoch === this.toolListRefreshEpoch
-    ) {
+    if (signal?.aborted === true || this.hasListedTools) {
       return false;
     }
     return this.client.getServerCapabilities()?.tools != null || isMCPServerRefusal(error);

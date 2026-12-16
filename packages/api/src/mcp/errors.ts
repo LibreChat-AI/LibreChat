@@ -96,10 +96,15 @@ export function isMCPServerRefusal(error: unknown): boolean {
 
 /**
  * Whether a failure reads like a missing sign-in. The text only decides when the server's status
- * allows it: a 500 that quotes an upstream 401 is a server failure.
+ * allows it: a 500 that quotes an upstream 401 is a server failure. Another 4xx can still be the
+ * challenge of a server that signs in, but not of one known to have no sign-in.
  */
-export function readsAsMCPSignIn(error: unknown): boolean {
-  if (getMCPServerStatus(error) != null && !isMCPServerRefusal(error)) {
+export function readsAsMCPSignIn(error: unknown, requiresOAuth?: boolean): boolean {
+  const status = getMCPServerStatus(error);
+  if (
+    status != null &&
+    (status >= 500 || (requiresOAuth === false && !isMCPServerRefusal(error)))
+  ) {
     return false;
   }
   const message = (error as OAuthErrorLike | null | undefined)?.message;

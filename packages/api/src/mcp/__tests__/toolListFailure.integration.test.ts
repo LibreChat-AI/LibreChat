@@ -103,9 +103,12 @@ describe('a tool list that fails after the connection was accepted', () => {
     expect(getMCPToolListFailureReason(snapshot, config())).toBeUndefined();
   });
 
-  it('reports no failure while the connection has a published catalog', async () => {
+  it.each<[string, (live: MCPConnection) => Promise<unknown>]>([
+    ['a refresh', (live) => live.refreshToolList()],
+    ['the first read of a shared connection', (live) => live.fetchToolsSnapshot()],
+  ])('reports no failure once %s gave a list', async (_label, read) => {
     const live = await connect('tools', 'rpc-error');
-    await live.refreshToolList();
+    await read(live);
     const snapshot = await live.fetchOrderedToolsSnapshot();
 
     expect(snapshot.complete).toBe(false);

@@ -79,7 +79,9 @@ export function getMCPConnectFailureReason({
   if (refusedSavedValues(error, serverConfig)) {
     return 'credentials_rejected';
   }
-  return readsAsMCPSignIn(error) ? 'oauth_required' : 'initialization_failed';
+  return readsAsMCPSignIn(error, serverConfig?.requiresOAuth)
+    ? 'oauth_required'
+    : 'initialization_failed';
 }
 
 /**

@@ -126,6 +126,13 @@ describe('getMCPConnectFailureReason', () => {
     },
   );
 
+  it('reads another client error by its text only when the server may have a sign-in', () => {
+    const error = new StreamableHTTPError(400, 'Error POSTing to endpoint: OAuth required');
+    expect(reason(error, { requiresOAuth: true })).toBe('oauth_required');
+    expect(reason(error, { requiresOAuth: undefined })).toBe('oauth_required');
+    expect(reason(error)).toBe('initialization_failed');
+  });
+
   it('keeps the general reason when the server takes no saved values', () => {
     expect(reason(refused, { customUserVars: undefined })).toBe('initialization_failed');
     expect(reason(refused, { customUserVars: {} })).toBe('initialization_failed');
