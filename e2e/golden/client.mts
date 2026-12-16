@@ -59,9 +59,7 @@ export class Client {
   async expect(path: string, options: Options = {}): Promise<unknown> {
     const reply = await this.send(path, options);
     if (reply.status >= 300)
-      throw new Error(
-        `${options.method ?? 'GET'} ${path}: ${reply.status} ${JSON.stringify(reply.body)}`,
-      );
+      throw new Error(`${path}: ${reply.status} ${JSON.stringify(reply.body)}`);
     return reply.body;
   }
 

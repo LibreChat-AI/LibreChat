@@ -41,6 +41,11 @@ export interface Setup {
   redis?: boolean;
   /** How long a run waits for an approval. */
   approvalSeconds?: number;
+  /**
+   * Balances are checked, text is moderated, and an API key has few runs: one at once and 20 a
+   * minute.
+   */
+  limited?: boolean;
 }
 
 /** The real server in a process of its own, with a memory MongoDB and an empty home. */
@@ -103,6 +108,13 @@ export class Server {
         E2E_RUNTIME_ENV_PATH: runtime,
         E2E_SCHEDULE_TICK: 'true',
         ...(this.setup.redis && REDIS),
+        ...(this.setup.limited && {
+          AGENT_RUN_KEY_MAX: '20',
+          AGENT_RUN_CONCURRENT_MAX: '1',
+          OPENAI_MODERATION: 'true',
+          OPENAI_MODERATION_API_KEY: 'golden-provider-key',
+          OPENAI_MODERATION_REVERSE_PROXY: `${urls.provider}/moderations`,
+        }),
       },
     });
     fs.closeSync(log);

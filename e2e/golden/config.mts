@@ -19,7 +19,7 @@ export const MODELS = {
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds }: Setup,
+  { approvalSeconds, limited }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -33,6 +33,7 @@ export function createConfig(
     version: '1.3.11',
     cache: true,
     sessionHandoff: true,
+    ...(limited && { balance: { enabled: true, startBalance: 10_000_000 } }),
     interface: {
       remoteAgents: { use: true, create: true },
       schedules: { use: true, minIntervalMinutes: 1 },
@@ -41,6 +42,8 @@ export function createConfig(
     mcpSettings: { allowedDomains: [urls.mcp], allowedAddresses: [host] },
     mcpServers: {
       plain: server('plain'),
+      /* Nothing answers here. */
+      gone: server('gone'),
       bound: server('bound', {
         'X-Golden-User': '{{LIBRECHAT_USER_ID}}',
         'X-Golden-Agent': '{{LIBRECHAT_AGENT_ID}}',
@@ -74,7 +77,9 @@ export function createConfig(
           'artifact_tools',
           'ask_user_question',
           'run_in_background',
+          'skills',
         ],
+        fileSharing: { enabled: true },
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
         remoteApi: { background: { enabled: true } },
         toolApproval: { enabled: true, mode: 'bypass', ask: ['mcp:plain:guarded'] },

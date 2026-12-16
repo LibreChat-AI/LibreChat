@@ -4,6 +4,9 @@ import type { Gate, Timeline } from './timeline.mts';
 import { at, isRecord, readJson } from './json.mts';
 import { MODELS } from './config.mts';
 
+/** Text with this word is refused where moderation is on. */
+export const FORBIDDEN = 'forbidden';
+
 export interface ToolUse {
   name: string;
   args: Record<string, unknown>;
@@ -104,6 +107,12 @@ export class Provider {
 
   private async answer(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const body = await readJson(req);
+    if (req.url?.endsWith('/moderations')) {
+      const flagged = JSON.stringify(at(body, 'input')).includes(FORBIDDEN);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ results: [{ flagged }] }));
+      return;
+    }
     const native = req.url?.split('?')[0].endsWith('/messages') === true;
     const known = native || req.url?.endsWith('/chat/completions');
     if (req.method !== 'POST' || !known || !isRecord(body)) {

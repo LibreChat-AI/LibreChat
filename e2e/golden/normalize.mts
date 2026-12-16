@@ -26,6 +26,9 @@ const DURATION_KEYS = /(Ms|_ms|Duration|duration|elapsed|latency|Seconds)$/;
 const ESTIMATE_KEYS =
   /^(tokenCount|promptTokens|calibrationRatio|budgetTokens|availableForMessages|(message|prePruneContext|remainingContext|toolSchema|toolMessage|systemMessage|instruction|effectiveInstruction|dynamicInstruction|summary)Tokens)$/;
 
+/** The same in the refusal of an empty balance, which is JSON in a string. */
+const ESTIMATED = /("(?:tokenCost|promptTokens)":)\d+/g;
+
 const ID_KEYS =
   /^(id|.*Id|.*_id|.*Ids|streamId|thread_id|item_id|call_id|hash|idempotencyKey|deliveryId)$/;
 
@@ -123,7 +126,10 @@ export class Normalizer {
     let out = value;
     const known = [...this.names, ...this.literals].sort(([a], [b]) => b.length - a.length);
     for (const [from, to] of known) out = out.replaceAll(from, to);
-    return out.replace(ISO, '<time>').replace(MILLIS, '<time>');
+    return out
+      .replace(ISO, '<time>')
+      .replace(MILLIS, '<time>')
+      .replace(ESTIMATED, '$1"<estimate>"');
   }
 }
 
