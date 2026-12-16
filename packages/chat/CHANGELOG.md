@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.11
 
 - The `turn` event of a reply that ended early has a `reason`: `user` when the reader pressed Stop in the panel, `output_limit`, `tool_call_limit`, `replaced`, or `unknown` when the server did not say. A reply that reached the output limit ends as `finished`, as before, and its `reason` is how to tell.
 - The `turn` event of a regenerated reply names the reply it writes again as `replacesId`, and a `feedback` action says with `hasText` whether the reader wrote something. Neither holds any text.
