@@ -1237,6 +1237,9 @@ const remoteApiIntegrationsSchema = z.object({
   resources: z.record(z.string(), runGrantResourceBindingSchema).optional(),
 });
 
+/** Days that reasoning from a Responses turn can be continued from, unless configured. */
+export const REASONING_RETENTION_DAYS = 28;
+
 const remoteApiSchema = z.object({
   auth: remoteApiAuthSchema.optional(),
   integrations: remoteApiIntegrationsSchema.optional(),
@@ -1257,6 +1260,13 @@ const remoteApiSchema = z.object({
     .object({
       /** Days a run's record is kept after it was last written. */
       retentionDays: z.number().int().min(1).max(3650).default(90),
+    })
+    .optional(),
+  /** The provider's reasoning a Responses turn keeps, encrypted, for the turns that continue it. */
+  reasoning: z
+    .object({
+      /** Days after its turn that reasoning can still be continued from. */
+      retentionDays: z.number().int().min(1).max(3650).default(REASONING_RETENTION_DAYS),
     })
     .optional(),
 });

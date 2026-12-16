@@ -19,6 +19,7 @@ import {
 import { loadForegroundResponseHistory, projectStoredResponseMessage } from './foreground';
 import { rememberOpenAITransport } from '~/endpoints/openai/transportIdentity';
 import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { prepareResponseReasoningPrompt } from './prompt';
 import { formatResponseMessages } from './continuation';
 import { createResponseTracker } from './handlers';
 
@@ -299,6 +300,56 @@ it('rejects conflicting duplicates, expiry, stored scope changes and protected i
     jest.useRealTimers();
   }
 });
+
+it.each([
+  { reasoning: undefined, continues: false },
+  { reasoning: { retentionDays: 60 }, continues: true },
+])(
+  'continues from a 30-day-old reasoning item only if retained that long: $reasoning',
+  ({ reasoning, continues }) => {
+    const prepare = () =>
+      prepareResponseReasoningPrompt(
+        {
+          formattedMessages: [],
+          modelBoundFiles: [],
+          initialSummary: undefined,
+          indexTokenCountMap: undefined,
+        },
+        {
+          principal: owner,
+          primaryConfig: config,
+          runAgents: [config],
+          key,
+          request: { input: 'question', include: ['reasoning.encrypted_content'] },
+          previousMessages: [],
+          appConfig: {
+            endpoints: { agents: { remoteApi: { reasoning } } },
+          },
+        },
+      ).reasonState;
+    const response = visible('answer');
+    const state = prepare();
+    state.capture(
+      {
+        content: 'answer',
+        response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
+      },
+      { langgraph_node: 'agent=agent' },
+    );
+    state.append(response);
+    const input = [...response.output, { role: 'user' as const, content: 'next' }];
+    const replay = () => prepare().restore(formatReplay(input), [], input);
+    expect(replay).not.toThrow();
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(Date.now() + 30 * 24 * 60 * 60 * 1000);
+      if (continues) expect(replay).not.toThrow();
+      else expect(replay).toThrow(ResponseReasoningError);
+    } finally {
+      jest.useRealTimers();
+    }
+  },
+);
 
 it('restores a signed caller tool round only when its original text, arguments and call ID match', async () => {
   const agent = {

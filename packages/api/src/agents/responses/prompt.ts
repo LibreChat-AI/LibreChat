@@ -1,4 +1,6 @@
+import { EModelEndpoint } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { TAgentsEndpoint } from 'librechat-data-provider';
 import type { PrepareResponseRunPromptParams, PreparedResponseRunPrompt } from '../remote/prompt';
 import type { InternalMessage } from './service';
 import type { InputItem } from './types';
@@ -23,7 +25,9 @@ export function prepareResponseReasoningPrompt(
       previous_response_id?: string;
     };
     previousMessages: InternalMessage[];
-    appConfig?: PrepareResponseRunPromptParams['appConfig'];
+    appConfig?: PrepareResponseRunPromptParams['appConfig'] & {
+      endpoints?: { [EModelEndpoint.agents]?: Pick<TAgentsEndpoint, 'remoteApi'> };
+    };
     summarizationConfig?: unknown;
   },
 ): Omit<PreparedResponseRunPrompt, 'formattedMessages'> & {
@@ -40,6 +44,8 @@ export function prepareResponseReasoningPrompt(
       includeEncrypted: request.include?.includes('reasoning.encrypted_content') === true,
       store: request.store === true || request.background === true,
       summarization: primaryConfig.summarization ?? input.summarizationConfig,
+      retentionDays:
+        appConfig?.endpoints?.[EModelEndpoint.agents]?.remoteApi?.reasoning?.retentionDays,
       protectedInput: hasModelBoundContentProtection(
         appConfig?.filters,
         appConfig?.messageFilter?.pii,

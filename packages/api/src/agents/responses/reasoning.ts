@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { AIMessage } from '@librechat/agents/langchain/messages';
+import { REASONING_RETENTION_DAYS } from 'librechat-data-provider';
 import { inspectProviderSourceMessageIds } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { InputItem, ReasoningItem, Response, ResponseReasoningReceipt } from './types';
@@ -20,7 +21,7 @@ import { writeEvent } from './handlers';
 const LIMIT = 512_000;
 const replayItems = 256;
 const replayBytes = 4 * LIMIT;
-const ttlSeconds = 28 * 24 * 60 * 60;
+const daySeconds = 24 * 60 * 60;
 const string = z.string().max(LIMIT);
 const nonempty = string.min(1);
 const anthropic = z.discriminatedUnion('type', [
@@ -327,6 +328,7 @@ export function createResponseReasoning(
     store: boolean;
     protectedInput?: boolean;
     summarization?: unknown;
+    retentionDays?: number;
   },
 ): {
   hideSignedDeltas: boolean;
@@ -381,6 +383,7 @@ export function createResponseReasoning(
     allowed && target && key && /^[a-f\d]{64}$/i.test(key)
       ? createPrivateTextCipher(key)
       : undefined;
+  const ttlSeconds = (policy.retentionDays ?? REASONING_RETENTION_DAYS) * daySeconds;
   let captured: Array<z.infer<typeof record>> | undefined = [];
   const textTurns = new Map<string, number>();
   let bytes = 0;
