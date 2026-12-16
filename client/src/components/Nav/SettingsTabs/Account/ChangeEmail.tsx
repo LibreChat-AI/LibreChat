@@ -20,6 +20,7 @@ import type { FormEvent } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useRequestEmailChangeMutation } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
+import Row from '~/components/Nav/Settings/Row';
 import { getResponseErrorCode } from '~/utils';
 
 const errorKeys: Partial<Record<EmailChangeErrorCode, TranslationKeys>> = {
@@ -78,19 +79,17 @@ export default function ChangeEmail() {
 
   return (
     <OGDialog open={isOpen} onOpenChange={handleOpenChange}>
-      <div className="flex items-center justify-between gap-4">
-        <div className="min-w-0">
-          <Label variant="row" id="change-email-label">
-            {localize('com_ui_settings_label_change_email')}
-          </Label>
-          <p className="text-text-secondary truncate text-xs">{user?.email}</p>
-        </div>
+      <Row
+        id="change-email-label"
+        label={localize('com_ui_settings_label_change_email')}
+        description={user?.email}
+      >
         <OGDialogTrigger asChild>
           <Button aria-label={localize('com_ui_email_change_title')} variant="outline">
             {localize('com_ui_email_change_button')}
           </Button>
         </OGDialogTrigger>
-      </div>
+      </Row>
       <OGDialogContent
         id="change-email-dialog"
         className="w-11/12 max-w-md"

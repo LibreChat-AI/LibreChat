@@ -30,6 +30,7 @@ import { useTwoFactorError } from './errors';
 import { cn } from '~/utils';
 import store from '~/store';
 import './security.css';
+import Row from '~/components/Nav/Settings/Row';
 
 const BackupCodesItem: React.FC = () => {
   const localize = useLocalize();
@@ -95,14 +96,11 @@ const BackupCodesItem: React.FC = () => {
         }
       }}
     >
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-3">
-          <Label variant="row">{localize('com_ui_backup_codes')}</Label>
-        </div>
+      <Row label={localize('com_ui_backup_codes')}>
         <OGDialogTrigger asChild>
           <Button variant="outline">{localize('com_ui_manage')}</Button>
         </OGDialogTrigger>
-      </div>
+      </Row>
 
       <OGDialogContent className="w-11/12 max-w-lg">
         <OGDialogTitle className="mb-6 text-2xl font-semibold">
