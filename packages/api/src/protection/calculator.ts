@@ -25,6 +25,7 @@ import type {
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { DestinationWrite, TCustomConfig } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { MCPSignInRunner } from '~/mcp/signin';
 import type { ServerRequest } from '~/types';
 import { createPatternContentInspector } from './detectors/pattern';
 import { runOutsideTracing } from '~/utils/tracing';
@@ -209,6 +210,8 @@ export type ToolBatchLoader = (
   loadedTools: StructuredToolInterface[];
   /** Additional configurable properties to merge (e.g., userMCPAuthMap) */
   configurable?: Record<string, unknown>;
+  /** The batch's MCP sign-in tools, which the host runs itself instead of loading. */
+  mcpSignIns?: ReadonlyMap<string, MCPSignInRunner>;
 }>;
 
 type Blocked = (call: ToolCallRequest, req: ServerRequest | undefined, content?: string) => boolean;

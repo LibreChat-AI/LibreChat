@@ -5860,7 +5860,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               ? await provisionFiles(toolNames, agentId, runSignal, executionContext)
               : undefined;
 
-            const { loadedTools, configurable: toolConfigurable } = await loadTools(
+            const {
+              loadedTools,
+              mcpSignIns,
+              configurable: toolConfigurable,
+            } = await loadTools(
               toolNames,
               agentId,
               sourceConfigurable,
@@ -7455,6 +7459,27 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     !(tc.args as { path: string }).path.startsWith(SKILL_FILE_PREFIX);
                   if (runSignal?.reason instanceof SteerToolInterrupt) {
                     return interruptedToolResult(tc.id);
+                  }
+                  const signIn = mcpSignIns?.get(tc.name);
+                  if (signIn) {
+                    try {
+                      const { content, toolAdditions } = await observeToolExecution(
+                        toolTelemetryIdentity(tc, 'foreground'),
+                        () =>
+                          signIn.run({
+                            toolCallId: tc.id,
+                            stepId: tc.stepId,
+                            runId: eventRunId,
+                            signal: runSignal,
+                          }),
+                      );
+                      return { toolCallId: tc.id, status: 'success', content, toolAdditions };
+                    } catch {
+                      /** It only rejects when the run was stopped while the user was asked. */
+                      return runSignal?.reason instanceof SteerToolInterrupt
+                        ? interruptedToolResult(tc.id)
+                        : errorResult(tc, 'The sign-in was stopped.');
+                    }
                   }
                   let sandboxReadSucceeded = false;
                   if (

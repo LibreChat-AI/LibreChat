@@ -58,7 +58,7 @@ function buildScheduleTriggerEnvelope(
   manual: boolean,
   chatProjectId?: string,
   /** MCP servers that were not ready, which the run is started without, among those checked. */
-  skipped: { skip: string[]; servers: string[] } = { skip: [], servers: [] },
+  skipped: ReturnType<typeof skippedMCPServers> = { skip: [], servers: [], signIn: [] },
   anchor?: string,
 ): AgentTriggerEnvelope {
   const occurrenceId = buildFireClientRequestId(schedule.id, scheduledFor);
@@ -108,6 +108,7 @@ function buildScheduleTriggerEnvelope(
           configRevision: schedule.configRevision,
         }),
         ...(skipped.skip.length > 0 && { skip: skipped.skip, servers: skipped.servers }),
+        ...(skipped.signIn.length > 0 && { signIn: skipped.signIn }),
       },
     },
   });

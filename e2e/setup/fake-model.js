@@ -181,6 +181,7 @@ const TOOL_APPROVAL_RESTRICTED_MARKER = 'E2E_TOOL_APPROVAL_RESTRICTED:';
 const TOOL_APPROVAL_REWRITE_MARKER = 'E2E_TOOL_APPROVAL_REWRITE:';
 const DEFERRED_HITL_MARKER = 'E2E_DEFERRED_HITL:';
 const DEFERRED_OAUTH_MARKER = 'E2E_DEFERRED_OAUTH:';
+const SIGN_IN_TOOL_MARKER = 'E2E_SIGN_IN_TOOL:';
 const HANDOFF_MARKER = 'E2E_HANDOFF:';
 const SUBAGENT_RESULT_MARKER = 'E2E_SUBAGENT_RESULT:';
 const SUBAGENT_VIA_SELF_MARKER = 'E2E_SUBAGENT_VIA_SELF:';
@@ -249,6 +250,7 @@ const DEFERRED_HITL_TOOL_NAME = BACKGROUND_TOOL_NAME;
 const DEFERRED_HITL_CONTROL_TOOL_NAME = 'recall_fact_mcp_e2e-memory';
 const TOOL_SEARCH_NAME = 'tool_search';
 const DEFERRED_OAUTH_TOOL_NAME = 'echo_mcp_e2e-oauth-deferred';
+const SIGN_IN_TOOL_NAME = 'sign_in_mcp_e2e-oauth-deferred';
 const ASK_USER_QUESTION_NAME = 'ask_user_question';
 const CHECK_BACKGROUND_TASK_TOOL_NAME = 'check_background_task';
 const APPROVAL_TOOL_NAME = 'approval_probe_mcp_e2e-memory';
@@ -3720,6 +3722,45 @@ function deferredOAuthInvocationResponse(messages) {
   };
 }
 
+/**
+ * An agent going without a server's tools holds a sign-in tool in their place: the model calls it,
+ * and once the user has signed in, the server's tool is bound for the next model call of the turn.
+ */
+function signInToolInvocationResponse({ graph, messages, options, runManager }) {
+  const label = getMarkerValue(getLatestUserText(messages), SIGN_IN_TOOL_MARKER);
+  if (!label) {
+    return null;
+  }
+
+  const signInCallId = `call_e2e_sign_in_tool_${label}`;
+  const echoCallId = `call_e2e_sign_in_echo_${label}`;
+  const echoResult = findToolMessage(messages, echoCallId);
+  if (echoResult) {
+    return { response: `E2E sign-in tool passed ${label}: ${getContentText(echoResult.content)}` };
+  }
+
+  const boundTools = getGraphTools(getInvocationAgentContext(graph, options, runManager));
+  const hasEcho = boundTools.has(DEFERRED_OAUTH_TOOL_NAME);
+  const signInResult = findToolMessage(messages, signInCallId);
+  if (signInResult && !hasEcho) {
+    return { response: `E2E sign-in ended ${label}: ${getContentText(signInResult.content)}` };
+  }
+  if (!signInResult && (hasEcho || !boundTools.has(SIGN_IN_TOOL_NAME))) {
+    return {
+      response: `E2E sign-in tool failed ${label}: bound ${[...boundTools.keys()].join(', ')}`,
+    };
+  }
+
+  return {
+    response: '',
+    toolCalls: [
+      signInResult
+        ? { id: echoCallId, name: DEFERRED_OAUTH_TOOL_NAME, args: {}, type: 'tool_call' }
+        : { id: signInCallId, name: SIGN_IN_TOOL_NAME, args: {}, type: 'tool_call' },
+    ],
+  };
+}
+
 function validateHandoffTool(route, tool, toolName) {
   const failures = [];
   const expectedDescription = route.description ?? `Transfer control to agent '${route.to}'`;
@@ -4690,6 +4731,12 @@ module.exports = function fakeModelHook(run, context) {
         runManager,
       }) ??
       deferredOAuthInvocationResponse(streamMessages) ??
+      signInToolInvocationResponse({
+        graph,
+        messages: streamMessages,
+        options: streamOptions,
+        runManager,
+      }) ??
       resolveInvocation?.(streamMessages, streamOptions, runManager) ??
       null,
     resolveOnStream: (streamMessages, streamOptions, runManager) =>

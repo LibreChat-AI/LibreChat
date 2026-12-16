@@ -330,21 +330,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').resolveAdmittedCodeEnvironmentDecision(...args),
   resolvePersistableCodeEnvironmentDecision: (...args) =>
     jest.requireActual('@librechat/api').resolvePersistableCodeEnvironmentDecision(...args),
-  createMCPRuntimeRequestBody: ({
-    messageId,
-    conversationId,
-    parentMessageId,
-    codeEnvironmentMode,
-    codeWorkspaces,
-  }) => ({
-    messageId,
-    conversationId,
-    ...(codeEnvironmentMode !== undefined && { codeEnvironmentMode }),
-    ...(codeWorkspaces !== undefined && { codeWorkspaces }),
-    ...(parentMessageId !== undefined && {
-      parentMessageId: parentMessageId ?? '00000000-0000-0000-0000-000000000000',
-    }),
-  }),
+  createMCPRuntimeRequestBody: (...args) =>
+    jest.requireActual('@librechat/api').createMCPRuntimeRequestBody(...args),
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
   buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),
   buildAgentContextAttachmentsByAgentId: (...args) =>
@@ -354,7 +341,7 @@ jest.mock('@librechat/api', () => ({
     .fn()
     .mockImplementation(({ accessibleSkillIds }) => accessibleSkillIds),
   loadSkillStates: jest.fn().mockResolvedValue({ skillStates: {}, defaultActiveOnShare: false }),
-  createSafeUser: jest.fn().mockReturnValue({ id: 'user-123' }),
+  createSafeUser: jest.fn(jest.requireActual('@librechat/api').createSafeUser),
   assertAgentModelAllowed: jest.fn().mockResolvedValue(undefined),
   initializeAgent: jest.fn().mockResolvedValue({
     id: 'agent-123',
@@ -746,6 +733,35 @@ describe('createResponse controller', () => {
       off: jest.fn(),
     };
   });
+
+  it.each([false, true])(
+    'passes the authenticated user to model header resolution (stream=%s)',
+    async (stream) => {
+      const api = require('@librechat/api');
+      const actual = jest.requireActual('@librechat/api');
+      req.user.email = 'principal@example.org';
+      req.user.federatedTokens = { access_token: 'private-token-canary' };
+      req.body.user = 'caller@example.org';
+      req.body.stream = stream;
+      api.validateResponseRequest.mockImplementationOnce(actual.validateResponseRequest);
+      mockCreateAgentRunEnvelope.mockImplementationOnce(actual.createAgentRunEnvelope);
+
+      await createResponse(req, res);
+
+      const [run] = api.createRun.mock.calls[0];
+      expect(
+        actual.resolveModelHeaders({
+          headers: { 'X-User-Email': '{{LIBRECHAT_USER_EMAIL}}' },
+          user: run.user,
+        }),
+      ).toEqual({ 'X-User-Email': req.user.email });
+      const envelope = mockCreateAgentRunEnvelope.mock.results[0].value;
+      expect(envelope.principal).toEqual({ userId: req.user.id });
+      const serialized = JSON.stringify(envelope);
+      expect(serialized).not.toContain(req.user.email);
+      expect(serialized).not.toContain(req.user.federatedTokens.access_token);
+    },
+  );
 
   it.each([
     [true, true],
@@ -1496,6 +1512,31 @@ describe('createResponse controller', () => {
     expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ store: true }));
   });
 
+  it('hands MCP the same parent message its reply is saved with', async () => {
+    const api = require('@librechat/api');
+    const db = require('~/models');
+    api.validateResponseRequest.mockReturnValueOnce({ request: { ...req.body, store: true } });
+    api.convertInputToMessages.mockReturnValueOnce([
+      { role: 'user', content: 'Hello', messageId: 'input-chain' },
+    ]);
+
+    await createResponse(req, res);
+
+    const requestBody = {
+      messageId: 'resp_mock-123',
+      conversationId: expect.any(String),
+      parentMessageId: 'input-chain',
+      codeEnvironmentMode: 'without_attached',
+    };
+    expect(api.initializeAgent.mock.calls.at(-1)[0].requestBody).toEqual(requestBody);
+    expect(api.createRun.mock.calls.at(-1)[0].requestBody).toEqual(requestBody);
+    expect(db.saveMessage).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ messageId: 'resp_mock-123', parentMessageId: 'input-chain' }),
+      expect.anything(),
+    );
+  });
+
   it('continues a stored response ID in its owner-scoped conversation', async () => {
     const api = require('@librechat/api');
     const db = require('~/models');
@@ -1758,6 +1799,7 @@ describe('createResponse controller', () => {
           requestBody: {
             messageId: 'resp_mock-123',
             conversationId: expect.any(String),
+            parentMessageId: expect.any(String),
             codeEnvironmentMode: 'without_attached',
           },
         }),

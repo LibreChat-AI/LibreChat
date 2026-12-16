@@ -122,6 +122,7 @@ const mockOptionalChainWithEmptyCheck = jest.fn();
 const mockGetThreadData = jest.fn();
 
 jest.mock('~/utils', () => ({
+  ...jest.requireActual('~/utils'),
   createCodeApiRateLimitBudget: (...args: unknown[]) =>
     jest.requireActual('~/utils').createCodeApiRateLimitBudget(...args),
   getSafeErrorMetadata: (...args: unknown[]) =>
@@ -177,6 +178,9 @@ import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { configureFileConfigRegexEngine } from '../../files/regexEngine';
+import type { LCTool } from '@librechat/agents';
+import type { MCPSignIn } from '~/mcp/signin';
+import { getMCPSignInRunner } from '~/mcp/signin';
 
 const realUtils = jest.requireActual<typeof import('~/utils')>('~/utils');
 
@@ -7819,6 +7823,119 @@ describe('initializeAgent — deferred system tools', () => {
   });
 });
 
+describe('initializeAgent — MCP sign-in tools', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  async function initialize(
+    mcpSignIns: MCPSignIn[] | undefined,
+    toolOptions?: Agent['tool_options'],
+    target?: { provider: Providers; model: string },
+  ): Promise<Awaited<ReturnType<typeof initializeAgent>>> {
+    const { agent, req, res, loadTools, db } = createMocks(target);
+    agent.tools = [Tools.web_search, 'read_mcp_Notes'];
+    agent.tool_options = toolOptions;
+    const loaded = { name: Tools.web_search, description: 'Search', parameters: {} };
+    loadTools.mockResolvedValue({
+      tools: [],
+      toolContextMap: {},
+      userMCPAuthMap: undefined,
+      toolRegistry: new Map([[loaded.name, { ...loaded, allowed_callers: ['direct'] }]]),
+      toolDefinitions: [loaded],
+      hasDeferredTools: false,
+      deferredToolsEnabled: true,
+      mcpSignIns,
+    });
+    return initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI, Providers.BEDROCK]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+  }
+
+  it('leaves the definitions byte for byte alone when every server loaded', async () => {
+    const before = await initialize(undefined);
+    const after = await initialize([]);
+    expect(JSON.stringify(after.toolDefinitions)).toBe(JSON.stringify(before.toolDefinitions));
+    expect([...(after.toolRegistry?.keys() ?? [])]).toEqual([
+      ...(before.toolRegistry?.keys() ?? []),
+    ]);
+  });
+
+  it('appends one tool per server, after every definition the agent already had', async () => {
+    const before = (await initialize(undefined)).toolDefinitions ?? [];
+    const result = await initialize([{ serverName: 'Notes' }]);
+    const after = result.toolDefinitions ?? [];
+    expect(JSON.stringify(after.slice(0, -1))).toBe(JSON.stringify(before));
+    expect(after[after.length - 1].name).toBe('sign_in_mcp_Notes');
+    expect(result.toolRegistry?.get('sign_in_mcp_Notes')).toBe(after[after.length - 1]);
+  });
+
+  it('never defers the tool itself, and defers the tools it adds as the agent asks', async () => {
+    const added: LCTool = { name: 'read_mcp_Notes', description: 'Read a note' };
+    const result = await initialize(
+      [
+        {
+          serverName: 'Notes',
+          attended: {
+            signIn: async () => 'signed_in',
+            reload: async () => ({
+              toolDefinitions: [added],
+              toolRegistry: new Map([[added.name, added]]),
+            }),
+          },
+        },
+      ],
+      { '*': { defer_loading: true } },
+    );
+    const signIn = result.toolDefinitions?.find(({ name }) => name === 'sign_in_mcp_Notes');
+    expect(signIn?.defer_loading).toBeUndefined();
+
+    const { toolAdditions } = await getMCPSignInRunner(signIn)!.run({ toolCallId: 'call-1' });
+    expect(toolAdditions).toEqual([
+      expect.objectContaining({ name: 'read_mcp_Notes', defer_loading: true }),
+    ]);
+  });
+
+  it.each([
+    ['openai.gpt-oss-120b-1:0', 10000],
+    ['anthropic.claude-opus-5-5', 50000],
+  ])('fits the schemas of added tools to %s', async (model, maxLength) => {
+    const added: LCTool = {
+      name: 'read_mcp_Notes',
+      parameters: { type: 'object', properties: { text: { type: 'string', maxLength: 50000 } } },
+    };
+    const result = await initialize(
+      [
+        {
+          serverName: 'Notes',
+          attended: {
+            signIn: async () => 'signed_in',
+            reload: async () => ({
+              toolDefinitions: [added],
+              toolRegistry: new Map([[added.name, added]]),
+            }),
+          },
+        },
+      ],
+      undefined,
+      { provider: Providers.BEDROCK, model },
+    );
+    const signIn = result.toolDefinitions?.find(({ name }) => name === 'sign_in_mcp_Notes');
+    const { toolAdditions } = await getMCPSignInRunner(signIn)!.run({ toolCallId: 'call-1' });
+    expect(toolAdditions?.[0].parameters?.properties?.text).toEqual({ type: 'string', maxLength });
+    expect(result.toolRegistry?.get(added.name)).toBe(added);
+  });
+});
+
 describe('initializeAgent — agent_builder marker', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -8609,6 +8726,39 @@ describe("initializeAgent: under a schedule's grant", () => {
     expect(left.names).not.toContain('skill');
     // A request with no grant is untouched.
     expect((await run()).catalog).toBe(true);
+  });
+
+  it('tells the model about the servers it goes without until their owner signs in', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.id = 'root';
+    agent.tools = [...selected];
+    loadTools.mockResolvedValue({ toolDefinitions: [] });
+    const fixture = await executionFixture('invoke', readTool);
+    const servers = ['warehouse', 'archive'];
+    await fixture.factory.attach(
+      getMCPRequestContext(req, res)!,
+      fixture.identity,
+      'invoke',
+      false,
+      { without: { skip: servers, servers, signIn: servers } },
+    );
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([agent.provider]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+    const asked = loadTools.mock.calls.flatMap(([call]) => call.tools as string[]);
+    expect(asked.filter((name) => name.includes('_mcp_'))).toEqual([]);
+    /** The owner allowed nothing on the archive server, so the model is not told of it. */
+    const names = (result.toolDefinitions ?? []).map((tool) => tool.name);
+    expect(names.filter((name) => name.includes('_mcp_'))).toEqual(['sign_in_mcp_warehouse']);
   });
 
   it('loads everything the agent selects for a request with no grant', async () => {
