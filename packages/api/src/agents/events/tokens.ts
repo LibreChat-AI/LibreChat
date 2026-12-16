@@ -249,7 +249,7 @@ export function createTokenStore(deps: {
     wanted: (connection) => deps.subscriptions.listening(connection),
     watched: (connection) => deps.watches.labels(connection),
     ingress: (id) => `${origin}/api/agents/events/in/github/${id}`,
-    async finish(connection) {
+    async finish(connection, left = 0) {
       // A connection's record and its access entries are in its own tenant, whichever request
       // or timer woke the job. The entries go first, so the record is still there to retry from
       // if removing them throws.
@@ -260,6 +260,13 @@ export function createTokenStore(deps: {
       await (connection.tenantId == null
         ? removal()
         : tenantStorage.run({ tenantId: connection.tenantId }, removal));
+      if (left > 0) {
+        logger.warn(
+          `[events] token connection ${connection.id} removed; up to ${left} of its webhooks ` +
+            'remain at GitHub, whose deliveries are refused',
+        );
+        return;
+      }
       logger.info(`[events] token connection ${connection.id} removed with its webhooks`);
     },
   };
@@ -275,6 +282,10 @@ export interface TokenReconcilerDeps {
    * not reconciled for `refreshMs`.
    */
   pending: (limit: number, refreshMs: number, graceMs: number) => Promise<string[]>;
+  /** Token connections being removed, for a pass that cannot ask GitHub. */
+  withdrawn: Connections['withdrawn'];
+  /** Removes a connection's record, its token with it, and its access entries. */
+  finish: TokenStore['finish'];
   /** Whether this replica leads; only the leader reconciles. */
   leads: () => Promise<boolean>;
   /** Whether the replicas can coordinate who leads; the topology check when omitted. */
@@ -287,6 +298,9 @@ export interface TokenReconcilerDeps {
  * it; a pass takes every connection behind, and a change that arrives during a pass leaves its
  * connection behind for the next one. There is nothing to coordinate between passes or replicas:
  * every step is idempotent and a revision is applied by compare-and-set.
+ *
+ * While events are off, or GitHub is not set up, a pass asks GitHub nothing. It only removes the
+ * connections being removed, so that nobody's token is kept until events are turned on again.
  */
 export function createTokenReconciler(deps: TokenReconcilerDeps): {
   pass: () => Promise<{ reconciled: number; failed: number; end: 'done' | 'follower' | 'off' }>;
@@ -318,13 +332,33 @@ export function createTokenReconciler(deps: TokenReconcilerDeps): {
     return settings == null ? null : (deps.providers.get('github', settings)?.tokens ?? null);
   }
 
+  /** Asked before each change: a pass ends where it may no longer make one. */
+  const guard = async () => !stopped && (await deps.leads());
+
+  /** Removes the connections being removed without asking GitHub, whose webhooks may stay there. */
+  async function discard() {
+    const done = { reconciled: 0, failed: 0, end: 'off' as const };
+    for (const { connection, hooks: left } of await deps.withdrawn(batch)) {
+      if (!(await guard())) break;
+      try {
+        await deps.finish(connection, left);
+        done.reconciled += 1;
+      } catch (error) {
+        done.failed += 1;
+        logger.error(
+          '[events] a withdrawn token connection could not be removed',
+          getSafeErrorMetadata(error),
+        );
+      }
+    }
+    return done;
+  }
+
   async function pass() {
     if (!(await deps.leads())) return { reconciled: 0, failed: 0, end: 'follower' as const };
     const found = await hooks();
-    if (found == null) return { reconciled: 0, failed: 0, end: 'off' as const };
+    if (found == null) return discard();
     const done = { reconciled: 0, failed: 0, end: 'done' as const };
-    /** Asked before each change at GitHub: a pass ends where it may no longer make one. */
-    const guard = async () => !stopped && (await deps.leads());
     for (const id of await deps.pending(batch, refreshMs, graceMs)) {
       if (!(await guard())) break;
       try {

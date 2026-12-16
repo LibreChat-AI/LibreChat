@@ -16,16 +16,14 @@ const {
 
 const getAppConfig = (options) => require('~/server/services/Config/app').getAppConfig(options);
 const connections = createConnections(mongoose);
-const providers = createProviders({
-  fetch: createProxyAwareFetch(),
-  tokens: createTokenStore({
-    connections,
-    subscriptions: createSubscriptions(mongoose),
-    watches: createWatches(mongoose),
-    forget: (connection) => require('./sharing').forget(connection),
-    env: process.env,
-  }),
+const tokens = createTokenStore({
+  connections,
+  subscriptions: createSubscriptions(mongoose),
+  watches: createWatches(mongoose),
+  forget: (connection) => require('./sharing').forget(connection),
+  env: process.env,
 });
+const providers = createProviders({ fetch: createProxyAwareFetch(), tokens });
 
 // Thin wiring over the TypeScript implementation in packages/api: GitHub token connections,
 // each someone's own token whose repository and organization webhooks the deployment makes.
@@ -35,6 +33,8 @@ const reconciler = createTokenReconciler({
   env: process.env,
   providers,
   pending: connections.pending,
+  withdrawn: connections.withdrawn,
+  finish: tokens.finish,
   leads: isLeader,
 });
 
