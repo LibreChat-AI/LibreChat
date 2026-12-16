@@ -47,16 +47,30 @@
         "object": "response",
         "output": [
           {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Looking",
+                "type": "output_text"
+              }
+            ],
+            "id": "<item:1>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          {
             "arguments": "{\"value\":\"one\"}",
             "call_id": "call_golden_101_1",
-            "id": "<item:1>",
+            "id": "<item:2>",
             "name": "echo_mcp_plain",
             "status": "completed",
             "type": "function_call"
           },
           {
             "call_id": "call_golden_101_1",
-            "id": "<item:2>",
+            "id": "<item:3>",
             "output": "plain echo one",
             "status": "completed",
             "type": "function_call_output"
@@ -64,14 +78,14 @@
           {
             "arguments": "{\"value\":\"two\"}",
             "call_id": "call_golden_101_2",
-            "id": "<item:3>",
+            "id": "<item:4>",
             "name": "echo_mcp_plain",
             "status": "completed",
             "type": "function_call"
           },
           {
             "call_id": "call_golden_101_2",
-            "id": "<item:4>",
+            "id": "<item:5>",
             "output": "plain echo two",
             "status": "completed",
             "type": "function_call_output"
@@ -81,11 +95,11 @@
               {
                 "annotations": [],
                 "logprobs": [],
-                "text": "LookingDone",
+                "text": "Done",
                 "type": "output_text"
               }
             ],
-            "id": "<item:5>",
+            "id": "<item:6>",
             "role": "assistant",
             "status": "completed",
             "type": "message"

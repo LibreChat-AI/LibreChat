@@ -348,7 +348,8 @@
               "args": "{\"key\":\"a\"}",
               "clientToolCall": true,
               "id": "call_golden_101_1",
-              "name": "lookup"
+              "name": "lookup",
+              "roundId": "<step:1>"
             },
             "type": "tool_call"
           }

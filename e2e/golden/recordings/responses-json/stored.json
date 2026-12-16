@@ -387,6 +387,7 @@
               "mcpServerName": "plain",
               "name": "echo_mcp_plain",
               "output": "plain echo one",
+              "roundId": "<step:1>",
               "runStepStatus": "completed"
             },
             "type": "tool_call"
