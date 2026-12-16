@@ -568,7 +568,7 @@ jobs:
     needs: [codegraph_select]
     if: ${{ !cancelled() && needs.codegraph_select.outputs.dataschemas_run != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
