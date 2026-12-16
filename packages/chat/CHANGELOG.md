@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.12
 
 - `ChatPanel` and `ChatPanelComposer` take `mentions`: sources of the host's own records, offered when the reader types `@` anywhere in a message. A source searches, at once or with a promise, and says what a pick does: write text, list another source, or act by itself. The message stays ordinary text. Without `mentions`, nothing changes.
 
