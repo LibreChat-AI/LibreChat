@@ -1,7 +1,14 @@
 import { z } from 'zod';
 import { getDomain } from 'tldts';
 import { lookup } from 'node:dns/promises';
-import { ResourceType, ListingErrorCodes, MCPServerUserInputSchema } from 'librechat-data-provider';
+import {
+  splitMCPToolKey,
+  normalizeServerName,
+  MCP_TOOLS_CEILING,
+  ResourceType,
+  ListingErrorCodes,
+  MCPServerUserInputSchema,
+} from 'librechat-data-provider';
 import type { ListingCapability } from 'librechat-data-provider';
 import type { MarketplaceKind, Projection, KindResult, KindFailure } from './types';
 import type { ServerRequest } from '~/types';
@@ -19,6 +26,8 @@ export type MCPServerPayload = {
   type: 'streamable-http' | 'sse';
   url: string;
   title: string;
+  /** Only names from the publisher's connected source, included in preview and review. */
+  tools?: string[];
   description?: string;
   apiKey?: {
     source: 'user';
@@ -44,6 +53,7 @@ export const mcpServerPayloadSchema: z.ZodType<MCPServerPayload> = z
   .object({
     type: z.enum(['streamable-http', 'sse']),
     url: httpsOrHttp,
+    tools: z.array(z.string().min(1)).max(MCP_TOOLS_CEILING).optional(),
     title: z.string().min(1).max(256),
     description: z.string().max(2000).optional(),
     apiKey: z
@@ -75,6 +85,7 @@ export interface ListingMCPSource {
   config?: {
     type?: string;
     url?: string;
+    requiresOAuth?: boolean;
     title?: string;
     description?: string;
     apiKey?: { source?: string; authorization_type?: string; custom_header?: string };
@@ -93,6 +104,15 @@ export interface ListingMCPSource {
 }
 
 export interface MCPServerKindDeps {
+  getMCPManager: () =>
+    | {
+        getServerToolFunctions: (
+          userId: string,
+          serverName: string,
+        ) => Promise<Record<string, { serverToolName?: string }> | null>;
+      }
+    | undefined
+    | null;
   findMCPServerByObjectId: (id: string) => Promise<ListingMCPSource | null>;
 }
 
@@ -368,7 +388,26 @@ export function createMCPServerKind(deps: MCPServerKindDeps): MarketplaceKind {
         projected.value.payload as MCPServerPayload,
         settings,
       );
-      return refused ? { ok: false, error: refused } : withOrigin(projected, server);
+      if (refused) {
+        return { ok: false, error: refused };
+      }
+      const { config, serverName } = server;
+      if (config?.apiKey || config?.requiresOAuth || config?.oauth) {
+        const userId = context.req.user?.id;
+        const catalog =
+          userId && serverName
+            ? await deps.getMCPManager()?.getServerToolFunctions(userId, serverName)
+            : null;
+        if (!catalog || !serverName) {
+          return fail(ListingErrorCodes.CATALOG_REQUIRED);
+        }
+        const names = [normalizeServerName(serverName)];
+        projected.value.requirePreview = true;
+        projected.value.payload.tools = Object.entries(catalog)
+          .map(([key, tool]) => tool.serverToolName ?? splitMCPToolKey(key, names)[0])
+          .sort();
+      }
+      return withOrigin(projected, server);
     },
     capabilities: ({ payload }) => mcpServerCapabilities(payload as MCPServerPayload),
     card({ payload }, input, base) {

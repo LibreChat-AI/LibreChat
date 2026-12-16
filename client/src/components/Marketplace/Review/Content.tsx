@@ -43,7 +43,7 @@ const TEXT: Record<TReviewVersion['listing']['kind'], Array<keyof typeof FIELDS>
 const FACTS: Record<TReviewVersion['listing']['kind'], Array<keyof typeof FIELDS>> = {
   prompt: [],
   skill: [],
-  mcpServer: ['url', 'type', 'oauth', 'apiKey'],
+  mcpServer: ['url', 'type', 'oauth', 'apiKey', 'tools'],
   agent: ['provider', 'model', 'tools'],
 };
 const HIDDEN = new Set(['name', 'title']);

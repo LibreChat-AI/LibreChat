@@ -120,6 +120,7 @@ export const ListingErrorCodes = {
   BASELINE_MISSING: 'LISTING_BASELINE_MISSING',
   /** A version's MCP server could not be inspected or stored, so it was not approved. */
   SERVER_UNAVAILABLE: 'LISTING_SERVER_UNAVAILABLE',
+  CATALOG_REQUIRED: 'LISTING_CATALOG_REQUIRED',
 } as const;
 export type ListingErrorCode = (typeof ListingErrorCodes)[keyof typeof ListingErrorCodes];
 

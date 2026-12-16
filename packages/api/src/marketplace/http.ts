@@ -47,6 +47,7 @@ const STATUS: Record<string, number> = {
   [ListingErrorCodes.LIMIT_REACHED]: 429,
   [ListingErrorCodes.BASELINE_MISSING]: 500,
   [ListingErrorCodes.SERVER_UNAVAILABLE]: 409,
+  [ListingErrorCodes.CATALOG_REQUIRED]: 409,
   [ListingErrorCodes.HOST_UNRESOLVED]: 422,
   [ListingErrorCodes.TRANSPORT_UNSUPPORTED]: 422,
   [ModerationErrorCodes.NOT_PENDING]: 409,

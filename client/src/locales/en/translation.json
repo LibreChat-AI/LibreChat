@@ -3103,6 +3103,7 @@
   "com_marketplace_error_secret": "A credential was found in this resource, so it cannot be published. Remove it from the places below and try again.",
   "com_marketplace_error_self_approval": "Your organization requires a second moderator to approve your own listings.",
   "com_marketplace_error_capabilities_changed": "The server now asks for more access than this version lists. Review the updated capabilities and approve again.",
+  "com_marketplace_error_catalog": "Connect to the server and preview its tools before publishing.",
   "com_marketplace_error_server_check": "The server could not be checked, so the version was not approved.",
   "com_marketplace_error_size": "This resource is too large to publish.",
   "com_marketplace_error_source": "The resource is unavailable. Save it and try again.",

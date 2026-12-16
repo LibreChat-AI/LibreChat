@@ -15,6 +15,7 @@ const KEYS: Record<string, TranslationKeys> = {
   [ListingErrorCodes.NAME_RESERVED]: 'com_marketplace_error_name',
   [ListingErrorCodes.KIND_DISABLED]: 'com_marketplace_error_kind',
   [ListingErrorCodes.SOURCE_UNAVAILABLE]: 'com_marketplace_error_source',
+  [ListingErrorCodes.CATALOG_REQUIRED]: 'com_marketplace_error_catalog',
   [ListingErrorCodes.SERVER_UNAVAILABLE]: 'com_marketplace_error_server_check',
   [ListingErrorCodes.FORBIDDEN]: 'com_marketplace_error_no_access',
   [ListingErrorCodes.NOT_FOUND]: 'com_marketplace_error_not_found',

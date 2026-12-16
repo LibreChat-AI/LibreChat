@@ -645,7 +645,8 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
         code: ListingErrorCodes.NOT_FOUND,
       });
     }
-    const config = version.payload as unknown as MCPOptions;
+    const { tools: snapshot, ...definition } = version.payload as MCPServerPayload;
+    const config = definition as MCPOptions;
     const authorId = listing.ownerId.toString();
     const registry = deps.getRegistry();
     const existing = await findRecord(listingId, { primary: true, repair: held });
@@ -700,9 +701,17 @@ export function createListingMCP(deps: ListingMCPDeps): ListingMCP {
      * advertising since.
      */
     const recorded = version.approvedTools;
-    const approvedTools = Array.isArray(recorded)
-      ? recorded
-      : toolNames(parsed).slice(0, MCP_TOOLS_CEILING);
+    if (
+      recorded == null &&
+      snapshot == null &&
+      parsed.tools == null &&
+      (configNeedsAuth(config) || parsed.requiresOAuth)
+    ) {
+      throw Object.assign(new Error('Missing reviewed tool catalog'), {
+        code: ListingErrorCodes.CATALOG_REQUIRED,
+      });
+    }
+    const approvedTools = recorded ?? snapshot ?? toolNames(parsed).slice(0, MCP_TOOLS_CEILING);
     const pinned = pinTools(parsed, approvedTools);
     const commit = async (held: () => boolean, limits: Limits) => {
       /**

@@ -17,6 +17,7 @@ export interface KindFile {
 
 /** What a kind projects a source into: the allowlisted payload and its text files. */
 export interface Projection {
+  requirePreview?: boolean;
   payload: Record<string, unknown>;
   files: KindFile[];
   /** Who authored the source and which listing it was installed from; never part of the stored version. */

@@ -198,12 +198,12 @@ const contentOf = (prepared: { hash: string; card: TListingCard }, changelog?: s
 
 /** A publish must carry the digest of the preview it reviewed, and always does when it acknowledges warnings. */
 const changed = (
-  prepared: Parameters<typeof digestOf>[0],
+  prepared: Prepared,
   request: { previewDigest?: string; acknowledgeWarnings?: boolean; changelog?: string },
 ): boolean =>
   request.previewDigest != null
     ? request.previewDigest !== digestOf(prepared, request.changelog)
-    : request.acknowledgeWarnings === true;
+    : request.acknowledgeWarnings === true || prepared.projection.requirePreview === true;
 
 const previewOf = (
   prepared: {

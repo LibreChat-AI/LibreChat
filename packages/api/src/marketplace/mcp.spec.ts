@@ -28,6 +28,7 @@ function setup(
   materializedVersion = 2,
   uninstallOAuthMCP?: ListingMCPDeps['uninstallOAuthMCP'],
   extra: {
+    snapshot?: Record<string, unknown>;
     viewers?: string[];
     state?: string;
     config?: unknown;
@@ -100,7 +101,7 @@ function setup(
       getListingVersion: async () => ({
         _id: versionId,
         version: 2,
-        payload,
+        payload: extra.snapshot ?? payload,
         ...(extra.approvedTools && { approvedTools: extra.approvedTools }),
       }),
       setListingMaterialized: async (_id: string, server: string) => {
@@ -176,6 +177,27 @@ function setup(
 }
 
 describe('listing MCP servers', () => {
+  it.each([{ apiKey: { source: 'user', authorization_type: 'bearer' } }, { requiresOAuth: true }])(
+    'pins the authenticated snapshot when inspection skips discovery for %j',
+    async (auth) => {
+      const { mcp, registry } = setup(serverId, versionId, 2, undefined, {
+        snapshot: { ...payload, tools: ['search'] },
+      });
+      (registry.inspectServerUpdate as jest.Mock).mockResolvedValueOnce({ ...payload, ...auth });
+      const commit = await mcp.materialize({ listingId, versionId, kind: 'mcpServer' });
+      expect(commit?.approvedTools).toEqual(['search']);
+      await commit?.();
+      const stored = (registry.commitDBServerUpdate as jest.Mock).mock.calls[0][1];
+      const advertised = ['search', 'unreviewed'].map((name) => ({
+        name,
+        inputSchema: { type: 'object' as const },
+      }));
+      expect(Object.keys(formatMCPServerTools('tracker', advertised, stored.toolFilter))).toEqual([
+        expect.stringMatching(/^search/),
+      ]);
+    },
+  );
+
   it('creates one unowned server on first approval and records the tools once approved', async () => {
     const { mcp, calls } = setup();
     const commit = await mcp.materialize({ listingId, versionId, kind: 'mcpServer' });

@@ -17,6 +17,7 @@ const configMiddleware = require('~/server/middleware/config/app');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { checkPermission, grantPermission } = require('~/server/services/PermissionService');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+const { getMCPManager } = require('~/config');
 const db = require('~/models');
 
 const router = express.Router();
@@ -44,7 +45,7 @@ router.use(
     beforeApprove: listingMCP.materialize,
     kinds: createKindRegistry([
       createPromptKind(db),
-      createMCPServerKind(db),
+      createMCPServerKind({ findMCPServerByObjectId: db.findMCPServerByObjectId, getMCPManager }),
       createAgentKind(db),
       createSkillKind({
         ...db,

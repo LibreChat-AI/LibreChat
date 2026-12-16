@@ -1,6 +1,11 @@
 import { ListingErrorCodes } from 'librechat-data-provider';
 import type { MCPServerPayload, ListingMCPSource } from './mcpServer';
-import { checkPayloadHosts, mcpServerCapabilities, projectMCPServer } from './mcpServer';
+import {
+  createMCPServerKind,
+  checkPayloadHosts,
+  mcpServerCapabilities,
+  projectMCPServer,
+} from './mcpServer';
 
 const SECRETS = [
   'sk-admin-0123456789abcdefghij',
@@ -28,6 +33,36 @@ const loaded: ListingMCPSource = {
 };
 
 describe('projectMCPServer', () => {
+  it('previews only original tool names from the connected publisher and refuses a missing catalog', async () => {
+    const kind = createMCPServerKind({
+      findMCPServerByObjectId: async () => ({
+        ...loaded,
+        config: { ...loaded.config, oauth: undefined, url: 'https://93.184.216.34/mcp' },
+      }),
+      getMCPManager: () => ({
+        getServerToolFunctions: async (userId, serverName) =>
+          userId === 'publisher' && serverName === 'tracker'
+            ? {
+                search_mcp_tracker: { serverToolName: 'tracker_search', description: SECRETS[0] },
+                list_mcp_tracker: {},
+              }
+            : null,
+      }),
+    });
+    const load = (id: string) =>
+      kind.load({ req: { user: { id } } as never, limits: {} as never }, 'source');
+    const result = await load('publisher');
+    expect(result).toMatchObject({
+      ok: true,
+      value: { payload: { tools: ['list', 'tracker_search'] } },
+    });
+    expect(JSON.stringify(result)).not.toContain(SECRETS[0]);
+    expect(await load('disconnected')).toMatchObject({
+      ok: false,
+      error: { code: ListingErrorCodes.CATALOG_REQUIRED },
+    });
+  });
+
   it('carries no author credential and keeps the id of a public OAuth client', () => {
     const withKey = {
       ...loaded,
