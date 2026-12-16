@@ -222,6 +222,30 @@ test('opens, compares and restores versions', async ({ page: tab }) => {
   await expect(restore).toHaveCount(0);
 });
 
+test('shows the files as text and keeps the artifact as it was', async ({ page: tab }) => {
+  await open(tab, 'files');
+  const heading = artifact(tab).getByRole('heading');
+  await heading.evaluate((element) => (element.textContent = 'Changed by hand'));
+  await tab.getByRole('button', { name: 'Show Code' }).click();
+  await expect(tab.getByLabel('Content of index.html')).toContainText('<!doctype html>');
+  await expect(tab.locator('pre .hljs-tag').first()).toBeVisible();
+  await expect(tab.locator('section iframe')).toBeHidden();
+
+  const choose = async (path: string) => {
+    await tab.getByRole('button', { name: 'choose another' }).click();
+    await tab.getByRole('menuitemradio', { name: path }).click();
+  };
+  await choose('lib/numbers.js');
+  await expect(tab.getByLabel('Content of lib/numbers.js')).toContainText('export');
+  await choose('photo.png');
+  await expect(tab.getByText('This file is not text')).toBeVisible();
+  await choose('visits.csv');
+  await expect(tab.getByText('This file is too large')).toBeVisible();
+
+  await tab.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect(heading).toHaveText('Changed by hand');
+});
+
 test('keeps a version that someone else has overtaken, and says so', async ({ page: tab }) => {
   await open(tab, 'contested');
   await expect(artifact(tab).locator('h1')).toBeVisible();

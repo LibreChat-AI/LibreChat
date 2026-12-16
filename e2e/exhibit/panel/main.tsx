@@ -124,7 +124,7 @@ function App({ cases }: { cases: Case[] }) {
   const item = cases.find(({ id }) => id === (states[name ?? '']?.id ?? name));
   return (
     <div className="bg-surface-canvas text-text-primary flex h-dvh">
-      <nav className="flex w-64 shrink-0 flex-col items-start gap-1 p-4 text-sm">
+      <nav className="flex w-64 shrink-0 flex-col items-start gap-1 overflow-y-auto p-4 text-sm">
         {Object.entries({ ...written, ...states, ...opened }).map(([key, { label }]) => (
           <button
             key={key}

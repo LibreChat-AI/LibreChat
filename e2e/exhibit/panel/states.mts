@@ -26,5 +26,6 @@ export const opened: Record<
   older: { label: 'An older version', id: 'garden', version: 3 },
   visitor: { label: 'An older version, only viewing', id: 'visitor', version: 3 },
   pruned: { label: 'A version no longer kept', id: 'garden', version: 1 },
+  files: { label: 'Files of all sorts', id: 'assorted', version: 1 },
   contested: { label: 'Someone else changes it', id: 'contested', version: 3 },
 };
