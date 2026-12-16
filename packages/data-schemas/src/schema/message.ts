@@ -174,6 +174,7 @@ const messageSchema: Schema<IMessage> = new Schema(
       select: false,
       default: undefined,
     },
+    insightsAgentId: { type: String, select: false },
     subagentTranscript: {
       type: {
         taskId: { type: String, required: true },
@@ -434,7 +435,7 @@ messageSchema.index({ expiredAt: 1 }, { expireAfterSeconds: 0 });
 messageSchema.index({ createdAt: 1 });
 messageSchema.index({ messageId: 1, user: 1, tenantId: 1 }, { unique: true });
 messageSchema.index({ tenantId: 1, isTemporary: 1, createdAt: -1, _id: -1 });
-/** Insights attributes assistant activity from the persisted top-level agent model. */
+/** Retained index for model-filtered message queries. Insights now follows the conversation root. */
 messageSchema.index({
   tenantId: 1,
   isTemporary: 1,
@@ -492,6 +493,11 @@ messageSchema.index(
 
 // index for MeiliSearch sync operations
 messageSchema.index({ _meiliIndex: 1, isTemporary: 1, expiredAt: 1 });
+
+messageSchema.index(
+  { tenantId: 1, insightsAgentId: 1, createdAt: 1 },
+  { name: 'insights_root_period' },
+);
 
 // Tenant and owner are equality prefixes of the session event page.
 messageSchema.index({ conversationId: 1, user: 1, tenantId: 1, createdAt: -1, _id: -1 });

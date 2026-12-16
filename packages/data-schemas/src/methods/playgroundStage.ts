@@ -20,6 +20,7 @@ export type StagedTurn = {
   sender?: string;
   iconURL?: string;
   isTemporary?: boolean;
+  insightsAgentId?: string;
   expiredAt?: Date | null;
 };
 type Record = Scope & {

@@ -712,7 +712,7 @@ export function createMethods(
     /* MCP authority proofs */
     ...createMCPAuthorityMethods(mongoose),
     /* Insights */
-    ...createInsightsMethods(mongoose),
+    ...createInsightsMethods(mongoose, { isExternalSkillId: deps.isExternalSkillId }),
   };
 }
 

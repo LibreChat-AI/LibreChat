@@ -3,6 +3,7 @@ import { tenantStorage } from '~/config/tenantContext';
 
 // @ts-ignore
 export interface ITransaction extends Document {
+  insightsAgentId?: string;
   user: Types.ObjectId;
   conversationId?: string;
   tokenType: 'prompt' | 'completion' | 'credits';
@@ -55,6 +56,7 @@ const transactionSchema: Schema<ITransaction> = new Schema(
     valueKey: {
       type: String,
     },
+    insightsAgentId: { type: String, select: false },
     rate: Number,
     rawAmount: Number,
     tokenValue: Number,
@@ -74,6 +76,12 @@ const transactionSchema: Schema<ITransaction> = new Schema(
     timestamps: true,
   },
 );
+
+transactionSchema.index(
+  { tenantId: 1, insightsAgentId: 1, createdAt: 1 },
+  { name: 'insights_root_period' },
+);
+transactionSchema.index({ messageId: 1, conversationId: 1 }, { name: 'insights_reply_usage' });
 
 // Bounded candidate pages for owner-scoped session inspection.
 transactionSchema.index({ user: 1, tenantId: 1, conversationId: 1, _id: -1 });

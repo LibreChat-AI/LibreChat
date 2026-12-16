@@ -256,6 +256,62 @@ describe.each(['standalone', 'replica set'])('playground on %s', (topology) => {
     ).toBe(2);
   });
 
+  it.each([
+    ['a permanent chat', false, false, 'agent-a'],
+    ['a temporary chat', true, false, ''],
+    ['a chat retention makes temporary', false, true, ''],
+  ])(
+    'stores the Insights agent of a prompt inserted in %s',
+    async (_, isTemporary, forced, agent) => {
+      const { Conversation, Message } = mongoose.models;
+      await Conversation.collection.updateOne(scope, {
+        $set: { initial_agent_id: 'agent-a', isTemporary },
+      });
+      await Message.create({ ...scope, messageId: 'root' });
+      const retain = async (expiredAt: Date) => {
+        await Conversation.collection.updateOne(scope, { $set: { isTemporary: true, expiredAt } });
+        return expiredAt;
+      };
+      const prompt = { ...insert(), role: 'user' as const };
+      const result = forced
+        ? await methods.changePlayground(scope, prompt, 2, async () => {}, retain)
+        : await change(prompt);
+      if (!result || !('messageId' in result)) throw new Error('Expected inserted row');
+      const stored = await Message.collection.findOne({ messageId: result.messageId });
+      expect(stored?.insightsAgentId).toBe(agent);
+    },
+  );
+
+  it('reads the Insights agent of an inserted prompt alongside its conversation', async () => {
+    const { Conversation, Message } = mongoose.models;
+    await Conversation.collection.updateOne(scope, { $set: { initial_agent_id: 'agent-a' } });
+    await Message.create({ ...scope, messageId: 'root' });
+    const reads: string[] = [];
+    const findOne = Conversation.findOne.bind(Conversation);
+    const find = Conversation.find.bind(Conversation);
+    const spies = [
+      jest.spyOn(Conversation, 'findOne').mockImplementation(((
+        ...args: Parameters<typeof findOne>
+      ) => {
+        const query = findOne(...args);
+        const exec = query.exec.bind(query);
+        return Object.assign(query, {
+          exec: () => exec().finally(() => reads.push('conversation')),
+        });
+      }) as never),
+      jest.spyOn(Conversation, 'find').mockImplementation(((...args: Parameters<typeof find>) => {
+        reads.push('agent');
+        return find(...args);
+      }) as never),
+    ];
+
+    const result = await change({ ...insert(), role: 'user' });
+    spies.forEach((spy) => spy.mockRestore());
+
+    expect(result).toHaveProperty('messageId');
+    expect(reads.slice(0, 2)).toEqual(['agent', 'conversation']);
+  });
+
   it('refuses insertion after a missing or expired parent', async () => {
     await mongoose.models.Message.create({ ...scope, messageId: 'root' });
     expect(await change({ ...insert(), action: 'insert', parentMessageId: 'unknown' })).toBeNull();

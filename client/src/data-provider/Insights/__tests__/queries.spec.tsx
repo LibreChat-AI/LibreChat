@@ -35,7 +35,7 @@ describe('useInsightsQuery', () => {
     await act(async () => pending.get('30d')?.(answer('30d')));
     await act(async () => pending.get('24h')?.(answer('24h')));
 
-    await waitFor(() => expect(result.current.data?.range.from).toBe('30d'));
+    await waitFor(() => expect(result.current.data).toEqual(answer('30d')));
     expect(result.current.isPreviousData).toBe(false);
   });
 });

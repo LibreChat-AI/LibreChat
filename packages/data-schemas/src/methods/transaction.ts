@@ -13,6 +13,8 @@ import type {
   IBalance,
 } from '~/types';
 import type { ITransaction } from '~/schema/transaction';
+import { settleRecords, withInsightsAttribution } from './insightsAttribution';
+import { SYSTEM_TENANT_ID, tenantStorage } from '~/config/tenantContext';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import logger from '~/config/winston';
 
@@ -20,6 +22,11 @@ const cancelRate = 1.15;
 const maxReservationAttempts = 10;
 /** Every balance read resolves a user to their oldest record, so duplicate records stay inert */
 const oldestFirst = { _id: 1 } as const;
+
+function withTenant<T extends object>(record: T): T & { tenantId?: string } {
+  const tenantId = tenantStorage.getStore()?.tenantId;
+  return tenantId && tenantId !== SYSTEM_TENANT_ID ? { ...record, tenantId } : record;
+}
 
 type MultiplierParams = {
   model?: string;
@@ -693,12 +700,14 @@ export function createTransactionMethods(
     }
 
     const Transaction = mongoose.models.Transaction;
-    const transaction = new Transaction(txData);
+    const [indexedData] = await withInsightsAttribution(mongoose, [withTenant(txData)]);
+    const transaction = new Transaction(indexedData);
     transaction.endpointTokenConfig = txData.endpointTokenConfig;
     transaction.inputTokenCount = txData.inputTokenCount;
     calculateTokenValue(transaction);
 
     await transaction.save();
+    await settleRecords(mongoose, [indexedData]);
     if (!balance?.enabled) {
       return;
     }
@@ -730,7 +739,8 @@ export function createTransactionMethods(
     }
 
     const Transaction = mongoose.models.Transaction;
-    const transaction = new Transaction(txData);
+    const [indexedData] = await withInsightsAttribution(mongoose, [withTenant(txData)]);
+    const transaction = new Transaction(indexedData);
     transaction.endpointTokenConfig = txData.endpointTokenConfig;
     transaction.inputTokenCount = txData.inputTokenCount;
     transaction.write1hTokens = txData.write1hTokens;
@@ -739,6 +749,7 @@ export function createTransactionMethods(
     calculateStructuredTokenValue(transaction);
 
     await transaction.save();
+    await settleRecords(mongoose, [indexedData]);
 
     if (!balance?.enabled) {
       return;
@@ -856,7 +867,12 @@ export function createTransactionMethods(
     }
     try {
       const Transaction = mongoose.models.Transaction;
-      await Transaction.insertMany(docs);
+      const indexedDocs = await withInsightsAttribution(mongoose, docs.map(withTenant));
+      try {
+        await Transaction.insertMany(indexedDocs);
+      } finally {
+        await settleRecords(mongoose, indexedDocs);
+      }
     } catch (error) {
       logger.error('[bulkInsertTransactions] Error inserting transaction docs:', error);
       throw error;

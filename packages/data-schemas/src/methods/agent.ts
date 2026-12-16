@@ -627,7 +627,7 @@ function encodeAgentSortCursor(
  * carrying a true master flag, which the API accepts and which `skillDeps`
  * reads as standing permission to expose the skill-authoring tools.
  */
-function requiresSkillsDisable(scope: unknown): boolean {
+export function requiresSkillsDisable(scope: unknown): boolean {
   return scope !== SkillsScope.all && scope !== SkillsScope.selected;
 }
 

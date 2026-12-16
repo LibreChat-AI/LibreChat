@@ -24,13 +24,19 @@ async function enableInsightsConfig(page: Page): Promise<void> {
   });
 }
 
+const outcomes = { completedResponses: 0, failedResponses: 0, interruptedResponses: 0 };
+const replies = { ...outcomes, responses: 0, thumbsUp: 0, thumbsDown: 0, cost: null };
 const quiet = {
+  ...outcomes,
   totalUsers: 0,
   totalConversations: 0,
   totalMessages: 0,
   totalTokens: 0,
+  totalResponses: 0,
   totalCost: null,
   newUsers: null,
+  lastUsed: null,
+  feedback: { thumbsUp: 0, thumbsDown: 0, categories: [] },
 };
 
 function buildResiliencePayload(): TInsightsResponse {
@@ -38,13 +44,13 @@ function buildResiliencePayload(): TInsightsResponse {
     scope: 'agents',
     agents: [{ id: 'agent-1', name: 'Alpha Analyst' }],
     range: { from: '2026-11-27T00:00:00.000Z', to: '2026-12-04T00:00:00.000Z', bucket: 'day' },
+    details: true,
     summary: {
+      ...quiet,
       totalConversations: 1_300_000,
       totalUsers: 1_000_000,
       totalMessages: 98_800_000,
       totalTokens: 12_300_000_000,
-      totalCost: null,
-      newUsers: null,
     },
     previous: quiet,
     previousTimeline: [],
@@ -53,11 +59,33 @@ function buildResiliencePayload(): TInsightsResponse {
     topAgents: [],
     heatmap: [],
     quality: { responses: 0, errors: 0, positive: 0, negative: 0 },
+    comments: [],
     timeline: [
-      { date: '', conversations: 10, users: 4, messages: 20, totalTokens: 400 },
-      { date: 'not-a-date', conversations: 25, users: 8, messages: 50, totalTokens: 900 },
-      { date: '2026-02-30', conversations: 15, users: 6, messages: 30, totalTokens: 600 },
-      { date: '2026-12-04', conversations: 42, users: 12, messages: 90, totalTokens: 1800 },
+      { date: '', conversations: 10, users: 4, messages: 20, totalTokens: 400, ...replies },
+      {
+        date: 'not-a-date',
+        conversations: 25,
+        users: 8,
+        messages: 50,
+        totalTokens: 900,
+        ...replies,
+      },
+      {
+        date: '2026-02-30',
+        conversations: 15,
+        users: 6,
+        messages: 30,
+        totalTokens: 600,
+        ...replies,
+      },
+      {
+        date: '2026-12-04',
+        conversations: 42,
+        users: 12,
+        messages: 90,
+        totalTokens: 1800,
+        ...replies,
+      },
     ],
     topUsers: [
       {

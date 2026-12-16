@@ -1,7 +1,7 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { useLocalize } from '@librechat/client';
 import {
-  getTagByKey,
+  resolveFeedbackTag,
   isAgentsEndpoint,
   isConfiguredSender,
   toMinimalFeedback,
@@ -15,6 +15,7 @@ import type {
 } from 'librechat-data-provider';
 import type { TMessageChatContext, TMessageProps } from '../../react/messages/types';
 import type { MessageCopy } from '../../react/messages/host';
+import type { FeedbackHandler } from './Feedback';
 import type { TAskFunction } from '../../core';
 import { useMessagesHost } from '../../react/messages/host';
 import { useMessagePartsHost } from '../../react/host';
@@ -48,7 +49,7 @@ export type MessageActions = {
   hasConfiguredSender: boolean;
   /** Withholding the handler removes the controls: `HoverButtons` renders feedback
    *  only when it has somewhere to send it. */
-  handleFeedback: ((input: { feedback: TFeedback | undefined }) => void) | undefined;
+  handleFeedback: FeedbackHandler | undefined;
   handleContinue: TMessageChatContext['handleContinue'];
   copyToClipboard: MessageCopy['copyToClipboard'];
   regenerateMessage: () => void;
@@ -81,7 +82,7 @@ export default function useMessageActions(props: TMessageActions): MessageAction
 
   const [feedback, setFeedback] = useState<TFeedback | undefined>(() => {
     if (message?.feedback) {
-      const tag = getTagByKey(message.feedback?.tag?.key);
+      const tag = resolveFeedbackTag(message.feedback?.tag);
       return {
         rating: message.feedback.rating,
         tag,
@@ -90,6 +91,8 @@ export default function useMessageActions(props: TMessageActions): MessageAction
     }
     return undefined;
   });
+
+  const confirmed = useRef(feedback);
 
   const enterEdit = useCallback(
     (cancel?: boolean) => setCurrentEditId && setCurrentEditId(cancel === true ? -1 : messageId),
@@ -131,27 +134,24 @@ export default function useMessageActions(props: TMessageActions): MessageAction
     message?.messageId || '',
   );
 
-  const handleFeedback = useCallback(
-    ({ feedback: newFeedback }: { feedback: TFeedback | undefined }) => {
+  const handleFeedback = useCallback<FeedbackHandler>(
+    ({ feedback: newFeedback }, events) => {
       const payload: TUpdateFeedbackRequest = {
         feedback: newFeedback ? toMinimalFeedback(newFeedback) : undefined,
       };
 
       writeFeedback(payload, {
         onSuccess: (data) => {
-          if (!data.feedback) {
-            setFeedback(undefined);
-          } else {
-            const tag = getTagByKey(data.feedback?.tag ?? undefined);
-            setFeedback({
-              rating: data.feedback.rating,
-              tag,
-              text: data.feedback.text,
-            });
-          }
+          confirmed.current = data.feedback && {
+            rating: data.feedback.rating,
+            tag: resolveFeedbackTag(data.feedback.tag),
+            text: data.feedback.text,
+          };
+          setFeedback(confirmed.current);
         },
         onError: (error) => {
           console.error('Failed to update feedback:', error);
+          events?.onFailed(confirmed.current);
         },
       });
     },

@@ -6,7 +6,7 @@ const {
   createInsightsHandler,
   isEnabled,
 } = require('@librechat/api');
-const { requireJwtAuth, configMiddleware } = require('~/server/middleware');
+const { requireJwtAuth, strictConfigMiddleware } = require('~/server/middleware');
 const db = require('~/models');
 
 const router = express.Router();
@@ -18,7 +18,7 @@ const resolveAccess = createInsightsAccessResolver({
   findAccessibleResources: db.findAccessibleResources,
 });
 
-router.use(requireJwtAuth, configMiddleware);
+router.use(requireJwtAuth, strictConfigMiddleware);
 router.get('/access', createInsightsAccessHandler({ resolveAccess }));
 router.get('/', createInsightsHandler({ resolveAccess, getInsights: db.getInsights }));
 router.get(

@@ -8,6 +8,7 @@ import {
   GENERATION_PLACEHOLDER_TTL_MS,
 } from './generationFence';
 import { createFixedScheduleHold, FixedScheduleConflict } from './fixedSchedule';
+import { tenantStorage } from '~/config/tenantContext';
 import { createMethods } from './index';
 import { createModels } from '~/models';
 
@@ -211,17 +212,21 @@ describe('a fenced chat turn', () => {
 
     let started = false;
     const calls = await countCalls(() =>
-      withGenerationWrites(async () => {
-        started = await fence.advance(lane, 2);
-        bindGenerationWrites(lane, 2);
-        await turn(conversationId, randomUUID(), randomUUID());
-      }),
+      tenantStorage.run({ userId: user }, () =>
+        withGenerationWrites(async () => {
+          started = await fence.advance(lane, 2);
+          bindGenerationWrites(lane, 2);
+          await turn(conversationId, randomUUID(), randomUUID());
+        }),
+      ),
     );
     expect(started).toBe(true);
     /* Lane: advance CAS and ready CAS, then one enrollment per new message. The
      * conversation stays bound across turns, and repeated saves reuse reservations. */
     expect(calls.generationWriteFences).toBe(4);
-    const unfenced = await countCalls(() => turn(conversationId, randomUUID(), randomUUID()));
+    const unfenced = await countCalls(() =>
+      tenantStorage.run({ userId: user }, () => turn(conversationId, randomUUID(), randomUUID())),
+    );
     expect(unfenced.generationWriteFences).toBeUndefined();
     /* Rows: the revocation batch, the carried conversation stamp, and one identity lookup
      * plus one placeholder stamp per new message. The bound turn checks its fixed-schedule
@@ -229,8 +234,8 @@ describe('a fenced chat turn', () => {
      * reused, this turn took 50 calls against 17 unfenced. */
     const total = (counts: Record<string, number>) =>
       Object.values(counts).reduce((sum, count) => sum + count, 0);
-    expect(total(unfenced)).toBe(17);
-    expect(total(calls)).toBe(22);
+    expect(total(unfenced)).toBe(18);
+    expect(total(calls)).toBe(23);
     const stored = await conversations().findOne({ conversationId });
     expect(stored?.messages).toHaveLength(6);
     expect(stored?.expiredAt ?? null).toBeNull();

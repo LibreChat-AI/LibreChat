@@ -10,9 +10,11 @@ import type {
 import type { Model } from 'mongoose';
 import type { AppConfig, IConversation, IMessage } from '~/types';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
+import { settleRecords, withInsightsAttribution } from './insightsAttribution';
 import { playgroundHistory, PlaygroundHistoryBusy } from './playgroundHistory';
 import { activeExpirationFilter } from '~/utils/retention';
 import { FixedScheduleConflict } from './fixedSchedule';
+import { tenantStorage } from '~/config/tenantContext';
 
 /** Makes the chat temporary by the proposed deadline and resolves the one that took effect. */
 export type ForcedRetention = (proposed: Date) => Promise<Date | undefined>;
@@ -38,13 +40,16 @@ export async function writePlayground(
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   const Message = mongoose.models.Message as Model<IMessage>;
   const target = change.parentMessageId;
-  const [conversation, existing] = await Promise.all([
+  const inserted =
+    change.action === 'insert' ? [{ ...scope, tenantId: tenantStorage.getStore()?.tenantId }] : [];
+  const [conversation, existing, [attributed]] = await Promise.all([
     Conversation.findOne({ ...scope, ...activeExpirationFilter<IConversation>() })
       .select('expiredAt isTemporary endpoint +retentionDeadline')
       .lean(),
     Message.findOne({ ...scope, messageId: target, ...activeExpirationFilter<IMessage>() })
       .select('expiredAt endpoint')
       .lean(),
+    withInsightsAttribution(mongoose, inserted),
   ]);
   if (!conversation || !existing) return null;
   const deadlines = [conversation.expiredAt, existing.expiredAt].filter(
@@ -69,7 +74,8 @@ export async function writePlayground(
     if (config?.retentionMode === RetentionMode.ALL) {
       deadlines.push(createChatExpirationDate(config, conversation.isTemporary === true));
     }
-    return await playgroundHistory(Conversation, Message, guardFixedSchedule).write(
+    const record = forced && attributed ? { ...attributed, insightsAgentId: '' } : attributed;
+    const result = await playgroundHistory(Conversation, Message, guardFixedSchedule).write(
       scope,
       {
         action: change.action,
@@ -84,6 +90,7 @@ export async function writePlayground(
         endpoint: conversation.endpoint ?? existing.endpoint ?? undefined,
         ...(change.role === 'assistant' && author),
         isTemporary: forced ? true : conversation.isTemporary,
+        ...(record?.insightsAgentId != null && { insightsAgentId: record.insightsAgentId }),
         expiredAt: deadlines.length
           ? new Date(Math.min(...deadlines.map((date) => date.getTime())))
           : null,
@@ -98,6 +105,8 @@ export async function writePlayground(
             throw new PlaygroundHistoryBusy();
         }),
     );
+    if (record && 'messageId' in result) await settleRecords(mongoose, [record]);
+    return result;
   } catch (error) {
     if (error instanceof Refusal) return error.code ? { code: error.code } : null;
     if (error instanceof PlaygroundHistoryBusy || error instanceof FixedScheduleConflict)
