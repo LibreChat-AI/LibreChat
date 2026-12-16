@@ -399,7 +399,7 @@ export function getOpenAIConfig(
 
   rememberOpenAITransport(configOptions, {
     baseURL: configOptions.baseURL,
-    proxy,
+    proxy: guardedAzureProxy ?? proxy,
     shouldProtectUserBaseURL,
     directEndpoint,
     allowedAddresses: options.allowedAddresses,
