@@ -119,7 +119,9 @@ export const createArtifact = (
       return formatFailure(refusal);
     }
     const { fileSize } = limitsOf(caller);
-    const draft = await checker.run({ files, edits: [], sources: new Map(), fileSize }, signal);
+    const startMs = settingsOf(caller).tools.checkStartMs;
+    const job = { files, edits: [], sources: new Map(), fileSize };
+    const draft = await checker.run(job, { startMs, signal });
     if (!draft.ok) {
       return formatFailure(draft.error);
     }
@@ -225,7 +227,9 @@ export const updateArtifact = (
       }
     }
     const { fileSize } = limitsOf(caller);
-    const draft = await checker.run({ files, edits, sources, binary, fileSize }, signal);
+    const startMs = settingsOf(caller).tools.checkStartMs;
+    const job = { files, edits, sources, binary, fileSize };
+    const draft = await checker.run(job, { startMs, signal });
     if (!draft.ok) {
       return formatFailure(draft.error, live);
     }

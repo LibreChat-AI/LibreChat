@@ -223,6 +223,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'exhibits.sweep': 'startup',
   'exhibits.origin': 'startup',
   'exhibits.uploadConcurrency': 'operator',
+  'exhibits.tools.checkStartMs': 'operator',
   passwordHashing: 'startup',
   includedTools: 'operator',
   filteredTools: 'operator',
@@ -6230,16 +6231,22 @@ export const exhibitsConfigSchema = z
       })
       .strict()
       .optional(),
-    /** What one call of an agent's artifact tools may carry, in KB. Files on disk are not affected. */
+    /** Limits of one call of an agent's artifact tools. Files on disk are not affected. */
     tools: z
       .object({
-        /** Text a model may write in one call. It is generated token by token, and held in memory. */
+        /** Text in KB a model may write in one call. It is generated token by token, and held in memory. */
         inlineLimit: z.number().int().min(1).max(2_048).default(128),
-        /** Text of one file that a read returns at a time. */
+        /** Text in KB of one file that a read returns at a time. */
         readLimit: z.number().int().min(1).max(1_024).default(64),
+        /**
+         * Milliseconds the process that checks a change may take to start. After that the call is
+         * answered as busy. A server short of memory or processor time may need more. Everyone on
+         * a server shares its few checks, so only librechat.yaml sets this.
+         */
+        checkStartMs: z.number().int().min(1_000).max(300_000).default(15_000),
       })
       .strict()
-      .default({ inlineLimit: 128, readLimit: 64 }),
+      .default({ inlineLimit: 128, readLimit: 64, checkStartMs: 15_000 }),
     /** Background removal of content that deleted artifacts and pruned versions left behind. */
     sweep: z
       .object({
