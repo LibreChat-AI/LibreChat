@@ -181,7 +181,7 @@ describe('the panel', () => {
 
   describe('reads the messages of a chat it opens', () => {
     const written = { ...reply, updatedAt: new Date(5000).toISOString() };
-    const ended = (fields: object = {}) => ({
+    const ended = {
       active: false,
       status: 'complete',
       terminalOutcome: {
@@ -189,26 +189,13 @@ describe('the panel', () => {
         status: 'complete',
         userMessageId: 'prompt',
         responseMessageId: 'reply',
-        ...fields,
       },
-    });
+    };
     it.each<[string, TMessage[], object, number]>([
       ['once when nothing ran lately', [prompt, reply], { active: false }, 1],
-      ['once when they hold the reply that ended last', [prompt, written], ended(), 1],
-      ['again when that reply ended after they were read', [prompt], ended(), 2],
-      [
-        'again when it was still being written then',
-        [prompt, { ...written, unfinished: true }],
-        ended(),
-        2,
-      ],
-      [
-        'again when it has been written anew since',
-        [prompt, written],
-        ended({ createdAt: 9000 }),
-        2,
-      ],
-      ['again when it does not say when it was written', [prompt, reply], ended(), 2],
+      ['again when a reply ended after they were read', [prompt], ended, 2],
+      /* The server can write a reply once more before its run is over. */
+      ['again when they hold the reply that ended last', [prompt, written], ended, 2],
       [
         'again when the last run ended without a word of its reply',
         [prompt, reply],

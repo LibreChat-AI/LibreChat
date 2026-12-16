@@ -306,24 +306,11 @@ function createFlag(): Flag {
 }
 
 /**
- * Whether saved messages hold all the server has, going by a status it gave after they were read. A
- * reply that ended in between is missing, or was read while it was still being written. With no word
- * of a last reply none ended lately.
+ * Whether messages read before a status hold all the server has: it runs nothing, and no reply ended
+ * lately. One that did can have been read before its last write, and nothing in it tells.
  */
-function isCurrent(
-  messages: readonly TMessage[],
-  { status, terminalOutcome: outcome }: ChatStreamStatus,
-): boolean {
-  if (!outcome) {
-    return status === undefined;
-  }
-  const reply = messages.find(({ messageId }) => messageId === outcome.responseMessageId);
-  return (
-    reply != null &&
-    reply.unfinished !== true &&
-    Date.parse(reply.updatedAt ?? '') >= outcome.createdAt
-  );
-}
+const isQuiet = ({ status, terminalOutcome }: ChatStreamStatus): boolean =>
+  status === undefined && !terminalOutcome;
 
 function Recovery({
   backend,
@@ -564,7 +551,7 @@ function Recovery({
           if (refreshedWithoutStream) {
             reply.leave(true);
             reply.clear();
-            if (!first || !idle || !isCurrent(seed, idle)) await reconcile();
+            if (!first || !idle || !isQuiet(idle)) await reconcile();
           }
           return stream;
         },
