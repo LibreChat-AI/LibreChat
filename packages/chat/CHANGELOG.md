@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.14
 
 - `ChatPanel` and `ChatPanelComposer` take `placeholder`, a hint shown while the message field is empty. Without it the field stays blank, as before.
 
