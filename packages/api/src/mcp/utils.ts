@@ -198,6 +198,7 @@ export function normalizeAgentToolKeys(params: {
 }
 
 const RUNTIME_CONTEXT_PLACEHOLDER_PATTERN = /\{\{LIBRECHAT_(?:USER|OPENID|GRAPH)_[^}]+\}\}/;
+const SESSION_TOKEN_PLACEHOLDER_PATTERN = /\{\{LIBRECHAT_(?:OPENID|GRAPH)_[^}]+\}\}/;
 const BODY_PLACEHOLDER_FIELDS = Object.fromEntries(
   ALLOWED_BODY_FIELDS.map((field) => [field.toUpperCase(), field]),
 ) as Record<string, keyof RequestBody>;
@@ -403,6 +404,23 @@ export function hasRuntimeContextPlaceholders(config: UserScopedConnectionConfig
   }
 
   return placeholderBearingFields(config).some(hasRuntimeContextPlaceholder);
+}
+
+/**
+ * Whether the values a user saved are the only credentials LibreChat knows a connection to carry.
+ * A server that may sign the user in, or that also takes the operator's key or a token of the
+ * user's own session, can refuse for that instead.
+ */
+export function connectsWithSavedValues(config: ParsedServerConfig): boolean {
+  if (config.requiresOAuth !== false || config.obo != null || config.apiKey?.source === 'admin') {
+    return false;
+  }
+  const carriesSession =
+    canResolveRuntimePlaceholders(config) &&
+    placeholderBearingFields(config).some((value) =>
+      hasPlaceholder(value, SESSION_TOKEN_PLACEHOLDER_PATTERN),
+    );
+  return !carriesSession && hasCustomUserVars(config);
 }
 
 export function hasRuntimeUrlPlaceholders(config: UserScopedConnectionConfig): boolean {

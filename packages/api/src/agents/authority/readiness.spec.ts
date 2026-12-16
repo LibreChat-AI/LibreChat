@@ -14,6 +14,7 @@ import { OboTokenResolutionError } from '~/mcp/oauth/obo';
 describe('mcpFailure', () => {
   it.each([
     ['oauth_required', 'mcp_reauth_required'],
+    ['credentials_rejected', 'mcp_reauth_required'],
     ['missing_custom_user_vars', 'mcp_configuration_missing'],
     ['not_configured', 'mcp_configuration_missing'],
     ['not_permitted', 'mcp_permission_denied'],
