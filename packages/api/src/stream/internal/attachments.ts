@@ -68,11 +68,20 @@ function attachmentKey({ data }: AttachmentEvent): string | undefined {
 export class AttachmentReplay {
   private entries: Entry[] = [];
   private emissions = new Set<string>();
+  /**
+   * What the log holds without a stamp, each state on its own. An older build stamps only the
+   * live copy of an attachment, so the two can be told to be one event only by their data.
+   */
+  private unstamped: AttachmentEvent['data'][] = [];
 
-  constructor(events: readonly StreamEvent[] = []) {
-    for (const event of events) {
-      if (isAttachmentEvent(event)) {
-        this.add(event);
+  constructor(logged: readonly StreamEvent[] = []) {
+    for (const event of logged) {
+      if (!isAttachmentEvent(event)) {
+        continue;
+      }
+      this.add(event);
+      if (readChunkEmission(event) == null) {
+        this.unstamped.push(event.data);
       }
     }
   }
@@ -93,13 +102,21 @@ export class AttachmentReplay {
   /** Whether a live event is one of these, or an earlier state of one. */
   covers(event: object): boolean {
     const emission = readChunkEmission(event);
-    return emission != null && this.emissions.has(emissionKey(emission));
+    if (emission != null && this.emissions.has(emissionKey(emission))) {
+      return true;
+    }
+    return (
+      this.unstamped.length > 0 &&
+      isAttachmentEvent(event) &&
+      this.unstamped.some((data) => isDeepStrictEqual(data, event.data))
+    );
   }
 
   copy(): AttachmentReplay {
     const copy = new AttachmentReplay();
     copy.entries = [...this.entries];
     copy.emissions = new Set(this.emissions);
+    copy.unstamped = [...this.unstamped];
     return copy;
   }
 
@@ -110,6 +127,7 @@ export class AttachmentReplay {
     const log = new AttachmentReplay(logged);
     this.entries = log.entries;
     this.emissions = log.emissions;
+    this.unstamped = log.unstamped;
     for (const entry of local) {
       if (entry.emission == null || !this.emissions.has(entry.emission)) {
         this.put(entry);
