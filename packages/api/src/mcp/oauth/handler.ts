@@ -2327,6 +2327,10 @@ export class MCPOAuthHandler {
       serverUrl: string;
       clientId: string;
       clientSecret: string;
+      clientSource: OAuthClientSource | undefined;
+      tokenEndpoint?: string;
+      configuredTokenEndpoint?: string;
+      configuredRevocationEndpoint?: string;
       revocationEndpoint?: string;
       revocationEndpointAuthMethodsSupported?: string[];
     },
@@ -2338,6 +2342,23 @@ export class MCPOAuthHandler {
       metadata.revocationEndpoint != null
         ? new URL(metadata.revocationEndpoint)
         : new URL('/revoke', metadata.serverUrl);
+    if (metadata.clientSource !== 'dynamic') {
+      const { clientSource, tokenEndpoint, configuredTokenEndpoint, configuredRevocationEndpoint } =
+        metadata;
+      // An outbound address check does not authorize a provider to receive configured credentials.
+      const trusted =
+        clientSource === 'configured' &&
+        metadata.revocationEndpoint != null &&
+        (configuredRevocationEndpoint != null
+          ? this.oauthUrlsMatch(revokeUrl.href, configuredRevocationEndpoint)
+          : tokenEndpoint != null &&
+            configuredTokenEndpoint != null &&
+            this.oauthUrlsMatch(tokenEndpoint, configuredTokenEndpoint) &&
+            new URL(tokenEndpoint).origin === revokeUrl.origin);
+      if (!trusted) {
+        throw new Error('MCP OAuth revocation endpoint is not trusted for the configured client');
+      }
+    }
     await this.validateOAuthUrl(
       revokeUrl.href,
       'revocation_endpoint',
