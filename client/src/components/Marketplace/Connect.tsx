@@ -14,18 +14,9 @@ import Retry from './Retry';
  * The Connect step for an installed MCP server that needs the user's own credentials: the same
  * sign-in and key controls the MCP settings use. The server is found only by the name the install
  * reports, never by title, so a same-titled server of the user's own is not shown instead.
- * OAuth is required when the listing declares it or the resolved server config says so (a server
- * can need it only after inspection).
+ * The live server can still be on an older version after an activation failure.
  */
-export default function Connect({
-  serverName,
-  oauth,
-  credentials,
-}: {
-  serverName?: string;
-  oauth: boolean;
-  credentials: boolean;
-}) {
+export default function Connect({ serverName }: { serverName?: string }) {
   const localize = useLocalize();
   const manager = useMCPServerManager({});
   const { isError, isFetching, refetch } = useMCPServersQuery();
@@ -59,25 +50,25 @@ export default function Connect({
       <p className="text-text-secondary text-sm">{localize('com_marketplace_connect_wait')}</p>
     );
   }
+  const controls = manager.getServerStatusIconProps(server.serverName);
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-1.5">
         <div className="min-w-0 flex-1">
           <ServerInitializationSection
             serverName={server.serverName}
-            requiresOAuth={oauth || server.config.requiresOAuth === true}
-            hasCustomUserVars={credentials}
+            requiresOAuth={
+              server.config.oauth != null ||
+              server.config.requiresOAuth === true ||
+              controls?.serverStatus?.requiresOAuth === true
+            }
+            hasCustomUserVars={controls?.hasCustomUserVars}
           />
         </div>
         <InfoHoverCard icon="info" text={localize('com_marketplace_connect_hint')} />
       </div>
-      {credentials && (
-        <Button
-          variant="outline"
-          onClick={(event) =>
-            manager.getServerStatusIconProps(server.serverName)?.onConfigClick(event)
-          }
-        >
+      {controls?.hasCustomUserVars && (
+        <Button variant="outline" onClick={controls.onConfigClick}>
           <KeyRound className="size-4" aria-hidden="true" />
           {localize('com_nav_mcp_configure_server', { 0: server.serverName })}
         </Button>

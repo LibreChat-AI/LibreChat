@@ -2333,9 +2333,18 @@ export function createAgentMethods(
           await evictAuthUserDocsForUsers(deps.getCache, [agent.author]);
         }
       }
+      /** Keep the agent and its permissions discoverable for retry until cleanup succeeds. */
+      try {
+        /** A listing keeps its versions when its source goes, but can no longer cut new ones. */
+        await createListingMethods(mongoose).detachListingSource({
+          type: ResourceType.AGENT,
+          id: agent._id,
+        });
+        await untrackInstalls(mongoose, ResourceType.AGENT, [agent._id]);
+      } catch {
+        throw new Error('Failed to remove marketplace references');
+      }
       await Agent.deleteOne({ _id: agent._id });
-    }
-    if (agent) {
       const deletedAgent = agent as unknown as { id: string; tenantId?: string };
       await Promise.all([
         removeAllPermissions({
@@ -2347,16 +2356,6 @@ export function createAgentMethods(
           resourceId: agent._id,
         }),
       ]);
-      try {
-        /** A listing keeps its versions when its source goes, but can no longer cut new ones. */
-        await createListingMethods(mongoose).detachListingSource({
-          type: ResourceType.AGENT,
-          id: agent._id,
-        });
-        await untrackInstalls(mongoose, ResourceType.AGENT, [agent._id]);
-      } catch (error) {
-        logger.error('[deleteAgent] Error untracking marketplace installs', error);
-      }
       try {
         await removeAgentIdsFromEdges(Agent, [deletedAgent.id], deletedAgent.tenantId ?? null);
       } catch (error) {
@@ -2469,9 +2468,9 @@ export function createAgentMethods(
           await evictAuthUserDocsForUsers(deps.getCache, [userId]);
         }
       }
+      await createListingMethods(mongoose).detachListingSources(ResourceType.AGENT, aclResourceIds);
+      await untrackInstalls(mongoose, ResourceType.AGENT, aclResourceIds);
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
-      await createListingMethods(mongoose).detachListingSources(ResourceType.AGENT, agentObjectIds);
-      await untrackInstalls(mongoose, ResourceType.AGENT, agentObjectIds);
       /** ACL entries are the retry discovery key for sole-owned agents, so they go last. */
       await AclEntry.deleteMany({
         resourceType: { $in: [ResourceType.AGENT, ResourceType.REMOTE_AGENT] },

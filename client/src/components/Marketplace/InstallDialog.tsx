@@ -113,7 +113,6 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
   const busy = install.isLoading || update.isLoading || uninstall.isLoading;
   const version = detail.version;
   const versionId = version?.id;
-  const payload = (version?.payload ?? {}) as { title?: string; apiKey?: unknown; oauth?: unknown };
   /* A takedown can move the install here while the dialog polls; it is neither success nor usable. */
   const unavailable = result?.state === 'disabled' || result?.state === 'orphaned';
   /** A settled row whose copy is gone (deleted meanwhile) is not a success. */
@@ -296,11 +295,7 @@ export default function InstallDialog({ listing, detail, intent, open, onOpenCha
       <Alert variant="success">{localize(doneKey)}</Alert>
       {kept && <Alert variant="warning">{localize('com_marketplace_uninstall_kept')}</Alert>}
       {result?.state === 'needs_auth' && listing.kind === 'mcpServer' && (
-        <Connect
-          serverName={result.serverName ?? polled?.serverName}
-          oauth={payload.oauth != null}
-          credentials={payload.apiKey != null}
-        />
+        <Connect serverName={result.serverName ?? polled?.serverName} />
       )}
       {result?.state === 'needs_auth' && listing.kind !== 'mcpServer' && (
         <Alert variant="warning">{localize('com_marketplace_needs_auth')}</Alert>

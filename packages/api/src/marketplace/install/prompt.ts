@@ -98,6 +98,7 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
 
   return {
     kind: 'prompt',
+    resumable: true,
     resourceType: ResourceType.PROMPTGROUP,
     async exists({ targetId }) {
       return (await deps.getExistingPromptGroupIds([targetId], true)).length > 0;
@@ -153,6 +154,8 @@ export function createPromptInstaller(deps: PromptInstallDeps): MarketplaceInsta
       if (!group) {
         return { ok: false, code: ListingErrorCodes.NOT_FOUND };
       }
+      assertHeld(context);
+      await context.begin?.();
       await reconcile(group, context);
       return { ok: true };
     },

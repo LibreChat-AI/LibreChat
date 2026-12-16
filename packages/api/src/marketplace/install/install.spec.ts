@@ -1332,6 +1332,30 @@ describe('marketplace install', () => {
     expect(after.body).toMatchObject({ version: 2, updateAvailable: false });
   });
 
+  it('resumes a prompt update interrupted between promotion and the group rename', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-rename' });
+    await nextVersion(id, { ...promptPayload, name: 'Renamed', prompt: 'New text' });
+    const registry = createInstallerRegistry([
+      createPromptInstaller({
+        ...methods,
+        grantPermission,
+        updatePromptGroup: async () => {
+          throw new Error('interrupted');
+        },
+      }),
+    ]);
+    const url = `/api/marketplace/listings/${id}/install`;
+    await request(app(registry)).post(`${url}/update`).expect(500);
+    const status = await request(app()).get(url);
+    expect(status.body).toMatchObject({ version: 1, updateIncomplete: true });
+
+    await request(app()).post(`${url}/update`).expect(200);
+    const group = await mongoose.models.PromptGroup.findById(installed.body.targetId);
+    expect(group?.name).toBe('Renamed');
+    expect(await count('Prompt')).toBe(2);
+  });
+
   it('does not record a new version when the listing is taken down while it is applied', async () => {
     const id = await seedListing('prompt', 'summarize', promptPayload);
     const installed = await post(`/listings/${id}/install`, { idempotencyKey: 'k-u' });
@@ -3288,8 +3312,19 @@ describe('marketplace agent install', () => {
       skills: string[];
     }>();
 
-    /** The ordinary agent delete route calls the same method. */
-    await tenantStorage.run({ tenantId: TENANT }, () => methods.deleteAgent({ id: bound!.id }));
+    const remove = () =>
+      tenantStorage.run({ tenantId: TENANT }, () => methods.deleteAgent({ id: bound!.id }));
+    const cleanup = jest
+      .spyOn(mongoose.models.Install, 'deleteMany')
+      .mockRejectedValueOnce(new Error('offline'));
+    try {
+      await expect(remove()).rejects.toThrow();
+    } finally {
+      cleanup.mockRestore();
+    }
+    expect(await mongoose.models.Agent.exists({ _id: installed.body.targetId })).not.toBeNull();
+    await remove();
+    expect(await mongoose.models.Install.exists({ listingId: id })).toBeNull();
 
     const user = await mongoose.models.User.findById(VIEWER).lean<{
       skillStates?: Record<string, boolean>;

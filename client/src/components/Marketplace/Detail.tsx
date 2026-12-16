@@ -130,7 +130,6 @@ function Body({ detail }: { detail: TListingDetail }) {
   const offered = listing.state === 'published';
   const stateKey = STATES[listing.state];
   const { icon: Icon, one } = KINDS[listing.kind];
-  const payload = (version?.payload ?? {}) as { title?: string; apiKey?: unknown; oauth?: unknown };
   const connecting =
     installed && listing.kind === 'mcpServer' && status.data?.state === 'needs_auth';
   const author = listing.author?.name;
@@ -255,11 +254,7 @@ function Body({ detail }: { detail: TListingDetail }) {
       )}
       {connecting && (
         <Section id="marketplace-connect" title={localize('com_marketplace_needs_auth')}>
-          <Connect
-            serverName={status.data?.serverName}
-            oauth={payload.oauth != null}
-            credentials={payload.apiKey != null}
-          />
+          <Connect serverName={status.data?.serverName} />
         </Section>
       )}
       <Section id="marketplace-overview" title={localize('com_marketplace_overview')}>
