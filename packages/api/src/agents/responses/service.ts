@@ -5,11 +5,7 @@
  * Handles input conversion, message formatting, and request validation.
  */
 import { createHash } from 'node:crypto';
-import {
-  ContentTypes,
-  isCodeEnvironmentMode,
-  isCodeWorkspaceSelections,
-} from 'librechat-data-provider';
+import { ContentTypes } from 'librechat-data-provider';
 import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { ProcessedToolCall } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
@@ -55,6 +51,7 @@ import {
 } from './handlers';
 import { declaredClientToolNames, validateClientTools } from './clientTools';
 import { extractFileContent } from '~/protection/adapters/submissions';
+import { describeInvalidCodeDecision } from '~/code/decision';
 import { createMcpServerNameResolver } from '../mcpIdentity';
 import { withRefusedMCP } from '../authority/readiness';
 import { aggregateCollectedUsage } from '../usage';
@@ -129,21 +126,8 @@ export function validateResponseRequest(
   }
 
   const request = body as Record<string, unknown>;
-  if (
-    request.code_environment_mode !== undefined &&
-    !isCodeEnvironmentMode(request.code_environment_mode)
-  ) {
-    return { valid: false, error: 'code_environment_mode is invalid' };
-  }
-  if (
-    request.code_workspaces !== undefined &&
-    !isCodeWorkspaceSelections(request.code_workspaces)
-  ) {
-    return {
-      valid: false,
-      error: 'code_workspaces must contain unique environment/workspace selections',
-    };
-  }
+  const decisionError = describeInvalidCodeDecision(request);
+  if (decisionError) return { valid: false, error: decisionError };
 
   // Required: model
   if (!request.model || typeof request.model !== 'string') {

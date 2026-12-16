@@ -2139,6 +2139,48 @@ describe('OpenAIChatCompletionController', () => {
           expect(require('~/models').getConvo).toHaveBeenCalledWith('user-123', 'convo-abc');
       },
     );
+
+    it.each([
+      [
+        'is malformed',
+        { code_workspaces: [{ environmentId: 'machine' }] },
+        'code_workspaces must contain unique environment/workspace selections',
+        400,
+      ],
+      [
+        "conflicts with the conversation's saved one",
+        { code_workspaces: [{ environmentId: 'machine', workspaceId: 'other' }] },
+        undefined,
+        409,
+      ],
+    ])('refuses a workspace choice that %s', async (_case, choice, message, status) => {
+      const api = require('@librechat/api');
+      const { getConvo } = require('~/models');
+      req.body = {
+        model: 'agent-123',
+        messages: [{ role: 'user', content: 'Hello' }],
+        conversation_id: 'convo-abc',
+        ...choice,
+      };
+      const actual = jest.requireActual('@librechat/api');
+      api.validateRequest.mockImplementationOnce(actual.validateRequest);
+      api.isChatCompletionValidationFailure.mockImplementationOnce(
+        actual.isChatCompletionValidationFailure,
+      );
+      if (!message)
+        getConvo.mockResolvedValueOnce({
+          conversationId: 'convo-abc',
+          codeWorkspaces: [{ environmentId: 'machine', workspaceId: 'project' }],
+        });
+
+      await OpenAIChatCompletionController(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(status);
+      if (message) expect(api.createErrorResponse.mock.calls.at(-1)[0]).toBe(message);
+      expect(getConvo).toHaveBeenCalledTimes(message ? 0 : 1);
+      expect(api.initializeAgent).not.toHaveBeenCalled();
+    });
+
     it('should skip ownership check when conversation_id is not provided', async () => {
       const { getConvo } = require('~/models');
       await OpenAIChatCompletionController(req, res);
