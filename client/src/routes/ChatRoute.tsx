@@ -44,6 +44,7 @@ import {
 import {
   useNewConvo,
   useLocalize,
+  useChatRoles,
   useAppStartup,
   useIdChangeEffect,
   useProjectsAccess,
@@ -64,7 +65,8 @@ const isValidChatProjectId = (projectId: string | null): projectId is string =>
 export default function ChatRoute() {
   const startupQuery = useGetStartupConfig();
   const startupConfig = startupQuery.data;
-  const { isAuthenticated, user, roles } = useAuthRedirect();
+  const { isAuthenticated, user } = useAuthRedirect();
+  const roles = useChatRoles();
   const queryClient = useQueryClient();
 
   const defaultTemporaryChat = useRecoilValue(temporaryStore.defaultTemporaryChat);
@@ -237,8 +239,6 @@ export default function ChatRoute() {
    *  Adjusting this may have unintended consequences on the conversation state.
    */
   useEffect(() => {
-    // Wait for roles to load so hasAgentAccess has a definitive value in useNewConvo
-    const rolesLoaded = roles?.USER != null && (!user?.role || roles?.[user.role] != null);
     const isNewConvo = conversationId === Constants.NEW_CONVO;
     const isDraftNewConvo = conversation?.conversationId === Constants.NEW_CONVO;
     const draftProjectMismatch = verifiedChatProjectId
@@ -248,7 +248,8 @@ export default function ChatRoute() {
       isNewConvo && (!conversation || (isDraftNewConvo && draftProjectMismatch));
     const shouldSetConvo =
       (startupConfig &&
-        rolesLoaded &&
+        // So hasAgentAccess has a definitive value in useNewConvo
+        roles.loaded &&
         (!hasSetConversation.current || newConvoNeedsInit || routeState.pending)) ??
       false;
     // Configuration and permissions resolve independently of discovery.
@@ -409,8 +410,7 @@ export default function ChatRoute() {
   }, [
     conversationId,
     routeState.pending,
-    roles,
-    user?.role,
+    roles.loaded,
     agentsMap,
     storedAgentQuery.data,
     storedAgentQuery.isFetched,
@@ -454,11 +454,13 @@ export default function ChatRoute() {
   const routeFailure =
     (initialConvoQuery.isError && !initialConvoQuery.isFetching) ||
     startupQuery.isError ||
-    endpointsQuery.isError;
+    endpointsQuery.isError ||
+    roles.failed;
   const retryRoute = () => {
     if (initialConvoQuery.isError) void initialConvoQuery.refetch();
     if (startupQuery.isError) void startupQuery.refetch();
     if (endpointsQuery.isError) void endpointsQuery.refetch();
+    if (roles.failed) roles.retry();
   };
 
   return (
@@ -480,6 +482,8 @@ export default function ChatRoute() {
           index={index}
           project={verifiedChatProjectId ? projectQuery.data : undefined}
           routePending={routeState.pending || conversation == null}
+          startFailed={conversation == null && roles.failed}
+          onRetryStart={roles.retry}
           historyReady={
             conversationId === Constants.NEW_CONVO ||
             conversation?.conversationId === conversationId ||
