@@ -5,8 +5,8 @@ const {
   getMissingCustomUserVars,
   loadMCPServerCatalogs: loadCatalogs,
   getMCPConnectFailureReason,
-  getMCPToolListFailureReason,
   resolveMCPReinitializeConfig,
+  resolveMCPReinitializeResult,
   requiresEphemeralUserConnection,
   getMissingRuntimeBodyPlaceholderFields,
   isMCPInitializationError,
@@ -178,7 +178,7 @@ async function reinitMCPServer({
   let tools = null;
   let oauthRequired = false;
   let connectFailureReason = MCP_REINITIALIZE_FAILURE_REASONS.INITIALIZATION_FAILED;
-  let toolListFailureReason;
+  let snapshot;
   let oauthUrl = null;
   let oauthExpiresAt;
   let ephemeralServer = false;
@@ -375,7 +375,6 @@ async function reinitMCPServer({
     if (connection && !oauthRequired) {
       publicationGeneration =
         mcpManager.getToolPublicationGeneration(connection) ?? publicationGeneration;
-      let snapshot;
       if (typeof connection.fetchOrderedToolsSnapshot === 'function') {
         snapshot = await connection.fetchOrderedToolsSnapshot(undefined, signal);
       } else if (typeof connection.fetchToolsSnapshot === 'function') {
@@ -400,7 +399,6 @@ async function reinitMCPServer({
             );
         }
       } else {
-        toolListFailureReason = getMCPToolListFailureReason(snapshot, serverConfig);
         logger.warn(
           `[MCP Reinitialize] Preserving cached tools for ${serverName} because tools/list returned an incomplete snapshot`,
         );
@@ -440,42 +438,18 @@ async function reinitMCPServer({
       hasOauthUrl: Boolean(oauthUrl),
     });
 
-    const getResponseMessage = () => {
-      if (oauthRequired && tools && tools.length > 0) {
-        return `MCP server '${serverName}' tools discovered, OAuth required for execution`;
-      }
-      if (oauthRequired) {
-        return `MCP server '${serverName}' ready for OAuth authentication`;
-      }
-      if (connection && !toolListFailureReason) {
-        return `MCP server '${serverName}' reinitialized successfully`;
-      }
-      return `Failed to reinitialize MCP server '${serverName}'`;
-    };
-
-    const success = Boolean(
-      (connection && !oauthRequired && !toolListFailureReason) ||
-        (oauthRequired && oauthUrl) ||
-        (tools && tools.length > 0),
-    );
-    let failureReason;
-    if (!success) {
-      failureReason = oauthRequired
-        ? MCP_REINITIALIZE_FAILURE_REASONS.OAUTH_REQUIRED
-        : (toolListFailureReason ?? connectFailureReason);
-    }
-    const result = {
-      availableTools,
-      success,
-      message: getResponseMessage(),
-      failureReason,
-      ...(toolListFailureReason && { toolListFailed: true }),
-      oauthRequired,
-      serverName,
-      oauthUrl,
-      oauthExpiresAt,
+    const result = resolveMCPReinitializeResult({
       tools,
-    };
+      snapshot,
+      oauthUrl,
+      serverName,
+      serverConfig,
+      oauthRequired,
+      availableTools,
+      oauthExpiresAt,
+      connectFailureReason,
+      connected: connection != null,
+    });
 
     logger.debug('[MCP Reinitialize] Response ready', {
       success: result.success,

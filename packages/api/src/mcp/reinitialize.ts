@@ -1,7 +1,7 @@
 import type { MCPReinitializeFailureReason } from 'librechat-data-provider';
+import type { MCPTool, ParsedServerConfig, LCAvailableTools } from '~/mcp/types';
 import type { MCPServersRegistry } from '~/mcp/registry/MCPServersRegistry';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
-import type { ParsedServerConfig } from '~/mcp/types';
 import { isMCPServerRefusal, readsAsMCPSignIn } from '~/mcp/errors';
 import { connectsWithSavedValues } from '~/mcp/utils';
 
@@ -98,4 +98,73 @@ export function getMCPToolListFailureReason(
   return refusedSavedValues(snapshot.failure, serverConfig)
     ? 'credentials_rejected'
     : 'initialization_failed';
+}
+
+export interface MCPReinitializeResult {
+  availableTools: LCAvailableTools | null;
+  success: boolean;
+  message: string;
+  failureReason: MCPReinitializeFailureReason | undefined;
+  /** The server accepted the connection but gave no tool list. */
+  toolListFailed?: true;
+  oauthRequired: boolean;
+  serverName: string;
+  oauthUrl: string | null;
+  oauthExpiresAt: number | undefined;
+  tools: MCPTool[] | null;
+}
+
+/** What a reinitialization that tried to connect reports, once its tools were read. */
+export function resolveMCPReinitializeResult({
+  tools,
+  snapshot,
+  oauthUrl,
+  connected,
+  serverName,
+  serverConfig,
+  oauthRequired,
+  availableTools,
+  oauthExpiresAt,
+  connectFailureReason,
+}: Pick<
+  MCPReinitializeResult,
+  'tools' | 'oauthUrl' | 'serverName' | 'oauthRequired' | 'availableTools' | 'oauthExpiresAt'
+> & {
+  connected: boolean;
+  /** The tool list read over the connection, when there was one to read it over. */
+  snapshot: Pick<MCPToolsSnapshot, 'failure'> | undefined;
+  serverConfig: ParsedServerConfig | undefined;
+  connectFailureReason: MCPReinitializeFailureReason;
+}): MCPReinitializeResult {
+  const hasTools = tools != null && tools.length > 0;
+  const listFailureReason = snapshot && getMCPToolListFailureReason(snapshot, serverConfig);
+  const ready = connected && listFailureReason == null;
+  const success = oauthRequired ? Boolean(oauthUrl) || hasTools : ready || hasTools;
+
+  let message = `Failed to reinitialize MCP server '${serverName}'`;
+  if (oauthRequired && hasTools) {
+    message = `MCP server '${serverName}' tools discovered, OAuth required for execution`;
+  } else if (oauthRequired) {
+    message = `MCP server '${serverName}' ready for OAuth authentication`;
+  } else if (ready) {
+    message = `MCP server '${serverName}' reinitialized successfully`;
+  }
+
+  let failureReason: MCPReinitializeFailureReason | undefined;
+  if (!success) {
+    failureReason = oauthRequired ? 'oauth_required' : (listFailureReason ?? connectFailureReason);
+  }
+
+  return {
+    availableTools,
+    success,
+    message,
+    failureReason,
+    ...(listFailureReason != null && { toolListFailed: true as const }),
+    oauthRequired,
+    serverName,
+    oauthUrl,
+    oauthExpiresAt,
+    tools,
+  };
 }
