@@ -152,6 +152,7 @@ import {
 import { createShareMethods, type ShareMethods } from './share';
 /* Tier 1 — Simple CRUD */
 import { createActionMethods, type ActionMethods } from './action';
+import { createHandoffMethods, type HandoffMethods } from './handoff';
 import { createLegacyMethods, type LegacyMethods } from './legacy';
 import { createBannerMethods, type BannerMethods } from './banner';
 import { createToolCallMethods, type ToolCallMethods } from './toolCall';
@@ -384,6 +385,7 @@ export type AllMethods = {
   PluginAuthMethods &
   ActionMethods &
   LegacyMethods &
+  HandoffMethods &
   BannerMethods &
   ToolCallMethods &
   CategoriesMethods &
@@ -661,6 +663,7 @@ export function createMethods(
     /* Tier 1 */
     ...actionMethods,
     ...createLegacyMethods(mongoose),
+    ...createHandoffMethods(mongoose),
     ...createBannerMethods(mongoose),
     ...createToolCallMethods(mongoose),
     ...createCategoriesMethods(mongoose),
@@ -747,6 +750,7 @@ export type {
   PluginAuthMethods,
   ActionMethods,
   LegacyMethods,
+  HandoffMethods,
   BannerMethods,
   ToolCallMethods,
   CategoriesMethods,

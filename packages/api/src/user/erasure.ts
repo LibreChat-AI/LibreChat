@@ -33,6 +33,7 @@ type ErasureMethods = Pick<
   | 'deleteToolCalls'
   | 'deleteUserAgents'
   | 'deleteLegacyAssistants'
+  | 'deleteHandoffs'
   | 'deleteAllAgentApiKeys'
   | 'deleteConversationTags'
   | 'deleteAllUserMemories'
@@ -155,6 +156,7 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteSharedLinks: DeleteUserRecords;
   deleteUserAgents: DeleteUserRecords;
   deleteLegacyAssistants: DeleteUserRecords;
+  deleteHandoffs: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
   deleteUserSkills: DeleteUserRecords;
   deleteUserArtifacts: DeleteUserRecords;
@@ -572,6 +574,7 @@ async function runErasure<File extends ErasureSnapshot>(
       : deps.deleteUserToolFavorites(userId, params.deletionAttemptId),
     deps.deleteAllUserMemories(userId),
     deps.deleteLegacyAssistants(userId),
+    deps.deleteHandoffs(userId),
   ]);
   await deps.deleteSharedLinks(userId);
   await deps.deleteUserAgents(userId);

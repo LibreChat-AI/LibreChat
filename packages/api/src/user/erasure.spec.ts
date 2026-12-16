@@ -229,6 +229,12 @@ describe('eraseUserData', () => {
     const legacy = mongoose.connection.db!.collection('assistants');
     const owned = await legacy.insertOne({ user: userId, tenantId: 'tenant-1' });
     const unrelated = await legacy.insertOne({ user: otherId, tenantId: 'tenant-1' });
+    const handoffs = mongoose.connection.db!.collection('session_handoffs');
+    await handoffs.insertMany([
+      { userId: user, tenantId: 'tenant-1' },
+      { userId: user, tenantId: null },
+      { userId: otherId.toString(), tenantId: 'tenant-1' },
+    ]);
     const { deps, plain, checkpointDeletion, order } = createDeps();
 
     const params = { userId: user, tenantId: 'tenant-1', checkpointer: { ttl: 60 } };
@@ -243,6 +249,8 @@ describe('eraseUserData', () => {
     expect(await count('Conversation', { user })).toBe(0);
     expect(await legacy.findOne({ _id: owned.insertedId })).toBeNull();
     expect(await legacy.findOne({ _id: unrelated.insertedId })).not.toBeNull();
+    expect(await handoffs.countDocuments({ userId: user })).toBe(0);
+    expect(await handoffs.countDocuments({ userId: otherId.toString() })).toBe(1);
     expect(await count('Balance', { user: userId })).toBe(0);
     expect(await count('Balance', { user: otherId })).toBe(1);
     expect(await count('AgentApiKey', { userId })).toBe(0);
