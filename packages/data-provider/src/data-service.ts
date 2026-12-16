@@ -2744,6 +2744,216 @@ export function getGraphApiToken(params: q.GraphTokenParams): Promise<q.GraphTok
   return request.get(endpoints.graphToken(params.scopes));
 }
 
+/* Gmail Integration */
+export const gmailList = (): Promise<t.TGmailIntegrationsResponse> => {
+  return request.get(endpoints.gmailIntegrations());
+};
+
+export const gmailQuery = (
+  integrationId: string,
+  payload: t.TGmailQueryRequest,
+  signal?: AbortSignal,
+): Promise<t.TGmailQueryResponse> => {
+  return request.post(
+    endpoints.gmailIntegrationQuery(integrationId),
+    payload,
+    signal ? { signal } : undefined,
+  );
+};
+
+export const gmailQuerySSE = (integrationId: string): Promise<unknown> => {
+  return request.get(endpoints.gmailIntegrationQuerySSE(integrationId));
+};
+
+export const gmailQuerySSEUrl = (integrationId: string, queryParams?: URLSearchParams): string => {
+  const base = endpoints.gmailIntegrationQuerySSE(integrationId);
+  if (queryParams && queryParams.toString()) {
+    return `${base}?${queryParams.toString()}`;
+  }
+  return base;
+};
+
+export const gmailListEmails = (
+  integrationId: string,
+  params?: t.TGmailListEmailsParams,
+): Promise<t.TGmailListEmailsResponse> => {
+  const base = endpoints.gmailIntegrationEmails(integrationId);
+  if (!params) {
+    return request.get(base);
+  }
+
+  const query = new URLSearchParams();
+  if (params.query) {
+    query.set('query', params.query);
+  }
+  if (params.maxResults !== undefined) {
+    query.set('maxResults', String(params.maxResults));
+  }
+  if (params.pageToken) {
+    query.set('pageToken', params.pageToken);
+  }
+
+  const url = query.toString() ? `${base}?${query.toString()}` : base;
+  return request.get(url);
+};
+
+export const gmailEmail = (
+  integrationId: string,
+  messageId: string,
+): Promise<t.TGmailEmailResponse> => {
+  return request.get(endpoints.gmailIntegrationEmail(integrationId, messageId));
+};
+
+export const gmailAuth = (): Promise<unknown> => {
+  return request.get(endpoints.gmailIntegrationAuth());
+};
+
+export const gmailDisconnect = (integrationId: string): Promise<{ message: string }> => {
+  return request.delete(endpoints.gmailIntegrationById(integrationId));
+};
+
+export const gmailById = (integrationId: string): Promise<unknown> => {
+  return request.get(endpoints.gmailIntegrationById(integrationId));
+};
+
+export const gmailStatus = (integrationId: string): Promise<t.TGmailStatusResponse> => {
+  return request.get(endpoints.gmailIntegrationStatus(integrationId));
+};
+
+/* Google Sheets Integration */
+export const sheetsQuery = (
+  integrationId: string,
+  payload: t.TSheetsQueryRequest,
+  signal?: AbortSignal,
+): Promise<t.TSheetsQueryResponse> => {
+  return request.post(
+    endpoints.sheetsIntegrationQuery(integrationId),
+    payload,
+    signal ? { signal } : undefined,
+  );
+};
+
+export const sheetsQuerySSE = (integrationId: string): Promise<unknown> => {
+  return request.get(endpoints.sheetsIntegrationQuerySSE(integrationId));
+};
+
+export const sheetsQuerySSEUrl = (integrationId: string, queryParams?: URLSearchParams): string => {
+  const base = endpoints.sheetsIntegrationQuerySSE(integrationId);
+  if (queryParams && queryParams.toString()) {
+    return `${base}?${queryParams.toString()}`;
+  }
+  return base;
+};
+
+export const sheetsList = (): Promise<t.TSheetsIntegrationsResponse> => {
+  return request.get(endpoints.sheetsIntegrations());
+};
+
+export const sheetsStatus = (integrationId: string): Promise<t.TSheetsStatusResponse> => {
+  return request.get(endpoints.sheetsIntegrationStatus(integrationId));
+};
+
+export const sheetsAuth = (): Promise<unknown> => {
+  return request.get(endpoints.sheetsIntegrationAuth());
+};
+
+export const sheetsDisconnect = (integrationId: string): Promise<{ message: string }> => {
+  return request.delete(endpoints.sheetsIntegrationById(integrationId));
+};
+
+export const sheetsById = (integrationId: string): Promise<unknown> => {
+  return request.get(endpoints.sheetsIntegrationById(integrationId));
+};
+
+export const sheetsSpreadsheets = (
+  integrationId: string,
+): Promise<t.TSheetsSpreadsheetsResponse> => {
+  return request.get(endpoints.sheetsIntegrationSpreadsheets(integrationId));
+};
+
+export const sheetsData = (
+  integrationId: string,
+  spreadsheetId: string,
+  range?: string,
+): Promise<unknown> => {
+  const base = endpoints.sheetsIntegrationData(integrationId, spreadsheetId);
+  const url = range ? `${base}?range=${encodeURIComponent(range)}` : base;
+  return request.get(url);
+};
+
+export const sheetsMetadata = (
+  integrationId: string,
+  spreadsheetId: string,
+): Promise<{
+  title: string;
+  locale?: string;
+  timeZone?: string;
+  sheets: Array<{
+    title: string;
+    sheetId: number;
+    index: number;
+    rowCount?: number;
+    columnCount?: number;
+  }>;
+}> => {
+  return request.get(endpoints.sheetsIntegrationMetadata(integrationId, spreadsheetId));
+};
+
+export const sheetsSelection = (
+  integrationId: string,
+  payload: { spreadsheetId: string; spreadsheetName: string; worksheetName: string },
+): Promise<unknown> => {
+  return request.put(endpoints.sheetsIntegrationSelection(integrationId), payload);
+};
+
+/* YouTube Integration */
+export const youtubeQuery = (
+  integrationId: string,
+  payload: t.TYouTubeQueryRequest,
+  signal?: AbortSignal,
+): Promise<t.TYouTubeQueryResponse> => {
+  return request.post(
+    endpoints.youtubeIntegrationQuery(integrationId),
+    payload,
+    signal ? { signal } : undefined,
+  );
+};
+
+export const youtubeQuerySSE = (integrationId: string): Promise<unknown> => {
+  return request.get(endpoints.youtubeIntegrationQuerySSE(integrationId));
+};
+
+export const youtubeQuerySSEUrl = (
+  integrationId: string,
+  queryParams?: URLSearchParams,
+): string => {
+  const base = endpoints.youtubeIntegrationQuerySSE(integrationId);
+  if (queryParams && queryParams.toString()) {
+    return `${base}?${queryParams.toString()}`;
+  }
+  return base;
+};
+
+export const youtubeList = (): Promise<t.TYouTubeIntegrationsResponse> => {
+  return request.get(endpoints.youtubeIntegrations());
+};
+
+export const youtubeStatus = (integrationId: string): Promise<t.TYouTubeStatusResponse> => {
+  return request.get(endpoints.youtubeIntegrationStatus(integrationId));
+};
+
+export const youtubeAuth = (): Promise<unknown> => {
+  return request.get(endpoints.youtubeIntegrationAuth());
+};
+
+export const youtubeDisconnect = (integrationId: string): Promise<{ message: string }> => {
+  return request.delete(endpoints.youtubeIntegrationById(integrationId));
+};
+
+export const youtubeById = (integrationId: string): Promise<unknown> => {
+  return request.get(endpoints.youtubeIntegrationById(integrationId));
+};
+
 /* Active Jobs */
 export interface ActiveJobsResponse {
   activeJobIds: string[];

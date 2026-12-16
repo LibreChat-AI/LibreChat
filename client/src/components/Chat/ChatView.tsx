@@ -27,6 +27,7 @@ import ApprovalProvider from './Messages/Content/ApprovalContext';
 import { preloadMessages, renderMessages } from './Messages/load';
 import ConversationStarters from './Input/ConversationStarters';
 import ProjectBadge from '~/components/Projects/ProjectBadge';
+import IntegrationAskProvider from './IntegrationAskProvider';
 import { OwnerTextProvider } from './Messages/PrivateText';
 import { TargetContext } from '~/Providers/TargetContext';
 import PlaygroundHost from './Playground/Host';
@@ -325,7 +326,10 @@ function ChatView(props: ChatViewProps) {
   return (
     <ChatSessionProvider index={index} conversationId={conversationId} historyReady={historyReady}>
       <PlaygroundHost conversationId={conversationId}>
-        <ChatViewPane {...props} conversationId={conversationId} />
+        {/* /gmail, /sheets and /youtube reach the integration handlers before a send */}
+        <IntegrationAskProvider>
+          <ChatViewPane {...props} conversationId={conversationId} />
+        </IntegrationAskProvider>
       </PlaygroundHost>
       {index === 0 && params.has(FIXED_RUN_PARAM) && (
         <FixedRunReview conversationId={conversationId} pending={props.routePending} />

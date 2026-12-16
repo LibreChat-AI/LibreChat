@@ -1187,6 +1187,22 @@ export const tMessageSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
   /** Output tokens for assistant messages, calibrated prompt-side estimate for user messages */
   tokenCount: z.number().optional(),
+  /** Integration a query was sent to (gmail, sheets, youtube) */
+  integrationType: z.enum(['gmail', 'sheets', 'youtube']).optional(),
+  /** Real-time processing steps for integration queries */
+  realTimeSteps: z
+    .array(
+      z.object({
+        id: z.string(),
+        label: z.string(),
+        status: z.enum(['pending', 'processing', 'complete', 'error']),
+        details: z.string().optional(),
+        timestamp: z.number().optional(),
+        /** Raw values behind the step's text (e.g. a count or a search), for localized labels */
+        params: z.record(z.string(), z.unknown()).optional(),
+      }),
+    )
+    .optional(),
   contextMeta: z
     .object({
       calibrationRatio: z
@@ -1534,6 +1550,8 @@ export const tConversationSchema = z.object({
   resendImages: z.boolean().optional(),
   /** @deprecated Prefer `modelLabel` over `chatGptLabel` */
   chatGptLabel: z.string().nullable().optional(),
+  /* Integration the conversation queries (gmail, sheets, youtube) */
+  integrationType: z.enum(['gmail', 'sheets', 'youtube']).optional(),
 });
 
 export const tPresetSchema = tConversationSchema

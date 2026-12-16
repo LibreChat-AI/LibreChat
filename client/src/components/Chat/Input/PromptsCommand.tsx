@@ -1,8 +1,10 @@
 import { useState, useEffect, useMemo, memo, useCallback } from 'react';
+import { Sheet, Mail, Video } from 'lucide-react';
 import { useToastContext } from '@librechat/client';
 import { useSetRecoilState, useRecoilValue } from 'recoil';
 import { PromptsPopover } from '@librechat/chat/components';
 import type { TPromptGroup } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import type { PromptOption } from '~/common';
 import { detectVariables, isExternalPromptGroup, getPromptResolveErrorMessage } from '~/utils';
 import { activateCatalog, useLocalize, usePromptContentResolver } from '~/hooks';
@@ -11,6 +13,51 @@ import { useRecordPromptUsage } from '~/data-provider';
 import { VariableDialog } from '~/components/Prompts';
 import { usePromptGroupsContext } from '~/Providers';
 import store from '~/store';
+
+/** Integration commands offered in the `/` popover, ahead of the user's prompts. The command
+ *  token stays outside the localized text, so it reads the same in every language. */
+const INTEGRATION_COMMANDS = [
+  {
+    id: 'sheets-integration',
+    type: 'integration',
+    value: 'sheets',
+    command: '/sheets',
+    labelKey: 'com_ui_integration_sheets_command',
+    descriptionKey: 'com_ui_integration_sheets_command_description',
+    icon: <Sheet className="h-5 w-5" />,
+  },
+  {
+    id: 'gmail-integration',
+    type: 'integration',
+    value: 'gmail',
+    command: '/gmail',
+    labelKey: 'com_ui_integration_gmail_command',
+    descriptionKey: 'com_ui_integration_gmail_command_description',
+    icon: <Mail className="h-5 w-5" />,
+  },
+  {
+    id: 'youtube-integration',
+    type: 'integration',
+    value: 'youtube',
+    command: '/youtube',
+    labelKey: 'com_ui_integration_youtube_command',
+    descriptionKey: 'com_ui_integration_youtube_command_description',
+    icon: <Video className="h-5 w-5" />,
+  },
+] satisfies Array<
+  Omit<PromptOption, 'label' | 'description'> & {
+    command: string;
+    labelKey: TranslationKeys;
+    descriptionKey: TranslationKeys;
+  }
+>;
+
+/** The text each integration command leaves in the composer, ready for the user's query. */
+const INTEGRATION_PREFIXES: Record<string, string> = {
+  'sheets-integration': '/sheets ',
+  'gmail-integration': '/gmail ',
+  'youtube-integration': '/youtube ',
+};
 
 const PopoverContainer = memo(
   ({
@@ -54,10 +101,14 @@ function PromptsCommand({
   index,
   textAreaRef,
   submitPrompt,
+  showIntegrations = false,
 }: {
   index: number;
   textAreaRef: React.MutableRefObject<HTMLTextAreaElement | null>;
   submitPrompt: (textPrompt: string) => void;
+  /** Lists the `/gmail`, `/sheets` and `/youtube` commands; only a composer whose chat runs
+   *  them offers them. */
+  showIntegrations?: boolean;
 }) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
@@ -84,8 +135,39 @@ function PromptsCommand({
   const prompts = useMemo(() => data?.promptGroups, [data]);
   const promptsMap = useMemo(() => data?.promptsMap, [data]);
 
+  /** The integration commands sit ahead of the user's prompts, where the composer offers them. */
+  const integrationCommands = useMemo(
+    () =>
+      INTEGRATION_COMMANDS.map(
+        ({ command, labelKey, descriptionKey, ...option }): PromptOption => ({
+          ...option,
+          label: `${command} - ${localize(labelKey)}`,
+          description: localize(descriptionKey),
+        }),
+      ),
+    [localize],
+  );
+  const promptOptions = useMemo(
+    () => (showIntegrations ? [...integrationCommands, ...(prompts ?? [])] : (prompts ?? [])),
+    [prompts, showIntegrations, integrationCommands],
+  );
+
   const handleSelect = useCallback(
     async (mention: PromptOption, e?: React.KeyboardEvent<HTMLInputElement>) => {
+      /** An integration command inserts its prefix and lets the user type the query. */
+      const integrationPrefix = INTEGRATION_PREFIXES[mention.id];
+      if (integrationPrefix != null) {
+        if (e && e.key === 'Tab') {
+          e.preventDefault();
+        }
+        if (textAreaRef.current) {
+          textAreaRef.current.value = integrationPrefix;
+          textAreaRef.current.focus();
+          // Trigger change event so form updates
+          textAreaRef.current.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        return;
+      }
       const group = promptsMap?.[mention.id];
       if (!group) {
         return;
@@ -186,7 +268,7 @@ function PromptsCommand({
       <PromptsPopover
         textAreaRef={textAreaRef}
         placeholder={localize('com_ui_command_usage_placeholder')}
-        prompts={prompts ?? []}
+        prompts={promptOptions}
         isLoading={isLoading === true}
         onOpenChange={handleOpenChange}
         onSelectPrompt={handleSelect}

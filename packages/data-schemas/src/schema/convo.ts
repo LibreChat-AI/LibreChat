@@ -462,6 +462,11 @@ const convoSchema: Schema<IConversation> = new Schema(
     expiredAt: {
       type: Date,
     },
+    integrationType: {
+      type: String,
+      enum: ['gmail', 'sheets', 'youtube'],
+      required: false,
+    },
     tenantId: {
       type: String,
       index: true,

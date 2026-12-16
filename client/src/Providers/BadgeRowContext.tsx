@@ -8,6 +8,7 @@ import {
   useGetAgentsConfig,
   useToolToggle,
 } from '~/hooks';
+import { useIntegrations } from '~/hooks/useIntegrations';
 import { getTimestampedValue } from '~/utils/timestamps';
 import { useGetStartupConfig } from '~/data-provider';
 import { ephemeralAgentByConvoId } from '~/store';
@@ -24,6 +25,8 @@ interface BadgeRowContextType {
   codeInterpreter: ReturnType<typeof useToolToggle>;
   searchApiKeyForm: ReturnType<typeof useSearchApiKeyForm>;
   mcpServerManager: ReturnType<typeof useMCPServerManager>;
+  /** Present only for the composer that connects integrations; see `enableIntegrations`. */
+  integrations?: ReturnType<typeof useIntegrations>;
 }
 
 const BadgeRowContext = createContext<BadgeRowContextType | undefined>(undefined);
@@ -38,6 +41,9 @@ interface BadgeRowProviderProps {
   conversationId?: string | null;
   specName?: string | null;
   observeToolAuthorization?: boolean;
+  /** The composer offers the Gmail, Sheets and YouTube integrations and owns their OAuth
+   *  listener and dialogs. Only the routed composer does, so one page never holds two. */
+  enableIntegrations?: boolean;
 }
 
 export default function BadgeRowProvider({
@@ -46,6 +52,7 @@ export default function BadgeRowProvider({
   conversationId,
   specName,
   observeToolAuthorization = false,
+  enableIntegrations = false,
 }: BadgeRowProviderProps) {
   const lastContextKeyRef = useRef<string>('');
   const hasInitializedRef = useRef(false);
@@ -272,6 +279,8 @@ export default function BadgeRowProvider({
     isAuthenticated: true,
   });
 
+  const integrations = useIntegrations(enableIntegrations);
+
   const mcpServerManager = useMCPServerManager({
     conversationId,
     storageContextKey,
@@ -297,6 +306,7 @@ export default function BadgeRowProvider({
       codeInterpreter,
       searchApiKeyForm,
       mcpServerManager,
+      integrations: enableIntegrations ? integrations : undefined,
     }),
     [
       skills,
@@ -310,6 +320,8 @@ export default function BadgeRowProvider({
       codeInterpreter,
       searchApiKeyForm,
       mcpServerManager,
+      integrations,
+      enableIntegrations,
     ],
   );
 
