@@ -1,6 +1,7 @@
 import { useLocalize } from '@librechat/client';
 import { Constants } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
+import type { ChatMentionSource } from '../../react/mentions';
 import { ChatComposer } from '../composer/ChatComposer';
 import { usePanel, useThread } from './context';
 import { PaneBand } from '../pane/ChatPane';
@@ -8,10 +9,15 @@ import { PaneBand } from '../pane/ChatPane';
 export type ChatPanelComposerProps = {
   /** Enter sends and Shift+Enter breaks the line. On by default. */
   enterToSend?: boolean;
+  /**
+   * What an `@` typed anywhere in the message offers, such as the host's own records. Keep the array's
+   * sources the same objects from render to render. Without sources, `@` is ordinary text.
+   */
+  mentions?: readonly ChatMentionSource[];
 };
 
 /** Where the reader writes: it sends under the end of the visible branch, and stops a reply. */
-export function ChatPanelComposer({ enterToSend }: ChatPanelComposerProps): ReactElement {
+export function ChatPanelComposer({ enterToSend, mentions }: ChatPanelComposerProps): ReactElement {
   const localize = useLocalize();
   const { link, view, refresh } = usePanel('ChatPanelComposer');
   const { landing, tail, send, stop, recovering } = useThread('ChatPanelComposer');
@@ -30,6 +36,7 @@ export function ChatPanelComposer({ enterToSend }: ChatPanelComposerProps): Reac
           focus={view.focus && send != null}
           onFocused={link.focused}
           enterToSend={enterToSend}
+          mentions={mentions}
           ready={send != null && targetStatus === 'ready' && !recovering}
           onStop={recovering ? stop : undefined}
           onSend={async (text) => {

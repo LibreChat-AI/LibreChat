@@ -3003,6 +3003,8 @@
   "com_ui_memory_updated": "Updated saved memory",
   "com_ui_memory_would_exceed": "Cannot save - would exceed limit by {{tokens}} tokens. Delete existing memories to make space.",
   "com_ui_mention": "Mention an endpoint, assistant, or preset to quickly switch to it",
+  "com_ui_mention_load_failed": "Could not load {{0}}",
+  "com_ui_mention_suggestions": "Suggestions",
   "com_ui_merge_request": "Merge request",
   "com_ui_mermaid": "mermaid",
   "com_ui_mermaid_diagram": "Mermaid diagram",

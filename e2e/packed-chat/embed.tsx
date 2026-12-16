@@ -16,7 +16,7 @@ import {
   createChatController,
 } from '@librechat/chat/host';
 import type { ChatBackend } from '@librechat/chat';
-import type { ChatPanelEvent, ChatTarget } from '@librechat/chat/host';
+import type { ChatMentionSource, ChatPanelEvent, ChatTarget } from '@librechat/chat/host';
 import type { ReactElement } from 'react';
 
 /** What a new chat runs on when the reader has chosen nothing. */
@@ -27,6 +27,27 @@ const general: ChatTarget = {
   spec: 'general',
 };
 const options = [{ target: general, label: 'General help' }];
+/** What `@` offers: tables the page knows, and reports it asks for. */
+const mentions: ChatMentionSource[] = [
+  {
+    id: 'tables',
+    label: 'Tables',
+    search: (query) =>
+      ['orders', 'visits']
+        .filter((name) => name.includes(query))
+        .map((name) => ({ id: name, label: name })),
+    pick: ({ id }) => ({ insert: `@table(${id})` }),
+  },
+  {
+    id: 'reports',
+    label: 'Reports',
+    search: async (query) => {
+      if (query === 'timestamp') return new Promise<never>(() => undefined);
+      return 'weekly orders'.includes(query) ? [{ id: 'r1', label: 'Weekly orders' }] : [];
+    },
+    pick: ({ id }) => ({ insert: `@report(${id})` }),
+  },
+];
 const keys = { chat: 'workspace:chat', target: 'workspace:target' };
 
 const remembered = (): ChatTarget | undefined => {
@@ -133,7 +154,7 @@ export function Embed(): ReactElement {
               }
             />
           </ChatPanelMessages>
-          <ChatPanelComposer />
+          <ChatPanelComposer mentions={mentions} />
         </ChatPanelThread>
       </ChatPanelMain>
     </ChatPanelRoot>

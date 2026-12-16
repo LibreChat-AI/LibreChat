@@ -301,3 +301,67 @@ test("an agent in the picker carries the host's line about it", async ({ page })
   await row.click();
   await expect(page.getByTestId('chat-agent-picker')).toHaveText(/^Sales analyst$/);
 });
+
+test("an @ in the message offers the host's own records and writes the one picked", async ({
+  page,
+}) => {
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  await field.click();
+  await page.keyboard.type('compare  now');
+  for (let step = 0; step < ' now'.length; step += 1) await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('@ord');
+  const list = page.getByRole('listbox');
+  await expect(list.getByRole('option')).toHaveText(['orders', 'Weekly orders']);
+  await expect(field).toBeFocused();
+  await expect(list).toBeInViewport();
+
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(list).toHaveCount(0);
+  await expect(field).toHaveValue('compare @report(r1) now');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(field).toHaveValue('compare @ord now');
+
+  /* The browser selects what it brought back, so this types over it. */
+  await page.keyboard.type('@ord');
+  await page.getByRole('option', { name: 'orders', exact: true }).click();
+  await expect(field).toHaveValue('compare @table(orders) now');
+  await expect(field).toBeFocused();
+  await page.keyboard.type(' vs @');
+  await expect(list).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(field).toHaveValue('compare @table(orders) vs @ now');
+});
+
+for (const hold of [true, false]) {
+  test(`Enter during a search, then a ${hold ? 'slow' : 'quick'} click on Send, sends once and stops nothing`, async ({
+    page,
+  }) => {
+    const sent = starts(page);
+    const stops: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().endsWith('/api/agents/chat/abort')) stops.push(request.url());
+    });
+    await page.getByRole('textbox', { name: 'Saisie du message' }).click();
+    await page.keyboard.type('why is @timestamp');
+    await page.getByTestId('composer-send-button').hover();
+    await page.keyboard.press('Enter');
+    const stop = page.getByTestId('composer-stop-button');
+
+    /* Pressing takes the focus, which sends: Stop is under the pointer when it is released. */
+    await page.mouse.down();
+    if (hold) await expect(stop).toBeVisible();
+    await page.mouse.up();
+
+    await expect(page.getByText('Answer 1 from Workspace models standard')).toBeVisible();
+    /* Longer than the Enter would have waited. */
+    await page.waitForTimeout(1200);
+    await expect(page.getByTestId('status')).toHaveText('running ready');
+    expect(sent).toHaveLength(1);
+    expect(stops).toEqual([]);
+
+    await stop.click();
+    await expect.poll(() => stops.length).toBe(1);
+  });
+}

@@ -607,15 +607,15 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 
 ### Supported public API
 
-| Entry                            | Supported exports                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                                                                                                                                                                                                                                                                                                                                                                            |
-| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition`                                                                                                                                                                                                                                                                                                                                                                                          |
-| `@librechat/chat/host`           | `ChatPanel`, `ChatPanelProps`, and its parts: `ChatPanelRoot`, `ChatPanelHistory`, `ChatPanelMain`, `ChatPanelHeader`, `ChatPanelNew`, `ChatPanelPicker`, `ChatPanelLink`, `ChatPanelThread`, `ChatPanelLanding`, `ChatPanelMessages`, `ChatPanelAction`, `ChatPanelFork`, `ChatPanelComposer`, with `ChatPanelRootProps`, `ChatPanelPickerProps`, `ChatPanelLinkProps`, `ChatPanelMessagesProps`, `ChatPanelActionProps`, `ChatPanelComposerProps` |
-| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelDescribe`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnReason`, `ChatTurnTrigger`, `ChatAction`, `ChatDisclosure`                                                                                                                       |
-| `@librechat/chat/host`           | `ResourceSlotProps`, `UIResource`                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Entry                            | Supported exports                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition`                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `@librechat/chat/host`           | `ChatPanel`, `ChatPanelProps`, and its parts: `ChatPanelRoot`, `ChatPanelHistory`, `ChatPanelMain`, `ChatPanelHeader`, `ChatPanelNew`, `ChatPanelPicker`, `ChatPanelLink`, `ChatPanelThread`, `ChatPanelLanding`, `ChatPanelMessages`, `ChatPanelAction`, `ChatPanelFork`, `ChatPanelComposer`, with `ChatPanelRootProps`, `ChatPanelPickerProps`, `ChatPanelLinkProps`, `ChatPanelMessagesProps`, `ChatPanelActionProps`, `ChatPanelComposerProps`, `ChatMentionSource`, `ChatMentionOption`, `ChatMentionPick` |
+| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelDescribe`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnReason`, `ChatTurnTrigger`, `ChatAction`, `ChatDisclosure`                                                                                                                                                                                    |
+| `@librechat/chat/host`           | `ResourceSlotProps`, `UIResource`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 For a chat, use `ChatPanel` or its parts. `ChatPanelRoot` holds a `ChatRoot` of its own, so use
 `ChatRoot` only without a panel, such as around a `Markdown`. `ChatHistory`, `ChatTranscript` and
@@ -783,7 +783,7 @@ elements between them, render the parts yourself. This is `ChatPanel`, written o
 | `ChatPanelMessages` | The messages, their toolbars and the scrolling                                                                                      | `actions` and `scrollButton`, as `messageActions` and `showScrollButton`; `children`: the next two parts                |
 | `ChatPanelAction`   | A button of your own in each message's toolbar, after LibreChat's. Not in `ChatPanel`                                               | `label`, `icon`, `when`, `onSelect`                                                                                     |
 | `ChatPanelFork`     | Branching the chat into a new one, in the menu of each message's toolbar. Not in `ChatPanel`                                        | None                                                                                                                    |
-| `ChatPanelComposer` | The text field, send and stop                                                                                                       | `enterToSend`                                                                                                           |
+| `ChatPanelComposer` | The text field, send and stop                                                                                                       | `enterToSend`, `mentions`                                                                                               |
 
 - A part works anywhere below the root, inside your own elements too. `ChatPanelLanding`,
   `ChatPanelMessages` and `ChatPanelComposer` go in `ChatPanelThread`, and `ChatPanelAction` and
@@ -831,6 +831,51 @@ toolbars:
   </ChatPanelMain>
 </ChatPanelRoot>
 ```
+
+### Offering your own records with `@`
+
+`mentions`, on `ChatPanel` and `ChatPanelComposer`, lists what your sources find when the reader
+types `@` anywhere in a message. Without it, `@` is ordinary text.
+
+```tsx
+import { ChatPanel } from '@librechat/chat/host';
+import type { ChatMentionSource } from '@librechat/chat/host';
+
+type Report = { id: string; label: string; owner: string };
+
+const reports: ChatMentionSource<Report> = {
+  id: 'reports',
+  label: 'Reports',
+  search: (query, signal) =>
+    fetch(`/reports?name=${encodeURIComponent(query)}`, { signal }).then((found) => found.json()),
+  pick: ({ id }) => ({ insert: `@report(${id})` }),
+};
+const mentions = [reports];
+
+<ChatPanel {...connection} mentions={mentions} />;
+```
+
+- `search` gets what was typed after the `@`, which is empty at first, and returns options with an
+  `id`, a `label` and perhaps a `description`, best first. Return an array for what the page already
+  has. It is asked on every keystroke then. After a promise, the next search waits until typing
+  rests for 150 ms, and `signal` aborts a search that is no longer wanted.
+- `pick` returns `{ insert }` to write text in place of what was typed, or `{ open }` to list another
+  source, such as the tables of a database. Returning nothing means the source acted itself; what was
+  typed is taken out.
+- `label` is the heading over a source's options, `icon(option)` draws one for an option on screen,
+  and `limit` is how many options to take from an answer, 8 unless set.
+- Each source is shown as it answers. One that fails is named under the others and reported to the
+  console.
+- Keep each source the same object from render to render, in a constant or `useMemo`. An open list
+  searches again when one changes, which is how records that arrive later get in.
+- No list opens inside an email address, or for pasted text. Names may have spaces: the list closes
+  at a space once nothing fits. Escape closes it and leaves the text.
+- Enter picks from the options that are shown. With none yet while a search runs, it waits: the
+  message is sent as typed once nothing is found or a second has passed. Options that arrive first
+  are shown, and the reader chooses. Typing, Escape or moving the caret takes the Enter back.
+
+The message is sent and stored as the text you insert. To draw that text as something else in the
+transcript, use `markdownExtensions`.
 
 ### The panel's chat, from outside
 
