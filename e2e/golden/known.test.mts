@@ -17,15 +17,6 @@ const ENTRIES = ['completions-json', 'completions-stream', 'responses-json', 're
 
 const KNOWN: Difference[] = [
   {
-    says: '/responses does not pass the parent message to MCP headers, and loses the server',
-    holds: () =>
-      ['json', 'stream'].every(
-        (mode) =>
-          at(recording(`completions-${mode}/mcp-parent-header`), 'mcp', 0, 'tool') === 'echo' &&
-          size(recording(`responses-${mode}/mcp-parent-header`), 'mcp') === 0,
-      ),
-  },
-  {
     says: 'a streamed /responses run that fails ends without an event that says so',
     holds: () =>
       ['error-before-first-token', 'error-after-first-token'].every((name) => {

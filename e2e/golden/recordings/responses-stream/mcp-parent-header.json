@@ -15,14 +15,6 @@
               "instructions": null,
               "max_output_tokens": null,
               "max_tool_calls": null,
-              "mcp": [
-                {
-                  "agentId": "<agent main>",
-                  "server": "parented",
-                  "skipped": true,
-                  "status": "mcp_unavailable"
-                }
-              ],
               "metadata": {},
               "model": "<agent main>",
               "object": "response",
@@ -67,14 +59,6 @@
               "instructions": null,
               "max_output_tokens": null,
               "max_tool_calls": null,
-              "mcp": [
-                {
-                  "agentId": "<agent main>",
-                  "server": "parented",
-                  "skipped": true,
-                  "status": "mcp_unavailable"
-                }
-              ],
               "metadata": {},
               "model": "<agent main>",
               "object": "response",
@@ -161,7 +145,7 @@
             "item": {
               "call_id": "call_golden_101_1",
               "id": "<item:2>",
-              "output": "This tool's MCP server is temporarily unavailable. Please try again shortly.",
+              "output": "parented echo one",
               "status": "completed",
               "type": "function_call_output"
             },
@@ -175,7 +159,7 @@
             "item": {
               "call_id": "call_golden_101_1",
               "id": "<item:2>",
-              "output": "This tool's MCP server is temporarily unavailable. Please try again shortly.",
+              "output": "parented echo one",
               "status": "completed",
               "type": "function_call_output"
             },
@@ -314,14 +298,6 @@
               "instructions": null,
               "max_output_tokens": null,
               "max_tool_calls": null,
-              "mcp": [
-                {
-                  "agentId": "<agent main>",
-                  "server": "parented",
-                  "skipped": true,
-                  "status": "mcp_unavailable"
-                }
-              ],
               "metadata": {},
               "model": "<agent main>",
               "object": "response",
@@ -337,7 +313,7 @@
                 {
                   "call_id": "call_golden_101_1",
                   "id": "<item:2>",
-                  "output": "This tool's MCP server is temporarily unavailable. Please try again shortly.",
+                  "output": "parented echo one",
                   "status": "completed",
                   "type": "function_call_output"
                 },
@@ -411,7 +387,20 @@
       "type": "text/event-stream"
     }
   },
-  "mcp": [],
+  "mcp": [
+    {
+      "args": {
+        "value": "one"
+      },
+      "headers": {
+        "conversation": "<id:1>",
+        "parent": "<id:2>"
+      },
+      "method": "tools/call",
+      "server": "parented",
+      "tool": "echo"
+    }
+  ],
   "provider": [
     {
       "messages": [
@@ -423,7 +412,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["echo_mcp_plain"],
+      "tools": ["echo_mcp_parented", "echo_mcp_plain"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -450,7 +439,7 @@
           ]
         },
         {
-          "content": "This tool's MCP server is temporarily unavailable. Please try again shortly.",
+          "content": "parented echo one",
           "name": "echo_mcp_parented",
           "role": "tool",
           "tool_call_id": "call_golden_101_1"
@@ -459,7 +448,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["echo_mcp_plain"],
+      "tools": ["echo_mcp_parented", "echo_mcp_plain"],
       "usage": {
         "input": 1102,
         "output": 102
@@ -477,14 +466,6 @@
         "expiresAt": "<time>",
         "inputTokens": 2203,
         "keyId": "<object:1>",
-        "mcp": [
-          {
-            "agentId": "<agent main>",
-            "server": "parented",
-            "skipped": true,
-            "status": "mcp_unavailable"
-          }
-        ],
         "outputTokens": 203,
         "runId": "<resp:1>",
         "startedAt": "<time>",
