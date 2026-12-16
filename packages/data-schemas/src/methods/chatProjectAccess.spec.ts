@@ -61,9 +61,13 @@ beforeEach(async () => {
 afterEach(async () => {
   jest.restoreAllMocks();
   mongoose.set('debug', false);
-  await Promise.all(
-    [AclEntry, ChatProject, Conversation, Group, User].map((model) => model.deleteMany({})),
-  );
+  await Promise.all([
+    AclEntry.deleteMany({}),
+    ChatProject.deleteMany({}),
+    Conversation.deleteMany({}),
+    Group.deleteMany({}),
+    User.deleteMany({}),
+  ]);
 });
 
 /** The reads `run` makes on the collections an access check touches, in order. */
