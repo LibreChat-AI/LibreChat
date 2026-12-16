@@ -1431,6 +1431,37 @@ describe('createResponse controller', () => {
     expect(api.createRun).not.toHaveBeenCalled();
   });
 
+  it('names an MCP server that a subagent loaded during the run went without', async () => {
+    const api = require('@librechat/api');
+    const actual = jest.requireActual('@librechat/api');
+    const child = { id: 'agent-child' };
+    api.initializeAgent.mockResolvedValueOnce({
+      id: 'agent-123',
+      model_parameters: {},
+      toolRegistry: {},
+      edges: [],
+      agentContextAttachments: [],
+      subagents: { enabled: true, allowSelf: false, agent_ids: [child.id] },
+    });
+    api.resolveSubagentGraphs.mockImplementationOnce(async (_params, deps) => {
+      api.createRun.mockResolvedValueOnce({
+        processStream: async () => {
+          const context = actual.getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+          actual.noteMCPLoadFailure(context, 'warehouse', { reason: 'oauth_required' });
+          actual.endMCPLoad(context, child.id, [{ server: 'warehouse', listed: false }]);
+          await deps.prepareSelectedAgent(child);
+        },
+      });
+    });
+    req.config.endpoints.agents.capabilities = ['subagents'];
+
+    await createResponse(req, res);
+
+    expect(api.buildAggregatedResponse.mock.calls.at(-1)[0]).toMatchObject({
+      mcp: [{ ...outcome, agentId: child.id, skipped: true }],
+    });
+  });
+
   it('runs without an MCP server that is not ready, and names it on the Response', async () => {
     const api = require('@librechat/api');
     withoutWarehouse();
