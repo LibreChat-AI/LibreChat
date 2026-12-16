@@ -12,6 +12,7 @@ import type { QueryFilter, Model, SortOrder, Types } from 'mongoose';
 import type { TChatProjectsConfig } from 'librechat-data-provider';
 import type { IChatProject, IChatProjectDocument, IConversation, IMongoFile } from '~/types';
 import type { ChatProjectAccessMethods } from './chatProjectAccess';
+import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
 import { isValidObjectIdString } from '~/utils/objectId';
@@ -80,11 +81,14 @@ export interface ChatProjectMethods {
   ): Promise<IChatProject | null>;
   deleteChatProject(user: string, projectId: string): Promise<DeleteChatProjectResult>;
   deleteUserChatProjects(user: string): Promise<number>;
+  /** Adds a file from `adder`'s own library (the owner's by default) to `user`'s project. Whether
+   *  the adder may is the caller's to check. */
   addChatProjectFile(
     user: string,
     projectId: string,
     fileId: string,
     limits?: Partial<ChatProjectLimits>,
+    adder?: string,
   ): Promise<IChatProject | null>;
   removeChatProjectFile(
     user: string,
@@ -655,6 +659,7 @@ export function createChatProjectMethods(
     projectId: string,
     fileId: string,
     limits?: Partial<ChatProjectLimits>,
+    adder = user,
     attempt = 1,
   ): Promise<IChatProject | null> {
     const { maxFiles } = resolveChatProjectLimits(limits);
@@ -668,7 +673,13 @@ export function createChatProjectMethods(
     if (!fileId || typeof fileId !== 'string' || fileId.length > 128) {
       throw new Error('Project file unavailable');
     }
-    const alreadyAttached = project.file_ids?.includes(fileId) === true;
+    const refs = projectFileRefs(project);
+    const attachedBy = refs.find((ref) => ref.file_id === fileId)?.user;
+    const alreadyAttached = attachedBy !== undefined;
+    /** Another person's file with the same id: the project can refer to only one of the two. */
+    if (alreadyAttached && attachedBy !== adder) {
+      throw new Error('Project file unavailable');
+    }
     if (!alreadyAttached && (project.file_ids?.length ?? 0) >= maxFiles) {
       throw new Error('Project file limit reached');
     }
@@ -677,7 +688,7 @@ export function createChatProjectMethods(
     const file = await File.findOne({
       trashedAt: null,
       file_id: fileId,
-      user,
+      user: adder,
       tenantId: project.tenantId ?? null,
       context: FileContext.message_attachment,
       $and: [
@@ -710,13 +721,12 @@ export function createChatProjectMethods(
      * retry checks the storage again instead of adding the file back unchecked. */
     const capsStorage = fileLimits?.totalSizeLimit != null;
     if (capsStorage && !alreadyAttached) {
-      const attached = await File.find({
-        file_id: { $in: project.file_ids ?? [] },
-        user,
-        tenantId: project.tenantId ?? null,
-      })
-        .select('bytes')
-        .lean<{ bytes?: number }[]>();
+      const attached =
+        refs.length === 0
+          ? []
+          : await File.find({ ...matchProjectFiles(refs), tenantId: project.tenantId ?? null })
+              .select('bytes')
+              .lean<{ bytes?: number }[]>();
       const used = attached.reduce((sum, entry) => sum + (entry.bytes ?? 0), 0);
       if (used + file.bytes > mbToBytes(fileLimits.totalSizeLimit as number)) {
         throw projectFileRefusal.storage();
@@ -724,7 +734,7 @@ export function createChatProjectMethods(
     }
 
     const released = await File.updateOne(
-      { _id: file._id, file_id: fileId, user, tenantId: project.tenantId ?? null },
+      { _id: file._id, file_id: fileId, user: adder, tenantId: project.tenantId ?? null },
       { $unset: { expiresAt: '', temp_file_id: '' } },
       { timestamps: false },
     );
@@ -740,17 +750,28 @@ export function createChatProjectMethods(
         return;
       }
       try {
-        await File.updateOne({ _id: file._id, user }, { $set: hold }, { timestamps: false });
+        await File.updateOne({ _id: file._id, user: adder }, { $set: hold }, { timestamps: false });
       } catch (error) {
         logger.warn('[chatProject] Failed to restore temporary file hold', error);
       }
     };
 
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    /** Only while the id still stands for the file of this adder. */
     const detach = () =>
       ChatProject.updateOne(
-        { _id: project._id, user, file_ids: fileId },
-        { $pull: { file_ids: fileId }, $inc: { contextRevision: 1 } },
+        {
+          _id: project._id,
+          user,
+          file_ids: fileId,
+          ...(adder === user
+            ? { 'contributed.file_id': { $ne: fileId } }
+            : { contributed: { $elemMatch: { file_id: fileId, user: adder } } }),
+        },
+        {
+          $pull: { file_ids: fileId, contributed: { file_id: fileId } },
+          $inc: { contextRevision: 1 },
+        },
       );
     /** A file deleted between the release and the attach has already run its project
      *  cleanup, so the reference added after it would dangle; take it back out. */
@@ -762,6 +783,14 @@ export function createChatProjectMethods(
       throw new Error('Project file unavailable');
     };
     try {
+      /** A server from before `contributed` removes only the id. What it left behind would name
+       *  the wrong person for this file. */
+      if (!alreadyAttached && project.contributed?.some((ref) => ref.file_id === fileId)) {
+        await ChatProject.updateOne(
+          { _id: project._id, file_ids: { $ne: fileId } },
+          { $pull: { contributed: { file_id: fileId } } },
+        );
+      }
       const updated = await ChatProject.findOneAndUpdate(
         {
           _id: project._id,
@@ -770,7 +799,11 @@ export function createChatProjectMethods(
           [`file_ids.${maxFiles - 1}`]: { $exists: false },
           ...(capsStorage && { contextRevision: project.contextRevision ?? 0 }),
         },
-        { $addToSet: { file_ids: fileId }, $inc: { contextRevision: 1 } },
+        {
+          $addToSet: { file_ids: fileId },
+          ...(adder !== user && { $push: { contributed: { file_id: fileId, user: adder } } }),
+          $inc: { contextRevision: 1 },
+        },
         { new: true, runValidators: true },
       ).lean<IChatProject>();
       if (updated) {
@@ -778,7 +811,7 @@ export function createChatProjectMethods(
          *  holds it, so a refused one leaves the file's retention as it found it, and the file was
          *  admitted as not yet expired, so no sweep can claim it before this write. */
         try {
-          await holdFiles(mongoose, [fileId], { user, tenantId: project.tenantId }, {});
+          await holdFiles(mongoose, [fileId], { user: adder, tenantId: project.tenantId }, {});
         } catch (error) {
           await detach();
           throw error;
@@ -786,12 +819,17 @@ export function createChatProjectMethods(
         return await dropIfFileDeleted(updated);
       }
       const current = await getOwnedChatProject(user, projectId);
-      if (current?.file_ids?.includes(fileId)) {
+      const heldBy =
+        current && projectFileRefs(current).find((ref) => ref.file_id === fileId)?.user;
+      if (heldBy === adder) {
         return current;
       }
       await restoreTemporaryHold();
       if (!current) {
         return null;
+      }
+      if (heldBy != null) {
+        throw new Error('Project file unavailable');
       }
       if (capsStorage && (current.contextRevision ?? 0) !== (project.contextRevision ?? 0)) {
         /* Each lost race means another attach or removal landed, and a project holds at most
@@ -800,7 +838,7 @@ export function createChatProjectMethods(
         if (attempt > maxFiles) {
           throw new Error(CHAT_PROJECT_CONFLICT);
         }
-        return await addChatProjectFile(user, projectId, fileId, limits, attempt + 1);
+        return await addChatProjectFile(user, projectId, fileId, limits, adder, attempt + 1);
       }
     } catch (error) {
       await restoreTemporaryHold();
@@ -820,7 +858,10 @@ export function createChatProjectMethods(
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
     const project = await ChatProject.findOneAndUpdate(
       { _id: new mongoose.Types.ObjectId(projectId), user, file_ids: fileId },
-      { $pull: { file_ids: fileId }, $inc: { contextRevision: 1 } },
+      {
+        $pull: { file_ids: fileId, contributed: { file_id: fileId } },
+        $inc: { contextRevision: 1 },
+      },
       { new: true },
     ).lean<IChatProject>();
     return project ?? getOwnedChatProject(user, projectId);

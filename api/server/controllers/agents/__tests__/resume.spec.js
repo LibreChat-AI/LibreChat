@@ -3190,6 +3190,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           : getChatProjectContextKey({
               ...projectRecord(pendingRevision),
               projectId: 'project-1',
+              files: [{ file_id: 'file-1', user: USER_ID }],
               resources: [toCanonicalProjectResource(projectResource)],
             });
       mockGetConvo.mockResolvedValue(projectConversation);

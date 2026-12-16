@@ -29,9 +29,10 @@ import type {
   DeleteFilesOptions,
   DeleteFilesResult,
 } from '~/types/file';
+import type { IChatProject, IChatProjectDocument, ProjectFileRef } from '~/types';
 import type { ReleaseResult } from './retentionFiles';
-import type { IChatProjectDocument } from '~/types';
 import { buildCursorPredicate, decodeFileCursor, encodeFileCursor } from './fileCursor';
+import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { fileContentUpdate, writesFileContent } from './fileContent';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { readResponseArtifactCatalog } from './artifacts';
@@ -253,8 +254,10 @@ function normalizeProjectFileRecord(file: ProjectFileRecordSource): ProjectFileR
   };
 }
 
-export type ProjectFilesOptions = FileOwnerScope & {
-  fileIds: string[];
+export type ProjectFilesOptions = {
+  /** Take them from a project the caller was just let into, through `projectFileRefs`. */
+  files: readonly ProjectFileRef[];
+  tenantId?: string | null;
   includeContent?: boolean;
 };
 
@@ -351,6 +354,13 @@ function fileStorageCleanupFilter(data: FileStorageCleanupParams): QueryFilter<I
       : { embedded: { $ne: true } }),
   };
 }
+
+/**
+ * Most times a clean-up reads projects again after a concurrent change. A termination bound and not
+ * a setting: one edit landing in between costs one round, and a reference left behind only shows
+ * its file as unavailable.
+ */
+const DETACH_ATTEMPTS = 8;
 
 // Internal driver batch bound, not a limit on the number of files a turn can use.
 const FILE_USAGE_BATCH_SIZE = 100;
@@ -1126,17 +1136,20 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   }
 
   async function getProjectFiles({
-    fileIds,
-    userId,
+    files: refs,
     tenantId,
     includeContent = false,
   }: ProjectFilesOptions): Promise<ProjectFileRecord[]> {
+    if (refs.length === 0) {
+      return [];
+    }
     const File = mongoose.models.File as Model<IMongoFile>;
     const query = File.find({
       trashedAt: null,
-      file_id: { $in: fileIds },
-      user: userId,
-      $or: [{ embedded: true }, { 'metadata.searchDestination': true }],
+      $and: [
+        matchProjectFiles(refs),
+        { $or: [{ embedded: true }, { 'metadata.searchDestination': true }] },
+      ],
       context: FileContext.message_attachment,
       // Mongo's null predicate matches explicit null and legacy missing tenant fields.
       tenantId: tenantId != null && tenantId !== '' ? tenantId : null,
@@ -2143,8 +2156,51 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   }
 
   /**
-   * Removes deleted file ids from the owner's Chat Projects so a project never
-   * keeps a dangling reference, bumping the revision of every project it changes.
+   * Takes the refs `doomed` picks out of each project `filter` finds, with their record of who
+   * added them. A removal names files by id alone, so it only lands at the revision the refs were
+   * read at: by then the id may stand for a file somebody else attached. A project that changed in
+   * between is read again.
+   */
+  async function detachProjectRefs(
+    ChatProject: Model<IChatProjectDocument>,
+    filter: QueryFilter<IChatProjectDocument>,
+    doomed: (ref: ProjectFileRef) => boolean,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < DETACH_ATTEMPTS; attempt++) {
+      const projects = await ChatProject.find(filter)
+        .select('user file_ids contributed contextRevision')
+        .lean<
+          Pick<IChatProject, '_id' | 'user' | 'file_ids' | 'contributed' | 'contextRevision'>[]
+        >();
+      const settled = await Promise.all(
+        projects.map(async (project) => {
+          const ids = projectFileRefs(project)
+            .filter(doomed)
+            .map((ref) => ref.file_id);
+          if (ids.length === 0) {
+            return true;
+          }
+          const result = await ChatProject.updateOne(
+            { _id: project._id, contextRevision: project.contextRevision ?? null },
+            {
+              $pull: { file_ids: { $in: ids }, contributed: { file_id: { $in: ids } } },
+              $inc: { contextRevision: 1 },
+            },
+          );
+          return result.matchedCount > 0;
+        }),
+      );
+      if (settled.every(Boolean)) {
+        return;
+      }
+    }
+    throw new Error('Projects kept changing while deleted files were taken out of them');
+  }
+
+  /**
+   * Removes deleted files from every Chat Project that refers to them, their owner's and those of
+   * others they were added to, so a project never keeps a dangling reference. Bumps the revision
+   * of every project it changes.
    */
   async function detachFilesFromProjects(
     files: { file_id: string; user: { toString(): string }; tenantId?: string | null }[],
@@ -2170,12 +2226,33 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     }
     try {
       await Promise.all(
-        [...idsByScope.values()].map(({ user, tenantId, fileIds }) =>
-          ChatProject.updateMany(
-            { user, $and: [{ tenantId }], file_ids: { $in: fileIds } },
-            { $pull: { file_ids: { $in: fileIds } }, $inc: { contextRevision: 1 } },
-          ),
-        ),
+        [...idsByScope.values()].flatMap(({ user, tenantId, fileIds }) => {
+          const ids = { $in: fileIds };
+          const deleted = new Set(fileIds);
+          return [
+            ChatProject.updateMany(
+              {
+                user,
+                $and: [{ tenantId }],
+                file_ids: ids,
+                'contributed.file_id': { $nin: fileIds },
+              },
+              { $pull: { file_ids: ids }, $inc: { contextRevision: 1 } },
+            ),
+            /** Somebody else's file can carry the same id, so these are told apart one by one. */
+            detachProjectRefs(
+              ChatProject,
+              {
+                $and: [{ tenantId }],
+                $or: [
+                  { user, file_ids: ids, 'contributed.file_id': ids },
+                  { contributed: { $elemMatch: { user, file_id: ids } } },
+                ],
+              },
+              (ref) => ref.user === user && deleted.has(ref.file_id),
+            ),
+          ];
+        }),
       );
     } catch (error) {
       logger.warn('[detachFilesFromProjects] Failed to detach deleted files from projects', error);
@@ -2189,10 +2266,17 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       return;
     }
     try {
-      await ChatProject.updateMany(
-        { user, 'file_ids.0': { $exists: true } },
-        { $set: { file_ids: [] }, $inc: { contextRevision: 1 } },
-      );
+      await Promise.all([
+        ChatProject.updateMany(
+          { user, 'file_ids.0': { $exists: true }, 'contributed.0': { $exists: false } },
+          { $set: { file_ids: [] }, $inc: { contextRevision: 1 } },
+        ),
+        detachProjectRefs(
+          ChatProject,
+          { $or: [{ user, 'contributed.0': { $exists: true } }, { 'contributed.user': user }] },
+          (ref) => ref.user === user,
+        ),
+      ]);
     } catch (error) {
       logger.warn('[detachAllUserFilesFromProjects] Failed to detach deleted files', error);
     }

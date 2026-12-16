@@ -18,6 +18,7 @@ const filters = {
 const legacyPii = { customPatterns: [pattern] };
 const project = {
   _id: 'project-a',
+  user: 'user-a',
   instructions: 'Use the project policy.',
   contextRevision: 2,
   file_ids: [],
@@ -47,7 +48,13 @@ describe('getChatProjectTurnFailure', () => {
     let rejection: unknown;
     try {
       assertChatProjectInstructions({
-        context: { ...project, projectId: 'project-a', instructions: 'SECRET-42', resources: [] },
+        context: {
+          projectId: 'project-a',
+          contextRevision: 2,
+          instructions: 'SECRET-42',
+          files: [],
+          resources: [],
+        },
         filters,
       });
     } catch (error) {
@@ -64,7 +71,7 @@ describe('assertChatProjectInstructions', () => {
     projectId: 'project-a',
     contextRevision: 1,
     instructions,
-    file_ids: [],
+    files: [],
     resources: [],
   });
 

@@ -4,8 +4,15 @@ import type axios from 'axios';
 import type { FileCitationSelectionConfig, selectFileCitationSources } from '../citations';
 import type { logAxiosError } from '~/utils/axios';
 import { getOutboundTimeoutMs, outboundRequestBudget } from '~/utils/timeouts';
+import { getProjectFileOwner } from './owner';
 
-type SearchFile = { file_id: string; filename?: string; fromAgent?: boolean };
+type SearchFile = {
+  file_id: string;
+  filename?: string;
+  fromAgent?: boolean;
+  /** Set by `toSearchFile` alone: whose project file this is. */
+  owner?: string;
+};
 type FileSearchResult = [
   string,
   { file_search: { sources: FileSearchSource[]; fileCitations: boolean } } | undefined,
@@ -23,7 +30,7 @@ type FileSearchSource = {
 
 interface SearchHit {
   page_content: string;
-  metadata: { source: string; page?: number | string | null };
+  metadata: { source: string; page?: number | string | null; user_id?: string | null };
 }
 
 type SearchResults = [SearchHit, number][];
@@ -44,6 +51,20 @@ interface SearchOptions {
   logAxiosError: typeof logAxiosError;
   selectFileCitationSources: typeof selectFileCitationSources;
   logger: Pick<typeof logger, 'debug'>;
+}
+
+/** What file search keeps of a loaded file. Agent files are those named by `agentFileIds`. */
+export function toSearchFile(
+  file: { file_id: string; filename?: string },
+  agentFileIds: ReadonlySet<string>,
+): SearchFile {
+  const owner = getProjectFileOwner(file);
+  return {
+    file_id: file.file_id,
+    filename: file.filename,
+    fromAgent: agentFileIds.has(file.file_id),
+    ...(owner !== undefined && { owner }),
+  };
 }
 
 /** Mirrors the client's attachment matching, which links a source to a file by this key. */
@@ -71,6 +92,16 @@ function resolveNames(files: readonly SearchFile[]): Map<string, string> {
   }
   return names;
 }
+
+/** What a RAG API without a signing key stores an upload under when no namespace was named. */
+const UNSCOPED = 'public';
+
+/**
+ * Passages of the file `owner` added. RAG adds a namespace to the caller's own, so a file of the
+ * caller that happens to carry the same id answers too, and its text is not the project's.
+ */
+const passagesOf = (owner: string, hits: SearchResults): SearchResults =>
+  hits.filter(([{ metadata }]) => [owner, UNSCOPED].includes(metadata.user_id ?? UNSCOPED));
 
 /** Executes a file-search tool call without sending malformed queries to RAG API. */
 export async function executeFileSearchQuery({
@@ -104,26 +135,47 @@ export async function executeFileSearchQuery({
       query,
       k: 5,
     };
-    // Only agent knowledge-base files carry entity_id. User attachments must stay user-scoped.
-    if (!entity_id || file.fromAgent !== true) {
+    /* Agent knowledge-base files carry the agent's id, and somebody else's project file the id of
+     * the person who added it. User attachments must stay user-scoped. */
+    const owner = file.owner !== userId ? file.owner : undefined;
+    const namespace = file.fromAgent === true ? entity_id : owner;
+    if (!namespace) {
       return body;
     }
-    body.entity_id = entity_id;
+    body.entity_id = namespace;
     logger.debug(`[${Tools.file_search}] RAG API /query body`, body);
     return body;
   };
 
   const timeout = getOutboundTimeoutMs(appConfig, 'ragMs');
-  const queryPromises = files.map((file) =>
+  const post = (body: ReturnType<typeof createQueryBody>) =>
     httpClient
-      .post<SearchResults>(`${ragApiUrl}/query`, createQueryBody(file), {
+      .post<SearchResults>(`${ragApiUrl}/query`, body, {
         headers: {
           Authorization: `Bearer ${jwtToken}`,
           'Content-Type': 'application/json',
         },
         ...outboundRequestBudget(timeout, 'ragMs'),
       })
-      .then((result) => ({ data: result.data, file_id: file.file_id }))
+      .then((result) => result.data);
+  const search = async (file: SearchFile): Promise<SearchResults> => {
+    const body = createQueryBody(file);
+    const found = await post(body);
+    if (file.fromAgent === true || body.entity_id == null) {
+      return found;
+    }
+    const hits = passagesOf(body.entity_id, found);
+    if (hits.length > 0) {
+      return hits;
+    }
+    /* A RAG API without a signing key keeps every upload as `public` and lets entity_id replace
+     * that scope instead of adding to it. The caller's own scope is always allowed. */
+    const { entity_id: owner, ...own } = body;
+    return passagesOf(owner, await post(own));
+  };
+  const queryPromises = files.map((file) =>
+    search(file)
+      .then((data) => ({ data, file_id: file.file_id }))
       .catch((error) => {
         logAxiosError({
           message: 'Error encountered in `file_search` while querying file',

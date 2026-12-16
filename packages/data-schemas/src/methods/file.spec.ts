@@ -1911,10 +1911,16 @@ describe('File Methods', () => {
         text: 'private extracted content',
         metadata: { ...metadata, destinationChosen: true, embeddedEntities: ['private-agent'] },
       });
-      const options = { fileIds: ['converted-project-file'], userId, tenantId: 'tenant-a' };
+      const options = {
+        files: [{ file_id: 'converted-project-file', user: userId }],
+        tenantId: 'tenant-a',
+      };
       const [projectFile] = await fileMethods.getProjectFiles(options);
       const [withContent] = await fileMethods.getProjectFiles({ ...options, includeContent: true });
-      const available = await fileMethods.getAvailableProjectFiles(options);
+      const available = await fileMethods.getAvailableProjectFiles({
+        userId,
+        tenantId: 'tenant-a',
+      });
       for (const record of [projectFile, withContent, available.files[0]]) {
         expect(record.type).toBe('image/jpeg');
         expect(record.metadata).toEqual(metadata);
@@ -1951,8 +1957,10 @@ describe('File Methods', () => {
         { ...base, file_id: 'declined', metadata: { destinationChosen: true } },
       ]);
       const files = await fileMethods.getProjectFiles({
-        fileIds: ['repair', 'foreign', 'other-tenant', 'agent', 'declined'],
-        userId,
+        files: ['repair', 'foreign', 'other-tenant', 'agent', 'declined'].map((file_id) => ({
+          file_id,
+          user: userId,
+        })),
         tenantId: 'tenant-a',
       });
       expect(files).toEqual([
@@ -2002,8 +2010,7 @@ describe('File Methods', () => {
       ]);
 
       const metadata = await fileMethods.getProjectFiles({
-        fileIds: ['project-owned', 'project-foreign'],
-        userId,
+        files: ['project-owned', 'project-foreign'].map((file_id) => ({ file_id, user: userId })),
         tenantId: 'tenant-a',
       });
       expect(metadata.map((file) => file.file_id)).toEqual(['project-owned']);
@@ -2017,12 +2024,43 @@ describe('File Methods', () => {
       expect(metadata[0]).not.toHaveProperty('text');
 
       const withContent = await fileMethods.getProjectFiles({
-        fileIds: ['project-owned'],
-        userId,
+        files: [{ file_id: 'project-owned', user: userId }],
         tenantId: 'tenant-a',
         includeContent: true,
       });
       expect(withContent[0]?.text).toBe('private project content');
+    });
+
+    it('finds a file only in the library of the person it is named with', async () => {
+      const [owner, editor] = [0, 1].map(() => new mongoose.Types.ObjectId().toString());
+      const base = {
+        tenantId: 'tenant-a',
+        embedded: true,
+        context: FileContext.message_attachment,
+        filepath: '/uploads/a.txt',
+        type: 'text/plain',
+        bytes: 1,
+      };
+      await File.create([
+        { ...base, file_id: 'same-id', user: owner, filename: 'owner.txt' },
+        { ...base, file_id: 'same-id', user: editor, filename: 'editor.txt' },
+        { ...base, file_id: 'mine', user: owner, filename: 'mine.txt' },
+        { ...base, file_id: 'unshared', user: editor, filename: 'unshared.txt' },
+        { ...base, file_id: 'trashed', user: editor, filename: 'x.txt', trashedAt: new Date() },
+        { ...base, file_id: 'away', user: editor, filename: 'x.txt', tenantId: 'tenant-b' },
+      ]);
+      const files = await fileMethods.getProjectFiles({
+        files: [
+          { file_id: 'same-id', user: editor },
+          { file_id: 'mine', user: owner },
+          { file_id: 'unshared', user: owner },
+          { file_id: 'trashed', user: editor },
+          { file_id: 'away', user: editor },
+        ],
+        tenantId: 'tenant-a',
+      });
+      expect(files.map((file) => file.filename).sort()).toEqual(['editor.txt', 'mine.txt']);
+      expect(await fileMethods.getProjectFiles({ files: [], tenantId: 'tenant-a' })).toEqual([]);
     });
   });
 
@@ -4513,6 +4551,119 @@ describe('File Methods', () => {
       expect(after?.file_ids).toEqual([]);
       expect(after?.contextRevision).toBe(5);
       expect((await ChatProject.findById(untouched._id).lean())?.file_ids).toHaveLength(1);
+    });
+
+    describe('in the projects of others', () => {
+      /** Both people own a file called `same`; the project refers to the editor's. */
+      async function share() {
+        const [owner, editor] = [0, 1].map(() => new mongoose.Types.ObjectId().toString());
+        const ChatProject = mongoose.models.ChatProject as mongoose.Model<IChatProject>;
+        const upload = (user: string, file_id: string) =>
+          fileMethods.createFile({
+            file_id,
+            user: new mongoose.Types.ObjectId(user),
+            filename: `${file_id}.txt`,
+            filepath: `/uploads/${user}/${file_id}.txt`,
+            type: 'text/plain',
+            bytes: 1,
+          });
+        const [same, own, added] = [uuidv4(), uuidv4(), uuidv4()];
+        await upload(owner, same);
+        await upload(owner, own);
+        await upload(editor, same);
+        await upload(editor, added);
+        const project = await ChatProject.create({
+          user: owner,
+          name: 'Shared',
+          file_ids: [own, same, added],
+          contributed: [
+            { file_id: same, user: editor },
+            { file_id: added, user: editor },
+          ],
+          contextRevision: 4,
+        });
+        const read = async () => ChatProject.findById(project._id).lean();
+        return { owner, editor, same, own, added, read };
+      }
+
+      it('pulls a file its adder deletes', async () => {
+        const { editor, same, own, added, read } = await share();
+        await fileMethods.deleteFileByFilter({ file_id: added, user: editor });
+        expect(await read()).toMatchObject({
+          file_ids: [own, same],
+          contributed: [{ file_id: same, user: editor }],
+          contextRevision: 5,
+        });
+      });
+
+      it('keeps it when somebody else deletes a file of the same id', async () => {
+        const { owner, same, own, added, read } = await share();
+        await fileMethods.deleteFileByFilter({ file_id: same, user: owner });
+        expect(await read()).toMatchObject({ file_ids: [own, same, added], contextRevision: 4 });
+        await fileMethods.deleteFileByFilter({ file_id: own, user: owner });
+        expect(await read()).toMatchObject({ file_ids: [same, added], contextRevision: 5 });
+      });
+
+      it('keeps a file of the same id the owner attached during the clean-up', async () => {
+        const { editor, same, own, added, read } = await share();
+        const ChatProject = mongoose.models.ChatProject as mongoose.Model<IChatProject>;
+        const updateOne = ChatProject.updateOne.bind(ChatProject);
+        const spy = jest
+          .spyOn(ChatProject, 'updateOne')
+          .mockImplementationOnce(((...args: Parameters<typeof updateOne>) =>
+            updateOne(
+              { file_ids: same },
+              { $pull: { contributed: { file_id: same } }, $inc: { contextRevision: 2 } },
+            ).then(() => updateOne(...args))) as never);
+
+        await fileMethods.deleteFileByFilter({ file_id: same, user: editor });
+
+        expect(spy).toHaveBeenCalledTimes(1);
+        spy.mockRestore();
+        expect(await read()).toMatchObject({
+          file_ids: [own, same, added],
+          contributed: [{ file_id: added, user: editor }],
+          contextRevision: 6,
+        });
+      });
+
+      it('still pulls the file when the project changed otherwise during the clean-up', async () => {
+        const { editor, same, own, added, read } = await share();
+        const ChatProject = mongoose.models.ChatProject as mongoose.Model<IChatProject>;
+        const updateOne = ChatProject.updateOne.bind(ChatProject);
+        const spy = jest
+          .spyOn(ChatProject, 'updateOne')
+          .mockImplementationOnce(((...args: Parameters<typeof updateOne>) =>
+            updateOne(
+              { file_ids: added },
+              { $set: { instructions: 'changed' }, $inc: { contextRevision: 1 } },
+            ).then(() => updateOne(...args))) as never);
+
+        await fileMethods.deleteFileByFilter({ file_id: added, user: editor });
+
+        spy.mockRestore();
+        expect(await read()).toMatchObject({
+          instructions: 'changed',
+          file_ids: [own, same],
+          contextRevision: 6,
+        });
+      });
+
+      it('pulls every file of an adder whose files all go, and no other', async () => {
+        const { editor, own, read } = await share();
+        await fileMethods.deleteFiles([], editor);
+        expect(await read()).toMatchObject({
+          file_ids: [own],
+          contributed: [],
+          contextRevision: 5,
+        });
+      });
+
+      it("keeps the adders' files when all of the owner's go", async () => {
+        const { owner, same, added, read } = await share();
+        await fileMethods.deleteFiles([], owner);
+        expect(await read()).toMatchObject({ file_ids: [same, added], contextRevision: 5 });
+      });
     });
 
     it('still reports a completed delete when the project cleanup fails', async () => {
