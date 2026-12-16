@@ -754,6 +754,7 @@ export class MCPManager extends UserConnectionManager {
       useSSRFProtection,
       allowedDomains,
       allowedAddresses,
+      ...(user && { cycles: this.cycles.for(user.id, serverName) }),
       capabilityProfile,
       ...(capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
         operationLimits: mcpApps.operationLimits,

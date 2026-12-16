@@ -27,6 +27,7 @@ import type { TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import type { MCPRequestScopeRunner } from './signal';
 import type { MCPOAuthTokens } from './oauth/types';
+import type { CycleState } from './cycles';
 import type * as t from './types';
 import {
   extractSSEErrorMessage,
@@ -59,6 +60,7 @@ import { reserveMCPToolsChangedRevision } from './toolsChanged';
 import { isOAuthServer, isToolAllowed } from './utils';
 import { runOutsideTracing } from '~/utils/tracing';
 import { MCPRequestQuiescedError } from './request';
+import { countCycle, releaseCycle } from './cycles';
 import { isOwnedAbortError } from '~/utils/errors';
 import { mediaTypeEssence } from '~/utils/headers';
 import { getTunnelOptions } from '~/utils/proxy';
@@ -1041,10 +1043,7 @@ function stripCrossOriginHeaders(
   return stripped;
 }
 
-interface CircuitBreakerState {
-  cycleCount: number;
-  cycleWindowStart: number;
-  cooldownUntil: number;
+interface CircuitBreakerState extends CycleState {
   failedRounds: number;
   failedWindowStart: number;
   failedBackoffUntil: number;
@@ -1090,6 +1089,8 @@ interface MCPConnectionParams {
   directBearerRecoveryEnabled?: boolean;
   capabilityProfile?: MCPClientCapabilityProfile;
   operationLimits?: TMCPAppOperationLimits;
+  /** Where this connection's cycles count. Unset: with the server, as for app-level connections. */
+  cycles?: t.CycleCounter;
 }
 
 /** Result of an MCP `tools/list` request: one page of tools plus an optional pagination cursor. */
@@ -1154,6 +1155,7 @@ export class MCPConnection extends EventEmitter {
   private readonly ephemeralConnection: boolean;
   private readonly directBearerRecoveryEnabled: boolean;
   private readonly proxyConfig?: MCPProxyConfig;
+  private readonly cycles?: t.CycleCounter;
   private toolListChangeGeneration = 0;
   private handledToolListChangeGeneration = 0;
   private toolListRefreshFailures = 0;
@@ -1216,21 +1218,16 @@ export class MCPConnection extends EventEmitter {
   private isCircuitOpen(): boolean {
     const cb = this.getCircuitBreaker();
     const now = Date.now();
-    return now < cb.cooldownUntil || now < cb.failedBackoffUntil;
+    return (
+      now < cb.cooldownUntil || now < cb.failedBackoffUntil || this.cycles?.isBlocked() === true
+    );
   }
 
   private recordCycle(): void {
-    const cb = this.getCircuitBreaker();
-    const now = Date.now();
-    if (now - cb.cycleWindowStart > mcpConfig.CB_CYCLE_WINDOW_MS) {
-      cb.cycleCount = 0;
-      cb.cycleWindowStart = now;
-    }
-    cb.cycleCount++;
-    if (cb.cycleCount >= mcpConfig.CB_MAX_CYCLES) {
-      cb.cooldownUntil = now + mcpConfig.CB_CYCLE_COOLDOWN_MS;
-      cb.cycleCount = 0;
-      cb.cycleWindowStart = now;
+    const limited = this.cycles
+      ? this.cycles.record()
+      : countCycle(this.getCircuitBreaker(), Date.now());
+    if (limited) {
       logger.warn(
         `${this.getLogPrefix()} Circuit breaker: too many cycles, cooling down for ${mcpConfig.CB_CYCLE_COOLDOWN_MS}ms`,
       );
@@ -1266,10 +1263,7 @@ export class MCPConnection extends EventEmitter {
   }
 
   public static decrementCycleCount(serverName: string): void {
-    const cb = MCPConnection.circuitBreakers.get(serverName);
-    if (cb && cb.cycleCount > 0) {
-      cb.cycleCount--;
-    }
+    releaseCycle(MCPConnection.circuitBreakers.get(serverName));
   }
 
   setRequestHeaders(headers: Record<string, string> | null): void {
@@ -1325,6 +1319,7 @@ export class MCPConnection extends EventEmitter {
     this.capabilityProfile = params.capabilityProfile ?? STANDARD_MCP_CAPABILITY_PROFILE;
     this.operationLimits = params.operationLimits;
     this.userId = params.userId;
+    this.cycles = params.cycles;
     this.useSSRFProtection = params.useSSRFProtection === true;
     this.allowedAddresses = params.allowedAddresses ?? null;
     this.ephemeralConnection = params.ephemeralConnection === true;
@@ -2370,7 +2365,11 @@ export class MCPConnection extends EventEmitter {
         this.reconnectAttempts = 0;
         this.resetFailedRounds();
         if (this.oauthRecovery) {
-          MCPConnection.decrementCycleCount(this.serverName);
+          if (this.cycles) {
+            this.cycles.release();
+          } else {
+            MCPConnection.decrementCycleCount(this.serverName);
+          }
           this.oauthRecovery = false;
           logger.debug(
             `${this.getLogPrefix()} OAuth recovery: decremented cycle count after successful reconnect`,
