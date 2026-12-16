@@ -8,11 +8,11 @@ import type { ChatController } from '../pane/controller';
 import type { ChatPanelEvent } from '../pane/events';
 import type { ChatRootProps } from '../pane/Root';
 import type { PanelValue } from './context';
+import { useStoredChat, useLeftTitles, useTargetCheck, useChatLink } from '../pane/chat';
 import { createMessagesHost, MessagesHostProvider } from '../../react/messages/host';
 import { MediaBaseContext, ProtectedImageContext } from '../../react/parts/media';
 import { createChatBackend, replaceBackend } from '../../core/transport/backend';
 import { MessagePartsHostProvider, useMessagePartsHost } from '../../react/host';
-import { useStoredChat, useTargetCheck, useChatLink } from '../pane/chat';
 import { PromptEditor, useRowMessages } from '../pane/actions';
 import { contentPartsRenderer } from '../contentRenderer';
 import { createChatController } from '../pane/controller';
@@ -155,6 +155,7 @@ function Shared({
   );
   const reader = { backend, sessionKey, link, view };
   useStoredChat({ ...reader, onTitle: refresh });
+  useLeftTitles({ ...reader, onTitle: refresh });
   const { recheck } = useTargetCheck(reader);
   const value = useMemo(
     (): PanelValue => ({ backend, sessionKey, link, view, recheck, refresh }),
