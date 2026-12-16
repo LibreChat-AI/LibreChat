@@ -63,6 +63,7 @@ const resourceToPermissionType: Record<ResourceType, PermissionTypes | undefined
   [ResourceType.REMOTE_AGENT]: PermissionTypes.REMOTE_AGENTS,
   [ResourceType.SKILL]: PermissionTypes.SKILLS,
   [ResourceType.ARTIFACT]: PermissionTypes.ARTIFACTS,
+  [ResourceType.PROJECT]: PermissionTypes.PROJECTS,
   [ResourceType.SHARED_LINK]: PermissionTypes.SHARED_LINKS,
   /** Connections are shared by whoever manages events (MANAGE_EVENTS); roles carry no share bit. */
   [ResourceType.EVENT_CONNECTION]: PermissionTypes.AGENT_EVENTS,

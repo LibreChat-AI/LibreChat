@@ -20,6 +20,7 @@ const HANDLED_RESOURCE_TYPES = {
   [ResourceType.MCPSERVER]: 'deleteUserMCPServers',
   [ResourceType.SKILL]: 'deleteUserSkills',
   [ResourceType.ARTIFACT]: 'deleteUserArtifacts',
+  [ResourceType.PROJECT]: 'deleteUserChatProjects',
   [ResourceType.SHARED_LINK]: 'deleteAllSharedLinksWithCleanup',
   // A connection made with the user's own token goes with the account, shared or not. The others
   // are tenant credentials, so deleting a user keeps them: the principal cleanup removes that

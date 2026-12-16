@@ -11,6 +11,8 @@ import {
 import type { QueryFilter, Model, SortOrder, Types } from 'mongoose';
 import type { TChatProjectsConfig } from 'librechat-data-provider';
 import type { IChatProject, IChatProjectDocument, IConversation, IMongoFile } from '~/types';
+import type { ChatProjectAccessMethods } from './chatProjectAccess';
+import { createChatProjectAccessMethods } from './chatProjectAccess';
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { createIndexesWithRetry } from '~/utils/retry';
@@ -63,7 +65,9 @@ export interface ChatProjectMethods {
     input: CreateChatProjectInput,
     limits?: Partial<ChatProjectLimits>,
   ): Promise<IChatProject>;
-  getChatProject(user: string, projectId: string): Promise<IChatProject | null>;
+  /** The owner's own copy of the lookup. Anything a member may reach goes through
+   *  `getChatProjectGrant`, which also answers for projects shared with the user. */
+  getOwnedChatProject(user: string, projectId: string): Promise<IChatProject | null>;
   listChatProjects(
     user: string,
     options?: ListChatProjectsOptions,
@@ -423,7 +427,12 @@ export async function updateChatProjectLastConversationForUser(
   }
 }
 
-export function createChatProjectMethods(mongoose: typeof import('mongoose')): ChatProjectMethods {
+export function createChatProjectMethods(
+  mongoose: typeof import('mongoose'),
+  access: Pick<ChatProjectAccessMethods, 'filterFilingProjects'> = createChatProjectAccessMethods(
+    mongoose,
+  ),
+): ChatProjectMethods {
   let slotIndex: Promise<void> | null = null;
   /** The cap is only atomic with the slot index in place, and `MONGO_AUTO_INDEX=false` never
    *  builds it, so a capped create builds it first (once per process). */
@@ -499,7 +508,10 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     throw projectLimitReached();
   }
 
-  async function getChatProject(user: string, projectId: string): Promise<IChatProject | null> {
+  async function getOwnedChatProject(
+    user: string,
+    projectId: string,
+  ): Promise<IChatProject | null> {
     if (!isValidObjectIdString(projectId)) {
       return null;
     }
@@ -603,7 +615,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
       if (!hasExpected) {
         return null;
       }
-      const current = await getChatProject(user, projectId);
+      const current = await getOwnedChatProject(user, projectId);
       if (current) {
         throw new Error(CHAT_PROJECT_CONFLICT);
       }
@@ -624,7 +636,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
       }
     }
     if (Object.keys(update).length === 0) {
-      const current = await getChatProject(user, projectId);
+      const current = await getOwnedChatProject(user, projectId);
       if (current && hasExpected && current.contextRevision !== expected) {
         throw new Error(CHAT_PROJECT_CONFLICT);
       }
@@ -649,7 +661,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     if (!projectFilesEnabled(limits)) {
       throw projectFileRefusal.off();
     }
-    const project = await getChatProject(user, projectId);
+    const project = await getOwnedChatProject(user, projectId);
     if (!project) {
       return null;
     }
@@ -773,7 +785,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
         }
         return await dropIfFileDeleted(updated);
       }
-      const current = await getChatProject(user, projectId);
+      const current = await getOwnedChatProject(user, projectId);
       if (current?.file_ids?.includes(fileId)) {
         return current;
       }
@@ -811,7 +823,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
       { $pull: { file_ids: fileId }, $inc: { contextRevision: 1 } },
       { new: true },
     ).lean<IChatProject>();
-    return project ?? getChatProject(user, projectId);
+    return project ?? getOwnedChatProject(user, projectId);
   }
 
   async function deleteChatProject(
@@ -854,7 +866,6 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     conversationId: string,
     projectId: string | null,
   ): Promise<AssignConversationToProjectResult | null> {
-    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const conversation = await Conversation.findOne({ user, conversationId }).lean<IConversation>();
     if (!conversation) {
@@ -863,16 +874,8 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
 
     const normalizedProjectId = projectId || null;
     if (normalizedProjectId) {
-      if (!isValidObjectIdString(normalizedProjectId)) {
-        throw new Error('Project not found');
-      }
-      const project = await ChatProject.findOne({
-        _id: new mongoose.Types.ObjectId(normalizedProjectId),
-        user,
-      })
-        .select('_id')
-        .lean<IChatProject>();
-      if (!project) {
+      const filing = await access.filterFilingProjects(user, [normalizedProjectId]);
+      if (!filing.has(normalizedProjectId)) {
         throw new Error('Project not found');
       }
     }
@@ -908,7 +911,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
 
   return {
     createChatProject,
-    getChatProject,
+    getOwnedChatProject,
     listChatProjects,
     updateChatProject,
     deleteChatProject,

@@ -54,7 +54,7 @@ describe('createResourcePermissionAccess', () => {
     );
   });
 
-  it.each([ResourceType.SLACK_BOT, 'unknown'])('answers 400 for %s', (resourceType) => {
+  it.each([ResourceType.SLACK_BOT, ResourceType.PROJECT, 'unknown'])('answers 400 for %s', (resourceType) => {
     const res = response();
     const next = jest.fn();
     check(request(resourceType), res, next);

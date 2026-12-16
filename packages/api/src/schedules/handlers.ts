@@ -65,9 +65,9 @@ export interface SchedulesHandlersDeps {
     revision: number,
     options: GrantOfferOptions,
   ) => Promise<{ enrollment: ScheduledMCPEnrollment; basis: ScheduledMCPEnrollment | null }>;
-  /** Whether the requesting user owns this chat project. Projects are user-owned,
-   *  so existence and authorization are the same question. */
-  canUseProject: (projectId: string, userId: string) => Promise<boolean>;
+  /** Whether the requesting user may open this chat project: their own, or one shared
+   *  with them. */
+  canUseProject: (projectId: string, user: ScheduleUserContext) => Promise<boolean>;
   /** Filters to file ids owned by the user. */
   filterOwnedFileIds: (fileIds: string[], userId: string) => Promise<string[]>;
   /** Extends a bounded renewable upload hold on attached files so they survive to the
@@ -556,7 +556,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
    */
   async function resolveWriteProject(
     res: Response,
-    userId: string,
+    user: ScheduleUserContext,
     limits: ScheduleLimits,
     requested: string | null | undefined,
     stored?: string,
@@ -589,7 +589,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // project's lifetime, not by whether this request touched the field, and an
     // edit that leaves a schedule pointing at a deleted project would otherwise
     // succeed and then be auto-disabled by its very next fire.
-    if (!(await deps.canUseProject(chatProjectId, userId))) {
+    if (!(await deps.canUseProject(chatProjectId, user))) {
       res.status(400).json({
         error:
           limits.projectId != null
@@ -874,12 +874,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     // requirement, a deleted project, or a moved pin answer 400 for a row that already
     // exists — pushing the client to rotate its key and create a duplicate schedule,
     // which is precisely what the idempotency key exists to prevent.
-    const chatProjectId = await resolveWriteProject(
-      res,
-      user.id,
-      limits,
-      parsed.data.chatProjectId,
-    );
+    const chatProjectId = await resolveWriteProject(res, user, limits, parsed.data.chatProjectId);
     if (chatProjectId === false) {
       return;
     }
@@ -1244,7 +1239,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     if (enabled) {
       const resolved = await resolveWriteProject(
         res,
-        user.id,
+        user,
         limits,
         parsed.data.chatProjectId,
         existing.chatProjectId,
@@ -1265,7 +1260,7 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       // and unset the row while still reporting the pin back on the wire.
       const resolved = await resolveWriteProject(
         res,
-        user.id,
+        user,
         limits,
         parsed.data.chatProjectId,
         undefined,

@@ -13,6 +13,7 @@ import {
 } from './resources';
 import { getChatProjectContextKey, resolveChatProjectContext } from './context';
 import { filterFilesByEndpointRuntimeConfig } from '../files/filter';
+import { projectReaderFor } from './access';
 
 let mongoServer: InstanceType<typeof MongoMemoryServer>;
 let File: mongoose.Model<IMongoFile>;
@@ -189,7 +190,12 @@ describe('ChatProject resource hydration', () => {
 
   it('preserves Project compatibility when signed file URLs are refreshed', async () => {
     const owner = new mongoose.Types.ObjectId().toString();
-    const methods = { ...createMethods(mongoose), getProjectFiles };
+    const db = createMethods(mongoose);
+    const methods = {
+      ...db,
+      getProjectFiles,
+      getChatProject: projectReaderFor({ id: owner }, db),
+    };
     const fileId = 'signed-reference';
     const originalUrl = 'https://bucket.s3.amazonaws.com/reference.txt?X-Amz-Signature=original';
     const refreshedUrl = 'https://bucket.s3.amazonaws.com/reference.txt?X-Amz-Signature=refreshed';
@@ -219,7 +225,12 @@ describe('ChatProject resource hydration', () => {
 
   it('preserves Project compatibility when a referenced image is reused', async () => {
     const owner = new mongoose.Types.ObjectId().toString();
-    const methods = { ...createMethods(mongoose), getProjectFiles };
+    const db = createMethods(mongoose);
+    const methods = {
+      ...db,
+      getProjectFiles,
+      getChatProject: projectReaderFor({ id: owner }, db),
+    };
     const fileId = 'reused-image';
     await File.create(
       file(fileId, owner, { type: 'image/png', filename: 'reference.png', source: 'local' }),

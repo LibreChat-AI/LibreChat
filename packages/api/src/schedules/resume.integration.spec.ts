@@ -80,7 +80,7 @@ describe('project deletion between the resume policy check and claim', () => {
       initializeNullBalance: async () => null,
       preflightMCP: async () => [],
       resolveAgentFireAccess: async () => 'ok',
-      getChatProject: (user, id) => methods.getChatProject(user, id),
+      getChatProjectGrant: methods.getChatProjectGrant,
       isUserDeleting: async () => false,
       enqueueAgentTrigger: async () => undefined,
       getTriggerDelivery: async () => null,

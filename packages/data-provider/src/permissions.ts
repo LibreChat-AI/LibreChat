@@ -305,6 +305,9 @@ export type TSchedulesPermissions = z.infer<typeof schedulesPermissionsSchema>;
 export const projectsPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
+  [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
+  [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TProjectsPermissions = z.infer<typeof projectsPermissionsSchema>;
 

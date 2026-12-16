@@ -12,7 +12,10 @@ export type CanAccessResource = (options: {
   idResolver?: ResourceIdResolver;
 }) => RequestHandler;
 
-/** The resource types whose permissions the generic permission routes read and change. */
+/**
+ * The resource types whose permissions the generic permission routes read and change. Projects are
+ * not served: this check lets a capability holder through, and theirs must not reach the members.
+ */
 const PERMISSION_ROUTE_TYPES: ReadonlySet<ResourceType> = new Set([
   ResourceType.AGENT,
   ResourceType.REMOTE_AGENT,

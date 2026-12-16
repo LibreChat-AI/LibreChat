@@ -26,7 +26,6 @@ import type {
   IAgentTriggerDeliveryDocument,
   AppConfig,
   FileExclusionResult,
-  IChatProjectDocument,
   IActiveSubagentThreadLease,
   IConversation,
   IMessage,
@@ -35,6 +34,7 @@ import type {
   IUser,
 } from '~/types';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
+import type { ChatProjectAccessMethods } from './chatProjectAccess';
 import type { FixedScheduleWrites } from './fixedSchedule';
 import type { MessageMethods } from './message';
 import {
@@ -66,6 +66,7 @@ import { createGenerationFenceStorage, getGenerationWrites } from './generationF
 import { getTenantId, SYSTEM_TENANT_ID, runAsSystem } from '~/config/tenantContext';
 import { isAgentFadingTier, isAgentFadingTierEntries } from '~/utils/fading';
 import { isCompactionSemanticIndexProjection } from '~/types/compaction';
+import { createChatProjectAccessMethods } from './chatProjectAccess';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { allowsLegacyProjection } from '~/common/legacySearch';
@@ -408,6 +409,9 @@ type SaveConversationContext = {
     tenantId: string | null;
     verify: () => Promise<boolean>;
   };
+  /** The project this request already opened for the user, so filing a new chat there needs no
+   *  second access check. Set it only from a server-side access decision. */
+  openedProjectId?: string;
 };
 
 type ConversationProjection = {
@@ -859,6 +863,8 @@ export interface ConversationMethodDeps
   ) => Promise<void>;
   /** Whether the deployment serves shared links; omitted means enabled. */
   allowSharedLinks?: boolean;
+  /** Decides which projects a user may file chats in; omitted, groups are read uncached. */
+  projectAccess?: Pick<ChatProjectAccessMethods, 'filterFilingProjects'>;
 }
 
 export function createConversationMethods(
@@ -872,6 +878,7 @@ export function createConversationMethods(
     deps,
   );
   const allowSharedLinks = deps?.allowSharedLinks !== false;
+  const projectAccess = deps?.projectAccess ?? createChatProjectAccessMethods(mongoose);
   const prepareResponseReplacement = createResponseConversationReplacement(mongoose);
   let legacyReceiptExpiryCursor: Types.ObjectId | undefined;
 
@@ -2599,6 +2606,7 @@ export function createConversationMethods(
       interfaceConfig,
       initialProject,
       initialSession,
+      openedProjectId,
     }: SaveConversationContext,
     {
       conversationId,
@@ -2711,15 +2719,12 @@ export function createConversationMethods(
       delete update.chatProjectId;
       delete unsetFields.chatProjectId;
       if (strictProject == null && metadata?.noUpsert !== true && typeof candidate === 'string') {
-        if (isValidObjectIdString(candidate)) {
-          const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-          const project = await ChatProject.exists({
-            _id: new mongoose.Types.ObjectId(candidate),
-            user: userId,
-          }).session(deps?.saveSession ?? null);
-          if (project != null) {
-            chatProjectIdOnInsert = candidate;
-          }
+        const filing = await projectAccess.filterFilingProjects(userId, [candidate], {
+          opened: openedProjectId,
+          session: deps?.saveSession,
+        });
+        if (filing.has(candidate)) {
+          chatProjectIdOnInsert = candidate;
         }
       }
 
@@ -3016,16 +3021,14 @@ export function createConversationMethods(
           if (!(await strictProject.verify())) throw new Error('Event automation changed');
         } else {
           if (!isValidObjectIdString(id)) throw new Error('Project context unavailable');
-          const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-          const [project, verified] = await Promise.all([
-            ChatProject.exists({
-              _id: new mongoose.Types.ObjectId(id),
-              user: userId,
+          const [filing, verified] = await Promise.all([
+            projectAccess.filterFilingProjects(userId, [id], {
               tenantId: strictProject.tenantId,
-            }).session(deps?.saveSession ?? null),
+              session: deps?.saveSession,
+            }),
             strictProject.verify(),
           ]);
-          if (project == null || !verified) throw new Error('Project context unavailable');
+          if (!filing.has(id) || !verified) throw new Error('Project context unavailable');
           chatProjectIdOnInsert = id;
         }
       }
@@ -3960,7 +3963,6 @@ export function createConversationMethods(
   async function bulkSaveConvos(conversations: Array<Record<string, unknown>>) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
       await holdRows(
         mongoose,
         conversations.map((convo) => ({
@@ -3971,39 +3973,31 @@ export function createConversationMethods(
       );
 
       /**
-       * Validate project ownership before persisting (mirrors saveConvo). Bulk
-       * paths like import/duplicate/fork can carry a chatProjectId that does not
-       * belong to the user; persisting it would create an orphan assignment that
+       * Validate project access before persisting (mirrors saveConvo). Bulk
+       * paths like import/duplicate/fork can carry a chatProjectId the user may
+       * not file chats in; persisting it would create an orphan assignment that
        * is hidden from both the project and the unassigned filter.
        */
-      const candidatePairs = new Map<string, { user: string; projectId: string }>();
+      const candidates = new Map<string, Set<string>>();
       for (const convo of conversations) {
         if (
           typeof convo.user === 'string' &&
           typeof convo.chatProjectId === 'string' &&
           isValidObjectIdString(convo.chatProjectId)
         ) {
-          candidatePairs.set(`${convo.user}:${convo.chatProjectId}`, {
-            user: convo.user,
-            projectId: convo.chatProjectId,
-          });
+          const projectIds = candidates.get(convo.user) ?? new Set<string>();
+          candidates.set(convo.user, projectIds.add(convo.chatProjectId));
         }
       }
 
-      const ownedProjects = new Set<string>();
-      if (candidatePairs.size > 0) {
-        const owned = await ChatProject.find({
-          $or: [...candidatePairs.values()].map(({ user, projectId }) => ({
-            _id: new mongoose.Types.ObjectId(projectId),
-            user,
-          })),
-        })
-          .select('_id user')
-          .lean<Array<{ _id: { toString: () => string }; user: string }>>();
-        for (const project of owned) {
-          ownedProjects.add(`${project.user}:${project._id.toString()}`);
-        }
-      }
+      const filingProjects = new Set<string>();
+      await Promise.all(
+        [...candidates].map(async ([user, projectIds]) => {
+          for (const id of await projectAccess.filterFilingProjects(user, [...projectIds])) {
+            filingProjects.add(`${user}:${id}`);
+          }
+        }),
+      );
 
       /**
        * Capture each conversation's existing project so a bulk move (import that
@@ -4058,7 +4052,7 @@ export function createConversationMethods(
           'fixedScheduleClaim',
         ]);
         if (typeof sanitized.user === 'string' && typeof sanitized.chatProjectId === 'string') {
-          if (ownedProjects.has(`${sanitized.user}:${sanitized.chatProjectId}`)) {
+          if (filingProjects.has(`${sanitized.user}:${sanitized.chatProjectId}`)) {
             affectedProjectStats.set(`${sanitized.user}:${sanitized.chatProjectId}`, {
               user: sanitized.user,
               projectId: sanitized.chatProjectId,

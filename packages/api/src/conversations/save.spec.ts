@@ -84,6 +84,16 @@ it.each([undefined, 'previous'])(
   },
 );
 
+it('carries the project this turn opened, so filing the new chat needs no second check', () => {
+  const user = { id: 'user-1' };
+  expect(
+    getConversationWriteContext({ user, chatProjectContext: { projectId: 'project-1' } }),
+  ).toMatchObject({ openedProjectId: 'project-1' });
+  expect(getConversationWriteContext({ user, chatProjectContext: null })).not.toHaveProperty(
+    'openedProjectId',
+  );
+});
+
 it('keeps the approved title and provenance on direct error inserts and admission reads', async () => {
   const userId = new mongoose.Types.ObjectId().toString();
   const conversationId = randomUUID();

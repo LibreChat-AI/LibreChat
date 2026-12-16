@@ -27,6 +27,7 @@ import { resolveApiConversationProject } from '~/projects/turn';
 import { createStoredForegroundResponseReader } from './stored';
 import { buildResponseInputChain } from './persistence';
 import { declaredClientToolNames } from './clientTools';
+import { projectReaderFor } from '~/projects/access';
 
 const owner = { userId: '507f1f77bcf86cd799439011', tenantId: 'client-tools' };
 const conversationId = '43528be3-42bb-47b8-b0e8-7cc02ef32f45';
@@ -128,7 +129,12 @@ function appFor(
           conversationId: reference.conversationId,
           rejectSubagentThread: true,
         },
-        { ...dependencies, logger: { ...logger, warn: jest.fn() }, logPrefix: '[Test]' },
+        {
+          ...dependencies,
+          getChatProject: projectReaderFor({ ...scope, id: scope.userId }, db),
+          logger: { ...logger, warn: jest.fn() },
+          logPrefix: '[Test]',
+        },
       );
       if (!project.ok) return void res.status(project.status).json({ error: project.reason });
     }

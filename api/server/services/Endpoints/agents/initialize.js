@@ -15,6 +15,7 @@ const {
   loadSkillStates,
   resolveInitializationProjectContext,
   projectsAccessFor,
+  requestProjectReader,
   initializeAgent,
   primeInvokedSkillsForProfiles,
   createWorkspaceAttachmentPrimer,
@@ -689,7 +690,7 @@ const initializeClientWithProvider = async ({
     { req, endpointOption, conversationId, conversationPromise: requestConversationPromise },
     {
       getConvo: db.getConvo,
-      getChatProject: db.getChatProject,
+      getChatProject: requestProjectReader(req, db),
       getProjectFiles: db.getProjectFiles,
       canUseProjects: projectsAccessFor(req.user, db),
       projectsConfig: req.config?.projects,

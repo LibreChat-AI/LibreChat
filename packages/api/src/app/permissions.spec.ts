@@ -142,6 +142,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -222,6 +224,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -398,6 +402,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -478,6 +484,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -606,6 +614,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -683,6 +693,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -824,6 +836,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -901,6 +915,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1029,6 +1045,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1106,6 +1124,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1239,6 +1259,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1304,6 +1326,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1454,6 +1478,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -1523,6 +1549,8 @@ describe('updateInterfacePermissions - permissions', () => {
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -3144,7 +3172,19 @@ describe('updateInterfacePermissions - permissions', () => {
         [PermissionTypes.PROJECTS]: { [Permissions.USE]: true, [Permissions.CREATE]: true },
       },
     };
-    const seed = async (projects?: boolean | { use?: boolean; create?: boolean }) => {
+    const off = { [Permissions.SHARE]: false, [Permissions.SHARE_PUBLIC]: false };
+    const on = { [Permissions.SHARE]: true, [Permissions.SHARE_PUBLIC]: true };
+    const seed = async (
+      projects?:
+        | boolean
+        | {
+            use?: boolean;
+            create?: boolean;
+            share?: boolean;
+            shareGroups?: boolean;
+            public?: boolean;
+          },
+    ) => {
       const config = { interface: projects === undefined ? {} : { projects } };
       const configDefaults = { interface: {} } as TConfigDefaults;
       const interfaceConfig = await loadDefaultInterface({ config, configDefaults });
@@ -3164,8 +3204,35 @@ describe('updateInterfacePermissions - permissions', () => {
     it('turns projects off for both seeded roles with projects: false', async () => {
       mockGetRoleByName.mockResolvedValue(stored);
       const projects = await seed(false);
-      expect(projects(SystemRoles.USER)).toEqual({ [Permissions.USE]: false });
-      expect(projects(SystemRoles.ADMIN)).toEqual({ [Permissions.USE]: false });
+      expect(projects(SystemRoles.USER)).toEqual({ [Permissions.USE]: false, ...off });
+      expect(projects(SystemRoles.ADMIN)).toEqual({ [Permissions.USE]: false, ...on });
+    });
+
+    it('fills in sharing for a role stored before it existed: off for USER, on for ADMIN', async () => {
+      mockGetRoleByName.mockResolvedValue(stored);
+      const projects = await seed();
+      expect(projects(SystemRoles.USER)).toEqual(off);
+      expect(projects(SystemRoles.ADMIN)).toEqual(on);
+    });
+
+    it('keeps the sharing an admin stored, and lets yaml set each scope', async () => {
+      const permissions = {
+        [PermissionTypes.PROJECTS]: {
+          ...stored.permissions[PermissionTypes.PROJECTS],
+          ...on,
+          [Permissions.SHARE_GROUPS]: true,
+        },
+      };
+      mockGetRoleByName.mockResolvedValue({ permissions });
+      expect((await seed())(SystemRoles.USER)).toBeUndefined();
+
+      mockUpdateAccessPermissions.mockClear();
+      const projects = await seed({ share: true, shareGroups: false, public: false });
+      expect(projects(SystemRoles.USER)).toMatchObject({
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_GROUPS]: false,
+        [Permissions.SHARE_PUBLIC]: false,
+      });
     });
 
     it('refuses creation only with create: false', async () => {
@@ -3174,6 +3241,7 @@ describe('updateInterfacePermissions - permissions', () => {
       expect(projects(SystemRoles.USER)).toEqual({
         [Permissions.USE]: true,
         [Permissions.CREATE]: false,
+        ...off,
       });
     });
 
@@ -3183,13 +3251,18 @@ describe('updateInterfacePermissions - permissions', () => {
       expect(projects(SystemRoles.USER)).toEqual({
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        ...off,
       });
     });
 
     it('keeps an admin-edited PROJECTS permission when yaml does not set projects', async () => {
       mockGetRoleByName.mockResolvedValue({
         permissions: {
-          [PermissionTypes.PROJECTS]: { [Permissions.USE]: false, [Permissions.CREATE]: false },
+          [PermissionTypes.PROJECTS]: {
+            [Permissions.USE]: false,
+            [Permissions.CREATE]: false,
+            ...off,
+          },
         },
       });
       const projects = await seed();

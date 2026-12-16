@@ -181,6 +181,8 @@ import {
   type ParentSubagentThreadRecord,
 } from './conversation';
 import { createChatProjectMethods, type ChatProjectMethods } from './chatProject';
+import { createChatProjectAccessMethods } from './chatProjectAccess';
+import type { ChatProjectAccessMethods } from './chatProjectAccess';
 import { createConversationMetadataMethods } from './conversationMetadata';
 import type { ConversationMetadataMethods } from './conversationMetadata';
 export type {
@@ -397,6 +399,7 @@ export type AllMethods = {
   ConversationMethods &
   ConversationMetadataMethods &
   ChatProjectMethods &
+  ChatProjectAccessMethods &
   TxMethods &
   TransactionMethods &
   SpendTokensMethods &
@@ -484,7 +487,15 @@ export function createMethods(
       }),
   });
 
+  /** Called only once every method exists; the conversation methods are built before the others. */
+  const projectAccess = createChatProjectAccessMethods(mongoose, {
+    getUserPrincipals: (...args) => userGroupMethods.getUserPrincipals(...args),
+    getEffectivePermissionsForResources: (...args) =>
+      aclEntryMethods.getEffectivePermissionsForResources(...args),
+  });
+
   const conversationMethods = createConversationMethods(mongoose, {
+    projectAccess,
     allowSharedLinks: deps.allowSharedLinks,
     claimFixedScheduleWrite,
     getMessages: messageMethods.getMessages,
@@ -675,7 +686,8 @@ export function createMethods(
     ...playground,
     ...conversationMethods,
     ...createConversationMetadataMethods(mongoose),
-    ...createChatProjectMethods(mongoose),
+    ...createChatProjectMethods(mongoose, projectAccess),
+    ...projectAccess,
     /* Tier 3 */
     ...txMethods,
     ...transactionMethods,
@@ -705,6 +717,7 @@ export function createMethods(
 }
 
 export { ChatProjectError } from './chatProject';
+export type { ChatProjectViewer, ChatProjectGrant } from './chatProjectAccess';
 export type { ChatProjectErrorCode } from './chatProject';
 export {
   InvalidAvailableProjectFilesCursorError,
@@ -769,6 +782,7 @@ export type {
   ConversationMethods,
   AgentEventActorReconciliationStorageMetrics,
   ChatProjectMethods,
+  ChatProjectAccessMethods,
   TxMethods,
   TransactionMethods,
   SpendTokensMethods,
