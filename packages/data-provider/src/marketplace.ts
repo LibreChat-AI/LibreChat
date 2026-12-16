@@ -152,6 +152,8 @@ export const marketplaceConfigSchema = z
      * permission update fails; each loses only to a newer recompute.
      */
     visibilitySyncAttempts: z.number().int().min(1).max(50).default(5),
+    /** Minimum time to hold visibility below tenant during public grant removal, in milliseconds. */
+    visibilityFenceMs: z.number().int().min(1000).max(600000).default(60_000),
     /** Kinds that may be published and installed. */
     kinds: z.array(z.enum(LISTING_KINDS)).default([...LISTING_KINDS]),
     moderation: z

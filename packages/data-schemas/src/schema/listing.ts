@@ -47,6 +47,7 @@ const listingSchema: Schema<IListingDocument> = new Schema<IListingDocument>(
     /** Set while a write that may revoke the PUBLIC grant is under way; see `lowerListingVisibility`. */
     visibilityFencedAt: { type: Date },
     visibilityFenceId: { type: String },
+    visibilityFenceMs: { type: Number },
     latestVersionId: { type: Schema.Types.ObjectId, ref: 'ListingVersion' },
     latestVersion: { type: Number, min: 1 },
     landingFence: { type: [Schema.Types.ObjectId], default: undefined },

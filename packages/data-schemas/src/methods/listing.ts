@@ -46,11 +46,7 @@ export function deriveListingVisibility(
 
 /** Default for `marketplace.visibilitySyncAttempts`: recomputes racing one listing before giving up. */
 export const VISIBILITY_SYNC_ATTEMPTS = 5;
-/**
- * How long a revocation's fence holds a listing below `tenant`. It only has to outlast one
- * permission update (the ACL write and its recompute); after a stop part way it lapses, and by
- * then the revoked grant is gone, so the next recompute reads the truth.
- */
+/** Default for marketplace.visibilityFenceMs and fences written before it was configurable. */
 const VISIBILITY_FENCE_MS = 60_000;
 
 /** Default for `marketplace.publish.versionAttempts`: number allocations racing one listing before giving up. */
@@ -58,6 +54,7 @@ export const VERSION_ATTEMPTS = 5;
 
 export type ListingId = string | Types.ObjectId;
 type Id = ListingId;
+type VisibilityFence = { ownerId?: string; durationMs: number };
 type ListingRow = IListing & { _id: Types.ObjectId };
 type VersionRow = IListingVersion & { _id: Types.ObjectId };
 
@@ -175,7 +172,7 @@ export interface ListingMethods {
     attempts?: number,
     fence?: string,
   ) => Promise<ListingVisibility | null>;
-  lowerListingVisibility: (id: Id) => Promise<string | undefined>;
+  lowerListingVisibility: (id: Id, options?: VisibilityFence) => Promise<string | undefined>;
   getListing: (id: Id, options?: ReadOptions) => Promise<ListingRow | null>;
   getListingBySource: (source: { type: ResourceType; id: Id }) => Promise<ListingRow | null>;
   createListing: (input: CreateListingInput) => Promise<CreateListingResult>;
@@ -289,13 +286,36 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         visibilityRev: 1,
         visibilityFencedAt: 1,
         visibilityFenceId: 1,
+        visibilityFenceMs: 1,
       })
         .read('primary')
-        .lean<{ visibilityRev?: number; visibilityFencedAt?: Date; visibilityFenceId?: string }>();
+        .lean<
+          Pick<
+            IListing,
+            'visibilityRev' | 'visibilityFencedAt' | 'visibilityFenceId' | 'visibilityFenceMs'
+          >
+        >();
       if (!current) {
         return null;
       }
       const rev = current.visibilityRev ?? 0;
+      // Only the writer settling this revocation can immediately restore a surviving grant.
+      // After the minimum hold, check for a renewed lease before reading the ACL.
+      let fenced = false;
+      if (
+        current.visibilityFencedAt != null &&
+        (fence == null || fence !== current.visibilityFenceId)
+      ) {
+        fenced =
+          Date.now() - current.visibilityFencedAt.getTime() <
+            (current.visibilityFenceMs ?? VISIBILITY_FENCE_MS) ||
+          (current.visibilityFenceId != null &&
+            (await mongoose.models.ResourceLock.exists({
+              key: `acl:${ResourceType.LISTING}:${listingId.toString()}`,
+              ownerId: current.visibilityFenceId,
+              expiresAt: { $gt: new Date() },
+            }).read('primary')) != null);
+      }
       const rows = await AclEntry.find(
         {
           resourceType: ResourceType.LISTING,
@@ -307,15 +327,6 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         .read('primary')
         .lean<Array<Pick<IAclEntry, 'principalType' | 'expiredAt'>>>();
       const derived = deriveListingVisibility(rows);
-      /**
-       * A revocation under way holds the listing below `tenant`: rows read before its PUBLIC grant
-       * goes must not reopen it. Its own settlement can restore a grant that survived a failed
-       * write, but an older writer must never lift a newer fence.
-       */
-      const fenced =
-        current.visibilityFencedAt != null &&
-        (fence == null || fence !== current.visibilityFenceId) &&
-        Date.now() - current.visibilityFencedAt.getTime() < VISIBILITY_FENCE_MS;
       const visibility = derived === 'tenant' && fenced ? 'shared' : derived;
       const revFilter = rev === 0 ? { $in: [0, null] } : rev;
       const result = await Listing.updateOne(
@@ -323,7 +334,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
         {
           $set: { visibility, visibilityRev: rev + 1 },
           ...((!fenced || derived !== 'tenant') && {
-            $unset: { visibilityFencedAt: 1, visibilityFenceId: 1 },
+            $unset: { visibilityFencedAt: 1, visibilityFenceId: 1, visibilityFenceMs: 1 },
           }),
         },
       );
@@ -339,12 +350,15 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
    * so an interruption before the recompute can only leave it too narrow, never too open. The
    * revision moves too, so a recompute that read the old rows retries on fresh ones.
    */
-  async function lowerListingVisibility(id: string | Types.ObjectId): Promise<string | undefined> {
+  async function lowerListingVisibility(
+    id: string | Types.ObjectId,
+    options?: VisibilityFence,
+  ): Promise<string | undefined> {
     if (!Types.ObjectId.isValid(id)) {
       return;
     }
     const Listing = mongoose.models.Listing as Model<IListing>;
-    const fence = new Types.ObjectId().toString();
+    const fence = options?.ownerId ?? new Types.ObjectId().toString();
     /** The fence is set whatever the visibility now, so a recompute already in flight cannot widen it. */
     await Listing.updateOne(
       { _id: new Types.ObjectId(id.toString()) },
@@ -353,6 +367,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
           $set: {
             visibilityFencedAt: new Date(),
             visibilityFenceId: fence,
+            visibilityFenceMs: options?.durationMs ?? VISIBILITY_FENCE_MS,
             visibilityRev: { $add: [{ $ifNull: ['$visibilityRev', 0] }, 1] },
             visibility: { $cond: [{ $eq: ['$visibility', 'tenant'] }, 'shared', '$visibility'] },
           },

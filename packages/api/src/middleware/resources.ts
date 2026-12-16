@@ -97,7 +97,10 @@ export interface PermissionUpdateStep {
  */
 export function createPermissionUpdateHook(deps: {
   syncListingVisibility: (id: string, attempts?: number, fence?: string) => Promise<unknown>;
-  lowerListingVisibility: (id: string) => Promise<string | undefined>;
+  lowerListingVisibility: (
+    id: string,
+    options: { ownerId?: string; durationMs: number },
+  ) => Promise<string | undefined>;
 }): (
   resourceType: string,
   resourceId: string,
@@ -112,7 +115,8 @@ export function createPermissionUpdateHook(deps: {
         run: (update) => update(),
       };
     }
-    const attempts = getMarketplaceConfig(marketplace).visibilitySyncAttempts;
+    const { visibilitySyncAttempts: attempts, visibilityFenceMs } =
+      getMarketplaceConfig(marketplace);
     let fence: string | undefined;
     let synced = false;
     const settle = async () => {
@@ -127,7 +131,10 @@ export function createPermissionUpdateHook(deps: {
         );
         await beforeWrite(plan);
         if (revokes) {
-          fence = await deps.lowerListingVisibility(resourceId);
+          fence = await deps.lowerListingVisibility(resourceId, {
+            ownerId: plan.lease?.ownerId,
+            durationMs: Math.max(visibilityFenceMs, plan.lease?.ttlMs ?? 0),
+          });
         }
       },
       wrap: (afterWrite) => async () => {

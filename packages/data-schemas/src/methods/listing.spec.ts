@@ -6,6 +6,7 @@ import {
   createListingBlobModel,
   createListingVersionModel,
 } from '~/models/listing';
+import { createResourceLockModel } from '~/models/resourceLock';
 import { createAclEntryModel } from '~/models/aclEntry';
 import { tenantStorage } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
@@ -143,6 +144,32 @@ describe('syncListingVisibility', () => {
       expect(await listings.syncListingVisibility(id, undefined, older)).toBe('shared');
       expect(await listings.syncListingVisibility(id, undefined, current)).toBe('tenant');
       expect(await listings.syncListingVisibility(id)).toBe('tenant');
+    });
+  });
+
+  it('holds a slow public revocation through a lease renewal and recovers after expiry', async () => {
+    await inTenant('t1', async () => {
+      const id = await createListing('renewed');
+      await grant(id, PrincipalType.PUBLIC);
+      const ownerId = new Types.ObjectId().toString();
+      await listings.lowerListingVisibility(id, { ownerId, durationMs: 120_000 });
+      const now = Date.now();
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 70_000);
+      try {
+        expect(await listings.syncListingVisibility(id)).toBe('shared');
+        const locks = createResourceLockModel(mongoose);
+        const lock = await locks.create({
+          key: 'acl:listing:' + id.toString(),
+          ownerId,
+          expiresAt: new Date(now + 240_000),
+        });
+        clock.mockReturnValue(now + 150_000);
+        expect(await listings.syncListingVisibility(id)).toBe('shared');
+        await lock.deleteOne();
+        expect(await listings.syncListingVisibility(id)).toBe('tenant');
+      } finally {
+        clock.mockRestore();
+      }
     });
   });
 

@@ -35,6 +35,7 @@ export interface IListing {
   /** While a write that may revoke the PUBLIC grant is under way, a recompute does not widen to `tenant`. */
   visibilityFencedAt?: Date;
   visibilityFenceId?: string;
+  visibilityFenceMs?: number;
   latestVersionId?: Types.ObjectId;
   latestVersion?: number;
   /** Versions whose interrupted approvals were rejected: no approval write may land them. */
