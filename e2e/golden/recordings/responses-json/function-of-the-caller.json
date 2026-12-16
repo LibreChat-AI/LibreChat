@@ -68,10 +68,12 @@
         "tool_choice": "auto",
         "tools": [
           {
+            "description": null,
             "name": "lookup",
             "parameters": {
               "type": "object"
             },
+            "strict": false,
             "type": "function"
           }
         ],
@@ -166,10 +168,12 @@
         "tool_choice": "auto",
         "tools": [
           {
+            "description": null,
             "name": "lookup",
             "parameters": {
               "type": "object"
             },
+            "strict": false,
             "type": "function"
           }
         ],
@@ -401,6 +405,7 @@
             ],
             "previousResponseId": null,
             "status": "completed",
+            "toolsJson": "[{\"type\":\"function\",\"name\":\"lookup\",\"description\":null,\"parameters\":{\"type\":\"object\"},\"strict\":false}]",
             "usage": {
               "input_tokens": 1101,
               "input_tokens_details": {
@@ -526,6 +531,7 @@
             ],
             "previousResponseId": "<resp:2>",
             "status": "completed",
+            "toolsJson": "[{\"type\":\"function\",\"name\":\"lookup\",\"description\":null,\"parameters\":{\"type\":\"object\"},\"strict\":false}]",
             "usage": {
               "input_tokens": 1102,
               "input_tokens_details": {
