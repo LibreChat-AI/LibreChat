@@ -12,7 +12,7 @@ module.exports = {
   // remark, rehype, micromark, mdast, hast) and the code highlighter ship ES modules only, so jest
   // transforms them like the package's own sources.
   transformIgnorePatterns: [
-    '/node_modules/(?!(sse\\.js|lowlight|highlight\\.js|fault|@react-dnd|react-dnd.*|dnd-core|@dicebear|lucide|lucide-react|morphicons|@ariakit/(react-components|react-utils|react-store|components|store|utils)|react-markdown|unified|bail|trough|remark-.*|rehype-.*|hast.*|vfile.*|micromark.*|mdast-.*|unist-.*|estree-util-.*|decode-named-character-reference|character-.*|devlop|ccount|longest-streak|markdown-table|zwitch|escape-string-regexp|parse-entities|stringify-entities|trim-lines|style-to-object|inline-style-parser|html-url-attributes|comma-separated-tokens|space-separated-tokens|web-namespaces|property-information|is-.*)/)',
+    '/node_modules/(?!(sse\\.js|css-what|lowlight|highlight\\.js|fault|@react-dnd|react-dnd.*|dnd-core|@dicebear|lucide|lucide-react|morphicons|@ariakit/(react-components|react-utils|react-store|components|store|utils)|react-markdown|unified|bail|trough|remark-.*|rehype-.*|hast.*|vfile.*|micromark.*|mdast-.*|unist-.*|estree-util-.*|decode-named-character-reference|character-.*|devlop|ccount|longest-streak|markdown-table|zwitch|escape-string-regexp|parse-entities|stringify-entities|trim-lines|style-to-object|inline-style-parser|html-url-attributes|comma-separated-tokens|space-separated-tokens|web-namespaces|property-information|is-.*)/)',
   ],
   // The component library's resolver: its ESM-only @ariakit packages need the `import` condition.
   resolver: '<rootDir>/../client/jest.resolver.cjs',
