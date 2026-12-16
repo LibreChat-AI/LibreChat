@@ -47,7 +47,7 @@ const artifactHandlers = createArtifactHandlers({
 const artifactTools = {
   logger,
   service: artifactService,
-  checker: createDraftChecker(draftWorkerPath()),
+  checker: createDraftChecker(draftWorkerPath(), { logger }),
 };
 
 const mountArtifactOrigin = createArtifactMount({

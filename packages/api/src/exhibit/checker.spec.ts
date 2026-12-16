@@ -1,4 +1,6 @@
 import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { mkdtemp, rm } from 'node:fs/promises';
 import type { CheckOptions, DraftChecker } from './checker';
 import type { DraftJob } from './draft';
 import { createDraftChecker, draftWorkerPath } from './checker';
@@ -26,6 +28,10 @@ describe('createDraftChecker', () => {
   /** Likewise for the start of a process. */
   const run = (content: DraftJob, options?: CheckOptions) =>
     checker.run(content, { startMs: 60_000, ...options });
+  const logger = { warn: jest.fn() };
+  const failures = () =>
+    logger.warn.mock.calls.map(([, { reason, attempt }]) => ({ reason, attempt }));
+  beforeEach(() => logger.warn.mockClear());
   afterEach(() => checker.close());
 
   it('ends a call that takes too long, then serves the next one', async () => {
@@ -45,14 +51,80 @@ describe('createDraftChecker', () => {
     await expect(run(file('go'), { startMs: 500 })).resolves.toEqual(refused('busy'));
   });
 
-  it('answers busy at the limit and frees the place afterwards', async () => {
-    checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 1 });
+  it('serves more calls than may run at once, in turn', async () => {
+    checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 2 });
+    const calls = Array.from({ length: 10 }, () => run(file('go')));
+    await expect(Promise.all(calls)).resolves.toEqual(calls.map(() => passed));
+  });
+
+  it('answers busy only when no place got free in time', async () => {
+    checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 1, logger });
     const controller = new AbortController();
     const first = run(file('wait'), { signal: controller.signal });
-    await expect(run(file('go'))).resolves.toEqual(refused('busy'));
+    await expect(run(file('go'), { startMs: 200 })).resolves.toEqual(refused('busy'));
+    expect(failures()).toEqual([{ reason: 'no_place', attempt: 1 }]);
+    const next = run(file('go'));
     controller.abort();
     await expect(first).rejects.toThrow('cancelled');
-    await expect(run(file('go'))).resolves.toEqual(passed);
+    await expect(next).resolves.toEqual(passed);
+  });
+
+  it('leaves the line when the run is cancelled', async () => {
+    checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 1 });
+    const first = new AbortController();
+    const second = new AbortController();
+    const running = run(file('wait'), { signal: first.signal });
+    const waiting = run(file('go'), { signal: second.signal });
+    const last = run(file('go'));
+    second.abort();
+    await expect(waiting).rejects.toThrow('cancelled');
+    first.abort();
+    await expect(running).rejects.toThrow('cancelled');
+    await expect(last).resolves.toEqual(passed);
+  });
+
+  it('takes an answer that came while this process was held up', async () => {
+    checker = createDraftChecker(fixture, { timeoutMs: 500, logger });
+    await run(file('go'));
+    const answer = run(file('go'));
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+    await expect(answer).resolves.toEqual(passed);
+    expect(failures()).toEqual([]);
+  });
+
+  describe('when a check goes wrong once', () => {
+    let directory: string;
+    beforeEach(async () => {
+      directory = await mkdtemp(path.join(tmpdir(), 'exhibit-'));
+    });
+    afterEach(() => rm(directory, { recursive: true }));
+
+    it.each([
+      ['loop', 'time'],
+      ['memory', 'memory'],
+      ['crash', 'crash'],
+    ])('tries again in a new process: %s', async (kind, reason) => {
+      const timeoutMs = kind === 'loop' ? 2000 : 60_000;
+      checker = createDraftChecker(fixture, { timeoutMs, heapMb: 32, logger });
+      await run(file('go'));
+      const once = file(`${kind}-once`, path.join(directory, 'marker'));
+      await expect(run(once)).resolves.toEqual(passed);
+      expect(failures()).toEqual([{ reason, attempt: 1 }]);
+    });
+  });
+
+  it('logs what was too much, and nothing of the content', async () => {
+    checker = createDraftChecker(fixture, { timeoutMs: 500, logger });
+    await expect(run(file('loop', 'PRIVATE-CONTENT'))).resolves.toEqual(refused('check_failed'));
+    expect(failures()).toEqual([
+      { reason: 'time', attempt: 1 },
+      { reason: 'time', attempt: 2 },
+    ]);
+    expect(logger.warn).toHaveBeenLastCalledWith(
+      expect.any(String),
+      expect.objectContaining({ files: 1, edits: 0, bytes: 15, isFresh: true }),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('PRIVATE');
   });
 
   it('survives a call that runs out of memory', async () => {
@@ -72,14 +144,16 @@ describe('createDraftChecker', () => {
     });
   });
 
-  it('rejects when the worker cannot be started', async () => {
+  it('gives no verdict when the worker cannot be started', async () => {
     checker = createDraftChecker(path.join(__dirname, 'missing.cjs'), patient);
-    await expect(run(file('go'))).rejects.toThrow('stopped unexpectedly');
+    await expect(run(file('go'))).resolves.toEqual(refused('check_failed'));
   });
 
-  it('rejects when the process crashes, without its message', async () => {
-    checker = createDraftChecker(fixture, patient);
-    await expect(run(file('crash'))).rejects.toThrow(/^The artifact check stopped unexpectedly$/);
+  it('gives no verdict when the process crashes, and does not log its message', async () => {
+    checker = createDraftChecker(fixture, { ...patient, logger });
+    await expect(run(file('crash'))).resolves.toEqual(refused('check_failed'));
+    expect(failures().map(({ reason }) => reason)).toEqual(['crash', 'crash']);
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('PRIVATE');
     await expect(run(file('go'))).resolves.toEqual(passed);
   });
 
