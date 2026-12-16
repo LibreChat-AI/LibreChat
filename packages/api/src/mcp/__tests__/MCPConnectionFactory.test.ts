@@ -6663,6 +6663,7 @@ describe('MCPConnectionFactory', () => {
         upstreamTokenProvider,
         undefined,
         false,
+        { mcpServer: 'obo-srv', scopes: oboServerConfig.obo?.scopes },
       );
     });
 
@@ -6714,6 +6715,7 @@ describe('MCPConnectionFactory', () => {
         expect.any(Function),
         undefined,
         false,
+        { mcpServer: 'obo-srv', scopes: oboServerConfig.obo?.scopes },
       );
     });
 
@@ -7007,6 +7009,7 @@ describe('MCPConnectionFactory', () => {
         expect.any(Function),
         undefined,
         true,
+        { mcpServer: 'obo-srv', scopes: oboServerConfig.obo?.scopes },
       );
       expect(mockConnectionInstance.setOAuthTokens).toHaveBeenCalledWith(refreshedTokens);
       /** Runtime headers outrank the transport's, so the stale bearer has to be replaced too. */
