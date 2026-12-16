@@ -1,7 +1,7 @@
 import { Button, Spinner } from '@librechat/client';
 import { useIncompleteListingJobsQuery } from '~/data-provider/Marketplace/review';
 import PageError, { usePageRetry } from '../PageError';
-import { JobStatus } from './Actions';
+import { TakedownStatus } from './Actions';
 import { useLocalize } from '~/hooks';
 import { Title } from '../Listings';
 import { KINDS } from '../meta';
@@ -17,7 +17,7 @@ export default function Jobs() {
   const paging = usePageRetry(query);
   /** A job whose listing no longer resolves has nothing to open or retry against. */
   const items = (query.data?.pages.flatMap((page) => page.items) ?? []).flatMap((job) =>
-    job.listing != null ? [{ id: job.id, listing: job.listing }] : [],
+    job.listing != null ? [{ job, listing: job.listing }] : [],
   );
 
   if (query.isError && (!query.data || items.length === 0)) {
@@ -41,9 +41,9 @@ export default function Jobs() {
       </h2>
       {/* The name sits over its status on a phone and beside it once there is room. */}
       <ul className="flex flex-col gap-3">
-        {items.map(({ id, listing }) => (
+        {items.map(({ job, listing }) => (
           <li
-            key={id}
+            key={job.id}
             className="grid grid-cols-1 items-center gap-2 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]"
           >
             <Title kind={listing.kind} summary={localize(KINDS[listing.kind].one)}>
@@ -51,7 +51,7 @@ export default function Jobs() {
                 {listing.card.name}
               </span>
             </Title>
-            <JobStatus id={listing.id} enabled />
+            <TakedownStatus id={listing.id} job={job} />
           </li>
         ))}
       </ul>

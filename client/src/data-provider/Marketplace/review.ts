@@ -63,8 +63,10 @@ export const useReportedListingsQuery = (enabled: boolean) =>
 
 /** Takedowns still running or failed, newest first, with the listing each belongs to. Both
  *  moderation feeds leave removed listings out, so this is where a moderator finds them again. */
-export const useIncompleteListingJobsQuery = (enabled: boolean) =>
-  useInfiniteQuery<TListingJobPage>(
+export const useIncompleteListingJobsQuery = (enabled: boolean) => {
+  const queryClient = useQueryClient();
+  const previous = useRef(new Map<string, string>());
+  return useInfiniteQuery<TListingJobPage>(
     [QueryKeys.incompleteListingJobs],
     ({ pageParam }) =>
       dataService.getIncompleteListingJobs(typeof pageParam === 'string' ? pageParam : undefined),
@@ -73,8 +75,28 @@ export const useIncompleteListingJobsQuery = (enabled: boolean) =>
       getNextPageParam: (last) => last.nextCursor ?? undefined,
       refetchOnWindowFocus: false,
       retry: false,
+      refetchInterval: (data) => (data?.pages.some((page) => active(page.items)) ? 5000 : false),
+      onSuccess: ({ pages }) => {
+        /** Completed jobs leave the feed. A failed run may also have disabled copies. */
+        const current = new Map<string, string>();
+        let refresh = false;
+        for (const { items } of pages) {
+          for (const job of items) {
+            const stamp = `${job.state}:${job.attempts}:${job.updatedAt ?? ''}`;
+            current.set(job.id, stamp);
+            if (job.state === 'failed' && previous.current.get(job.id) !== stamp) {
+              refresh = true;
+            }
+          }
+        }
+        if (refresh || [...previous.current.keys()].some((id) => !current.has(id))) {
+          invalidate(queryClient);
+        }
+        previous.current = current;
+      },
     },
   );
+};
 
 /** What reporters wrote about one listing, newest first, a page at a time. */
 export const useListingReportsQuery = (id: string, enabled: boolean) =>

@@ -236,9 +236,7 @@ const JOB_LABELS = {
 /** Where a takedown stands: its steps run in the background and a failed job can be retried. */
 export function JobStatus({ id, enabled }: { id: string; enabled: boolean }) {
   const localize = useLocalize();
-  const { showToast } = useToastContext();
   const jobs = useListingJobsQuery(id, enabled);
-  const retry = useRetryListingJobMutation(id);
   if (enabled && jobs.isError) {
     return (
       <Alert variant="error">
@@ -253,6 +251,13 @@ export function JobStatus({ id, enabled }: { id: string; enabled: boolean }) {
   if (!enabled || !job) {
     return null;
   }
+  return <TakedownStatus id={id} job={job} />;
+}
+
+export function TakedownStatus({ id, job }: { id: string; job: TListingJob }) {
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const retry = useRetryListingJobMutation(id);
   const failed = job.state === 'failed';
   const variants = { failed: 'error', done: 'success' } as const;
   return (

@@ -163,7 +163,7 @@ describe('Review queue', () => {
       ],
       nextCursor: null,
     });
-    getListingJobs.mockResolvedValue([job]);
+    getListingJobs.mockRejectedValue(new Error('history unavailable'));
     retryListingJob.mockResolvedValue({ ok: true });
     renderAt();
 

@@ -38,7 +38,7 @@ export function invalidateListings(queryClient: QueryClient) {
  * Everything an install, update or uninstall can change: the listing views and the copy it made.
  * Without a kind, the copies of every kind are refreshed.
  */
-export function invalidate(queryClient: QueryClient, id: string, kind?: ListingKind) {
+export function invalidate(queryClient: QueryClient, id?: string, kind?: ListingKind) {
   /** An agent's install also makes copies of the skills and MCP servers it depends on. */
   const dependencies: QueryKeys[] = kind === 'agent' ? [...COPIES.skill, ...COPIES.mcpServer] : [];
   const copies = kind ? [...COPIES[kind], ...dependencies] : Object.values(COPIES).flat();
@@ -47,7 +47,7 @@ export function invalidate(queryClient: QueryClient, id: string, kind?: ListingK
     [QueryKeys.listing],
     [QueryKeys.promotedListings],
     /** An agent's dependencies are listings too: their install statuses change with it. */
-    kind === 'agent' ? [QueryKeys.listingInstall] : [QueryKeys.listingInstall, id],
+    id == null || kind === 'agent' ? [QueryKeys.listingInstall] : [QueryKeys.listingInstall, id],
     ...copies.map((key) => [key]),
   ];
   return Promise.all(
