@@ -34,7 +34,7 @@ export interface ChatProjectAccessMethods {
   /**
    * A project of the viewer's tenant with what the viewer may do on it, or `null` when there is
    * none. The project comes back even with no permissions, so callers decide with
-   * `createProjectAccess` (`packages/api`) and never hand it on as it is. The owner needs no grant,
+   * `checkProjectAccess` (`packages/api`) and never hand it on as it is. The owner needs no grant,
    * and no grant gives anybody else more than viewing and editing. A failed read throws.
    */
   getChatProjectGrant(
