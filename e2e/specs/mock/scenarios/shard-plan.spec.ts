@@ -48,7 +48,7 @@ type Plan = { shards: string[][]; estimates: number[] };
 /** Every shard's plan, the way the thirty-six CI jobs each compute their own. */
 function planAll(
   dir: string,
-  options: { files: Record<string, number>; timings: string; reserve?: string; skip?: string },
+  options: { files: Record<string, number>; timings: string; reserve?: string },
 ): Plan {
   const list = join(dir, 'list.json');
   writeFileSync(list, JSON.stringify(listing(options.files)));
@@ -67,8 +67,6 @@ function planAll(
       `${index}/${SHARDS}`,
       '--reserve',
       options.reserve ?? '',
-      '--skip',
-      options.skip ?? '',
       '--out',
       out,
     ]);
@@ -224,33 +222,6 @@ test('every listed spec runs in exactly one shard @scenario:every-listed-spec-ru
     const { shards } = planAll(dir, { files: FIXTURE, timings, reserve: '1:130' });
     expectExactCover(shards, Object.keys(FIXTURE));
     expect(planAll(dir, { files: FIXTURE, timings, reserve: '1:130' }).shards).toEqual(shards);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('graduated skips leave exactly the kept specs across the shards @scenario:graduated-skips-keep-exact-coverage', () => {
-  const dir = scratch();
-  try {
-    const timings = join(dir, 'timings.json');
-    writeFileSync(timings, JSON.stringify({ files: FIXTURE_TIMINGS }));
-    const skipped = ['scenarios/recorded-3.spec.ts', 'unrecorded-2.spec.ts'];
-    const { shards } = planAll(dir, {
-      files: FIXTURE,
-      timings,
-      skip: skipped.map((file) => `specs/mock/${file}`).join(' '),
-    });
-    expectExactCover(
-      shards,
-      Object.keys(FIXTURE).filter((file) => !skipped.includes(file)),
-    );
-    const everything = Object.keys(FIXTURE)
-      .map((file) => `specs/mock/${file}`)
-      .join(' ');
-    expectExactCover(
-      planAll(dir, { files: FIXTURE, timings, skip: everything }).shards,
-      Object.keys(FIXTURE),
-    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
