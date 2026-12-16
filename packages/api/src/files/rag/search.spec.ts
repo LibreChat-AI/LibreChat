@@ -241,6 +241,35 @@ describe('whose namespace a file is searched in', () => {
     expect(output).toContain('Passage');
   });
 
+  it('leaves out a file of the caller, or of a third person, with the same id', async () => {
+    const { sent, output } = await bodies(markProjectFile(projectFile('user-2')), [
+      [
+        copy('user-1', 0.1, 'Text of the caller.'),
+        copy('user-2', 0.2, 'Text of the project.'),
+        copy('user-3', 0.3, 'Text of a stranger.'),
+      ],
+    ]);
+    expect(sent).toHaveLength(1);
+    expect(output).toContain('Text of the project.');
+    expect(output).not.toContain('Text of the caller.');
+    expect(output).not.toContain('Text of a stranger.');
+  });
+
+  it('finds nothing rather than a file of the caller with the same id', async () => {
+    const own = [copy('user-1', 0.1, 'Text of the caller.')];
+    const { sent, output } = await bodies(markProjectFile(projectFile('user-2')), [own, own]);
+    expect(sent).toHaveLength(2);
+    expect(output).not.toContain('Text of the caller.');
+  });
+
+  it('keeps what a RAG API without a signing key stored as public', async () => {
+    const { output } = await bodies(markProjectFile(projectFile('user-2')), [
+      [],
+      [copy('public', 0.1, 'Text of the project.')],
+    ]);
+    expect(output).toContain('Text of the project.');
+  });
+
   it('is the own one for a project file the caller added', async () => {
     const { sent } = await bodies(markProjectFile(projectFile('user-1')), [[]]);
     expect(sent).toEqual([{ file_id: 'shared', query: 'q', k: 5 }]);

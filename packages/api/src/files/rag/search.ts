@@ -30,7 +30,7 @@ type FileSearchSource = {
 
 interface SearchHit {
   page_content: string;
-  metadata: { source: string; page?: number | string | null };
+  metadata: { source: string; page?: number | string | null; user_id?: string | null };
 }
 
 type SearchResults = [SearchHit, number][];
@@ -93,6 +93,16 @@ function resolveNames(files: readonly SearchFile[]): Map<string, string> {
   return names;
 }
 
+/** What a RAG API without a signing key stores an upload under when no namespace was named. */
+const UNSCOPED = 'public';
+
+/**
+ * Passages of the file `owner` added. RAG adds a namespace to the caller's own, so a file of the
+ * caller that happens to carry the same id answers too, and its text is not the project's.
+ */
+const passagesOf = (owner: string, hits: SearchResults): SearchResults =>
+  hits.filter(([{ metadata }]) => [owner, UNSCOPED].includes(metadata.user_id ?? UNSCOPED));
+
 /** Executes a file-search tool call without sending malformed queries to RAG API. */
 export async function executeFileSearchQuery({
   query,
@@ -150,14 +160,18 @@ export async function executeFileSearchQuery({
       .then((result) => result.data);
   const search = async (file: SearchFile): Promise<SearchResults> => {
     const body = createQueryBody(file);
-    const hits = await post(body);
-    if (file.fromAgent === true || body.entity_id == null || hits.length > 0) {
+    const found = await post(body);
+    if (file.fromAgent === true || body.entity_id == null) {
+      return found;
+    }
+    const hits = passagesOf(body.entity_id, found);
+    if (hits.length > 0) {
       return hits;
     }
     /* A RAG API without a signing key keeps every upload as `public` and lets entity_id replace
      * that scope instead of adding to it. The caller's own scope is always allowed. */
-    const { entity_id: _owner, ...own } = body;
-    return post(own);
+    const { entity_id: owner, ...own } = body;
+    return passagesOf(owner, await post(own));
   };
   const queryPromises = files.map((file) =>
     search(file)
