@@ -3,12 +3,13 @@ import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { TArtifactAddress, TArtifactKind } from 'librechat-data-provider';
 import type { ArtifactAddress } from './Viewer';
 import {
+  artifactError,
+  isArtifactGone,
   useArtifactQuery,
   useNewestArtifactQuery,
   useArtifactAddressQuery,
 } from '~/data-provider/Exhibits';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
-import { artifactError, isArtifactGone } from './errors';
 import Versions from './Versions';
 import Outdated from './Outdated';
 import Viewer from './Viewer';
@@ -49,13 +50,13 @@ export default function Panel({
 }: PanelProps) {
   const { data, error, refetch } = useArtifactAddressQuery(artifactId, version);
   /** Also keeps the title and the versions in place while another version loads. */
-  const { data: latest, error: latestError } = useArtifactQuery(artifactId, data !== undefined);
-  const known = latest?.artifact;
+  const { data: known } = useArtifactQuery(artifactId);
   const isPruned = artifactError(error)?.code === 'version_not_found';
   const { error: newestError, refetch: findNewest } = useNewestArtifactQuery(artifactId, version);
-  /** Only a clear answer ends what is shown. Not being able to ask does not. */
-  const hasEnded = data !== undefined && isArtifactGone(latestError);
-  const address = addressOf(data, hasEnded ? latestError : (isPruned && newestError) || error);
+  const hasEnded = data !== undefined && known === null;
+  const address: ArtifactAddress = hasEnded
+    ? { status: 'gone' }
+    : addressOf(data, (isPruned && newestError) || error);
 
   const load = useCallback(async () => {
     if (!isPruned) {

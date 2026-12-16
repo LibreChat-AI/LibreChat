@@ -1,8 +1,7 @@
 import { useRef, useState } from 'react';
 import { Button, OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
-import { usePublishArtifactMutation } from '~/data-provider/Exhibits';
+import { artifactError, usePublishArtifactMutation } from '~/data-provider/Exhibits';
 import useLocalize from '~/hooks/useLocalize';
-import { artifactError } from './errors';
 
 /** Says that the version shown is not the newest one, and offers the ways on from there. */
 export default function Outdated({

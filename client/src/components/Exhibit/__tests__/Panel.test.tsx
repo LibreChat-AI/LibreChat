@@ -4,7 +4,13 @@ import userEvent from '@testing-library/user-event';
 import { PermissionBits, dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, render, screen, waitFor, within } from '@testing-library/react';
-import type { TArtifact, TArtifactErrorCode, TArtifactVersion } from 'librechat-data-provider';
+import type {
+  TArtifact,
+  TArtifactView,
+  TArtifactAddress,
+  TArtifactVersion,
+  TArtifactErrorCode,
+} from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
 import Panel from '../Panel';
 
@@ -95,6 +101,15 @@ const open = (first: number) =>
       <Host first={first} />
     </QueryClientProvider>,
   );
+function later<T>() {
+  let resolve: (value: T) => void = () => {};
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+/** Lets an answer that has arrived reach the page. */
+const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 20)));
 const frame = (number: number) => screen.findByText(`https://view.example/${number}`);
 const button = (name: string | RegExp) => screen.queryByRole('button', { name });
 
@@ -334,8 +349,63 @@ describe('when the person comes back to the window', () => {
     await screen.findByText(/This artifact is not available/);
     expect(screen.queryByTestId('frame')).toBeNull();
     expect(button('Version 3')).toBeNull();
+
+    /** No answer is not an answer: what was hidden stays hidden. */
+    get.mockRejectedValueOnce(new AxiosError('offline'));
+    comeBack();
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(screen.queryByTestId('frame')).toBeNull();
+
     comeBack();
     await frame(3);
+  });
+
+  it('hides it from a person who may manage it but no longer see its content', async () => {
+    open(3);
+    await frame(3);
+    permissions = 0;
+    comeBack();
+    await screen.findByText(/This artifact is not available/);
+    expect(screen.queryByTestId('frame')).toBeNull();
+  });
+
+  it('does not go back to an older answer that arrives late', async () => {
+    open(2);
+    await frame(2);
+    const late = later<TArtifactView>();
+    const before = { artifact: artifact(), version: version(3) };
+    get.mockReturnValueOnce(late.promise);
+    comeBack();
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    newest = 4;
+    await userEvent.click(screen.getByRole('button', { name: 'Version 2' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: /^Version 3/ }));
+    await screen.findByText('This is version 3. The newest is version 4.');
+    late.resolve(before);
+    await settle();
+    expect(screen.getByText('This is version 3. The newest is version 4.')).toBeVisible();
+  });
+
+  it('stays closed when an address that was asked for before arrives last', async () => {
+    open(2);
+    await frame(2);
+    const late = later<TArtifactAddress>();
+    view.mockReturnValueOnce(late.promise);
+    await userEvent.click(screen.getByRole('button', { name: 'Show the newest version' }));
+    get.mockRejectedValueOnce(failure(403, 'forbidden'));
+    list.mockRejectedValueOnce(failure(403, 'forbidden'));
+    now.mockReturnValue(Date.now() + 60_000);
+    await userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
+    await waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+    late.resolve({
+      artifact: artifact(),
+      version: version(3),
+      url: 'https://view.example/3',
+      expiresAt: '2026-12-01T11:00:00.000Z',
+    });
+    await screen.findByText(/This artifact is not available/);
+    expect(screen.queryByTestId('frame')).toBeNull();
   });
 
   it.each([

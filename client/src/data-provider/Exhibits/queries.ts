@@ -1,10 +1,12 @@
-import { QueryKeys, dataService } from 'librechat-data-provider';
+import { QueryKeys, PermissionBits, dataService } from 'librechat-data-provider';
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
+  TArtifact,
   TArtifactAddress,
   TArtifactView,
   TArtifactVersionList,
 } from 'librechat-data-provider';
+import { isArtifactGone } from './errors';
 
 /** Going from the page inside the panel to the chat counts as coming back, so not each time. */
 const FRESH_MS = 5_000;
@@ -18,12 +20,15 @@ export const useArtifactAddressQuery = (id: string, version: number) => {
   return useQuery<TArtifactAddress>(
     [QueryKeys.artifactView, id, version],
     async () => {
+      const key = [QueryKeys.artifact, id];
+      const askedAt = Date.now();
+      /** What was asked before this must not arrive after it. */
+      void client.cancelQueries(key, { exact: true });
       const address = await dataService.getArtifactAddress(id, version);
-      const { artifact } = address;
-      client.setQueryData<TArtifactView>([QueryKeys.artifact, id], {
-        artifact,
-        version: address.version,
-      });
+      /** Nor may this replace an answer to what was asked later. */
+      if ((client.getQueryState(key)?.dataUpdatedAt ?? 0) <= askedAt) {
+        client.setQueryData<TArtifact | null>(key, address.artifact);
+      }
       return address;
     },
     {
@@ -39,14 +44,36 @@ export const useArtifactAddressQuery = (id: string, version: number) => {
 /**
  * The artifact as it is now. The address brings it along, and it is asked for again when the
  * person comes back to the window: others may have published, renamed it or ended the access.
+ *
+ * `null`: the person may not see it. That is an answer and no error, so that only another answer
+ * replaces it. A request that fails leaves both as they are.
  */
-export const useArtifactQuery = (id: string, enabled: boolean) =>
-  useQuery<TArtifactView>([QueryKeys.artifact, id], () => dataService.getArtifact(id), {
-    enabled,
-    retry: false,
-    staleTime: FRESH_MS,
-    refetchOnWindowFocus: true,
-  });
+export const useArtifactQuery = (id: string) => {
+  const key = [QueryKeys.artifact, id];
+  const isKnown = useQueryClient().getQueryData(key) !== undefined;
+  return useQuery<TArtifact | null>(
+    key,
+    async () => {
+      try {
+        const { artifact } = await dataService.getArtifact(id);
+        /** Someone who manages artifacts is told about all of them, not shown what is in them. */
+        return (artifact.permissions & PermissionBits.VIEW) === 0 ? null : artifact;
+      } catch (error) {
+        if (isArtifactGone(error)) {
+          return null;
+        }
+        throw error;
+      }
+    },
+    {
+      retry: false,
+      enabled: isKnown,
+      refetchOnMount: false,
+      staleTime: FRESH_MS,
+      refetchOnWindowFocus: true,
+    },
+  );
+};
 
 /**
  * The artifact as it is now, for a person whose `version` is no longer kept. Loaded when they ask
