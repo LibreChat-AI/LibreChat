@@ -87,8 +87,8 @@ export async function recountInstalls(
 }
 
 /**
- * Marks listings whose install count is owed a recount. Written before an install row enters or
- * leaves the counted states, so a stop after the row write still leaves the marker for the sweep.
+ * Mark before a counted state change so a crash after the write leaves work for the sweep.
+ * Mark again on completion in case a sweep consumed the first marker during a long write.
  */
 export async function markInstallsDirty(
   mongoose: typeof import('mongoose'),
@@ -117,8 +117,7 @@ export async function recountDirtyInstalls(
   limit: number,
   /**
    * Only markers set before this. A transition marks its listing and then writes its row within
-   * the install lock, so leaving markers younger than the lock keeps a recount from counting the
-   * old state and clearing the marker before that row write lands.
+   * the install lock. Skip recent markers to avoid counting transitions still in progress.
    */
   before?: Date,
   attempts?: number,
@@ -178,13 +177,13 @@ export async function untrackInstalls(
   if (rows.length === 0) {
     return;
   }
-  /** The listings are marked before the rows go, so a stop in between still leaves the recount owed. */
-  await markInstallsDirty(
-    mongoose,
-    rows.map((row) => row.listingId),
-  );
+  const listings = rows.map((row) => row.listingId);
+  await markInstallsDirty(mongoose, listings);
   /** A reinstall may have moved the same row to a fresh copy since the read. */
-  await Install.deleteMany({ ...copies, _id: { $in: rows.map((row) => row._id) } });
+  const result = await Install.deleteMany({ ...copies, _id: { $in: rows.map((row) => row._id) } });
+  if (result.deletedCount) {
+    await markInstallsDirty(mongoose, listings);
+  }
 }
 
 /**

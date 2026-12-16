@@ -988,6 +988,23 @@ describe('marketplace install', () => {
     expect(status.body.targetId).not.toBe(first.body.targetId);
   });
 
+  it('recounts a delayed install after a sweep has already counted the old state', async () => {
+    const id = await seedListing('prompt', 'summarize', promptPayload);
+    const mark = methods.markInstallsDirty;
+    const spy = jest
+      .spyOn(methods, 'markInstallsDirty')
+      .mockImplementationOnce(async (listingId) => {
+        await mark(listingId);
+        await runAsSystem(() => methods.recountDirtyInstalls(100));
+      });
+    try {
+      await post(`/listings/${id}/install`, { idempotencyKey: 'k-slow' }).expect(200);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await installsOf(id)).toBe(1);
+  });
+
   it('settles the install count in the repair sweep, including a recount a stopped request left owed', async () => {
     const id = await seedListing('prompt', 'summarize', promptPayload);
     await post(`/listings/${id}/install`, { idempotencyKey: 'k-count' }).expect(200);

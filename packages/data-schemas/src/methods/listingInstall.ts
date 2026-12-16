@@ -12,6 +12,7 @@ import {
   markInstallsDirty,
   recountDirtyInstalls,
   releaseSkillActivations,
+  COUNTED_INSTALL_STATES,
 } from './installs';
 import { filterExistingSkillIds } from './skill';
 import { toAcl } from './listingBrowse';
@@ -504,12 +505,23 @@ export function createListingInstallMethods(
         { new: false },
       )
       .lean<IInstall>();
+    if (
+      prev &&
+      COUNTED_INSTALL_STATES.includes(prev.state) !== COUNTED_INSTALL_STATES.includes(params.state)
+    ) {
+      await markInstallsDirty(mongoose, [prev.listingId]);
+    }
     return prev && toRecord(prev);
   }
 
   async function deleteInstall(id: Id, targetId: Id): Promise<boolean> {
-    const result = await Install().deleteOne({ _id: id, targetId });
-    return result.deletedCount > 0;
+    const row = await Install()
+      .findOneAndDelete({ _id: id, targetId }, { projection: { listingId: 1, state: 1 } })
+      .lean<Pick<IInstall, 'listingId' | 'state'>>();
+    if (row && COUNTED_INSTALL_STATES.includes(row.state)) {
+      await markInstallsDirty(mongoose, [row.listingId]);
+    }
+    return row != null;
   }
 
   async function deleteUserInstalls(userId: Id): Promise<number> {
@@ -517,12 +529,12 @@ export function createListingInstallMethods(
       .find({ userId }, { listingId: 1 })
       .read('primary')
       .lean<Array<Pick<IInstall, '_id' | 'listingId'>>>();
-    /** The listings are marked before the rows go, so a stop in between still leaves the recount owed. */
-    await markInstallsDirty(
-      mongoose,
-      rows.map((row) => row.listingId),
-    );
+    const listings = rows.map((row) => row.listingId);
+    await markInstallsDirty(mongoose, listings);
     const result = await Install().deleteMany({ _id: { $in: rows.map((row) => row._id) } });
+    if (result.deletedCount) {
+      await markInstallsDirty(mongoose, listings);
+    }
     return result.deletedCount;
   }
 
@@ -670,13 +682,18 @@ export function createListingInstallMethods(
   }
 
   async function orphanListingInstalls(listingId: Id): Promise<void> {
-    await Install().updateMany(
+    /** A pending grant becomes a counted orphan when the shared server goes away. */
+    await markInstallsDirty(mongoose, [listingId]);
+    const result = await Install().updateMany(
       {
         listingId: new Types.ObjectId(listingId.toString()),
         state: { $in: ['pending', 'active', 'needs_auth'] },
       },
       { $set: { state: 'orphaned' } },
     );
+    if (result.modifiedCount) {
+      await markInstallsDirty(mongoose, [listingId]);
+    }
   }
 
   async function claimStaleInstall(params: {
