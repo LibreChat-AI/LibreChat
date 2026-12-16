@@ -1,7 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { ArtifactReport, ArtifactReportKey, IArtifactReport } from '~/types/exhibit';
-import { ARTIFACT_REPORT_TTL_SECONDS } from '~/schema/exhibit';
 import { createAclEntryMethods } from '~/methods/aclEntry';
 import { tenantStorage } from '~/config/tenantContext';
 import { createExhibitMethods } from './index';
@@ -20,6 +19,10 @@ const broken: ArtifactReport = {
   signals: { textLength: 12, elements: 4, emptyCanvases: 1, overflows: false, firstContent: 80 },
 };
 const fine: ArtifactReport = { status: 'ok', errors: [], failedRequests: [], violations: [] };
+
+const expiresAt = new Date(Date.now() + 86_400_000);
+const save = (renderId: string, report: ArtifactReport, other: Partial<ArtifactReportKey> = {}) =>
+  methods.saveArtifactReport({ ...key, ...other, renderId, expiresAt, report });
 
 let server: MongoMemoryServer;
 let Report: mongoose.Model<IArtifactReport>;
@@ -44,10 +47,10 @@ afterEach(async () => {
 
 it('returns what was reported last, with nothing left of the report before', async () => {
   expect(await methods.getArtifactReport(key)).toBeNull();
-  await methods.saveArtifactReport(key, 'first', broken);
+  await save('first', broken);
   expect(await methods.getArtifactReport(key)).toMatchObject({ ...broken, renderId: 'first' });
 
-  await methods.saveArtifactReport({ ...key, user: user.toString() }, 'second', fine);
+  await save('second', fine, { user: user.toString() });
   const last = await methods.getArtifactReport(key);
   expect(last).toMatchObject({ ...fine, renderId: 'second' });
   expect(last?.signals).toBeUndefined();
@@ -55,10 +58,10 @@ it('returns what was reported last, with nothing left of the report before', asy
 });
 
 it('counts the same report again as a new one', async () => {
-  await methods.saveArtifactReport(key, 'first', fine);
+  await save('first', fine);
   const past = new Date(Date.now() - 60_000);
   await Report.collection.updateOne({}, { $set: { updatedAt: past } });
-  await methods.saveArtifactReport(key, 'first', fine);
+  await save('first', fine);
   const again = await methods.getArtifactReport(key);
   expect(again?.updatedAt.getTime()).toBeGreaterThan(past.getTime());
 });
@@ -66,8 +69,8 @@ it('counts the same report again as a new one', async () => {
 it('keeps persons, versions, artifacts and tenants apart', async () => {
   const inTenant = <T>(tenantId: string, run: () => Promise<T>) =>
     tenantStorage.run({ tenantId }, run);
-  await inTenant('a', () => methods.saveArtifactReport(key, 'mine', broken));
-  await inTenant('b', () => methods.saveArtifactReport(key, 'other tenant', fine));
+  await inTenant('a', () => save('mine', broken));
+  await inTenant('b', () => save('other tenant', fine));
 
   await inTenant('a', async () => {
     const others = [
@@ -82,7 +85,7 @@ it('keeps persons, versions, artifacts and tenants apart', async () => {
 
 it('keeps one row when the first reports arrive at the same time', async () => {
   const renders = Array.from({ length: 8 }, (_, i) => `render-${i}`);
-  await Promise.all(renders.map((id) => methods.saveArtifactReport(key, id, fine)));
+  await Promise.all(renders.map((id) => save(id, fine)));
   expect(await Report.countDocuments()).toBe(1);
 });
 
@@ -90,12 +93,12 @@ it('tries once more when another report made the row first, and only then', asyn
   const update = jest.spyOn(Report, 'updateOne');
   const taken = Object.assign(new Error('taken'), { code: 11000 });
   update.mockRejectedValueOnce(taken);
-  await methods.saveArtifactReport(key, 'late', fine);
+  await save('late', fine);
   expect(await methods.getArtifactReport(key)).toMatchObject({ renderId: 'late' });
 
   update.mockClear();
   update.mockRejectedValueOnce(new Error('down'));
-  await expect(methods.saveArtifactReport(key, 'never', fine)).rejects.toThrow('down');
+  await expect(save('never', fine)).rejects.toThrow('down');
   expect(update).toHaveBeenCalledTimes(1);
   expect(await methods.getArtifactReport(key)).toMatchObject({ renderId: 'late' });
 });
@@ -103,26 +106,48 @@ it('tries once more when another report made the row first, and only then', asyn
 it('refuses a status it does not know', async () => {
   const unknown = { ...fine, status: 'great' };
   await expect(
-    Reflect.apply(methods.saveArtifactReport, undefined, [key, 'bad', unknown]),
+    Reflect.apply(methods.saveArtifactReport, undefined, [
+      { ...key, renderId: 'bad', expiresAt, report: unknown },
+    ]),
   ).rejects.toThrow(/great/);
   expect(await Report.countDocuments()).toBe(0);
 });
 
 it('is removed with the account, also where the artifact belongs to someone else', async () => {
   const colleague = new mongoose.Types.ObjectId();
-  await methods.saveArtifactReport(key, 'mine', broken);
-  await methods.saveArtifactReport({ ...key, user: colleague }, 'theirs', fine);
+  await save('mine', broken);
+  await save('theirs', fine, { user: colleague });
   expect(await methods.deleteUserArtifacts(user.toString())).toBe(0);
   expect(await methods.getArtifactReport(key)).toBeNull();
   expect(await methods.getArtifactReport({ ...key, user: colleague })).not.toBeNull();
 });
 
-it('is removed a while after the version was last looked at', async () => {
-  const indexes = await Report.collection.indexes();
-  expect(indexes).toContainEqual(
-    expect.objectContaining({
-      key: { updatedAt: 1 },
-      expireAfterSeconds: ARTIFACT_REPORT_TTL_SECONDS,
-    }),
+it('is kept until the time its writer gave', async () => {
+  await save('mine', fine);
+  expect(await methods.getArtifactReport(key)).toMatchObject({ expiresAt });
+  expect(await Report.collection.indexes()).toContainEqual(
+    expect.objectContaining({ key: { expiresAt: 1 }, expireAfterSeconds: 0 }),
   );
+});
+
+it('makes its indexes before the first report where they are not made by themselves', async () => {
+  await Report.collection.dropIndexes();
+  const fresh = createExhibitMethods(mongoose, createAclEntryMethods(mongoose));
+  await Promise.all(
+    Array.from({ length: 8 }, (_, i) =>
+      fresh.saveArtifactReport({ ...key, renderId: `render-${i}`, expiresAt, report: fine }),
+    ),
+  );
+  expect(await Report.countDocuments()).toBe(1);
+  expect(await Report.collection.indexes()).toHaveLength(4);
+});
+
+it('tries to make its indexes again after a failure, and saves nothing without them', async () => {
+  const fresh = createExhibitMethods(mongoose, createAclEntryMethods(mongoose));
+  const input = { ...key, renderId: 'one', expiresAt, report: fine };
+  jest.spyOn(Report, 'createIndexes').mockRejectedValueOnce(new Error('down'));
+  await expect(fresh.saveArtifactReport(input)).rejects.toThrow('down');
+  expect(await Report.countDocuments()).toBe(0);
+  await fresh.saveArtifactReport(input);
+  expect(await Report.countDocuments()).toBe(1);
 });

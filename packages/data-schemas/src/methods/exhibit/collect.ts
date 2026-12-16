@@ -33,6 +33,8 @@ export type ExhibitDeps = Pick<
   'deleteAclEntries' | 'findEntriesByResource' | 'getSoleOwnedResourceIds'
 >;
 
+type PurgedArtifact = Pick<LeanArtifact, '_id' | 'artifactId' | 'tenantId'>;
+
 export interface ExhibitCollectMethods {
   /**
    * Content to examine now. An object stored in a region can only be deleted by a server of
@@ -147,13 +149,24 @@ export function createExhibitCollectMethods(
     );
   }
 
-  async function purge(artifacts: Pick<LeanArtifact, '_id' | 'artifactId'>[]): Promise<void> {
+  /** Names the tenant, because the sweep runs outside of any and an id is unique in its own only. */
+  async function purgeReports(artifacts: PurgedArtifact[]): Promise<void> {
+    const tenants = new Map<string | null, string[]>();
+    for (const { artifactId, tenantId = null } of artifacts) {
+      tenants.set(tenantId, [...(tenants.get(tenantId) ?? []), artifactId]);
+    }
+    const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
+    for (const [tenantId, ids] of tenants) {
+      await ArtifactReport.deleteMany({ artifactId: { $in: ids }, tenantId });
+    }
+  }
+
+  async function purge(artifacts: PurgedArtifact[]): Promise<void> {
     const artifactId = { $in: artifacts.map((artifact) => artifact.artifactId) };
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
-    const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
     await ArtifactVersion.deleteMany({ artifactId });
-    await ArtifactReport.deleteMany({ artifactId });
+    await purgeReports(artifacts);
     /** A pending blob keeps its lease: its upload may still be running and would outlive the row. */
     await ArtifactBlob.updateMany(
       { artifactId, state: { $in: ['ready', 'condemned'] } },
@@ -256,8 +269,8 @@ export function createExhibitCollectMethods(
     await Artifact.updateMany({ ...filter, deletingAt: { $exists: false } }, asTombstone());
     /** Includes ones tombstoned earlier, so a retry finishes what a failed attempt began. */
     const artifacts = await Artifact.find(filter)
-      .select('_id artifactId')
-      .lean<Pick<LeanArtifact, '_id' | 'artifactId'>[]>();
+      .select('_id artifactId tenantId')
+      .lean<PurgedArtifact[]>();
     await purge(artifacts);
     return artifacts.length;
   }

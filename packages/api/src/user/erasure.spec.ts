@@ -148,16 +148,15 @@ async function seedUser(userId: mongoose.Types.ObjectId) {
   );
   if (!created.ok) throw new Error(created.error.code);
   const { _id: artifactId, artifactId: artifact } = created.value.artifact;
-  await methods.saveArtifactReport(
-    { artifactId: artifact, number: 1, user, source: 'viewer' },
-    'r',
-    {
-      status: 'ok',
-      errors: [],
-      violations: [],
-      failedRequests: [],
-    },
-  );
+  await methods.saveArtifactReport({
+    user,
+    number: 1,
+    source: 'viewer',
+    renderId: 'one',
+    artifactId: artifact,
+    expiresAt: new Date(Date.now() + 86_400_000),
+    report: { status: 'ok', errors: [], violations: [], failedRequests: [] },
+  });
   await methods.grantPermission(
     PrincipalType.USER,
     userId,

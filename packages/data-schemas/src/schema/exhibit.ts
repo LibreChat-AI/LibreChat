@@ -15,9 +15,6 @@ export const ARTIFACT_DESCRIPTION_MAX_LENGTH = 2000;
 export const ARTIFACT_LABEL_MAX_LENGTH = 100;
 export const ARTIFACT_REASON_MAX_LENGTH = 200;
 
-/** Reports only help the person who has just looked at a version. */
-export const ARTIFACT_REPORT_TTL_SECONDS: number = 30 * 24 * 60 * 60;
-
 export const artifactSchema: Schema<IArtifact> = new Schema<IArtifact>(
   {
     artifactId: { type: String, required: true },
@@ -188,6 +185,7 @@ export const artifactReportSchema: Schema<IArtifactReport> = new Schema<IArtifac
         { _id: false },
       ),
     },
+    expiresAt: { type: Date, required: true },
     tenantId: { type: String },
   },
   /** `errors` is also a name that Mongoose uses on its documents. Rows are only read lean. */
@@ -201,4 +199,4 @@ artifactReportSchema.index(
 );
 /** Deleting an account. */
 artifactReportSchema.index({ user: 1 });
-artifactReportSchema.index({ updatedAt: 1 }, { expireAfterSeconds: ARTIFACT_REPORT_TTL_SECONDS });
+artifactReportSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });

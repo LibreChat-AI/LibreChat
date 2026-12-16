@@ -1,19 +1,16 @@
 import { Types } from 'mongoose';
 import type { Model } from 'mongoose';
 import type {
-  ArtifactReport,
+  SaveArtifactReportInput,
   ArtifactReportKey,
   IArtifactReport,
   LeanArtifactReport,
 } from '~/types/exhibit';
+import { createChannelIndexGate } from '~/methods/channelIndexes';
 
 export interface ExhibitReportMethods {
   /** Replaces what this person reported before about the version. */
-  saveArtifactReport: (
-    key: ArtifactReportKey,
-    renderId: string,
-    report: ArtifactReport,
-  ) => Promise<void>;
+  saveArtifactReport: (input: SaveArtifactReportInput) => Promise<void>;
   /** The caller has checked that this person may see the artifact now. */
   getArtifactReport: (key: ArtifactReportKey) => Promise<LeanArtifactReport | null>;
 }
@@ -31,20 +28,22 @@ export function createExhibitReportMethods(
     user: new Types.ObjectId(user),
   });
 
-  async function saveArtifactReport(
-    key: ArtifactReportKey,
-    renderId: string,
-    { status, errors, failedRequests, violations, signals }: ArtifactReport,
-  ): Promise<void> {
+  /** Without the unique index, two first reports would make two rows. */
+  const ensureIndexes = createChannelIndexGate(() => [mongoose.models.ArtifactReport]);
+
+  async function saveArtifactReport(input: SaveArtifactReportInput): Promise<void> {
+    const { renderId, expiresAt } = input;
+    const { status, errors, failedRequests, violations, signals } = input.report;
     const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
     const save = () =>
       ArtifactReport.updateOne(
-        keyOf(key),
+        keyOf(input),
         {
           $set: {
             status,
             errors,
             renderId,
+            expiresAt,
             violations,
             failedRequests,
             ...(signals && { signals }),
@@ -53,6 +52,7 @@ export function createExhibitReportMethods(
         },
         { upsert: true, runValidators: true },
       );
+    await ensureIndexes();
     try {
       await save();
     } catch (error) {

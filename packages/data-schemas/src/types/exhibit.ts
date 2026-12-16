@@ -167,6 +167,8 @@ export interface IArtifactReport extends ArtifactReport {
   source: ArtifactReportSource;
   /** Tells one display from the next, so that an old report is not taken for an answer. */
   renderId: string;
+  /** When the row is removed. Whoever saves a report decides how long it is kept. */
+  expiresAt: Date;
   tenantId?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -178,6 +180,9 @@ export interface ArtifactReportKey {
   user: string | Types.ObjectId;
   source: ArtifactReportSource;
 }
+
+export type SaveArtifactReportInput = ArtifactReportKey &
+  Pick<IArtifactReport, 'renderId' | 'expiresAt'> & { report: ArtifactReport };
 
 export type LeanArtifactReport = IArtifactReport & { _id: Types.ObjectId };
 export type LeanArtifact = IArtifact & { _id: Types.ObjectId };

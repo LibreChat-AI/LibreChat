@@ -556,16 +556,39 @@ describe('deleting an artifact', () => {
     expect(objects.size).toBe(0);
   });
 
+  const saveReport = (artifactId: string, user: mongoose.Types.ObjectId) =>
+    methods.saveArtifactReport({
+      user,
+      artifactId,
+      number: 1,
+      source: 'viewer',
+      renderId: 'one',
+      expiresAt: new Date(Date.now() + 86_400_000),
+      report: { status: 'ok', errors: [], violations: [], failedRequests: [] },
+    });
+
+  it('removes reports of its own tenant only, also when the sweep does it', async () => {
+    const Report = mongoose.models.ArtifactReport;
+    const inTenant = <T>(tenantId: string, run: () => Promise<T>) =>
+      tenantStorage.run({ tenantId }, run);
+    const { artifactId } = await inTenant('a', async () => (await create('a')).artifact);
+    await inTenant('a', () => saveReport(artifactId, author));
+    await inTenant('b', () => saveReport(artifactId, author));
+    await saveReport(artifactId, author);
+    const deleted = await inTenant('a', () => tombstone(artifactId));
+    await runAsSystem(() => methods.purgeArtifact(deleted));
+    const left = await runAsSystem(async () => Report.find().lean<{ tenantId?: string }[]>());
+    expect(left.map(({ tenantId }) => tenantId).sort()).toEqual(['b', undefined]);
+    await runAsSystem(async () => Report.deleteMany({}));
+  });
+
   it('removes what people reported about it', async () => {
     const Report = mongoose.models.ArtifactReport;
     const { artifact } = await create('mine');
     const other = await create('other');
-    const report = { status: 'ok' as const, errors: [], violations: [], failedRequests: [] };
     for (const { artifactId } of [artifact, other.artifact]) {
-      const key = { artifactId, number: 1, source: 'viewer' as const };
-      await methods.saveArtifactReport({ ...key, user: author }, 'one', report);
       const colleague = new mongoose.Types.ObjectId();
-      await methods.saveArtifactReport({ ...key, user: colleague }, 'two', report);
+      await Promise.all([author, colleague].map((user) => saveReport(artifactId, user)));
     }
     await methods.purgeArtifact(await tombstone(artifact.artifactId));
     expect(await Report.distinct('artifactId')).toEqual([other.artifact.artifactId]);
