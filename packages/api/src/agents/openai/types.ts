@@ -186,7 +186,10 @@ export interface ChatCompletionChunk {
   choices: ChatCompletionChunkChoice[];
   /** Final chunk may include usage */
   usage?: CompletionUsage;
-  /** On the first chunk: MCP servers the agent selected that did not load. */
+  /**
+   * On the first chunk: MCP servers the agent selected that did not load. Again on the last one,
+   * in full, when a subagent that loaded during the run added to them.
+   */
   mcp?: ScheduleMCPOutcome[];
 }
 
@@ -200,7 +203,7 @@ export interface OpenAIResponseContext {
   model: string;
   /** Created timestamp */
   created: number;
-  /** MCP servers the run went without, reported on its first chunk or its response. */
+  /** MCP servers the run went without, reported on its first (or last) chunk or its response. */
   mcp?: ScheduleMCPOutcome[];
 }
 

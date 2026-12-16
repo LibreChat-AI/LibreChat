@@ -778,7 +778,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       const isStreaming = request.stream === true && !streamingDisabled;
 
       // Create tracker for streaming or aggregator for non-streaming
-      const tracker = isStreaming ? createOpenAIStreamTracker() : null;
+      const tracker = isStreaming ? createOpenAIStreamTracker(context.mcp) : null;
       const aggregator = isStreaming ? null : createOpenAIContentAggregator();
       // Set up response for streaming
       if (isStreaming) {

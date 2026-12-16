@@ -1450,6 +1450,7 @@ describe('OpenAIChatCompletionController', () => {
       const mcp = [{ ...outcome, skipped: true }];
       if (stream) {
         expect(api.createFirstChunk).toHaveBeenCalledWith(expect.objectContaining({ mcp }));
+        expect(api.createOpenAIStreamTracker).toHaveBeenCalledWith(mcp);
       } else {
         expect(api.buildNonStreamingResponse.mock.calls.at(-1)[0]).toMatchObject({ mcp });
       }
