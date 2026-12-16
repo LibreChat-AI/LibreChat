@@ -578,7 +578,7 @@ describe('deleting an artifact', () => {
     const deleted = await inTenant('a', () => tombstone(artifactId));
     await runAsSystem(() => methods.purgeArtifact(deleted));
     const left = await runAsSystem(async () => Report.find().lean<{ tenantId?: string }[]>());
-    expect(left.map(({ tenantId }) => tenantId).sort()).toEqual(['b', undefined]);
+    expect(left.map(({ tenantId }) => tenantId ?? 'none').sort()).toEqual(['b', 'none']);
     await runAsSystem(async () => Report.deleteMany({}));
   });
 

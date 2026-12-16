@@ -6,6 +6,7 @@ import type {
   IArtifactReport,
   LeanArtifactReport,
 } from '~/types/exhibit';
+import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { createChannelIndexGate } from '~/methods/channelIndexes';
 
 export interface ExhibitReportMethods {
@@ -21,7 +22,9 @@ const isDuplicate = (error: unknown): boolean =>
 export function createExhibitReportMethods(
   mongoose: typeof import('mongoose'),
 ): ExhibitReportMethods {
-  const keyOf = ({ artifactId, number, user, source }: ArtifactReportKey) => ({
+  /** Names the partition, as a query without a tenant would find the rows of all tenants. */
+  const keyOf = ({ artifactId, number, user, source }: ArtifactReportKey, operation: string) => ({
+    ...tenantPartitionFilter(operation),
     artifactId,
     number,
     source,
@@ -37,7 +40,7 @@ export function createExhibitReportMethods(
     const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
     const save = () =>
       ArtifactReport.updateOne(
-        keyOf(input),
+        keyOf(input, 'saveArtifactReport'),
         {
           $set: {
             status,
@@ -66,7 +69,7 @@ export function createExhibitReportMethods(
 
   async function getArtifactReport(key: ArtifactReportKey): Promise<LeanArtifactReport | null> {
     const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
-    return ArtifactReport.findOne(keyOf(key)).lean<LeanArtifactReport>();
+    return ArtifactReport.findOne(keyOf(key, 'getArtifactReport')).lean<LeanArtifactReport>();
   }
 
   return { saveArtifactReport, getArtifactReport };

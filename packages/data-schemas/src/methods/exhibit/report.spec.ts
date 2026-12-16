@@ -83,6 +83,18 @@ it('keeps persons, versions, artifacts and tenants apart', async () => {
   });
 });
 
+it('keeps what is reported without a tenant apart from every tenant', async () => {
+  await tenantStorage.run({ tenantId: 'a' }, async () => save('tenant', broken));
+  expect(await methods.getArtifactReport(key)).toBeNull();
+  await save('none', fine);
+  await save('none again', fine);
+  expect(await methods.getArtifactReport(key)).toMatchObject({ renderId: 'none again' });
+  await tenantStorage.run({ tenantId: 'a' }, async () => {
+    expect(await methods.getArtifactReport(key)).toMatchObject({ renderId: 'tenant' });
+  });
+  expect(await Report.countDocuments()).toBe(2);
+});
+
 it('keeps one row when the first reports arrive at the same time', async () => {
   const renders = Array.from({ length: 8 }, (_, i) => `render-${i}`);
   await Promise.all(renders.map((id) => save(id, fine)));
