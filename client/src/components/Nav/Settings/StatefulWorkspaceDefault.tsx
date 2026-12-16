@@ -8,6 +8,7 @@ import {
 import type { StatefulCodeEnvironment } from 'librechat-data-provider';
 import { useGetUserQuery, useUpdateUserPreferencesMutation } from '~/data-provider';
 import { useGetAgentsConfig, useLocalize } from '~/hooks';
+import Row from './Row';
 
 const FALLBACK_ENVIRONMENT: StatefulCodeEnvironment = 'user';
 const ENVIRONMENT_LABELS = {
@@ -61,15 +62,14 @@ export default function StatefulWorkspaceDefault() {
   }));
 
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-      <div className="min-w-0">
-        <div id="default-stateful-workspace-label" className="text-text-primary text-sm">
-          {localize('com_ui_default_stateful_workspace')}
-        </div>
-        <p id="default-stateful-workspace-description" className="text-text-secondary mt-1 text-xs">
-          {localize('com_ui_default_stateful_workspace_description')}
-        </p>
-      </div>
+    <Row
+      id="default-stateful-workspace-label"
+      label={localize('com_ui_default_stateful_workspace')}
+      info={localize('com_ui_default_stateful_workspace_description')}
+    >
+      <span id="default-stateful-workspace-description" className="sr-only">
+        {localize('com_ui_default_stateful_workspace_description')}
+      </span>
       <Dropdown
         value={environment}
         options={options}
@@ -78,10 +78,8 @@ export default function StatefulWorkspaceDefault() {
         testId="default-stateful-workspace"
         aria-labelledby="default-stateful-workspace-label"
         aria-describedby="default-stateful-workspace-description"
-        className="shrink-0"
         minWidth="18rem"
-        triggerClassName="w-full sm:w-[16rem]"
       />
-    </div>
+    </Row>
   );
 }
