@@ -395,7 +395,12 @@ export function createListingInstallMethods(
               ...(dependencies && { dependencies }),
             },
             /** Owners of the failed copy hold nothing on the fresh one; a parent's retry claims it again. */
-            $unset: { error: '', activatedBy: '', ...(!dependencies && { dependencies: '' }) },
+            $unset: {
+              error: '',
+              activatedBy: '',
+              promptCleanupAt: '',
+              ...(!dependencies && { dependencies: '' }),
+            },
           },
           { new: true },
         )
@@ -493,12 +498,13 @@ export function createListingInstallMethods(
             ...(params.error && { error: params.error }),
             ...(dependencies && { dependencies }),
           },
-          ...((!params.error || map === null || params.versionId) && {
+          ...((!params.error || map === null || params.versionId || params.targetId) && {
             $unset: {
               ...(!params.error && { error: '' }),
               ...(map === null && { dependencies: '' }),
               /** The row moving to a version settles any update that was writing it. */
               ...(params.versionId && { updating: '' }),
+              ...(params.targetId && { promptCleanupAt: '' }),
             },
           }),
         },

@@ -17,6 +17,7 @@ const installSchema: Schema<IInstallDocument> = new Schema<IInstallDocument>(
     attempts: { type: Number, default: 1, min: 0 },
     /** Set before an update writes the copy and cleared with the version move; the repair sweep finishes an update that stopped between. */
     updating: { type: new Schema({ versionId: { type: String, maxlength: 64 } }, { _id: false }) },
+    promptCleanupAt: Date,
     /** On a skill dependency's row: the agent copy ids that need it switched on. */
     activatedBy: { type: [String], default: undefined },
     /** On a parent row: the version id each dependency was shown to the user at, kept for the repair sweep. */
@@ -58,5 +59,7 @@ installSchema.index(
   { 'updating.versionId': 1, updatedAt: 1 },
   { partialFilterExpression: { 'updating.versionId': { $exists: true } } },
 );
+
+installSchema.index({ promptCleanupAt: 1 }, { sparse: true });
 
 export default installSchema;

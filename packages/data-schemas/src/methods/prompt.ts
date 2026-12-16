@@ -18,10 +18,10 @@ import type {
   IPromptGroupDocument,
 } from '~/types';
 import { getTenantId, scopedCacheKey, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { markPromptCleanup, untrackInstalls } from './installs';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { createListingMethods } from './listing';
 import { escapeRegExp } from '~/utils/string';
-import { untrackInstalls } from './installs';
 import logger from '~/config/winston';
 
 export interface PromptDeps {
@@ -196,11 +196,10 @@ export function createPromptMethods(
   const { ObjectId } = mongoose.Types;
   const { detachListingSources } = createListingMethods(mongoose);
 
-  /** A listing keeps its versions when its source goes, but can no longer cut new ones. A failure propagates so the caller retries before the ACL retry keys go. */
-  async function detachPromptListings(ids: Array<string | Types.ObjectId>): Promise<void> {
+  /** Detach sources while the group is still reachable and queue cleanup for installed copies. */
+  async function prepareGroupDeletion(ids: Array<string | Types.ObjectId>): Promise<void> {
     await detachListingSources(ResourceType.PROMPTGROUP, ids);
-    /** Installed copies deleted here no longer count toward their listing. */
-    await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, ids);
+    await markPromptCleanup(mongoose, ids);
   }
 
   /**
@@ -371,16 +370,12 @@ export function createPromptMethods(
     const query: Record<string, unknown> = { _id };
     const groupQuery: Record<string, unknown> = { groupId: new ObjectId(_id) };
 
+    await prepareGroupDeletion([_id]);
     const response = await PromptGroup.deleteOne(query);
     const deleted = (response?.deletedCount ?? 0) > 0;
 
-    /**
-     * The cleanup runs for a group that is already gone too, so a retry after a failed detach or
-     * permission removal finishes it; the group itself goes first, so an install row it untracks
-     * is never dropped while the copy remains.
-     */
     await Prompt.deleteMany(groupQuery);
-    await detachPromptListings([_id]);
+    await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, [_id]);
 
     try {
       await deps.removeAllPermissions({
@@ -1031,9 +1026,9 @@ export function createPromptMethods(
     }
 
     if (remainingPrompts.length === 0) {
-      /** The group goes before its listings let go, so an install row is never dropped while the copy remains. */
+      await prepareGroupDeletion([groupId]);
       await PromptGroup.deleteOne({ _id: groupId });
-      await detachPromptListings([groupId]);
+      await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, [groupId]);
       try {
         await deps.removeAllPermissions({
           resourceType: ResourceType.PROMPTGROUP,
@@ -1109,9 +1104,10 @@ export function createPromptMethods(
       }
 
       /** ACL entries are the retry discovery key for sole-owned groups, so they go last. */
+      await prepareGroupDeletion(allGroupIdsToDelete);
       await Prompt.deleteMany({ groupId: { $in: allGroupIdsToDelete } });
       await PromptGroup.deleteMany({ _id: { $in: allGroupIdsToDelete } });
-      await detachPromptListings(allGroupIdsToDelete);
+      await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, allGroupIdsToDelete);
       await AclEntry.deleteMany({
         resourceType: ResourceType.PROMPTGROUP,
         resourceId: { $in: allGroupIdsToDelete },

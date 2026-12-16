@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
-import type { InstallState, ResourceType } from 'librechat-data-provider';
+import { ResourceType } from 'librechat-data-provider';
+import type { InstallState } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import type { IInstall, IListing } from '~/types';
 
@@ -107,6 +108,62 @@ export async function markInstallsDirty(
   );
 }
 
+/** A deleted group cannot authorize another DELETE, so record the cleanup before it goes. */
+export async function markPromptCleanup(
+  mongoose: typeof import('mongoose'),
+  ids: Id[],
+): Promise<void> {
+  const Install = mongoose.models.Install as Model<IInstall>;
+  await Install.updateMany(
+    {
+      targetType: ResourceType.PROMPTGROUP,
+      targetId: { $in: ids },
+      state: { $in: [...COUNTED_INSTALL_STATES] },
+    },
+    { $set: { promptCleanupAt: new Date() } },
+    { timestamps: false },
+  );
+}
+
+/** Only a missing group permits untracking. Rotate live targets so a slow delete cannot block the page. */
+async function repairPromptCleanup(
+  mongoose: typeof import('mongoose'),
+  limit: number,
+  before?: Date,
+) {
+  const Install = mongoose.models.Install as Model<IInstall>;
+  const rows = await Install.find(
+    {
+      promptCleanupAt: before ? { $lt: before } : { $exists: true },
+      targetType: ResourceType.PROMPTGROUP,
+    },
+    { targetId: 1 },
+  )
+    .sort({ promptCleanupAt: 1 })
+    .limit(limit)
+    .read('primary')
+    .lean<Array<Pick<IInstall, 'targetId'>>>();
+  if (!rows.length) {
+    return;
+  }
+  const ids = rows.map((row) => row.targetId);
+  const live = await mongoose.models.PromptGroup.find({ _id: { $in: ids } }, { _id: 1 })
+    .read('primary')
+    .lean<Array<{ _id: Types.ObjectId }>>();
+  const present = new Set(live.map((group) => group._id.toString()));
+  if (live.length) {
+    await markPromptCleanup(
+      mongoose,
+      live.map((group) => group._id),
+    );
+  }
+  await untrackInstalls(
+    mongoose,
+    ResourceType.PROMPTGROUP,
+    ids.filter((id) => !present.has(id.toString())),
+  );
+}
+
 /**
  * Recounts up to `limit` marked listings, oldest marker first. A marker is cleared only if it is
  * still the one read, so a transition marked during the recount is counted on the next sweep.
@@ -123,6 +180,12 @@ export async function recountDirtyInstalls(
   attempts?: number,
 ): Promise<number> {
   const Listing = mongoose.models.Listing as Model<IListing>;
+  let failure: unknown;
+  try {
+    await repairPromptCleanup(mongoose, limit, before);
+  } catch (error) {
+    failure = error;
+  }
   const dirty = await Listing.find(
     { installsDirtyAt: before ? { $lt: before } : { $exists: true } },
     { installsDirtyAt: 1 },
@@ -132,7 +195,6 @@ export async function recountDirtyInstalls(
     .read('primary')
     .lean<Array<Pick<IListing, 'installsDirtyAt'> & { _id: Types.ObjectId }>>();
   let settled = 0;
-  let failure: unknown;
   for (const { _id, installsDirtyAt } of dirty) {
     try {
       await recountInstalls(mongoose, _id, attempts);

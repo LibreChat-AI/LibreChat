@@ -805,7 +805,7 @@ describe('Prompt method failure contracts', () => {
     expect(await AclEntry.countDocuments({ resourceId: new ObjectId(groupId) })).toBeGreaterThan(0);
   });
 
-  it('drops the install row and owes the listing a recount when an installed copy is deleted', async () => {
+  it('repairs an interrupted cleanup after the deleted group can no longer authorize a retry', async () => {
     const { groupId } = await createGroupWithPrompt('installed copy');
     const listingId = new ObjectId();
     await mongoose.models.Listing.collection.insertOne({ _id: listingId, stats: { installs: 1 } });
@@ -819,8 +819,21 @@ describe('Prompt method failure contracts', () => {
       idempotencyKey: 'copy-key',
     });
 
-    await methods.deletePromptGroup({ _id: groupId });
-    /** The count is owed a recount; the repair sweep settles it. */
+    jest.spyOn(PromptGroup, 'deleteOne').mockRejectedValueOnce(dbError);
+    await expect(methods.deletePromptGroup({ _id: groupId })).rejects.toBe(dbError);
+    await recountDirtyInstalls(mongoose, 10);
+    expect(await mongoose.models.Install.countDocuments({ listingId })).toBe(1);
+
+    const cleanup = jest
+      .spyOn(mongoose.models.Install, 'deleteMany')
+      .mockRejectedValueOnce(dbError);
+    try {
+      await expect(methods.deletePromptGroup({ _id: groupId })).rejects.toBe(dbError);
+    } finally {
+      cleanup.mockRestore();
+    }
+    expect(await PromptGroup.findById(groupId)).toBeNull();
+    /** A later sweep must finish the cleanup without a second DELETE request. */
     await recountDirtyInstalls(mongoose, 10);
 
     expect(await mongoose.models.Install.countDocuments({ listingId })).toBe(0);

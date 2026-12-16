@@ -202,6 +202,8 @@ export interface IInstall {
   activatedBy?: string[];
   /** The version an update is writing onto the copy; present until the row moves to it. */
   updating?: { versionId: string };
+  /** A prompt group deletion may have stopped before its install was removed. */
+  promptCleanupAt?: Date;
   /** On a parent row: the version id each dependency was shown to the user at, so a repair installs that one. */
   dependencies?: Array<{ listingId: string; versionId: string }>;
   createdAt?: Date;
