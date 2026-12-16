@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { at } from './json.mts';
 
 /**
  * Where the entry points differ today for no good reason. Each line holds while the difference
@@ -12,8 +11,6 @@ interface Difference {
   says: string;
   holds: () => boolean;
 }
-
-const ENTRIES = ['completions-json', 'completions-stream', 'responses-json', 'responses-stream'];
 
 const KNOWN: Difference[] = [
   {
@@ -25,26 +22,12 @@ const KNOWN: Difference[] = [
         return completions.includes('Error: ') && !responses.includes('response.failed');
       }),
   },
-  {
-    says: "neither API route offers the model an agent's own subagents, only its teams",
-    holds: () =>
-      ENTRIES.every(
-        (entry) =>
-          size(recording(`${entry}/subagent`), 'provider', 0, 'tools') === 0 &&
-          at(recording(`${entry}/subagent-graph`), 'provider', 0, 'tools', 0) === 'subagent',
-      ),
-  },
 ];
 
 function recording(name: string): unknown {
   return JSON.parse(
     fs.readFileSync(path.join(import.meta.dirname, 'recordings', `${name}.json`), 'utf8'),
   );
-}
-
-function size(value: unknown, ...keys: (string | number)[]): number {
-  const found = at(value, ...keys);
-  return Array.isArray(found) ? found.length : -1;
 }
 
 for (const { says, holds } of KNOWN) {
