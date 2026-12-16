@@ -90,6 +90,7 @@ const {
   resolveToolRoleGrants,
   resolveApiConversationProject,
   projectsAccessFor,
+  projectReaderFor,
   resolveAdmittedCodeEnvironmentDecision,
   createTerminalRunErrorObserver,
   isTemporaryTurn,
@@ -423,7 +424,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           },
           {
             getConvo: db.getConvo,
-            getChatProject: db.getChatProject,
+            getChatProject: projectReaderFor({ ...principal, id: principal.userId }, db),
             getProjectFiles: db.getProjectFiles,
             canUseProjects: projectsAccessFor(principal, db),
             projectsConfig: req.config?.projects,

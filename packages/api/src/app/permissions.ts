@@ -35,6 +35,7 @@ const shareSections = {
   [PermissionTypes.REMOTE_AGENTS]: 'remoteAgents',
   [PermissionTypes.SKILLS]: 'skills',
   [PermissionTypes.ARTIFACTS]: 'artifacts',
+  [PermissionTypes.PROJECTS]: 'projects',
 } as const satisfies Record<ShareScopeType, string>;
 
 /** The preset fields that select a spec's endpoint and its `web_search` request. */
@@ -538,6 +539,22 @@ export async function updateInterfacePermissions(
               ),
             }
           : {}),
+        ...((typeof interfaceConfig?.projects === 'object' &&
+          ('share' in interfaceConfig.projects || 'public' in interfaceConfig.projects)) ||
+        !existingPermissions?.[PermissionTypes.PROJECTS]
+          ? {
+              [Permissions.SHARE]: getPermissionValue(
+                getConfigShare(loadedInterface.projects),
+                defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE],
+                getConfigShare(defaults.projects),
+              ),
+              [Permissions.SHARE_PUBLIC]: getPermissionValue(
+                getConfigPublic(loadedInterface.projects),
+                defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE_PUBLIC],
+                getConfigPublic(defaults.projects),
+              ),
+            }
+          : {}),
       },
       [PermissionTypes.BOOKMARKS]: {
         [Permissions.USE]: getPermissionValue(
@@ -1008,6 +1025,21 @@ export async function updateInterfacePermissions(
             getConfigPublic(loadedInterface.artifacts),
             defaultPerms[PermissionTypes.ARTIFACTS]?.[Permissions.SHARE_PUBLIC],
             artifactsDefaultPublic,
+          ),
+        },
+      ],
+      [
+        PermissionTypes.PROJECTS,
+        {
+          [Permissions.SHARE]: getPermissionValue(
+            getConfigShare(loadedInterface.projects),
+            defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE],
+            getConfigShare(defaults.projects),
+          ),
+          [Permissions.SHARE_PUBLIC]: getPermissionValue(
+            getConfigPublic(loadedInterface.projects),
+            defaultPerms[PermissionTypes.PROJECTS]?.[Permissions.SHARE_PUBLIC],
+            getConfigPublic(defaults.projects),
           ),
         },
       ],

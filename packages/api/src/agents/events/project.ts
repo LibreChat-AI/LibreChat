@@ -3,24 +3,22 @@ import type { Subscription, SubscriptionIdentity } from 'librechat-data-provider
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentProjectContextRequest, ResolveChatProjectContextDeps } from '~/projects/context';
 import type { EventProjectBinding, GenerationJobMetadata } from '~/types/stream';
+import type { ProjectGrantDeps, ProjectsAccessDeps } from '~/projects/access';
 import type { TurnConversationRequest } from '~/conversations/save';
 import type { HandoffAdmission } from '~/conversations/handoff';
-import type { ProjectsAccessDeps } from '~/projects/access';
 import {
   resolveChatProjectContext,
   isSameChatProjectTenant,
   CHAT_PROJECT_CONTEXT_UNAVAILABLE,
 } from '~/projects/context';
+import { canUseProjects, projectReaderFor, projectsAccessFor } from '~/projects/access';
 import { shouldPersistCodeWorkspaceInitializationError } from '~/code/errors';
-import { canUseProjects, projectsAccessFor } from '~/projects/access';
 import { getUnrequestedCodeApprovalMode } from '~/agents/hitl/byom';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { assertChatProjectInstructions } from '~/projects/turn';
 
-export type EventProjectDeps = Pick<
-  ResolveChatProjectContextDeps,
-  'getConvo' | 'getChatProject' | 'getProjectFiles'
-> &
+export type EventProjectDeps = Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'> &
+  ProjectGrantDeps &
   ProjectsAccessDeps & {
     getSubscription: (id: string, owner: string) => Promise<Subscription | null>;
     loadOwner: (identity: SubscriptionIdentity) => Promise<IUser | null>;
@@ -234,7 +232,9 @@ export async function admitEventProject(
         includeResources: false,
       },
       {
-        ...deps,
+        getConvo: deps.getConvo,
+        getProjectFiles: deps.getProjectFiles,
+        getChatProject: projectReaderFor(owner, deps),
         canUseProjects: projectsAccessFor(owner, deps),
         projectsConfig: req.config?.projects,
       },

@@ -54,16 +54,19 @@ describe('createResourcePermissionAccess', () => {
     );
   });
 
-  it.each([ResourceType.SLACK_BOT, 'unknown'])('answers 400 for %s', (resourceType) => {
-    const res = response();
-    const next = jest.fn();
-    check(request(resourceType), res, next);
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.json).toHaveBeenCalledWith({
-      error: 'Bad Request',
-      message: `Unsupported resource type: ${resourceType}`,
-    });
-    expect(canAccessResource).not.toHaveBeenCalled();
-    expect(next).not.toHaveBeenCalled();
-  });
+  it.each([ResourceType.SLACK_BOT, ResourceType.PROJECT, 'unknown'])(
+    'answers 400 for %s',
+    (resourceType) => {
+      const res = response();
+      const next = jest.fn();
+      check(request(resourceType), res, next);
+      expect(res.status).toHaveBeenCalledWith(400);
+      expect(res.json).toHaveBeenCalledWith({
+        error: 'Bad Request',
+        message: `Unsupported resource type: ${resourceType}`,
+      });
+      expect(canAccessResource).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    },
+  );
 });

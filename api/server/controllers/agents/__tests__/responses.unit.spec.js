@@ -218,6 +218,7 @@ jest.mock('@librechat/api', () => ({
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
+  projectReaderFor: () => async () => null,
   createApiModelCallbacks: (...args) =>
     jest.requireActual('@librechat/api').createApiModelCallbacks(...args),
   createGeneratedFileQueue: (...args) =>

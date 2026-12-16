@@ -84,7 +84,7 @@ describe('ChatProject methods', () => {
     expect(project.name).toBe('Customer Alpha');
     expect(project.conversationCount).toBe(0);
 
-    const readProject = await methods.getChatProject(user, project._id!.toString());
+    const readProject = await methods.getOwnedChatProject(user, project._id!.toString());
     expect(readProject?.description).toBe('Support work');
 
     const updatedProject = await methods.updateChatProject(user, project._id!.toString(), {
@@ -215,7 +215,7 @@ describe('ChatProject methods', () => {
       user,
       chatProjectId: project._id!.toString(),
     }).lean<IConversation[]>();
-    const refreshedProject = await methods.getChatProject(user, project._id!.toString());
+    const refreshedProject = await methods.getOwnedChatProject(user, project._id!.toString());
 
     expect(conversations).toHaveLength(2);
     expect(refreshedProject?.conversationCount).toBe(2);
@@ -481,7 +481,7 @@ describe('ChatProject methods', () => {
         incrementCount,
       );
 
-      const persisted = await methods.getChatProject(user, chatProjectId);
+      const persisted = await methods.getOwnedChatProject(user, chatProjectId);
       expect(persisted?.lastConversationId).toBe('newer-reply');
       expect(persisted?.lastConversationAt).toEqual(newerAt);
       expect(persisted?.conversationCount).toBe(2);
@@ -500,8 +500,8 @@ describe('ChatProject methods', () => {
       user,
       conversationId: 'convo-1',
     }).lean<IConversation>();
-    const refreshedFirst = await methods.getChatProject(user, firstProject._id!.toString());
-    const refreshedSecond = await methods.getChatProject(user, secondProject._id!.toString());
+    const refreshedFirst = await methods.getOwnedChatProject(user, firstProject._id!.toString());
+    const refreshedSecond = await methods.getOwnedChatProject(user, secondProject._id!.toString());
 
     expect(movedConversation?.chatProjectId).toBe(secondProject._id!.toString());
     expect(refreshedFirst?.conversationCount).toBe(0);
@@ -543,7 +543,7 @@ describe('ChatProject methods', () => {
     const project = await methods.createChatProject(user, { name: 'Mine' });
     await createConversation(otherUser, 'convo-1', 'Theirs');
 
-    const otherRead = await methods.getChatProject(otherUser, project._id!.toString());
+    const otherRead = await methods.getOwnedChatProject(otherUser, project._id!.toString());
     const assignment = await methods.assignConversationToProject(
       user,
       'convo-1',
@@ -583,7 +583,7 @@ describe('persistent Project context', () => {
     });
     const id = project._id!.toString();
     await methods.updateChatProject(owner, id, { description: 'Renamed summary' });
-    const metadataOnly = await methods.getChatProject(owner, id);
+    const metadataOnly = await methods.getOwnedChatProject(owner, id);
     expect(metadataOnly?.instructions).toBe('Use concise technical English.');
     expect(metadataOnly?.contextRevision).toBe(project.contextRevision);
     const updated = await methods.updateChatProject(owner, id, {
@@ -591,7 +591,9 @@ describe('persistent Project context', () => {
     });
     expect(updated?.contextRevision).toBe((project.contextRevision ?? 0) + 1);
     expect(updated?.description).toBe('Renamed summary');
-    expect((await methods.getChatProject(owner, id))?.instructions).toBe(updated?.instructions);
+    expect((await methods.getOwnedChatProject(owner, id))?.instructions).toBe(
+      updated?.instructions,
+    );
     const unchanged = await methods.updateChatProject(owner, id, {
       name: 'Documentation workspace',
       instructions: updated?.instructions,
@@ -673,7 +675,7 @@ describe('persistent Project context', () => {
       await staleUpdate?.catch(() => undefined);
     }
 
-    const persisted = await methods.getChatProject(owner, id);
+    const persisted = await methods.getOwnedChatProject(owner, id);
     expect(persisted).toMatchObject({
       name: 'Metadata winner',
       instructions: 'Guidance B',
@@ -689,7 +691,7 @@ describe('persistent Project context', () => {
         instructions: `${instructions}x`,
       }),
     ).rejects.toThrow('Invalid project instructions');
-    const saved = await methods.getChatProject(owner, project._id!.toString());
+    const saved = await methods.getOwnedChatProject(owner, project._id!.toString());
     expect(saved?.instructions).toBe(instructions);
     expect(saved?.contextRevision).toBe(project.contextRevision);
     await expect(
@@ -709,7 +711,7 @@ describe('persistent Project context', () => {
       fileCount: 0,
     });
     await methods.updateChatProject(owner, id, { instructions: '' });
-    expect((await methods.getChatProject(owner, id))?.contextRevision ?? 0).toBe(0);
+    expect((await methods.getOwnedChatProject(owner, id))?.contextRevision ?? 0).toBe(0);
     const updated = await methods.updateChatProject(owner, id, { instructions: 'New context' });
     expect(updated).toMatchObject({ instructions: 'New context', contextRevision: 1 });
     await createReference('legacy-ref');
@@ -779,7 +781,7 @@ describe('persistent Project context', () => {
     await expect(
       methods.updateChatProject(owner, id, { name: 'Renamed', contextRevision: revision }),
     ).rejects.toThrow('Project revision conflict');
-    expect((await methods.getChatProject(owner, id))?.instructions).toBe('v2');
+    expect((await methods.getOwnedChatProject(owner, id))?.instructions).toBe('v2');
 
     const withoutRevision = await methods.updateChatProject(owner, id, { instructions: 'v4' });
     expect(withoutRevision?.instructions).toBe('v4');
@@ -810,7 +812,7 @@ describe('persistent Project context', () => {
       'release failed',
     );
     spy.mockRestore();
-    expect((await methods.getChatProject(owner, id))?.file_ids).toEqual(['held']);
+    expect((await methods.getOwnedChatProject(owner, id))?.file_ids).toEqual(['held']);
     expect((await File.findOne({ file_id: 'held-fail' }).lean())?.expiresAt).toEqual(expiresAt);
   });
 
@@ -845,7 +847,7 @@ describe('persistent Project context', () => {
     );
     attachSpy.mockRestore();
 
-    expect((await methods.getChatProject(owner, id))?.file_ids).toEqual([]);
+    expect((await methods.getOwnedChatProject(owner, id))?.file_ids).toEqual([]);
   });
 
   it('accepts a retained search destination without claiming its vectors exist', async () => {
@@ -892,7 +894,7 @@ describe('persistent Project context', () => {
       await methods.updateChatProject(otherOwner, id, { instructions: 'Injected' }),
     ).toBeNull();
     expect(await methods.removeChatProjectFile(otherOwner, id, 'private')).toBeNull();
-    expect((await methods.getChatProject(owner, id))?.file_ids).toEqual([]);
+    expect((await methods.getOwnedChatProject(owner, id))?.file_ids).toEqual([]);
   });
 
   it('enforces tenant isolation even for identical owner IDs', async () => {
@@ -907,7 +909,7 @@ describe('persistent Project context', () => {
     });
     await tenantStorage.run({ tenantId: 'project-tenant-b' }, async () => {
       await createReference('tenant-b-ref');
-      expect(await methods.getChatProject(owner, id)).toBeNull();
+      expect(await methods.getOwnedChatProject(owner, id)).toBeNull();
       expect((await methods.listChatProjects(owner)).projects).toEqual([]);
       expect(await methods.updateChatProject(owner, id, { instructions: 'B' })).toBeNull();
       expect(await methods.addChatProjectFile(owner, id, 'tenant-b-ref')).toBeNull();
@@ -918,7 +920,7 @@ describe('persistent Project context', () => {
       await expect(methods.addChatProjectFile(owner, id, 'tenant-b-ref')).rejects.toThrow(
         'Project file unavailable',
       );
-      expect(await methods.getChatProject(owner, id)).toMatchObject({
+      expect(await methods.getOwnedChatProject(owner, id)).toMatchObject({
         instructions: 'A',
         file_ids: ['tenant-a-ref'],
       });
@@ -994,7 +996,7 @@ describe('persistent Project context', () => {
       admissionSpy.mockRestore();
     }
 
-    const savedProject = await methods.getChatProject(owner, project._id!.toString());
+    const savedProject = await methods.getOwnedChatProject(owner, project._id!.toString());
     expect(savedProject?.file_ids).toHaveLength(MAX_CHAT_PROJECT_FILES);
     const winner = savedProject?.file_ids?.includes('last-a') ? 'last-a' : 'last-b';
     const loser = winner === 'last-a' ? 'last-b' : 'last-a';
@@ -1144,7 +1146,7 @@ describe('projects.files', () => {
     await expect(methods.addChatProjectFile(owner, projectId, 'off-a', limits)).rejects.toThrow(
       'Project files are turned off',
     );
-    expect((await methods.getChatProject(owner, projectId))?.file_ids).toEqual([]);
+    expect((await methods.getOwnedChatProject(owner, projectId))?.file_ids).toEqual([]);
   });
 
   it('refuses a file over fileSizeLimit and attaches one under it', async () => {
@@ -1200,7 +1202,7 @@ describe('projects.files', () => {
       ids.map((id) => methods.addChatProjectFile(owner, projectId, id, limits)),
     );
 
-    const project = await methods.getChatProject(owner, projectId);
+    const project = await methods.getOwnedChatProject(owner, projectId);
     expect(project?.file_ids?.length).toBeLessThanOrEqual(3);
     expect(project?.file_ids?.length).toBeGreaterThan(0);
   });
@@ -1238,7 +1240,7 @@ describe('projects.files', () => {
       'Project storage limit reached',
     );
     spy.mockRestore();
-    expect((await methods.getChatProject(owner, projectId))?.file_ids).toEqual(['new']);
+    expect((await methods.getOwnedChatProject(owner, projectId))?.file_ids).toEqual(['new']);
   });
 
   it('leaves attaches unchanged when projects.files is unset', async () => {

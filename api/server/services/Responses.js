@@ -66,7 +66,7 @@ const host = createInteractiveResponsesHost({
   getRemotePermissions: getRemoteAgentPermissions.bind(null, { getEffectivePermissions }),
   projects: {
     getConvo: db.getConvo,
-    getChatProject: db.getChatProject,
+    getChatProjectGrant: db.getChatProjectGrant,
     getProjectFiles: db.getProjectFiles,
   },
   content: {

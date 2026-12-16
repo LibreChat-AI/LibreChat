@@ -41,6 +41,8 @@ export enum ResourceType {
   SKILL = 'skill',
   /** An artifact of the library: hosted content with versions, stored apart from any message. */
   ARTIFACT = 'artifact',
+  /** A chat project: shared instructions and files. Its chats stay private to their authors. */
+  PROJECT = 'project',
   SHARED_LINK = 'sharedLink',
   SLACK_BOT = 'slackBot',
   /** An agent events connection: a provider install or webhook source agents subscribe through. */
@@ -88,6 +90,9 @@ export enum AccessRoleIds {
   ARTIFACT_VIEWER = 'artifact_viewer',
   ARTIFACT_EDITOR = 'artifact_editor',
   ARTIFACT_OWNER = 'artifact_owner',
+  PROJECT_VIEWER = 'project_viewer',
+  PROJECT_EDITOR = 'project_editor',
+  PROJECT_OWNER = 'project_owner',
   SHARED_LINK_VIEWER = 'sharedLink_viewer',
   SHARED_LINK_OWNER = 'sharedLink_owner',
   EVENT_CONNECTION_VIEWER = 'eventConnection_viewer',

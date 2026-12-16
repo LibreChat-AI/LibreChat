@@ -109,6 +109,7 @@ const {
   resolveToolRoleGrants,
   resolveApiConversationProject,
   projectsAccessFor,
+  projectReaderFor,
   resolveAdmittedCodeEnvironmentDecision,
   createTerminalRunErrorObserver,
   announceReply,
@@ -529,7 +530,7 @@ const executeResponse = async (envelope, { req, res }) => {
           },
           {
             getConvo: db.getConvo,
-            getChatProject: db.getChatProject,
+            getChatProject: projectReaderFor({ ...principal, id: principal.userId }, db),
             getProjectFiles: db.getProjectFiles,
             canUseProjects: projectsAccessFor(principal, db),
             projectsConfig: req.config?.projects,

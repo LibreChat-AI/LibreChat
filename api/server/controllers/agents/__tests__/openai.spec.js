@@ -188,6 +188,7 @@ jest.mock('@librechat/api', () => ({
   collectModelBoundAgentFiles: (...args) =>
     jest.requireActual('@librechat/api').collectModelBoundAgentFiles(...args),
   projectsAccessFor: () => async () => true,
+  projectReaderFor: () => async () => null,
   createChatCompletionToolProjection: (...args) =>
     jest.requireActual('@librechat/api').createChatCompletionToolProjection(...args),
   getModelEndUsage: (...args) => jest.requireActual('@librechat/api').getModelEndUsage(...args),

@@ -152,7 +152,7 @@ async function setup(legacy = false, detaches = true) {
     findBalance: async () => null,
     upsertBalance: async () => null,
     initializeNullBalance: async () => null,
-    getChatProject: async () => null,
+    getChatProjectGrant: async () => null,
     resolveAgentFireAccess: async () => 'ok',
     isUserDeleting: async () => false,
     preflightMCP: async () => [],

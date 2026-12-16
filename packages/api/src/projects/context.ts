@@ -36,6 +36,8 @@ export interface ResolveChatProjectContextInput {
 }
 export interface ResolveChatProjectContextDeps {
   getConvo: (userId: string, conversationId: string) => Promise<ConversationSnapshot | null>;
+  /** Build it with `projectReaderFor` or `requestProjectReader`: it decides who may open the
+   *  project, and answers `null` when the user may not. */
   getChatProject: (userId: string, projectId: string) => Promise<ProjectSnapshot | null>;
   getProjectFiles: GetProjectFiles;
   /**
