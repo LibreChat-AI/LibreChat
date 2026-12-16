@@ -25,16 +25,18 @@ export function Theme({ mode, children }: { mode: Mode; children: ReactNode }): 
   const container = usePortalContainer() ?? document.body;
   useKeepRootTheme(mode);
   return (
-    <ClickUIProvider theme={mode} persistTheme={false}>
-      <PortalProvider container={portal}>
-        <div className="ch-scope" data-cui-theme={mode}>
-          {children}
-        </div>
-        {createPortal(
-          <div ref={setPortal} className="ch-scope" data-cui-theme={mode} />,
-          container,
-        )}
-      </PortalProvider>
-    </ClickUIProvider>
+    <div className="ch-root">
+      <ClickUIProvider theme={mode} persistTheme={false}>
+        <PortalProvider container={portal}>
+          <div className="ch-scope" data-cui-theme={mode}>
+            {children}
+          </div>
+          {createPortal(
+            <div ref={setPortal} className="ch-scope" data-cui-theme={mode} />,
+            container,
+          )}
+        </PortalProvider>
+      </ClickUIProvider>
+    </div>
   );
 }
