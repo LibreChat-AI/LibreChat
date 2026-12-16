@@ -1,6 +1,6 @@
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryKeys, dataService } from 'librechat-data-provider';
 import { render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { TReviewQueueItem } from 'librechat-data-provider';
@@ -51,8 +51,10 @@ const item: TReviewQueueItem = {
   selfReview: false,
 };
 
-function renderAt(path = '/workspace/marketplace/review') {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+function renderAt(
+  path = '/workspace/marketplace/review',
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+) {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
@@ -144,6 +146,19 @@ describe('Review queue', () => {
     expect(
       await screen.findByRole('button', { name: 'com_marketplace_approve_version' }),
     ).toBeEnabled();
+  });
+
+  it('refreshes cached copies when a takedown finished while away from review', async () => {
+    const client = new QueryClient();
+    client.setQueryData([QueryKeys.skillStates], {});
+    client.setQueryData([QueryKeys.incompleteListingJobs], {
+      pages: [{ items: [{ id: 'j1', state: 'running' }], nextCursor: null }],
+      pageParams: [undefined],
+    });
+    renderAt(undefined, client);
+    await waitFor(() =>
+      expect(client.getQueryState([QueryKeys.skillStates])?.isInvalidated).toBe(true),
+    );
   });
 
   it('lists a failed takedown the feeds leave out, with a retry', async () => {

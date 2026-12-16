@@ -12,7 +12,7 @@ import type {
   TTakedownListingRequest,
   TApproveVersionResponse,
 } from 'librechat-data-provider';
-import type { UseMutationOptions } from '@tanstack/react-query';
+import type { InfiniteData, UseMutationOptions } from '@tanstack/react-query';
 import { invalidate } from './mutations';
 
 type Options<TData, TVars> = Omit<UseMutationOptions<TData, unknown, TVars>, 'mutationFn'>;
@@ -65,7 +65,9 @@ export const useReportedListingsQuery = (enabled: boolean) =>
  *  moderation feeds leave removed listings out, so this is where a moderator finds them again. */
 export const useIncompleteListingJobsQuery = (enabled: boolean) => {
   const queryClient = useQueryClient();
-  const previous = useRef(new Map<string, string>());
+  const previous = useRef(
+    queryClient.getQueryData<InfiniteData<TListingJobPage>>([QueryKeys.incompleteListingJobs]),
+  );
   return useInfiniteQuery<TListingJobPage>(
     [QueryKeys.incompleteListingJobs],
     ({ pageParam }) =>
@@ -76,23 +78,33 @@ export const useIncompleteListingJobsQuery = (enabled: boolean) => {
       refetchOnWindowFocus: false,
       retry: false,
       refetchInterval: (data) => (data?.pages.some((page) => active(page.items)) ? 5000 : false),
-      onSuccess: ({ pages }) => {
-        /** Completed jobs leave the feed. A failed run may also have disabled copies. */
-        const current = new Map<string, string>();
+      onSuccess: (data) => {
+        /** Completed jobs leave the feed, including while the moderator was away. */
+        const prior = new Map(
+          previous.current?.pages.flatMap((page) =>
+            page.items.map((job) => [job.id, job] as const),
+          ),
+        );
+        previous.current = data;
         let refresh = false;
-        for (const { items } of pages) {
+        for (const { items } of data.pages) {
           for (const job of items) {
-            const stamp = `${job.state}:${job.attempts}:${job.updatedAt ?? ''}`;
-            current.set(job.id, stamp);
-            if (job.state === 'failed' && previous.current.get(job.id) !== stamp) {
+            const last = prior.get(job.id);
+            prior.delete(job.id);
+            /** A failed run may already have disabled copies. */
+            if (
+              job.state === 'failed' &&
+              (last?.state !== job.state ||
+                last.attempts !== job.attempts ||
+                last.updatedAt !== job.updatedAt)
+            ) {
               refresh = true;
             }
           }
         }
-        if (refresh || [...previous.current.keys()].some((id) => !current.has(id))) {
+        if (refresh || prior.size > 0) {
           invalidate(queryClient);
         }
-        previous.current = current;
       },
     },
   );
