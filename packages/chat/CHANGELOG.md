@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Every entry can be imported in plain Node as an ES module, such as by a server or a test without a DOM. `/host`, `/components` and `/markdown` threw `document is not defined`. Drawing a panel still needs a browser.
+
 ## 0.1.0-next.12
 
 - `ChatPanel` and `ChatPanelComposer` take `mentions`: sources of the host's own records, offered when the reader types `@` anywhere in a message. A source searches, at once or with a promise, and says what a pick does: write text, list another source, or act by itself. The message stays ordinary text. Without `mentions`, nothing changes.

@@ -2189,7 +2189,7 @@ async function findUnusedPackages(): Promise<CheckOutcome> {
       dir: resolve(ROOT, 'packages/chat'),
       allowed: [scriptWords(packagesChatManifest), imported('packages/chat')],
       // Imported by the published bundle through the inlined companion packages.
-      ignored: new Set(['use-sync-external-store', 'zod']),
+      ignored: new Set(['react-textarea-autosize', 'use-sync-external-store', 'zod']),
     },
   ];
 
