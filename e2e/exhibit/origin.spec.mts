@@ -76,6 +76,9 @@ test.beforeAll(async () => {
       links: page(
         '<a id="out" href="https://example.com/a?b=c">out</a> <a id="script" href="javascript:document.title=1">script</a> <a id="in" href="next.html" target="_blank">in</a>',
       ),
+      reload: page(
+        `<button onclick="fetch('next.html').then(({ status }) => { document.querySelector('output').value += status + ' '; })">Load</button><output></output>`,
+      ),
       drawing: {
         ...page(''),
         entry: 'drawing.svg',
@@ -282,6 +285,49 @@ test('does not open in a tab from the cache of a frame', async ({ page: tab }) =
       await expect(tab.locator('body')).toHaveText('Not found');
     }
   }
+});
+
+test('stops loading files into an open page when the access is taken away', async ({
+  page: tab,
+}) => {
+  const artifact = await open(tab, 'reload');
+  const statuses = artifact.locator('output');
+  const load = artifact.getByRole('button');
+  try {
+    await load.click();
+    await expect(statuses).toHaveText('200');
+    /** The browser has the file by now, and still has to ask. */
+    server.setAccess('reload', false);
+    await load.click();
+    await expect(statuses).toHaveText('200 404');
+    server.setAccess('reload', true);
+    await load.click();
+    await expect(statuses).toHaveText('200 404 200');
+  } finally {
+    server.setAccess('reload', true);
+  }
+});
+
+test('gives another site nothing that has the address', async ({ page: tab }) => {
+  await open(tab, 'dashboard');
+  await expect(state(tab)).toHaveText('shown');
+  const address = tab.frames().find((frame) => frame.url().endsWith('/files/index.html'));
+  const url = address?.url() ?? '';
+  expect(url).not.toBe('');
+  /** The gallery on an address that is neither LibreChat's nor the artifacts'. */
+  await tab.goto(server.url.replace('localhost', '127.0.0.1'));
+  await expect(tab.locator('section').first()).toBeVisible();
+  const read = (target: string) =>
+    tab.evaluate(
+      (href) =>
+        fetch(href).then(
+          ({ status }) => status,
+          () => 'refused',
+        ),
+      target,
+    );
+  expect([404, 'refused']).toContain(await read(url));
+  expect([404, 'refused']).toContain(await read(url.replace('files/index.html', 'view')));
 });
 
 test('shows nothing for an expired address', async ({ page: tab }) => {

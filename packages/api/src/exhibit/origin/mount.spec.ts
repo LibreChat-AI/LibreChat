@@ -5,7 +5,6 @@ import request from 'supertest';
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { promises as fs, createReadStream } from 'node:fs';
-import { FileSources, configSchema } from 'librechat-data-provider';
 import {
   logger,
   AppService,
@@ -13,13 +12,24 @@ import {
   createMethods,
   tenantStorage,
 } from '@librechat/data-schemas';
+import {
+  FileSources,
+  SystemRoles,
+  configSchema,
+  ResourceType,
+  PrincipalType,
+  PermissionBits,
+} from 'librechat-data-provider';
 import type { AllMethods, AppConfig, ArtifactSnapshot } from '@librechat/data-schemas';
 import type { Express } from 'express';
 import type { ArtifactStorageStrategy } from '../store';
 import type { OriginMountDeps } from './mount';
+import type { ViewGrant } from './token';
+import { createArtifactAccess } from '../access';
 import { createArtifactStore } from '../store';
 import { createArtifactMount } from './mount';
 import { createViewTokens } from './token';
+import { credentialsOf } from './viewer';
 import { createViewLinks } from './link';
 
 const HOST = 'artifacts.example.com';
@@ -66,7 +76,8 @@ beforeAll(async () => {
     JSON.stringify({ 'src/exhibit/reader/main.tsx': { file: 'main-1.js' } }),
   );
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  /** The indexes of every other model would keep the first test waiting. */
+  await mongoose.connect(server.getUri(), { autoIndex: false });
   createModels(mongoose);
   db = createMethods(mongoose);
 });
@@ -79,8 +90,8 @@ afterAll(async () => {
 
 beforeEach(() => errors.mockClear());
 
-async function configure(origin?: object, dist = root): Promise<AppConfig> {
-  const config = configSchema.parse({ version: '1.3.19', exhibits: { origin } });
+async function configure(origin?: object, dist = root, enabled = true): Promise<AppConfig> {
+  const config = configSchema.parse({ version: '1.3.19', exhibits: { enabled, origin } });
   const publicPath = path.resolve(__dirname, '../../../../../client/public');
   const paths = { dist, publicPath, uploads: root, imageOutput: root };
   return { ...(await AppService({ config })), paths };
@@ -95,6 +106,8 @@ async function start(
   const config = await configure(origin, dist);
   const mount = createArtifactMount({
     db,
+    check: createArtifactAccess({ db, hasCapability: async () => true }),
+    getAppConfig: async () => config,
     env,
     store,
     logger: { error: errors },
@@ -108,10 +121,39 @@ async function start(
   return app;
 }
 
+const inTenant = <T>(run: () => Promise<T>, tenantId = 'acme'): Promise<T> =>
+  tenantStorage.run({ tenantId }, run);
+
+const setGrant = (id: string, userId: string, bits: PermissionBits): Promise<unknown> =>
+  db.grantPermission(PrincipalType.USER, userId, ResourceType.ARTIFACT, id, bits, userId);
+
+const addUser = async (tenantId = 'acme'): Promise<string> => {
+  const name = new mongoose.Types.ObjectId().toString();
+  const email = `${name}@example.com`;
+  const user = await inTenant(
+    async () => mongoose.models.User.create({ name, email, provider: 'local', tenantId }),
+    tenantId,
+  );
+  return user._id.toString();
+};
+
+const setRole = (USE: boolean, tenantId = 'acme'): Promise<unknown> =>
+  inTenant(
+    async () =>
+      mongoose.models.Role.updateOne(
+        { name: SystemRoles.USER },
+        { $set: { 'permissions.ARTIFACTS.USE': USE } },
+        { upsert: true },
+      ),
+    tenantId,
+  );
+
+/** An artifact whose author owns it. */
 function create(tenantId: string): Promise<ArtifactSnapshot> {
-  return tenantStorage.run({ tenantId }, async () => {
+  return inTenant(async () => {
     const config = await configure();
-    const author = new mongoose.Types.ObjectId();
+    await setRole(true, tenantId);
+    const author = new mongoose.Types.ObjectId(await addUser(tenantId));
     const files = [
       { path: 'index.html', content: '<!doctype html><h1>Hi</h1>' },
       { path: 'large.txt', content: LARGE },
@@ -125,23 +167,28 @@ function create(tenantId: string): Promise<ArtifactSnapshot> {
     if (!result.ok) {
       throw new Error(result.error.code);
     }
+    await setGrant(result.value.artifact._id.toString(), author.toString(), PermissionBits.VIEW);
     return result.value;
-  });
+  }, tenantId);
 }
 
 const get = (
   app: Express,
   { artifact }: ArtifactSnapshot,
   file: string,
-  grant: { tenantId?: string; version?: number } = {},
+  grant: Partial<ViewGrant> = {},
 ): request.Test => {
   const signed = tokens?.sign({
+    userId: artifact.author.toString(),
+    credentials: 0,
     artifactId: artifact.artifactId,
     version: 1,
     tenantId: artifact.tenantId,
     ...grant,
   });
-  return request(app).get(`/exhibit/${signed?.token}/${file}`).set('Host', HOST);
+  return request(app)
+    .get(`/exhibit/${signed?.token}/${file}`)
+    .set({ Host: HOST, 'Sec-Fetch-Dest': 'iframe' });
 };
 
 describe('createArtifactMount', () => {
@@ -162,10 +209,132 @@ describe('createArtifactMount', () => {
     expect((await get(app, made, 'files/index.html', { tenantId: 'other' })).status).toBe(404);
     expect((await get(app, made, 'files/index.html', { tenantId: undefined })).status).toBe(404);
     expect((await get(app, made, 'files/index.html', { version: 2 })).status).toBe(404);
-    await tenantStorage.run({ tenantId: 'acme' }, async () =>
-      db.tombstoneArtifact(made.artifact.artifactId),
-    );
+    await inTenant(async () => db.tombstoneArtifact(made.artifact.artifactId));
     expect((await get(app, made, 'files/index.html')).status).toBe(404);
+  });
+
+  describe('for the person an address was made for', () => {
+    const statusFor = async (app: Express, made: ArtifactSnapshot, userId?: string) =>
+      (await get(app, made, 'files/index.html', userId ? { userId } : {})).status;
+    /** Later than an answer is used again. */
+    const passTime = (): void => {
+      const now = Date.now() + 31_000;
+      jest.spyOn(Date, 'now').mockReturnValue(now);
+    };
+    let app: Express;
+    let made: ArtifactSnapshot;
+    beforeEach(async () => {
+      [app, made] = await Promise.all([start(), create('acme')]);
+    });
+    afterEach(() => {
+      jest.restoreAllMocks();
+      delete process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION;
+    });
+
+    it('opens with an address from after the change of a password', async () => {
+      const userId = made.artifact.author.toString();
+      const changed = new Date();
+      await inTenant(async () =>
+        mongoose.models.User.updateOne({ _id: userId }, { credentialsChangedAt: changed }),
+      );
+      expect(await statusFor(app, made)).toBe(404);
+      /** The account of a request can come from a cache, with its dates as text. */
+      const credentials = credentialsOf({ credentialsChangedAt: changed.toISOString() });
+      expect((await get(app, made, 'view', { credentials })).status).toBe(200);
+    });
+
+    it('opens for a reader, from the moment of the grant', async () => {
+      const reader = await addUser();
+      expect(await statusFor(app, made, reader)).toBe(404);
+      await inTenant(() => setGrant(made.artifact._id.toString(), reader, PermissionBits.VIEW));
+      expect(await statusFor(app, made, reader)).toBe(200);
+    });
+
+    it('is closed to an account of another tenant and to one that never was', async () => {
+      const id = made.artifact._id.toString();
+      const strangers = [await addUser('other'), new mongoose.Types.ObjectId().toString()];
+      for (const stranger of strangers) {
+        await inTenant(() => setGrant(id, stranger, PermissionBits.VIEW));
+        expect(await statusFor(app, made, stranger)).toBe(404);
+      }
+    });
+
+    it.each<[string, (userId: string) => Promise<unknown>]>([
+      [
+        'the grant is taken away',
+        () => db.deleteAclEntries({ resourceId: made.artifact._id, resourceType: 'artifact' }),
+      ],
+      ['the role may no longer use artifacts', () => setRole(false)],
+      [
+        'the account is being deleted',
+        async (userId) =>
+          mongoose.models.User.updateOne(
+            { _id: userId },
+            { agentTriggerDeletionStartedAt: new Date() },
+          ),
+      ],
+      [
+        'the password has changed',
+        async (_id) =>
+          mongoose.models.User.updateOne({ _id }, { credentialsChangedAt: new Date(5_000) }),
+      ],
+      [
+        'a second factor was added',
+        async (_id) =>
+          mongoose.models.User.updateOne({ _id }, { twoFactorEnrolledAt: new Date(5_000) }),
+      ],
+      [
+        'a second factor is required',
+        async () => {
+          process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = 'true';
+        },
+      ],
+      ['the account is gone', async (_id) => mongoose.models.User.deleteOne({ _id })],
+      ['the artifact is deleted', () => db.tombstoneArtifact(made.artifact.artifactId)],
+    ])('closes within half a minute once %s', async (_name, change) => {
+      const { headers } = await get(app, made, 'files/index.html');
+      expect(headers['cache-control']).toBe('private, no-cache');
+      await inTenant(() => change(made.artifact.author.toString()));
+      passTime();
+      /** Also for a browser that has the file. */
+      const again = await get(app, made, 'files/index.html').set('If-None-Match', headers.etag);
+      expect(again.status).toBe(404);
+      expect((await get(app, made, 'view')).status).toBe(404);
+    });
+
+    it('closes where an admin has switched artifacts off for that person', async () => {
+      const off = await configure({ url: `https://${HOST}` }, root, false);
+      const closed = await start(undefined, { getAppConfig: async () => off });
+      expect(await statusFor(closed, made)).toBe(404);
+    });
+
+    it('does not take a failed lookup for an answer', async () => {
+      const getAppConfig = jest.fn().mockRejectedValueOnce(new Error('PRIVATE'));
+      const broken = await start(undefined, { getAppConfig });
+      getAppConfig.mockResolvedValue(await configure({ url: `https://${HOST}` }));
+      expect(await statusFor(broken, made)).toBe(500);
+      expect(await statusFor(broken, made)).toBe(200);
+    });
+
+    it('asks once for all files of a page, and once more when it is opened again later', async () => {
+      const queries: string[] = [];
+      mongoose.set('debug', (collection: string) => queries.push(collection));
+      const count = (): string[] => queries.splice(0).sort();
+      try {
+        const files = ['view', 'files/index.html', 'files/large.txt', 'files/image.png'];
+        const [, page] = await Promise.all(files.map((file) => get(app, made, file)));
+        const asked = ['aclentries', 'artifacts', 'artifactversions', 'groups', 'roles', 'users'];
+        const content = ['artifactblobs', 'artifactblobs', 'artifactblobs'];
+        expect(count()).toEqual([...asked, ...content].sort());
+        await get(app, made, 'files/index.html').set('If-None-Match', page.headers.etag);
+        expect(count()).toEqual([]);
+        passTime();
+        await get(app, made, 'files/index.html').set('If-None-Match', page.headers.etag);
+        expect(count()).toEqual(asked);
+      } finally {
+        mongoose.set('debug', false);
+      }
+    });
   });
 
   it('serves the address that a person is given, and gives none where it serves nothing', async () => {
@@ -176,10 +345,12 @@ describe('createArtifactMount', () => {
       create('acme'),
     ]);
     const { artifactId, tenantId } = made.artifact;
-    const grant = { artifactId, tenantId, version: 1 };
+    const userId = made.artifact.author.toString();
+    const grant = { userId, credentials: 0, artifactId, tenantId, version: 1 };
     const links = createViewLinks(env);
     const link = new URL(links(grant, config)?.url ?? '');
-    const page = await request(app).get(link.pathname).set('Host', link.host);
+    const headers = { Host: link.host, 'Sec-Fetch-Dest': 'iframe' };
+    const page = await request(app).get(link.pathname).set(headers);
     expect(page.status).toBe(200);
     expect(page.headers['content-security-policy']).toContain(link.origin);
 
