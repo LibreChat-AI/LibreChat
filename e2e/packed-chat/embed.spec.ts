@@ -301,3 +301,35 @@ test("an agent in the picker carries the host's line about it", async ({ page })
   await row.click();
   await expect(page.getByTestId('chat-agent-picker')).toHaveText(/^Sales analyst$/);
 });
+
+test("an @ in the message offers the host's own records and writes the one picked", async ({
+  page,
+}) => {
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  await field.click();
+  await page.keyboard.type('compare  now');
+  for (let step = 0; step < ' now'.length; step += 1) await page.keyboard.press('ArrowLeft');
+  await page.keyboard.type('@ord');
+  const list = page.getByRole('listbox');
+  await expect(list.getByRole('option')).toHaveText(['orders', 'Weekly orders']);
+  await expect(field).toBeFocused();
+  await expect(list).toBeInViewport();
+
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(list).toHaveCount(0);
+  await expect(field).toHaveValue('compare @report(r1) now');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(field).toHaveValue('compare @ord now');
+
+  /* The browser selects what it brought back, so this types over it. */
+  await page.keyboard.type('@ord');
+  await page.getByRole('option', { name: 'orders', exact: true }).click();
+  await expect(field).toHaveValue('compare @table(orders) now');
+  await expect(field).toBeFocused();
+  await page.keyboard.type(' vs @');
+  await expect(list).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(field).toHaveValue('compare @table(orders) vs @ now');
+});

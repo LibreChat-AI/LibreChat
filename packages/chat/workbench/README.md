@@ -48,6 +48,9 @@ The address names the view, so a link reproduces it.
   that places two in a carousel and one from the saved reply.
 - `cards` is not a chat: it draws tool, reasoning and error cards in each state they can end in.
 
+Type `@` in any of them for the host's tables, which it has at hand, and its reports, which take as
+long as a request would.
+
 The panel runs its real backend. Its requests are answered in the page, so nothing reaches a
 network. To draw a running LibreChat instead:
 

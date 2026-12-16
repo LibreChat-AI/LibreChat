@@ -2,9 +2,12 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { Composer, useLocalize } from '@librechat/client';
 import type { ComposerStopProps } from '@librechat/client';
 import type { ReactElement } from 'react';
+import type { ChatMentionSource } from '../../react/mentions';
 import type { ComposerDraft } from './draft';
 import { isSubmittableMessage } from '../../core/turns/draft';
 import { resolveComposerKeyDown } from '../../core/shortcuts';
+import { useMentionField } from './mentions/field';
+import { MentionList } from './mentions/List';
 import { createDraft } from './draft';
 
 const yieldedChords: ReadonlySet<string> = new Set();
@@ -13,6 +16,8 @@ export type ChatComposerProps = {
   /** Whether the selected target and conversation can accept a turn. */
   ready: boolean;
   enterToSend?: boolean;
+  /** What an `@` typed in the message offers. Without sources it is ordinary text. */
+  mentions?: readonly ChatMentionSource[];
   /** Return true when the turn is accepted. A rejected turn keeps its draft. */
   onSend: (text: string) => Promise<boolean>;
   /** Stops the running turn; with nothing typed, the send control becomes Stop. */
@@ -28,6 +33,7 @@ export type ChatComposerProps = {
 export function ChatComposer({
   ready,
   enterToSend = true,
+  mentions,
   onSend,
   onStop,
   draft: held,
@@ -56,6 +62,13 @@ export function ChatComposer({
     }
   }, [focus, onFocused]);
   const canSubmit = ready && !pending && isSubmittableMessage(text);
+  const mention = useMentionField({
+    field,
+    sources: mentions,
+    text,
+    disabled: pending,
+    replace,
+  });
   const stopProps: ComposerStopProps = onStop
     ? { onStop, stopLabel: localize('com_nav_stop_generating') }
     : {};
@@ -85,16 +98,39 @@ export function ChatComposer({
     setFailed(false);
   }
 
+  /** Writes over a stretch of the text, as one step to undo where the browser can. */
+  function replace(start: number, end: number, insert: string) {
+    const element = field.current;
+    if (!element || (start === end && !insert)) return;
+    element.focus();
+    element.setSelectionRange(start, end);
+    const command = insert ? 'insertText' : 'delete';
+    if (
+      typeof document.execCommand === 'function' &&
+      document.execCommand(command, false, insert)
+    ) {
+      return;
+    }
+    caret.current = start + insert.length;
+    write(text.slice(0, start) + insert + text.slice(end));
+  }
+
   return (
     <>
       <Composer
         ref={field}
         value={text}
-        onChange={write}
+        onChange={(next) => {
+          mention.onEdit(text, next);
+          write(next);
+        }}
+        field={mention.attributes}
+        popover={mention.list && <MentionList list={mention.list} />}
         onSubmit={() => void send()}
         canSubmit={canSubmit}
         readOnly={pending}
         resolveKeyVerdict={(event, isComposing) => {
+          if (mention.onKey(event, isComposing)) return 'block';
           const action = resolveComposerKeyDown(event, {
             isComposing,
             isSubmitting: pending,

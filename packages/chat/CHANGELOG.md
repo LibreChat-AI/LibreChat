@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `ChatPanel` and `ChatPanelComposer` take `mentions`: sources of the host's own records, offered when the reader types `@` anywhere in a message. A source searches, at once or with a promise, and says what a pick does: write text, list another source, or act by itself. The message stays ordinary text. Without `mentions`, nothing changes.
+
 ## 0.1.0-next.11
 
 - The `turn` event of a reply that ended early has a `reason`: `user` when the reader pressed Stop in the panel, `output_limit`, `tool_call_limit`, `replaced`, or `unknown` when the server did not say. A reply that reached the output limit ends as `finished`, as before, and its `reason` is how to tell.

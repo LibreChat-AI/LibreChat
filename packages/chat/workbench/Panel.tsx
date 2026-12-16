@@ -7,6 +7,7 @@ import { ReplayServer } from './replay/server';
 import { listen } from './replay/wire';
 import { Composed } from './Composed';
 import { agent } from './replay/parts';
+import { mentions } from './mentions';
 import { themeOf } from './themes';
 import { slots } from './slots';
 import { drive } from './drive';
@@ -76,6 +77,7 @@ export function Panel({ chat, mode, theme, speed, backend, panel }: PanelProps) 
         mode={mode}
         theme={themeOf[theme]}
         slots={slots}
+        mentions={mentions}
       />
     </div>
   );
