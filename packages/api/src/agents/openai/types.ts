@@ -24,7 +24,15 @@ export interface OpenAIImageContentPart {
   };
 }
 
-export type OpenAIContentPart = OpenAITextContentPart | OpenAIImageContentPart;
+export interface OpenAIRefusalContentPart {
+  type: 'refusal';
+  refusal: string;
+}
+
+export type OpenAIContentPart =
+  | OpenAITextContentPart
+  | OpenAIImageContentPart
+  | OpenAIRefusalContentPart;
 
 /**
  * Tool call in OpenAI format
@@ -42,10 +50,18 @@ export interface ToolCall {
  * OpenAI chat message format
  */
 export interface ChatMessage {
-  role: 'system' | 'user' | 'assistant' | 'tool';
+  role: 'system' | 'developer' | 'user' | 'assistant' | 'tool';
   content: string | OpenAIContentPart[] | null;
   name?: string;
   tool_calls?: ToolCall[];
+  tool_call_id?: string;
+}
+
+export interface ConvertedChatMessage {
+  role: Exclude<ChatMessage['role'], 'developer'>;
+  content: string | unknown[];
+  name?: string;
+  tool_calls?: unknown[];
   tool_call_id?: string;
 }
 

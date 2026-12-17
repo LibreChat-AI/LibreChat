@@ -240,6 +240,36 @@ golden(harness, 'completions-json/in-a-conversation', async (run) => {
   };
 });
 
+golden(harness, 'completions-json/tool-history', async (run) => {
+  const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });
+  run.script('main', { text: ['Done'] });
+  const call = (id: string, value: string) => ({
+    id,
+    type: 'function',
+    function: { name: 'echo_mcp_plain', arguments: JSON.stringify({ value }) },
+  });
+  const question = { role: 'user', content: 'Use the tool twice' };
+  const calls = {
+    role: 'assistant',
+    content: 'Looking',
+    tool_calls: [call('call_a', 'one'), call('call_b', 'two')],
+  };
+  const one = { role: 'tool', tool_call_id: 'call_a', content: 'plain echo one' };
+  const two = { role: 'tool', tool_call_id: 'call_b', content: 'plain echo two' };
+  const refusal = { role: 'assistant', content: [{ type: 'refusal', refusal: 'I cannot say' }] };
+  const again = { role: 'user', content: 'Why not?' };
+  return {
+    answer: await remote.post('completions', {
+      model: agent,
+      messages: [question, calls, one, two, refusal, again],
+    }),
+    resultMissing: await remote.post('completions', {
+      model: agent,
+      messages: [question, calls, one, again],
+    }),
+  };
+});
+
 golden(harness, 'responses-json/stored', async (run) => {
   const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });
   run.script(

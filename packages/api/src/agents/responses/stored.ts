@@ -11,6 +11,7 @@ import {
 } from './service';
 import { createResponseAccountingCollector } from './accounting';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { restoreTextCitations } from './annotations';
 import { selectStoredResponse } from './persistence';
 
 const count = z.number().int().nonnegative().safe();
@@ -86,9 +87,12 @@ const receiptSchema = z.object({
     .array(
       z.object({
         id: z.string(),
-        type: z.enum(['message', 'function_call', 'function_call_output']),
+        type: z.enum(['message', 'function_call', 'function_call_output', 'reasoning']),
+        privateReasoning: z.boolean().optional(),
+        encryptedContent: z.string().max(1024000).optional(),
         callId: z.string().optional(),
         textParts: count.optional(),
+        citations: z.unknown().optional(),
       }),
     )
     .optional(),
@@ -246,7 +250,7 @@ export function storedClientToolCalls(message: SavedMessage): FunctionCallItem[]
 /** Identity/layout receipts contain no output text; content still comes from the privacy projection. */
 function restoreOutputIdentity(
   items: OutputItem[],
-  layout?: StoredResponseOutputLayout[],
+  layout?: Array<Omit<StoredResponseOutputLayout, 'citations'> & { citations?: unknown }>,
 ): OutputItem[] {
   if (!layout) return items;
   const tools = new Map(
@@ -261,18 +265,31 @@ function restoreOutputIdentity(
   const output: OutputItem[] = [];
   let textIndex = 0;
   for (const entry of layout) {
+    if (entry.type === 'reasoning') {
+      if (entry.encryptedContent?.startsWith('lc_reason_1.') && !entry.privateReasoning)
+        output.push({
+          type: 'reasoning',
+          id: entry.id,
+          status: 'completed',
+          summary: [],
+          encrypted_content: entry.encryptedContent,
+        });
+      continue;
+    }
     if (entry.type === 'message') {
       const count = entry.textParts ?? 1;
       const messages = texts.slice(textIndex, textIndex + count);
       textIndex += count;
       for (const message of messages) consumed.add(message.id);
+      const content = messages.flatMap((message) => message.content);
+      restoreTextCitations(content, entry.citations);
       if (messages.length > 0 || count === 0)
         output.push({
           type: 'message',
           id: entry.id,
           role: 'assistant',
           status: 'completed',
-          content: messages.flatMap((message) => message.content),
+          content,
         });
       continue;
     }

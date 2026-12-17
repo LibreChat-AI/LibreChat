@@ -79,6 +79,8 @@ const {
   emitResponseCreated,
   createResponseContext,
   createResponseTracker,
+  prepareResponseReasoningPrompt,
+  handleResponseReasoningFailure,
   setupStreamingResponse,
   emitResponseInProgress,
   convertInputToMessages,
@@ -507,10 +509,11 @@ const executeResponse = async (envelope, { req, res }) => {
       }
       turn.beforeSettle(execution, error);
     },
-    handleExecutionError: (error, signal) => {
-      terminalRunError.log(error, signal);
-      return handleExecutionError({ error, res, appConfig });
-    },
+    handleExecutionError: (error, signal) =>
+      handleResponseReasoningFailure(error, sendResponsesErrorResponse.bind(null, res), () => {
+        terminalRunError.log(error, signal);
+        return handleExecutionError({ error, res, appConfig });
+      }),
     balance: agentRunBalance,
     execute: async (execution, scope) => {
       const agentPromise = db.getAgent({ id: agentId });
@@ -953,29 +956,46 @@ const executeResponse = async (envelope, { req, res }) => {
       primaryConfig.toolDefinitions = clientTools.toolDefinitions;
       context.tools = clientTools.appliedTools;
 
-      const { formattedMessages, initialSummary, indexTokenCountMap, modelBoundFiles } =
-        prepareResponseRunPrompt(
-          {
-            primaryConfig,
-            handoffAgents: handoffAgentConfigs.values(),
-            modelBoundAgents,
-            previousMessages,
-            submitted,
-            inputMessages,
-            appConfig,
-            logger,
-          },
-          {
-            buildRunToolSet,
-            formatResponseMessages,
-            stripActivityLabelParts,
-            stripUnusableSummaryParts,
-            injectSkillPrimes,
-            collectModelBoundAgentFiles,
-            assertModelBoundContent,
-            reportLocatorTraversalFailure,
-          },
-        );
+      const prompt = prepareResponseRunPrompt(
+        {
+          primaryConfig,
+          handoffAgents: handoffAgentConfigs.values(),
+          modelBoundAgents,
+          previousMessages,
+          requestInput: request.input,
+          submitted,
+          inputMessages,
+          appConfig,
+          logger,
+        },
+        {
+          buildRunToolSet,
+          formatResponseMessages,
+          stripActivityLabelParts,
+          stripUnusableSummaryParts,
+          injectSkillPrimes,
+          collectModelBoundAgentFiles,
+          assertModelBoundContent,
+          reportLocatorTraversalFailure,
+        },
+      );
+
+      const {
+        formattedMessages,
+        initialSummary,
+        indexTokenCountMap,
+        modelBoundFiles,
+        reasonState,
+      } = prepareResponseReasoningPrompt(prompt, {
+        principal,
+        primaryConfig,
+        runAgents,
+        key: process.env.CREDS_KEY,
+        request,
+        previousMessages,
+        appConfig,
+        summarizationConfig,
+      });
 
       /* Stable for the turn: the primary prime list is fixed once
        `initializeAgent` resolves and is used as the fallback when a
@@ -1100,7 +1120,7 @@ const executeResponse = async (envelope, { req, res }) => {
         };
 
         // Combine handlers
-        const handlers = {
+        const handlers = reasonState.wrapHandlers({
           on_message_delta: responsesHandlers.on_message_delta,
           on_reasoning_delta: responsesHandlers.on_reasoning_delta,
           on_run_step: clientTools.wrapRunStep(responsesHandlers.on_run_step),
@@ -1132,7 +1152,7 @@ const executeResponse = async (envelope, { req, res }) => {
           ...(summarizationConfig?.enabled !== false
             ? buildSummarizationHandlers({ isStreaming: actuallyStreaming, res })
             : {}),
-        };
+        });
 
         // Create and run the agent
         const userId = principal.userId;
@@ -1235,6 +1255,7 @@ const executeResponse = async (envelope, { req, res }) => {
 
         const accountingSnapshot = snapshotAccounting();
         const finalResponse = prepareStreamResponse(usage, accountingSnapshot);
+        reasonState.append(finalResponse, handlerConfig);
         await turn.stage(
           {
             run,
@@ -1351,7 +1372,7 @@ const executeResponse = async (envelope, { req, res }) => {
           ...getSkillToolDeps(),
         };
 
-        const handlers = {
+        const handlers = reasonState.wrapHandlers({
           on_message_delta: aggregatorHandlers.on_message_delta,
           on_reasoning_delta: aggregatorHandlers.on_reasoning_delta,
           on_run_step: clientTools.wrapRunStep(aggregatorHandlers.on_run_step),
@@ -1381,7 +1402,7 @@ const executeResponse = async (envelope, { req, res }) => {
           ...(summarizationConfig?.enabled !== false
             ? buildSummarizationHandlers({ isStreaming: false, res })
             : {}),
-        };
+        });
 
         const userId = principal.userId;
 
@@ -1496,6 +1517,7 @@ const executeResponse = async (envelope, { req, res }) => {
           buildResponsesUsage(collectedUsage),
           snapshotAccounting(),
         );
+        reasonState.append(response);
         await turn.stage(
           {
             run,
