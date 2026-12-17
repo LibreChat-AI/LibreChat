@@ -220,10 +220,15 @@ async function admitFiles(
   const submitted = [...parts.values()];
   const replayed = [...parts.keys()].map((part) => host.replayedParts?.has(part) === true);
   const hasReplay = replayed.includes(true) || earlier.some((entry) => entry.replayed);
+  // Without its ID, a file that is sent several times counts each time.
+  const admitted = earlier.map(({ file: { bytes, type }, replayed }) => ({
+    size: { bytes, type },
+    replayed,
+  }));
   function checkAttachmentLimits(sizes: Array<{ bytes: number; type?: string }>) {
-    const attachments = [...earlier.map(({ file }) => file), ...sizes];
+    const attachments = [...admitted.map(({ size }) => size), ...sizes];
     const current = [
-      ...earlier.flatMap((entry) => (entry.replayed ? [] : [entry.file])),
+      ...admitted.flatMap((entry) => (entry.replayed ? [] : [entry.size])),
       ...sizes.filter((_, index) => !replayed[index]),
     ];
     for (const policy of policies) {

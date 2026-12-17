@@ -260,6 +260,38 @@ describe('remote document inputs', () => {
       expect(files?.get(part)).toEqual(leftOut('mine.txt', overLimit));
     });
 
+    it.each([
+      ['total size', { totalSizeLimit: 1 }, false],
+      ['file count', { fileLimit: 2 }, false],
+      ['total size, with a file from an earlier turn', { totalSizeLimit: 1 }, true],
+    ])('counts a file each time it is returned: %s', async (_limit, limits, hasReplay) => {
+      const content = 'x'.repeat(400_000);
+      const stored = {
+        file_id: 'stored',
+        filename: 'mine.txt',
+        type: 'text/plain',
+        bytes: content.length,
+        source: 'local',
+        filepath: 'mine.txt',
+      };
+      const prior = inline('prior.txt', Buffer.from('x'));
+      const parts = [1, 2, 3].map(() => ({ type: 'input_file', file_id: 'stored' }));
+      const input = [
+        ...(hasReplay ? [{ role: 'user', content: [prior] }] : []),
+        ...parts.map((part, i) => result(String(i), part)),
+      ];
+      const files = await resolveRemoteInputFiles('responses', input, {
+        ...limited(limits),
+        ...(hasReplay ? { replayedParts: new Set([prior]) } : {}),
+        getOwnedFiles: jest.fn().mockResolvedValue([stored]),
+        getStrategyFunctions: () => ({
+          getDownloadStream: jest.fn(async () => Readable.from([content])),
+        }),
+      });
+      expect(parts.map((part) => files?.get(part)?.type)).toEqual(['text', 'document', 'document']);
+      expect(files?.get(parts[0])).toEqual(leftOut('mine.txt', overLimit));
+    });
+
     it('ends the run when storage cannot be read or the request is cancelled', async () => {
       const stored = {
         file_id: 'stored',
