@@ -14,7 +14,14 @@ import {
 import { createDetachedSubagentUsageRecorder, recordCollectedUsage } from '../usage';
 import { updateChatTurnState } from './state';
 
-const requestUser: RequestUser = { id: 'request-user', email: 'a@b.c', role: 'USER' };
+const requestUser: RequestUser = {
+  _id: 'request-user',
+  id: 'request-user',
+  email: 'a@b.c',
+  role: 'USER',
+  provider: 'local',
+  emailVerified: true,
+};
 
 function methods(): jest.Mocked<UsageMethods> {
   return {
