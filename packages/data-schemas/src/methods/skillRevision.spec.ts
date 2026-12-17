@@ -270,12 +270,14 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
         title: `Emoji only on section titles${'!'.repeat(100)}`,
       });
       const plain = await suggest(skillId);
+      const generic = await suggest(skillId, { title: 'Suggested edit!' });
 
       const list = await methods.listSkillSuggestions({ skillId });
       const title = list.find((row) => row.id === titled.id)?.title;
       expect(title?.startsWith('Emoji only on section titles')).toBe(true);
       expect(title).toHaveLength(80);
-      expect(list.find((row) => row.id === plain.id)).toHaveProperty('title', 'Better body');
+      expect(list.find((row) => row.id === plain.id)?.title).toBe('Better body');
+      expect(list.find((row) => row.id === generic.id)?.title).toBe('Better body');
     });
 
     it('refuses a suggestion beyond the cap and keeps the queued ones', async () => {

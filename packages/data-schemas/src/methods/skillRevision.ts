@@ -337,10 +337,11 @@ export function createSkillRevisionMethods(
     if (!isValidObjectIdString(params.skillId)) return [];
     // Only legacy rows need their content to name the change. Never include it in the summary.
     const legacy = {
-      $in: [
-        { $toLower: { $trim: { input: { $ifNull: ['$title', ''] } } } },
-        ['', 'suggested edit'],
-      ],
+      $regexMatch: {
+        input: { $ifNull: ['$title', ''] },
+        regex: String.raw`^[\p{Z}\p{Cc}\p{Cf}]*(suggested[\p{Z}\p{Cc}\p{Cf}]+edit[.!]?)?[\p{Z}\p{Cc}\p{Cf}]*$`,
+        options: 'i',
+      },
     };
     const rows = await model()
       .find({ skillId: new ObjectId(params.skillId), ...openSuggestion() })
