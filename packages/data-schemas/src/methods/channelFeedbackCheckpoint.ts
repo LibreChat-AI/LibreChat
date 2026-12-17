@@ -6,9 +6,8 @@ import {
   isLaterChannelFeedbackEvent,
 } from './channelFeedbackProtocol';
 import { sameFeedbackSource, ChannelFeedbackAuthorityError } from './channelFeedbackScope';
+import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 
-/** A missed attempt means that another vote was saved meanwhile. */
-const CONTENTION_ATTEMPTS = 8;
 const slotKey = (message: string, reaction: string) =>
   JSON.stringify([message, channelFeedbackReactionIdentity(reaction)]);
 
