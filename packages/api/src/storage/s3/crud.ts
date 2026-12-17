@@ -32,6 +32,7 @@ import type {
   S3FileRef,
 } from '~/storage/types';
 import type { FileStorageDeletionObserver } from '~/files/dispatch';
+import type { RemoteFileDownloader } from '~/storage/url';
 import type { StoredFileRef } from '~/storage/path';
 import type { ServerRequest } from '~/types';
 import {
@@ -577,7 +578,7 @@ export async function saveURLToS3WithMetadata(
     useInlinePath,
     urlBuilder,
   }: SaveURLParams & { urlBuilder?: UrlBuilder },
-  download = defaultRemoteFiles.fetchRemoteFile,
+  download: RemoteFileDownloader['fetchRemoteFile'] = defaultRemoteFiles.fetchRemoteFile,
 ): Promise<SaveURLResult> {
   try {
     const maxBytes = getRemoteFileFetchMaxBytes();

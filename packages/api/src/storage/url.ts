@@ -1,7 +1,7 @@
 import { Transform } from 'stream';
 import { Agent, buildConnector, fetch } from 'undici';
+import type { Dispatcher, Response } from 'undici';
 import type { TransformCallback } from 'stream';
-import type { Dispatcher } from 'undici';
 import { createSSRFSafeProxyAgent, createSSRFSafeUndiciConnect } from '~/auth/agent';
 import { isSSRFTarget } from '~/auth/domain';
 
@@ -94,6 +94,11 @@ export interface RemoteFileDownloadDeps {
   getMaxBytes?: () => number;
 }
 
+export interface RemoteFileDownloader {
+  fetchRemoteFile(input: string): Promise<Response>;
+  readRemoteFileBuffer(input: string): Promise<Buffer>;
+}
+
 export function createRemoteFileDownloader({
   resolveProxy,
   transport = fetch,
@@ -101,8 +106,8 @@ export function createRemoteFileDownloader({
   createProxyDispatcher = (url, signal) => createSSRFSafeProxyAgent(url, undefined, {}, signal),
   getTimeoutMs = getRemoteFileFetchTimeoutMs,
   getMaxBytes = getRemoteFileFetchMaxBytes,
-}: RemoteFileDownloadDeps = {}) {
-  async function fetchRemoteFile(input: string): Promise<Awaited<ReturnType<typeof fetch>>> {
+}: RemoteFileDownloadDeps = {}): RemoteFileDownloader {
+  async function fetchRemoteFile(input: string): Promise<Response> {
     const signal = AbortSignal.timeout(getTimeoutMs());
     let url = assertRemoteFileURL(input);
     for (let redirects = 0; redirects <= MAX_REMOTE_FILE_REDIRECTS; redirects++) {
@@ -165,8 +170,6 @@ export function createRemoteFileDownloader({
 
   return { fetchRemoteFile, readRemoteFileBuffer };
 }
-
-export type RemoteFileDownloader = ReturnType<typeof createRemoteFileDownloader>;
 
 export function assertRemoteFileContentLength(
   headers: RemoteFileHeaders,
