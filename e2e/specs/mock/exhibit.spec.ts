@@ -252,11 +252,19 @@ test('a change that is based on an older version is refused, and nothing is lost
     });
     expect(artifact.currentVersion).toBe(2);
     await sendMessageAndWaitForCompletion(page, change(2, 'Informed'));
-    /** The person still looks at the first version, so the panel says that there is a newer one. */
-    await expect(content(page, title).locator('h1')).toHaveText('First');
+    /** The panel follows the agent, past the version that came from the other tab. */
+    const shown = content(page, title).locator('h1');
+    await expect(shown).toHaveText('Informed');
+
+    /** Whoever has chosen an older version stays there, and is told that there is a newer one. */
+    await panel(page, title).getByRole('button', { name: 'Version 3' }).click();
+    await page.getByRole('menuitemradio', { name: /^Version 1/ }).click();
+    await expect(shown).toHaveText('First');
+    await sendMessageAndWaitForCompletion(page, change(3, 'Latest'));
+    await expect(row(page, 4, title)).toBeVisible();
+    await expect(shown).toHaveText('First');
     await panel(page, title).getByRole('button', { name: 'Show the newest version' }).click();
-    await expect(content(page, title).locator('h1')).toHaveText('Informed');
-    await expect(panel(page, title).getByRole('button', { name: 'Version 3' })).toBeVisible();
+    await expect(shown).toHaveText('Latest');
   });
 });
 
