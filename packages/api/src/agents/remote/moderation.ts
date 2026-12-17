@@ -2,25 +2,17 @@ import { logger } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { ModerationEnv } from '~/middleware/moderation';
 import type { AgentRunEnvelope } from '../envelope';
-import type { InputItem } from '../responses/types';
-import type { ChatMessage } from '../openai/types';
 import type { ServerRequest } from '~/types/http';
-import { convertInputToMessages, sendResponsesErrorResponse } from '../responses/service';
 import { isModerationEnabled, isTextFlagged } from '~/middleware/moderation';
 import { getBackgroundResponseWorkerRecord } from '../responses/worker';
 import { extractMessageContent } from '~/protection/adapters/messages';
 import { inspectContentWithTraversal } from '~/protection/runtime';
+import { sendResponsesErrorResponse } from '../responses/service';
 import { sendErrorResponse } from '../openai/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getMessageFilterPii } from '../policy';
 
 type Submitted = { role?: string; type?: string; content?: unknown };
-
-/** The last user turn of a request: its texts, and the messages the run makes of it. */
-interface UserTurn {
-  texts: string[];
-  messages: Parameters<typeof extractMessageContent>[0];
-}
 
 const PROMPT_ROLES = new Set<string | undefined>(['system', 'developer']);
 /** Responses items that are no message, and end the user turn before them. */
@@ -35,6 +27,8 @@ const MODEL_ITEMS = new Set<string | undefined>([
 const isFromChatModel = ({ role }: Submitted): boolean => role === 'assistant' || role === 'tool';
 const isFromResponsesModel = ({ role, type }: Submitted): boolean =>
   MODEL_ITEMS.has(type) || role === 'assistant';
+
+const MEDIA_PARTS = new Set(['image_url', 'input_image', 'file', 'input_file', 'input_audio']);
 
 const isObject = (value: unknown): value is object => value != null && typeof value === 'object';
 
@@ -51,41 +45,48 @@ function textOf({ content }: Submitted): string {
   return texts.join('\n');
 }
 
+/** Whether a message brings something to read, be it only an image or a file. */
+function saysSomething(item: Submitted): boolean {
+  if (textOf(item).trim()) return true;
+  const { content } = item;
+  return Array.isArray(content) && content.some((part) => MEDIA_PARTS.has(part?.type));
+}
+
 /**
  * The messages of the last user turn among `submitted`. The turns before it were checked by the
  * requests that brought them. Takes the list as it arrived, before it is validated, so that no text
  * the run accepts is passed over.
  */
-function lastUserTurn<T extends Submitted>(
-  submitted: readonly T[] | undefined,
-  isFromModel: (item: Submitted) => boolean,
-): T[] {
+function lastUserTurn(submitted: unknown, isFromModel: (item: Submitted) => boolean): Submitted[] {
   if (!Array.isArray(submitted)) return [];
-  const turn: T[] = [];
+  const turn: Submitted[] = [];
   for (let index = submitted.length - 1; index >= 0; index--) {
-    const item: T = submitted[index];
+    const item: Submitted = submitted[index];
     if (!isObject(item) || PROMPT_ROLES.has(item.role)) continue;
     if (isFromModel(item)) {
       if (turn.length > 0) break;
       continue;
     }
-    if (textOf(item).trim()) turn.push(item);
+    if (saysSomething(item)) turn.push(item);
   }
   return turn.reverse();
 }
 
-function readChatTurn({ body }: Request): UserTurn {
-  const messages = lastUserTurn<ChatMessage>(body?.messages, isFromChatModel);
-  return { texts: messages.map(textOf), messages };
+function readTurn({ body }: Request, isChat: boolean): Submitted[] {
+  if (isChat) return lastUserTurn(body?.messages, isFromChatModel);
+  const input = body?.input;
+  if (typeof input === 'string') return [{ role: 'user', content: input }];
+  return lastUserTurn(input, isFromResponsesModel);
 }
 
-function readResponsesTurn({ body }: Request): UserTurn {
-  const input = body?.input;
-  const turn = lastUserTurn<InputItem>(
-    typeof input === 'string' ? [{ type: 'message', role: 'user', content: input }] : input,
-    isFromResponsesModel,
+/** Whether the content filter keeps `text` from leaving. Asked of exactly what would be sent, since
+ *  a run does not read every field this does. */
+function isBlocked(text: string, config: ServerRequest['config']): boolean {
+  const { finding, traversalError } = inspectContentWithTraversal(
+    () => extractMessageContent([{ role: 'user', content: text }]),
+    { filters: config?.filters, legacyPii: getMessageFilterPii(config), roles: ['user'] },
   );
-  return { texts: turn.map(textOf), messages: convertInputToMessages(turn) };
+  return finding != null || traversalError != null;
 }
 
 /**
@@ -93,8 +94,8 @@ function readResponsesTurn({ body }: Request): UserTurn {
  * for a message. Install it once the caller may use the agent and before a run takes a slot.
  *
  * A background response is checked when it is accepted, not again by its worker. Text that a content
- * filter blocks must not reach the moderation service. It goes on to the run, which reads it in the
- * same way and refuses it before any model call.
+ * filter blocks must not reach the moderation service. It is left to the run, which refuses it before
+ * any model call.
  */
 export function createRemoteModeration(
   protocol: AgentRunEnvelope['protocol'],
@@ -102,20 +103,14 @@ export function createRemoteModeration(
   helpers: { isTextFlagged: typeof isTextFlagged } = { isTextFlagged },
 ): RequestHandler {
   const isChat = protocol === 'chat.completions';
-  const readTurn = isChat ? readChatTurn : readResponsesTurn;
   const refuse = isChat ? sendErrorResponse : sendResponsesErrorResponse;
   return async (req, res, next) => {
     if (!isModerationEnabled(env) || getBackgroundResponseWorkerRecord(req)) return next();
-    const { texts, messages } = readTurn(req);
-    if (texts.length === 0) return next();
-
     const { config } = req as ServerRequest;
-    const blocked = inspectContentWithTraversal(() => extractMessageContent(messages), {
-      filters: config?.filters,
-      legacyPii: getMessageFilterPii(config),
-      roles: ['user'],
-    });
-    if (blocked.finding != null || blocked.traversalError != null) return next();
+    const texts = readTurn(req, isChat)
+      .map(textOf)
+      .filter((text) => text.trim() && !isBlocked(text, config));
+    if (texts.length === 0) return next();
 
     let flagged: boolean;
     try {

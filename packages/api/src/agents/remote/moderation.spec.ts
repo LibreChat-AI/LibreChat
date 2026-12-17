@@ -37,6 +37,7 @@ function route(
 }
 
 const user = (content: unknown) => ({ role: 'user', content });
+const text = (value: string) => ({ type: 'input_text', text: value });
 const assistant = (content: string) => ({ role: 'assistant', content });
 
 describe('createRemoteModeration', () => {
@@ -118,6 +119,25 @@ describe('createRemoteModeration', () => {
     expect(isTextFlagged).toHaveBeenCalledWith(expect.objectContaining({ texts: ['Look'] }));
   });
 
+  it.each([
+    ['chat.completions', { type: 'image_url', image_url: { url: 'https://a.test/a.png' } }],
+    ['responses', { type: 'input_image', image_url: 'https://a.test/a.png' }],
+    ['responses', { type: 'input_file', filename: 'notes.txt' }],
+  ] as const)('does not go back to an earlier turn on %s for %j', async (protocol, part) => {
+    const { send, run, isTextFlagged } = route(protocol);
+    const turns = [user('Old'), assistant('Yes'), user([part])];
+    await send({ messages: turns, input: turns }).expect(200);
+    expect(isTextFlagged).not.toHaveBeenCalled();
+    expect(run).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks the text beside an image, and the messages before it in the same turn', async () => {
+    const { send, isTextFlagged } = route('responses');
+    const image = { type: 'input_image', image_url: 'https://a.test/a.png' };
+    await send({ input: [user('One'), user([image]), user([image, null, text('Two')])] });
+    expect(isTextFlagged).toHaveBeenCalledWith(expect.objectContaining({ texts: ['One', 'Two'] }));
+  });
+
   it('reads only the field its protocol runs', async () => {
     const { send, isTextFlagged } = route('responses');
     await send({ messages: [user('Decoy')], input: 'Real' });
@@ -168,6 +188,24 @@ describe('createRemoteModeration', () => {
       expect(isTextFlagged).toHaveBeenCalledTimes(1);
     },
   );
+
+  it.each([
+    ['responses', { type: 'input_image', image_url: 'https://a.test/a.png', text: 'BADGE-123' }],
+    ['chat.completions', { type: 'refusal', refusal: 'BADGE-123' }],
+  ] as const)('filters what it sends on %s, also text the run ignores', async (protocol, part) => {
+    const config: Partial<AppConfig> = {
+      messageFilter: {
+        pii: {
+          starterPatterns: [],
+          customPatterns: [{ id: 'badge', label: 'badge', regex: 'BADGE-\\d+' }],
+        },
+      },
+    };
+    const { send, isTextFlagged } = route(protocol, { config });
+    const turn = [user([part]), user('Hi')];
+    await send({ messages: turn, input: turn }).expect(200);
+    expect(isTextFlagged).toHaveBeenCalledWith(expect.objectContaining({ texts: ['Hi'] }));
+  });
 
   it('refuses with a 503 when the service gives no verdict, and says nothing of why', async () => {
     const log = jest.spyOn(logger, 'error').mockImplementation();
