@@ -20,6 +20,7 @@ import { createStoredResponseModel } from '~/models/response';
 import { createConversationMethods } from './conversation';
 import { deletionJournal } from './deletionJournal';
 import { createResponseStorage } from './response';
+import { DURABLE_WRITE } from '~/utils/durability';
 import { createMessageMethods } from './message';
 import { interceptWrites } from './test-helpers';
 import { createUserMethods } from './user';
@@ -241,6 +242,10 @@ const isFill = ({ name, collection, args }: DatabaseWrite) =>
   name === 'findOneAndUpdate' &&
   collection === 'messages' &&
   JSON.stringify(args[1]).includes(replyId);
+const isFinal = ({ name, collection, args }: DatabaseWrite) =>
+  name === 'findOneAndUpdate' &&
+  collection === responses().collectionName &&
+  JSON.stringify(args[1]).includes('responseJSON');
 const isCommit = ({ name, collection, args }: DatabaseWrite) =>
   name === 'findOneAndUpdate' &&
   collection === 'conversations' &&
@@ -557,7 +562,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       const seen = new Set<string>();
       const restore = interceptWrites(mongoose, {
         before: ({ name, collection, args }) => {
-          if (JSON.stringify(args).includes('"writeConcern":{"w":"majority","j":true}'))
+          if (JSON.stringify(args).includes(`"writeConcern":${JSON.stringify(DURABLE_WRITE)}`))
             seen.add(`${collection}.${name}`);
         },
       });
@@ -577,14 +582,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       scoped(async () => {
         await seed('stored chat');
         const deadline = new Date(Date.now() + 60_000);
-        const match = {
-          isFill,
-          isCommit,
-          isFinal: ({ name, collection, args }: DatabaseWrite) =>
-            name === 'findOneAndUpdate' &&
-            collection === responses().collectionName &&
-            JSON.stringify(args[1]).includes('responseJSON'),
-        }[step];
+        const match = { isFill, isCommit, isFinal }[step];
         const shortened = once(match, async () => {
           await createResponseRetention(mongoose)(owner, conversationId, deadline);
           await mongoose.models.Message.updateMany({ conversationId }, { expiredAt: deadline });
@@ -602,6 +600,135 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         ];
         expect(rows).toHaveLength(4);
         expect(rows.map((row) => row.expiredAt)).toEqual(rows.map(() => deadline));
+      }),
+  );
+
+  describe.each(shapes)('when a stop hides a shortened deadline, %s', (shape) => {
+    /** Reads the old deadline, loses to a shorter one, writes the chat anyway and stops. */
+    const overwrite = async (deadline: Date) => {
+      await seed(shape);
+      const expiredAt = new Date(Date.now() + DAY);
+      await createResponseRetention(mongoose)(owner, conversationId, expiredAt);
+      const shortened = once(isFill, async () => {
+        await createResponseRetention(mongoose)(owner, conversationId, deadline);
+        await mongoose.models.Message.updateMany({ conversationId }, { expiredAt: deadline });
+        await mongoose.models.Conversation.updateMany({ conversationId }, { expiredAt: deadline });
+      });
+      const final = once(isFinal, async () => {
+        throw new Error('Server stopped');
+      });
+      await finish(shape).catch(() => undefined);
+      final.restore();
+      shortened.restore();
+      expect([shortened.ran(), final.ran()]).toEqual([true, true]);
+    };
+    const written = async () => [
+      ...(await messages()
+        .find({ messageId: { $in: [inputId, replyId] } })
+        .toArray()),
+      ...(await chats().find({}).toArray()),
+    ];
+
+    it('applies it when the result is published after all', () =>
+      scoped(async () => {
+        const deadline = new Date(Date.now() + 60_000);
+        await overwrite(deadline);
+        expect((await finish(shape)).ok).toBe(true);
+        const rows = await written();
+        expect(rows).toHaveLength(3);
+        expect(rows.map((row) => row.expiredAt)).toEqual(rows.map(() => deadline));
+      }));
+
+    it('expires every row it wrote when the deadline has passed', () =>
+      scoped(async () => {
+        await overwrite(new Date(Date.now() + 60_000));
+        // A minute later. Only the scope and the response know the deadline that counts.
+        const past = { $set: { expiredAt: new Date(Date.now() - 1000) } };
+        const expiring = { expiredAt: { $exists: true } };
+        await mongoose.connection.collection('responsescopes').updateMany(expiring, past);
+        await responses().updateMany(expiring, past);
+        expect(await finish(shape)).toEqual({ ok: false, code: 'response_conflict' });
+        await repair();
+        // The question of a paused run is not written again.
+        const ids = [undefined, ...turn(shape).messages.map(({ messageId }) => messageId)];
+        for (const row of (await written()).filter(({ messageId }) => ids.includes(messageId)))
+          expect(row.expiredAt.getTime()).toBeLessThanOrEqual(Date.now());
+        expect(await tickets().countDocuments({})).toBe(0);
+      }));
+  });
+
+  it('cleans up after a deletion by a server that does not know the tickets', () =>
+    scoped(async () => {
+      await seed('new chat');
+      const erased = once(isFill, async () => {
+        await closeResponseScopes(mongoose, owner, [conversationId]);
+        await responses().deleteMany({});
+        await eraseChat();
+      });
+      const final = once(isFinal, async () => {
+        throw new Error('Server stopped');
+      });
+      await finish('new chat').catch(() => undefined);
+      final.restore();
+      erased.restore();
+      expect([erased.ran(), final.ran()]).toEqual([true, true]);
+      expect(await messages().countDocuments({})).toBeGreaterThan(0);
+      await repair();
+      await expectErased();
+      expect(await chats().countDocuments({})).toBe(0);
+    }));
+
+  it.each(['new chat', 'stored chat'] as const)(
+    'does not write a chat again that a stopped finisher already wrote, %s',
+    (shape) =>
+      scoped(async () => {
+        await seed(shape);
+        const final = once(isFinal, async () => {
+          throw new Error('Server stopped');
+        });
+        await finish(shape).catch(() => undefined);
+        final.restore();
+        await chats().updateOne({}, { $set: { agent_id: 'chosen since' } });
+        expect((await finish(shape)).ok).toBe(true);
+        expect(await chats().findOne({})).toMatchObject({ agent_id: 'chosen since' });
+        await expectPublished(shape);
+      }),
+  );
+
+  it.each(shapes)(
+    'does not overwrite a chat changed since another finisher was done, %s',
+    (shape) =>
+      scoped(async () => {
+        await seed(shape);
+        // The first finisher wrote the chat and stopped, so this one repeats its work.
+        const final = once(isFinal, async () => {
+          throw new Error('Server stopped');
+        });
+        await finish(shape).catch(() => undefined);
+        final.restore();
+        let admissions = 0;
+        let changed = false;
+        const restore = interceptWrites(mongoose, {
+          after: async ({ name, collection }) => {
+            if (changed || name !== 'findOneAndUpdate' || collection !== 'chatpublicationrepairs')
+              return;
+            admissions += 1;
+          },
+          before: async (write) => {
+            if (changed || admissions === 0 || !(isCommit(write) || isFinal(write))) return;
+            changed = true;
+            expect((await finish(shape)).ok).toBe(true);
+            await mongoose.models.Conversation.updateOne(
+              { conversationId },
+              { $set: { agent_id: 'chosen since' } },
+            );
+          },
+        });
+        expect((await finish(shape)).ok).toBe(false);
+        restore();
+        expect(changed).toBe(true);
+        expect(await chats().findOne({})).toMatchObject({ agent_id: 'chosen since' });
+        await expectPublished(shape);
       }),
   );
 

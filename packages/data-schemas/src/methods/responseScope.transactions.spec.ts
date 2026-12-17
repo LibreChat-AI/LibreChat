@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import {
   createResponseRetention,
@@ -7,6 +8,7 @@ import {
 } from './responseScope';
 import { tenantStorage } from '~/config/tenantContext';
 import { createResponseStorage } from './response';
+import { DURABLE_WRITE } from '~/utils/durability';
 import { createModels } from '~/models';
 
 describe('Response transaction owners with secondaryPreferred defaults', () => {
@@ -122,6 +124,71 @@ describe('Response transaction owners with secondaryPreferred defaults', () => {
       }),
     ));
 
+  it('does not finish a response whose turn no majority has confirmed', async () =>
+    scoped(async () => {
+      const storage = createResponseStorage(db);
+      const conversationId = randomUUID();
+      const responseId = `resp_${randomUUID()}`;
+      const turnJSON = '{"turn":true}';
+      const receipt = {
+        generationCreatedAt: 1,
+        status: 'completed' as const,
+        providerExecutionId: 'provider',
+        responseJSON: '{"done":true}',
+        turnJSON,
+      };
+      await db.model('StoredResponse').create({
+        ...owner,
+        responseId,
+        requestKey: responseId,
+        fingerprint: 'turn',
+        agentId: 'agent',
+        requestJSON: '{}',
+        conversationId,
+        parentMessageId: 'root',
+        status: 'materializing',
+        generationCreatedAt: 1,
+        responseJSON: '{}',
+        pendingTerminal: receipt,
+        revision: 3,
+      });
+      const finish = () =>
+        storage.finishTerminal(owner, responseId, 3, receipt, {
+          intentJSON: turnJSON,
+          context: { userId: owner.userId },
+          conversation: { conversationId, endpoint: 'agents', agent_id: 'agent' },
+          initialAgentId: 'agent',
+          messages: [
+            {
+              messageId: responseId,
+              conversationId,
+              parentMessageId: 'root',
+              isCreatedByUser: false,
+              text: 'answer',
+              sender: 'Agent',
+            },
+          ],
+        });
+      await withReplicationPaused(async () => {
+        const limit = jest.replaceProperty(DURABLE_WRITE, 'wtimeoutMS', 500);
+        // Each attempt finds the write that stopped the one before, so it gets one step further:
+        // the message, the chat, and the confirmation of a chat that is already there.
+        for (const chats of [0, 1, 1]) {
+          await expect(finish()).rejects.toThrow('waiting for replication timed out');
+          expect(
+            await db.model('Conversation').countDocuments({ conversationId }).read('primary'),
+          ).toBe(chats);
+        }
+        limit.restore();
+        expect((await storage.read(owner, responseId))?.status).toBe('materializing');
+      });
+      expect((await finish()).ok).toBe(true);
+      expect(await db.model('Message').countDocuments({ conversationId }).read('primary')).toBe(1);
+      expect(
+        await db.model('Conversation').countDocuments({ conversationId }).read('primary'),
+      ).toBe(1);
+    }));
+
   it('observes closure even while the secondary still exposes the live response', async () =>
     scoped(async () => {
       const storage = createResponseStorage(db);
@@ -136,7 +203,10 @@ describe('Response transaction owners with secondaryPreferred defaults', () => {
         parentMessageId: 'root',
       });
       await withReplicationPaused(async () => {
-        await closeResponseScopes(db, owner, ['closed-conversation']);
+        // The primary closes at once. Success is only reported when a majority has the closure.
+        const limit = jest.replaceProperty(DURABLE_WRITE, 'wtimeoutMS', 500);
+        await expect(closeResponseScopes(db, owner, ['closed-conversation'])).rejects.toThrow();
+        limit.restore();
         expect(
           await secondary
             .db(db.connection.name)
@@ -148,5 +218,6 @@ describe('Response transaction owners with secondaryPreferred defaults', () => {
           'conversation_deleted',
         );
       });
+      await closeResponseScopes(db, owner, ['closed-conversation']);
     }));
 });

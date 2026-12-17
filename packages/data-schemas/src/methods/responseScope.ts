@@ -272,6 +272,20 @@ export async function isResponseScopeClosed(
   );
 }
 
+/** When the responses of a conversation expire. Set before any other row learns of it. */
+export async function readResponseDeadline(
+  mongoose: typeof import('mongoose'),
+  owner: ResponseOwner,
+  conversationId: string,
+): Promise<Date | undefined> {
+  const scope = await createResponseScopeModel(mongoose)
+    .findById(responseScopeKeys(owner, conversationId)[1])
+    .select('expiredAt')
+    .read('primary')
+    .lean<{ expiredAt?: Date }>();
+  return scope?.expiredAt;
+}
+
 /** Irreversible deletion intent. Ordinary retries complete erasure without readmitting work. */
 export async function closeResponseScopes(
   mongoose: typeof import('mongoose'),

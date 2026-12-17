@@ -1210,8 +1210,9 @@ describe('background Responses execution handoff', () => {
         expect(pending.status).toBe('materializing');
         expect(pending.pendingTerminal?.status).toBe('completed');
         expect(pending.pendingTerminal?.responseJSON).toContain('# Exact final answer');
+        // The messages are stored before the chat, so no chat shows them yet.
         expect(
-          await scope(() => mongoose.models.Message.countDocuments({ user: owner.userId })),
+          await scope(() => mongoose.models.Conversation.countDocuments({ user: owner.userId })),
         ).toBe(0);
         expect(announce).not.toHaveBeenCalled();
         const recovery = createResponseCompletion({

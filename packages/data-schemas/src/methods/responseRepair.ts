@@ -9,8 +9,8 @@ import {
   discardPlaceholders,
   ensureTicketIndexes,
 } from './responseTicket';
+import { isResponseScopeClosed, readResponseDeadline } from './responseScope';
 import { createStoredResponseModel } from '~/models/response';
-import { isResponseScopeClosed } from './responseScope';
 
 const DEFER_MS = 10 * 60 * 1000;
 const finished: StoredResponseRecord['status'][] = [
@@ -60,7 +60,11 @@ export async function settleTicket(
   mongoose: typeof import('mongoose'),
   ticket: ResponseTicket,
 ): Promise<'settled' | 'waiting'> {
-  if (await isResponseScopeClosed(mongoose, ticketOwner(ticket), ticket.conversationId)) {
+  const owner = ticketOwner(ticket);
+  if (await isResponseScopeClosed(mongoose, owner, ticket.conversationId)) {
+    // A reply from a pause and a stored chat are not the ticket's own: they expire as rows do.
+    const deadline = await readResponseDeadline(mongoose, owner, ticket.conversationId);
+    if (deadline) await shortenTurn(mongoose, ticket, deadline);
     await rollBackTicket(mongoose, ticket);
     return 'settled';
   }

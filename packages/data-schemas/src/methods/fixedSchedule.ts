@@ -206,8 +206,9 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
       const filter = partition(scope);
       if (token == null && session == null && !stamp) {
         /* Outside a transaction the claim is only a check, unless `stamp` asks for the write a
-         * transaction makes: a held conversation refuses an ordinary writer. A bound chat generation checks once, at its first write; a hold
-         * taken while it runs applies from the conversation's next turn. */
+         * transaction makes: a held conversation refuses an ordinary writer. A bound chat
+         * generation checks once, at its first write; a hold taken while it runs applies from the
+         * conversation's next turn. */
         return onceForGeneration(scope, 'fixedScheduleClaim', async () => {
           const held = await model()
             .exists({ ...filter, fixedScheduleHold: { $ne: null } })

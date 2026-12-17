@@ -18,11 +18,17 @@ import {
 import { createTurnWriters, isRetainedTurn } from './responseTurn';
 import { settleTicket, shortenTurn } from './responseRepair';
 import { deletionJournal } from './deletionJournal';
+import { DURABLE_WRITE } from '~/utils/durability';
 import logger from '~/config/winston';
 
-const ATTEMPTS = 4;
+/** A missed attempt means that another writer got through, so it is worth reading again. */
+const ATTEMPTS = 8;
 type StoredResponseRow = StoredResponseRecord & { _id: unknown };
-type Parent = Pick<IConversation, 'chatMembershipRevision'> & { _id: unknown };
+type Parent = Pick<IConversation, 'chatMembershipRevision' | 'updatedAt'> & {
+  _id: unknown;
+  /** Only the reply this ticket added, if the chat lists it. */
+  messages?: unknown[];
+};
 
 export interface ResponsePublicationInput {
   record: StoredResponseRow;
@@ -106,9 +112,15 @@ async function findParent(
   mongoose: typeof import('mongoose'),
   ticket: ResponseTicket,
 ): Promise<Parent | null> {
+  const reply = ticket.messageRefs[ticket.messageRefs.length - 1];
   const Conversation = mongoose.models.Conversation as Model<IConversation>;
   return Conversation.findOne({ user: ticket.user, conversationId: ticket.conversationId })
-    .select({ _id: 1, chatMembershipRevision: 1 })
+    .select({
+      _id: 1,
+      updatedAt: 1,
+      chatMembershipRevision: 1,
+      messages: { $elemMatch: { $eq: new mongoose.Types.ObjectId(reply) } },
+    })
     .read('primary')
     .lean<Parent>();
 }
@@ -255,14 +267,25 @@ async function fill(
   return refs;
 }
 
-/** Writes the conversation, once: a chat that already lists the reply is not written again
- * before the caller has checked that the response still waits for it. */
+/** Writes the chat as it was read before the admission check, or not at all: whoever changed it
+ * since may have seen this response finished. */
 async function commit(
   mongoose: typeof import('mongoose'),
   { ticket, writes, writers }: PublicationRun,
-  { parent, refs, repeat }: { parent: Parent | null; refs: string[]; repeat: boolean },
+  { parent, refs }: { parent: Parent | null; refs: string[] },
 ): Promise<boolean> {
-  const unless = repeat ? undefined : refs[refs.length - 1];
+  if (parent?.messages?.length) {
+    // Nobody else adds this reply, so an earlier attempt wrote the chat, but perhaps without
+    // confirmation. This changes nothing and waits until a majority has every earlier write.
+    await mongoose.connection
+      .collection('conversations')
+      .updateOne(
+        { _id: new mongoose.Types.ObjectId(String(parent._id)) },
+        { $set: { conversationId: ticket.conversationId } },
+        { writeConcern: DURABLE_WRITE },
+      );
+    return true;
+  }
   const saved = await writers.saveConvo(writes.context, writes.conversation, {
     initialAgentId: writes.initialAgentId,
     appendMessageIds: refs,
@@ -273,7 +296,7 @@ async function commit(
           target: String(parent._id),
           fresh: false,
           tracked: parent.chatMembershipRevision != null,
-          ...(unless != null && { unless }),
+          updatedAt: parent.updatedAt ?? null,
         }
       : { token: ticket._id, target: ticket.target, fresh: true },
   });
@@ -327,13 +350,14 @@ export async function publishResponseTurn(
       return null;
     }
     const refs = await fill(mongoose, run, stored);
-    if (refs && (await commit(mongoose, run, { parent, refs, repeat: attempt > 0 }))) {
-      const spare =
-        reused || attempt > 0 || ticket.messageRefs.some((ref, index) => ref !== refs[index]);
+    if (refs && (await commit(mongoose, run, { parent, refs }))) {
+      const repeated = reused || attempt > 0;
+      const spare = repeated || ticket.messageRefs.some((ref, index) => ref !== refs[index]);
       const close: PublishedTurn['close'] = async ({ expiredAt }) => {
         try {
           const used = writes.context.expiredAt;
-          if (expiredAt && (!used || expiredAt < used))
+          // An earlier attempt may have written rows with a deadline that has changed since.
+          if (expiredAt && (repeated || !used || expiredAt < used))
             await shortenTurn(mongoose, ticket, expiredAt);
           if (spare) await discardPlaceholders(mongoose, ticket);
           await removeTicket(mongoose, ticket);
