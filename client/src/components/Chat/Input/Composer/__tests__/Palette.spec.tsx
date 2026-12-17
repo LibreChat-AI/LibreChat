@@ -17,6 +17,11 @@ import Palette from '../../Palette';
 
 /* AutoSizer measures its parent, which is zero in jsdom, and a zero width
    renders no rows at all. */
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: undefined }),
+}));
+
 jest.mock('react-virtualized', () => {
   const actual = jest.requireActual('react-virtualized');
   return {

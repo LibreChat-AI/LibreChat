@@ -22,6 +22,7 @@ const {
   processMCPEnv,
   createAgentMCPTool,
   reuseMCPAdmission,
+  resolveMCPConfigSnapshot,
   preProcessGraphTokens,
   createMCPReauthenticationPrompt,
   createMCPInitializationOAuthPrompts,
@@ -294,21 +295,17 @@ async function getAccessibleMCPServers(userId, role) {
   return await resolveAllMcpConfigs(userId, role != null ? { role } : undefined);
 }
 
-async function resolveAllMcpConfigs(userId, user) {
-  const registry = getMCPServersRegistry();
-  const appConfig = await getAppConfigForUser(userId, user);
-  let configServers = {};
-  try {
-    configServers = await registry.ensureConfigServers(appConfig?.mcpConfig || {});
-  } catch {
-    logger.warn('[resolveAllMcpConfigs] Config server resolution failed; continuing without');
-  }
-  const lookup = { idOnTheSource: user?.idOnTheSource };
-  if (user?.role) {
-    return await registry.getAllServerConfigs(userId, configServers, user.role, lookup);
-  }
+function resolveMcpConfigSnapshot(userId, user) {
+  return resolveMCPConfigSnapshot(userId, user, {
+    registry: getMCPServersRegistry(),
+    load: () => getAppConfigForUser(userId, user),
+    logger,
+  });
+}
 
-  return await registry.getAllServerConfigs(userId, configServers, undefined, lookup);
+async function resolveAllMcpConfigs(userId, user) {
+  const { servers } = await resolveMcpConfigSnapshot(userId, user);
+  return servers;
 }
 
 /**
@@ -1552,6 +1549,7 @@ module.exports = {
   resolveCollisionAuditNames,
   resolveMcpConfigNames,
   resolveAllMcpConfigs,
+  resolveMcpConfigSnapshot,
   getAccessibleMCPServers,
   createOAuthStart,
   checkOAuthFlowStatus,
