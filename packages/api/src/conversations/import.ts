@@ -7,6 +7,46 @@ export const CONVERSATION_IMPORT_BSON_HEADROOM_BYTES: number = 64 * 1024;
 export const MAX_CONVERSATION_IMPORT_DOCUMENT_BYTES: number =
   MAX_CONVERSATION_IMPORT_BSON_BYTES - CONVERSATION_IMPORT_BSON_HEADROOM_BYTES;
 
+function fromSeconds(value?: number): Date | undefined {
+  if (typeof value !== 'number') {
+    return;
+  }
+  const date = new Date(value * 1000);
+  return Number.isFinite(date.getTime()) ? date : undefined;
+}
+
+/** Use source dates before lineage repair assigns missing timestamps or shifts replies. */
+export function importDates(
+  messages: readonly { createdAt?: Date | string | number | null }[],
+  source?: { create_time?: number; update_time?: number },
+): { createdAt: Date; updatedAt: Date } {
+  let createdAt = fromSeconds(source?.create_time);
+  const updated = fromSeconds(source?.update_time);
+  if (createdAt && updated && updated >= createdAt) {
+    return { createdAt, updatedAt: updated };
+  }
+
+  let latest = createdAt;
+  for (const { createdAt: value } of messages) {
+    if (value == null) {
+      continue;
+    }
+    const date = value instanceof Date ? value : new Date(value);
+    if (!Number.isFinite(date.getTime())) {
+      continue;
+    }
+    createdAt ??= date;
+    if (!latest || date > latest) {
+      latest = date;
+    }
+  }
+  createdAt ??= updated ?? new Date();
+  return {
+    createdAt,
+    updatedAt: updated && updated >= createdAt ? updated : (latest ?? createdAt),
+  };
+}
+
 export interface ConversationImportWriteBatch {
   conversations: readonly Document[];
   messages: readonly Document[];
