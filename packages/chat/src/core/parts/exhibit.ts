@@ -127,6 +127,16 @@ export function publishedBy(
   return early && { ...early, isPending: !call.output };
 }
 
+/** The call that a part holds, if it is one of a writer. */
+function writerOf(part: StoredContentPart | undefined) {
+  const call = part?.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : undefined;
+  return call && 'name' in call && isArtifactWriter(call.name) ? call : undefined;
+}
+
+/** Whether these parts can have published anything. */
+export const hasArtifactWriter = (parts: ReadonlyArray<StoredContentPart | undefined>): boolean =>
+  parts.some((part) => writerOf(part) !== undefined);
+
 /** What these calls published, each artifact once, at its newest version. */
 export function publishedArtifacts(
   parts: ReadonlyArray<StoredContentPart | undefined>,
@@ -134,11 +144,8 @@ export function publishedArtifacts(
 ): PublishedArtifact[] {
   const found = new Map<string, PublishedArtifact>();
   for (const part of parts) {
-    if (part?.type !== ContentTypes.TOOL_CALL) {
-      continue;
-    }
-    const call = part[ContentTypes.TOOL_CALL];
-    if (!call || !('name' in call) || !isArtifactWriter(call.name)) {
+    const call = writerOf(part);
+    if (!call) {
       continue;
     }
     const output = 'output' in call ? call.output : undefined;
@@ -189,8 +196,8 @@ export function writingArtifacts(
 ): ArtifactWriting[] {
   const found: ArtifactWriting[] = [];
   for (const part of parts) {
-    const call = part?.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : undefined;
-    if (!call || !('name' in call) || !isArtifactWriter(call.name) || !('args' in call)) {
+    const call = writerOf(part);
+    if (!call || !('args' in call)) {
       continue;
     }
     const writing = writingOf(call);

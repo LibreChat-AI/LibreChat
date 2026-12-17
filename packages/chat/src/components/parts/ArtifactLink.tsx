@@ -5,7 +5,12 @@ import type { StoredContentPart, TArtifactKind } from 'librechat-data-provider';
 import type { ComponentType, NamedExoticComponent } from 'react';
 import type { ArtifactWriting, PublishedArtifact } from '../../core/parts/exhibit';
 import type { ExhibitPanel } from '../../react/host';
-import { publishedArtifacts, publishedBy, writingArtifacts } from '../../core/parts/exhibit';
+import {
+  publishedBy,
+  writingArtifacts,
+  hasArtifactWriter,
+  publishedArtifacts,
+} from '../../core/parts/exhibit';
 import { ARTIFACT_ROW_NAV_SPACING, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
 import { useMessagePartsHost } from '../../react/host';
 
@@ -160,14 +165,20 @@ export function ArtifactFollower({ callId, args, kind, artifactId }: ArtifactWri
   return null;
 }
 
-/** A row for each artifact that a fold of calls published, drawn outside of the fold. */
-export function ArtifactLinks({
-  parts,
-  isSubmitting,
-}: {
+type ArtifactLinksProps = {
   parts: ReadonlyArray<StoredContentPart | undefined>;
   isSubmitting: boolean;
-}): React.JSX.Element[] {
+};
+
+/**
+ * A row for each artifact that a fold of calls published, drawn outside of the fold. Most folds
+ * have none, and those do not follow the panel.
+ */
+export function ArtifactLinks(props: ArtifactLinksProps): React.JSX.Element | null {
+  return hasArtifactWriter(props.parts) ? <PublishedLinks {...props} /> : null;
+}
+
+function PublishedLinks({ parts, isSubmitting }: ArtifactLinksProps): React.JSX.Element[] {
   const { useExhibitPanel = useNoPanel } = useMessagePartsHost();
   const saved = useExhibitPanel()?.saved;
   const published = useMemo(() => publishedArtifacts(parts, saved), [parts, saved]);

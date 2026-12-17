@@ -199,6 +199,12 @@ it('can be opened as soon as it is saved, while the call waits to learn how it d
   expect(screen.queryByText('Checking the result')).not.toBeInTheDocument();
 });
 
+it('does not ask for the panel where no call can have published anything', () => {
+  const useExhibitPanel = jest.fn(() => null);
+  draw([call({ name: 'web_search' }), call({ id: 'b', name: 'web_search' })], { useExhibitPanel });
+  expect(useExhibitPanel).not.toHaveBeenCalled();
+});
+
 it('can still be opened when the reply was stopped after it was saved', () => {
   draw([call({ status: 'cancelled' })], withPanel(null, { call: artifact }));
   expect(links()).toHaveLength(1);
