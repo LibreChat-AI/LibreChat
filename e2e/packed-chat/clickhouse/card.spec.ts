@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { Page } from '@playwright/test';
 
 /** A host that has installed the optional peer: the card arrives on demand and keeps to itself. */
 test('loads Click UI with the first card and leaves the page as it was', async ({ page }) => {
@@ -37,4 +38,48 @@ test('loads Click UI with the first card and leaves the page as it was', async (
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(250, 240, 230)');
   await expect(page.locator('body')).toHaveCSS('color', 'rgb(12, 34, 56)');
   expect(problems.filter((text) => !text.includes('favicon'))).toEqual([]);
+});
+
+/** Opens the card's table and puts the reader on a cell. */
+async function enterTable(page: Page) {
+  await page
+    .getByRole('button', { name: /run_select_query/ })
+    .first()
+    .click();
+  await page.getByRole('tab', { name: 'Résultat' }).click();
+  await page.getByText('North').click();
+  await expect(focused(page)).toHaveText('North');
+}
+/** The cell the reader is on, while the table has the focus. */
+const focused = (page: Page) => page.locator(':focus [data-focused="true"]');
+
+test('Tab leaves the table of a result in both directions', async ({ context, page }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/clickhouse/');
+  await enterTable(page);
+  await page.keyboard.press('ArrowDown');
+  await expect(focused(page)).toHaveText('South');
+  await page.keyboard.press('ArrowRight');
+  await expect(focused(page)).toHaveText('80');
+  await page.keyboard.press('ControlOrMeta+c');
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('80');
+
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Behind' })).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(focused(page)).toHaveText('80');
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByRole('tab', { name: 'Résultat' })).toBeFocused();
+});
+
+test('Tab leaves the table and stays in the dialog around it', async ({ page }) => {
+  await page.goto('/clickhouse/');
+  await page.getByRole('button', { name: 'Full view' }).click();
+  await enterTable(page);
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('button', { name: 'Close' })).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(focused(page)).toHaveText('North');
+  await page.keyboard.press('Shift+Tab');
+  await expect(page.getByRole('tab', { name: 'Résultat' })).toBeFocused();
 });

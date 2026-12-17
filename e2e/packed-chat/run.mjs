@@ -173,7 +173,8 @@ try {
     join(root, 'clickhouse/tsconfig.json'),
     JSON.stringify({ extends: '../tsconfig.json', include: ['main.tsx'] }),
   );
-  run('npx', ...yarn, 'add', `${clickUI}@0.16.0`, 'dayjs@1.11.19');
+  const extra = [`${clickUI}@0.16.0`, 'dayjs@1.11.19', '@radix-ui/react-dialog@1.3.1'];
+  run('npx', ...yarn, 'add', ...extra);
   run('npx', ...yarn, 'tsc', '-p', 'clickhouse');
   const page = ['--config', 'vite.config.mjs', '--base', '/clickhouse/', '--emptyOutDir'];
   run('npx', ...yarn, 'vite', 'build', 'clickhouse', '--outDir', '../dist/clickhouse', ...page);

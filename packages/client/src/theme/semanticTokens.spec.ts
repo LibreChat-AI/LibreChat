@@ -706,13 +706,9 @@ describe('syntax highlighting palette', () => {
     });
   });
 
-  /** `attr` and `title` fall short on the stock code surfaces too, and are left out here. */
   it('keeps dark code legible up to the lightest surface a theme is likely to give it', () => {
-    const legible = syntaxTokens.filter(
-      (token) => token !== 'rgb-syntax-attr' && token !== 'rgb-syntax-title',
-    );
     expect(
-      belowAA(darkTheme, legible, [
+      belowAA(darkTheme, syntaxTokens, [
         'rgb-surface-code',
         'rgb-surface-code-body',
         'rgb-chart-widget-surface',

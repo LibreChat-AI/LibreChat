@@ -235,6 +235,58 @@ test('the composer takes the focus of a button that goes away', async ({ page })
   await expect(field).toBeFocused();
 });
 
+test('after a click in the messages, the arrow and page keys scroll them', async ({ page }) => {
+  await fill(page);
+  await page.getByRole('button', { name: 'Open analysis' }).click();
+  const row = page.getByText('Row 11.');
+  await expect(row).toBeInViewport();
+  /* A host that keeps the focus around the panel, as a dialog does. */
+  await page.getByRole('complementary', { name: 'Docked chat' }).evaluate((host) => {
+    host.tabIndex = -1;
+  });
+  const column = page.locator('[data-chat-panel] .scrollbar-gutter-stable');
+  const top = () => column.evaluate((node) => node.scrollTop);
+  /** What a key moves the messages by, once they are still again. */
+  const press = async (key: string) => {
+    const before = await top();
+    await page.keyboard.press(key);
+    await page.waitForTimeout(400);
+    return (await top()) - before;
+  };
+  await row.click();
+  expect(await press('PageUp')).toBeLessThan(-100);
+  expect(await press('ArrowUp')).toBeLessThan(0);
+  expect(await press('ArrowDown')).toBeGreaterThan(0);
+
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  await field.click();
+  for (const key of ['ArrowUp', 'PageUp']) expect(await press(key)).toBe(0);
+
+  const prompt = page.locator('#row-10');
+  await prompt.hover();
+  await prompt.getByRole('button', { name: 'Modifier', exact: true }).click();
+  const editor = page.getByRole('region', { name: 'Modifier le message' }).getByRole('textbox');
+  await editor.fill('One\nTwo\nThree');
+  /* The messages make room for the editor. */
+  await page.waitForTimeout(400);
+  for (const key of ['ArrowUp', 'ArrowDown']) expect(await press(key)).toBe(0);
+  /* These move the caret through the text, and the browser brings it into view. */
+  for (const key of ['PageUp', 'PageDown']) {
+    await press(key);
+    await expect(editor).toBeFocused();
+    await expect(editor).toBeInViewport();
+  }
+  await page.keyboard.press('Escape');
+
+  const reply = page.locator('#row-11');
+  await reply.hover();
+  await reply.getByRole('button', { name: 'Plus d’options' }).click();
+  await expect(page.getByRole('menuitem', { name: 'Créer une branche' })).toBeVisible();
+  for (const key of ['ArrowDown', 'ArrowUp', 'PageUp', 'PageDown']) {
+    expect(await press(key)).toBe(0);
+  }
+});
+
 test('an edited prompt the server refuses stays open and in view', async ({ page }) => {
   await fill(page);
   await page.route(/\/api\/agents\/chat\/[^/]+$/, (route) =>
