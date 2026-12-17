@@ -511,6 +511,7 @@ class BaseClient {
       parentMessageId,
       conversationId,
       sender: 'User',
+      model: this.getResponseModel(),
       text,
       ...(createdAt != null && { createdAt }),
       isCreatedByUser: true,

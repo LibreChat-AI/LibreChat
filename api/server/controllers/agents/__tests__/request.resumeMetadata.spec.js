@@ -4810,6 +4810,7 @@ describe('ResumableAgentController resume metadata', () => {
           messageId: 'user-message',
           parentMessageId: 'prior-response',
           conversationId,
+          model: 'gpt-4o',
           text: 'Hello with a removed model.',
           isCreatedByUser: true,
           error: false,

@@ -133,6 +133,11 @@ describe('BaseClient', () => {
     });
   });
 
+  test('attributes fresh input to the same model as its reply', () => {
+    const turn = { messageId: 'user', conversationId: 'thread', text: 'Hello' };
+    expect(TestClient.createUserMessage(turn).model).toBe(TestClient.getResponseModel());
+  });
+
   test('persists only the host-authored external event display projection on the user turn', () => {
     const projection = {
       version: 1,

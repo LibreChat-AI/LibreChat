@@ -597,6 +597,7 @@ async function saveErrorTurn(
         req,
         reqCtx,
         {
+          model,
           ...userMessage,
           user: userId,
           sender: 'User',

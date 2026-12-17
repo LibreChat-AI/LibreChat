@@ -847,6 +847,16 @@ describe('Message Operations', () => {
     };
   });
 
+  it('records terminal response failures and clears the flag when a tool call recovers', async () => {
+    const failure = { type: 'tool_call', tool_call: { output: 'Error processing tool: timeout' } };
+    const persist = (content: unknown[]) =>
+      saveMessage(mockCtx, { ...mockMessageData, isCreatedByUser: false, content });
+    expect((await persist([failure]))?.error).toBe(true);
+    expect((await persist([failure, { type: 'text', text: 'Recovered' }]))?.error).toBe(false);
+    expect((await persist([{ type: 'error', error: 'Generation failed' }]))?.error).toBe(true);
+    expect((await saveMessage(mockCtx, { ...mockMessageData, tokenCount: 1 }))?.error).toBe(true);
+  });
+
   describe('stopped compaction response', () => {
     it.each(['before write', 'after write', 'never'])(
       'saves a response only with its anchor when deletion occurs %s @scenario:abort-anchor',
