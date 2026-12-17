@@ -1,6 +1,11 @@
 import type { Model } from 'mongoose';
-import type { IArtifact, IArtifactBlob, IArtifactVersion } from '~/types/exhibit';
-import { artifactBlobSchema, artifactSchema, artifactVersionSchema } from '~/schema/exhibit';
+import type { IArtifact, IArtifactBlob, IArtifactReport, IArtifactVersion } from '~/types/exhibit';
+import {
+  artifactSchema,
+  artifactBlobSchema,
+  artifactReportSchema,
+  artifactVersionSchema,
+} from '~/schema/exhibit';
 import { applyTenantIsolation } from '~/models/plugins/tenantIsolation';
 
 export function createArtifactModel(mongoose: typeof import('mongoose')): Model<IArtifact> {
@@ -15,6 +20,16 @@ export function createArtifactVersionModel(
   return (
     mongoose.models.ArtifactVersion ||
     mongoose.model<IArtifactVersion>('ArtifactVersion', artifactVersionSchema)
+  );
+}
+
+export function createArtifactReportModel(
+  mongoose: typeof import('mongoose'),
+): Model<IArtifactReport> {
+  applyTenantIsolation(artifactReportSchema);
+  return (
+    mongoose.models.ArtifactReport ||
+    mongoose.model<IArtifactReport>('ArtifactReport', artifactReportSchema)
   );
 }
 

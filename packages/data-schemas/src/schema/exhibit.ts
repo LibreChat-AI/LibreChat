@@ -2,6 +2,8 @@ import { Schema } from 'mongoose';
 import type {
   ArtifactOrigin,
   IArtifactVersion,
+  IArtifactReport,
+  ArtifactReport,
   ArtifactStorage,
   IArtifactBlob,
   IArtifactFile,
@@ -135,3 +137,66 @@ export const artifactBlobSchema: Schema<IArtifactBlob> = new Schema<IArtifactBlo
 /** Not unique: two writers storing the same content at once keep a copy each, which is harmless. */
 artifactBlobSchema.index({ artifactId: 1, sha256: 1 });
 artifactBlobSchema.index({ checkAt: 1 }, { sparse: true });
+
+export const artifactReportSchema: Schema<IArtifactReport> = new Schema<IArtifactReport>(
+  {
+    artifactId: { type: String, required: true },
+    number: { type: Number, required: true },
+    user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    source: { type: String, enum: ['viewer'], required: true },
+    renderId: { type: String, required: true },
+    status: { type: String, enum: ['ok', 'blank', 'errors', 'timeout'], required: true },
+    errors: {
+      type: [
+        new Schema<ArtifactReport['errors'][number]>(
+          { message: { type: String, required: true }, path: String, line: Number },
+          { _id: false },
+        ),
+      ],
+      required: true,
+    },
+    failedRequests: {
+      type: [
+        new Schema<ArtifactReport['failedRequests'][number]>(
+          { url: { type: String, required: true }, reason: { type: String, required: true } },
+          { _id: false },
+        ),
+      ],
+      required: true,
+    },
+    violations: {
+      type: [
+        new Schema<ArtifactReport['violations'][number]>(
+          { directive: { type: String, required: true }, url: String },
+          { _id: false },
+        ),
+      ],
+      required: true,
+    },
+    signals: {
+      type: new Schema<NonNullable<ArtifactReport['signals']>>(
+        {
+          textLength: { type: Number, required: true },
+          elements: { type: Number, required: true },
+          emptyCanvases: { type: Number, required: true },
+          overflows: { type: Boolean, required: true },
+          firstContent: { type: Number },
+        },
+        { _id: false },
+      ),
+    },
+    expiresAt: { type: Date, required: true },
+    tenantId: { type: String },
+  },
+  /** `errors` is also a name that Mongoose uses on its documents. Rows are only read lean. */
+  { timestamps: true, suppressReservedKeysWarning: true },
+);
+
+/** Starts with the artifact, so it also finds the reports that go with a deleted one. */
+artifactReportSchema.index(
+  { artifactId: 1, number: 1, user: 1, source: 1, tenantId: 1 },
+  { unique: true },
+);
+/** Deleting an account. */
+artifactReportSchema.index({ user: 1 });
+artifactReportSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });

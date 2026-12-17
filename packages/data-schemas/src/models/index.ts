@@ -7,15 +7,16 @@ import {
   createListingVersionModel,
 } from './listing';
 import {
+  createArtifactBlobModel,
+  createArtifactModel,
+  createArtifactReportModel,
+  createArtifactVersionModel,
+} from './exhibit';
+import {
   createChannelReplyModel,
   createChannelFeedbackEventModel,
   createChannelFeedbackModel,
 } from './channelFeedback';
-import {
-  createArtifactBlobModel,
-  createArtifactModel,
-  createArtifactVersionModel,
-} from './exhibit';
 import { createAgentQueuedTurnModel, createAgentQueuedTurnSequenceModel } from './queuedTurn';
 import { createChannelRunModel, createChannelLaneModel } from './channelRun';
 import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
@@ -134,6 +135,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   Artifact: ReturnType<typeof createArtifactModel>;
   ArtifactVersion: ReturnType<typeof createArtifactVersionModel>;
   ArtifactBlob: ReturnType<typeof createArtifactBlobModel>;
+  ArtifactReport: ReturnType<typeof createArtifactReportModel>;
   Listing: ReturnType<typeof createListingModel>;
   ListingVersion: ReturnType<typeof createListingVersionModel>;
   ListingBlob: ReturnType<typeof createListingBlobModel>;
@@ -215,6 +217,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     Artifact: createArtifactModel(mongoose),
     ArtifactVersion: createArtifactVersionModel(mongoose),
     ArtifactBlob: createArtifactBlobModel(mongoose),
+    ArtifactReport: createArtifactReportModel(mongoose),
     Listing: createListingModel(mongoose),
     ListingVersion: createListingVersionModel(mongoose),
     ListingBlob: createListingBlobModel(mongoose),
