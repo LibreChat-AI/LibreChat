@@ -30,10 +30,12 @@ let grantId: mongoose.Types.ObjectId;
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
   createModels(mongoose);
-  await mongoose.connect(mongo.getUri(), { monitorCommands: true });
+  /** Without `autoIndex: false`, the indexes of every other model are still being built while
+   * the tests below record the exact commands sent to the database. */
+  await mongoose.connect(mongo.getUri(), { monitorCommands: true, autoIndex: false });
   await Promise.all(
     ['AclEntry', 'Agent', 'Conversation', 'Message', 'Transaction', 'Role', 'Group'].map((name) =>
-      mongoose.models[name].init(),
+      mongoose.models[name].createIndexes(),
     ),
   );
   const [agent] = await Promise.all([
