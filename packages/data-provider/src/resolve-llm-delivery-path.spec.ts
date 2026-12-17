@@ -13,6 +13,7 @@ import {
   hasToolResourceProvisioning,
   hasToolResourceDestination,
   canToolResourceConsume,
+  getFileSearchAccept,
   resolveUploadDestination,
   getCustomEndpointProvider,
   resolveTurnLLMDeliveryPath as resolveStoredTurnPath,
@@ -21,7 +22,12 @@ import {
   resolveUploadLLMDeliveryPath,
   SYSTEM_LLM_DELIVERY_DEFAULTS,
 } from './resolve-llm-delivery-path';
-import { mergeFileConfig, supportedMimeTypes, getEndpointFileConfig } from './file-config';
+import {
+  mergeFileConfig,
+  supportedMimeTypes,
+  convertStringsToRegex,
+  getEndpointFileConfig,
+} from './file-config';
 import { EToolResources } from './types/tools';
 
 function resolveTurnLLMDeliveryPath({
@@ -794,6 +800,25 @@ describe('canToolResourceConsume', () => {
     expect(canToolResourceConsume('file_search', 'text/csv')).toBe(true);
     expect(canToolResourceConsume('execute_code', 'application/zip')).toBe(true);
     expect(canToolResourceConsume('execute_code', 'image/png')).toBe(true);
+  });
+
+  it('derives file_search accept tokens without media or archives and intersects configured MIME limits', () => {
+    const defaultTokens = new Set((getFileSearchAccept() ?? '').split(','));
+    expect(defaultTokens.has('text/*')).toBe(true);
+    expect(defaultTokens.has('.pdf')).toBe(true);
+    expect(defaultTokens.has('application/pdf')).toBe(true);
+    expect(defaultTokens.has('.docx')).toBe(true);
+    expect(defaultTokens.has('image/*')).toBe(false);
+    expect(defaultTokens.has('image/png')).toBe(false);
+    expect(defaultTokens.has('audio/*')).toBe(false);
+    expect(defaultTokens.has('video/*')).toBe(false);
+    expect(defaultTokens.has('.zip')).toBe(false);
+
+    const intersected = getFileSearchAccept(
+      convertStringsToRegex(['^application/pdf$', '^image/png$']),
+    );
+    expect(intersected).toBe('.pdf,application/pdf');
+    expect(getFileSearchAccept(convertStringsToRegex(['^image/.*$']))).toBeUndefined();
   });
 });
 

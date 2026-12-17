@@ -4,9 +4,12 @@ import type { CodeEnvReferenceSet } from './codeEnvRef';
 import type { TEndpoint } from './config';
 import {
   excelMimeTypes,
+  codeTypeMapping,
   retrievalMimeTypes,
   isExplicitMimeConfig,
   isBedrockDocumentType,
+  documentMimeExtensions,
+  extensionlessCodeNames,
   codeInterpreterMimeTypes,
   fileConfig as baseFileConfig,
 } from './file-config';
@@ -354,6 +357,63 @@ export function canToolResourceConsume(toolResource: string, mimeType: string): 
     return matchesMimeList(mimeType, codeInterpreterMimeTypes);
   }
   return true;
+}
+
+const FILE_SEARCH_ACCEPT_ALIASES: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['application/javascript', ['.js']],
+  ['application/x-yaml', ['.yaml', '.yml']],
+];
+
+/**
+ * Builds the HTML `<input type="file" accept="...">` value for `file_search`-consumable types,
+ * optionally intersected with configured `supportedMimeTypes` patterns.
+ *
+ * Derived from {@link canToolResourceConsume} and the shared MIME/extension maps so the file
+ * picker stays aligned with upload-time enforcement and excludes unsupported media/archives.
+ */
+export function getFileSearchAccept(supportedMimeTypes?: RegexLike[]): string | undefined {
+  const allowed = (mimeType: string): boolean =>
+    canToolResourceConsume(EToolResources.file_search, mimeType) &&
+    (supportedMimeTypes == null || supportedMimeTypes.some((pattern) => pattern.test(mimeType)));
+
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const push = (token: string): void => {
+    if (!seen.has(token)) {
+      seen.add(token);
+      tokens.push(token);
+    }
+  };
+
+  if (allowed('text/x-librechat-probe')) {
+    push('text/*');
+  }
+
+  for (const [mimeType, extensions] of documentMimeExtensions) {
+    if (!allowed(mimeType)) {
+      continue;
+    }
+    extensions.forEach(push);
+    push(mimeType);
+  }
+
+  for (const [extension, mimeType] of Object.entries(codeTypeMapping)) {
+    if (extensionlessCodeNames.has(extension) || !allowed(mimeType)) {
+      continue;
+    }
+    push(`.${extension}`);
+    push(mimeType);
+  }
+
+  for (const [mimeType, extensions] of FILE_SEARCH_ACCEPT_ALIASES) {
+    if (!allowed(mimeType)) {
+      continue;
+    }
+    extensions.forEach(push);
+    push(mimeType);
+  }
+
+  return tokens.length > 0 ? tokens.join(',') : undefined;
 }
 
 const matchesMimeList = (mimeType: string, patterns: RegExp[]): boolean =>

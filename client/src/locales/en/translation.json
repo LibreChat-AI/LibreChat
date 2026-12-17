@@ -3572,6 +3572,7 @@
   "com_ui_project_file_limit": "This project can use up to {{count}} reference files.",
   "com_ui_project_file_too_large": "This file is larger than the {{size}} MB allowed for project files.",
   "com_ui_project_file_type": "This file type cannot be added to a project.",
+  "com_ui_project_file_type_unsupported": "Project files use File Search, which only supports text and document files.",
   "com_ui_project_files_off": "Project files are turned off.",
   "com_ui_project_storage_limit": "This project has reached its {{size}} MB storage limit.",
   "com_ui_project_file_failed": "Upload failed",
