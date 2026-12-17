@@ -95,6 +95,7 @@ export async function uploadDocumentToMistral({
   baseURL = DEFAULT_MISTRAL_BASE_URL,
   fileName = '',
   allowedAddresses,
+  uploadResponseMaxBytes = MAX_MISTRAL_UPLOAD_RESPONSE_BYTES,
   signal,
   timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.ocrMs,
 }: {
@@ -103,6 +104,7 @@ export async function uploadDocumentToMistral({
   baseURL?: string;
   fileName?: string;
   allowedAddresses?: string[] | null;
+  uploadResponseMaxBytes?: number;
   signal?: AbortSignal;
   timeout?: number;
 }): Promise<MistralFileUploadResponse> {
@@ -117,7 +119,7 @@ export async function uploadDocumentToMistral({
       ...form.getHeaders(),
     },
     maxBodyLength: Infinity,
-    maxContentLength: MAX_MISTRAL_UPLOAD_RESPONSE_BYTES,
+    maxContentLength: uploadResponseMaxBytes,
   };
 
   applyAxiosProxyConfig(config, `${baseURL}/files`);
@@ -529,6 +531,7 @@ export const uploadMistralOCR = async (context: OCRContext): Promise<MistralOCRU
       signal: context.signal,
       filePath: context.file.path,
       fileName: context.file.originalname,
+      uploadResponseMaxBytes: context.req.config?.ocr?.uploadResponseMaxBytes,
       apiKey,
       baseURL,
       allowedAddresses,

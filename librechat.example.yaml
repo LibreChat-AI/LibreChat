@@ -764,6 +764,7 @@ registration:
 # ocr:
 #   baseURL: '${OCR_BASEURL}'
 #   apiKey: '${OCR_API_KEY}'
+#   uploadResponseMaxBytes: 131072 # upload metadata only, from 1024 to 16777216 bytes
 #   allowedAddresses:
 #     - 'localhost:8080'
 #     - '127.0.0.1:8080'
