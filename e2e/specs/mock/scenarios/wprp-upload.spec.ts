@@ -41,7 +41,7 @@ test('wprp file search upload infers application/xml and forwards original filen
 
   try {
     const fileId = randomUUID();
-    const originalName = `${uniqueName('GeneralProfile boot')}.wprp`;
+    const originalName = `${uniqueName('GeneralProfile_boot_modified')}.wprp`;
     const upload = await requestResult(request, {
       path: '/api/files',
       token,
@@ -61,6 +61,7 @@ test('wprp file search upload infers application/xml and forwards original filen
 
     expect(upload.status, upload.text).toBe(200);
     const body = (upload.body ?? {}) as Record<string, unknown>;
+    expect(body.filename).toBe(originalName);
     expect(body.type).toBe('application/xml');
     expect(body.embedded).toBe(true);
     if (typeof body.file_id === 'string' && typeof body.filepath === 'string') {
