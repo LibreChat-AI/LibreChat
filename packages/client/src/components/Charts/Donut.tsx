@@ -74,7 +74,7 @@ export const Donut: React.FC<DonutProps> = ({
                 cy: 50,
                 fill: 'none',
                 // Normalize both radii to the same dash lengths and offsets.
-                pathLength: circumference,
+                pathLength: striped ? circumference : undefined,
                 strokeDasharray: `${dash} ${circumference - dash}`,
                 strokeDashoffset: -offset,
               };
@@ -93,7 +93,7 @@ export const Donut: React.FC<DonutProps> = ({
                         patternUnits="userSpaceOnUse"
                         width="2.5"
                         height="2.5"
-                        patternTransform="rotate(-45)"
+                        patternTransform="rotate(45)"
                       >
                         <path
                           d="M0 1.25H2.5"
