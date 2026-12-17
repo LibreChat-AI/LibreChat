@@ -318,4 +318,29 @@ describe('artifact directive grammar', () => {
       '',
     ]);
   });
+
+  it('strips enclosing blockquote and list prefixes from unfenced artifacts while keeping inner > lines', async () => {
+    const content = [
+      '> :::artifact{identifier="quoted", type="text/markdown", title="Quoted"}',
+      '> const a = 1;',
+      '>',
+      '> > inner quote',
+      '> const b = 2;',
+      '> :::',
+      '',
+      '- :::artifact{identifier="listed" type="text/plain" title="Listed"}',
+      '  first line',
+      '',
+      '  second line',
+      '  :::',
+    ].join('\n');
+
+    renderMessage(content, false);
+
+    const nodes = await screen.findAllByTestId('art');
+    expect(nodes.map((node) => node.getAttribute('data-content'))).toEqual([
+      'const a = 1;\n\n> inner quote\nconst b = 2;\n',
+      'first line\n\nsecond line\n',
+    ]);
+  });
 });

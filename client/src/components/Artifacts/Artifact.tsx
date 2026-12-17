@@ -14,18 +14,14 @@ import { normalizeArtifactType } from '~/utils/artifacts';
 import ArtifactButton from './ArtifactButton';
 
 /**
- * Track the exact body and closing-fence offsets of container artifacts, plus whether a
- * direct code child came from a fenced block (vs. an indented 4-space block). An implicitly
- * closed container has no second fence token, even when it parses at EOF.
+ * Track the closing fence and tokenizer-serialized body of container artifacts, plus whether a
+ * direct code child came from a fenced block (vs. an indented 4-space block). Using
+ * `this.sliceSerialize` on `directiveContainerContent` strips enclosing blockquote/list prefixes
+ * automatically while keeping the artifact's own lines and whitespace intact. An implicitly closed
+ * container has no second fence token, even when it parses at EOF.
  */
 const trackClosers: Extension = {
   enter: {
-    directiveContainerContent(token) {
-      const node = this.stack.at(-1);
-      if (node?.type === 'containerDirective' && node.name === 'artifact') {
-        node.data = { ...node.data, artifactContentStart: token.start.offset };
-      }
-    },
     codeFencedFenceSequence() {
       const code = this.stack.at(-1);
       const parent = this.stack.at(-2);
@@ -48,9 +44,15 @@ const trackClosers: Extension = {
       ) {
         node.data = {
           ...node.data,
-          artifactCloseStart: token.start.offset,
           artifactCloseOffset: token.end.offset,
+          artifactCloseText: this.sliceSerialize(token),
         };
+      }
+    },
+    directiveContainerContent(token) {
+      const node = this.stack.at(-1);
+      if (node?.type === 'containerDirective' && node.name === 'artifact') {
+        node.data = { ...node.data, artifactRawContent: this.sliceSerialize(token) };
       }
     },
   },
@@ -59,17 +61,17 @@ const trackClosers: Extension = {
 type Completion = 'open' | 'closing' | 'closed';
 
 /**
- * Extract the verbatim source between the opening line and the closing `:::` line of a
- * container artifact, mirroring the range `getSearchRange` in `packages/api/src/artifacts/update.ts`
- * edits against when content is not wrapped in a single fenced code block.
+ * Strip the closing `:::` line (including any 0-3 space indentation before it) from the
+ * container-relative body serialized by micromark, mirroring `getSearchRange` in
+ * `packages/api/src/artifacts/update.ts` while staying clean inside nested blockquotes/lists.
  */
-function rawArtifactBody(source: string, contentStart: number, closeStart: number): string {
-  const prevNewline = Math.max(
-    source.lastIndexOf('\n', closeStart - 1),
-    source.lastIndexOf('\r', closeStart - 1),
-  );
-  const closeLineStart = Math.max(contentStart, prevNewline + 1);
-  return source.slice(contentStart, closeLineStart).replace(/\r\n?/g, '\n');
+function rawArtifactBody(rawContent: string, closeText: string): string {
+  const withoutFence = rawContent.endsWith(closeText)
+    ? rawContent.slice(0, rawContent.length - closeText.length)
+    : rawContent;
+  const normalized = withoutFence.replace(/\r\n?/g, '\n');
+  const lastNewline = normalized.lastIndexOf('\n');
+  return lastNewline === -1 ? '' : normalized.slice(0, lastNewline + 1);
 }
 
 export const artifactPlugin: Plugin<[], Root> = function () {
@@ -78,7 +80,7 @@ export const artifactPlugin: Plugin<[], Root> = function () {
   (data.fromMarkdownExtensions ??= []).push(trackClosers);
 
   return (tree, file) => {
-    const source = String(file.value);
+    const sourceLength = String(file.value).length;
     visit(tree, ['textDirective', 'leafDirective', 'containerDirective'], (node, index, parent) => {
       if (node.type === 'textDirective') {
         if (parent && Array.isArray(parent.children) && typeof index === 'number') {
@@ -98,16 +100,16 @@ export const artifactPlugin: Plugin<[], Root> = function () {
       if (node.type === 'leafDirective') {
         artifactCompletion = 'closed';
       } else if (typeof close === 'number') {
-        artifactCompletion = close < source.length ? 'closed' : 'closing';
+        artifactCompletion = close < sourceLength ? 'closed' : 'closing';
         const isSingleFencedCode =
           node.children.length === 1 &&
           node.children[0].type === 'code' &&
           node.data?.artifactFencedChild === node.children[0];
         if (!isSingleFencedCode) {
-          const contentStart = node.data?.artifactContentStart;
-          const closeStart = node.data?.artifactCloseStart;
-          if (typeof contentStart === 'number' && typeof closeStart === 'number') {
-            artifactContent = rawArtifactBody(source, contentStart, closeStart);
+          const rawContent = node.data?.artifactRawContent;
+          const closeText = node.data?.artifactCloseText;
+          if (typeof rawContent === 'string' && typeof closeText === 'string') {
+            artifactContent = rawArtifactBody(rawContent, closeText);
             // Unfenced bodies are handed straight to `Artifact` via `artifactContent`; clearing
             // parsed markdown children avoids running downstream text/code plugins on discarded nodes.
             node.children = [];
