@@ -293,7 +293,7 @@ function isLegacyAssistantsToolCall(call: ToolCallRecord): boolean {
 }
 
 /** Whether a `tool_call` part never completed execution (no output, not completed, not delegated). */
-function isUnexecutedToolCall(part: unknown): boolean {
+export function isUnexecutedToolCall(part: unknown): boolean {
   const call = readToolCall(part);
   if (call == null || call.clientToolCall === true || isLegacyAssistantsToolCall(call)) {
     return false;
@@ -311,6 +311,22 @@ function isUnexecutedToolCall(part: unknown): boolean {
 }
 
 /**
+ * Whether an unexecuted `tool_call` part closed `failed` with empty/absent args and no approval
+ * metadata (the exact shape left by `OutputTruncationError`, including when assistant output
+ * protection replaces the `tool_call_truncated` notice with `assistant_output_withheld`).
+ */
+export function isFailedEmptyToolCall(part: unknown): boolean {
+  if (!isUnexecutedToolCall(part)) {
+    return false;
+  }
+  const call = readToolCall(part);
+  if (call == null || call.runStepStatus !== 'failed' || call.approval != null) {
+    return false;
+  }
+  return call.args === undefined || call.args === null || call.args === '';
+}
+
+/**
  * Whether a persisted `tool_call` part was closed `failed` or `cancelled` without ever producing an
  * output. Replaying such a part through `formatAgentMessages` turns empty/incomplete args into
  * `{ input: "" }` paired with an empty `ToolMessage("")`, telling the model the call ran and
@@ -324,12 +340,12 @@ function isUnresolvedClosedToolCall(part: unknown): boolean {
   return status === 'failed' || status === 'cancelled';
 }
 
-function getToolCallId(part: unknown): string | undefined {
+export function getToolCallId(part: unknown): string | undefined {
   const id = readToolCall(part)?.id;
   return typeof id === 'string' && id.length > 0 ? id : undefined;
 }
 
-function cleanTextToolCallIds(
+export function cleanTextToolCallIds(
   part: TruncationContentPart,
   droppedIds: ReadonlySet<string>,
   mutate: boolean,
@@ -356,44 +372,6 @@ function cleanTextToolCallIds(
     return rest;
   }
   return { ...part, tool_call_ids: remaining };
-}
-
-/**
- * Clears unexecuted `tool_call` parts from a live run's `contentParts` when the run ended with
- * `OutputTruncationError`, leaving their slots `undefined` so in-flight index-addressed updates
- * (such as `settleActivityLabels`) stay aligned until `filterMalformedContentParts` compacts the
- * array and rebases phase bounds. Also removes dropped call IDs from sibling text parts.
- */
-export function dropTruncatedToolCalls(
-  contentParts: (TruncationContentPart | null | undefined)[] | null | undefined,
-  error: unknown,
-): boolean {
-  if (!isOutputTruncationError(error) || !Array.isArray(contentParts)) {
-    return false;
-  }
-  const droppedIds = new Set<string>();
-  let dropped = false;
-  for (let i = 0; i < contentParts.length; i++) {
-    const part = contentParts[i];
-    if (!isUnexecutedToolCall(part)) {
-      continue;
-    }
-    const id = getToolCallId(part);
-    if (id != null) {
-      droppedIds.add(id);
-    }
-    contentParts[i] = undefined;
-    dropped = true;
-  }
-  if (droppedIds.size > 0) {
-    for (let i = 0; i < contentParts.length; i++) {
-      const part = contentParts[i];
-      if (part != null && typeof part === 'object') {
-        cleanTextToolCallIds(part, droppedIds, true);
-      }
-    }
-  }
-  return dropped;
 }
 
 function withoutUnresolvedToolCallParts(content: unknown[]): unknown[] {

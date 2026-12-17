@@ -9,7 +9,6 @@ const {
 } = require('@librechat/agents');
 const {
   settleOutputTruncation,
-  dropTruncatedToolCalls,
   stripUnresolvedToolCallParts,
   filterMalformedContentParts,
   getUserFacingRequestError,
@@ -263,7 +262,7 @@ describe('truncated tool call through the agents pipeline (issue #19848)', () =>
     expect(caught?.name).toBe('OutputTruncationError');
 
     /** Legacy rows saved before this fix still have the unresolved failed tool call. */
-    const legacySnapshot = structuredClone(filterMalformedContentParts(contentParts));
+    const legacySnapshot = structuredClone(contentParts.filter(Boolean));
     expect(legacySnapshot).toEqual([
       expect.objectContaining({
         type: 'tool_call',
@@ -280,8 +279,7 @@ describe('truncated tool call through the agents pipeline (issue #19848)', () =>
     );
     expect(legacyReplay.messages).toEqual([]);
 
-    /** New turns drop the truncated tool call before persistence and emit the coded error. */
-    expect(dropTruncatedToolCalls(contentParts, caught)).toBe(true);
+    /** New turns drop the truncated tool call during compaction and emit the coded error. */
     contentParts.push({
       type: 'error',
       error: getUserFacingRequestError('An error occurred while processing the request', caught),

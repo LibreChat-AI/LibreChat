@@ -12,13 +12,7 @@ import {
   selectMockEndpoint,
   sendMessageAndWaitForCompletion,
 } from '../helpers';
-import {
-  seedMessages,
-  seedConversations,
-  deleteConversations,
-  deleteMessagesByConversation,
-} from '../db';
-import { getE2EUser } from '../../../setup/user';
+import { withMongo, deleteConversations, deleteMessagesByConversation } from '../db';
 
 const NOTICE =
   'The model reached its maximum output token limit before finishing a tool call. Increase Max Output Tokens or ask for a smaller output, then try again.';
@@ -92,61 +86,57 @@ test.describe('Truncated tool calls', () => {
     page,
   }) => {
     const label = `legacy-${randomUUID().slice(0, 8)}`;
-    const conversationId = randomUUID();
-    const userMessageId = randomUUID();
-    const assistantMessageId = randomUUID();
-    const { email } = getE2EUser();
+    await startChat(page);
+    const seedTurn = await sendMessageAndWaitForCompletion(page, `E2E_REPLY:${label}`);
+    expect(seedTurn.ok()).toBeTruthy();
+
+    const conversationId = conversationIdOf(page);
     createdConversationIds.push(conversationId);
+    const replies = await persistedReplies(page, conversationId);
+    const assistantMessageId = replies[0]?.messageId;
+    expect(assistantMessageId).toBeTruthy();
 
-    await seedConversations(email, [
-      { conversationId, title: `Legacy truncated tool ${label}`, updatedAt: new Date() },
-    ]);
-    await seedMessages(email, conversationId, [
-      {
-        messageId: userMessageId,
-        parentMessageId: '00000000-0000-0000-0000-000000000000',
-        text: 'Write a large file.',
-        isCreatedByUser: true,
-        sender: 'User',
-      },
-      {
-        messageId: assistantMessageId,
-        parentMessageId: userMessageId,
-        text: '',
-        isCreatedByUser: false,
-        sender: 'Assistant',
-        content: [
-          {
-            type: 'tool_call',
-            tool_call: {
-              id: 'call_done_1',
-              name: 'bash_tool',
-              type: 'tool_call',
-              args: '{"command":"ls"}',
-              output: 'README.md',
-              progress: 1,
-              runStepStatus: 'completed',
-            },
+    /** Rewrite the persisted assistant reply to the legacy shape saved before this fix. */
+    await withMongo(async (db) => {
+      await db.collection('messages').updateOne(
+        { messageId: assistantMessageId },
+        {
+          $set: {
+            text: '',
+            content: [
+              {
+                type: 'tool_call',
+                tool_call: {
+                  id: 'call_done_1',
+                  name: 'bash_tool',
+                  type: 'tool_call',
+                  args: '{"command":"ls"}',
+                  output: 'README.md',
+                  progress: 1,
+                  runStepStatus: 'completed',
+                },
+              },
+              {
+                type: 'tool_call',
+                tool_call: {
+                  id: 'call_trunc_legacy',
+                  name: 'bash_tool',
+                  type: 'tool_call',
+                  args: '',
+                  runStepStatus: 'failed',
+                },
+              },
+              {
+                type: 'error',
+                error: JSON.stringify({ type: 'tool_call_truncated' }),
+              },
+            ],
           },
-          {
-            type: 'tool_call',
-            tool_call: {
-              id: 'call_trunc_legacy',
-              name: 'bash_tool',
-              type: 'tool_call',
-              args: '',
-              runStepStatus: 'failed',
-            },
-          },
-          {
-            type: 'error',
-            error: JSON.stringify({ type: 'tool_call_truncated' }),
-          },
-        ],
-      },
-    ]);
+        },
+      );
+    });
 
-    await page.goto(`/c/${conversationId}`, { timeout: 15_000 });
+    await page.reload();
     await expect(messagesView(page).getByText(NOTICE)).toBeVisible({ timeout: 30_000 });
 
     const followUp = await sendMessageAndWaitForCompletion(

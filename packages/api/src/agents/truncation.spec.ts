@@ -6,7 +6,6 @@ import {
   recordModelTruncation,
   settleOutputTruncation,
   isOutputTruncationError,
-  dropTruncatedToolCalls,
   dropUnresolvedToolCallParts,
   stripUnresolvedToolCallParts,
 } from './truncation';
@@ -302,47 +301,6 @@ describe('truncated tool call cleanup', () => {
     expect(isOutputTruncationError(new Error('outer', { cause: direct }))).toBe(true);
     expect(isOutputTruncationError(new Error('other'))).toBe(false);
     expect(isOutputTruncationError(null)).toBe(false);
-  });
-
-  it('drops unexecuted tool calls on OutputTruncationError while preserving completed ones', () => {
-    const completed = {
-      type: 'tool_call',
-      tool_call: {
-        id: 'call_done',
-        name: 'bash_tool',
-        args: '{"command":"ls"}',
-        output: '',
-        progress: 1,
-        runStepStatus: 'completed',
-      },
-    };
-    const truncated = {
-      type: 'tool_call',
-      tool_call: {
-        id: 'call_trunc',
-        name: 'bash_tool',
-        args: '',
-        runStepStatus: 'failed',
-      },
-    };
-    const text = {
-      type: 'text',
-      text: 'Writing the file now.',
-      tool_call_ids: ['call_done', 'call_trunc'],
-    };
-    const parts: (TruncationContentPart | undefined)[] = [completed, text, truncated];
-
-    expect(dropTruncatedToolCalls(parts, new Error('network error'))).toBe(false);
-    expect(parts[2]).toBe(truncated);
-
-    expect(dropTruncatedToolCalls(parts, makeTruncationError())).toBe(true);
-    expect(parts[0]).toBe(completed);
-    expect(parts[1]).toEqual({
-      type: 'text',
-      text: 'Writing the file now.',
-      tool_call_ids: ['call_done'],
-    });
-    expect(parts[2]).toBeUndefined();
   });
 
   it('strips unresolved failed/cancelled tool calls before history replay without mutating inputs', () => {
