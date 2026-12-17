@@ -510,6 +510,49 @@ describe('reasoning that can no longer be used', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
+  it("does not continue from the provider's own copy once an earlier turn was left out", () => {
+    const turns = ['first', 'second'].map((text) => {
+      const state = session();
+      const output = {
+        content: text,
+        response_metadata: {
+          ...openaiOutput,
+          __openai_responses_origin__: 'native',
+          id: 'resp_provider_' + text,
+          store: true,
+        },
+      };
+      state.capture(output, { langgraph_node: 'agent=agent' });
+      const response = visible(text);
+      state.append(response);
+      const item = response.output[1];
+      if (item?.type !== 'reasoning' || !item.encrypted_content)
+        throw new Error('Expected an item');
+      return {
+        messageId: 'resp_' + text,
+        responseReasoning: [{ id: item.id, encrypted_content: item.encrypted_content }],
+      };
+    });
+    const replay = (first: string) =>
+      session().restore(
+        [first, 'second'].map(
+          (content, index) =>
+            new AIMessage({
+              content,
+              additional_kwargs: { sourceMessageId: turns[index].messageId },
+            }),
+        ),
+        turns,
+        [],
+        'resp_second',
+      );
+    expect(replay('first').previous).toEqual({
+      previousResponseId: 'resp_provider_second',
+      startIndex: 2,
+    });
+    expect(replay('edited')).toEqual({ restored: 1 });
+  });
+
   it('leaves expired reasoning out without a warning', () => {
     const history = [row(issue())];
     jest.useFakeTimers();

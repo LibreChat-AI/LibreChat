@@ -700,22 +700,24 @@ export function createResponseReasoning(
         verified = verified.filter(usable);
         placed = place();
       }
-      const lost = receipts.filter(
-        (entry) => !usable(entry) && skipped.get(entry.turn!) !== 'expired',
-      );
-      if (lost.length) {
-        const reasons = new Set(lost.map(({ turn }) => skipped.get(turn!)));
+      const lost = receipts.flatMap((entry) => {
+        const reason =
+          entry.turn === undefined || usable(entry) ? undefined : skipped.get(entry.turn);
+        return reason && reason !== 'expired' ? [reason] : [];
+      });
+      if (lost.length)
         logger.warn(
-          `[Responses API] Continuing without stored reasoning that cannot be used (items: ${lost.length}, reason: ${[...reasons].join(', ')})`,
+          `[Responses API] Continuing without stored reasoning that cannot be used (items: ${lost.length}, reason: ${[...new Set(lost)].join(', ')})`,
         );
-      }
       messages.length = 0;
       for (const message of placed.draft) messages.push(message);
       let previous: { previousResponseId: string; anchor: BaseMessage } | undefined;
       for (const [{ source, decoded }, message] of placed.targets) {
         const state = decoded.state;
         if (state.kind === 'openai') {
+          // The provider's own copy holds every earlier turn, the ones left out here included.
           if (
+            !lost.length &&
             source &&
             source === previousResponseId &&
             state.stored &&
