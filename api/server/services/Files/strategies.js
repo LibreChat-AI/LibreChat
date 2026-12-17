@@ -89,7 +89,7 @@ const { uploadVectors, deleteVectors } = require('./VectorDB');
  * */
 const firebaseStrategy = () => ({
   handleFileUpload: uploadFileToFirebase,
-  saveURL: saveURLToFirebase,
+  saveURL: (params) => saveURLToFirebase(params, getRemoteFiles().readRemoteFileBuffer),
   getFileURL: getFirebaseURL,
   deleteFile: deleteFirebaseFile,
   saveBuffer: saveBufferToFirebase,
@@ -158,7 +158,7 @@ const cloudfrontStrategy = () => ({
  * */
 const azureStrategy = () => ({
   handleFileUpload: uploadFileToAzure,
-  saveURL: saveURLToAzure,
+  saveURL: (params) => saveURLToAzure(params, getRemoteFiles().readRemoteFileBuffer),
   getFileURL: getAzureURL,
   deleteFile: deleteFileFromAzure,
   saveBuffer: saveBufferToAzure,
