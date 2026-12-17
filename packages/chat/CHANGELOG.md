@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.18
 
 - The ClickHouse card's table no longer traps the keyboard. It is one stop for Tab, which goes on to the next control and, with Shift, back to the one before. The arrow keys still move between cells, and a dialog around the card keeps the focus in it.
 - `ChatPanel`: after a click in the messages, the arrow and page keys scroll them, also where the host has something focusable around the panel, such as a dialog. `MessagesView` already did.
