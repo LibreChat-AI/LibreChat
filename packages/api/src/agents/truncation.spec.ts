@@ -5,6 +5,10 @@ import {
   getModelCallEnding,
   recordModelTruncation,
   settleOutputTruncation,
+  isOutputTruncationError,
+  dropTruncatedToolCalls,
+  dropUnresolvedToolCallParts,
+  stripUnresolvedToolCallParts,
 } from './truncation';
 
 /** A streamed Gemini turn as the SDK aggregates it: each chunk carries its candidate's fields. */
@@ -280,5 +284,139 @@ describe('settleOutputTruncation', () => {
       settleOutputTruncation({ calls: { 'agent=a': 'exhausted' } }, parts, { continued: true }),
     ).toEqual({ finish_reason: 'stop' });
     expect(parts[parts.length - 1]).toEqual({ type: 'error', error: code });
+  });
+});
+
+describe('truncated tool call cleanup', () => {
+  const makeTruncationError = () =>
+    Object.assign(
+      new Error(
+        'The model response was truncated at the maximum output token limit before the tool call arguments were complete (tool call: bash_tool).',
+      ),
+      { name: 'OutputTruncationError', stopReason: 'length', toolCallNames: ['bash_tool'] },
+    );
+
+  it('detects OutputTruncationError directly and through a cause chain', () => {
+    const direct = makeTruncationError();
+    expect(isOutputTruncationError(direct)).toBe(true);
+    expect(isOutputTruncationError(new Error('outer', { cause: direct }))).toBe(true);
+    expect(isOutputTruncationError(new Error('other'))).toBe(false);
+    expect(isOutputTruncationError(null)).toBe(false);
+  });
+
+  it('drops unexecuted tool calls on OutputTruncationError while preserving completed ones', () => {
+    const completed = {
+      type: 'tool_call',
+      tool_call: {
+        id: 'call_done',
+        name: 'bash_tool',
+        args: '{"command":"ls"}',
+        output: '',
+        progress: 1,
+        runStepStatus: 'completed',
+      },
+    };
+    const truncated = {
+      type: 'tool_call',
+      tool_call: {
+        id: 'call_trunc',
+        name: 'bash_tool',
+        args: '',
+        runStepStatus: 'failed',
+      },
+    };
+    const text = {
+      type: 'text',
+      text: 'Writing the file now.',
+      tool_call_ids: ['call_done', 'call_trunc'],
+    };
+    const parts: (TruncationContentPart | undefined)[] = [completed, text, truncated];
+
+    expect(dropTruncatedToolCalls(parts, new Error('network error'))).toBe(false);
+    expect(parts[2]).toBe(truncated);
+
+    expect(dropTruncatedToolCalls(parts, makeTruncationError())).toBe(true);
+    expect(parts[0]).toBe(completed);
+    expect(parts[1]).toEqual({
+      type: 'text',
+      text: 'Writing the file now.',
+      tool_call_ids: ['call_done'],
+    });
+    expect(parts[2]).toBeUndefined();
+  });
+
+  it('strips unresolved failed/cancelled tool calls before history replay without mutating inputs', () => {
+    const completed = {
+      type: 'tool_call',
+      tool_call: {
+        id: 'c1',
+        name: 'search',
+        args: '{"q":"a"}',
+        output: 'ok',
+        runStepStatus: 'completed',
+      },
+    };
+    const failedWithOutput = {
+      type: 'tool_call',
+      tool_call: {
+        id: 'c2',
+        name: 'search',
+        args: '{"q":"b"}',
+        output: 'Error: failed',
+        runStepStatus: 'failed',
+      },
+    };
+    const truncated = {
+      type: 'tool_call',
+      tool_call: { id: 'c3', name: 'bash_tool', args: '', runStepStatus: 'failed' },
+    };
+    const cancelled = {
+      type: 'tool_call',
+      tool_call: {
+        id: 'c4',
+        name: 'bash_tool',
+        args: '{"cmd":"sleep 60"}',
+        runStepStatus: 'cancelled',
+      },
+    };
+    const legacy = {
+      type: 'tool_call',
+      tool_call: { id: 'c5', name: 'legacy_tool', args: '{}' },
+    };
+    const clientDelegated = {
+      type: 'tool_call',
+      tool_call: {
+        id: 'c6',
+        name: 'client_tool',
+        args: '{}',
+        clientToolCall: true,
+        runStepStatus: 'failed',
+      },
+    };
+    const preamble = { type: 'text', text: 'Working on it.', tool_call_ids: ['c3'] };
+    const content = [
+      completed,
+      failedWithOutput,
+      preamble,
+      truncated,
+      cancelled,
+      legacy,
+      clientDelegated,
+    ];
+    const message = { role: 'assistant', content };
+
+    expect(dropUnresolvedToolCallParts(message)).toBe(true);
+    expect(content).toHaveLength(7);
+    expect(preamble.tool_call_ids).toEqual(['c3']);
+    expect(message.content).toEqual([
+      completed,
+      failedWithOutput,
+      { type: 'text', text: 'Working on it.' },
+      legacy,
+      clientDelegated,
+    ]);
+
+    const clean = [{ role: 'assistant', content: [completed] }];
+    expect(stripUnresolvedToolCallParts(clean)).toBe(clean);
   });
 });

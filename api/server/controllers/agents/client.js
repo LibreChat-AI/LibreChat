@@ -7,6 +7,8 @@ const {
   createRun,
   isEnabled,
   settleOutputTruncation,
+  dropTruncatedToolCalls,
+  stripUnresolvedToolCallParts,
   checkAccess,
   buildRunToolSet,
   logToolError,
@@ -4857,7 +4859,9 @@ class AgentClient extends BaseClient {
       const memoryMessages =
         this.processMemory && this.memoryPayload && !isCompactionTurn
           ? formatAgentMessages(
-              stripUnusableSummaryParts(stripActivityLabelParts(this.memoryPayload)),
+              stripUnresolvedToolCallParts(
+                stripUnusableSummaryParts(stripActivityLabelParts(this.memoryPayload)),
+              ),
               undefined,
               toolSet,
               skillPrimeResult?.skills,
@@ -5273,6 +5277,7 @@ class AgentClient extends BaseClient {
           );
         } else {
           terminalRunError.log(err, abortController.signal);
+          dropTruncatedToolCalls(this.contentParts, err);
           const protection = settleAssistantPrefix(run, err, this.metadata);
           this.metadata = protection.fields;
           const videoError = resolveGoogleVideoError({
@@ -6031,6 +6036,7 @@ class AgentClient extends BaseClient {
         );
       } else {
         terminalRunError.log(err, abortController.signal);
+        dropTruncatedToolCalls(this.contentParts, err);
         this.contentParts.push({
           type: ContentTypes.ERROR,
           [ContentTypes.ERROR]: terminalRunError.getUserFacingError(err, () =>

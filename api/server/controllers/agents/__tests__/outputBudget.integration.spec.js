@@ -1,7 +1,19 @@
 const { ChatGenerationChunk } = require('@langchain/core/outputs');
 const { HumanMessage, AIMessageChunk } = require('@langchain/core/messages');
-const { Run, Providers, FakeChatModel, createContentAggregator } = require('@librechat/agents');
-const { settleOutputTruncation } = require('@librechat/api');
+const {
+  Run,
+  Providers,
+  FakeChatModel,
+  formatAgentMessages,
+  createContentAggregator,
+} = require('@librechat/agents');
+const {
+  settleOutputTruncation,
+  dropTruncatedToolCalls,
+  stripUnresolvedToolCallParts,
+  filterMalformedContentParts,
+  getUserFacingRequestError,
+} = require('@librechat/api');
 const { getDefaultHandlers } = require('~/server/controllers/agents/callbacks');
 
 jest.mock('nanoid', () => ({
@@ -181,5 +193,106 @@ describe('Gemini output budget through the agents pipeline (issue #18649)', () =
     expect(Object.values(truncationSink.calls).sort()).toEqual(['complete', 'exhausted']);
     expect(settleOutputTruncation(truncationSink, contentParts)).toBeUndefined();
     expect(contentParts.filter((part) => part?.type === 'error')).toHaveLength(1);
+  });
+});
+
+class TruncatedToolCallFakeModel extends FakeChatModel {
+  constructor() {
+    super({ responses: [''] });
+  }
+
+  async *_streamResponseChunks() {
+    yield new ChatGenerationChunk({
+      text: '',
+      message: new AIMessageChunk({
+        content: '',
+        tool_call_chunks: [
+          { name: 'bash_tool', args: '', id: 'call_trunc_1', index: 0, type: 'tool_call_chunk' },
+        ],
+      }),
+    });
+    yield new ChatGenerationChunk({
+      text: '',
+      message: new AIMessageChunk({
+        content: '',
+        tool_call_chunks: [
+          {
+            name: '',
+            args: `{"command":"cat <<EOF > out.txt\n${'x'.repeat(200)}`,
+            id: '',
+            index: 0,
+            type: 'tool_call_chunk',
+          },
+        ],
+      }),
+      generationInfo: { index: 0, finish_reason: 'length' },
+    });
+  }
+}
+
+describe('truncated tool call through the agents pipeline (issue #19848)', () => {
+  it('drops the truncated tool call, records the coded error, and never replays fabricated empty args', async () => {
+    const { aggregateContent, contentParts, stepMap } = createContentAggregator();
+    const handlers = getDefaultHandlers({
+      res: createMockRes(),
+      aggregateContent,
+      stepMap,
+      contentParts,
+      toolEndCallback: () => {},
+      collectedUsage: [],
+    });
+    const run = await Run.create({
+      runId: 'truncated-tool-call-response',
+      graphConfig: {
+        type: 'standard',
+        llmConfig: { provider: Providers.OPENAI, model: 'gpt-4o-mini', streaming: true },
+        instructions: 'You are a helpful assistant.',
+      },
+      returnContent: true,
+      customHandlers: handlers,
+    });
+    run.Graph.overrideModel = new TruncatedToolCallFakeModel();
+
+    let caught;
+    try {
+      await run.processStream({ messages: [new HumanMessage('Write a large file.')] }, runConfig);
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught?.name).toBe('OutputTruncationError');
+
+    /** Legacy rows saved before this fix still have the unresolved failed tool call. */
+    const legacySnapshot = structuredClone(filterMalformedContentParts(contentParts));
+    expect(legacySnapshot).toEqual([
+      expect.objectContaining({
+        type: 'tool_call',
+        tool_call: expect.objectContaining({
+          id: 'call_trunc_1',
+          name: 'bash_tool',
+          args: '',
+          runStepStatus: 'failed',
+        }),
+      }),
+    ]);
+    const legacyReplay = formatAgentMessages(
+      stripUnresolvedToolCallParts([{ role: 'assistant', content: legacySnapshot }]),
+    );
+    expect(legacyReplay.messages).toEqual([]);
+
+    /** New turns drop the truncated tool call before persistence and emit the coded error. */
+    expect(dropTruncatedToolCalls(contentParts, caught)).toBe(true);
+    contentParts.push({
+      type: 'error',
+      error: getUserFacingRequestError('An error occurred while processing the request', caught),
+    });
+    const persisted = filterMalformedContentParts(contentParts);
+    expect(persisted).toEqual([
+      {
+        type: 'error',
+        error: JSON.stringify({ type: 'tool_call_truncated' }),
+      },
+    ]);
+    expect(formatAgentMessages([{ role: 'assistant', content: persisted }]).messages).toEqual([]);
   });
 });

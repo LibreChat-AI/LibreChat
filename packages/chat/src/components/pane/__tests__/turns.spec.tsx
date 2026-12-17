@@ -333,6 +333,12 @@ describe('turn events', () => {
       {},
       { phase: 'finished', reason: 'output_limit' },
     ],
+    [
+      'out of output while forming a tool call',
+      { content: [{ type: 'error', error: JSON.stringify({ type: 'tool_call_truncated' }) }] },
+      {},
+      { phase: 'finished', reason: 'output_limit' },
+    ],
     ['complete', { finish_reason: 'stop' }, {}, { phase: 'finished' }],
     [
       'failed',

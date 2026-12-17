@@ -3,6 +3,7 @@ import { ProviderTextProtectionError } from '@librechat/agents';
 import { ErrorTypes, ViolationTypes } from 'librechat-data-provider';
 import {
   getUpstreamModelErrorMetadata,
+  getUserFacingRequestError,
   getUserFacingGenerationError,
   createTerminalRunErrorObserver,
 } from './terminal';
@@ -731,4 +732,33 @@ it('preserves the assistant policy decision when the model boundary observed it'
     expect.stringContaining('Upstream model error'),
     expect.anything(),
   );
+});
+
+it('maps OutputTruncationError to the tool_call_truncated code across request and generation boundaries', () => {
+  const truncationError = Object.assign(
+    new Error(
+      'The model response was truncated at the maximum output token limit before the tool call arguments were complete (tool call: bash_tool).',
+    ),
+    { name: 'OutputTruncationError', stopReason: 'length', toolCallNames: ['bash_tool'] },
+  );
+  const expected = JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED });
+  const observer = createTerminalRunErrorObserver({
+    logger: { error: jest.fn() },
+    source: 'test',
+    protectionEnabled: true,
+  });
+
+  expect(observer.getUserFacingError(truncationError, () => 'fallback')).toBe(expected);
+  expect(
+    getUserFacingRequestError('An error occurred while processing the request', truncationError, {
+      messageFilter: { pii: { starterPatterns: ['email'] } },
+    }),
+  ).toBe(expected);
+  expect(
+    getUserFacingGenerationError(
+      truncationError,
+      { messageFilter: { pii: { starterPatterns: ['email'] } } },
+      'Generation failed',
+    ),
+  ).toBe(expected);
 });

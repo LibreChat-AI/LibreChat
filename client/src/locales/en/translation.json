@@ -1370,6 +1370,7 @@
   "com_error_token_balance_hidden": "You do not have enough balance left for this request.",
   "com_error_token_balance_prompt": "Prompt size: {{0}} tokens.",
   "com_error_tool_call_limit": "You have reached the tool call limit. Wait a moment and try again.",
+  "com_error_tool_call_truncated": "The model reached its maximum output token limit before finishing a tool call. Increase Max Output Tokens or ask for a smaller output, then try again.",
   "com_error_tts_limit": "You have reached the text-to-speech limit of {{0}} requests per {{1}}.",
   "com_error_unknown": "This response failed and the provider did not report a reason.",
   "com_error_upstream_model": "The model provider could not complete this request.",

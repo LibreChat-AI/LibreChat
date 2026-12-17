@@ -236,3 +236,233 @@ export function settleOutputTruncation(
     ? { finish_reason: 'stop' }
     : undefined;
 }
+
+const MAX_TRUNCATION_CAUSE_DEPTH = 4;
+
+function readErrorProperty(error: object, property: PropertyKey): unknown {
+  try {
+    return Reflect.get(error, property);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether `error` is `@librechat/agents`'s `OutputTruncationError`, thrown when a model stream hits
+ * its output token limit mid-tool-call before arguments are complete. Matches `name` across a
+ * bounded cause chain because the SDK does not export the class from its package entry point and
+ * the constructor assigns `this.name = 'OutputTruncationError'` explicitly.
+ */
+export function isOutputTruncationError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_TRUNCATION_CAUSE_DEPTH && current != null; depth++) {
+    if (typeof current !== 'object') {
+      return false;
+    }
+    if (readErrorProperty(current, 'name') === 'OutputTruncationError') {
+      return true;
+    }
+    current = readErrorProperty(current, 'cause');
+  }
+  return false;
+}
+
+type ToolCallRecord = Record<string, unknown>;
+
+function readToolCall(part: unknown): ToolCallRecord | undefined {
+  if (part == null || typeof part !== 'object') {
+    return undefined;
+  }
+  const candidate = part as { type?: unknown; tool_call?: unknown };
+  if (
+    candidate.type !== ContentTypes.TOOL_CALL ||
+    candidate.tool_call == null ||
+    typeof candidate.tool_call !== 'object'
+  ) {
+    return undefined;
+  }
+  return candidate.tool_call as ToolCallRecord;
+}
+
+function isLegacyAssistantsToolCall(call: ToolCallRecord): boolean {
+  if (call.type === 'code_interpreter' || call.type === 'file_search') {
+    return true;
+  }
+  const fn = call.function;
+  return fn != null && typeof fn === 'object' && (fn as { output?: unknown }).output != null;
+}
+
+/** Whether a `tool_call` part never completed execution (no output, not completed, not delegated). */
+function isUnexecutedToolCall(part: unknown): boolean {
+  const call = readToolCall(part);
+  if (call == null || call.clientToolCall === true || isLegacyAssistantsToolCall(call)) {
+    return false;
+  }
+  if (call.output !== undefined && call.output !== null) {
+    return false;
+  }
+  if (call.runStepStatus === 'completed') {
+    return false;
+  }
+  if (typeof call.progress === 'number' && call.progress >= 1) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Whether a persisted `tool_call` part was closed `failed` or `cancelled` without ever producing an
+ * output. Replaying such a part through `formatAgentMessages` turns empty/incomplete args into
+ * `{ input: "" }` paired with an empty `ToolMessage("")`, telling the model the call ran and
+ * returned nothing.
+ */
+function isUnresolvedClosedToolCall(part: unknown): boolean {
+  if (!isUnexecutedToolCall(part)) {
+    return false;
+  }
+  const status = readToolCall(part)?.runStepStatus;
+  return status === 'failed' || status === 'cancelled';
+}
+
+function getToolCallId(part: unknown): string | undefined {
+  const id = readToolCall(part)?.id;
+  return typeof id === 'string' && id.length > 0 ? id : undefined;
+}
+
+function cleanTextToolCallIds(
+  part: TruncationContentPart,
+  droppedIds: ReadonlySet<string>,
+  mutate: boolean,
+): TruncationContentPart {
+  if (part.type !== ContentTypes.TEXT || !Array.isArray(part.tool_call_ids)) {
+    return part;
+  }
+  const remaining = part.tool_call_ids.filter(
+    (id) => typeof id !== 'string' || !droppedIds.has(id),
+  );
+  if (remaining.length === part.tool_call_ids.length) {
+    return part;
+  }
+  if (mutate) {
+    if (remaining.length === 0) {
+      delete part.tool_call_ids;
+    } else {
+      part.tool_call_ids = remaining;
+    }
+    return part;
+  }
+  if (remaining.length === 0) {
+    const { tool_call_ids: _omitted, ...rest } = part;
+    return rest;
+  }
+  return { ...part, tool_call_ids: remaining };
+}
+
+/**
+ * Clears unexecuted `tool_call` parts from a live run's `contentParts` when the run ended with
+ * `OutputTruncationError`, leaving their slots `undefined` so in-flight index-addressed updates
+ * (such as `settleActivityLabels`) stay aligned until `filterMalformedContentParts` compacts the
+ * array and rebases phase bounds. Also removes dropped call IDs from sibling text parts.
+ */
+export function dropTruncatedToolCalls(
+  contentParts: (TruncationContentPart | null | undefined)[] | null | undefined,
+  error: unknown,
+): boolean {
+  if (!isOutputTruncationError(error) || !Array.isArray(contentParts)) {
+    return false;
+  }
+  const droppedIds = new Set<string>();
+  let dropped = false;
+  for (let i = 0; i < contentParts.length; i++) {
+    const part = contentParts[i];
+    if (!isUnexecutedToolCall(part)) {
+      continue;
+    }
+    const id = getToolCallId(part);
+    if (id != null) {
+      droppedIds.add(id);
+    }
+    contentParts[i] = undefined;
+    dropped = true;
+  }
+  if (droppedIds.size > 0) {
+    for (let i = 0; i < contentParts.length; i++) {
+      const part = contentParts[i];
+      if (part != null && typeof part === 'object') {
+        cleanTextToolCallIds(part, droppedIds, true);
+      }
+    }
+  }
+  return dropped;
+}
+
+function withoutUnresolvedToolCallParts(content: unknown[]): unknown[] {
+  const droppedIds = new Set<string>();
+  let hasDrop = false;
+  for (const part of content) {
+    if (!isUnresolvedClosedToolCall(part)) {
+      continue;
+    }
+    hasDrop = true;
+    const id = getToolCallId(part);
+    if (id != null) {
+      droppedIds.add(id);
+    }
+  }
+  if (!hasDrop) {
+    return content;
+  }
+  const filtered: unknown[] = [];
+  for (const part of content) {
+    if (isUnresolvedClosedToolCall(part)) {
+      continue;
+    }
+    if (droppedIds.size > 0 && part != null && typeof part === 'object') {
+      filtered.push(cleanTextToolCallIds(part as TruncationContentPart, droppedIds, false));
+    } else {
+      filtered.push(part);
+    }
+  }
+  return filtered;
+}
+
+/**
+ * Points a model-facing message copy at content free of unresolved failed/cancelled `tool_call`
+ * parts without mutating the stored content array or its parts. Mirrors `dropUnusableSummaryParts`.
+ */
+export function dropUnresolvedToolCallParts(message: { content?: unknown }): boolean {
+  const content = message?.content;
+  if (!Array.isArray(content)) {
+    return false;
+  }
+  const filtered = withoutUnresolvedToolCallParts(content);
+  if (filtered === content) {
+    return false;
+  }
+  message.content = filtered;
+  return true;
+}
+
+/**
+ * Returns a payload of messages free of unresolved failed/cancelled `tool_call` parts, leaving the
+ * input untouched and returning the same reference when nothing needed dropping.
+ */
+export function stripUnresolvedToolCallParts<T extends { content?: unknown }>(payload: T[]): T[] {
+  if (!Array.isArray(payload)) {
+    return payload;
+  }
+  let changed = false;
+  const result = payload.map((message) => {
+    const content = message?.content;
+    if (!Array.isArray(content)) {
+      return message;
+    }
+    const filtered = withoutUnresolvedToolCallParts(content);
+    if (filtered === content) {
+      return message;
+    }
+    changed = true;
+    return { ...message, content: filtered };
+  });
+  return changed ? result : payload;
+}

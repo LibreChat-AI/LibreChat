@@ -69,6 +69,10 @@ const OUTPUT_BUDGET_MARKER = 'E2E_OUTPUT_BUDGET:';
 /** `E2E_OUTPUT_BUDGET_PARTIAL:<label>`: the first call is cut off at `MAX_TOKENS` mid-answer;
  *  a later call for the same label (a Continue) finishes the answer. */
 const OUTPUT_BUDGET_PARTIAL_MARKER = 'E2E_OUTPUT_BUDGET_PARTIAL:';
+/** `E2E_TRUNCATED_TOOL_CALL:<label>`: streams a tool call whose arguments are cut off at `length`. */
+const TRUNCATED_TOOL_CALL_MARKER = 'E2E_TRUNCATED_TOOL_CALL:';
+/** `E2E_REPORT_TOOL_HISTORY:<label>`: reports every replayed AI tool_call and tool message in history. */
+const REPORT_TOOL_HISTORY_MARKER = 'E2E_REPORT_TOOL_HISTORY:';
 const COUNTED_REPLY_MARKER = 'E2E_COUNTED_REPLY:';
 const ORDERED_REPLY_MARKER = 'E2E_ORDERED_REPLY:';
 const SLOW_REPLY_MARKER = 'E2E_SLOW_REPLY:';
@@ -1017,6 +1021,25 @@ function replyResponses(text) {
     };
   }
 
+  const truncatedToolName = getMarkerValue(text, TRUNCATED_TOOL_CALL_MARKER);
+  if (truncatedToolName) {
+    return {
+      responses: [''],
+      finishReason: 'length',
+      resolveInvocation: () => ({
+        response: '',
+        toolCalls: [
+          {
+            id: `call_e2e_trunc_${truncatedToolName}`,
+            name: 'bash_tool',
+            rawArgs: `{"command":"cat <<EOF > out.txt\n${'x'.repeat(200)}`,
+            streamArgs: true,
+          },
+        ],
+      }),
+    };
+  }
+
   const thinkName = getMarkerValue(text, THINK_REPLY_MARKER);
   if (thinkName) {
     /** The `<think>` tags are parsed downstream by the agents stream pipeline, so this
@@ -1200,10 +1223,16 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
       }
 
       for (const [index, toolCall] of toolCalls.entries()) {
-        const serializedArgs = JSON.stringify(toolCall.args);
-        const chunks = toolCall.streamArgs
-          ? (serializedArgs.match(/.{1,64}/gs) ?? [''])
-          : [serializedArgs];
+        const serializedArgs =
+          typeof toolCall.rawArgs === 'string' ? toolCall.rawArgs : JSON.stringify(toolCall.args);
+        let chunks;
+        if (typeof toolCall.rawArgs === 'string') {
+          chunks = ['', serializedArgs];
+        } else if (toolCall.streamArgs) {
+          chunks = serializedArgs.match(/.{1,64}/gs) ?? [''];
+        } else {
+          chunks = [serializedArgs];
+        }
         for (const [chunkIndex, args] of chunks.entries()) {
           const toolCallChunk = {
             name: chunkIndex === 0 ? toolCall.name : undefined,
@@ -4571,6 +4600,33 @@ function resolveResponses({ graph, messages, text, toolNames }) {
       responses: [MOCK_REPLY],
       resolveOnStream: (streamMessages) =>
         historyAssertionResponses({ messages: streamMessages, text }),
+    };
+  }
+
+  const toolHistoryLabel = getMarkerValue(text, REPORT_TOOL_HISTORY_MARKER);
+  if (toolHistoryLabel) {
+    return {
+      responses: [MOCK_REPLY],
+      resolveOnStream: (streamMessages) => {
+        const aiToolCalls = [];
+        const toolMessages = [];
+        for (const msg of streamMessages ?? []) {
+          const type = typeof msg?._getType === 'function' ? msg._getType() : msg?.type;
+          if (type === 'ai' && Array.isArray(msg.tool_calls)) {
+            for (const call of msg.tool_calls) {
+              aiToolCalls.push({ id: call?.id, name: call?.name, args: call?.args });
+            }
+          }
+          if (type === 'tool') {
+            toolMessages.push({ tool_call_id: msg?.tool_call_id, content: msg?.content });
+          }
+        }
+        return {
+          responses: [
+            `E2E tool history ${toolHistoryLabel}: ${JSON.stringify({ aiToolCalls, toolMessages })}`,
+          ],
+        };
+      },
     };
   }
 

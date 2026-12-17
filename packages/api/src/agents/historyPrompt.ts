@@ -11,6 +11,7 @@ import {
   applyAttachmentOnlyText,
 } from './client';
 import { createHistoryContextNote } from './contextUpdates';
+import { dropUnresolvedToolCallParts } from './truncation';
 import { dropUnusableSummaryParts } from './compaction';
 
 type HistoryRow = Parameters<typeof formatMessage>[0]['message'] &
@@ -96,8 +97,9 @@ export function createHistoryPrompt({
       const context = note?.(row, i);
       const before = message.content;
       prependContextText(message, context, '\n\n');
-      const dropped = dropUnusableSummaryParts(message);
-      const differs = hasFile || dropped || context != null;
+      const droppedSummary = dropUnusableSummaryParts(message);
+      const droppedToolCalls = dropUnresolvedToolCallParts(message);
+      const differs = hasFile || droppedSummary || droppedToolCalls || context != null;
       needsMemory ||= hasFile || event.memoryCopy || context != null;
 
       const db = positiveCount(Number(row.tokenCount));

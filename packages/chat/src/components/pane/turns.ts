@@ -74,11 +74,13 @@ export function toolNames(
 function reachedLimit({ finish_reason, content }: TMessage): boolean {
   return (
     finish_reason === 'length' ||
-    (content ?? []).some(
-      (part) =>
-        part?.type === ContentTypes.ERROR &&
-        failureCode(part[ContentTypes.ERROR]) === ErrorTypes.OUTPUT_BUDGET_EXHAUSTED,
-    )
+    (content ?? []).some((part) => {
+      if (part?.type !== ContentTypes.ERROR) {
+        return false;
+      }
+      const code = failureCode(part[ContentTypes.ERROR]);
+      return code === ErrorTypes.OUTPUT_BUDGET_EXHAUSTED || code === ErrorTypes.TOOL_CALL_TRUNCATED;
+    })
   );
 }
 
