@@ -26,11 +26,14 @@ export function extractBaseURL(url: string): string | null | undefined {
     return null;
   }
 
-  if (!url.includes('/v1')) {
+  // "/v1" must be a whole path segment: /v10 and /v1beta are different
+  // versions and must survive untouched.
+  const versionMatch = /\/v1(?=\/|$)/.exec(url);
+  if (!versionMatch) {
     return url;
   }
 
-  const v1Index = url.indexOf('/v1');
+  const v1Index = versionMatch.index;
   let baseUrl = url.substring(0, v1Index + 3);
 
   const openai = 'openai';
