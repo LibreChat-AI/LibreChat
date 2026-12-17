@@ -1,8 +1,15 @@
 import type { Model } from 'mongoose';
-import type { IArtifact, IArtifactBlob, IArtifactReport, IArtifactVersion } from '~/types/exhibit';
+import type {
+  IArtifact,
+  IArtifactBlob,
+  IArtifactLink,
+  IArtifactReport,
+  IArtifactVersion,
+} from '~/types/exhibit';
 import {
   artifactSchema,
   artifactBlobSchema,
+  artifactLinkSchema,
   artifactReportSchema,
   artifactVersionSchema,
 } from '~/schema/exhibit';
@@ -38,5 +45,13 @@ export function createArtifactBlobModel(mongoose: typeof import('mongoose')): Mo
   return (
     mongoose.models.ArtifactBlob ||
     mongoose.model<IArtifactBlob>('ArtifactBlob', artifactBlobSchema)
+  );
+}
+
+export function createArtifactLinkModel(mongoose: typeof import('mongoose')): Model<IArtifactLink> {
+  applyTenantIsolation(artifactLinkSchema);
+  return (
+    mongoose.models.ArtifactLink ||
+    mongoose.model<IArtifactLink>('ArtifactLink', artifactLinkSchema)
   );
 }
