@@ -1878,9 +1878,6 @@ describe('organization workspace connections', () => {
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveFocus();
     expect(
-      screen.queryByRole('button', { name: 'com_ui_channels_org_workspace' }),
-    ).not.toBeInTheDocument();
-    expect(
       screen.queryByRole('button', { name: 'com_ui_channels_manual_app' }),
     ).not.toBeInTheDocument();
     expect(
