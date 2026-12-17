@@ -403,6 +403,12 @@ export function chatCases(harness: Harness, pick?: Pick): void {
     const started = await chat.start(chat.turn(agent, 'A colour?'));
     const stream = await chat.follow(started);
     await harness.timeline.reached('provider', 'golden-main held');
+    /* The app stores a new conversation beside the model call, and queues nothing into one it has
+     * not stored. */
+    await harness.store.settled(async () => {
+      const stored = await harness.store.fresh('conversations');
+      return stored.some((row) => row.conversationId === started.conversation);
+    });
     const queued = await chat.post('/api/agents/chat/queued-turns/v2', {
       conversationId: started.conversation,
       parentMessageId: text(started.reply.body, 'responseMessageId'),
@@ -410,6 +416,7 @@ export function chatCases(harness: Harness, pick?: Pick): void {
       text: 'A number?',
       expectedPredecessorCreatedAt: started.createdAt,
     });
+    assert.equal(queued.status, 202, `nothing was queued: ${JSON.stringify(queued.body)}`);
     const tools = new Gate();
     harness.mcp.hold = tools;
     hold.open();
