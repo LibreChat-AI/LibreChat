@@ -1,8 +1,10 @@
 import type { RemoteAgentHelpers, RemoteAgentPorts, RemoteAgentWiring } from './express';
 import type { RemoteAgentServices } from './ports';
 import { PreflightError, endMCPLoad, noteMCPLoadFailure } from '~/agents/authority/readiness';
+import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { getMCPRequestContext } from '~/mcp/request';
 import { createRemoteAgentPorts } from './express';
+import { getRequestMemories } from '../memory';
 
 type Http = Parameters<RemoteAgentPorts['chat']>[1];
 type Envelope = Parameters<RemoteAgentPorts['chat']>[0];
@@ -66,6 +68,7 @@ function createPorts(helpers?: RemoteAgentHelpers) {
   const getAgentWithVersionCount = jest.fn(
     async (_filter: { id: string }): Promise<unknown> => null,
   );
+  const getRoleByName = jest.fn(async () => null);
   const wiring = {
     ...Object.fromEntries(names.map((name) => [name, note(name)])),
     keyRuns: { open: note('open') },
@@ -73,7 +76,7 @@ function createPorts(helpers?: RemoteAgentHelpers) {
     db: {
       getAgent,
       getAgentWithVersionCount,
-      getRoleByName: jest.fn(async () => null),
+      getRoleByName,
       getAgentApiKeyById: jest.fn(async () => null),
     },
   } as unknown as RemoteAgentWiring;
@@ -81,6 +84,7 @@ function createPorts(helpers?: RemoteAgentHelpers) {
     seen,
     getAgent,
     getAgentWithVersionCount,
+    getRoleByName,
     names: [...names, 'open', 'admit'],
     ports: createRemoteAgentPorts(wiring, helpers),
   };
@@ -148,6 +152,35 @@ describe('createRemoteAgentPorts', () => {
 
     expect(given).toHaveLength(8);
     for (const req of given) expect(req).toBe(http.req);
+  });
+
+  it('shares role grants and memories with every reader of the request', async () => {
+    const http = createHttp();
+    Object.assign(http.req.user, { role: 'USER' });
+    const { ports, getRoleByName } = createPorts();
+    const { services } = ports.chat(envelope, http);
+    const getFormattedMemories = jest.fn(async () => ({
+      withKeys: 'likes blue',
+      withoutKeys: 'likes blue',
+      totalTokens: 2,
+      memoryTokenMap: {},
+    }));
+
+    const grants = await services.resolveToolRoleGrants();
+    const reads = getRoleByName.mock.calls.length;
+    expect(reads).toBeGreaterThan(0);
+    await expect(resolveToolRoleGrants({ req: http.req, getRoleByName })).resolves.toBe(grants);
+    expect(getRoleByName).toHaveBeenCalledTimes(reads);
+
+    const memory = await services.buildMemory({
+      agent: { id: 'agent-1', memoryToolsRegistered: true },
+      userId: 'user-1',
+      memoryAvailable: true,
+      getFormattedMemories,
+    });
+    expect(memory).toContain('likes blue');
+    await getRequestMemories({ req: http.req, userId: 'user-1', getFormattedMemories });
+    expect(getFormattedMemories).toHaveBeenCalledTimes(1);
   });
 
   it('refuses a strict run by what the request’s own MCP context recorded', async () => {
