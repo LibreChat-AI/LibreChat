@@ -4,7 +4,7 @@ import { createReadStream } from 'fs';
 import { logger } from '@librechat/data-schemas';
 import { FileSources } from 'librechat-data-provider';
 import type { DecodeTextOptions } from './decode';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import { logAxiosError, readFileAsBuffer } from '~/utils';
 import { getFileExtractionLogDetails } from './extract';
 import { generateShortLivedToken } from '~/crypto/jwt';
@@ -29,7 +29,7 @@ export async function parseText({
   file_id,
   allowNativeFallback = true,
 }: {
-  req: ServerRequest;
+  req: TurnCaller;
   file: Express.Multer.File;
   file_id: string;
   allowNativeFallback?: boolean;

@@ -6,7 +6,7 @@ import type {
   TDefaultLLMDeliveryPath,
 } from 'librechat-data-provider';
 import type { DecodeTextOptions } from '~/files/decode';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import {
   extractInspectableFileText,
   getFileExtractionLogDetails,
@@ -46,7 +46,7 @@ interface ExtractedText {
 export interface UploadFallbackTextExtractors {
   parseDocument: (params: {
     file: Express.Multer.File;
-    req?: Pick<ServerRequest, 'config'>;
+    req?: Pick<TurnCaller, 'config'>;
   }) => Promise<ExtractedText>;
   parseTextNative: (
     file: Express.Multer.File,
@@ -103,7 +103,7 @@ export async function resolveUploadFallbackText({
 }: Omit<UploadFallbackTextRoute, 'mimeType'> & {
   file: Express.Multer.File;
   fileId: string;
-  req?: Pick<ServerRequest, 'config'>;
+  req?: Pick<TurnCaller, 'config'>;
   filters?: FiltersConfig;
   extractors?: UploadFallbackTextExtractors;
 }): Promise<string | undefined> {

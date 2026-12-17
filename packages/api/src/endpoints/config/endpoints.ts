@@ -14,8 +14,9 @@ import type {
   AgentCapabilities,
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { ServerRequest, TCustomEndpointsConfig } from '~/types';
+import type { RequestBody, TCustomEndpointsConfig } from '~/types';
 import type { GetAppConfigOptions } from '~/app/service';
+import type { TurnCaller } from '~/agents/scope';
 import { loadCustomEndpointsConfig as defaultLoadCustomEndpoints } from '~/endpoints/custom';
 import { ARTIFACT_TOOLS_MARKER, isArtifactToolsConfigured } from '~/exhibit/tools/register';
 import { isCodeEnvironmentSelectionEnabled } from '~/code/protocol';
@@ -52,10 +53,13 @@ function getAzureModelReasoningEfforts(
   return declared.length > 0 ? { modelReasoningEfforts: Object.fromEntries(declared) } : {};
 }
 
+/** A capability check also reads which endpoint the body names. */
+type CapabilityCaller = TurnCaller & { body?: Pick<RequestBody, 'endpoint' | 'endpointType'> };
+
 export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
   /** Return the catalog, or just the entry for an exact catalog key when supplied. */
-  getEndpointsConfig: (req: ServerRequest, endpoint?: string) => Promise<TEndpointsConfig>;
-  checkCapability: (req: ServerRequest, capability: AgentCapabilities) => Promise<boolean>;
+  getEndpointsConfig: (req: TurnCaller, endpoint?: string) => Promise<TEndpointsConfig>;
+  checkCapability: (req: CapabilityCaller, capability: AgentCapabilities) => Promise<boolean>;
 } {
   const {
     getAppConfig,
@@ -63,10 +67,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
     loadCustomEndpointsConfig = defaultLoadCustomEndpoints,
   } = deps;
 
-  async function getEndpointsConfig(
-    req: ServerRequest,
-    selected?: string,
-  ): Promise<TEndpointsConfig> {
+  async function getEndpointsConfig(req: TurnCaller, selected?: string): Promise<TEndpointsConfig> {
     const appConfig = req.config ?? (await getAppConfig(getAppConfigOptionsFromUser(req.user)));
     const defaultEndpointsConfig = await loadDefaultEndpointsConfig(appConfig, selected);
     const customEndpointsConfig = loadCustomEndpointsConfig(appConfig?.endpoints?.custom, selected);
@@ -213,7 +214,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
   }
 
   async function checkCapability(
-    req: ServerRequest,
+    req: CapabilityCaller,
     capability: AgentCapabilities,
   ): Promise<boolean> {
     const isAgents = isAgentsEndpoint(req.body?.endpointType || req.body?.endpoint);
