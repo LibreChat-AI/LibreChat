@@ -35,6 +35,7 @@ export function areConversationListItemFieldsEqual(
     areConversationIconFieldsEqual(prevConversation, nextConversation) &&
     prevConversation.conversationId === nextConversation.conversationId &&
     prevConversation.title === nextConversation.title &&
+    prevConversation.titleSetByUser === nextConversation.titleSetByUser &&
     prevConversation.chatProjectId === nextConversation.chatProjectId &&
     prevConversation.pinned === nextConversation.pinned &&
     prevConversation.isArchived === nextConversation.isArchived &&
