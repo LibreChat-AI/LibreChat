@@ -1,19 +1,20 @@
 import { channelStorageConfigSchema } from 'librechat-data-provider';
 import type { ChannelStorageConfig } from 'librechat-data-provider';
-import type { ClientSession } from 'mongoose';
 import type { SlackWorkspaceRecord } from '~/models/slackWorkspace';
 import type { AgentChannelRecord } from '~/models/channel';
 import {
   createSlackWorkspaceModel,
   createSlackInstallGenerationModel,
 } from '~/models/slackWorkspace';
-import { retireAgentChannel, initializeChannelScope, touchChannelScope } from './channelScope';
+import { retireAgentChannel, initializeChannelScope, isChannelScopeClosed } from './channelScope';
 import { eraseChannelFeedbackForChannel } from './channelFeedbackErasure';
-import { startRequiredTransactionSession } from '~/utils/transactions';
+import { isChannelOwnerClosed, openChannelOwner } from './channelOwner';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
-import { prepareChannelOwnerAdmission } from './channelOwner';
-import { touchSlackWorkspace } from './slackWorkspaceScope';
+import { isSlackWorkspaceActive } from './slackWorkspaceScope';
 import { createChannelIndexGate } from './channelIndexes';
+
+/** A missed attempt means that another writer changed the channel, which the next one then sees. */
+const CONTENTION_ATTEMPTS = 8;
 
 export type { AgentChannelRecord } from '~/models/channel';
 export type AgentChannelMetadata = Pick<
@@ -138,24 +139,11 @@ export function createAgentChannelMethods(
       );
   }
 
-  async function ownerWrite<T>(
-    createdBy: string,
-    tenantId: string | undefined,
-    write: (session: ClientSession) => Promise<T>,
-  ): Promise<T> {
-    const admit = await prepareChannelOwnerAdmission(mongoose, { userId: createdBy, tenantId });
-    const session = await startRequiredTransactionSession(mongoose);
-    try {
-      let result: T | undefined;
-      await session.withTransaction(async () => {
-        if (!(await admit(session))) throw new Error('Channel owner unavailable');
-        result = await write(session);
-      });
-      if (result === undefined) throw new Error('Channel write did not commit');
-      return result;
-    } finally {
-      await session.endSession();
-    }
+  /** A connection whose workspace is disconnected later stays active, without any authority. */
+  async function isInstalled(record: AgentChannelRecord): Promise<boolean> {
+    const { workspaceId, tenantId, status } = record;
+    if (!workspaceId || status !== 'active') return true;
+    return isSlackWorkspaceActive(mongoose, { workspaceId, tenantId });
   }
 
   async function validateMetadataPage(cursor: string | undefined, limit: number): Promise<void> {
@@ -186,23 +174,27 @@ export function createAgentChannelMethods(
       validWorkspaceBinding(input);
       if (input.status === 'deleting') throw new TypeError('Channel deletion requires retirement');
       await ensureIndexes();
-      await initializeChannelScope(mongoose, input.tenantId, input.channelId);
-      return ownerWrite(input.createdBy, input.tenantId, async (session) => {
-        if (!(await touchChannelScope(mongoose, input.tenantId, input.channelId, session)))
-          throw new Error('Channel admission closed');
-        if (
-          input.workspaceId &&
-          input.status === 'active' &&
-          !(await touchSlackWorkspace(
-            mongoose,
-            { workspaceId: input.workspaceId, tenantId: input.tenantId },
-            session,
-          ))
-        )
-          throw new Error('Slack installation unavailable');
-        const [record] = await channel().create([input], { session });
-        return record.toObject();
-      });
+      const { tenantId, channelId } = input;
+      const creator = { userId: input.createdBy, tenantId };
+      if (!(await openChannelOwner(mongoose, creator)))
+        throw new Error('Channel owner unavailable');
+      await initializeChannelScope(mongoose, tenantId, channelId);
+      if (await isChannelScopeClosed(mongoose, tenantId, channelId))
+        throw new Error('Channel admission closed');
+      if (!(await isInstalled(input))) throw new Error('Slack installation unavailable');
+      const created = await channel().create({ ...input, unchecked: true });
+      const { unchecked: _, ...record } = created.toObject();
+      // Deletion closes its scope before it looks for rows: it found this one, or this finds it.
+      const [abandoned, closed] = await Promise.all([
+        isChannelOwnerClosed(mongoose, creator),
+        isChannelScopeClosed(mongoose, tenantId, channelId),
+      ]);
+      if (abandoned || closed) {
+        await channel().deleteOne({ _id: created._id });
+        throw new Error(abandoned ? 'Channel owner unavailable' : 'Channel admission closed');
+      }
+      await channel().updateOne({ _id: created._id }, { $unset: { unchecked: 1 } });
+      return record;
     },
     async listAgentChannels(agentId: string): Promise<AgentChannelRecord[]> {
       const records = await channel()
@@ -299,45 +291,43 @@ export function createAgentChannelMethods(
     ): Promise<AgentChannelRecord | null> {
       // Deleting is an irreversible lifecycle operation, never a generic metadata patch.
       if (expectedStatus === 'deleting' || update.status === 'deleting') return null;
-      const write = async (session: ClientSession): Promise<AgentChannelRecord | null> =>
-        channel()
+      for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
+        const current = await channel()
+          .findOne({ channelId, createdBy })
+          .select(secrets)
+          .read('primary')
+          .lean();
+        if (!current || current.status === 'deleting') return null;
+        if (expectedStatus && current.status !== expectedStatus) return null;
+        if (expectedRevision !== undefined && current.revision !== expectedRevision) return null;
+        const { tenantId } = current;
+        if (!(await openChannelOwner(mongoose, { userId: createdBy, tenantId })))
+          throw new Error('Channel owner unavailable');
+        if (await isChannelScopeClosed(mongoose, tenantId, channelId)) return null;
+        const next = { ...current, ...update };
+        validWorkspaceBinding(next);
+        if (!(await isInstalled(next))) return null;
+        // The result was validated against exactly these values. Deletion changes the status.
+        const updated = await channel()
           .findOneAndUpdate(
             {
               channelId,
               createdBy,
-              status: expectedStatus ?? { $ne: 'deleting' },
-              ...(expectedRevision !== undefined ? { revision: expectedRevision } : {}),
+              status: current.status,
+              revision: current.revision ?? null,
+              workspaceId: current.workspaceId ?? null,
+              credentialMode: current.credentialMode ?? null,
+              encryptedBotToken: current.encryptedBotToken ?? null,
+              encryptedSigningSecret: current.encryptedSigningSecret ?? null,
             },
             { $set: update },
-            { new: true, session, runValidators: true },
+            { new: true, runValidators: true },
           )
           .select(secrets)
           .lean();
-      const parent = await channel().findOne({ channelId, createdBy }).select('tenantId').lean();
-      if (!parent) return null;
-      await initializeChannelScope(mongoose, parent.tenantId, channelId);
-      return ownerWrite(createdBy, parent.tenantId, async (session) => {
-        if (!(await touchChannelScope(mongoose, parent.tenantId, channelId, session))) return null;
-        const current = await channel()
-          .findOne({ channelId, createdBy })
-          .select(secrets)
-          .session(session)
-          .lean();
-        if (!current) return null;
-        const next = { ...current, ...update };
-        validWorkspaceBinding(next);
-        if (
-          next.workspaceId &&
-          next.status === 'active' &&
-          !(await touchSlackWorkspace(
-            mongoose,
-            { workspaceId: next.workspaceId, tenantId: parent.tenantId },
-            session,
-          ))
-        )
-          return null;
-        return write(session);
-      });
+        if (updated) return updated;
+      }
+      throw new Error('Channel is contended');
     },
     beginAgentChannelDeletion: beginDeletion,
     async deleteAgentChannel(

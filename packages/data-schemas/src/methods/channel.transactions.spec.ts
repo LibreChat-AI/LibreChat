@@ -17,7 +17,7 @@ jest.mock('~/config/winston', () => ({
   error: jest.fn(),
 }));
 
-describe('transactional channel writes fail before private persistence', () => {
+describe('transactional channel feedback fails before private persistence', () => {
   const standalone = new mongoose.Mongoose();
   const ferret = process.env.FERRETDB_URI ? new mongoose.Mongoose() : undefined;
   const engines: Array<readonly [string, typeof standalone]> = [
@@ -41,53 +41,9 @@ describe('transactional channel writes fail before private persistence', () => {
   });
 
   describe.each(engines)('%s', (_name, db) => {
-    it('rejects channel credentials, identity, bound-key and feedback writes before payload insertion', async () => {
+    it('rejects feedback writes before payload insertion', async () => {
       const userId = new db.Types.ObjectId();
       const channelId = randomUUID();
-      const channels = createAgentChannelMethods(db);
-      await expect(
-        channels.createAgentChannel({
-          channelId,
-          agentId: 'agent',
-          createdBy: String(userId),
-          type: 'slack',
-          status: 'active',
-          credentialMode: 'shared',
-          revision: 'revision',
-          encryptedBotToken: 'test-ciphertext',
-          encryptedSigningSecret: 'test-ciphertext',
-          slack: { teamId: 'team', appId: 'app', botUserId: 'bot' },
-        }),
-      ).rejects.toBeInstanceOf(TransactionUnavailableError);
-      await expect(
-        createChannelIdentityStorage(db).saveChannelIdentity(
-          {
-            tenantId: '_',
-            linkId: 'link',
-            revision: 'revision',
-            state: 'pending',
-            ticketHash: 'test-ticket',
-            ticketExpiresAtMs: 1000,
-            expiresAtMs: 2000,
-            identity: {
-              tenantId: '_',
-              channelId,
-              channelRevision: 'revision',
-              teamId: 'team',
-              externalUserId: 'actor',
-              agentId: 'agent',
-            },
-          },
-          null,
-        ),
-      ).rejects.toBeInstanceOf(TransactionUnavailableError);
-      await expect(
-        createAgentApiKeyMethods(db).createAgentApiKey({
-          userId,
-          name: 'Bound test key',
-          binding: { kind: 'channel', id: channelId },
-        }),
-      ).rejects.toBeInstanceOf(TransactionUnavailableError);
       const effect = jest.fn();
       await expect(
         withChannelFeedbackAuthority(
@@ -111,14 +67,7 @@ describe('transactional channel writes fail before private persistence', () => {
         ),
       ).rejects.toBeInstanceOf(TransactionUnavailableError);
       expect(effect).not.toHaveBeenCalled();
-      for (const model of [
-        'AgentChannel',
-        'ChannelIdentity',
-        'AgentApiKey',
-        'ChannelReply',
-        'ChannelFeedback',
-        'ChannelFeedbackEvent',
-      ]) {
+      for (const model of ['ChannelReply', 'ChannelFeedback', 'ChannelFeedbackEvent']) {
         expect(await db.model(model).countDocuments()).toBe(0);
       }
     });

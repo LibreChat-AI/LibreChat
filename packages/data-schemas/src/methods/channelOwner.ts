@@ -43,6 +43,16 @@ export async function isChannelOwnerOpen(
   return hasAnchor(mongoose, owner, false);
 }
 
+/** Whether the account may store something now. Creates its anchor, which later checks rely on. */
+export async function openChannelOwner(
+  mongoose: typeof import('mongoose'),
+  owner: ResponseOwner,
+): Promise<boolean> {
+  assertChannelOwner(owner);
+  await initializeResponseScopes(mongoose, [responseScopeKeys(owner, '')[0]]);
+  return isChannelOwnerOpen(mongoose, owner);
+}
+
 /** All private channel persistence joins the same account-erasure admission fence. */
 export async function prepareChannelOwnerAdmission(
   mongoose: typeof import('mongoose'),

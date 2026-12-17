@@ -189,7 +189,7 @@ it('keeps every attacker-chosen public wrapper outside the legacy validator dige
   });
 });
 
-it('serializes bound-key creation with final account erasure', async () => {
+it('refuses an in-flight bound key when its account is erased', async () => {
   const user = await mongoose.models.User.create({
     email: 'bound-key-owner@example.com',
     provider: 'local',
@@ -216,25 +216,14 @@ it('serializes bound-key creation with final account erasure', async () => {
     binding: { kind: 'grant', id: 'one' },
   });
   await waitForPause(started, creating);
-  let deleted = false;
-  const deleting = createUserMethods(mongoose)
-    .deleteUserById(ownerId)
-    .then((value) => {
-      deleted = true;
-      return value;
-    });
-  const drained = Promise.allSettled([creating, deleting]);
+  const refused = await expect(creating).rejects.toThrow('owner unavailable');
   try {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(deleted).toBe(false);
+    await createUserMethods(mongoose).deleteUserById(ownerId);
   } finally {
     release();
     paused.mockRestore();
-    await drained;
   }
-  const [created] = await Promise.all([creating, deleting]);
-  expect(await methods.validateAgentApiKey(created.key)).toBeNull();
-  expect(await methods.validateBoundAgentApiKey(created.key)).toBeNull();
+  await refused;
   expect(await mongoose.models.AgentApiKey.exists({ userId: user._id })).toBeNull();
   await expect(
     methods.createAgentApiKey({

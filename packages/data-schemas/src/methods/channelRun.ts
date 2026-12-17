@@ -33,6 +33,7 @@ import { assertChannelOwner, isChannelOwnerClosed } from './channelOwner';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createChannelIndexGate } from './channelIndexes';
 import { responseOwnerFilter } from './responseScope';
+import { eraseLateConnections } from './channelLate';
 import { getTenantId } from '~/config/tenantContext';
 
 export type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
@@ -1294,7 +1295,8 @@ export function createChannelRunStorage(
         await lanes().updateMany({ _id: { $in: ids }, userId }, checked);
         await threads.updateMany({ _id: { $in: ids }, userId }, checked);
       }
-      return late.length === limit || routes.length === limit;
+      const more = await eraseLateConnections(mongoose, limit);
+      return more || late.length === limit || routes.length === limit;
     },
   };
 }

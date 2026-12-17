@@ -9,6 +9,8 @@ export interface SlackRouteRecord {
   externalChannelId?: string;
   channelId: string;
   revision: string;
+  /** Stored, and not yet compared with the deletion of its channel. */
+  unchecked?: boolean;
 }
 
 export function createSlackRouteModel(
@@ -21,11 +23,13 @@ export function createSlackRouteModel(
       externalChannelId: String,
       channelId: { type: String, required: true },
       revision: { type: String, required: true },
+      unchecked: Boolean,
     },
     { timestamps: true },
   );
   schema.index({ workspaceId: 1, externalChannelId: 1 }, { unique: true });
   schema.index({ tenantId: 1, channelId: 1, _id: 1 });
+  schema.index({ unchecked: 1 }, { sparse: true });
   applyTenantIsolation(schema);
   return mongoose.models.SlackRoute ?? mongoose.model<SlackRouteRecord>('SlackRoute', schema);
 }

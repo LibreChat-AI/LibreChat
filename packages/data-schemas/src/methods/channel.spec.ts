@@ -148,7 +148,7 @@ it('does not close admission when a different owner requests deletion', () =>
     expect(await runs.admit(event(), 100)).toMatchObject({ duplicate: false });
   }));
 
-it('erases a credential creation already admitted before account deletion', () =>
+it('refuses a credential creation that account deletion overtakes', () =>
   scope(async () => {
     const user = await mongoose.models.User.create({
       email: 'connection-owner@example.com',
@@ -178,24 +178,14 @@ it('erases a credential creation already admitted before account deletion', () =
       encryptedSigningSecret: 'private-signing-secret',
     });
     await waitForPause(started, creation);
-    let finished = false;
-    const deletion = createUserMethods(mongoose)
-      .deleteUserById(userId)
-      .then((result) => {
-        finished = true;
-        return result;
-      });
-    const drained = Promise.allSettled([creation, deletion]);
+    const refused = await expect(creation).rejects.toThrow('owner unavailable');
     try {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(finished).toBe(false);
+      await createUserMethods(mongoose).deleteUserById(userId);
     } finally {
       release();
       paused.mockRestore();
-      await drained;
     }
-    await creation;
-    await deletion;
+    await refused;
     expect(await methods.getAgentChannel('channel')).toBeNull();
     await expect(
       methods.createAgentChannel({
