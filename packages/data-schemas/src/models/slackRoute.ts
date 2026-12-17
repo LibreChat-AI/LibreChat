@@ -37,6 +37,8 @@ export interface SlackThreadRouteRecord {
   externalThreadKey: string;
   channelId: string;
   userId: string;
+  /** Stored, and not yet compared with the deletion of its account. */
+  unchecked?: boolean;
 }
 
 export function createSlackThreadRouteModel(
@@ -49,7 +51,9 @@ export function createSlackThreadRouteModel(
     externalThreadKey: { type: String, required: true },
     channelId: { type: String, required: true },
     userId: { type: String, required: true },
+    unchecked: Boolean,
   });
+  schema.index({ unchecked: 1 }, { sparse: true });
   schema.index(
     { workspaceId: 1, externalUserId: 1, externalThreadKey: 1 },
     { unique: true, name: 'slack_thread_binding' },
