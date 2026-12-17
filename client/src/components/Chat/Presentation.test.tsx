@@ -95,7 +95,7 @@ jest.mock('~/components/Exhibit/Panel', () => ({
   default: ({ title, version, onShow, onClose, onAsk }: PanelProps) => (
     <aside aria-label={title}>
       <span>{`Version ${version}`}</span>
-      <button type="button" onClick={() => onShow(version - 1, false)}>
+      <button type="button" onClick={() => onShow(version - 1, true)}>
         {mockVersionBeforeLabel}
       </button>
       <button type="button" onClick={onClose}>
