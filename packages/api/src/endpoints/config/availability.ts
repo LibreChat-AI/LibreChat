@@ -3,7 +3,7 @@ import { EModelEndpoint } from 'librechat-data-provider';
 import type { TEndpointsConfig, TModelsConfig, TConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ServedCustomEndpoint } from '~/endpoints/custom/config';
-import type { ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 import { resolveServedCustomEndpoints } from '~/endpoints/custom/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isUserProvided } from '~/utils/common';
@@ -83,10 +83,10 @@ export function withholdEmptyEndpoints(
 }
 
 export interface AvailableEndpointsDeps {
-  getEndpointsConfig: (req: ServerRequest) => Promise<TEndpointsConfig>;
+  getEndpointsConfig: (req: TurnSource) => Promise<TEndpointsConfig>;
   /** Custom endpoint models for a config; one call coalesces endpoints sharing a gateway. */
   loadConfigModels: (
-    scope: Pick<ServerRequest, 'user'> & { config: AppConfig },
+    scope: Pick<TurnSource, 'user'> & { config: AppConfig },
   ) => Promise<TModelsConfig>;
 }
 
@@ -97,7 +97,7 @@ export interface AvailableEndpointsDeps {
  * config read, with no models resolution.
  */
 export async function getAvailableEndpointsConfig(
-  req: ServerRequest,
+  req: TurnSource,
   deps: AvailableEndpointsDeps,
 ): Promise<TEndpointsConfig> {
   /** Only server-key endpoints are withheld, so only their catalogs are worth fetching here. */

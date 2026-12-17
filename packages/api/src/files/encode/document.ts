@@ -18,11 +18,11 @@ import type {
   OpenAITextDocumentBlock,
   StrategyFunctions,
   DocumentResult,
-  ServerRequest,
 } from '~/types';
 import type { ValidationResult } from '~/files/validation';
 import type { ReachableAgent } from '~/agents/traversal';
 import type { MissingAttachmentHandler } from './utils';
+import type { TurnSource } from '~/agents/scope';
 import {
   pdfPages,
   countPdfPages,
@@ -432,7 +432,7 @@ const getCheckKey = ({ provider, model, fileSizeLimit }: DocumentCheck): string 
  * the file.
  */
 function getReaderChecks(
-  req: ServerRequest,
+  req: TurnSource,
   primary: DocumentCheck,
   recipients: readonly DocumentRecipient[],
 ): DocumentCheck[] {
@@ -631,7 +631,7 @@ function getBase64DecodedByteCount(content: string): number {
  *   limits differ from the primary agent's (`getReaderChecks`).
  */
 export async function encodeAndFormatDocuments(
-  req: ServerRequest,
+  req: TurnSource,
   files: DocumentInputFile[],
   params: {
     provider: Providers;

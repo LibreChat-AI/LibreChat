@@ -2,7 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { FileSources, mergeFileConfig } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { TokenCountFn } from '~/utils/text';
-import type { ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 import { processTextWithTokenLimit } from '~/utils/text';
 
 /**
@@ -47,7 +47,7 @@ export async function extractFileContext({
     source?: string;
     llmDeliveryPath?: string;
   })[];
-  req?: ServerRequest;
+  req?: TurnSource;
   tokenCountFn: TokenCountFn;
 }): Promise<string | undefined> {
   if (!attachments || attachments.length === 0) {

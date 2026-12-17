@@ -2,7 +2,7 @@ import http from 'http';
 import https from 'https';
 import { isAxiosError } from 'axios';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import { CODE_API_RATE_LIMIT_WAIT_DEFAULT_MS } from '~/code/limits';
 
 /**
@@ -65,7 +65,7 @@ export function createCodeApiUploadScope(params: {
 }
 
 export function getCodeApiUploadOptions(
-  req: ServerRequest,
+  req: TurnCaller,
   route: string,
 ): { scope: string; concurrency: number; retryWaitMs: number } {
   const user = req.user as typeof req.user & {

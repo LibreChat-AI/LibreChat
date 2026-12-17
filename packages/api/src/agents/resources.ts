@@ -19,6 +19,7 @@ import type { IMongoFile, AppConfig, IUser } from '@librechat/data-schemas';
 import type { QueryFilter, QueryOptions, ProjectionType } from 'mongoose';
 import type { CodeExecutionContext } from './execution';
 import type { CodeEnvScope } from '~/files/code/scope';
+import type { TurnSource } from '~/agents/scope';
 import type { ServerRequest } from '~/types';
 import {
   getCodeFileDestination,
@@ -84,7 +85,7 @@ export type TProvisionToVectorDB = (params: {
  */
 export type TCheckSessionsAlive = (params: {
   files: TFile[];
-  req?: ServerRequest;
+  req?: TurnSource;
   apiKey?: string;
   staleSafeWindowMs?: number;
   baseURL?: string;
@@ -465,7 +466,7 @@ const computeProvisionState = async ({
   legacySearchProbeTimeoutMs = DEFAULT_LEGACY_SEARCH_PROBE_TIMEOUT_MS,
   staleSafeWindowMs,
 }: {
-  req?: ServerRequest;
+  req?: TurnSource;
   attachments: Array<TFile>;
   codeFileIds: ReadonlySet<string>;
   codeSnapshotMounts: ReadonlyMap<string, string>;
@@ -815,7 +816,7 @@ export const primeResources = async ({
   conversationImageFiles,
   screenConversationImageFiles,
 }: {
-  req?: ServerRequest;
+  req?: TurnSource;
   principal?: Pick<IUser, 'id' | 'role'>;
   appConfig?: AppConfig;
   requestFileSet: Set<string>;

@@ -40,7 +40,8 @@ import type { BaseMessage, ToolMessage } from '@librechat/agents/langchain/messa
 import type { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { Response as ServerResponse } from 'express';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
-import type { ServerRequest, RunLLMConfig } from '~/types';
+import type { TurnSource } from '~/agents/scope';
+import type { RunLLMConfig } from '~/types';
 import { resolveConfigHeaders, createSafeUser, getSafeErrorMetadata, writeGuarded } from '~/utils';
 import { contentFilterModelBoundBlockResponse } from '~/middleware/contentFilter';
 import { extractMemoryContent } from '~/protection/adapters/submissions';
@@ -659,7 +660,7 @@ export async function buildInlineMemoryContext({
   getFormattedMemories,
 }: {
   agent: InlineMemoryAgent;
-  req: ServerRequest;
+  req: TurnSource;
   userId: string | ObjectId;
   memoryAvailable: boolean;
   getFormattedMemories: MemoryMethods['getFormattedMemories'];
@@ -736,7 +737,7 @@ export async function isMemoryToolAllowed({
   writePermissions = [],
   getRoleByName,
 }: {
-  req: ServerRequest;
+  req: TurnSource;
   writePermissions?: Permissions[];
   getRoleByName: GetRoleByName;
 }): Promise<boolean> {
@@ -785,7 +786,7 @@ export async function buildInlineMemoryTool({
   getRoleByName,
 }: {
   toolName: string;
-  req: ServerRequest;
+  req: TurnSource;
   agent: InlineMemoryAgent;
   userId: string | ObjectId;
   memoryMethods: Pick<MemoryMethods, 'setMemory' | 'deleteMemory' | 'getFormattedMemories'>;

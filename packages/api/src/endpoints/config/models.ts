@@ -8,10 +8,11 @@ import {
 } from 'librechat-data-provider';
 import type { TModelsConfig, TEndpoint } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { ServerRequest, GetUserKeyValuesFunction, UserKeyValues } from '~/types';
 import type { CatalogDiscoveryOptions, FetchModelsParams } from '~/endpoints/models';
+import type { GetUserKeyValuesFunction, UserKeyValues } from '~/types';
 import type { ServedCustomEndpoint } from '~/endpoints/custom/config';
 import type { GetAppConfigOptions } from '~/app/service';
+import type { TurnCaller } from '~/agents/scope';
 import { fetchModels as defaultFetchModels, resolveModelFetchTimeout } from '~/endpoints/models';
 import { isServedCustomEndpoint, resolveServedCustomEndpoints } from '~/endpoints/custom/config';
 import { getTokenConfigKey } from '~/endpoints/custom/initialize';
@@ -97,7 +98,7 @@ export function createLoadConfigModels(deps: LoadConfigModelsDeps) {
   const { getAppConfig, getUserKeyValues, fetchModels = defaultFetchModels } = deps;
 
   return async function loadConfigModels(
-    req: ServerRequest,
+    req: TurnCaller,
     requestedEndpoint?: string,
     options?: CatalogDiscoveryOptions,
   ): Promise<TModelsConfig> {

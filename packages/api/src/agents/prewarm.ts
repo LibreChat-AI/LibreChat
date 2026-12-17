@@ -2,7 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { CacheKeys } from 'librechat-data-provider';
 import type { StatefulCodeEnvironment } from 'librechat-data-provider';
 import type { Keyv } from 'keyv';
-import type { ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 import {
   codeExecutionHeaders,
   resolveCodeExecutionContext,
@@ -108,10 +108,7 @@ export async function shouldSignalSandboxStart(conversationId?: string | null): 
   return inflight != null && ready == null;
 }
 
-async function sendPrewarmRequest(
-  req: ServerRequest,
-  context: CodeExecutionContext,
-): Promise<void> {
+async function sendPrewarmRequest(req: TurnSource, context: CodeExecutionContext): Promise<void> {
   const authHeaders = await getCodeApiAuthHeaders(req);
   const response = await fetch(`${context.baseUrl}/exec`, {
     method: 'POST',
@@ -180,7 +177,7 @@ function collectPrewarmContexts(
 }
 
 async function maybePrewarmContext(
-  req: ServerRequest,
+  req: TurnSource,
   context: CodeExecutionContext,
   conversationId: string,
 ): Promise<boolean> {
@@ -222,7 +219,7 @@ async function maybePrewarmContext(
  * in-flight marker's TTL then acts as the retry backoff.
  */
 export function maybePrewarmCodeSandbox(params: {
-  req: ServerRequest;
+  req: TurnSource;
   conversationId?: string | null;
   agents: PrewarmAgents;
 }): void {

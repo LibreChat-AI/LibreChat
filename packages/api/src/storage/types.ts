@@ -1,5 +1,5 @@
 import type { TFile } from 'librechat-data-provider';
-import type { ServerRequest } from '~/types/http';
+import type { TurnSource } from '~/agents/scope';
 
 export interface SaveBufferParams {
   userId: string;
@@ -48,7 +48,7 @@ export interface SaveURLResult {
 }
 
 export interface UploadFileParams {
-  req: ServerRequest;
+  req: TurnSource;
   file: Express.Multer.File;
   file_id: string;
   basePath?: string;
@@ -59,7 +59,7 @@ export interface UploadFileParams {
 }
 
 export interface DownloadURLParams {
-  req?: ServerRequest;
+  req?: TurnSource;
   file: TFile;
   customFilename?: string | null;
   contentType?: string | null;

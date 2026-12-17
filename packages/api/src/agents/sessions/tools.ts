@@ -10,7 +10,7 @@ import type {
   SessionReadStorage,
 } from '@librechat/data-schemas';
 import type { GenericTool } from '@librechat/agents';
-import type { ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 import { createPatternContentInspector } from '~/protection/detectors/pattern';
 import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { isTemporaryTurn } from '~/conversations/retention';
@@ -47,9 +47,9 @@ export interface SessionTools {
   tools: GenericTool[];
 }
 
-type Request = Pick<ServerRequest, 'user' | 'resolvedConversation' | 'authStrategy'> & {
+type Request = Pick<TurnSource, 'user' | 'resolvedConversation' | 'authStrategy'> & {
   body?: { isTemporary?: boolean };
-  config?: Pick<NonNullable<ServerRequest['config']>, 'config' | 'endpoints' | 'interfaceConfig'>;
+  config?: Pick<NonNullable<TurnSource['config']>, 'config' | 'endpoints' | 'interfaceConfig'>;
   tenantId?: string;
 };
 

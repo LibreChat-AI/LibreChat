@@ -1,6 +1,6 @@
 import type { CodeApiExecutionProfile, FileRefs } from '@librechat/agents';
 import type { SandboxImageReadResult } from './image';
-import type { ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 
 export interface SandboxTextReadParams {
   file_path: string;
@@ -11,7 +11,7 @@ export interface SandboxTextReadParams {
   executionProfile?: CodeApiExecutionProfile;
   bridgeWorkerId?: string;
   executionRouteKey?: string;
-  req?: ServerRequest;
+  req?: TurnSource;
   /** Requests the complete file within this byte budget, not a truncated prefix. */
   maxBytes?: number;
   signal?: AbortSignal;

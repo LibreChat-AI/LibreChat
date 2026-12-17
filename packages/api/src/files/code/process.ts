@@ -20,7 +20,7 @@ import type { OfficeHtmlOptions } from '~/files/documents/html';
 import type { RetentionExpiry } from '~/files/retention';
 import type { extractCodeArtifactText } from './extract';
 import type { logAxiosError } from '~/utils/axios';
-import type { ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 import { withFileProvisioning, FileProvisionPersistenceError } from '../operations';
 import { createCodeOutputPersistence } from './publication';
 
@@ -28,7 +28,7 @@ export type CodeOutputProcessorInput = Omit<
   ProcessPublishedCodeOutputInput,
   'publication' | 'agentId'
 > & {
-  req: ServerRequest & Required<Pick<ServerRequest, 'user' | 'config'>>;
+  req: TurnSource & Required<Pick<TurnSource, 'user' | 'config'>>;
   agentId?: string;
   toolCallId?: string;
   freshClaimAfter?: number;
@@ -56,15 +56,15 @@ type DownloadFallbackInput = Pick<
 
 export interface CodeOutputProcessorDeps {
   fileStorage: FileProvisionStorage;
-  getCodeOutputFileSettings: (req: ServerRequest) => {
+  getCodeOutputFileSettings: (req: TurnSource) => {
     endpointFileConfig: ReturnType<typeof getEndpointFileConfig>;
     fileSizeLimit: number;
   };
   downloadCodeOutputBuffer: (input: DownloadInput) => Promise<Buffer>;
   createDownloadFallback: (input: DownloadFallbackInput) => CodeOutputDownloadFallback;
-  getRetentionExpiry: (req: ServerRequest) => Promise<RetentionExpiry>;
+  getRetentionExpiry: (req: TurnSource) => Promise<RetentionExpiry>;
   convertImage: (
-    req: ServerRequest,
+    req: TurnSource,
     buffer: Buffer,
     detail: 'high',
     filename: string,

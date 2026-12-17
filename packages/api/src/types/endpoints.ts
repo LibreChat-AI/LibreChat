@@ -1,9 +1,10 @@
 import type { ClientOptions, OpenAIClientOptions } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { TConfig } from 'librechat-data-provider';
-import type { RequestBody, RequestUser, ServerRequest } from './http';
 import type { ReasoningCapabilityDeps } from './reasoning';
+import type { RequestBody, RequestUser } from './http';
 import type { EndpointTokenConfig } from './tokens';
+import type { TurnSource } from '~/agents/scope';
 import type { AzureOptions } from './azure';
 
 export type TCustomEndpointsConfig = Partial<{ [key: string]: Omit<TConfig, 'order'> }>;
@@ -68,7 +69,7 @@ interface InitializeParamsBase {
 
 /** Request-backed compatibility contract retained for existing endpoint callers. */
 export interface BaseInitializeParams extends InitializeParamsBase {
-  req: ServerRequest;
+  req: TurnSource;
   runtime?: never;
 }
 

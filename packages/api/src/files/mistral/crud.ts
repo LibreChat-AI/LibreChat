@@ -16,11 +16,11 @@ import type {
   MistralOCRUploadResult,
   MistralOCRError,
   OCRResultPage,
-  ServerRequest,
   OCRResult,
   OCRImage,
 } from '~/types';
 import type { OCRAuthParams, OCRAuthResult } from './auth';
+import type { TurnCaller } from '~/agents/scope';
 import {
   getOutboundTimeout,
   outboundRequestBudget,
@@ -57,7 +57,7 @@ interface GoogleServiceAccount {
 /** Helper type for OCR request context */
 interface OCRContext {
   signal?: AbortSignal;
-  req: ServerRequest;
+  req: TurnCaller;
   file: Express.Multer.File;
   loadOCRAuthValues: (params: OCRAuthParams) => Promise<OCRAuthResult>;
 }

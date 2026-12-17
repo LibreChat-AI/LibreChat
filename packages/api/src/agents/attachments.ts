@@ -8,7 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { TokenCountFn } from '~/utils/text';
-import type { ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { AGENT_ATTACHMENT_LIMIT_EXCEEDED } from './errors';
 import { AttachmentSizeError } from '~/files/encode/utils';
@@ -375,7 +375,7 @@ export function assertAgentAttachmentTopology({
 }: {
   sharedAttachments?: IMongoFile[];
   scopedAttachmentsByAgentId?: Map<string, IMongoFile[]>;
-  req?: ServerRequest;
+  req?: TurnSource;
   endpoint?: string | null;
   endpointType?: string | null;
   endpointsByAgentId?: AgentAttachmentEndpointsByAgentId;
@@ -441,7 +441,7 @@ type AgentMemoryPhase =
   | 'after_final_publish';
 
 interface AgentMemoryContext {
-  req?: ServerRequest;
+  req?: TurnSource;
   conversationId?: string | null;
   messageId?: string | null;
   attachments?: Iterable<AttachmentTelemetryFile | null | undefined> | null;
@@ -826,7 +826,7 @@ export function buildAgentScopedAttachmentMap({
   agentIds: string[];
   attachmentsByAgentId: AgentContextAttachmentsByAgentId<IMongoFile>;
   sharedRunAttachmentIds?: Set<string>;
-  req?: ServerRequest;
+  req?: TurnSource;
   endpoint?: string | null;
   endpointType?: string | null;
   endpointsByAgentId?: AgentAttachmentEndpointsByAgentId;
@@ -863,7 +863,7 @@ type TurnScopeAgent = { id?: string; endpoint?: string | null };
  * options are cleared when the turn's request is cleaned up.
  */
 export interface AgentTurnScope {
-  req?: ServerRequest;
+  req?: TurnSource;
   agent?: TurnScopeAgent | null;
   endpoint?: string | null;
   endpointType?: string | null;
@@ -953,7 +953,7 @@ export async function buildAgentScopedContext({
   sharedRunAttachmentIds?: Set<string>;
   sharedAttachments?: IMongoFile[];
   historicalFileIds?: ReadonlySet<string>;
-  req?: ServerRequest;
+  req?: TurnSource;
   tokenCountFn?: TokenCountFn;
   endpoint?: string | null;
   endpointType?: string | null;

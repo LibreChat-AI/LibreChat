@@ -14,7 +14,7 @@ import type {
   UploadResult,
 } from '~/storage/types';
 import type { FileStorageDeletionObserver } from '~/files/dispatch';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import {
   parseS3Key,
   getS3Key,
@@ -251,7 +251,7 @@ export async function uploadFileToCloudFront(
 
 /** Delete file from S3 and optionally invalidate CloudFront cache. */
 export async function deleteFileFromCloudFront(
-  req: ServerRequest,
+  req: TurnCaller,
   file: TFile,
   client?: unknown,
   onDelete?: FileStorageDeletionObserver,
@@ -293,7 +293,7 @@ export function getLocalStorageRegion(): string | undefined {
 
 /** Get a file stream from its owning regional origin. */
 export async function getCloudFrontFileStream(
-  req: ServerRequest,
+  req: TurnCaller,
   filePath: string,
   options?: { signal?: AbortSignal },
 ): Promise<Readable> {

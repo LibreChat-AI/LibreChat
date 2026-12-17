@@ -2,7 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import type { PreparedCodeOutputEntry } from '~/files/code/preflight';
 import type { GenerationSettledWaitOptions } from '../stream/settled';
 import type { CodeExecutionContext } from './execution';
-import type { ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 
 /**
  * Leading sub-second retries cover the common case of a fast background task
@@ -62,7 +62,7 @@ export interface CodeHarvestDeps {
   generationCreatedAt?: number;
   /** The stream owning that epoch; nested child conversations must observe their own. */
   generationStreamId?: string | null;
-  req: ServerRequest;
+  req: TurnSource;
   /** Data-schemas method: idempotent tool-call part patch + attachment append. */
   updateToolCallResult: (params: {
     userId: string;
@@ -78,13 +78,13 @@ export interface CodeHarvestDeps {
   }) => Promise<{ matched: boolean; unfinished: boolean }>;
   /** Host preflight: inspects the entire generated-file batch before any write. */
   preflightCodeOutputBatch: (params: {
-    req: ServerRequest;
+    req: TurnSource;
     artifact: HarvestArtifact;
     codeExecutionContext?: CodeExecutionContext;
   }) => Promise<PreparedCodeOutputEntry[]>;
   /** Host file service: downloads and persists one code output file. */
   processCodeOutput: (params: {
-    req: ServerRequest;
+    req: TurnSource;
     id: string;
     name: string;
     messageId: string;

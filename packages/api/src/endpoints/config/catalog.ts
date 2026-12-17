@@ -2,7 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { EModelEndpoint, getEnabledEndpoints } from 'librechat-data-provider';
 import type { TConfig, TEndpointsConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { ServerRequest } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 type Entry = Partial<TConfig> & Record<string, unknown>;
@@ -47,9 +47,9 @@ export function createDefaultEndpointsLoader({
 }
 
 export async function loadChatEndpointConfig(
-  req: ServerRequest,
+  req: TurnSource,
   endpoint: unknown,
-  load: (req: ServerRequest, name: string) => Promise<TEndpointsConfig>,
+  load: (req: TurnSource, name: string) => Promise<TEndpointsConfig>,
 ): Promise<TEndpointsConfig | undefined> {
   if (typeof endpoint !== 'string' || !endpoint) {
     return;

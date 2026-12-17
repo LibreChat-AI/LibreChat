@@ -2,10 +2,10 @@ import type { IMongoFile } from '@librechat/data-schemas';
 import type { Readable } from 'stream';
 import type { FileStorageDeletionObserver } from '~/files/dispatch';
 import type { DownloadURLParams } from '~/storage/types';
-import type { ServerRequest } from './http';
+import type { TurnSource } from '~/agents/scope';
 export interface STTService {
   getInstance(): Promise<STTService>;
-  getProviderSchema(req: ServerRequest): Promise<[string, object, string[] | undefined]>;
+  getProviderSchema(req: TurnSource): Promise<[string, object, string[] | undefined]>;
   sttRequest(
     provider: string,
     schema: object,
@@ -207,13 +207,13 @@ export interface StrategyFunctions {
   /** Canonical object identity independent of renewable delivery URLs. */
   getStorageKey?: (file: { filepath: string; storageKey?: string | null }) => string;
   getDownloadStream: (
-    req: ServerRequest,
+    req: TurnSource,
     filepath: string,
     options?: { signal?: AbortSignal },
   ) => Promise<Readable>;
   getDownloadURL?: (params: DownloadURLParams) => Promise<string>;
   deleteFile?: (
-    req: ServerRequest,
+    req: TurnSource,
     file: {
       filepath: string;
       storageKey?: string | null;

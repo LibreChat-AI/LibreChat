@@ -14,8 +14,9 @@ import type {
   AgentCapabilities,
 } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { ServerRequest, TCustomEndpointsConfig } from '~/types';
 import type { GetAppConfigOptions } from '~/app/service';
+import type { TCustomEndpointsConfig } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 import { loadCustomEndpointsConfig as defaultLoadCustomEndpoints } from '~/endpoints/custom';
 import { ARTIFACT_TOOLS_MARKER, isArtifactToolsConfigured } from '~/exhibit/tools/register';
 import { isCodeEnvironmentSelectionEnabled } from '~/code/protocol';
@@ -54,8 +55,8 @@ function getAzureModelReasoningEfforts(
 
 export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
   /** Return the catalog, or just the entry for an exact catalog key when supplied. */
-  getEndpointsConfig: (req: ServerRequest, endpoint?: string) => Promise<TEndpointsConfig>;
-  checkCapability: (req: ServerRequest, capability: AgentCapabilities) => Promise<boolean>;
+  getEndpointsConfig: (req: TurnSource, endpoint?: string) => Promise<TEndpointsConfig>;
+  checkCapability: (req: TurnSource, capability: AgentCapabilities) => Promise<boolean>;
 } {
   const {
     getAppConfig,
@@ -63,10 +64,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
     loadCustomEndpointsConfig = defaultLoadCustomEndpoints,
   } = deps;
 
-  async function getEndpointsConfig(
-    req: ServerRequest,
-    selected?: string,
-  ): Promise<TEndpointsConfig> {
+  async function getEndpointsConfig(req: TurnSource, selected?: string): Promise<TEndpointsConfig> {
     const appConfig = req.config ?? (await getAppConfig(getAppConfigOptionsFromUser(req.user)));
     const defaultEndpointsConfig = await loadDefaultEndpointsConfig(appConfig, selected);
     const customEndpointsConfig = loadCustomEndpointsConfig(appConfig?.endpoints?.custom, selected);
@@ -212,10 +210,7 @@ export function createEndpointsConfigService(deps: EndpointsConfigDeps): {
     return orderEndpointsConfig(mergedConfig as TEndpointsConfig);
   }
 
-  async function checkCapability(
-    req: ServerRequest,
-    capability: AgentCapabilities,
-  ): Promise<boolean> {
+  async function checkCapability(req: TurnSource, capability: AgentCapabilities): Promise<boolean> {
     const isAgents = isAgentsEndpoint(req.body?.endpointType || req.body?.endpoint);
     const endpointsConfig = await getEndpointsConfig(req);
     const capabilities =
