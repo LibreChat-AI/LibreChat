@@ -223,6 +223,7 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').admitRemoteAgentRun(...args, require('@librechat/api')),
   createRemoteRun: (...args) =>
     jest.requireActual('@librechat/api').createRemoteRun(...args, require('@librechat/api')),
+  createCachedTokenCounter: jest.fn(async () => () => 1),
   createRemoteToolOptions: (...args) =>
     jest.requireActual('@librechat/api').createRemoteToolOptions(...args),
   createRemoteUsageSettlement: (...args) =>
