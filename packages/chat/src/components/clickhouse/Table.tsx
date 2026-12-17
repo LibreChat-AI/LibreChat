@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocalize } from '@librechat/client';
 import {
   Grid,
@@ -8,8 +8,8 @@ import {
   Pagination,
   CheckboxMultiSelect,
 } from '@clickhouse/click-ui';
+import type { KeyboardEvent, ReactElement } from 'react';
 import type { CellProps } from '@clickhouse/click-ui';
-import type { ReactElement } from 'react';
 import type { Row } from './types';
 import { useBooleanLabels } from './labels';
 import { formatValue } from './format';
@@ -20,6 +20,8 @@ const PAGE_SIZE = 50;
 const ROW_HEIGHT = 33;
 const HEADER_HEIGHT = 34;
 const BORDER_HEIGHT = 2.5;
+/** The part of Click UI's grid that scrolls, by the one mark it has. */
+const SCROLLING_PART = '[data-testid="grid-outer-element"]';
 
 /** Columns that name a row, shown before the others. */
 const LEADING = new Set(['name', 'title', 'label']);
@@ -39,6 +41,21 @@ function getColumns(rows: Row[]): string[] {
     ...names.filter((name) => LEADING.has(name)),
     ...names.filter((name) => !LEADING.has(name)),
   ];
+}
+
+/**
+ * Click UI's grid cancels every key, so Tab could never leave it. It leaves alone an event that is
+ * cancelled already, and has no option for this, so it is shown Tab as one.
+ */
+function hideTab(event: KeyboardEvent): void {
+  if (event.key === 'Tab') {
+    event.defaultPrevented = true;
+  }
+}
+
+/** Shows the event as it is again to what is around the grid, such as a dialog that keeps the focus. */
+function showTab(event: KeyboardEvent): void {
+  event.defaultPrevented = event.nativeEvent.defaultPrevented;
 }
 
 export function Table({ rows }: { rows: Row[] }): ReactElement {
@@ -63,6 +80,12 @@ export function Table({ rows }: { rows: Row[] }): ReactElement {
     () => rows.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE),
     [rows, current],
   );
+  const root = useRef<HTMLDivElement>(null);
+  /* The grid moves the focus from its scrolling part to itself at every key. With both as stops for
+     Tab, Tab would go from one to the other without end. */
+  const keepOneStop = useCallback(() => {
+    root.current?.querySelector(SCROLLING_PART)?.setAttribute('tabindex', '-1');
+  }, []);
   const height = visible.length * ROW_HEIGHT + HEADER_HEIGHT + BORDER_HEIGHT;
 
   const Cell: CellProps = useCallback(
@@ -77,7 +100,7 @@ export function Table({ rows }: { rows: Row[] }): ReactElement {
   );
 
   return (
-    <div>
+    <div ref={root} onKeyDown={showTab}>
       {all.length > 3 && (
         <div className="ms-auto mb-2 flex max-w-[220px] justify-end">
           <CheckboxMultiSelect
@@ -102,6 +125,8 @@ export function Table({ rows }: { rows: Row[] }): ReactElement {
             rowCount={visible.length}
             columnCount={columns.length}
             showHeader
+            onKeyDown={hideTab}
+            onItemsRendered={keepOneStop}
           />
           {pages > 1 && (
             <>

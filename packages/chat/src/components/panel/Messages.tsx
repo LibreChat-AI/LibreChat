@@ -57,6 +57,7 @@ import { useChatInterface } from '../pane/config';
 import { LoadingSpinner } from '../pane/ChatPane';
 import { useListedAgent } from '../pane/Agents';
 import ContentRow from '../messages/ContentRow';
+import { scroller } from '../messages/scroller';
 import { toolNames } from '../pane/turns';
 import { ForkProvider } from './Fork';
 import { StoredFiles } from './Files';
@@ -370,11 +371,7 @@ function Column({
   const last = rows.length - 1;
   return (
     <div className="relative flex-1 overflow-hidden overflow-y-auto">
-      <div
-        ref={scrollableRef}
-        className="h-full w-full scrollbar-gutter-stable overflow-y-auto"
-        onScroll={debouncedHandleScroll}
-      >
+      <div {...scroller} ref={scrollableRef} onScroll={debouncedHandleScroll}>
         <div ref={contentRef} className="flex flex-col pt-4 pb-9">
           {rows.length === 0 ? (
             <div className="text-text-secondary flex w-full items-center justify-center p-3 text-base">

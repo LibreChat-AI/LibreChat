@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- The ClickHouse card's table no longer traps the keyboard. It is one stop for Tab, which goes on to the next control and, with Shift, back to the one before. The arrow keys still move between cells, and a dialog around the card keeps the focus in it.
+- `ChatPanel`: after a click in the messages, the arrow and page keys scroll them, also where the host has something focusable around the panel, such as a dialog. `MessagesView` already did.
+- Dark mode: numbers, types and attributes (`#e65e97`) and titles (`#f55764`) in code blocks are lighter. They had a contrast of 3.4:1 to 4.4:1 on the surfaces code is drawn on, and now have at least 4.5:1.
+
 ## 0.1.0-next.17
 
 - A host can tell a lost sign-in and a reached limit from other failures. `cause` is `sign_in` or `limit` on the `turn` events `refused` and `failed`, on what `send` and `open` resolve with, and on the controller's snapshot until the next try. The reader is told which of the two it is, in place of a general failure. Existing fields keep their values.

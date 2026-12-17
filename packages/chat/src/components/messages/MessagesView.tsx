@@ -23,6 +23,7 @@ import PendingSteers from './PendingSteers';
 import ScrollButton from './ScrollButton';
 import PendingTurn from './PendingTurn';
 import MessageNav from './MessageNav';
+import { scroller } from './scroller';
 import Thread from './thread/Thread';
 
 export type { MessagesThreadProps, MessagesScrollButtonProps };
@@ -245,11 +246,11 @@ export default function MessagesView({
             browser's scroll anchoring is off: the two reacting to the same insertions would
             double-correct. Otherwise the browser holds the reader and the hook stands down. */}
         <div
+          {...scroller}
           className={cn(
-            'h-full w-full scrollbar-gutter-stable overflow-y-auto focus:outline-hidden',
+            scroller.className,
             mountWindow != null && pinsByHand(isSubmitting) && '[overflow-anchor:none]',
           )}
-          tabIndex={-1}
           onScroll={debouncedHandleScroll}
           ref={scrollableRef}
         >
