@@ -7,7 +7,6 @@ import AuthStatus, { AuthHeadContext, AuthTitle } from './Status';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import { hasPublishedPolicies } from '~/utils/policies';
 import { TranslationKeys, useLocalize } from '~/hooks';
-import SocialLoginRender from './SocialLoginRender';
 import { withBasePath } from '~/utils/redirect';
 import Logo from '~/components/Brand/Logo';
 import LegalConsent from './LegalConsent';
@@ -78,7 +77,6 @@ function AuthLayout({
   const isInitialLoading = isFetching && startupConfig == null;
   const isRegister = pathname.includes('register');
   const isLogin = !pathname.includes('2fa') && pathname.includes('login');
-  const showsSocialLogin = isLogin || isRegister;
   /** Both ways in state it, rather than the layout guessing which of them can
    *  create an account. That guess is not available here: account creation
    *  also happens on a first provider sign-in, on a first LDAP sign-in through
@@ -177,9 +175,6 @@ function AuthLayout({
         <div className="flex w-full flex-col">
           {children}
           {renderRouteError()}
-          {showsSocialLogin && (
-            <SocialLoginRender startupConfig={startupConfig} showPasskey={isLogin} />
-          )}
           {statesConsentBelowProviders && <LegalConsent startupConfig={startupConfig} />}
         </div>
       </>

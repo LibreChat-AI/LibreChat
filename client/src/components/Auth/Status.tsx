@@ -2,6 +2,7 @@ import { createContext, useContext, useLayoutEffect } from 'react';
 import { Skeleton } from '@librechat/client';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode, Ref } from 'react';
+import Logo from '~/components/Brand/Logo';
 import { cn } from '~/utils';
 
 /** Set by the auth layout: a status screen brings its own mark and title, so while one is shown the
@@ -83,6 +84,7 @@ export default function AuthStatus({
   icon,
   tone,
   mark,
+  brand = false,
   title,
   description,
   live,
@@ -93,6 +95,8 @@ export default function AuthStatus({
   tone?: 'neutral' | 'success';
   /** Drawn inside the mark instead of an icon, such as a spinner. */
   mark?: ReactNode;
+  /** Opens with the deployment's logo instead of a mark, for a step of signing in itself. */
+  brand?: boolean;
   title: ReactNode;
   description?: ReactNode;
   live?: boolean;
@@ -108,9 +112,15 @@ export default function AuthStatus({
   return (
     <div className="flex w-full flex-col items-center gap-8">
       <div className="flex w-full flex-col items-center gap-5">
-        <StatusMark icon={icon} tone={tone}>
-          {mark}
-        </StatusMark>
+        {brand ? (
+          <div className="flex h-10 w-full items-center justify-center">
+            <Logo className="h-full w-full" titleFallback />
+          </div>
+        ) : (
+          <StatusMark icon={icon} tone={tone}>
+            {mark}
+          </StatusMark>
+        )}
         <AuthTitle title={title} description={description} live={live} titleRef={titleRef} />
       </div>
       {children != null && (
