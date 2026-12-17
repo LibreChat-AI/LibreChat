@@ -2515,6 +2515,7 @@
   "com_ui_exhibit_link_info": "The artifact asks to open a page outside LibreChat. Check the address first. It can pass on what the artifact contains.",
   "com_ui_exhibit_link_title": "Open this link?",
   "com_ui_exhibit_loading": "Loading artifact",
+  "com_ui_exhibit_locked": "Not shared with this chat.",
   "com_ui_exhibit_missing_files_one": "{{count}} missing file",
   "com_ui_exhibit_missing_files_other": "{{count}} missing files",
   "com_ui_exhibit_newest": "Show the newest version",

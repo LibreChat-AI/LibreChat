@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ContentTypes } from 'librechat-data-provider';
+import { ContentTypes, lockArtifactResult } from 'librechat-data-provider';
 import { ContentParts } from '@librechat/chat/components';
 import { MessagePartsHostProvider, useMessagePartsHost } from '@librechat/chat/react';
 import type { ExhibitPanel } from '@librechat/chat/react';
@@ -98,7 +98,13 @@ const states: Record<string, State> = {
     parts: [call('artifact-late', 'create_artifact', '', 'cancelled')],
   },
   'on a share link': {
-    parts: [call('artifact-shared', 'create_artifact', saved(1, 'plan', 'Launch plan', 'diagram'))],
+    parts: [
+      call(
+        'artifact-shared',
+        'create_artifact',
+        lockArtifactResult(saved(1, 'plan', 'Launch plan', 'diagram')),
+      ),
+    ],
     isShared: true,
   },
 };

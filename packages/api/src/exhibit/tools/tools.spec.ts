@@ -576,6 +576,16 @@ describe('list_artifacts', () => {
     expect(await titles(outside)).toEqual([]);
   });
 
+  it('says where else to look when the chat has none, as in a copy of a chat', async () => {
+    const user = newUser();
+    await create(as(user));
+    expect(await list(as(user))).not.toHaveProperty('hint');
+    const copy = as(user);
+    copy.call.origin.conversationId = 'copy';
+    expect((await list(copy)).hint).toContain('scope mine or shared');
+    expect(await list(copy, { scope: 'shared' })).not.toHaveProperty('hint');
+  });
+
   it('continues with the cursor it gave and refuses another', async () => {
     const user = newUser();
     for (let i = 0; i < 21; i++) {

@@ -2,13 +2,14 @@ import { memo, useEffect, useMemo } from 'react';
 import { cn, Button, useLocalize } from '@librechat/client';
 import { AppWindow, FileText, TriangleAlert, Workflow } from 'lucide-react';
 import type { StoredContentPart, TArtifactKind } from 'librechat-data-provider';
-import type { ComponentType, NamedExoticComponent } from 'react';
-import type { ArtifactWriting, PublishedArtifact } from '../../core/parts/exhibit';
+import type { ComponentType, NamedExoticComponent, ReactNode } from 'react';
+import type { ArtifactWriting, LockedArtifact, PublishedArtifact } from '../../core/parts/exhibit';
 import type { ExhibitPanel } from '../../react/host';
 import {
   readBy,
   publishedBy,
   hasArtifactCall,
+  lockedArtifacts,
   writingArtifacts,
   openableArtifacts,
 } from '../../core/parts/exhibit';
@@ -38,6 +39,54 @@ type ArtifactLinkProps = PublishedArtifact & {
   isSubmitting: boolean;
 };
 
+/** What every row says of its artifact. */
+function Details({ version, kind, title }: LockedArtifact) {
+  const localize = useLocalize();
+  const { Icon, label } = KINDS[kind];
+  return (
+    <>
+      <span className={cn(ROW_GLYPH_SLOT, 'text-status-info')} aria-hidden="true">
+        <Icon className="size-4 shrink-0" />
+      </span>
+      <span className="min-w-0 truncate font-medium" title={title}>
+        {title}
+      </span>
+      {/* The icon says the same, so in a narrow chat the title gets the room. */}
+      <span className="text-text-tertiary ring-border-light text-3xs shrink-0 rounded px-1.5 leading-5 font-medium tracking-wide uppercase ring-1 ring-inset @max-xs:sr-only">
+        {localize(label)}
+      </span>
+      <span className="shrink-0 text-xs font-normal">
+        {localize('com_ui_exhibit_version', { 0: String(version) })}
+      </span>
+    </>
+  );
+}
+
+/** Not a button, and taller than one: its note says why the artifact cannot be opened here. */
+function StillRow({ note, children }: { note: string; children: ReactNode }) {
+  return (
+    <div
+      className={cn(
+        'text-text-secondary mt-1.5 mb-3 flex flex-wrap items-center gap-x-2.5 text-sm',
+        ARTIFACT_ROW_NAV_SPACING,
+      )}
+    >
+      {children}
+      <span className="basis-full ps-8.5 text-xs">{note}</span>
+    </div>
+  );
+}
+
+/** The row of an artifact that was not shared with the chat. */
+export function LockedLink(artifact: LockedArtifact): React.JSX.Element {
+  const localize = useLocalize();
+  return (
+    <StillRow note={localize('com_ui_exhibit_locked')}>
+      <Details {...artifact} />
+    </StillRow>
+  );
+}
+
 /** The row that opens an artifact of the library. It stays in view when the calls fold away. */
 export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(function ArtifactLink({
   artifactId,
@@ -56,7 +105,6 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
   /** Rows of earlier replies name earlier versions, and each opens its own. */
   const shown = panel?.current;
   const isShown = shown?.artifactId === artifactId && shown.version === version;
-  const { Icon, label } = KINDS[kind];
 
   useEffect(() => {
     if (isSubmitting && !isRead) {
@@ -66,19 +114,7 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
 
   const content = (
     <>
-      <span className={cn(ROW_GLYPH_SLOT, 'text-status-info')} aria-hidden="true">
-        <Icon className="size-4 shrink-0" />
-      </span>
-      <span className="min-w-0 truncate font-medium" title={title}>
-        {title}
-      </span>
-      {/* The icon says the same, so in a narrow chat the title gets the room. */}
-      <span className="text-text-tertiary ring-border-light text-3xs shrink-0 rounded px-1.5 leading-5 font-medium tracking-wide uppercase ring-1 ring-inset @max-xs:sr-only">
-        {localize(label)}
-      </span>
-      <span className="shrink-0 text-xs font-normal">
-        {localize('com_ui_exhibit_version', { 0: String(version) })}
-      </span>
+      <Details version={version} kind={kind} title={title} />
       {isPending && isSubmitting && (
         <span className="text-text-tertiary min-w-0 truncate text-xs font-normal">
           {localize('com_ui_exhibit_checking')}
@@ -92,19 +128,8 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
       )}
     </>
   );
-  /** Not a button, and taller than one: the note below says where the artifact can be opened. */
   if (!panel) {
-    return (
-      <div
-        className={cn(
-          'text-text-secondary mt-1.5 mb-3 flex flex-wrap items-center gap-x-2.5 text-sm',
-          ARTIFACT_ROW_NAV_SPACING,
-        )}
-      >
-        {content}
-        <span className="basis-full ps-8.5 text-xs">{localize('com_ui_exhibit_elsewhere')}</span>
-      </div>
-    );
+    return <StillRow note={localize('com_ui_exhibit_elsewhere')}>{content}</StillRow>;
   }
   return (
     <div
@@ -190,9 +215,13 @@ function OpenableLinks({ parts, isSubmitting }: ArtifactLinksProps): React.JSX.E
   const { useExhibitPanel = useNoPanel } = useMessagePartsHost();
   const saved = useExhibitPanel()?.saved;
   const artifacts = useMemo(() => openableArtifacts(parts, saved), [parts, saved]);
+  const locked = useMemo(() => lockedArtifacts(parts), [parts]);
   const links = artifacts.map((artifact) => (
     <ArtifactLink key={artifact.artifactId} {...artifact} isSubmitting={isSubmitting} />
   ));
+  for (const artifact of locked) {
+    links.push(<LockedLink key={`${artifact.kind} ${artifact.title}`} {...artifact} />);
+  }
   if (!isSubmitting) {
     return links;
   }
