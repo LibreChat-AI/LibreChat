@@ -741,6 +741,8 @@ export const artifactVersions = (id: string, params: TArtifactVersionListParams 
   `${artifact(id)}/versions${buildQuery({ ...params })}`;
 export const artifactVersion = (id: string, number: number) => `${artifactVersions(id)}/${number}`;
 export const artifactView = (id: string, number: number) => `${artifactVersion(id, number)}/view`;
+export const artifactReport = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/report`;
 export const artifactFile = (id: string, number: number, path: string) =>
   `${artifactVersion(id, number)}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
 
