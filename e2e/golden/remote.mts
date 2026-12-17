@@ -72,8 +72,8 @@ export class Remote {
     this.harness = harness;
   }
 
-  post(route: Route, body: Json): Promise<Reply> {
-    return this.harness.client.send(PATHS[route], { token: this.harness.owner.key, body });
+  post(route: Route, body: Json, key = this.harness.owner.key): Promise<Reply> {
+    return this.harness.client.send(PATHS[route], { token: key, body });
   }
 
   get(path: string): Promise<Reply> {

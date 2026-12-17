@@ -1,6 +1,7 @@
 import type { Reply } from './client.mts';
 import { golden, setup } from './harness.mts';
 import { ask, Remote } from './remote.mts';
+import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
 
 /** Background Responses, which the app accepts only when MongoDB is a replica set. */
@@ -73,3 +74,33 @@ for (const decision of ['approve', 'reject']) {
     return { accepted, paused, review, decided, read: await poll(id, over) };
   });
 }
+
+golden(harness, 'responses-background/question', async (run) => {
+  const agent = await run.agent('main', { tools: ['ask_user_question'] });
+  run.script(
+    'main',
+    { tools: [{ name: 'ask_user_question', args: { question: 'Which colour?' } }] },
+    { text: ['Blue it is'] },
+  );
+  const accepted = await start(agent, 'Paint it');
+  const id = text(accepted.body, 'id');
+  const paused = await poll(id, (body) => at(body, 'required_action') != null || over(body));
+  const decided = await harness.client.send(`/api/agents/responses/${id}/review`, {
+    token: harness.owner.token,
+    body: { actionId: at(paused.body, 'required_action', 'action_id'), answer: 'Blue' },
+  });
+  return { accepted, paused, decided, read: await poll(id, over) };
+});
+
+golden(harness, 'responses-background/cancel', async (run) => {
+  const agent = await run.agent('main');
+  run.script('main', { text: ['Half an answer'], hold: new Gate() });
+  const accepted = await start(agent, 'Take your time');
+  const id = text(accepted.body, 'id');
+  await harness.timeline.reached('provider', 'golden-main held');
+  const cancelled = await harness.client.send(`/api/agents/v1/responses/${id}/cancel`, {
+    token: harness.owner.key,
+    body: {},
+  });
+  return { accepted, cancelled, read: await poll(id, over) };
+});

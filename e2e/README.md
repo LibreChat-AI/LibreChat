@@ -285,8 +285,8 @@ change:
 npm run e2e:golden:update
 ```
 
-`known.test.mts` lists where the entry points differ today for no good reason. A fix fails there;
-delete its line and refresh the recordings. To look at a failed run, `GOLDEN_KEEP=true` keeps the
+`known.test.mts` lists where the entry points differ today: those marked D are to go, those marked K
+are meant. A fix fails there; delete its line and refresh the recordings. To look at a failed run, `GOLDEN_KEEP=true` keeps the
 server's home with its log.
 
 ## Count budgets for a long thread
