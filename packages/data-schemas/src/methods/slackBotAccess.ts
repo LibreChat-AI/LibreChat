@@ -14,13 +14,11 @@ import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createChannelIndexGate } from './channelIndexes';
+import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { createAclEntryModel } from '~/models/aclEntry';
 import { buildUserSearchFilter } from '~/utils/search';
 import { permissionBitSupersets } from './aclEntry';
 import { createUserModel } from '~/models/user';
-
-/** A missed attempt means that another writer changed the workspace. */
-const CONTENTION_ATTEMPTS = 8;
 
 export type BotManagerWriteResult =
   | { ok: true; revision: string }

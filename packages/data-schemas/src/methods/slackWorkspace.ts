@@ -18,6 +18,7 @@ import { isChannelOwnerClosed, isChannelOwnerOpen, openChannelOwner } from './ch
 import { createSlackBotAccess, listedManagers, settleBotManagers } from './slackBotAccess';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createChannelIndexGate } from './channelIndexes';
+import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { createAclEntryModel } from '~/models/aclEntry';
 
 export type SlackWorkspaceMetadata = SlackWorkspace;
@@ -27,9 +28,6 @@ export type SlackWorkspaceInstallResult =
       ok: false;
       code: 'invalid_install' | 'stale_install' | 'workspace_in_use' | 'workspace_changed';
     };
-
-/** A missed attempt means that another writer changed the workspace. */
-const CONTENTION_ATTEMPTS = 8;
 
 export interface SlackWorkspaceStorage {
   /** Global ownership check: another tenant cannot install the same app elsewhere. */
