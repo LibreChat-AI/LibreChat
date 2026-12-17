@@ -6,10 +6,11 @@ import type { ComponentType, NamedExoticComponent } from 'react';
 import type { ArtifactWriting, PublishedArtifact } from '../../core/parts/exhibit';
 import type { ExhibitPanel } from '../../react/host';
 import {
+  readBy,
   publishedBy,
+  hasArtifactCall,
   writingArtifacts,
-  hasArtifactWriter,
-  publishedArtifacts,
+  openableArtifacts,
 } from '../../core/parts/exhibit';
 import { ARTIFACT_ROW_NAV_SPACING, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
 import { useMessagePartsHost } from '../../react/host';
@@ -45,6 +46,7 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
   title,
   problems,
   isPending,
+  isRead,
   isSubmitting,
 }: ArtifactLinkProps) {
   const localize = useLocalize();
@@ -57,10 +59,10 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
   const { Icon, label } = KINDS[kind];
 
   useEffect(() => {
-    if (isSubmitting) {
+    if (isSubmitting && !isRead) {
       offer?.({ artifactId, version, kind, title });
     }
-  }, [artifactId, version, kind, title, isSubmitting, offer]);
+  }, [artifactId, version, kind, title, isRead, isSubmitting, offer]);
 
   const content = (
     <>
@@ -154,6 +156,12 @@ export function CallLink({
   return published ? <ArtifactLink {...published} isSubmitting={isSubmitting} /> : null;
 }
 
+/** The row of a call that has read an artifact and stands by itself. */
+export function ReadLink({ output }: { output: string }): React.JSX.Element | null {
+  const artifact = useMemo(() => readBy(output), [output]);
+  return artifact ? <ArtifactLink {...artifact} isSubmitting={false} /> : null;
+}
+
 /** Keeps the panel informed of a call that is still writing. Draws nothing: the call's row does. */
 export function ArtifactFollower({ callId, args, kind, artifactId }: ArtifactWriting): null {
   const { useExhibitPanel = useNoPanel } = useMessagePartsHost();
@@ -171,18 +179,18 @@ type ArtifactLinksProps = {
 };
 
 /**
- * A row for each artifact that a fold of calls published, drawn outside of the fold. Most folds
- * have none, and those do not follow the panel.
+ * A row for each artifact that a fold of calls published or read, drawn outside of the fold. Most
+ * folds have none, and those do not follow the panel.
  */
 export function ArtifactLinks(props: ArtifactLinksProps): React.JSX.Element | null {
-  return hasArtifactWriter(props.parts) ? <PublishedLinks {...props} /> : null;
+  return hasArtifactCall(props.parts) ? <OpenableLinks {...props} /> : null;
 }
 
-function PublishedLinks({ parts, isSubmitting }: ArtifactLinksProps): React.JSX.Element[] {
+function OpenableLinks({ parts, isSubmitting }: ArtifactLinksProps): React.JSX.Element[] {
   const { useExhibitPanel = useNoPanel } = useMessagePartsHost();
   const saved = useExhibitPanel()?.saved;
-  const published = useMemo(() => publishedArtifacts(parts, saved), [parts, saved]);
-  const links = published.map((artifact) => (
+  const artifacts = useMemo(() => openableArtifacts(parts, saved), [parts, saved]);
+  const links = artifacts.map((artifact) => (
     <ArtifactLink key={artifact.artifactId} {...artifact} isSubmitting={isSubmitting} />
   ));
   if (!isSubmitting) {
