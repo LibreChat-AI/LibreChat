@@ -983,3 +983,51 @@ it('persists mcpServerName on stored responses and turn intents without leaking 
       .expect(200);
     expect(read.body.output[0]).not.toHaveProperty('mcpServerName');
   }));
+
+it('passes the agent id to the trace fields of the turn intent and the stored reply', () =>
+  scoped(async () => {
+    const context = createResponseContext(
+      { model: 'agent_scoped', input: 'input', store: true },
+      responseId,
+    );
+    const response = buildAggregatedResponse(context, createResponseAggregator());
+    const chain = buildResponseInputChain(
+      [{ role: 'user' as const, content: 'input' }],
+      '00000000-0000-0000-0000-000000000000',
+    );
+    const traceFields = jest.fn().mockResolvedValue({});
+    const persistence = createResponsePersistence(
+      {
+        request: { user: { id: owner.userId } },
+        conversationId,
+        agentId: 'agent_scoped',
+        agent: { id: 'agent_scoped', name: 'Agent' },
+        messages: chain.messages,
+        parentMessageId: chain.parentMessageId,
+        mcpIdentityRoots: [],
+        mcpServerNames: new Map(),
+      },
+      {
+        saveConvo: db.saveConvo,
+        saveMessage: async (ctx, msg, opts) => {
+          const saved = await db.saveMessage(ctx, msg, opts);
+          return saved
+            ? { conversationId: saved.conversationId, messageId: saved.messageId }
+            : null;
+        },
+        announceReply: jest.fn().mockResolvedValue(undefined),
+        resolveTitle: () => 'Title',
+        traceFields,
+      },
+    );
+
+    await persistence.prepare(response);
+    await persistence.saveConversation();
+    await persistence.saveInput();
+    await persistence.saveOutput(response);
+
+    expect(traceFields).toHaveBeenCalledTimes(2);
+    for (const [, , options] of traceFields.mock.calls) {
+      expect(options).toEqual(expect.objectContaining({ agentId: 'agent_scoped' }));
+    }
+  }));

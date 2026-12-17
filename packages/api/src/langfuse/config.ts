@@ -9,6 +9,7 @@ import {
   isLangfuseCentralMediaUploadDisabled,
   isLangfuseFanoutEnabled,
   isLangfusePrivacyMaskingSupported,
+  isLangfuseScopeExcluded,
   isLangfuseTenantExportEnabled,
   isLangfuseTraceAllowed,
   isLangfuseTraceSampled,
@@ -286,6 +287,7 @@ function resolveLangfuseExportPlan({
 export function buildLangfuseConfig({
   appConfig,
   runId,
+  agentId,
   tenantId,
   centralTraceExportEnabled = true,
   isTemporary,
@@ -294,6 +296,8 @@ export function buildLangfuseConfig({
 }: {
   appConfig?: AppConfig;
   runId?: string;
+  /** The run's primary agent, checked against `langfuse.trace.scope`. */
+  agentId?: string | null;
   tenantId?: string;
   /**
    * Defaults to true. Set false to suppress central Langfuse export for this
@@ -386,6 +390,7 @@ export function buildLangfuseConfig({
   if (
     !isLangfuseTracingEnabled() ||
     !isLangfuseTraceAllowed(appConfig, isTemporary) ||
+    isLangfuseScopeExcluded(config?.trace?.scope, agentId) ||
     (runId != null && !isLangfuseTraceSampled(traceIdForMessage(runId)))
   ) {
     langfuse.enabled = false;

@@ -1060,6 +1060,7 @@ class BaseClient {
     const langfuseTraceFields = isAgentResponse
       ? await getLangfuseTraceMessageFields(appConfig, responseMessageId, {
           isTemporary: isTemporaryTurn(this.options.req),
+          agentId: this.options.agent?.id,
         })
       : undefined;
 

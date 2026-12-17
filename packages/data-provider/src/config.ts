@@ -5792,12 +5792,22 @@ export const LANGFUSE_TRACE_CONVERSATION_METADATA_FIELDS = [
 export type LangfuseTraceConversationMetadataField =
   (typeof LANGFUSE_TRACE_CONVERSATION_METADATA_FIELDS)[number];
 
+/** Which conversations a deployment exports to Langfuse. */
+export const LANGFUSE_TRACE_SCOPES = ['all', 'agents'] as const;
+export type LangfuseTraceScope = (typeof LANGFUSE_TRACE_SCOPES)[number];
+
 /**
  * What a deployment attaches to every Langfuse trace beyond the defaults.
  * Nothing here is exported unless explicitly listed, so the default trace
  * carries only the internal user id and no user or request metadata.
  */
 export const langfuseTraceConfigSchema = z.object({
+  /**
+   * Which conversations are traced. `all` (default) traces every conversation;
+   * `agents` traces only conversations with a saved agent, so plain model chats
+   * (an ephemeral agent) send no trace, no title trace, and no feedback score.
+   */
+  scope: z.enum(LANGFUSE_TRACE_SCOPES).optional(),
   /**
    * Which user field becomes the trace `userId`. Defaults to the internal user
    * id; a user with no value for the chosen field keeps the internal id.

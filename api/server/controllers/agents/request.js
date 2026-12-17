@@ -615,6 +615,7 @@ async function saveErrorTurn(
       runId: liveResponseMessageId,
       runCreated,
       isTemporary: isTemporaryTurn(req),
+      agentId,
     });
     const savedErrorMessage = await saveMessage(
       reqCtx,
