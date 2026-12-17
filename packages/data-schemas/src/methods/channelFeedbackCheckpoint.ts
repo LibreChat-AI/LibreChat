@@ -62,9 +62,7 @@ export async function acknowledgeFeedbackReceipt(
       { tenantId, channelId, eventId, digest },
       {
         $set: { processed: true },
-        ...(ids.includes(eventId)
-          ? { $unset: { receiptExpiresAt: '' } }
-          : { $min: { receiptExpiresAt: expiresAt } }),
+        ...(!ids.includes(eventId) && { $min: { receiptExpiresAt: expiresAt } }),
       },
     );
     if (await ledgers.exists({ tenantId, key, revision: ledger.revision }).read('primary')) return;
