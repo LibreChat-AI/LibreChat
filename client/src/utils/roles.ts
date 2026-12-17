@@ -97,6 +97,19 @@ export const ROLE_LOCALIZATIONS = {
     name: 'com_ui_role_owner' as const,
     description: 'com_ui_events_connection_role_owner_desc' as const,
   } as const,
+  // Marketplace listing roles
+  listing_viewer: {
+    name: 'com_ui_role_viewer' as const,
+    description: 'com_ui_listing_role_viewer_desc' as const,
+  } as const,
+  listing_editor: {
+    name: 'com_ui_role_editor' as const,
+    description: 'com_ui_listing_role_editor_desc' as const,
+  } as const,
+  listing_owner: {
+    name: 'com_ui_role_owner' as const,
+    description: 'com_ui_listing_role_owner_desc' as const,
+  } as const,
   // Shared link roles
   sharedLink_viewer: {
     name: 'com_ui_role_viewer' as const,

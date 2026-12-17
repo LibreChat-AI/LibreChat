@@ -26,6 +26,11 @@ export interface IArtifact {
   /** Guards title and description edits; publishing is guarded by `currentVersion`. */
   revision: number;
   archivedAt?: Date;
+  /**
+   * When the sweep looks whether anyone has access, set by the call that creates the artifact and
+   * gone once it looked. Nobody has when that call ended before it recorded the owner.
+   */
+  checkAt?: Date;
   /** Set when deletion starts; the row is hidden from every read from then on. */
   deletingAt?: Date;
   tenantId?: string;
@@ -128,6 +133,58 @@ export interface IArtifactBlob {
   updatedAt: Date;
 }
 
+/**
+ * What was found out when a version was displayed. `blank` drew nothing, `timeout` never answered.
+ */
+export type ArtifactReportStatus = 'ok' | 'blank' | 'errors' | 'timeout';
+
+/** Who displayed it. A row of its own for each, so that one does not replace the other. */
+export type ArtifactReportSource = 'viewer';
+
+/** Written by the page itself, so every text in it is as untrusted as the artifact. */
+export interface ArtifactReport {
+  status: ArtifactReportStatus;
+  errors: { message: string; path?: string; line?: number }[];
+  /** Files and addresses that the page asked for and did not get. */
+  failedRequests: { url: string; reason: string }[];
+  /** What the policy of the page refused. */
+  violations: { directive: string; url: string }[];
+  signals?: {
+    textLength: number;
+    elements: number;
+    emptyCanvases: number;
+    overflows: boolean;
+    /** Milliseconds until there was something to see. */
+    firstContent?: number;
+  };
+}
+
+/** The last report of one person about one version. Others who see the artifact do not see it. */
+export interface IArtifactReport extends ArtifactReport {
+  artifactId: string;
+  number: number;
+  user: Types.ObjectId;
+  source: ArtifactReportSource;
+  /** Tells one display from the next, so that an old report is not taken for an answer. */
+  renderId: string;
+  /** When the row is removed. Whoever saves a report decides how long it is kept. */
+  expiresAt: Date;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ArtifactReportKey {
+  artifactId: string;
+  number: number;
+  user: string | Types.ObjectId;
+  source: ArtifactReportSource;
+}
+
+export type SaveArtifactReportInput = ArtifactReportKey &
+  Pick<IArtifactReport, 'renderId' | 'expiresAt'> & { report: ArtifactReport };
+
+export type LeanArtifactReport = IArtifactReport & { _id: Types.ObjectId };
 export type LeanArtifact = IArtifact & { _id: Types.ObjectId };
 export type LeanArtifactVersion = IArtifactVersion & { _id: Types.ObjectId };
 export type LeanArtifactBlob = IArtifactBlob & { _id: Types.ObjectId };

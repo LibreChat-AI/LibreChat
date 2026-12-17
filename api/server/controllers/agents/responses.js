@@ -3,28 +3,22 @@ const { logger } = require('@librechat/data-schemas');
 const { Callback } = require('@librechat/agents');
 const {
   CacheKeys,
-  hasSubagentCapability,
   EModelEndpoint,
   ResourceType,
   PermissionBits,
-  hasPermissions,
   AgentCapabilities,
 } = require('librechat-data-provider');
 const { getLogStores } = require('~/cache');
 const {
   createRun,
-  isGranted,
   applyContextToAgent,
   createRemoteExecutionContext,
-  getRemoteRunKeyId,
   buildInitialToolSessions,
   buildRunToolSet,
   AgentRunEnvelopeError,
   createAgentRunEnvelope,
   createAgentExecutionContext,
   createMCPRuntimeRequestBody,
-  buildAgentScopedContext,
-  buildInlineMemoryContext,
   buildAgentContextAttachmentsByAgentId,
   createSafeUser,
   initializeAgent,
@@ -38,7 +32,6 @@ const {
   createSubagentUsageSink,
   getTransactionsConfig,
   createAgentTokenConfigResolver,
-  resolveSubagentGraphs,
   inspectContent,
   extractAgentContent,
   extractMessageContent,
@@ -47,12 +40,12 @@ const {
   extractToolArgumentContent,
   contentFilterBlockResponse,
   contentFilterUninspectableResponse,
-  discoverConnectedAgents,
   getBlockedOpaqueFileField,
   getContentTraversalFragments,
   isContentTraversalProtected,
   isContentTraversalLimitError,
   prependContentTraversalFragments,
+  createPrivateTextCipher,
   assertModelBoundContent,
   collectModelBoundAgentFiles,
   reportLocatorTraversalFailure,
@@ -60,12 +53,9 @@ const {
   createApiModelCallbacks,
   isContentFilterError,
   getSafeErrorMetadata,
-  getUserFacingProviderError,
-  getAgentErrorMetadata,
   createToolExecuteHandler,
   createOwnedToolEndHandler,
   resolveRecursionLimit,
-  getRemoteAgentPermissions,
   resolveAgentScopedSkillIds,
   // Responses API
   buildResponseInputChain,
@@ -74,29 +64,26 @@ const {
   createStoredForegroundResponseReader,
   createResponseAccountingSnapshot,
   withResponsePersistenceErrors,
-  createResponseExecutionRuntime,
   GenerationJobManager,
   getPluginHookSource,
-  writeDone,
   generateResponseId,
   isValidationFailure,
   emitResponseCreated,
   createResponseContext,
   createResponseTracker,
-  setupStreamingResponse,
+  prepareResponseReasoningPrompt,
+  handleResponseReasoningFailure,
   emitResponseInProgress,
   convertInputToMessages,
   extractResponseInputFileContent,
   validateResponseRequest,
   bindStoredClientResults,
   formatResponseMessages,
-  prepareResponseRunPrompt,
+  prepareRemoteResponsePrompt,
   buildAggregatedResponse,
   buildResponsesUsage,
   createResponseAggregator,
   sendResponsesErrorResponse,
-  resolveMCPStrict,
-  checkMCPLoad,
   createResponsesEventHandlers,
   createAggregatorEventHandlers,
   createClientToolHandoff,
@@ -106,29 +93,21 @@ const {
   CHILD_THREAD_READ_ONLY_ERROR,
   executeAgentRun,
   waitForAgentExecutionWrites,
-  resolveToolRoleGrants,
   resolveApiConversationProject,
   projectsAccessFor,
+  projectReaderFor,
   resolveAdmittedCodeEnvironmentDecision,
   createTerminalRunErrorObserver,
   announceReply,
-  isTemporaryTurn,
   getModelEndUsage,
   hasEntityEmbeddings,
   createGeneratedFileQueue,
 } = require('@librechat/api');
 const {
-  createResponsesToolEndCallback,
-  buildSummarizationHandlers,
   contextualizeModelUsage,
-  createToolEndCallback,
   agentLogHandlerObj,
 } = require('~/server/controllers/agents/callbacks');
-const {
-  loadAgentTools,
-  loadToolsForExecution,
-  isFatalAgentInitializationError,
-} = require('~/server/services/ToolService');
+const { isFatalAgentInitializationError } = require('~/server/services/ToolService');
 const {
   findAccessibleResources,
   getEffectivePermissions,
@@ -140,72 +119,34 @@ const {
   withDeploymentSkillIds,
   buildAgentToolContext,
   resolveMemoryAvailability,
-  enrichLoadedToolsWithAgentContext,
 } = require('~/server/services/Endpoints/agents/skillDeps');
-const { createProvisionFilesCallback } = require('~/server/services/Files/provisionCallback');
+const { getAppConfig } = require('~/server/services/Config');
 const { checkSessionsAlive, loadCodeApiKey } = require('~/server/services/Files/provision');
 const {
   getLinkedInstructionsResolver,
 } = require('~/server/services/Endpoints/agents/linkedInstructions');
-const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
-const agentRunBalance = require('~/server/services/Agents/balance');
+const remoteAgentPorts = require('~/server/controllers/agents/remote');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
-const { resolveConfigServers, getAccessibleMcpServerNames } = require('~/server/services/MCP');
-const agentKeyRuns = require('~/server/services/Agents/keyRuns');
+const { getAccessibleMcpServerNames } = require('~/server/services/MCP');
 const { resolveConversationTitle } = require('~/server/services/Endpoints/titlePolicy');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+const { getAgent, getVersionedAgent } = remoteAgentPorts.deps;
 
 const filterFilesByRemoteAgentAccess = (params) =>
   filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT });
 
-function handleExecutionError({ error, res, appConfig }) {
-  const protectionEnabled = hasModelBoundContentProtection(
-    appConfig?.filters,
-    appConfig?.messageFilter?.pii,
-  );
-  const errorMessage = getUserFacingProviderError(error, protectionEnabled);
-
-  if (res.headersSent) {
-    writeDone(res);
-    res.end();
-    return;
-  }
-  if (isContentFilterError(error)) {
-    return sendResponsesErrorResponse(
-      res,
-      error.statusCode,
-      error.body.message,
-      'invalid_request',
-      error.body.error,
-    );
-  }
-  const errorMetadata = getAgentErrorMetadata(error, protectionEnabled);
-  const statusCode = errorMetadata?.status ?? 500;
-  const errorType =
-    errorMetadata?.type ??
-    (statusCode >= 400 && statusCode < 500 ? 'invalid_request' : 'server_error');
-  const errorCode = errorMetadata?.code;
-  if (errorCode === undefined) {
-    sendResponsesErrorResponse(res, statusCode, errorMessage, errorType);
-  } else {
-    // A run refused for an MCP server it needs names each server's state beside the error.
-    sendResponsesErrorResponse(res, statusCode, errorMessage, errorType, errorCode, error);
-  }
-}
-
 /**
  * Creates a tool loader function for the agent.
- * @param {Object} runtime - Request-backed tool adapter state
- * @param {import('express').Request} runtime.req
- * @param {import('express').Response} runtime.res
+ * @param {Object} runtime
+ * @param {import('@librechat/api').RemoteAgentServices} runtime.services
  * @param {AbortSignal} runtime.signal - The abort signal
  * @param {boolean} [runtime.definitionsOnly=true] - When true, returns only serializable
  *   tool definitions without creating full tool instances (for event-driven mode)
  */
 function createToolLoader({
-  req,
-  res,
+  services,
   signal,
   definitionsOnly = true,
   streamId = null,
@@ -228,9 +169,7 @@ function createToolLoader({
   }) {
     const agent = { id: agentId, tools, provider, model, tool_options, repositoryInstructions };
     try {
-      return await loadAgentTools({
-        req,
-        res,
+      return await services.loadToolDefinitions({
         agent,
         prefetchRepositoryInstructions,
         signal,
@@ -334,42 +273,29 @@ async function loadPreviousMessages(conversationId, userId, previousResponseId) 
 
 /**
  * Runs a validated Responses envelope in the current process.
- * Express remains runtime-only state while the envelope is the portable run input.
+ * The host carries what the run may use and where its answers go; the envelope is the portable
+ * run input.
  *
  * @param {import('@librechat/api').ResponsesRunEnvelope} envelope
- * @param {{req: import('express').Request, res: import('express').Response}} runtime
+ * @param {import('@librechat/api').RemoteAgentHost<import('@librechat/api').RemoteResponsesOutput>} host
  */
-const executeResponse = async (envelope, { req, res }) => {
-  const appConfig = req.config;
+const executeResponse = async (envelope, { services, output }) => {
+  const { appConfig } = services;
   const requestStartTime = envelope.receivedAt;
   const request = envelope.payload;
   const { principal } = envelope;
-  // Request-backed tool adapters still observe the validated envelope payload;
-  // shared initialization receives the transport-free runtime below.
-  req.body = request;
   if (request.previous_response_id != null && typeof request.previous_response_id !== 'string') {
-    return sendResponsesErrorResponse(
-      res,
-      400,
-      'previous_response_id must be a string',
-      'invalid_request',
-    );
+    return output.error(400, 'previous_response_id must be a string', 'invalid_request');
   }
   const agentId = request.model;
-  const manualSkills = extractManualSkills(req.body);
+  const manualSkills = extractManualSkills(request);
   const isStreaming = request.stream === true;
   const summarizationConfig = appConfig?.summarization;
 
   const uninspectableField = getBlockedOpaqueFileField(appConfig?.filters, request.input);
   if (uninspectableField != null) {
     const blockResponse = contentFilterUninspectableResponse(uninspectableField);
-    return sendResponsesErrorResponse(
-      res,
-      400,
-      blockResponse.message,
-      'invalid_request',
-      blockResponse.error,
-    );
+    return output.error(400, blockResponse.message, 'invalid_request', blockResponse.error);
   }
 
   const inputMessages = convertToInternalMessages(
@@ -408,8 +334,7 @@ const executeResponse = async (envelope, { req, res }) => {
   if (contentFinding != null) {
     const isLegacyFilter = contentFinding.detectorId === 'legacy-pattern';
     const blockResponse = contentFilterBlockResponse(contentFinding);
-    return sendResponsesErrorResponse(
-      res,
+    return output.error(
       400,
       isLegacyFilter
         ? `Message contains a ${contentFinding.label}. Remove it and try again.`
@@ -427,8 +352,7 @@ const executeResponse = async (envelope, { req, res }) => {
     }),
   );
   if (traversalError != null) {
-    return sendResponsesErrorResponse(
-      res,
+    return output.error(
       traversalError.statusCode,
       traversalError.body.message,
       'invalid_request',
@@ -437,7 +361,7 @@ const executeResponse = async (envelope, { req, res }) => {
   }
 
   // Generate IDs
-  const responseRuntime = createResponseExecutionRuntime(req, res, {
+  const responseRuntime = output.createRuntime({
     getMessage: db.getMessage,
     generateResponseId,
     jobs: GenerationJobManager,
@@ -451,7 +375,7 @@ const executeResponse = async (envelope, { req, res }) => {
     agentId: request.model,
     protocol: 'responses',
     background: responseRuntime.background,
-    keyId: getRemoteRunKeyId(req),
+    keyId: services.keyId,
   });
   const terminalRunError = createTerminalRunErrorObserver({
     maxProviderErrorChars: appConfig?.endpoints?.agents?.maxProviderErrorChars,
@@ -485,7 +409,7 @@ const executeResponse = async (envelope, { req, res }) => {
     envelope,
     runId: responseId,
     conversationId,
-    record: agentKeyRuns.open(req, {
+    record: services.openRecord({
       runId: responseId,
       agentId,
       entry: 'responses',
@@ -509,13 +433,14 @@ const executeResponse = async (envelope, { req, res }) => {
       }
       turn.beforeSettle(execution, error);
     },
-    handleExecutionError: (error, signal) => {
-      terminalRunError.log(error, signal);
-      return handleExecutionError({ error, res, appConfig });
-    },
-    balance: agentRunBalance,
+    handleExecutionError: (error, signal) =>
+      handleResponseReasoningFailure(error, output.error, () => {
+        terminalRunError.log(error, signal);
+        return output.executionError(error);
+      }),
+    balance: services.balance,
     execute: async (execution, scope) => {
-      const agentPromise = db.getAgent({ id: agentId });
+      const agentPromise = getAgent({ id: agentId });
       // Validation may return before this promise is awaited; preserve the original
       // promise for the later await while avoiding an unhandled speculative rejection.
       agentPromise.catch(() => {});
@@ -529,17 +454,16 @@ const executeResponse = async (envelope, { req, res }) => {
           },
           {
             getConvo: db.getConvo,
-            getChatProject: db.getChatProject,
+            getChatProject: projectReaderFor({ ...principal, id: principal.userId }, db),
             getProjectFiles: db.getProjectFiles,
             canUseProjects: projectsAccessFor(principal, db),
-            projectsConfig: req.config?.projects,
+            projectsConfig: appConfig?.projects,
             logger,
             logPrefix: '[Responses API]',
           },
         );
         if (!project.ok && project.reason === 'read_only') {
-          return sendResponsesErrorResponse(
-            res,
+          return output.error(
             409,
             CHILD_THREAD_READ_ONLY_ERROR,
             'invalid_request',
@@ -547,58 +471,47 @@ const executeResponse = async (envelope, { req, res }) => {
           );
         }
         if (!project.ok) {
-          return sendResponsesErrorResponse(
-            res,
+          return output.error(
             project.status,
             project.message,
             project.reason === 'server_error' ? 'server_error' : 'not_found',
           );
         }
-        req.resolvedConversation = project.conversation;
-        req.chatProjectContext = project.context;
+        services.publish({
+          resolvedConversation: project.conversation,
+          chatProjectContext: project.context,
+        });
       }
 
       const agent = await agentPromise;
       if (!agent) {
-        return sendResponsesErrorResponse(
-          res,
-          404,
-          `Agent not found: ${agentId}`,
-          'not_found',
-          'model_not_found',
-        );
+        return output.error(404, `Agent not found: ${agentId}`, 'not_found', 'model_not_found');
       }
 
-      const getEndpointModels = (endpoint) => getEndpointModelsConfig(req, endpoint);
+      const { getEndpointModels } = services;
       await assertAgentModelAllowed({ agent, getEndpointModels });
-      req.turnStartedAt = envelope.receivedAt;
+      services.publish({ turnStartedAt: envelope.receivedAt });
       const { decision: codeEnvironmentDecision, conversation: admittedConversation } =
         await resolveAdmittedCodeEnvironmentDecision({
           appConfig,
-          conversation: req.resolvedConversation,
+          conversation: services.resolvedConversation,
           conversationId,
           requestedMode: request.code_environment_mode,
           requestedSelections: request.code_workspaces,
           readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(principal.userId, id),
         });
-      req.resolvedConversation = admittedConversation;
+      services.publish({ resolvedConversation: admittedConversation });
       const agentRuntime = createAgentExecutionContext({
-        user: req.user,
+        user: services.user,
         appConfig,
         requestBody: request,
         turnStartedAt: envelope.receivedAt,
-        conversationCreatedAt: req.conversationCreatedAt,
-        resolvedConversation: req.resolvedConversation,
-        hasResolvedConversation: Object.prototype.hasOwnProperty.call(req, 'resolvedConversation'),
-        chatProjectContext: req.chatProjectContext,
+        conversationCreatedAt: services.conversationCreatedAt,
+        resolvedConversation: services.resolvedConversation,
+        hasResolvedConversation: services.hasResolvedConversation,
+        chatProjectContext: services.chatProjectContext,
       });
 
-      const mcpRequestBody = createMCPRuntimeRequestBody({
-        messageId: responseId,
-        conversationId,
-        codeEnvironmentMode: codeEnvironmentDecision.mode,
-        codeWorkspaces: codeEnvironmentDecision.codeWorkspaces,
-      });
       const agentsEConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
       const ordinaryToolCancellationEnabled =
         agentsEConfig?.backgroundTasks?.ordinaryToolCancellation === true;
@@ -612,6 +525,13 @@ const executeResponse = async (envelope, { req, res }) => {
         buildResponseInputChain(submitted, previousMessageId, previousMessages),
       );
       const parentMessageId = inputChain.parentMessageId;
+      const mcpRequestBody = createMCPRuntimeRequestBody({
+        messageId: responseId,
+        conversationId,
+        parentMessageId,
+        codeEnvironmentMode: codeEnvironmentDecision.mode,
+        codeWorkspaces: codeEnvironmentDecision.codeWorkspaces,
+      });
       if (request.previous_response_id) {
         assertModelBoundContent({
           onTraversalFailure: reportLocatorTraversalFailure,
@@ -626,23 +546,19 @@ const executeResponse = async (envelope, { req, res }) => {
 
       // Under `remoteApi.integrations.mode: delegated`, a personal key's run may use only
       // the MCP servers and tools its owner granted that key for this agent.
-      await require('~/server/services/ApiKeys/grants').prepare({
-        req,
-        res,
-        executionContext,
-        signal: execution.signal,
-      });
+      await services.prepareGrant({ executionContext, signal: execution.signal });
 
       // Whether the run is refused, rather than run without, an MCP server that does not load.
-      await resolveMCPStrict(req, appConfig, db);
+      await services.resolveMCPStrict();
       // Create tool loader
-      const loadTools = createToolLoader({
-        req,
-        res,
-        signal: execution.signal,
-        ...responseRuntime.toolContext(execution),
-        unattended: executionContext.unattended,
-      });
+      const loadToolsForSignal = (signal) =>
+        createToolLoader({
+          services,
+          ...responseRuntime.toolContext(execution),
+          signal,
+          unattended: executionContext.unattended,
+        });
+      const loadTools = loadToolsForSignal(execution.signal);
       const skillDbMethods = getSkillDbMethods();
 
       // Initialize the agent first to check for disableStreaming
@@ -686,12 +602,12 @@ const executeResponse = async (envelope, { req, res }) => {
        *  lookup answers both. */
       const toolRoleGrants =
         codeCapabilityEnabled || fileSearchCapabilityEnabled
-          ? resolveToolRoleGrants({ req, getRoleByName: db.getRoleByName })
+          ? services.resolveToolRoleGrants()
           : null;
       const memoryAvailable = await resolveMemoryAvailability({
         enabledCapabilities,
         memoryConfig: appConfig?.memory,
-        user: req.user,
+        user: services.user,
         getRoleByName: db.getRoleByName,
       });
       /** The deployment switch AND the role grant: `initializeAgent` rebuilds
@@ -707,8 +623,7 @@ const executeResponse = async (envelope, { req, res }) => {
        *  turns native web search on. It reaches the initializer with `runtime`
        *  and no `req`, so this is what lets it join the grants memoized on this
        *  request instead of issuing its own read. */
-      const resolveWebSearchGrant = async () =>
-        (await resolveToolRoleGrants({ req, getRoleByName: db.getRoleByName })).webSearch;
+      const resolveWebSearchGrant = async () => (await services.resolveToolRoleGrants()).webSearch;
       /** Resolves any agent's `instructionsPrompt` link this run encounters — primary
        *  or handoff. No default resolution path, unlike `resolveWebSearchGrant`. */
       const resolveLinkedInstructions = getLinkedInstructionsResolver();
@@ -719,7 +634,7 @@ const executeResponse = async (envelope, { req, res }) => {
         {
           findAccessibleResources,
           withDeploymentSkillIds,
-          canCreateSkill: () => getSkillToolDeps().canCreateSkill({ req }),
+          canCreateSkill: services.canCreateSkill,
         },
       );
 
@@ -783,132 +698,77 @@ const executeResponse = async (envelope, { req, res }) => {
         dbMethods,
       );
 
-      /**
-       * Per-agent tool-execution context map, keyed by agentId. Ensures the
-       * ON_TOOL_EXECUTE callback routes each sub-agent's tool calls to the
-       * correct toolRegistry / userMCPAuthMap / tool_resources.
-       * @type {Map<string, {
-       *   agent: object,
-       *   toolRegistry?: import('@librechat/agents').LCToolRegistry,
-       *   requestScopedConnections?: import('@librechat/api').RequestScopedMCPConnectionStore,
-       *   userMCPAuthMap?: Record<string, Record<string, string>>,
-       *   tool_resources?: object,
-       *   actionsEnabled?: boolean,
-       * }>}
-       */
-      const agentToolContexts = new Map();
-      agentToolContexts.set(
-        primaryConfig.id,
-        buildAgentToolContext({ agent, config: primaryConfig }),
-      );
-
-      let handoffAgentConfigs = new Map();
-      let discoveredEdges = [];
-      let discoveredMCPAuthMap;
-      const subagentsCapabilityEnabled = hasSubagentCapability([...enabledCapabilities]);
-      const primaryHasGraphSubagents =
-        subagentsCapabilityEnabled &&
-        primaryConfig.subagents?.enabled === true &&
-        (primaryConfig.subagents.graphs?.length ?? 0) > 0;
-      if (primaryConfig.edges?.length || primaryHasGraphSubagents) {
-        const discoveryParams = {
-          req,
-          res,
+      const {
+        agentToolContexts,
+        handoffAgentConfigs,
+        runAgents,
+        userMCPAuthMap,
+        getRoutedToolContext,
+        getToolContext,
+      } = await services.discover(
+        {
           signal: execution.signal,
+          agent,
           primaryConfig,
           endpointOption,
           allowedProviders,
           getEndpointModels,
           loadTools,
-          requestFiles: [],
           conversationId,
           parentMessageId,
-          useChatProjectContext: true,
           requestBody: mcpRequestBody,
-          resourceType: ResourceType.REMOTE_AGENT,
-          computeAccessibleSkillIds: (handoffAgent) =>
-            resolveAgentScopedSkillIds({
-              agent: handoffAgent,
-              accessibleSkillIds,
-              skillsCapabilityEnabled,
-              ephemeralSkillsToggle,
-            }),
-          computeSkillAuthoringAvailable: (handoffAgent) =>
-            canAuthorSkillFiles({
-              agent: handoffAgent,
-              scopedEditableSkillIds: resolveAgentScopedSkillIds({
-                agent: handoffAgent,
-                accessibleSkillIds: editableSkillIds,
-                skillsCapabilityEnabled,
-                ephemeralSkillsToggle,
-              }),
-              skillCreateAllowed,
-              skillsCapabilityEnabled,
-              ephemeralSkillsToggle,
-            }),
-          skillStates,
-          defaultActiveOnShare,
           codeEnvAvailable,
           fileSearchAvailable,
           resolveWebSearchGrant,
           resolveLinkedInstructions,
-          backgroundToolsAvailable: enabledCapabilities.has(AgentCapabilities.run_in_background),
-          toolIntentsAvailable: enabledCapabilities.has(AgentCapabilities.tool_intents),
-          statefulSessionsAvailable: enabledCapabilities.has(
-            AgentCapabilities.stateful_code_sessions,
-          ),
-          allowedStatefulCodeEnvironments: agentsEConfig?.statefulCodeSessions?.allowedEnvironments,
           memoryAvailable,
-        };
-        const discoveryDeps = {
-          getAgent: db.getAgent,
-          checkPermission: async ({ userId, role, resourceId, requiredPermission }) => {
-            const permissions = await getRemoteAgentPermissions(
-              { getEffectivePermissions },
-              userId,
-              role,
-              resourceId,
-            );
-            return hasPermissions(permissions, requiredPermission);
+          skillCreateAllowed,
+          skillAccess: {
+            accessibleSkillIds,
+            editableSkillIds,
+            skillsCapabilityEnabled,
+            ephemeralSkillsToggle,
+            skillStates,
+            defaultActiveOnShare,
+            listSkillsByAccess: skillDbMethods.listSkillsByAccess,
+            listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
+            getAccessibleMcpServerNames,
           },
-          db: dbMethods,
-          onAgentInitialized: (loadedAgentId, loadedAgent, config) => {
-            agentToolContexts.set(
-              loadedAgentId,
-              buildAgentToolContext({ agent: loadedAgent, config }),
-            );
+          getRunContext: () => ({
+            userId: principal.userId,
+            memoryAvailable,
+            getFormattedMemories: db.getFormattedMemories,
+            mcpManager,
+            configServers,
+            user: services.user,
+            logger,
+          }),
+          getClientToolNames: () => clientTools.clientToolNames,
+          onMCPLoad: (outcomes) => {
+            context.mcp = outcomes;
           },
+        },
+        {
+          getAgent,
+          getVersionedAgent,
+          loadToolsForSignal,
+          getAppConfig,
+          buildAgentToolContext,
+          canAuthorSkillFiles,
           initializeAgent,
-        };
-        if (primaryConfig.edges?.length) {
-          ({
-            agentConfigs: handoffAgentConfigs,
-            edges: discoveredEdges,
-            userMCPAuthMap: discoveredMCPAuthMap,
-          } = await discoverConnectedAgents(discoveryParams, discoveryDeps));
-        }
-        if (subagentsCapabilityEnabled) {
-          discoveredMCPAuthMap = await resolveSubagentGraphs(
-            {
-              ...discoveryParams,
-              rootConfigs: [primaryConfig, ...handoffAgentConfigs.values()],
-            },
-            discoveryDeps,
-          );
-        }
-      }
-
-      primaryConfig.edges = discoveredEdges;
+          db: dbMethods,
+          getEffectivePermissions,
+        },
+      );
       const { resolveEndpointTokenConfig } = await createAgentTokenConfigResolver({
         agentToolContexts,
         fallback: primaryConfig.endpointTokenConfig,
         appConfig,
         primaryEndpoint: primaryConfig.endpoint,
-        userId: req.user?.id,
-        tenantId: req.user?.tenantId,
+        userId: services.user?.id,
+        tenantId: services.user?.tenantId,
         tokenConfigStore: getLogStores(CacheKeys.TOKEN_CONFIG),
       });
-      const runAgents = [primaryConfig, ...handoffAgentConfigs.values()];
       const initialSessions = buildInitialToolSessions({ agents: runAgents });
       const modelBoundAgentsById = new Map();
       const pendingModelBoundAgents = [...runAgents];
@@ -926,7 +786,6 @@ const executeResponse = async (envelope, { req, res }) => {
         }
       }
       const modelBoundAgents = [...modelBoundAgentsById.values()];
-      const mergedMCPAuthMap = discoveredMCPAuthMap ?? primaryConfig.userMCPAuthMap;
       assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
@@ -936,10 +795,9 @@ const executeResponse = async (envelope, { req, res }) => {
 
       const agentContextAttachmentsByAgentId =
         buildAgentContextAttachmentsByAgentId(modelBoundAgents);
-      const agentScopedContext = await buildAgentScopedContext({
+      const agentScopedContext = await services.buildScopedContext({
         agentIds: modelBoundAgents.map(({ id }) => id),
         attachmentsByAgentId: agentContextAttachmentsByAgentId,
-        req,
         endpoint: primaryConfig.endpoint,
         endpointsByAgentId: new Map(
           modelBoundAgents.map((runAgent) => [runAgent.id, { endpoint: runAgent.endpoint }]),
@@ -947,13 +805,12 @@ const executeResponse = async (envelope, { req, res }) => {
       });
 
       const mcpManager = getMCPManager();
-      const configServers = await resolveConfigServers(req);
+      const configServers = await services.getConfigServers();
 
       await Promise.all(
         modelBoundAgents.map(async (runAgent) => {
-          const memoryContext = await buildInlineMemoryContext({
+          const memoryContext = await services.buildMemory({
             agent: runAgent,
-            req,
             userId: principal.userId,
             memoryAvailable,
             getFormattedMemories: db.getFormattedMemories,
@@ -964,7 +821,7 @@ const executeResponse = async (envelope, { req, res }) => {
             logger,
             mcpManager,
             configServers,
-            user: req.user,
+            user: services.user,
             sharedRunContext: [memoryContext, agentScopedContext.get(runAgent.id)]
               .filter(Boolean)
               .join('\n\n'),
@@ -973,10 +830,8 @@ const executeResponse = async (envelope, { req, res }) => {
       );
 
       // Every agent's tools have loaded: a strict run refuses here, before its first byte.
-      context.mcp = checkMCPLoad(req);
+      context.mcp = services.checkMCPLoad();
       await scope.admitBalance({
-        req,
-        res,
         user: principal.userId,
         appConfig,
         agent: primaryConfig,
@@ -1001,34 +856,66 @@ const executeResponse = async (envelope, { req, res }) => {
         responseId,
       });
       if (clientTools.error != null) {
-        return sendResponsesErrorResponse(res, 400, clientTools.error, 'invalid_request');
+        return output.error(400, clientTools.error, 'invalid_request');
       }
       primaryConfig.toolDefinitions = clientTools.toolDefinitions;
       context.tools = clientTools.appliedTools;
 
-      const { formattedMessages, initialSummary, indexTokenCountMap, modelBoundFiles } =
-        prepareResponseRunPrompt(
-          {
+      const prompt = await prepareRemoteResponsePrompt(
+        {
+          primaryConfig,
+          handoffAgents: handoffAgentConfigs.values(),
+          modelBoundAgents,
+          previousMessages,
+          submitted,
+          input: request.input,
+          chain: inputChain.messages,
+          store: request.store,
+          background: responseRuntime.background,
+          conversationId,
+          inputMessages,
+          appConfig,
+          logger,
+        },
+        {
+          files: services.files({
+            signal: execution.signal,
+            principal,
             primaryConfig,
-            handoffAgents: handoffAgentConfigs.values(),
-            modelBoundAgents,
-            previousMessages,
-            submitted,
-            inputMessages,
-            appConfig,
-            logger,
-          },
-          {
-            buildRunToolSet,
-            formatResponseMessages,
-            stripActivityLabelParts,
-            stripUnusableSummaryParts,
-            injectSkillPrimes,
-            collectModelBoundAgentFiles,
-            assertModelBoundContent,
-            reportLocatorTraversalFailure,
-          },
-        );
+            recipients: runAgents,
+            getOwnedFiles: db.getOwnedFiles,
+            getStrategyFunctions,
+            getFileCipher: () => createPrivateTextCipher(process.env.CREDS_KEY),
+          }),
+          buildRunToolSet,
+          formatResponseMessages,
+          stripActivityLabelParts,
+          stripUnusableSummaryParts,
+          injectSkillPrimes,
+          collectModelBoundAgentFiles,
+          assertModelBoundContent,
+          reportLocatorTraversalFailure,
+        },
+      );
+
+      const {
+        formattedMessages,
+        initialSummary,
+        indexTokenCountMap,
+        modelBoundFiles,
+        storedMessages,
+        inputChainMessages,
+        reasonState,
+      } = prepareResponseReasoningPrompt(prompt, {
+        principal,
+        primaryConfig,
+        runAgents,
+        key: process.env.CREDS_KEY,
+        request,
+        previousMessages,
+        appConfig,
+        summarizationConfig,
+      });
 
       /* Stable for the turn: the primary prime list is fixed once
        `initializeAgent` resolves and is used as the fallback when a
@@ -1056,11 +943,11 @@ const executeResponse = async (envelope, { req, res }) => {
 
       // Set up response for streaming
       if (actuallyStreaming) {
-        setupStreamingResponse(res);
+        output.beginStream();
 
         // Create handler config
         const handlerConfig = {
-          res,
+          res: output.writer,
           context,
           tracker,
           /* The run terminates a caller-executed call's item itself: the server
@@ -1087,14 +974,13 @@ const executeResponse = async (envelope, { req, res }) => {
 
         // Artifact promises for processing tool outputs
         // Use Responses API-specific callback that emits librechat:attachment events
-        const toolEndCallback = createResponsesToolEndCallback({
-          req,
-          res,
+        const toolEndCallback = output.streamToolEnd({
           tracker,
           artifactPromises,
           queueGeneratedFile: createGeneratedFileQueue({
             agentToolContexts,
             resolvePrimaryAgentId: () => primaryConfig.id,
+            resolveExecutionContext: getRoutedToolContext,
           }),
         });
 
@@ -1104,10 +990,10 @@ const executeResponse = async (envelope, { req, res }) => {
           foregroundRunId: responseId,
           ordinaryToolCancellation: ordinaryToolCancellationEnabled,
           backgroundCompletionResultMaxChars,
-          provisionFiles: createProvisionFilesCallback({
-            req,
+          provisionFiles: services.provisionFiles({
             agentToolContexts,
             resolvePrimaryAgentId: () => primaryConfig.id,
+            resolveExecutionContext: getRoutedToolContext,
           }),
           loadTools: async (
             toolNames,
@@ -1115,13 +1001,11 @@ const executeResponse = async (envelope, { req, res }) => {
             _configurable,
             callerCapabilityProjection,
             runSignal,
+            childExecution,
           ) => {
-            const ctx =
-              agentToolContexts.get(agentId) ?? agentToolContexts.get(primaryConfig.id) ?? {};
-            const result = await loadToolsForExecution({
+            const ctx = getToolContext(agentId, childExecution);
+            const result = await services.loadTools({
               ...responseRuntime.toolContext(execution),
-              req,
-              res,
               unattended: executionContext.unattended,
               agentResourceType: ResourceType.REMOTE_AGENT,
               conversationId,
@@ -1140,18 +1024,14 @@ const executeResponse = async (envelope, { req, res }) => {
               actionsEnabled: ctx.actionsEnabled,
               accessibleMcpServerNames: ctx.accessibleMcpServerNames,
             });
-            return enrichLoadedToolsWithAgentContext({
-              result,
-              req,
-              ctx,
-            });
+            return services.enrichTools({ result, ctx });
           },
           toolEndCallback,
           ...getSkillToolDeps(),
         };
 
         // Combine handlers
-        const handlers = {
+        const handlers = reasonState.wrapHandlers({
           on_message_delta: responsesHandlers.on_message_delta,
           on_reasoning_delta: responsesHandlers.on_reasoning_delta,
           on_run_step: clientTools.wrapRunStep(responsesHandlers.on_run_step),
@@ -1181,16 +1061,15 @@ const executeResponse = async (envelope, { req, res }) => {
           ),
           on_agent_log: agentLogHandlerObj,
           ...(summarizationConfig?.enabled !== false
-            ? buildSummarizationHandlers({ isStreaming: actuallyStreaming, res })
+            ? output.summarization(actuallyStreaming)
             : {}),
-        };
+        });
 
         // Create and run the agent
         const userId = principal.userId;
-        const userMCPAuthMap = mergedMCPAuthMap;
 
         const run = await createRun({
-          sdkModelHost: req?.app?.locals?.sdkModelHost,
+          sdkModelHost: services.sdkModelHost,
           ...(await responseRuntime.graphOptions(runAgents)),
           agents: runAgents,
           messages: responseRuntime.graphMessages(formattedMessages),
@@ -1203,16 +1082,16 @@ const executeResponse = async (envelope, { req, res }) => {
           customHandlers: handlers,
           initialSessions,
           requestBody: mcpRequestBody,
-          user: { ...createSafeUser(req.user), id: userId },
+          user: { ...createSafeUser(services.user), id: userId },
           traceContext: { endpoint: EModelEndpoint.agents },
           tenantId: principal.tenantId,
-          granted: isGranted(req),
-          isTemporary: isTemporaryTurn(req),
+          granted: services.isGranted(),
+          isTemporary: services.isTemporary(),
           modelCallbacks: createApiModelCallbacks({
             appConfig,
             terminalRunError,
             onTraversalFailure: reportLocatorTraversalFailure,
-            storedMessages: previousMessages,
+            storedMessages,
             resolvedFiles: modelBoundFiles,
           }),
           clientToolNames: clientTools.clientToolNames,
@@ -1231,7 +1110,7 @@ const executeResponse = async (envelope, { req, res }) => {
           configurable: {
             thread_id: conversationId,
             user_id: userId,
-            user: createSafeUser(req.user),
+            user: createSafeUser(services.user),
             requestBody: mcpRequestBody,
             ...(userMCPAuthMap != null && { userMCPAuthMap }),
           },
@@ -1287,27 +1166,23 @@ const executeResponse = async (envelope, { req, res }) => {
 
         const accountingSnapshot = snapshotAccounting();
         const finalResponse = prepareStreamResponse(usage, accountingSnapshot);
+        reasonState.append(finalResponse, handlerConfig);
         await turn.stage(
           {
             run,
             execution,
             agents: runAgents,
-            request: req,
+            request: services.turn,
             response: finalResponse,
             conversationId,
             agentId,
             agent,
             codeEnvironmentDecision,
-            messages: inputChain.messages,
+            messages: inputChainMessages,
             parentMessageId,
             visibleOutputTokens: tracker.usage.outputTokens,
             mcpServerNames: tracker.mcpServerNames,
-            transport: {
-              type: 'stream',
-              response: res,
-              finalize: finalizeStream,
-              fail: failStream,
-            },
+            transport: output.transport({ finalize: finalizeStream, fail: failStream }),
           },
           {
             saveConvo: db.saveConvo,
@@ -1339,14 +1214,13 @@ const executeResponse = async (envelope, { req, res }) => {
 
         // Collect usage for balance tracking
 
-        const toolEndCallback = createToolEndCallback({
-          req,
-          res,
+        const toolEndCallback = output.toolEnd({
           artifactPromises,
           ...responseRuntime.toolContext(execution),
           queueGeneratedFile: createGeneratedFileQueue({
             agentToolContexts,
             resolvePrimaryAgentId: () => primaryConfig.id,
+            resolveExecutionContext: getRoutedToolContext,
           }),
         });
 
@@ -1355,10 +1229,10 @@ const executeResponse = async (envelope, { req, res }) => {
           foregroundRunId: responseId,
           ordinaryToolCancellation: ordinaryToolCancellationEnabled,
           backgroundCompletionResultMaxChars,
-          provisionFiles: createProvisionFilesCallback({
-            req,
+          provisionFiles: services.provisionFiles({
             agentToolContexts,
             resolvePrimaryAgentId: () => primaryConfig.id,
+            resolveExecutionContext: getRoutedToolContext,
           }),
           loadTools: async (
             toolNames,
@@ -1366,13 +1240,11 @@ const executeResponse = async (envelope, { req, res }) => {
             _configurable,
             callerCapabilityProjection,
             runSignal,
+            childExecution,
           ) => {
-            const ctx =
-              agentToolContexts.get(agentId) ?? agentToolContexts.get(primaryConfig.id) ?? {};
-            const result = await loadToolsForExecution({
+            const ctx = getToolContext(agentId, childExecution);
+            const result = await services.loadTools({
               ...responseRuntime.toolContext(execution),
-              req,
-              res,
               unattended: executionContext.unattended,
               agentResourceType: ResourceType.REMOTE_AGENT,
               conversationId,
@@ -1391,17 +1263,13 @@ const executeResponse = async (envelope, { req, res }) => {
               actionsEnabled: ctx.actionsEnabled,
               accessibleMcpServerNames: ctx.accessibleMcpServerNames,
             });
-            return enrichLoadedToolsWithAgentContext({
-              result,
-              req,
-              ctx,
-            });
+            return services.enrichTools({ result, ctx });
           },
           toolEndCallback,
           ...getSkillToolDeps(),
         };
 
-        const handlers = {
+        const handlers = reasonState.wrapHandlers({
           on_message_delta: aggregatorHandlers.on_message_delta,
           on_reasoning_delta: aggregatorHandlers.on_reasoning_delta,
           on_run_step: clientTools.wrapRunStep(aggregatorHandlers.on_run_step),
@@ -1428,16 +1296,13 @@ const executeResponse = async (envelope, { req, res }) => {
             (callId, output) => aggregator.toolOutputs.set(callId, output),
           ),
           on_agent_log: agentLogHandlerObj,
-          ...(summarizationConfig?.enabled !== false
-            ? buildSummarizationHandlers({ isStreaming: false, res })
-            : {}),
-        };
+          ...(summarizationConfig?.enabled !== false ? output.summarization(false) : {}),
+        });
 
         const userId = principal.userId;
-        const userMCPAuthMap = mergedMCPAuthMap;
 
         const run = await createRun({
-          sdkModelHost: req?.app?.locals?.sdkModelHost,
+          sdkModelHost: services.sdkModelHost,
           ...(await responseRuntime.graphOptions(runAgents)),
           agents: runAgents,
           messages: responseRuntime.graphMessages(formattedMessages),
@@ -1450,16 +1315,16 @@ const executeResponse = async (envelope, { req, res }) => {
           customHandlers: handlers,
           initialSessions,
           requestBody: mcpRequestBody,
-          user: { ...createSafeUser(req.user), id: userId },
+          user: { ...createSafeUser(services.user), id: userId },
           traceContext: { endpoint: EModelEndpoint.agents },
           tenantId: principal.tenantId,
-          granted: isGranted(req),
-          isTemporary: isTemporaryTurn(req),
+          granted: services.isGranted(),
+          isTemporary: services.isTemporary(),
           modelCallbacks: createApiModelCallbacks({
             appConfig,
             terminalRunError,
             onTraversalFailure: reportLocatorTraversalFailure,
-            storedMessages: previousMessages,
+            storedMessages,
             resolvedFiles: modelBoundFiles,
           }),
           clientToolNames: clientTools.clientToolNames,
@@ -1477,7 +1342,7 @@ const executeResponse = async (envelope, { req, res }) => {
           configurable: {
             thread_id: conversationId,
             user_id: userId,
-            user: createSafeUser(req.user),
+            user: createSafeUser(services.user),
             requestBody: mcpRequestBody,
             ...(userMCPAuthMap != null && { userMCPAuthMap }),
           },
@@ -1547,22 +1412,23 @@ const executeResponse = async (envelope, { req, res }) => {
           buildResponsesUsage(collectedUsage),
           snapshotAccounting(),
         );
+        reasonState.append(response);
         await turn.stage(
           {
             run,
             execution,
             agents: runAgents,
-            request: req,
+            request: services.turn,
             response: response,
             conversationId,
             agentId,
             agent,
             codeEnvironmentDecision,
-            messages: inputChain.messages,
+            messages: inputChainMessages,
             parentMessageId,
             visibleOutputTokens: aggregator.usage.outputTokens,
             mcpServerNames: aggregator.mcpServerNames,
-            transport: { type: 'json', response: res },
+            transport: output.transport(),
           },
           {
             saveConvo: db.saveConvo,
@@ -1616,7 +1482,7 @@ const createResponse = async (req, res) => {
     throw error;
   }
 
-  return executeResponse(envelope, { req, res });
+  return executeResponse(envelope, remoteAgentPorts.responses(envelope, { req, res }));
 };
 
 /**

@@ -188,6 +188,31 @@ describe('previewToolCall', () => {
     expect((preview.output as string).length).toBeLessThanOrEqual(limits.outputChars);
   });
 
+  it('keeps the id, version and title an artifact card opens, however many files follow', () => {
+    const artifact = {
+      artifact_id: `artifact_${'i'.repeat(21)}`,
+      version: 12,
+      kind: 'document',
+      title: 'Quarterly report of the garden shop',
+    };
+    const files = Array.from({ length: 12 }, (_, index) => ({
+      path: `pages/chapter-${index}/introduction.md`,
+      size: 1_000 + index,
+    }));
+    const output = JSON.stringify({ ...artifact, entry: files[0].path, files });
+    const name = 'create_artifact';
+    const smallest = { outputChars: 256, argsChars: 256 };
+    const shown = previewToolCall(toolPart({ name, output }).tool_call, smallest);
+
+    expect(shown.output?.length).toBeLessThanOrEqual(256);
+    expect(shown.output).toContain(`{"artifact_id":"${artifact.artifact_id}","version":12,`);
+    const { output: usual } = previewToolCall(toolPart({ name, output }).tool_call, {
+      outputChars: 512,
+      argsChars: 512,
+    });
+    expect(usual).toContain(JSON.stringify(artifact).slice(0, -1));
+  });
+
   it('keeps an attached-workspace exit trailer whole even past half the bound', () => {
     const trailer =
       '\n[exit code: 1][timed out]\nCommand reached timeoutMs: 120000. ' +

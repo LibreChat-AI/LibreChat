@@ -14,6 +14,8 @@ const esModules = [
   'uuid',
   'sse\\.js',
   'sanitize-html',
+  'css-what',
+  'parse5',
   'htmlparser2',
   'domhandler',
   'domelementtype',

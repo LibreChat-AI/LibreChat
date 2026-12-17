@@ -12,22 +12,16 @@ import { cn } from '~/utils';
 
 type ProjectListRowProps = {
   project: TChatProject;
-  /** The localized chat count, e.g. "14 chats" or "1 chat". */
-  count: string;
-  description?: string;
   activity: FormattedActivity | null;
 };
 
-/** One flat project row on `/workspace/projects`: icon, one-line name, secondary count and
- *  description line, and date column on the right. Opening the project is the row's only action. */
+/** One flat project row on `/workspace/projects`: its name, and its date at the end. Opening the
+ *  project is the row's only action. */
 export const ProjectListRow = memo(function ProjectListRow({
   project,
-  count,
-  description,
   activity,
 }: ProjectListRowProps) {
   const path = projectPath(project._id);
-  const trimmedDescription = description?.trim();
 
   return (
     <OverflowTooltip
@@ -36,26 +30,14 @@ export const ProjectListRow = memo(function ProjectListRow({
       render={
         <GuardedLink
           to={path}
-          className="hover:bg-surface-hover focus-visible:ring-text-primary duration-theme-fast flex w-full min-w-0 items-center gap-3 rounded-lg px-2 py-3 text-start transition-colors focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
+          className="hover:bg-surface-hover focus-visible:ring-text-primary duration-theme-fast flex h-11 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-start transition-colors focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
         >
-          <ProjectIcon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
-          <span className="min-w-0 flex-1">
-            <span
-              data-overflow-target=""
-              dir="auto"
-              className="text-text-primary block truncate text-sm font-medium"
-            >
-              {project.name}
-            </span>
-            <span className="text-text-secondary mt-0.5 block truncate text-xs tabular-nums">
-              {count}
-              {trimmedDescription ? (
-                <>
-                  {' · '}
-                  <span dir="auto">{trimmedDescription}</span>
-                </>
-              ) : null}
-            </span>
+          <span
+            data-overflow-target=""
+            dir="auto"
+            className="text-text-primary min-w-0 flex-1 truncate text-sm"
+          >
+            {project.name}
           </span>
           {activity ? (
             <time

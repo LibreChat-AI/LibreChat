@@ -222,10 +222,10 @@ export interface ScheduleEngineDeps {
     user: ScheduleUserContext,
   ) => Promise<'ok' | 'missing' | 'forbidden'>;
   /**
-   * Whether the owner still owns the schedule's destination chat project. Projects
-   * are user-owned, so 'missing' covers both deletion and a pinned id belonging to
-   * someone else — the fire path treats them identically because the observable
-   * outcome is the same: the conversation would be filed nowhere.
+   * Whether the schedule's owner may open its destination chat project: their own, or one
+   * shared with them. 'missing' covers deletion, lost access and a pinned id never shared
+   * with them — the fire path treats them identically because the observable outcome is the
+   * same: the conversation would be filed nowhere.
    */
   projectAccess: (projectId: string, user: ScheduleUserContext) => Promise<'ok' | 'missing'>;
   /** Whether the owning user's current role still grants SCHEDULES access. */

@@ -558,10 +558,10 @@ html {
   --syntax-comment: 144 144 144;
   --syntax-meta: 166 166 166;
   --syntax-builtin: 233 149 12;
-  --syntax-keyword: 46 149 211;
+  --syntax-keyword: 49 151 212;
   --syntax-string: 0 166 125;
-  --syntax-attr: 223 48 121;
-  --syntax-title: 242 44 61;
+  --syntax-attr: 230 94 151;
+  --syntax-title: 245 87 100;
 
   --surface-inverted: var(--white);
   --surface-inverted-hover: var(--gray-100);

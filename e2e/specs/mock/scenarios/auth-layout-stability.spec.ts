@@ -404,6 +404,8 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await page.goto('/login');
     const heading = page.getByRole('heading', { level: 1 });
     await expect(heading).toBeVisible({ timeout: 15000 });
+    /* The card moves once when the config loads, and the fallback below already shows it loaded. */
+    await expect(page.getByTestId('login-button')).toBeVisible({ timeout: 15000 });
     const healthyH1Box = await heading.boundingBox();
     const healthyLogoSlotHeight = await page
       .locator('img[src="assets/logo.svg"]')

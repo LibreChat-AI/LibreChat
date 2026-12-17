@@ -20,6 +20,7 @@ import {
   labelVariants,
 } from '@librechat/client';
 import type { TChatProject } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { ProjectSort } from './ProjectsSortMenu';
 import {
   formatProjectCount,
@@ -38,12 +39,13 @@ import {
   VirtualGrid,
   useRefresh,
 } from '~/components/ui';
-import { useGetStartupConfig, useProjectsInfiniteQuery } from '~/data-provider';
+import { useAuthContext, useLocalize, useProjectsAccess } from '~/hooks';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import { useProjectsInfiniteQuery } from '~/data-provider';
 import ProjectRow, { ProjectListRow } from './ProjectRow';
-import { useLocalize, useProjectsAccess } from '~/hooks';
 import { projectIdFromPath, projectPath } from './links';
+import WorkspaceTabs from '~/components/Workspace/Tabs';
 import ProjectCreateDialog from './ProjectCreateDialog';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
 import ProjectsSortMenu from './ProjectsSortMenu';
@@ -51,11 +53,12 @@ import { useRelativeClock } from './clock';
 import { ProjectIcon } from './icon';
 import { cn } from '~/utils';
 
+type ProjectsTab = 'all' | 'mine';
+
 type ProjectItemProps = {
   project: TChatProject;
   locale?: string;
   sortBy: ProjectSort;
-  showDescription: boolean;
   active: boolean;
   now: Date;
 };
@@ -65,7 +68,6 @@ const ProjectItem = memo(function ProjectItem({
   project,
   locale,
   sortBy,
-  showDescription,
   active,
   now,
 }: ProjectItemProps) {
@@ -89,21 +91,14 @@ const ProjectItem = memo(function ProjectItem({
     justNowLabel: localize('com_ui_just_now'),
     yesterdayLabel: localize('com_ui_date_yesterday'),
   });
-  return (
-    <ProjectListRow
-      project={project}
-      count={count}
-      description={showDescription ? project.description : undefined}
-      activity={activity}
-    />
-  );
+  return <ProjectListRow project={project} activity={activity} />;
 });
 
-const SKELETON_GROUPS_PAGE = [6, 3];
+const SKELETON_ROWS_PAGE = 9;
 const SKELETON_GROUPS_PANEL = [4, 3];
 
-/** Mirrors the grouped flat list: section headers plus icon, two text bars and a date bar on the
- *  page, or compact rows with trailing count bars in the side panel. */
+/** Mirrors the list: one-line rows with a trailing date on the page, or date-grouped compact rows
+ *  with trailing count bars in the side panel. */
 function ProjectsSkeleton() {
   const workspace = useWorkspace();
   if (!workspace) {
@@ -127,22 +122,11 @@ function ProjectsSkeleton() {
     );
   }
   return (
-    <div className="flex flex-col gap-5" aria-hidden="true">
-      {SKELETON_GROUPS_PAGE.map((count, groupIndex) => (
-        <div key={groupIndex} className="flex flex-col">
-          <div className="px-2 pt-1 pb-2">
-            <Skeleton className={cn('h-3 rounded', groupIndex === 0 ? 'w-14' : 'w-24')} />
-          </div>
-          {Array.from({ length: count }, (_, index) => (
-            <div key={index} className="flex items-center gap-3 rounded-lg px-2 py-3">
-              <Skeleton className="size-4 shrink-0 rounded" />
-              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                <Skeleton className="h-3.5 w-44 max-w-[60%] rounded" />
-                <Skeleton className="h-3 w-72 max-w-[85%] rounded" />
-              </div>
-              <Skeleton className="h-3 w-12 shrink-0 rounded" />
-            </div>
-          ))}
+    <div className="flex flex-col gap-px" aria-hidden="true">
+      {Array.from({ length: SKELETON_ROWS_PAGE }, (_, index) => (
+        <div key={index} className="flex h-11 items-center gap-3 px-3">
+          <Skeleton className="h-3.5 w-48 max-w-[60%] rounded" />
+          <Skeleton className="ms-auto h-3 w-14 shrink-0 rounded" />
         </div>
       ))}
     </div>
@@ -166,12 +150,12 @@ export default function ProjectsView() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<ProjectSort>('lastConversationAt');
+  const [tab, setTab] = useState<ProjectsTab>('all');
+  const { user } = useAuthContext();
   /** `?new=1` belongs to the page: the panel beside it must not open a second dialog. */
   const askedToCreate = workspace && searchParams.get('new') === '1';
   const [isCreating, setIsCreating] = useState(askedToCreate);
   const { canCreate } = useProjectsAccess();
-  const { data: startupConfig } = useGetStartupConfig();
-  const showDescription = startupConfig?.projects?.maxDescriptionLength !== 0;
   const deferredSearch = useDeferredValue(search);
   const isSearchPending = search !== deferredSearch;
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -194,6 +178,9 @@ export default function ProjectsView() {
     sortDirection: sortBy === 'name' ? 'asc' : 'desc',
   });
 
+  /** Mine keeps the projects the user owns. The list holds only those today, so the tab narrows
+   *  nothing until projects can be shared; a project without an owner on it counts as theirs. */
+  const mine = workspace && tab === 'mine' ? user?.id : undefined;
   const projects = useMemo(() => {
     const pages = data?.pages;
     if (!pages?.length) {
@@ -203,14 +190,17 @@ export default function ProjectsView() {
     const list: TChatProject[] = [];
     for (const page of pages) {
       for (const project of page.projects) {
-        if (!seen.has(project._id)) {
-          seen.add(project._id);
+        if (seen.has(project._id)) {
+          continue;
+        }
+        seen.add(project._id);
+        if (mine == null || project.user == null || project.user === mine) {
           list.push(project);
         }
       }
     }
     return list;
-  }, [data?.pages]);
+  }, [data?.pages, mine]);
 
   /** Tracks which query scope's last failure came from fetching a cursor page so Retry
    *  repeats that page instead of refetching the already-loaded prefix. */
@@ -370,6 +360,7 @@ export default function ProjectsView() {
       onChange={(event) => setSearch(event.target.value)}
       containerClassName="min-w-0 flex-1"
       className="min-w-0"
+      size={workspace ? 'default' : 'sm'}
     />
   );
   const paging = {
@@ -387,19 +378,18 @@ export default function ProjectsView() {
   const now = useRelativeClock(projectTimestamps);
 
   const listChildren = useMemo(() => {
-    const groupSpacing = workspace ? 'pt-5' : 'pt-4';
     const renderItem = (project: TChatProject) => (
       <ProjectItem
         key={project._id}
         project={project}
         locale={locale}
         sortBy={sortBy}
-        showDescription={showDescription}
         active={project._id === activeId}
         now={now}
       />
     );
-    if (sortBy === 'name') {
+    /* The page lists flat rows that carry their own date; the panel groups them by date. */
+    if (workspace || sortBy === 'name') {
       return projects.map(renderItem);
     }
     const groups = groupProjectsByDate(projects, sortBy, now);
@@ -408,8 +398,8 @@ export default function ProjectsView() {
         <h2
           className={cn(
             labelVariants({ variant: 'section' }),
-            workspace ? 'px-2 pb-1.5' : 'px-2.5 pb-1',
-            groupIndex === 0 ? 'pt-1' : groupSpacing,
+            'px-2.5 pb-1',
+            groupIndex === 0 ? 'pt-1' : 'pt-4',
           )}
         >
           {localize(group.key)}
@@ -417,7 +407,67 @@ export default function ProjectsView() {
       </GridHeading>,
       ...group.projects.map(renderItem),
     ]);
-  }, [activeId, locale, localize, now, projects, showDescription, sortBy, workspace]);
+  }, [activeId, locale, localize, now, projects, sortBy, workspace]);
+
+  let action: ReactNode;
+  if (canCreate && workspace) {
+    action = (
+      <Button onClick={() => setIsCreating(true)}>
+        <Plus className="size-4" aria-hidden="true" />
+        {localize('com_ui_new_project')}
+      </Button>
+    );
+  } else if (canCreate) {
+    action = (
+      <TooltipAnchor
+        description={localize('com_ui_new_project')}
+        side="bottom"
+        render={
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-8 shrink-0"
+            aria-label={localize('com_ui_new_project')}
+            onClick={() => setIsCreating(true)}
+          >
+            <Plus className="size-4" aria-hidden="true" />
+          </Button>
+        }
+      />
+    );
+  }
+
+  const list = (
+    <PanelContent
+      ref={scrollRef}
+      isLoading={showSkeleton}
+      skeleton={<ProjectsSkeleton />}
+      /* On the page rows reach past the column by their own inset, so their names line up
+       with the page's name and their hover reaches beyond it. */
+      className={workspace ? '-mx-3' : 'px-3 pb-3'}
+    >
+      <div
+        ref={listHostRef}
+        tabIndex={-1}
+        className="flex min-h-full min-w-0 flex-col focus-visible:outline-hidden"
+      >
+        {showError && projects.length === 0 && (
+          <div className="mx-auto flex w-full max-w-md flex-1 items-center justify-center">
+            {errorCard}
+          </div>
+        )}
+        {projects.length > 0 && (
+          <>
+            <VirtualGrid {...paging} gap={1} estimateSize={workspace ? 45 : 36}>
+              {listChildren}
+            </VirtualGrid>
+            {showError && <div className="mt-4">{errorCard}</div>}
+          </>
+        )}
+        {showEmpty && empty}
+      </div>
+    </PanelContent>
+  );
 
   return (
     <section
@@ -427,25 +477,7 @@ export default function ProjectsView() {
       <PanelHeader
         title={localize('com_ui_projects')}
         titleId={titleId}
-        action={
-          canCreate ? (
-            <TooltipAnchor
-              description={localize('com_ui_new_project')}
-              side="bottom"
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-8 shrink-0"
-                  aria-label={localize('com_ui_new_project')}
-                  onClick={() => setIsCreating(true)}
-                >
-                  <Plus className="size-4" aria-hidden="true" />
-                </Button>
-              }
-            />
-          ) : undefined
-        }
+        action={action}
         search={
           showSearch ? (
             <div
@@ -470,33 +502,21 @@ export default function ProjectsView() {
         }}
       />
 
-      <PanelContent
-        ref={scrollRef}
-        isLoading={showSkeleton}
-        skeleton={<ProjectsSkeleton />}
-        className={workspace ? undefined : 'px-3 pb-3'}
-      >
-        <div
-          ref={listHostRef}
-          tabIndex={-1}
-          className="flex min-h-full min-w-0 flex-col focus-visible:outline-hidden"
+      {workspace ? (
+        <WorkspaceTabs
+          label={localize('com_ui_projects')}
+          tabs={[
+            { id: 'all', label: localize('com_ui_all_proper') },
+            { id: 'mine', label: localize('com_ui_mine') },
+          ]}
+          selected={tab}
+          onSelect={setTab}
         >
-          {showError && projects.length === 0 && (
-            <div className="mx-auto flex w-full max-w-md flex-1 items-center justify-center">
-              {errorCard}
-            </div>
-          )}
-          {projects.length > 0 && (
-            <>
-              <VirtualGrid {...paging} gap={1} estimateSize={workspace ? 62 : 36}>
-                {listChildren}
-              </VirtualGrid>
-              {showError && <div className="mt-4">{errorCard}</div>}
-            </>
-          )}
-          {showEmpty && empty}
-        </div>
-      </PanelContent>
+          {list}
+        </WorkspaceTabs>
+      ) : (
+        list
+      )}
     </section>
   );
 }

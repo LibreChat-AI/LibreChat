@@ -119,6 +119,7 @@ const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
 const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
+const { startMarketplaceJobs } = require('./services/Marketplace');
 const {
   initializeAgentTriggerService,
   enqueueAgentTrigger,
@@ -331,6 +332,7 @@ const startServer = async () => {
       logger,
     }),
   );
+  registerShutdownTask('stored Chat recovery', agentEventMethods.startChatPublicationRecovery());
   registerShutdownTask(
     'playground history recovery',
     startPlaygroundRecovery(
@@ -383,6 +385,7 @@ const startServer = async () => {
   initializeGitHubSkillSync(appConfig);
   startSkillDeletionSweep(appConfig.skillDeletion);
   startArtifactSweep(appConfig);
+  startMarketplaceJobs(appConfig.config);
   startExpiredFileSweep({ appConfig, loadAppConfig: getAppConfig });
   // Register any programmatic tool-approval policy hooks declared in
   // `endpoints.agents.toolApproval.hooks`. Honor the `enabled` kill switch: when tool
@@ -587,6 +590,7 @@ const startServer = async () => {
   app.use('/api/traces', routes.traces);
   app.use('/api/presets', routes.presets);
   app.use('/api/projects', routes.projects);
+  app.use('/api/marketplace', routes.marketplace);
   app.use('/api/prompts', routes.prompts);
   app.use('/api/skills', routes.skills);
   app.use('/api/artifacts', routes.exhibits);

@@ -12,7 +12,9 @@ export interface ArtifactSweepDeps {
     | 'condemnArtifactBlob'
     | 'removeArtifactBlob'
     | 'deferArtifactBlob'
+    | 'checkArtifact'
     | 'listDeletedArtifacts'
+    | 'listUncheckedArtifacts'
     | 'finishArtifactDeletion'
   >;
   store: Pick<ArtifactStore, 'remove'>;
@@ -29,9 +31,10 @@ export interface ArtifactSweep {
 }
 
 /**
- * Removes content no version refers to and finishes deleted artifacts. Any number of
- * servers may run it: each blob is claimed, and repeating a deletion changes nothing.
- * With nothing to do, a pass is two indexed queries that read no documents.
+ * Deletes new artifacts that were left without an owner, finishes deleted ones and removes
+ * content no version refers to. Any number of servers may run it: each blob is claimed, and
+ * repeating a deletion changes nothing. With nothing to do, a pass is three indexed queries
+ * that read no documents.
  */
 export function createArtifactSweeper(
   deps: ArtifactSweepDeps,
@@ -94,6 +97,7 @@ export function createArtifactSweeper(
       running = true;
       try {
         await deps.runAsSystem(async () => {
+          await drain(db.listUncheckedArtifacts, db.checkArtifact, 'Owner check', settings);
           await drain(
             db.listDeletedArtifacts,
             db.finishArtifactDeletion,

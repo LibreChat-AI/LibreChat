@@ -4,8 +4,10 @@ import type { ArtifactAudience } from '@librechat/data-schemas';
 import type { ArtifactCaller, ArtifactChange, ArtifactFailed } from '../service';
 import type { CreateArtifactArgs, UpdateArtifactArgs } from './schema';
 import type { ArtifactToolDeps, ArtifactToolRun } from './run';
+import type { CheckOptions, CheckerResult } from '../checker';
 import type { UncheckedFile } from '../syntax';
 import type { ToolError } from './format';
+import type { DraftJob } from '../draft';
 import { describeFiles, formatFailure, listFiles } from './format';
 import { limitsOf, settingsOf } from '../service';
 import { answer } from './run';
@@ -48,6 +50,28 @@ function measure(caller: ArtifactCaller, texts: readonly string[]): ToolError | 
   const limit = settingsOf(caller).tools.inlineLimit * KB;
   const size = texts.reduce((total, text) => total + Buffer.byteLength(text, 'utf8'), 0);
   return size > limit ? { code: 'content_too_large', limit, size } : undefined;
+}
+
+/**
+ * Checks what the call would write. The check helps the model and protects nobody: a page is kept
+ * apart by the frame that shows it. So whole files are saved also when there is no verdict, and
+ * marked. Edits are applied by the same process, so without it there is nothing to save.
+ */
+async function check(
+  checker: ArtifactToolDeps['checker'],
+  job: DraftJob,
+  options: CheckOptions,
+): Promise<CheckerResult> {
+  const draft = await checker.run(job, options);
+  const hasNoVerdict =
+    !draft.ok && (draft.error.code === 'busy' || draft.error.code === 'check_failed');
+  return hasNoVerdict && job.edits.length === 0
+    ? {
+        ok: true,
+        files: job.files,
+        unchecked: job.files.map(({ path }) => ({ path, reason: 'no_verdict' })),
+      }
+    : draft;
 }
 
 /** The first path that the call names more than once. Several edits of one file are one change. */
@@ -119,7 +143,9 @@ export const createArtifact = (
       return formatFailure(refusal);
     }
     const { fileSize } = limitsOf(caller);
-    const draft = await checker.run({ files, edits: [], sources: new Map(), fileSize }, signal);
+    const startMs = settingsOf(caller).tools.checkStartMs;
+    const job = { files, edits: [], sources: new Map(), fileSize };
+    const draft = await check(checker, job, { startMs, signal });
     if (!draft.ok) {
       return formatFailure(draft.error);
     }
@@ -140,7 +166,7 @@ export const updateArtifact = (
   { caller, call: { key, origin }, signal }: ArtifactToolRun,
   args: UpdateArtifactArgs,
 ): Promise<string> =>
-  answer({ logger, signal }, true, async () => {
+  answer({ logger, signal }, true, async (known) => {
     const { artifact_id: id, base_version: baseVersion, title, entry, reason } = args;
     const { edits = [], files = [], remove = [] } = args;
     const edited = [...new Set(edits.map(({ path }) => path))];
@@ -168,6 +194,7 @@ export const updateArtifact = (
     }
     const { artifact, version: base, audience, read } = opened.value;
     const live = artifact.currentVersion;
+    known.liveVersion = live;
 
     const refuse = (error: ArtifactFailed['error']): string => {
       const { current } = error;
@@ -214,17 +241,25 @@ export const updateArtifact = (
       );
     }
 
-    const sources = new Map<string, string>();
-    const binary = new Set<string>();
-    for (const [path, content] of await read(edited)) {
-      if (isUtf8(content)) {
-        sources.set(path, content.toString('utf8'));
-      } else {
-        binary.add(path);
-      }
-    }
     const { fileSize } = limitsOf(caller);
-    const draft = await checker.run({ files, edits, sources, binary, fileSize }, signal);
+    const startMs = settingsOf(caller).tools.checkStartMs;
+    const loadSources = async (loadSignal: AbortSignal) => {
+      const sources = new Map<string, string>();
+      const binary = new Set<string>();
+      for (const [path, content] of await read(edited, loadSignal)) {
+        if (isUtf8(content)) {
+          sources.set(path, content.toString('utf8'));
+        } else {
+          binary.add(path);
+        }
+      }
+      return { sources, binary };
+    };
+    const draft = await check(
+      checker,
+      { files, edits, sources: new Map(), fileSize },
+      { startMs, signal, ...(edited.length && { loadSources }) },
+    );
     if (!draft.ok) {
       return formatFailure(draft.error, live);
     }

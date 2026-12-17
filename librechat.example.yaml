@@ -769,6 +769,7 @@ registration:
 # ocr:
 #   baseURL: '${OCR_BASEURL}'
 #   apiKey: '${OCR_API_KEY}'
+#   uploadResponseMaxBytes: 131072 # upload metadata only, from 1024 to 16777216 bytes
 #   allowedAddresses:
 #     - 'localhost:8080'
 #     - '127.0.0.1:8080'
@@ -980,9 +981,10 @@ actions:
 #     # Callback/adoption persistence wait; raise for longer publication budgets (max 840000 ms).
 #     oauthPersistenceWaitTimeout: 15000
 #     # When to ask users to sign in. `on_start` (default) asks when the turn starts. `on_use`
-#     # waits for the agent's first call to one of this server's tools, but only when every tool
-#     # the agent selected from it is deferred. Until a user signs in, tool search offers the
-#     # tools listed in `oauthToolCatalog`; without one the turn-start prompt is kept.
+#     # waits until the agent needs this server: it gets one tool that asks the user to sign in,
+#     # and the server's own tools once they have. If `oauthToolCatalog` is set and every tool
+#     # the agent selected is deferred, tool search offers the listed tools instead, and the
+#     # first call to one of them asks for the sign-in.
 #     # oauthPrompt: on_use
 #     # oauthToolCatalog:
 #     #   - name: read_sheet
@@ -1204,7 +1206,7 @@ endpoints:
   #   # Both require WEB_SEARCH.USE, seeded by interface.webSearch. See UPGRADING.md.
   #   capabilities: ["deferred_tools", "execute_code", "file_search", "web_search", "artifacts", "subagents", "actions", "context", "skills", "memory", "ask_user_question", "tools", "ocr"]
   #   # The following capabilities are opt-in and must be added explicitly:
-  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder"
+  #   # "programmatic_tools", "stateful_code_sessions", "run_in_background", "tool_intents", "subagent_graphs", "agent_builder", "artifact_tools"
   #   # "stateful_code_sessions" is highly experimental and may change substantially.
   #   # (optional) Settings for the Agent Builder tools ("agent_builder" capability).
   #   builder:
@@ -2042,6 +2044,8 @@ endpoints:
 # fileTrashBatchSize: 100
 
 # fileConfig:
+#   # Responses file_url requires an exact public HTTPS origin. Omit to disable downloads.
+#   # remoteDocumentOrigins: [https://documents.example.org]
 #   skills:
 #     # Bound parallel storage deletes after a failed archive import (default: 8).
 #     # Set to 1 for serial cleanup on storage backends that require it.
@@ -2253,9 +2257,18 @@ endpoints:
 #   maxVersions: 200         # Newest versions kept per artifact. Labelled ones are kept on top
 #   maxLabelled: 100         # Labelled versions per artifact
 #   maxPerUser: 1000         # Artifacts one user may create
-#   tools:                   # Limits of one call of an agent's artifact tools, in KB
-#     inlineLimit: 128       # Text the model may write in one call
-#     readLimit: 64          # Text of a file returned at a time
+#   # Agents get the artifact tools when "artifact_tools" is in `endpoints.agents.capabilities`,
+#   # `enabled` and `origin.url` are set here, the role may use artifacts, and "artifact_tools" is
+#   # in the agent's tools ("Artifact Library" in the agent panel). They replace the older
+#   # artifacts prompt of that agent.
+#   tools:                   # Limits of one call of an agent's artifact tools
+#     inlineLimit: 128       # Text in KB the model may write in one call
+#     readLimit: 64          # Text in KB of a file returned at a time
+#     checkStartMs: 15000    # Time a change may wait until its check begins (this file only)
+#   reports:                 # What the panel found out when it displayed an artifact (errors, missing
+#                            # files), for the agent of the person who looked
+#     retentionDays: 30      # Days until a report is removed
+#     maxPerMinute: 30       # Reports one person may send in a minute
 #   # The settings below are read from this file only, not from admin overrides.
 #   uploadConcurrency: 5     # Large files of one publish sent to file storage at the same time
 #   origin:                  # Where artifacts are shown, never the address of LibreChat: a model or

@@ -1,0 +1,160 @@
+import { useCallback, useMemo, useState } from 'react';
+import { useAtomValue } from 'jotai';
+import { CodeXml, Eye } from 'lucide-react';
+import { parseDraft } from '@librechat/chat/react';
+import { Button, Spinner, TooltipAnchor } from '@librechat/client';
+import { PermissionBits, ResourceType } from 'librechat-data-provider';
+import type { TArtifactAddress, TArtifactKind } from 'librechat-data-provider';
+import type { ArtifactAddress } from './Viewer';
+import {
+  artifactError,
+  isArtifactGone,
+  useArtifactQuery,
+  useNewestArtifactQuery,
+  useArtifactAddressQuery,
+} from '~/data-provider/Exhibits';
+import { GenericGrantAccessDialog } from '~/components/Sharing';
+import useLocalize from '~/hooks/useLocalize';
+import { changingAtom } from './state';
+import Versions from './Versions';
+import Outdated from './Outdated';
+import Drawing from './Drawing';
+import Viewer from './Viewer';
+import Code from './Code';
+
+function addressOf(data: TArtifactAddress | undefined, error: unknown): ArtifactAddress {
+  if (error) {
+    if (artifactError(error)?.code === 'version_not_found') {
+      return { status: 'pruned' };
+    }
+    return { status: isArtifactGone(error) ? 'gone' : 'error' };
+  }
+  return data
+    ? { status: 'ready', url: data.url, expiresAt: Date.parse(data.expiresAt) }
+    : { status: 'loading' };
+}
+
+export interface PanelProps {
+  artifactId: string;
+  version: number;
+  /** Shown until the artifact has answered. */
+  title: string;
+  kind: TArtifactKind;
+  onShow: (version: number) => void;
+  onClose: () => void;
+  /** See `Viewer`. */
+  quiet?: boolean;
+  /** See `Exhibit`. */
+  drawn?: string;
+}
+
+/** A standalone artifact with its versions, as far as the person may see and change them. */
+export default function Panel({
+  artifactId,
+  version,
+  title,
+  kind,
+  onShow,
+  onClose,
+  quiet,
+  drawn,
+}: PanelProps) {
+  const localize = useLocalize();
+  const [isCode, setCode] = useState(false);
+  const [path, setPath] = useState<string | null>(null);
+  const isChanging = useAtomValue(changingAtom).has(artifactId);
+  const { data, error, refetch } = useArtifactAddressQuery(artifactId, version);
+  /** Also keeps the title and the versions in place while another version loads. */
+  const { data: known } = useArtifactQuery(artifactId);
+  const isPruned = artifactError(error)?.code === 'version_not_found';
+  const { error: newestError, refetch: findNewest } = useNewestArtifactQuery(artifactId, version);
+  const hasEnded = data !== undefined && known === null;
+  const address: ArtifactAddress = hasEnded
+    ? { status: 'gone' }
+    : addressOf(data, (isPruned && newestError) || error);
+
+  const load = useCallback(async () => {
+    if (!isPruned) {
+      return (await refetch()).data?.url;
+    }
+    const found = await findNewest();
+    if (found.isSuccess) {
+      onShow(found.data.artifact.currentVersion);
+    }
+  }, [isPruned, findNewest, onShow, refetch]);
+
+  const codeLabel = localize(isCode ? 'com_ui_preview' : 'com_ui_show_code');
+  const CodeIcon = isCode ? Eye : CodeXml;
+  const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
+  const draft = useMemo(() => (drawn ? parseDraft(drawn) : null), [drawn]);
+  const newest = known?.currentVersion ?? version;
+  return (
+    <Viewer
+      kind={known?.kind ?? kind}
+      title={known?.title ?? title}
+      version={version}
+      address={address}
+      artifactId={artifactId}
+      onClose={onClose}
+      quiet={quiet}
+      onRenew={load}
+      cover={draft && <Drawing draft={draft} title={title} />}
+      code={
+        isCode &&
+        data && (
+          <Code artifactId={artifactId} version={data.version} path={path} onChoose={setPath} />
+        )
+      }
+      actions={
+        known &&
+        address.status !== 'gone' && (
+          <>
+            {isChanging && (
+              <span role="status" className="text-text-secondary flex items-center gap-1.5 text-xs">
+                <Spinner className="size-3.5" aria-hidden="true" />
+                <span className="@max-md/exhibit:sr-only">{localize('com_ui_updating')}</span>
+              </span>
+            )}
+            <TooltipAnchor
+              side="bottom"
+              description={codeLabel}
+              render={
+                <Button
+                  size="icon"
+                  type="button"
+                  variant="ghost"
+                  onClick={() => setCode(!isCode)}
+                  aria-label={codeLabel}
+                  className="size-9"
+                >
+                  <CodeIcon className="size-4" aria-hidden="true" />
+                </Button>
+              }
+            />
+            <Versions artifactId={artifactId} version={version} onShow={onShow} />
+            {can(PermissionBits.SHARE) && (
+              <GenericGrantAccessDialog
+                compact
+                resourceDbId={known._id}
+                resourceName={known.title}
+                resourceType={ResourceType.ARTIFACT}
+              />
+            )}
+          </>
+        )
+      }
+      notice={
+        address.status === 'ready' &&
+        version < newest && (
+          <Outdated
+            artifactId={artifactId}
+            version={version}
+            newest={newest}
+            canRestore={can(PermissionBits.EDIT)}
+            onShow={onShow}
+          />
+        )
+      }
+    />
+  );
+}

@@ -274,6 +274,41 @@ describe('SkillsSection mode writes', () => {
     });
   });
 
+  test('re-enabling skills from Off restores authoring while All <-> Selected preserves an opt-out', () => {
+    mockFormValues = {
+      skills: ['s1'],
+      skills_enabled: false,
+      skills_scope: SkillsScope.none,
+      skill_authoring_enabled: false,
+    };
+
+    const { rerender } = renderSection([makeItem('s1', 'Selected skill')]);
+    fireEvent.click(getRadio('com_ui_skills_mode_all'));
+
+    expect(mockSetValue).toHaveBeenCalledWith('skill_authoring_enabled', true, {
+      shouldDirty: true,
+    });
+
+    mockSetValue.mockClear();
+    mockFormValues = {
+      skills: ['s1'],
+      skills_enabled: true,
+      skills_scope: SkillsScope.all,
+      skill_authoring_enabled: false,
+    };
+    rerender(
+      <SkillsSection
+        items={[makeItem('s1', 'Selected skill')]}
+        onInfo={jest.fn()}
+        onRemove={jest.fn()}
+        onAdd={jest.fn()}
+      />,
+    );
+    fireEvent.click(getRadio('com_ui_skills_mode_selected'));
+
+    expectNoFieldWrite('skill_authoring_enabled');
+  });
+
   test('clicking Selected enables skills without changing the allowlist', () => {
     mockFormValues = { skills: ['s1'], skills_enabled: false, skills_scope: SkillsScope.none };
 

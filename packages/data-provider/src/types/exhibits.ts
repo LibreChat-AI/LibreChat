@@ -76,6 +76,34 @@ export type TArtifactDetail = { artifact: TArtifact; version: TArtifactVersion }
 /** `version` is null for a caller who may see the artifact but not its content. */
 export type TArtifactView = { artifact: TArtifact; version: TArtifactVersion | null };
 
+/** Where a version can be seen. Whoever has `url` can read that version until it expires. */
+export type TArtifactAddress = TArtifactDetail & { url: string; expiresAt: string };
+
+/**
+ * What was found out when a version was displayed. The page writes it itself, so its texts are as
+ * untrusted as the artifact.
+ */
+export type TArtifactFindings = {
+  /** `blank`: nothing to see. `timeout`: the page never answered. */
+  status: 'ok' | 'blank' | 'errors' | 'timeout';
+  errors: { message: string; path?: string; line?: number }[];
+  /** Files and addresses that the page asked for and did not get. */
+  failedRequests: { url: string; reason: string }[];
+  /** What the policy of the page refused. */
+  violations: { directive: string; url: string }[];
+  signals?: {
+    textLength: number;
+    elements: number;
+    emptyCanvases: number;
+    overflows: boolean;
+    /** Milliseconds until there was something to see. */
+    firstContent?: number;
+  };
+};
+
+/** `renderId` is made up by the sender for each display. */
+export type TArtifactReport = TArtifactFindings & { renderId: string };
+
 export type TArtifactListParams = {
   scope?: 'mine' | 'shared';
   archived?: boolean;
@@ -114,6 +142,10 @@ export type TArtifactErrorCode =
   | 'version_not_found'
   | 'version_conflict'
   | 'revision_conflict'
+  /** This server has no address to show artifacts from. */
+  | 'view_unavailable'
+  | 'report_too_large'
+  | 'too_many_reports'
   | 'server_error';
 
 export type TArtifactError = {

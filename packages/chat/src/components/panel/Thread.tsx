@@ -122,8 +122,22 @@ function Conversation({
       continue: proceed,
       update,
       stop,
+      focus: link.focus,
     }),
-    [landing, owner, tail, recovering, running, send, submit, regenerate, proceed, update, stop],
+    [
+      landing,
+      owner,
+      tail,
+      recovering,
+      running,
+      send,
+      submit,
+      regenerate,
+      proceed,
+      update,
+      stop,
+      link,
+    ],
   );
   const { key } = view.seat;
   const { target } = view.snapshot;

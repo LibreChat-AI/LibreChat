@@ -19,7 +19,7 @@ const COPIED_MS = 3000;
  * Returns whether anything was copied. Plain text unless `format` adds another flavor.
  */
 export default function useClipboardCopy(
-  { text, content, searchResults }: ClipboardSource,
+  { text, content, searchResults, isCreatedByUser }: ClipboardSource,
   format: ClipboardFormat = plain,
 ): (setIsCopied: Dispatch<SetStateAction<boolean>>) => boolean {
   const { renderContentParts } = useMessagePartsHost();
@@ -37,7 +37,13 @@ export default function useClipboardCopy(
 
   return useCallback(
     (setIsCopied: Dispatch<SetStateAction<boolean>>): boolean => {
-      const segments = buildClipboardContent({ text, content, searchResults, resources });
+      const segments = buildClipboardContent({
+        text,
+        content,
+        searchResults,
+        resources,
+        isCreatedByUser,
+      });
       const value = segments.map((segment) => segment.text).join('\n');
       if (value.trim().length === 0 || !copy(value, format(segments))) {
         return false;
@@ -49,6 +55,6 @@ export default function useClipboardCopy(
       timer.current = setTimeout(() => setIsCopied(false), COPIED_MS);
       return true;
     },
-    [text, content, searchResults, resources, format],
+    [text, content, searchResults, resources, isCreatedByUser, format],
   );
 }

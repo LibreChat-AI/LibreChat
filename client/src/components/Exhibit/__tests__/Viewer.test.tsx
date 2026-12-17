@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import type { ArtifactAddress } from '../Viewer';
 import { readLink } from '../bridge';
 import Viewer from '../Viewer';
@@ -37,7 +38,15 @@ const ready = (name: string, lifetime = HOUR_MS): ArtifactAddress => ({
 const renewed = jest.fn();
 const closed = jest.fn();
 
-function Host({ first, then = [] }: { first: ArtifactAddress; then?: ArtifactAddress[] }) {
+function Host({
+  first,
+  then = [],
+  cover,
+}: {
+  first: ArtifactAddress;
+  then?: ArtifactAddress[];
+  cover?: ReactNode;
+}) {
   const [address, setAddress] = useState(first);
   return (
     <Viewer
@@ -46,6 +55,7 @@ function Host({ first, then = [] }: { first: ArtifactAddress; then?: ArtifactAdd
       title="Sales report"
       kind="document"
       address={address}
+      cover={cover}
       onClose={closed}
       onRenew={async () => {
         const next = then[renewed.mock.calls.length];
@@ -53,6 +63,8 @@ function Host({ first, then = [] }: { first: ArtifactAddress; then?: ArtifactAdd
         if (next) {
           setAddress(next);
         }
+        const answer = next ?? address;
+        return answer.status === 'ready' ? answer.url : undefined;
       }}
     />
   );
@@ -99,6 +111,19 @@ afterEach(() => {
 });
 
 describe('Viewer', () => {
+  it('keeps the cover it was given until the artifact is there, and not after that', () => {
+    const cover = <p>{'the preview'}</p>;
+    const { rerender } = render(<Host first={{ status: 'loading' }} cover={cover} />);
+    expect(screen.getByText('the preview')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Loading artifact');
+
+    rerender(<Host key="ready" first={ready('a')} cover={cover} />);
+    expect(screen.getByText('the preview')).toBeInTheDocument();
+    say(greet(), 'ui/notifications/initialized');
+    expect(screen.queryByText('the preview')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+  });
+
   it('covers the artifact until it answers, and gives it the theme', () => {
     render(<Host first={ready('a')} />);
     expect(screen.getByRole('heading', { name: 'Sales report' })).toHaveFocus();
@@ -208,5 +233,45 @@ describe('readLink', () => {
     [{ toString: () => 'https://example.com' }, null],
   ])('reads %p', (value, expected) => {
     expect(readLink(value)).toBe(expected);
+  });
+});
+
+describe('the focus', () => {
+  const page = (isOpen: boolean, quiet = false) => (
+    <>
+      <input aria-label="Message" />
+      <input aria-label="Elsewhere" />
+      {isOpen && (
+        <Viewer
+          artifactId="one"
+          version={1}
+          title="Sales report"
+          kind="document"
+          address={{ status: 'loading' }}
+          onClose={closed}
+          onRenew={async () => undefined}
+          quiet={quiet}
+        />
+      )}
+    </>
+  );
+
+  it('stays with the person when the panel opens by itself', () => {
+    const { rerender } = render(page(false));
+    const message = screen.getByLabelText('Message');
+    message.focus();
+    rerender(page(true, true));
+    expect(message).toHaveFocus();
+  });
+
+  it('is not taken back from a person who has gone elsewhere', () => {
+    const { rerender } = render(page(false));
+    screen.getByLabelText('Message').focus();
+    rerender(page(true));
+    expect(screen.getByRole('heading', { name: 'Sales report' })).toHaveFocus();
+    const elsewhere = screen.getByLabelText('Elsewhere');
+    elsewhere.focus();
+    rerender(page(false));
+    expect(elsewhere).toHaveFocus();
   });
 });

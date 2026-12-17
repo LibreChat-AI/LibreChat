@@ -3,24 +3,38 @@ import { Readable } from 'node:stream';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels, AppService, logger } from '@librechat/data-schemas';
 import {
+  Permissions,
   SystemRoles,
   ResourceType,
   AccessRoleIds,
   PrincipalType,
+  PermissionTypes,
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
-import type { AllMethods, AppConfig } from '@librechat/data-schemas';
+import type {
+  SubagentExecutionContext,
+  ToolExecuteBatchRequest,
+  ToolExecuteResult,
+  LCToolRegistry,
+  LCTool,
+} from '@librechat/agents';
+import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
+import type { CheckOptions, CheckerError, CheckerResult } from '../checker';
 import type { UpdateArtifactArgs, ReadArtifactArgs } from './schema';
 import type { ArtifactToolDeps, ArtifactToolRun } from './run';
 import type { ArtifactService } from '../service';
+import type { ServerRequest } from '~/types';
 import type { DraftJob } from '../draft';
 import { createArtifactSchema, updateArtifactSchema, listArtifactsSchema } from './schema';
+import { registerArtifactTools, createArtifactToolResolver } from './register';
+import { createToolExecuteHandler } from '~/agents/handlers';
 import { createArtifact, updateArtifact } from './write';
 import { readArtifact, listArtifacts } from './read';
 import { createArtifactService } from '../service';
 import { createArtifactAccess } from '../access';
 import { createArtifactStore } from '../store';
+import { ARTIFACT_TOOL_NAMES } from './names';
 import { prepareDraft } from '../draft';
 
 const KB = 1024;
@@ -37,7 +51,10 @@ let filters: FiltersConfig | undefined;
 let calls = 0;
 const objects = new Map<string, Buffer>();
 const errors = jest.fn();
-const checks = jest.fn(async (job: DraftJob) => prepareDraft(job));
+const checks = jest.fn(
+  async (job: DraftJob, options?: CheckOptions): Promise<CheckerResult> =>
+    prepareDraft({ ...job, ...(await options?.loadSources?.(new AbortController().signal)) }),
+);
 
 async function grant(type: PrincipalType, principalId: string | null, id: string, role: string) {
   const found = await db.findRoleByIdentifier(role);
@@ -51,7 +68,8 @@ async function grant(type: PrincipalType, principalId: string | null, id: string
 beforeAll(async () => {
   logger.silent = true;
   server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri());
+  /** The indexes of every other model would keep the first test waiting. */
+  await mongoose.connect(server.getUri(), { autoIndex: false });
   createModels(mongoose);
   db = createMethods(mongoose);
   config = await AppService({ config: {} });
@@ -92,6 +110,7 @@ beforeEach(async () => {
   await Promise.all([
     mongoose.models.Artifact.createIndexes(),
     mongoose.models.ArtifactVersion.createIndexes(),
+    mongoose.models.Role.createIndexes(),
   ]);
 });
 
@@ -211,12 +230,14 @@ describe('create_artifact', () => {
   ])('refuses with %s and saves nothing', async (code, input) => {
     const refused = await create(as(newUser()), input);
     expect(refused).toMatchObject({ saved: false, error: { code } });
+    /** A syntax error carries a message of its own for each fault as well. */
+    expect(refused.error.message).toEqual(expect.any(String));
     expect(refused).not.toHaveProperty('live_version');
     expect(await versions()).toBe(0);
   });
 
   it('follows the limits and content rules of the deployment', async () => {
-    settings = { maxPerUser: 1, tools: { inlineLimit: 1 } };
+    settings = { maxPerUser: 1, tools: { inlineLimit: 1, checkStartMs: 40_000 } };
     const user = newUser();
     const files = (content: string) => ({ files: [{ path: 'index.html', content }] });
     expect((await create(as(user), files('x'.repeat(KB + 1)))).error).toMatchObject({
@@ -226,12 +247,14 @@ describe('create_artifact', () => {
     });
     expect(checks).not.toHaveBeenCalled();
     await create(as(user), files('x'.repeat(KB)));
+    expect(checks.mock.lastCall?.[1]).toMatchObject({ startMs: 40_000 });
     expect((await create(as(user))).error.code).toBe('artifact_limit');
     filters = {
       files: { pii: { customPatterns: [{ id: 'key', label: 'key', regex: 'zebra-[0-9]+' }] } },
     };
     const blocked = await create(as(newUser()), files('zebra-4711'));
     expect(blocked).toMatchObject({ saved: false, error: { code: 'blocked_content' } });
+    expect(blocked).not.toHaveProperty('live_version');
     expect(JSON.stringify(blocked)).not.toContain('4711');
   });
 });
@@ -297,6 +320,25 @@ describe('update_artifact', () => {
     expect(await versions()).toBe(1);
   });
 
+  it('names the live version when the content rules refuse a change, to those who may make it', async () => {
+    const { user, artifact_id, row } = await setup();
+    await update(as(user), { artifact_id, base_version: 1, edits: [edit('= 1', '= 2')] });
+    const reader = newUser();
+    await grant(PrincipalType.USER, reader, row, AccessRoleIds.ARTIFACT_VIEWER);
+    const customPatterns = [{ id: 'key', label: 'test key', regex: 'zebra-[0-9]+' }];
+    filters = { files: { pii: { customPatterns, fields: ['content'] } } };
+    const change = { artifact_id, base_version: 2, shared_with: 'users' };
+    const edits = [edit('= 2', '= "zebra-4711"')];
+    const blocked = { saved: false, live_version: 2, error: { code: 'blocked_content' } };
+    expect(await update(as(user), { ...change, edits })).toMatchObject(blocked);
+    const outdated = { ...change, base_version: 1, edits, reason: 'For zebra-4711' };
+    expect(await update(as(user), outdated)).toMatchObject(blocked);
+    for (const stranger of [reader, newUser()]) {
+      expect(await update(as(stranger), { ...change, edits })).not.toHaveProperty('live_version');
+    }
+    expect(await versions()).toBe(2);
+  });
+
   it('names what changed since an outdated version, and nothing is written', async () => {
     const { user, artifact_id } = await setup();
     const files = [{ path: 'app.js', content: 'let a' }];
@@ -334,12 +376,39 @@ describe('update_artifact', () => {
     publish.mockRestore();
   });
 
+  it.each<CheckerError['code']>(['busy', 'check_failed'])(
+    'saves whole files without a verdict, and refuses edits: %s',
+    async (code) => {
+      const { user, artifact_id } = await setup();
+      checks.mockResolvedValue({ ok: false, error: { code } });
+      const files = [{ path: 'index.html', content: '<p>Whole</p>' }];
+      expect(await create(as(user), { files })).toMatchObject({
+        version: 1,
+        unchecked: [{ path: 'index.html', reason: 'no_verdict' }],
+      });
+      const change = { artifact_id, base_version: 1 };
+      expect(await update(as(user), { ...change, edits: [edit('= 1', '= 2')] })).toMatchObject({
+        saved: false,
+        live_version: 1,
+        error: { code, message: expect.stringContaining('Nothing is known to be wrong') },
+      });
+      expect(await update(as(user), { ...change, files })).toMatchObject({
+        version: 2,
+        unchecked: [{ path: 'index.html', reason: 'no_verdict' }],
+      });
+      checks.mockImplementation(async (job, options) =>
+        prepareDraft({ ...job, ...(await options?.loadSources?.(new AbortController().signal)) }),
+      );
+    },
+  );
+
   it('answers a conflict that only shows when publishing the same way', async () => {
     const { user, artifact_id } = await setup();
-    checks.mockImplementationOnce(async (job) => {
+    checks.mockImplementationOnce(async (job, options) => {
+      const source = await options?.loadSources?.(new AbortController().signal);
       const files = [{ path: 'app.js', content: 'let a' }];
       await service.publish(as(user).caller, artifact_id, { baseVersion: 1, files });
-      return prepareDraft(job);
+      return prepareDraft({ ...job, ...source });
     });
     const change = { artifact_id, base_version: 1, edits: [edit('= 1', '= 2')] };
     expect(await update(as(user), change)).toMatchObject({
@@ -531,5 +600,274 @@ describe('an outage', () => {
     const run = { ...as(user), signal: stop.signal };
     await expect(updateArtifact(deps, run, change(artifact_id))).rejects.toThrow();
     expect(errors).not.toHaveBeenCalled();
+  });
+});
+
+describe('an agent that has the marker', () => {
+  const origin = { url: 'https://artifacts.example.com' };
+  const NAMES = [
+    'create_artifact',
+    'update_artifact',
+    'read_artifact',
+    'list_artifacts',
+    'artifact_guide',
+  ];
+  let isCapable: boolean;
+  let agentId: string;
+
+  beforeEach(() => {
+    settings = { enabled: true, origin };
+    isCapable = true;
+    agentId = 'agent_1';
+  });
+
+  const member = (id = newUser(), role: string = SystemRoles.USER) => ({ id, role }) as IUser;
+  const offer = async (user: IUser, toolDefinitions: LCTool[] = []) => {
+    const toolRegistry = new Map(toolDefinitions.map((tool) => [tool.name, tool]));
+    const added = await registerArtifactTools({
+      user,
+      toolRegistry,
+      toolDefinitions,
+      getRoleByName: db.getRoleByName,
+      logger: deps.logger,
+    });
+    return { toolRegistry, ...added };
+  };
+  const load = (toolRegistry: LCToolRegistry, user: IUser, names: string[]) => {
+    const resolve = createArtifactToolResolver({
+      ...deps,
+      getRoleByName: db.getRoleByName,
+      checkCapability: async () => isCapable,
+    });
+    const req = {
+      user,
+      config: { ...config, exhibits: exhibitsConfigSchema.parse(settings) },
+    } as ServerRequest;
+    const agent = { id: agentId, model: 'some-model' };
+    return Promise.all(
+      names.map((tool) => resolve({ tool, req, agent, toolRegistry })?.() ?? null),
+    );
+  };
+  /** One call through the executor that every run uses. */
+  const execute = async (
+    user: IUser,
+    call: { id: string; name: string; args: Record<string, unknown> },
+    ids: { run_id: string; thread_id: string; requestBody?: Record<string, string> } = {
+      run_id: 'message',
+      thread_id: 'chat',
+    },
+    /** The runs of subagents the call is in, from the outermost. */
+    children: string[] = [],
+  ) => {
+    const { toolRegistry } = await offer(user);
+    const handler = createToolExecuteHandler({
+      loadTools: async (names) => ({
+        loadedTools: (await load(toolRegistry, user, names)).filter((tool) => tool !== null),
+      }),
+    });
+    const results = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
+      const { run_id, thread_id } = ids;
+      const batch: ToolExecuteBatchRequest & { executionContext?: SubagentExecutionContext } = {
+        toolCalls: [call],
+        ...(children.length > 0 && {
+          executionContext: {
+            rootRunId: 'message',
+            hookSessionId: 'session',
+            depth: children.length,
+            ancestry: children.map((subagentRunId) => ({
+              subagentRunId,
+              parentRunId: 'message',
+              subagentKind: 'agent',
+              subagentType: 'writer',
+              subagentAgentId: 'agent_1',
+            })),
+          },
+        }),
+        configurable: ids,
+        metadata: { run_id, thread_id },
+        resolve,
+        reject,
+      };
+      void handler.handle('on_tool_execute', batch);
+    });
+    return results[0];
+  };
+  const answerOf = async (...args: Parameters<typeof execute>) =>
+    JSON.parse(String((await execute(...args)).content));
+  const page = (content = PAGE) => ({
+    title: 'Sales',
+    kind: 'html',
+    files: [{ path: 'index.html', content }],
+  });
+
+  it('is offered all tools, and only for direct calls', async () => {
+    const { toolDefinitions, toolNames, toolRegistry } = await offer(member());
+    expect(toolNames).toEqual(NAMES);
+    expect([...toolRegistry.keys()]).toEqual(NAMES);
+    expect(toolDefinitions.map((tool) => tool.allowed_callers)).toEqual(
+      NAMES.map(() => ['direct']),
+    );
+    expect([...ARTIFACT_TOOL_NAMES].sort()).toEqual([...NAMES].sort());
+  });
+
+  it('creates an artifact and says where it came from', async () => {
+    const user = member();
+    const { artifact_id } = await answerOf(user, {
+      id: 'call_1',
+      name: 'create_artifact',
+      args: page(),
+    });
+    const [row] = await mongoose.models.ArtifactVersion.find({ artifactId: artifact_id }).lean();
+    expect(row.origin).toMatchObject({
+      by: 'model',
+      model: 'some-model',
+      agentId: 'agent_1',
+      messageId: 'message',
+      conversationId: 'chat',
+      toolCallId: 'call_1',
+    });
+  });
+
+  it('knows a call that a resumed run executes again', async () => {
+    const user = member();
+    const call = { id: 'call_1', name: 'create_artifact', args: page() };
+    const first = await answerOf(user, call);
+    expect(await answerOf(user, call)).toMatchObject({ artifact_id: first.artifact_id });
+    expect(await mongoose.models.Artifact.countDocuments()).toBe(1);
+  });
+
+  it('takes a call for a new one when the provider only reused its id', async () => {
+    const user = member();
+    const call = { id: 'call_0', name: 'create_artifact', args: page() };
+    const other = { ...call, args: page('<p>Another page</p>') };
+    const ids = { run_id: 'next', thread_id: 'chat' };
+    const answers = [
+      await answerOf(user, call),
+      await answerOf(user, other),
+      await answerOf(user, call, ids),
+      await answerOf(member(), call),
+    ];
+    expect(new Set(answers.map(({ artifact_id }) => artifact_id)).size).toBe(4);
+  });
+
+  describe('when subagents of one reply use the same id for a call', () => {
+    const child = (run: string, thread = run) => ({
+      run_id: run,
+      thread_id: thread,
+      requestBody: { messageId: 'message', conversationId: 'chat' },
+    });
+    const call = { id: 'call_0', name: 'create_artifact', args: page() };
+
+    it('creates one for each of them, under the same reply', async () => {
+      const user = member();
+      const answers = [
+        await answerOf(user, call),
+        await answerOf(user, call, child('one'), ['one']),
+        await answerOf(user, call, child('two'), ['two']),
+        await answerOf(user, call, child('inner'), ['two', 'inner']),
+      ];
+      expect(new Set(answers.map(({ artifact_id }) => artifact_id)).size).toBe(4);
+      const rows = await mongoose.models.ArtifactVersion.find({}).lean();
+      expect(rows.map(({ origin: { messageId } }) => messageId)).toEqual(
+        answers.map(() => 'message'),
+      );
+    });
+
+    it('creates one for a subagent that goes on after an approval, on a thread of its own', async () => {
+      const user = member();
+      const first = await answerOf(user, call, child('one', 'before'), ['one']);
+      const again = await answerOf(user, call, child('one', 'after'), ['one']);
+      expect(again.artifact_id).toBe(first.artifact_id);
+      expect(await mongoose.models.Artifact.countDocuments()).toBe(1);
+    });
+
+    it('publishes the change of each, not only the first', async () => {
+      const user = member();
+      const { artifact_id } = await answerOf(user, { ...call, id: 'call_1' });
+      const change = {
+        id: 'call_0',
+        name: 'update_artifact',
+        args: { artifact_id, base_version: 1, title: 'Renamed' },
+      };
+      expect(await answerOf(user, change, child('one'), ['one'])).toMatchObject({ version: 2 });
+      expect(await answerOf(user, change, child('one'), ['one'])).toMatchObject({ version: 2 });
+      /** It did not publish version 2, so it has to hear that someone else did. */
+      expect(await answerOf(user, change, child('two'), ['two'])).toMatchObject({
+        saved: false,
+        error: { code: 'version_conflict' },
+      });
+    });
+  });
+
+  it('creates one for each agent that answers side by side', async () => {
+    const user = member();
+    const call = { id: 'call_0', name: 'create_artifact', args: page() };
+    const first = await answerOf(user, call);
+    agentId = 'agent_2';
+    expect((await answerOf(user, call)).artifact_id).not.toBe(first.artifact_id);
+  });
+
+  it('files what a subagent makes under the chat of the person', async () => {
+    const user = member();
+    const ids = {
+      run_id: 'child-run',
+      thread_id: 'child-thread',
+      requestBody: { messageId: 'message', conversationId: 'chat' },
+    };
+    const call = { id: 'call_1', name: 'create_artifact', args: page() };
+    const { artifact_id } = await answerOf(user, call, ids);
+    const [row] = await mongoose.models.ArtifactVersion.find({ artifactId: artifact_id }).lean();
+    expect(row.origin).toMatchObject({ messageId: 'message', conversationId: 'chat' });
+  });
+
+  it.each([
+    ['the capability is off', () => (isCapable = false)],
+    ['the library is off', () => (settings = { enabled: false, origin })],
+    ['there is no origin', () => (settings = { enabled: true })],
+  ])('cannot run a tool it was offered once %s', async (_case, turnOff) => {
+    const user = member();
+    const { toolRegistry } = await offer(user);
+    expect((await load(toolRegistry, user, NAMES)).filter(Boolean)).toHaveLength(NAMES.length);
+    turnOff();
+    expect((await load(toolRegistry, user, NAMES)).filter(Boolean)).toHaveLength(0);
+  });
+
+  it('follows the role, also when it changes during the run', async () => {
+    const user = member();
+    const { toolRegistry } = await offer(user);
+    const allow = (USE: boolean, CREATE: boolean) =>
+      db.updateAccessPermissions(SystemRoles.USER, {
+        [PermissionTypes.ARTIFACTS]: { [Permissions.USE]: USE, [Permissions.CREATE]: CREATE },
+      });
+    const runnable = async () =>
+      (await load(toolRegistry, user, NAMES)).flatMap((tool) => tool?.name ?? []);
+
+    await allow(true, false);
+    expect((await offer(user)).toolNames).toEqual(NAMES.slice(1));
+    expect(await runnable()).toEqual(NAMES.slice(1));
+    await allow(false, true);
+    expect((await offer(user)).toolNames).toEqual([]);
+    expect(await runnable()).toEqual([]);
+  });
+
+  it('offers nothing when the role cannot be read', async () => {
+    const getRoleByName = () => Promise.reject(new Error('mongodb://secret'));
+    const offered = await registerArtifactTools({
+      user: member(),
+      getRoleByName,
+      logger: deps.logger,
+    });
+    expect(offered).toEqual({ toolDefinitions: [], toolNames: [] });
+    expect(JSON.stringify(errors.mock.calls)).not.toContain('secret');
+  });
+
+  it('leaves a tool of the same name to its owner', async () => {
+    const user = member();
+    const theirs: LCTool = { name: 'list_artifacts', description: 'Lists builds' };
+    const { toolNames, toolRegistry } = await offer(user, [theirs]);
+    expect(toolNames).toEqual(NAMES.filter((name) => name !== 'list_artifacts'));
+    expect(toolRegistry.get('list_artifacts')).toBe(theirs);
+    expect(await load(toolRegistry, user, ['list_artifacts'])).toEqual([null]);
+    expect(await load(new Map(), user, NAMES)).toEqual(NAMES.map(() => null));
   });
 });

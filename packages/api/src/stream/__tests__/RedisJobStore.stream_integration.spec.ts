@@ -588,7 +588,7 @@ describe('RedisJobStore Integration Tests', () => {
             from: 'running',
             to: 'complete',
             expectCreatedAt: job.createdAt,
-            patch: { terminalPersistencePending: true },
+            patch: { terminalPersistencePending: true, completedAt: job.createdAt + 4200 },
           }),
         ).toBe(true);
         expect(await store.getTerminalOutcome(id, 'user', 'tenant')).toBeUndefined();
@@ -606,6 +606,7 @@ describe('RedisJobStore Integration Tests', () => {
         await store.deleteJob(id, job.createdAt);
         expect(await store.getTerminalOutcome(id, 'user', 'tenant')).toMatchObject({
           createdAt: job.createdAt,
+          completedAt: job.createdAt + 4200,
           status: 'error',
           userMessageId: 'question',
           responseMessageId: 'reply',

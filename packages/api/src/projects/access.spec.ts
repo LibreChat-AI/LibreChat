@@ -1,7 +1,17 @@
-import { Permissions } from 'librechat-data-provider';
+import { SystemCapabilities } from '@librechat/data-schemas';
+import { Permissions, PermissionBits } from 'librechat-data-provider';
+import type { ChatProjectGrant, IChatProject } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
-import type { ProjectsRole } from './access';
-import { canUseProjects, projectsAccessFor, requireProjectsPermission } from './access';
+import type { ProjectOperation, ProjectsRole } from './access';
+import {
+  canOpenProject,
+  canUseProjects,
+  projectReaderFor,
+  projectsAccessFor,
+  checkProjectAccess,
+  requestProjectReader,
+  requireProjectsPermission,
+} from './access';
 
 const role = (permissions: Record<string, Record<string, boolean>>): ProjectsRole => ({
   permissions,
@@ -111,5 +121,157 @@ describe('requireProjectsPermission', () => {
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(500);
     expect(JSON.stringify(json.mock.calls)).not.toContain('secret');
+  });
+});
+
+describe('checkProjectAccess', () => {
+  const VIEWER = PermissionBits.VIEW;
+  const EDITOR = PermissionBits.VIEW | PermissionBits.EDIT;
+  const OWNER = EDITOR | PermissionBits.DELETE | PermissionBits.SHARE;
+  const operations: ProjectOperation[] = ['metadata', 'content', 'edit', 'share', 'delete'];
+  const user = { id: 'member', role: 'USER', tenantId: 'tenant-a', idOnTheSource: null };
+  const project: IChatProject = {
+    name: 'Shared',
+    user: 'owner',
+    tenantId: 'tenant-a',
+    description: 'private',
+    instructions: 'secret',
+    file_ids: ['file-1'],
+    conversationCount: 7,
+    lastConversationAt: new Date(0),
+    lastConversationId: 'owners-chat',
+    slot: 2,
+  };
+  const granting = (permissions: number, owner = false) => ({
+    getChatProjectGrant: jest.fn(
+      async (): Promise<ChatProjectGrant | null> => ({ project, owner, permissions }),
+    ),
+  });
+  const outcomes = async (
+    deps: ReturnType<typeof granting>,
+    hasCapability?: () => Promise<boolean>,
+  ) => {
+    const results = await Promise.all(
+      operations.map((operation) =>
+        checkProjectAccess(user, 'project-1', operation, { ...deps, hasCapability }),
+      ),
+    );
+    return results.map((result) => (result.ok ? 'ok' : result.error.code));
+  };
+
+  it('opens to each role what it covers', async () => {
+    await expect(outcomes(granting(OWNER, true))).resolves.toEqual(operations.map(() => 'ok'));
+    await expect(outcomes(granting(EDITOR))).resolves.toEqual([
+      'ok',
+      'ok',
+      'ok',
+      'forbidden',
+      'forbidden',
+    ]);
+    await expect(outcomes(granting(VIEWER))).resolves.toEqual([
+      'ok',
+      'ok',
+      'forbidden',
+      'forbidden',
+      'forbidden',
+    ]);
+  });
+
+  it('answers not found alike for a missing project and one never shared', async () => {
+    const hidden = operations.map(() => 'not_found');
+    await expect(outcomes(granting(0))).resolves.toEqual(hidden);
+    await expect(
+      outcomes({ getChatProjectGrant: jest.fn().mockResolvedValue(null) }),
+    ).resolves.toEqual(hidden);
+    await expect(outcomes(granting(PermissionBits.EDIT))).resolves.toEqual([
+      'not_found',
+      'not_found',
+      'ok',
+      'not_found',
+      'not_found',
+    ]);
+  });
+
+  it('lets a manager reach the record and the deletion, never content or members', async () => {
+    const hasCapability = jest.fn().mockResolvedValue(true);
+    await expect(outcomes(granting(0), hasCapability)).resolves.toEqual([
+      'ok',
+      'not_found',
+      'not_found',
+      'not_found',
+      'ok',
+    ]);
+    expect(hasCapability).toHaveBeenCalledTimes(2);
+    expect(hasCapability).toHaveBeenCalledWith(user, SystemCapabilities.MANAGE_PROJECTS);
+
+    const access = await checkProjectAccess(user, 'project-1', 'metadata', {
+      ...granting(0),
+      hasCapability,
+    });
+    expect(access).toMatchObject({ ok: true, permissions: 0, project: { name: 'Shared' } });
+    const shown = JSON.stringify(access);
+    for (const secret of ['secret', 'private', 'file-1', 'owners-chat', 'conversationCount']) {
+      expect(shown).not.toContain(secret);
+    }
+  });
+
+  it('does not let a manager into a project of another tenant', async () => {
+    await expect(
+      outcomes(
+        { getChatProjectGrant: jest.fn().mockResolvedValue(null) },
+        jest.fn().mockResolvedValue(true),
+      ),
+    ).resolves.toEqual(operations.map(() => 'not_found'));
+  });
+
+  it('shows the owner chat statistics to the owner only', async () => {
+    const own = await checkProjectAccess(user, 'project-1', 'content', granting(OWNER, true));
+    expect(own).toMatchObject({ project: { conversationCount: 7 } });
+
+    const shared = await checkProjectAccess(user, 'project-1', 'content', granting(VIEWER));
+    expect(shared).toMatchObject({ ok: true, project: { instructions: 'secret' } });
+    for (const field of ['conversationCount', 'lastConversationAt', 'lastConversationId', 'slot']) {
+      expect(shared).not.toHaveProperty(`project.${field}`);
+    }
+  });
+
+  it('throws on a failed lookup instead of refusing', async () => {
+    const deps = { getChatProjectGrant: jest.fn().mockRejectedValue(new Error('down')) };
+    await expect(checkProjectAccess(user, 'project-1', 'content', deps)).rejects.toThrow('down');
+    await expect(canOpenProject(user, 'project-1', deps)).rejects.toThrow('down');
+    await expect(projectReaderFor(user, deps)('member', 'project-1')).rejects.toThrow('down');
+    await expect(
+      checkProjectAccess(user, 'project-1', 'delete', {
+        ...granting(0),
+        hasCapability: jest.fn().mockRejectedValue(new Error('down')),
+      }),
+    ).rejects.toThrow('down');
+  });
+
+  it('reads projects for the bound user only', async () => {
+    const deps = granting(VIEWER);
+    const read = projectReaderFor(user, deps);
+    await expect(read('member', 'project-1')).resolves.toMatchObject({ name: 'Shared' });
+    expect(deps.getChatProjectGrant).toHaveBeenCalledWith(user, 'project-1');
+    await expect(read('somebody-else', 'project-1')).rejects.toThrow('another user');
+    expect(deps.getChatProjectGrant).toHaveBeenCalledTimes(1);
+    await expect(projectReaderFor(user, granting(0))('member', 'project-1')).resolves.toBeNull();
+  });
+
+  it('reads in the tenant of the event binding for a bound child conversation', async () => {
+    const deps = granting(VIEWER);
+    const read = requestProjectReader(
+      {
+        user,
+        _agentEventBindingParentConversationId: 'parent',
+        _agentEventBindingTenantId: 'tenant-binding',
+      },
+      deps,
+    );
+    await read('member', 'project-1');
+    expect(deps.getChatProjectGrant).toHaveBeenCalledWith(
+      { ...user, tenantId: 'tenant-binding' },
+      'project-1',
+    );
   });
 });

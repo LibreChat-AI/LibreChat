@@ -29,6 +29,7 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 
 jest.mock('~/hooks', () => ({
   useProjectsAccess: () => mockAccess.current,
+  useAuthContext: () => ({ user: { id: 'user-1' } }),
   useLocalize:
     () =>
     (key: string, options?: { count?: number | string; replace?: Record<string, string> }) => {
@@ -128,7 +129,7 @@ describe('ProjectsView', () => {
     getSpy.mockRestore();
   });
 
-  it('virtualizes 1,010 flat rows under date headings, preserves aria-setsize, and renders no per-row menus', async () => {
+  it('virtualizes 1,010 flat rows, preserves aria-setsize, and renders no per-row menus', async () => {
     const projects = Array.from({ length: 1010 }, (_, index) => makeProject(index + 1));
     handleProjectsRequest = async () => ({ projects, nextCursor: null });
 
@@ -149,9 +150,8 @@ describe('ProjectsView', () => {
     expect(screen.queryByText('Project 1010')).not.toBeInTheDocument();
   });
 
-  it('groups rows by date (Today, Previous 7 days, Older), formats counts, and suppresses sentinel dates', async () => {
+  it('lists the page as flat rows with their relative date and suppresses sentinel dates', async () => {
     const now = new Date();
-    const todayIso = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
     const yesterdayIso = new Date(
       now.getFullYear(),
       now.getMonth(),
@@ -162,17 +162,8 @@ describe('ProjectsView', () => {
     ).toISOString();
     handleProjectsRequest = async () => ({
       projects: [
-        makeProject(1, {
-          conversationCount: 1284,
-          lastConversationAt: todayIso,
-        }),
+        makeProject(1, { lastConversationAt: yesterdayIso }),
         makeProject(2, {
-          conversationCount: 1,
-          lastConversationAt: yesterdayIso,
-        }),
-        makeProject(3, {
-          conversationCount: 0,
-          description: '',
           lastConversationAt: '1970-01-01T00:00:00.000Z',
           updatedAt: '1970-01-01T00:00:00.000Z',
           createdAt: 'not-a-date',
@@ -183,16 +174,27 @@ describe('ProjectsView', () => {
 
     renderView();
 
-    expect(await screen.findByRole('heading', { name: 'com_ui_date_today' })).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { name: 'com_ui_date_previous_7_days' }),
-    ).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'com_ui_date_older' })).toBeInTheDocument();
-    expect(screen.getByText(/com_ui_project_chat_count:1,284/)).toBeInTheDocument();
-    expect(screen.getByText(/com_ui_project_chat_count_single/)).toBeInTheDocument();
-    expect(screen.getByText('com_ui_project_chat_count:0')).toBeInTheDocument();
+    const row = (await screen.findByText('Project 1')).closest('a') as HTMLElement;
+    expect(within(row).getByText('com_ui_date_yesterday')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'com_ui_date_older' })).not.toBeInTheDocument();
     expect(screen.queryByText(/1970/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Invalid Date/)).not.toBeInTheDocument();
+  });
+
+  it('leaves projects another user owns out of the Mine tab', async () => {
+    handleProjectsRequest = async () => ({
+      projects: [makeProject(1, { user: 'user-1' }), makeProject(2, { user: 'someone-else' })],
+      nextCursor: null,
+    });
+
+    renderView();
+
+    expect(await screen.findByText('Project 2')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_mine' }));
+
+    await waitFor(() => expect(screen.queryByText('Project 2')).not.toBeInTheDocument());
+    expect(screen.getByText('Project 1')).toBeInTheDocument();
+    expect(projectRequests).toHaveLength(1);
   });
 
   it('renders an error alert with a spinning, 1 s-held Retry button on HTTP 500 and recovers on Retry', async () => {

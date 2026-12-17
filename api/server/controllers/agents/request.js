@@ -51,6 +51,7 @@ const {
   isUnpersistedPreliminaryParent,
   startAgentProjectContextResolution,
   projectsAccessFor,
+  requestProjectReader,
   assertChatProjectInstructions,
   getChatProjectTurnFailure,
   resolveConversationAnchor,
@@ -98,6 +99,8 @@ const {
   saveTerminalUserMessage,
   persistPausedUserMessage,
   getTurnSaveMetadata,
+  withInputModel,
+  inputForStream,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
   stampPreliminaryPrivateTextMessage,
@@ -137,7 +140,7 @@ const {
   saveConvo,
   getMessages,
   getConvo,
-  getChatProject,
+  getChatProjectGrant,
   getProjectFiles,
   getRoleByName,
   getAgentEventActorSnapshot,
@@ -596,7 +599,7 @@ async function saveErrorTurn(
         req,
         reqCtx,
         {
-          ...userMessage,
+          ...withInputModel(userMessage, model),
           user: userId,
           sender: 'User',
           isCreatedByUser: true,
@@ -1119,7 +1122,7 @@ async function continueRequest({
     isNewConvo,
     conversationAnchorPromise,
     getConvo: (user, id) => getConvo(user, id, { omitMessages: true }),
-    getChatProject,
+    getChatProject: requestProjectReader(req, { getChatProjectGrant }),
     getProjectFiles,
     canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
     projectsConfig: req.config?.projects,
@@ -2635,7 +2638,7 @@ async function continueRequest({
             {
               created: true,
               message: {
-                ...userMessage,
+                ...inputForStream(userMessage),
                 // Carry files so trackUserMessage (the authoritative writer) persists them on
                 // job.metadata.userMessage for a HITL resume (see the updateMetadata above).
                 ...(Array.isArray(req.body?.files) &&
@@ -3022,7 +3025,7 @@ async function continueRequest({
                         req?.resolvedConversation?.expiredAt,
                       interfaceConfig: req?.config?.interfaceConfig,
                     },
-                    message,
+                    withInputModel(message, response.model),
                     getTurnSaveMetadata(
                       req,
                       'api/server/controllers/agents/request.js - user message before HITL pause',
@@ -3260,7 +3263,7 @@ async function continueRequest({
             req,
             !!editedContent,
             reqCtx,
-            userMessage,
+            withInputModel(userMessage, response.model),
             getTurnSaveMetadata(
               req,
               'api/server/controllers/agents/request.js - resumable user message',
@@ -3414,7 +3417,7 @@ async function continueRequest({
             final: true,
             conversation,
             title: conversation.title,
-            requestMessage: sanitizeMessageForTransmit(userMessage),
+            requestMessage: sanitizeMessageForTransmit(inputForStream(userMessage)),
             responseMessage: {
               ...response,
               ...(responseIsUnfinished && { unfinished: true }),

@@ -36,6 +36,8 @@ export interface BuildCatalogInputs {
     fileSearch: boolean;
     /** `AGENTS.CREATE`, which the Agent Builder card needs on top of its capability. */
     agentBuilder: boolean;
+    /** `ARTIFACTS.USE`, which the artifact library card needs on top of its capability. */
+    artifacts: boolean;
   };
   /**
    * Id of the signed-in user. When provided, skills authored by this user are
@@ -198,6 +200,16 @@ export function buildCatalog(inputs: BuildCatalogInputs): AgentItem[] {
       iconKey: 'agent_builder',
       name: 'com_ui_agent_builder',
       description: 'com_agents_agent_builder_info',
+    });
+  }
+
+  if (enabled.has(AgentCapabilities.artifact_tools) && inputs.permissions.artifacts) {
+    items.push({
+      kind: 'builtin',
+      id: AgentCapabilities.artifact_tools,
+      iconKey: 'artifact_tools',
+      name: 'com_ui_artifact_library',
+      description: 'com_agents_artifact_library_info',
     });
   }
 

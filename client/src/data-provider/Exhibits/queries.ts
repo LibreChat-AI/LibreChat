@@ -1,0 +1,148 @@
+import { QueryKeys, PermissionBits, dataService } from 'librechat-data-provider';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import type {
+  TArtifact,
+  TArtifactAddress,
+  TArtifactView,
+  TArtifactVersionList,
+} from 'librechat-data-provider';
+import { isArtifactGone } from './errors';
+
+/** Going from the page inside the panel to the chat counts as coming back, so not each time. */
+const FRESH_MS = 5_000;
+
+/**
+ * Where a version can be seen. Asked again each time a version is opened, because access may have
+ * ended, and never by itself: a new address loads the page again and loses what was done in it.
+ */
+export const useArtifactAddressQuery = (id: string, version: number) => {
+  const client = useQueryClient();
+  return useQuery<TArtifactAddress>(
+    [QueryKeys.artifactView, id, version],
+    async () => {
+      const key = [QueryKeys.artifact, id];
+      const askedAt = Date.now();
+      /** What was asked before this must not arrive after it. */
+      void client.cancelQueries(key, { exact: true });
+      const address = await dataService.getArtifactAddress(id, version);
+      /** Nor may this replace an answer to what was asked later, so it counts from when it was asked. */
+      if ((client.getQueryState(key)?.dataUpdatedAt ?? 0) <= askedAt) {
+        client.setQueryData<TArtifact | null>(key, address.artifact, { updatedAt: askedAt });
+      }
+      return address;
+    },
+    {
+      retry: false,
+      cacheTime: 0,
+      staleTime: Infinity,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+    },
+  );
+};
+
+/**
+ * The artifact as it is now. The address brings it along, and it is asked for again when the
+ * person comes back to the window: others may have published, renamed it or ended the access.
+ *
+ * `null`: the person may not see it. That is an answer and no error, so that only another answer
+ * replaces it. A request that fails leaves both as they are.
+ */
+export const useArtifactQuery = (id: string) => {
+  const key = [QueryKeys.artifact, id];
+  const isKnown = useQueryClient().getQueryData(key) !== undefined;
+  return useQuery<TArtifact | null>(
+    key,
+    async () => {
+      try {
+        const { artifact } = await dataService.getArtifact(id);
+        /** Someone who manages artifacts is told about all of them, not shown what is in them. */
+        return (artifact.permissions & PermissionBits.VIEW) === 0 ? null : artifact;
+      } catch (error) {
+        if (isArtifactGone(error)) {
+          return null;
+        }
+        throw error;
+      }
+    },
+    {
+      retry: false,
+      enabled: isKnown,
+      refetchOnMount: false,
+      staleTime: FRESH_MS,
+      refetchOnWindowFocus: true,
+    },
+  );
+};
+
+/**
+ * The artifact as it is now, for a person whose `version` is no longer kept. Loaded when they ask
+ * for it. Each version has its own, so a failure is not shown again at another version.
+ */
+export const useNewestArtifactQuery = (id: string, version: number) =>
+  useQuery<TArtifactView>([QueryKeys.artifact, id, version], () => dataService.getArtifact(id), {
+    enabled: false,
+    retry: false,
+    cacheTime: 0,
+  });
+
+/** Newest first. */
+export const useArtifactVersionsQuery = (id: string, enabled: boolean) => {
+  const client = useQueryClient();
+  return useInfiniteQuery<TArtifactVersionList>(
+    [QueryKeys.artifactVersions, id],
+    ({ pageParam }) =>
+      dataService.listArtifactVersions(id, {
+        ...(typeof pageParam === 'number' && { before: pageParam }),
+      }),
+    {
+      enabled,
+      retry: false,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+      getNextPageParam: ({ nextBefore }) => nextBefore ?? undefined,
+      /** The artifact itself may be gone, which the panel says once it has asked. */
+      onError: () => void client.invalidateQueries([QueryKeys.artifact, id]),
+    },
+  );
+};
+
+/** Text as it was stored, or null for a file that is not text. */
+function decode(content: ArrayBuffer): string | null {
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(content);
+    return text.includes('\0') ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The text of one file of a version. A version never changes, so it is not asked for again while
+ * it is shown, but it is each time it is opened, because access may have ended.
+ */
+export const useArtifactFileQuery = (
+  id: string,
+  version: number,
+  path: string,
+  enabled: boolean,
+) => {
+  const client = useQueryClient();
+  return useQuery<{ text: string | null }>(
+    [QueryKeys.artifactFile, id, version, path],
+    async () => {
+      const content = await dataService.getArtifactFile(id, version, path);
+      return { text: decode(await content.arrayBuffer()) };
+    },
+    {
+      enabled,
+      retry: false,
+      cacheTime: 0,
+      staleTime: Infinity,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+      /** The artifact itself may be gone, which the panel says once it has asked. */
+      onError: () => void client.invalidateQueries([QueryKeys.artifact, id]),
+    },
+  );
+};

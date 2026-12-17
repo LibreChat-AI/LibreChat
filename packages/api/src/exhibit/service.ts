@@ -31,12 +31,15 @@ import type { VersionListInput, PublishInput, CreateInput, UpdateInput, ListInpu
 import type { ArtifactOperation, CheckArtifactAccess } from './access';
 import type { CapabilityUser } from '~/middleware/capabilities';
 import type { ArtifactStore } from './store';
+import type { ReportInput } from './report';
 import { toArtifact, toDetail, toVersion, toVersionSummary } from './view';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { assertArtifactAllowed } from './filter';
+import { reportSettingsOf } from './report';
 
 const MB = 1024 * 1024;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const OWNER_BITS =
   PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.DELETE | PermissionBits.SHARE;
 
@@ -74,7 +77,7 @@ export interface OpenArtifact {
   version: TArtifactVersion | null;
   audience: ArtifactAudience;
   /** Contents by path. Paths the version does not have are left out. */
-  read: (paths: readonly string[]) => Promise<Map<string, Buffer>>;
+  read: (paths: readonly string[], signal?: AbortSignal) => Promise<Map<string, Buffer>>;
 }
 
 export interface ArtifactServiceDeps {
@@ -98,6 +101,7 @@ export interface ArtifactServiceDeps {
     | 'getArtifactSnapshot'
     | 'setArtifactArchived'
     | 'labelArtifactVersion'
+    | 'saveArtifactReport'
     | 'listArtifactVersions'
     | 'findAccessibleResources'
     | 'getEffectivePermissionsForResources'
@@ -153,6 +157,8 @@ export interface ArtifactService {
     number: number,
     label: string | null,
   ) => Outcome<TArtifactVersion>;
+  /** Keeps what the panel of this person found out about a version. */
+  report: (caller: ArtifactCaller, id: string, number: number, input: ReportInput) => Outcome<null>;
   getFile: (
     caller: ArtifactCaller,
     id: string,
@@ -220,14 +226,16 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
   async function load(
     { content, storage, tenantId }: LeanArtifactBlob,
     config: AppConfig,
+    signal?: AbortSignal,
   ): Promise<Buffer> {
+    signal?.throwIfAborted();
     if (content !== undefined) {
       return Buffer.from(content);
     }
     if (!storage) {
       throw new Error('[exhibit] Content has no location');
     }
-    return store.read({ storage, tenantId }, config);
+    return store.read({ storage, tenantId }, config, signal);
   }
 
   const reserver = ({ user, config }: ArtifactCaller) =>
@@ -460,12 +468,20 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     id: string,
     number: number,
   ): Outcome<TArtifactDetail> {
-    const snapshot = await db.getArtifactSnapshot(id, number);
-    if (!snapshot) {
+    const artifact = await db.getArtifact(id);
+    if (!artifact) {
       return fail('not_found');
     }
-    const access = await check(user, snapshot.artifact._id.toString(), 'content');
-    return access.ok ? { ok: true, value: toDetail(snapshot, access.permissions) } : access;
+    const [access, version] = await Promise.all([
+      check(user, artifact._id.toString(), 'content'),
+      db.getArtifactVersion(artifact, number),
+    ]);
+    if (!access.ok) {
+      return access;
+    }
+    return version
+      ? { ok: true, value: toDetail({ artifact, version }, access.permissions) }
+      : fail('version_not_found');
   }
 
   async function label(
@@ -486,6 +502,30 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     return labelled.ok
       ? { ok: true, value: toVersion(labelled.value) }
       : failed(labelled.error, opened.value.permissions);
+  }
+
+  /** Only for a version that the person can open, so that nobody fills the store with others. */
+  async function report(
+    caller: ArtifactCaller,
+    id: string,
+    number: number,
+    { renderId, report: found }: ReportInput,
+  ): Outcome<null> {
+    const opened = await getVersion(caller, id, number);
+    if (!opened.ok) {
+      return opened;
+    }
+    const { retentionDays } = reportSettingsOf(caller.config);
+    await db.saveArtifactReport({
+      number,
+      renderId,
+      report: found,
+      artifactId: id,
+      source: 'viewer',
+      user: caller.user.id,
+      expiresAt: new Date(Date.now() + retentionDays * DAY_MS),
+    });
+    return { ok: true, value: null };
   }
 
   async function getFile(
@@ -538,13 +578,18 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     if (!snapshot) {
       return fail('not_found');
     }
-    const read = async (paths: readonly string[]): Promise<Map<string, Buffer>> => {
+    const read = async (
+      paths: readonly string[],
+      signal?: AbortSignal,
+    ): Promise<Map<string, Buffer>> => {
+      signal?.throwIfAborted();
       const wanted = new Set(paths);
       const files = snapshot.version?.files.filter((file) => wanted.has(file.path)) ?? [];
       const blobs = await db.getArtifactBlobs(
         id,
         files.map(({ blobId }) => blobId),
       );
+      signal?.throwIfAborted();
       const limit = createConcurrencyLimiter(settingsOf({ user, config }).uploadConcurrency);
       const contents = new Map(
         await Promise.all(
@@ -552,7 +597,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
             limit(
               async (): Promise<[string, Buffer]> => [
                 blob._id.toString(),
-                await load(blob, config),
+                await load(blob, config, signal),
               ],
             ),
           ),
@@ -587,6 +632,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     create,
     update,
     remove,
+    report,
     archive,
     publish,
     getFile,

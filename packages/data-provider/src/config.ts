@@ -94,6 +94,7 @@ import { isActionTool } from './types/tools';
 import { apiBaseUrl } from './api-endpoints';
 import { FileSources } from './types/files';
 import { MCPServersSchema } from './mcp';
+import { marketplaceConfigSchema } from './marketplace';
 export {
   MAX_SUBAGENTS,
   MAX_SUBAGENTS_CEILING,
@@ -138,6 +139,9 @@ export function isTwoFactorPolicyProvider(provider: string | null | undefined): 
 /** How long a started social login may take to return to its callback before its `state` expires. */
 export const DEFAULT_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
+/** How long the receipt of a confirmed session handoff, with its link to the copied chat, is kept. */
+export const DEFAULT_HANDOFF_RECEIPT_DAYS = 7;
+
 /** Sections only librechat.yaml sets: no config document, Base included, can change or remove
  * them. `turnstile` stays here until the server verifies Turnstile tokens: until then a stored
  * site key adds no protection, and a wrong one locks users out of sign-in and registration. */
@@ -146,11 +150,12 @@ export const BASE_ONLY_CONFIG_SECTIONS = [
   'mcpAppSandbox',
   'outputProtection',
   'sessionHandoff',
+  'sessionHandoffReceiptDays',
   'turnstile',
 ] as const;
 /** Sections that may be stored in the tenant's base config document but must
  * not be overridden or tombstoned by role, group, or user config documents. */
-export const BASE_PRINCIPAL_CONFIG_SECTIONS = ['langfuse'] as const;
+export const BASE_PRINCIPAL_CONFIG_SECTIONS = ['langfuse', 'marketplace'] as const;
 /** Fields inside overridable sections that only the operator's YAML sets: a role, group, user
  * or tenant config document can neither change nor remove them. The pull request provider and
  * host decide where the deployment's token is sent, the OAuth app which credentials users grant
@@ -168,6 +173,7 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.anthropic.vertex.serviceKeyFile',
   'endpoints.anthropic.vertex.region',
   'endpoints.catalogModelsTtlMs',
+  'marketplace.enabled',
 ] as const;
 /** Fields the server derives from another librechat.yaml field, which no config document writes:
  * the merge leaves a document's value or tombstone there out and derives them itself, and writes
@@ -208,6 +214,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   clientLimits: 'operator',
   'fileConfig.pdfPageCount': 'operator',
   'endpoints.agents.responsesToolSchemaLimits': 'operator',
+  'fileConfig.remoteDocumentOrigins': 'operator',
   rateLimits: 'operator',
   twoFactor: 'operator',
   cloudfront: 'operator',
@@ -219,6 +226,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'exhibits.sweep': 'startup',
   'exhibits.origin': 'startup',
   'exhibits.uploadConcurrency': 'operator',
+  'exhibits.tools.checkStartMs': 'operator',
   passwordHashing: 'startup',
   includedTools: 'operator',
   filteredTools: 'operator',
@@ -999,6 +1007,9 @@ export enum AgentCapabilities {
   /** Agent Builder tools; off unless listed in `endpoints.agents.capabilities`. Read-only
    * unless `endpoints.agents.builder` lists write operations. */
   agent_builder = 'agent_builder',
+  /** Tools for the artifact library; off unless listed in `endpoints.agents.capabilities`. Also
+   * needs `exhibits.enabled` and `exhibits.origin.url`. */
+  artifact_tools = 'artifact_tools',
 }
 
 export const baseEndpointSchema = z.object({
@@ -1229,6 +1240,17 @@ const remoteApiIntegrationsSchema = z.object({
   resources: z.record(z.string(), runGrantResourceBindingSchema).optional(),
 });
 
+/** The provider's reasoning a Responses turn keeps, encrypted, for the turns that continue it. */
+export const responseReasoningLimitsSchema = z.object({
+  /** Days after its turn that reasoning can still be continued from. */
+  retentionDays: z.number().int().min(1).max(3650).default(28),
+  /** Reasoning items one request may bring back. From a stored conversation, the newest count. */
+  maxReplayItems: z.number().int().min(1).max(10_000).default(256),
+  /** Total size of those items, encrypted. */
+  maxReplayBytes: z.number().int().min(1).max(33_554_432).default(2_048_000),
+});
+export type ResponseReasoningLimits = z.infer<typeof responseReasoningLimitsSchema>;
+
 const remoteApiSchema = z.object({
   auth: remoteApiAuthSchema.optional(),
   integrations: remoteApiIntegrationsSchema.optional(),
@@ -1251,6 +1273,8 @@ const remoteApiSchema = z.object({
       retentionDays: z.number().int().min(1).max(3650).default(90),
     })
     .optional(),
+  /** See {@link responseReasoningLimitsSchema}. */
+  reasoning: responseReasoningLimitsSchema.optional(),
 });
 
 const managementClientBindingSchema = z
@@ -4463,13 +4487,18 @@ export const interfaceSchema = z
     /** Seeds the PROJECTS role permissions at startup. `false` (or `use: false`) turns Chat
      *  Projects off for the seeded roles: no project UI, `/api/projects` answers 403, and chats
      *  filed under a project run without its instructions and files. `create: false` keeps
-     *  existing projects usable but refuses new ones. */
+     *  existing projects usable but refuses new ones. `share`, `shareGroups` and `public` say
+     *  who an owner may share a project with: people, groups and roles, and everyone who can
+     *  sign in. All three are off for USER unless set. */
     projects: z
       .union([
         z.boolean(),
         z.object({
           use: z.boolean().optional(),
           create: z.boolean().optional(),
+          share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
+          public: z.boolean().optional(),
         }),
       ])
       .optional(),
@@ -4549,6 +4578,8 @@ export const interfaceSchema = z
     marketplace: z
       .object({
         use: z.boolean().optional(),
+        /** Seeds the role permission to publish to Marketplace v2. */
+        publish: z.boolean().optional(),
         /** Backoff steps, in milliseconds, before each automatic retry of a failed
          *  marketplace request; the count is also how many automatic attempts there are.
          *  An empty array leaves only the manual Retry. Omit for LibreChat's sequence. */
@@ -4801,6 +4832,8 @@ export const interfaceSchema = z
     projects: {
       use: true,
       create: true,
+      share: false,
+      public: false,
     },
     agents: {
       use: true,
@@ -4828,6 +4861,7 @@ export const interfaceSchema = z
     },
     marketplace: {
       use: false,
+      publish: false,
     },
     mcpServers: {
       use: true,
@@ -5032,6 +5066,8 @@ export type TMCPAppOperationLimits = {
   maxBytes: number;
   timeoutMs: number;
   maxActive: number;
+  /** One user's share of `maxActive`. Unset means half of it, rounded up. */
+  maxActivePerUser?: number;
 };
 
 export const DEFAULT_MCP_APP_OPERATION_LIMITS: TMCPAppOperationLimits = {
@@ -5135,6 +5171,10 @@ export type TStartupConfig = {
   conversationTitleOwnershipVersion?: typeof CONVERSATION_TITLE_OWNERSHIP_VERSION;
   appTitle: string;
   socialLogins?: string[];
+  /** `marketplace.enabled`; signed in only. Without it the client offers no publishing. */
+  marketplaceV2?: boolean;
+  /** Whether the caller holds `manage:marketplace`, which gates the review page. */
+  marketplaceModerator?: boolean;
   langfuseFanoutEnabled?: boolean;
   langfuseConnectionAccess?: boolean;
   langfusePromptSyncAccess?: boolean;
@@ -5479,6 +5519,8 @@ export type TWebSearchConfig = DeepPartial<z.infer<typeof webSearchSchema>>;
 
 export const ocrSchema = z.object({
   allowedAddresses: allowedAddressesSchema,
+  /** Maximum buffered upload metadata response from a Mistral-compatible provider. */
+  uploadResponseMaxBytes: z.number().int().min(1024).max(16_777_216).optional(),
   mistralModel: z.string().optional(),
   apiKey: z.string().optional().default('${OCR_API_KEY}'),
   apiKeyPreview: apiKeyPreviewSchema,
@@ -6226,16 +6268,33 @@ export const exhibitsConfigSchema = z
       })
       .strict()
       .optional(),
-    /** What one call of an agent's artifact tools may carry, in KB. Files on disk are not affected. */
+    /** Limits of one call of an agent's artifact tools. Files on disk are not affected. */
     tools: z
       .object({
-        /** Text a model may write in one call. It is generated token by token, and held in memory. */
+        /** Text in KB a model may write in one call. It is generated token by token, and held in memory. */
         inlineLimit: z.number().int().min(1).max(2_048).default(128),
-        /** Text of one file that a read returns at a time. */
+        /** Text in KB of one file that a read returns at a time. */
         readLimit: z.number().int().min(1).max(1_024).default(64),
+        /**
+         * Milliseconds until the check of a change must have begun: until one of the server's few
+         * places is free and its process has started. After that whole files are saved unchecked
+         * and edits are refused as busy. Everyone on a server shares the places, so only
+         * librechat.yaml sets this.
+         */
+        checkStartMs: z.number().int().min(1_000).max(300_000).default(15_000),
       })
       .strict()
-      .default({ inlineLimit: 128, readLimit: 64 }),
+      .default({ inlineLimit: 128, readLimit: 64, checkStartMs: 15_000 }),
+    /** What the panel found out when it displayed an artifact, kept for the agent of that person. */
+    reports: z
+      .object({
+        /** Days until a report is removed. The next display writes a new one. */
+        retentionDays: z.number().int().min(1).max(365).default(30),
+        /** Reports one person may send in a minute. Each display sends one or two. */
+        maxPerMinute: z.number().int().min(1).max(1_000).default(30),
+      })
+      .strict()
+      .default({ retentionDays: 30, maxPerMinute: 30 }),
     /** Background removal of content that deleted artifacts and pruned versions left behind. */
     sweep: z
       .object({
@@ -6254,6 +6313,7 @@ export type TExhibitsConfig = z.infer<typeof exhibitsConfigSchema>;
 
 export const configSchema = z.object({
   sessionHandoff: z.boolean().default(false),
+  sessionHandoffReceiptDays: z.number().int().min(1).max(365).default(DEFAULT_HANDOFF_RECEIPT_DAYS),
   protectedSearch: z
     .object({
       enabled: z.boolean().default(false),
@@ -6317,6 +6377,8 @@ export const configSchema = z.object({
     .strict()
     .optional(),
   langfuse: langfuseConfigSchema.optional(),
+  /** Marketplace v2. Tenant base only; `enabled` is set by librechat.yaml alone. */
+  marketplace: marketplaceConfigSchema.optional(),
   credentials: credentialsConfigSchema.optional(),
   memory: memorySchema.optional(),
   summarization: summarizationConfigSchema.optional(),
@@ -6430,6 +6492,7 @@ export const configSchema = z.object({
             .positive()
             .max(256)
             .default(DEFAULT_MCP_APP_OPERATION_LIMITS.maxActive),
+          maxActivePerUser: z.number().int().positive().max(256).optional(),
         })
         .prefault({}),
     })

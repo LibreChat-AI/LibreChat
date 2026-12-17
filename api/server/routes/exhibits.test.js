@@ -7,6 +7,7 @@ const { createModels } = require('@librechat/data-schemas');
 const {
   Permissions,
   SystemRoles,
+  ViolationTypes,
   ResourceType,
   AccessRoleIds,
   PermissionTypes,
@@ -31,9 +32,21 @@ jest.mock('~/server/services/Config', () => ({
   }),
 }));
 
+/** Who may show artifacts in a frame. Without it no address is given out. */
+process.env.DOMAIN_CLIENT = 'https://chat.example.com';
+
+const getLogStores = require('~/cache/getLogStores');
 const db = require('~/models');
 
 const page = { title: 'Report', kind: 'html', files: [{ path: 'index.html', content: 'Hi' }] };
+
+const report = {
+  renderId: 'one',
+  status: 'ok',
+  errors: [],
+  failedRequests: [],
+  violations: [],
+};
 
 describe('/api/artifacts', () => {
   let mongo;
@@ -61,6 +74,11 @@ describe('/api/artifacts', () => {
       );
     app = express();
     app.use(express.json());
+    /** `checkBan` writes to it, which only a strict file refuses, and Jest makes every file one. */
+    app.use((req, _res, next) => {
+      Object.defineProperty(req, 'ip', { value: req.ip, writable: true });
+      next();
+    });
     app.use('/api/artifacts', require('./exhibits'));
     app.use(ErrorController);
   });
@@ -73,6 +91,7 @@ describe('/api/artifacts', () => {
   beforeEach(async () => {
     commands = [];
     mockOverridesDown = false;
+    process.env.BAN_VIOLATIONS = 'false';
     user = new mongoose.Types.ObjectId().toString();
     mockExhibits = exhibitsConfigSchema.parse({ enabled: true });
     await allow({ [Permissions.USE]: true, [Permissions.CREATE]: true });
@@ -93,7 +112,9 @@ describe('/api/artifacts', () => {
       ['get', `${url}/versions`],
       ['post', `${url}/versions`, { baseVersion: 1 }],
       ['get', `${url}/versions/1`],
+      ['get', `${url}/versions/1/view`],
       ['patch', `${url}/versions/1`, { label: 'Final' }],
+      ['post', `${url}/versions/1/report`, report],
       ['get', `${url}/versions/1/files/index.html`],
     ];
     for (const exhibits of [undefined, exhibitsConfigSchema.parse({})]) {
@@ -106,6 +127,26 @@ describe('/api/artifacts', () => {
       }
       expect(commands).toEqual([]);
     }
+  });
+
+  it('refuses a banned account on every route, before anything is looked up or written', async () => {
+    const { body } = await call('post', '', page);
+    const url = `/${body.artifact.artifactId}`;
+    process.env.BAN_VIOLATIONS = 'true';
+    expect((await call('get', url)).status).toBe(200);
+    await getLogStores(ViolationTypes.BAN).set(user, { expiresAt: Date.now() + 60_000 });
+    commands = [];
+    for (const [method, path, sent] of [
+      ['get', ''],
+      ['post', '', page],
+      ['get', `${url}/versions/1/view`],
+      ['get', `${url}/versions/1/files/index.html`],
+      ['post', `${url}/versions`, { baseVersion: 1 }],
+      ['delete', url],
+    ]) {
+      expect((await call(method, path, sent)).status).toBe(403);
+    }
+    expect(commands.filter((command) => / (artifact|aclentries)/.test(command))).toEqual([]);
   });
 
   it('refuses a request when the overrides that could switch it off cannot be read', async () => {
@@ -133,6 +174,50 @@ describe('/api/artifacts', () => {
     expect(grants[0].principalId.toString()).toBe(user);
     const file = await call('get', `/${artifactId}/versions/1/files/index.html`);
     expect(file.body.toString()).toBe('Hi');
+  });
+
+  it('gives the address of a version only to people who may read it', async () => {
+    const origin = { url: 'https://artifacts.example.com' };
+    const url = `/${(await call('post', '', page)).body.artifact.artifactId}/versions`;
+    const unavailable = await call('get', `${url}/1/view`);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body).toEqual({ error: { code: 'view_unavailable' } });
+
+    mockExhibits = exhibitsConfigSchema.parse({ enabled: true, origin });
+    const { status, headers, body } = await call('get', `${url}/1/view`);
+    expect(status).toBe(200);
+    expect(headers['cache-control']).toBe('no-store');
+    expect(body.url).toMatch(
+      /^https:\/\/artifacts\.example\.com\/exhibit\/[\w-]+\.[\w-]{43}\/view$/,
+    );
+    expect(new Date(body.expiresAt).getTime()).toBeGreaterThan(Date.now());
+    expect(body).toMatchObject({ artifact: { title: 'Report' }, version: { number: 1 } });
+    expect((await call('get', `${url}/2/view`)).status).toBe(404);
+
+    const owner = user;
+    user = new mongoose.Types.ObjectId().toString();
+    const refused = await call('get', `${url}/1/view`);
+    expect(refused.status).toBe(404);
+    expect(refused.text).not.toContain('exhibit/');
+    user = owner;
+    await allow({ [Permissions.USE]: false, [Permissions.CREATE]: true });
+    expect((await call('get', `${url}/1/view`)).status).toBe(403);
+  });
+
+  it('takes a number of reports in a minute that the settings decide, for each person', async () => {
+    mockExhibits = exhibitsConfigSchema.parse({ enabled: true, reports: { maxPerMinute: 2 } });
+    const send = async () => {
+      const { body } = await call('post', '', page);
+      const url = `/${body.artifact.artifactId}/versions/1/report`;
+      const sent = [await call('post', url, report), await call('post', url, report)];
+      return [...sent, await call('post', url, report)];
+    };
+    for (let person = 0; person < 2; person++) {
+      const answers = await send();
+      expect(answers.map(({ status }) => status)).toEqual([204, 204, 429]);
+      expect(answers[2].body).toEqual({ error: { code: 'too_many_reports' } });
+      user = new mongoose.Types.ObjectId().toString();
+    }
   });
 
   it('needs the role permission to use artifacts, and a second one only to create them', async () => {

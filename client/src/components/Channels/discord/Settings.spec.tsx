@@ -1,4 +1,5 @@
 import { MemoryRouter } from 'react-router-dom';
+import { AxiosError, AxiosHeaders } from 'axios';
 import userEvent from '@testing-library/user-event';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -53,7 +54,7 @@ const app = {
 };
 async function page(open = true) {
   const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
+    defaultOptions: { queries: { retry: false, retryDelay: 0 } },
     logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
   });
   render(
@@ -265,7 +266,10 @@ it('closes the visible inventory error with Escape after an edit lookup fails', 
 });
 
 it('shows a retry on lookup failure without exposing the configuration form', async () => {
-  jest.spyOn(dataService, 'getDiscordApplications').mockRejectedValueOnce(new Error('unavailable'));
+  jest
+    .spyOn(dataService, 'getDiscordApplications')
+    .mockRejectedValueOnce(new Error('unavailable'))
+    .mockRejectedValueOnce(new Error('unavailable'));
   await page();
   const retry = await screen.findByRole('button', { name: 'com_ui_retry' });
   expect(screen.queryByRole('button', { name: 'com_ui_discord_add_app' })).toBeNull();
@@ -493,6 +497,52 @@ it('rechecks the selected server after a failed refresh before allowing disconne
   expect(await within(confirm).findByText('com_ui_discord_review_current')).toBeVisible();
   expect(action).toBeDisabled();
   expect(dataService.disconnectDiscordGuild).not.toHaveBeenCalled();
+});
+
+const refused = (status: number) =>
+  new AxiosError('refused', undefined, undefined, undefined, {
+    status,
+    data: {},
+    statusText: '',
+    headers: {},
+    config: { headers: new AxiosHeaders() },
+  });
+
+it('keeps cleanup reachable while disabled when the stored apps cannot be read', async () => {
+  mockDiscordEnabled = false;
+  const lookup = jest.spyOn(dataService, 'getDiscordApplications').mockRejectedValue(refused(500));
+  await page(false);
+  expect(await screen.findByText('com_ui_discord_inventory_error')).toBeVisible();
+  expect(lookup).toHaveBeenCalledTimes(2);
+
+  let answer: (value: Awaited<ReturnType<typeof dataService.getDiscordApplications>>) => void;
+  lookup.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  await userEvent.click(screen.getByRole('button', { name: 'com_ui_discord_manage_apps' }));
+  await userEvent.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+  // The dialog stays while the retry runs, then shows what is stored.
+  expect(screen.getByRole('dialog', { name: 'com_ui_discord_name' })).toBeVisible();
+  act(() =>
+    answer({ applications: [app], setup: { oauthCallbackUrl: 'https://chat.test/oauth' } }),
+  );
+  expect(await screen.findByRole('listitem', { name: 'Support' })).toBeInTheDocument();
+});
+
+it.each([
+  ['is refused', 403, 1],
+  ['finds nothing stored', undefined, 1],
+  ['finds nothing stored on a second try', 500, 2],
+])('shows nothing while disabled when the lookup %s', async (_name, status, calls) => {
+  mockDiscordEnabled = false;
+  const lookup = jest.spyOn(dataService, 'getDiscordApplications').mockResolvedValue({
+    applications: [],
+    setup: { oauthCallbackUrl: 'https://chat.test/oauth' },
+  });
+  if (status != null) lookup.mockRejectedValueOnce(refused(status));
+  const client = await page(false);
+  await waitFor(() => expect(lookup).toHaveBeenCalledTimes(calls));
+  await waitFor(() => expect(client.isFetching()).toBe(0));
+  expect(screen.queryByText('com_ui_discord_name')).not.toBeInTheDocument();
+  expect(screen.queryByRole('button')).not.toBeInTheDocument();
 });
 
 it('keeps Discord cleanup reachable when disabled and the first applications page is empty', async () => {

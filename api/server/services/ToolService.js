@@ -34,6 +34,11 @@ const {
   getMCPServerNamesFromTools,
   createMCPOAuthDeferral,
   createMCPInitializationOAuthPrompts,
+  canSignInDuringRun,
+  endMCPSignInLoad,
+  lacksExpectedMCPTools,
+  createMCPSignInConnect,
+  splitMCPSignInTools,
   shouldAwaitOAuthSignIn,
   assertModelBoundContent,
   reportLocatorTraversalFailure,
@@ -79,11 +84,10 @@ const {
   resolveMCPClientCapabilityProfile,
   getOutboundTimeoutMs,
   setMissingCodeFilesContext,
-  resolveAgentBuilderTools,
-  AGENT_BUILDER_CAPABILITY_GATES,
+  resolveMarkerTools,
+  MARKER_CAPABILITY_GATES,
 } = require('@librechat/api');
 const {
-  Time,
   Tools,
   Constants,
   CacheKeys,
@@ -167,7 +171,7 @@ const toolCapabilityGates = {
   [Tools.file_search]: AgentCapabilities.file_search,
   [Tools.execute_code]: AgentCapabilities.execute_code,
   [Tools.web_search]: AgentCapabilities.web_search,
-  ...AGENT_BUILDER_CAPABILITY_GATES,
+  ...MARKER_CAPABILITY_GATES,
 };
 
 /**
@@ -537,8 +541,13 @@ async function loadToolDefinitionsWrapper({
     }
     return true;
   };
-  const { tools: filteredTools, agentBuilderEnabled } = resolveAgentBuilderTools({
+  const {
+    tools: filteredTools,
+    agentBuilderEnabled,
+    artifactToolsEnabled,
+  } = resolveMarkerTools({
     tools: agent.tools,
+    config: req.config,
     checkCapability,
     canUseTool,
     filter: isDefinitionToolAllowed,
@@ -643,8 +652,7 @@ async function loadToolDefinitionsWrapper({
   const flowManager = getFlowStateManager(flowsCache);
   const pendingOAuthServers = new Set();
   const pendingOAuthStarts = new Map();
-  const initializationOAuth = createMCPInitializationOAuthPrompts({
-    userId: req.user.id,
+  const oauthTransport = {
     res,
     sendEvent,
     jobs: GenerationJobManager,
@@ -652,6 +660,10 @@ async function loadToolDefinitionsWrapper({
     jobCreatedAt,
     unattended,
     logger,
+  };
+  const initializationOAuth = createMCPInitializationOAuthPrompts({
+    ...oauthTransport,
+    userId: req.user.id,
   });
   /** @type {Record<string, import('@librechat/api').LCAvailableTools>} */
   const mcpAvailableTools = {};
@@ -706,6 +718,7 @@ async function loadToolDefinitionsWrapper({
    *  spellings itself (direct identity first, alias fallback), so this
    *  closure must look up EXACTLY the name it is given. */
   const approvalMetadata = createMCPToolApprovalMetadata();
+  const signInAttended = canSignInDuringRun({ req, res, streamId, unattended });
   const oauthDeferral = createMCPOAuthDeferral({
     tools: defsFilteredTools,
     toolOptions: agent.tool_options,
@@ -714,6 +727,7 @@ async function loadToolDefinitionsWrapper({
     knownServerNames: [...(mcpServerNames ?? []), ...mcpRawServerNames],
     pendingOAuthServers,
     pendingOAuthStarts,
+    canSignInOnCall: signInAttended,
     rememberAvailableTools: rememberMCPAvailableTools,
   });
   const getOrFetchMCPServerTools = async (userId, serverName) => {
@@ -931,6 +945,53 @@ async function loadToolDefinitionsWrapper({
     return definitions;
   };
 
+  const loadDefinitions = (tools) =>
+    loadToolDefinitions(
+      {
+        userId: req.user.id,
+        agentId: agent.id,
+        tools,
+        githubCompareEnabled: appConfig?.githubCompare?.enabled,
+        toolOptions: agent.tool_options,
+        deferredToolsEnabled,
+        programmaticToolsEnabled,
+        codeExecutionEnabled,
+        codeExecutionContext: resolvedCodeExecutionContext,
+        codeEnvironments: appConfig?.endpoints?.agents?.statefulCodeSessions?.environments,
+        getAppConfig,
+        provider: agent.provider,
+        mcpServerNames,
+        rawServerNames: mcpRawServerNames,
+        accessibleServerNames: defsAccessibleServerNames,
+        mcpCatalogLookups: appConfig?.concurrency?.mcpCatalogLookups,
+      },
+      {
+        isBuiltInTool,
+        getOrFetchMCPServerTools,
+        refreshMCPServerTools,
+        getActionToolDefinitions,
+      },
+    );
+
+  const connectForSignIn = createMCPSignInConnect({
+    reinit: reinitMCPServer,
+    remember: rememberMCPAvailableTools,
+    options: {
+      user: req.user,
+      streamId,
+      jobCreatedAt,
+      configServers,
+      userMCPAuthMap,
+      flowManager,
+      requestBody: runtimeRequestBody,
+      upstreamTokenProvider,
+      upstreamTokenProviderResolver,
+      oboIdentityContext,
+      recoveryPolicy: appConfig?.mcpSettings?.catalogRecovery,
+      mcpApps,
+    },
+  });
+
   let {
     toolDefinitions,
     toolRegistry,
@@ -939,32 +1000,7 @@ async function loadToolDefinitionsWrapper({
     mcpResolution,
     oauthActionToolNames,
     mcpServerLookupOrder,
-  } = await loadToolDefinitions(
-    {
-      userId: req.user.id,
-      agentId: agent.id,
-      tools: defsFilteredTools,
-      githubCompareEnabled: appConfig?.githubCompare?.enabled,
-      toolOptions: agent.tool_options,
-      deferredToolsEnabled,
-      programmaticToolsEnabled,
-      codeExecutionEnabled,
-      codeExecutionContext: resolvedCodeExecutionContext,
-      codeEnvironments: appConfig?.endpoints?.agents?.statefulCodeSessions?.environments,
-      getAppConfig,
-      provider: agent.provider,
-      mcpServerNames,
-      rawServerNames: mcpRawServerNames,
-      accessibleServerNames: defsAccessibleServerNames,
-      mcpCatalogLookups: appConfig?.concurrency?.mcpCatalogLookups,
-    },
-    {
-      isBuiltInTool,
-      getOrFetchMCPServerTools,
-      refreshMCPServerTools,
-      getActionToolDefinitions,
-    },
-  );
+  } = await loadDefinitions(defsFilteredTools);
 
   /** OAuth discovery must not reconnect (or prompt for) a server whose
    *  definitions the collision filter deliberately rejected. */
@@ -1003,29 +1039,13 @@ async function loadToolDefinitionsWrapper({
             await oauthStart(pendingOAuthStart.authURL, pendingOAuthStart.options);
           }
 
-          const result = await reinitMCPServer({
+          const result = await connectForSignIn(serverName, {
             signal,
-            user: req.user,
-            streamId,
-            jobCreatedAt,
-            serverName,
-            configServers,
-            userMCPAuthMap,
-            flowManager,
-            requestBody: runtimeRequestBody,
-            returnOnOAuth: false,
             oauthStart,
             oauthEnd: oauthPrompt.end,
-            connectionTimeout: Time.TWO_MINUTES,
-            upstreamTokenProvider,
-            upstreamTokenProviderResolver,
-            oboIdentityContext,
-            recoveryPolicy: appConfig?.mcpSettings?.catalogRecovery,
-            mcpApps,
           });
 
           if (result?.availableTools && Object.keys(result.availableTools).length > 0) {
-            rememberMCPAvailableTools(serverName, result.availableTools);
             logger.info('[Tool Definitions] MCP OAuth completed; tools available');
             return { serverName, success: true };
           }
@@ -1049,32 +1069,7 @@ async function loadToolDefinitionsWrapper({
       logger.info(
         `[Tool Definitions] Reloading tools after OAuth for ${successfulServers.length} server(s)`,
       );
-      const reloadResult = await loadToolDefinitions(
-        {
-          userId: req.user.id,
-          agentId: agent.id,
-          tools: defsFilteredTools,
-          githubCompareEnabled: appConfig?.githubCompare?.enabled,
-          toolOptions: agent.tool_options,
-          deferredToolsEnabled,
-          programmaticToolsEnabled,
-          codeExecutionEnabled,
-          codeExecutionContext: resolvedCodeExecutionContext,
-          codeEnvironments: appConfig?.endpoints?.agents?.statefulCodeSessions?.environments,
-          getAppConfig,
-          provider: agent.provider,
-          mcpServerNames,
-          rawServerNames: mcpRawServerNames,
-          accessibleServerNames: defsAccessibleServerNames,
-          mcpCatalogLookups: appConfig?.concurrency?.mcpCatalogLookups,
-        },
-        {
-          isBuiltInTool,
-          getOrFetchMCPServerTools,
-          refreshMCPServerTools,
-          getActionToolDefinitions,
-        },
-      );
+      const reloadResult = await loadDefinitions(defsFilteredTools);
       toolDefinitions = reloadResult.toolDefinitions;
       toolRegistry = reloadResult.toolRegistry;
       hasDeferredTools = reloadResult.hasDeferredTools;
@@ -1084,8 +1079,31 @@ async function loadToolDefinitionsWrapper({
     }
   }
 
-  load.end(agent.id, mcpResolution?.unloaded ?? [], pendingOAuthServers);
-  if (hasExpectedMCPTools && mcpResolution?.resolvedToolCount === 0) {
+  const mcpSignIns = endMCPSignInLoad({
+    load,
+    agentId: agent.id,
+    unloaded: mcpResolution?.unloaded,
+    attended: signInAttended,
+    prompted: pendingOAuthServers,
+    signInOnCall: oauthDeferral.signInOnCall,
+    context: requestScopedConnections,
+    userId: req.user.id,
+    tenantId: getTenantId(),
+    flowManager,
+    transport: oauthTransport,
+    connect: connectForSignIn,
+    tools: defsFilteredTools,
+    serverNames: [...(mcpServerNames ?? []), ...mcpRawServerNames],
+    loadDefinitions,
+    approval: approvalMetadata,
+  });
+  if (
+    lacksExpectedMCPTools({
+      expected: hasExpectedMCPTools,
+      resolved: mcpResolution?.resolvedToolCount,
+      signIns: mcpSignIns,
+    })
+  ) {
     throw asMCPLoadError(req, createExpectedMCPToolsUnavailableError(agent.name));
   }
 
@@ -1207,7 +1225,9 @@ async function loadToolDefinitionsWrapper({
     hasDeferredTools,
     deferredToolsEnabled,
     agentBuilderEnabled,
+    artifactToolsEnabled,
     mcpToolAliases,
+    mcpSignIns,
     actionsEnabled,
     primedCodeFiles,
     codeContextEntries,
@@ -1346,8 +1366,9 @@ async function loadAgentTools({
     }
     return true;
   };
-  const { tools: _agentTools } = resolveAgentBuilderTools({
+  const { tools: _agentTools } = resolveMarkerTools({
     tools: agent.tools,
+    config: req.config,
     checkCapability,
     canUseTool,
     filter: isAgentToolAllowed,
@@ -1744,7 +1765,7 @@ async function loadToolsForExecution({
   agent,
   requestBody,
   agentResourceType,
-  toolNames,
+  toolNames: requestedToolNames,
   toolRegistry,
   callerCapabilityProjection,
   backgroundToolNames,
@@ -1764,6 +1785,7 @@ async function loadToolsForExecution({
   runFileCodeExecutionContext,
 }) {
   const appConfig = req.config;
+  const { toolNames, mcpSignIns } = splitMCPSignInTools(requestedToolNames, toolRegistry);
   const allLoadedTools = [];
   const runtimeRequestBody = requestBody ?? req.body;
   const mcpRequestScopedConnections = requestScopedConnections ?? getMCPRequestContext(req, res);
@@ -2160,6 +2182,7 @@ async function loadToolsForExecution({
 
   return {
     configurable,
+    mcpSignIns,
     loadedTools: allLoadedTools,
   };
 }

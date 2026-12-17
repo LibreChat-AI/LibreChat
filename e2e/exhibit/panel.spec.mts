@@ -17,6 +17,8 @@ const page = (body: string): Fixture => ({
 let server: ExhibitServer;
 
 test.beforeAll(async () => {
+  /** Builds what it serves, which takes longer than a test. */
+  test.setTimeout(120_000);
   server = await startExhibitServer({
     port: 4284,
     panel: true,
@@ -135,6 +137,18 @@ test('works with the keyboard and gives focus back', async ({ page: tab }) => {
   await expect(opener).toBeFocused();
 });
 
+test('keeps the way to close it in view beside a narrow chat', async ({ page: tab }) => {
+  await open(tab, 'older');
+  const close = tab.getByRole('button', { name: 'Close artifact' });
+  const title = tab.locator('section h2');
+  const menu = (await tab.locator('nav').boundingBox())?.width ?? 0;
+  for (const width of [640, 270, 150]) {
+    await tab.setViewportSize({ width: menu + width, height: 800 });
+    await expect(close).toBeInViewport({ ratio: 1 });
+    await expect(title).not.toHaveCSS('width', '0px');
+  }
+});
+
 test('follows a change of theme', async ({ page: tab }) => {
   await open(tab, 'page');
   await expect(artifact(tab).locator('html')).toHaveAttribute('data-theme', 'light');
@@ -164,14 +178,156 @@ test('asks before it opens a link', async ({ page: tab }) => {
 });
 
 test('does not let a script ask by itself or trap a person in questions', async ({ page: tab }) => {
+  /** The page itself notes whether it was asked. A look from here counts as activity, as a click
+   *  would, and the script, which asks ten times a second, may use it before the look is over. */
+  await tab.addInitScript(() => {
+    setTimeout(() => {
+      const { length } = document.querySelectorAll('[role="dialog"]');
+      document.documentElement.setAttribute('data-asked', String(length));
+    }, 3_000);
+  });
   await open(tab, 'eager');
-  /** The script has asked ten times a second. Nobody has touched the page until this look at it,
-   *  which counts as activity, as a click would. */
-  await tab.waitForTimeout(3_000);
-  expect(await dialog(tab).count()).toBe(0);
+  await tab.waitForTimeout(3_500);
+  await expect(tab.locator('html')).toHaveAttribute('data-asked', '0');
 
   await expect(dialog(tab)).toBeVisible();
   await dialog(tab).getByRole('button', { name: 'Cancel' }).click();
   await tab.getByRole('button', { name: 'Close artifact' }).click();
   await expect(tab.locator('section')).toHaveCount(0);
+});
+
+test('opens, compares and restores versions', async ({ page: tab }) => {
+  await open(tab, 'older');
+  const heading = artifact(tab).locator('h1');
+  await expect(heading).toHaveText('Garden shop, with a chart');
+  await expect(tab.getByText('This is version 3. The newest is version 6.')).toBeVisible();
+
+  await tab.getByRole('button', { name: 'Version 3' }).click();
+  await expect(tab.getByRole('menuitemradio', { name: /^Version 3 · Sent to Ana/ })).toHaveCount(0);
+  await tab.getByRole('menuitem', { name: 'Show older versions' }).click();
+  await expect(tab.getByRole('menuitemradio', { name: /^Version 3 · Sent to Ana/ })).toBeChecked();
+  await tab.keyboard.press('Escape');
+  await expect(tab.getByRole('menu')).toHaveCount(0);
+  await expect(tab.locator('section')).toHaveCount(1);
+
+  const restore = tab.getByRole('button', { name: 'Restore this version' });
+  await restore.click();
+  await tab.keyboard.press('Escape');
+  await expect(tab.getByRole('dialog')).toHaveCount(0);
+  await expect(restore).toBeFocused();
+  await restore.click();
+  await tab.getByRole('dialog').getByRole('button', { name: 'Restore this version' }).click();
+  await expect(tab.getByRole('button', { name: 'Version 7' })).toBeVisible();
+  await expect(heading).toHaveText('Garden shop, with a chart');
+  await expect(restore).toHaveCount(0);
+});
+
+test('shows the files as text and keeps the artifact as it was', async ({ page: tab }) => {
+  await open(tab, 'files');
+  const heading = artifact(tab).getByRole('heading');
+  await heading.evaluate((element) => (element.textContent = 'Changed by hand'));
+  await tab.getByRole('button', { name: 'Show Code' }).click();
+  await expect(tab.getByLabel('Content of index.html')).toContainText('<!doctype html>');
+  await expect(tab.locator('pre .hljs-tag').first()).toBeVisible();
+  await expect(tab.locator('section iframe')).toBeHidden();
+
+  const choose = async (path: string) => {
+    await tab.getByRole('button', { name: 'choose another' }).click();
+    await tab.getByRole('menuitemradio', { name: path }).click();
+  };
+  await choose('lib/numbers.js');
+  await expect(tab.getByLabel('Content of lib/numbers.js')).toContainText('export');
+  await choose('photo.png');
+  await expect(tab.getByText('This file is not text')).toBeVisible();
+  await choose('visits.csv');
+  await expect(tab.getByText('This file is too large')).toBeVisible();
+
+  await tab.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect(heading).toHaveText('Changed by hand');
+});
+
+test('keeps a version that someone else has overtaken, and says so', async ({ page: tab }) => {
+  await open(tab, 'contested');
+  await expect(artifact(tab).locator('h1')).toBeVisible();
+  await tab.getByRole('button', { name: 'Restore this version' }).click();
+  await tab.getByRole('dialog').getByRole('button', { name: 'Restore this version' }).click();
+  await expect(tab.getByText('This is version 3. The newest is version 7.')).toBeVisible();
+  await expect(tab.getByText(/Someone else changed this artifact/).first()).toBeVisible();
+
+  await open(tab, 'visitor');
+  await expect(artifact(tab).locator('h1')).toBeVisible();
+  await expect(tab.getByRole('button', { name: 'Restore this version' })).toHaveCount(0);
+  await open(tab, 'pruned');
+  await tab.getByRole('button', { name: 'Show the newest version' }).click();
+  await expect(artifact(tab).locator('h1')).toBeVisible();
+});
+
+test('draws a page while it is written, without its scripts', async ({ page: tab }) => {
+  await open(tab, 'writing-page');
+  await expect(tab.getByText('Waiting for something to show')).toBeVisible();
+  /** The state on display, which the next one covers once it is loaded. */
+  const shown = tab.frameLocator('section iframe.z-10');
+  const heading = shown.getByRole('heading', { name: 'Garden shop', includeHidden: true });
+  await expect(heading).toHaveCount(1);
+  expect(await heading.evaluate((element) => getComputedStyle(element).opacity)).toBe('1');
+  await expect(shown.locator('tr')).toHaveCount(8, { timeout: 15_000 });
+  await expect(shown.locator('body')).not.toContainText('a script ran');
+  await expect(tab.locator('section iframe')).toHaveCount(2);
+});
+
+test('lets nothing out of a page that is being written', async ({ page: tab }) => {
+  /** Not the `request` event: that one also tells of requests that the page's policy has stopped. */
+  const asked: string[] = [];
+  await tab.route('https://example.com/**', (route) => {
+    asked.push(route.request().url());
+    return route.abort();
+  });
+  await open(tab, 'writing-eager');
+  const shown = tab.frameLocator('section iframe.z-10');
+  await expect(shown.getByText('Only this text may be seen.')).toHaveCount(1, { timeout: 10_000 });
+  await expect(shown.locator('button')).toHaveCount(1, { timeout: 10_000 });
+  await tab.waitForTimeout(1_000);
+  await expect(shown.locator('body')).not.toContainText('ran');
+  expect(asked).toEqual([]);
+  await tab.keyboard.press('Tab');
+  await expect(tab.locator('iframe:focus')).toHaveCount(0);
+});
+
+test('keeps a page that is written and sets no colors readable in the dark', async ({
+  page: tab,
+}) => {
+  await tab.goto(`${server.url}/panel/?state=writing-eager&theme=dark`);
+  const shown = tab.frameLocator('section iframe.z-10');
+  await expect(shown.locator('button')).toHaveCount(1, { timeout: 10_000 });
+  const box = await tab.locator('section iframe.z-10').boundingBox();
+  const { x = 0, y = 0, width = 0, height = 0 } = box ?? {};
+  const corner = { x: x + width - 20, y: y + height - 20, width: 4, height: 4 };
+  const picture = (await tab.screenshot({ clip: corner })).toString('base64');
+  const color = await tab.evaluate(async (source) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${source}`;
+    await image.decode();
+    const context = document.createElement('canvas').getContext('2d');
+    context?.drawImage(image, 0, 0);
+    return Array.from(context?.getImageData(1, 1, 1, 1).data ?? []);
+  }, picture);
+  expect(color).toEqual([255, 255, 255, 255]);
+});
+
+test('draws documents and diagrams while they are written', async ({ page: tab }) => {
+  await open(tab, 'writing-document');
+  await expect(tab.getByRole('heading', { name: 'What we do not know' })).toBeInViewport({
+    timeout: 15_000,
+  });
+  await open(tab, 'writing-diagram');
+  await expect(tab.getByRole('img', { name: 'From order to door' })).toBeVisible({
+    timeout: 15_000,
+  });
+  await expect(tab.locator('section iframe')).toHaveCount(0);
+});
+
+test('keeps showing an artifact while a call changes it', async ({ page: tab }) => {
+  await open(tab, 'changing');
+  await expect(tab.getByRole('status').getByText('Updating...')).toBeVisible();
+  await expect(artifact(tab).locator('.tile')).toHaveCount(3);
 });

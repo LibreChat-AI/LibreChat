@@ -114,9 +114,10 @@ const publish = async (
 
 /** Moves the clock of every lease and schedule back, as if `ms` had passed. */
 async function elapse(ms: number): Promise<void> {
-  const [blobs, artifacts] = await Promise.all([
+  const [blobs, artifacts, unchecked] = await Promise.all([
     ArtifactBlob.find({ checkAt: { $exists: true } }).lean<LeanArtifactBlob[]>(),
     Artifact.find({ deletingAt: { $exists: true } }).lean<LeanArtifact[]>(),
+    Artifact.find({ checkAt: { $exists: true } }).lean<LeanArtifact[]>(),
   ]);
   const earlier = (date?: Date) => new Date((date?.getTime() ?? 0) - ms);
   await Promise.all([
@@ -125,6 +126,9 @@ async function elapse(ms: number): Promise<void> {
     ),
     ...artifacts.map(({ _id, deletingAt }) =>
       Artifact.updateOne({ _id }, { $set: { deletingAt: earlier(deletingAt) } }),
+    ),
+    ...unchecked.map(({ _id, checkAt }) =>
+      Artifact.updateOne({ _id }, { $set: { checkAt: earlier(checkAt) } }, { timestamps: false }),
     ),
   ]);
 }
@@ -552,6 +556,46 @@ describe('deleting an artifact', () => {
     expect(objects.size).toBe(0);
   });
 
+  const saveReport = (artifactId: string, user: mongoose.Types.ObjectId) =>
+    methods.saveArtifactReport({
+      user,
+      artifactId,
+      number: 1,
+      source: 'viewer',
+      renderId: 'one',
+      expiresAt: new Date(Date.now() + 86_400_000),
+      report: { status: 'ok', errors: [], violations: [], failedRequests: [] },
+    });
+
+  it('removes reports of its own tenant only, also when the sweep does it', async () => {
+    const Report = mongoose.models.ArtifactReport;
+    const inTenant = <T>(tenantId: string, run: () => Promise<T>) =>
+      tenantStorage.run({ tenantId }, run);
+    const { artifactId } = await inTenant('a', async () => (await create('a')).artifact);
+    await inTenant('a', () => saveReport(artifactId, author));
+    await inTenant('b', () => saveReport(artifactId, author));
+    await saveReport(artifactId, author);
+    const deleted = await inTenant('a', () => tombstone(artifactId));
+    await runAsSystem(() => methods.purgeArtifact(deleted));
+    const left = await runAsSystem(async () => Report.find().lean<{ tenantId?: string }[]>());
+    expect(left.map(({ tenantId }) => tenantId ?? 'none').sort()).toEqual(['b', 'none']);
+    await runAsSystem(async () => Report.deleteMany({}));
+  });
+
+  it('removes what people reported about it', async () => {
+    const Report = mongoose.models.ArtifactReport;
+    const { artifact } = await create('mine');
+    const other = await create('other');
+    for (const { artifactId } of [artifact, other.artifact]) {
+      const colleague = new mongoose.Types.ObjectId();
+      await Promise.all([author, colleague].map((user) => saveReport(artifactId, user)));
+    }
+    await methods.purgeArtifact(await tombstone(artifact.artifactId));
+    expect(await Report.distinct('artifactId')).toEqual([other.artifact.artifactId]);
+    expect(await Report.countDocuments()).toBe(2);
+    await Report.deleteMany({});
+  });
+
   it('refuses to purge an artifact that is not being deleted', async () => {
     const { artifact } = await create('one');
     await expect(methods.purgeArtifact(artifact)).rejects.toThrow('tombstoned');
@@ -581,6 +625,107 @@ describe('deleting an artifact', () => {
       expect(await collect()).toBe(2);
     });
     expect(objects.size).toBe(0);
+  });
+});
+
+describe('a creation that recorded no owner', () => {
+  const unchecked = () => methods.listUncheckedArtifacts(100);
+  const check = async () => Promise.all((await unchecked()).map(methods.checkArtifact));
+  const rows = () => Artifact.find().lean<LeanArtifact[]>();
+  const grant = ({ artifact }: ArtifactSnapshot) =>
+    acl.grantPermission(
+      PrincipalType.USER,
+      author,
+      ResourceType.ARTIFACT,
+      artifact._id,
+      15,
+      author,
+    );
+  const creating = () =>
+    methods.createArtifact(
+      {
+        author,
+        title: 'Report',
+        kind: 'html',
+        files: [{ path: 'index.html', content: 'one' }],
+        callKey: 'call',
+      },
+      limits,
+      reserve,
+    );
+
+  beforeEach(() => Promise.all([Artifact.createIndexes(), ArtifactVersion.createIndexes()]));
+
+  it('is deleted, but only after the time a creation can take', async () => {
+    await create('one');
+    expect(await unchecked()).toHaveLength(0);
+    expect(await methods.countArtifacts(author.toString())).toBe(1);
+    await elapse(PURGE_DELAY_MS);
+    await check();
+    expect(await methods.countArtifacts(author.toString())).toBe(0);
+    expect(await rows()).toEqual([
+      expect.objectContaining({ title: '', deletingAt: expect.any(Date) }),
+    ]);
+    expect(await unchecked()).toHaveLength(0);
+  });
+
+  it('is deleted as well when it stopped before the first version', async () => {
+    await create('one');
+    await Artifact.updateMany({}, { $set: { currentVersion: 0 } });
+    await elapse(PURGE_DELAY_MS);
+    await check();
+    expect((await rows())[0].deletingAt).toBeInstanceOf(Date);
+  });
+
+  it('is told apart from one with an owner, which is looked at once', async () => {
+    const snapshot = await create('one');
+    await grant(snapshot);
+    const { updatedAt } = snapshot.artifact;
+    await elapse(PURGE_DELAY_MS);
+    await check();
+    const [row] = await rows();
+    expect(row).not.toHaveProperty('checkAt');
+    expect(row).not.toHaveProperty('deletingAt');
+    expect(row.updatedAt).toEqual(updatedAt);
+    /** Whatever happens to the grants later is no sign of a creation that failed. */
+    await acl.deleteAclEntries({});
+    await expect(methods.checkArtifact(row)).rejects.toThrow('due for a check');
+    expect(await methods.getArtifact(row.artifactId)).not.toBeNull();
+    await elapse(PURGE_DELAY_MS);
+    expect(await unchecked()).toHaveLength(0);
+  });
+
+  it('is kept when a repeat starts after the sweep has found it', async () => {
+    unwrap(await creating());
+    await elapse(PURGE_DELAY_MS);
+    const found = await unchecked();
+    expect(found).toHaveLength(1);
+    const repeated = unwrap(await creating());
+    await Promise.all(found.map(methods.checkArtifact));
+    expect(await methods.getArtifact(repeated.artifact.artifactId)).not.toBeNull();
+    await grant(repeated);
+    await elapse(PURGE_DELAY_MS);
+    await check();
+    expect(await methods.getArtifact(repeated.artifact.artifactId)).not.toBeNull();
+  });
+
+  it('is not suspected again because of a repeat after an owner was found', async () => {
+    const created = unwrap(await creating());
+    await grant(created);
+    await elapse(PURGE_DELAY_MS);
+    await check();
+    expect(unwrap(await creating())).toMatchObject({ replayed: true, version: { number: 1 } });
+    await acl.deleteAclEntries({});
+    await elapse(PURGE_DELAY_MS);
+    expect(await unchecked()).toHaveLength(0);
+    expect(await methods.getArtifact(created.artifact.artifactId)).not.toBeNull();
+  });
+
+  it('is not handed out by a repeat that starts after its deletion', async () => {
+    unwrap(await creating());
+    await elapse(PURGE_DELAY_MS);
+    await check();
+    expect(await creating()).toEqual({ ok: false, error: { code: 'not_found' } });
   });
 });
 
@@ -688,11 +833,15 @@ describe('cost of an idle pass', () => {
       index: /"indexName":"(\w+)"/.exec(plan)?.[1],
     };
   };
-  /** The queries the two list methods send, captured so the test cannot drift from them. */
+  /** The queries the list methods send, captured so the test cannot drift from them. */
   async function passes() {
     const explained: Promise<Awaited<ReturnType<typeof cost>>>[] = [];
     const exec = mongoose.Query.prototype.exec;
-    for (const list of ['listDueArtifactBlobs', 'listDeletedArtifacts'] as const) {
+    for (const list of [
+      'listDueArtifactBlobs',
+      'listDeletedArtifacts',
+      'listUncheckedArtifacts',
+    ] as const) {
       jest.spyOn(mongoose.Query.prototype, 'exec').mockImplementationOnce(function (
         this: InstanceType<typeof mongoose.Query>,
       ) {
@@ -708,6 +857,7 @@ describe('cost of an idle pass', () => {
     const idle = [
       { documents: 0, keys: 0, index: 'checkAt_1' },
       { documents: 0, keys: 0, index: 'deletingAt_1' },
+      { documents: 0, keys: 0, index: 'checkAt_1' },
     ];
     expect(await passes()).toEqual(idle);
     await Promise.all(Array.from({ length: 10 }, () => create('one')));

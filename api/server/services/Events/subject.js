@@ -40,7 +40,7 @@ module.exports = createSubscriptionHost({
   access: resolveAgentFireAccess,
   projects: {
     getConvo: methods.getConvo,
-    getChatProject: methods.getChatProject,
+    getChatProjectGrant: methods.getChatProjectGrant,
     getProjectFiles: methods.getProjectFiles,
   },
   usable: (connection, user) => require('./sharing').usable(connection, user),

@@ -280,6 +280,8 @@ jest.mock('@librechat/api', () => ({
   partialAssistantFields: (...args) =>
     jest.requireActual('@librechat/api').partialAssistantFields(...args),
   projectsAccessFor: () => async () => true,
+  requestProjectReader: (...args) =>
+    jest.requireActual('@librechat/api').requestProjectReader(...args),
   toEphemeralRun: (...args) => jest.requireActual('@librechat/api').toEphemeralRun(...args),
   completedOutcome: (...args) => jest.requireActual('@librechat/api').completedOutcome(...args),
   getTrustedNewConversationId: (...args) =>
@@ -299,6 +301,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').persistPausedUserMessage(...args),
   saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
+  withInputModel: jest.requireActual('@librechat/api').withInputModel,
+  inputForStream: jest.requireActual('@librechat/api').inputForStream,
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
   getUserFacingGenerationError: (...args) =>
@@ -480,7 +484,10 @@ jest.mock('~/models', () => ({
   appendConvoMessageReference: (...args) => mockAppendConvoMessageReference(...args),
   getMessages: (...args) => mockGetMessages(...args),
   getConvo: (...args) => mockGetConvo(...args),
-  getChatProject: (...args) => mockGetChatProject(...args),
+  getChatProjectGrant: async (viewer, id) => {
+    const project = await mockGetChatProject(viewer.id, id);
+    return project && { project, owner: true, permissions: 15 };
+  },
   getProjectFiles: (...args) => mockGetFiles(...args),
   getAgentEventActorSnapshot: (...args) => mockGetAgentEventActorSnapshot(...args),
   commitAgentEventActorState: (...args) => mockCommitAgentEventActorState(...args),
@@ -4805,6 +4812,7 @@ describe('ResumableAgentController resume metadata', () => {
           messageId: 'user-message',
           parentMessageId: 'prior-response',
           conversationId,
+          model: 'gpt-4o',
           text: 'Hello with a removed model.',
           isCreatedByUser: true,
           error: false,
@@ -5252,7 +5260,7 @@ describe('ResumableAgentController resume metadata', () => {
             projectId: '507f1f77bcf86cd799439012',
             contextRevision: 0,
             instructions: '',
-            file_ids: [],
+            files: [],
           };
         }
 

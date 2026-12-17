@@ -34,6 +34,7 @@ import {
   resolveCheckpointerConfig,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
+import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
 import { combineResponseSegments, seedResponseAggregator } from './segments';
 import { AgentRunBalanceError, MCP_NOT_READY_MESSAGE } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
@@ -43,6 +44,7 @@ import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
 import { resolveAgentBuilderAllowAlwaysPolicy } from '../builder';
 import { assertCodeExecutionApprovalBinding } from '../execution';
 import { storedToolContinuationReference } from './continuation';
+import { readResponseProjectionState } from './projectionState';
 import { getBackgroundResponseWorkerAdmission } from './worker';
 import { getChatProjectContextKey } from '~/projects/context';
 import { buildPendingBackgroundResponse } from './background';
@@ -143,6 +145,7 @@ export interface ResponseExecutionRuntime {
     | 'onEnrolled'
     | 'afterPause'
     | 'afterSettle'
+    | 'release'
     | 'clientRequestId'
     | 'resume'
     | 'retainTerminalPersistence'
@@ -228,6 +231,8 @@ export function createResponseExecutionRuntime(
       !restored.store
     )
       throw new Error('Response resume output identity changed');
+    const projection = admission.record.review?.projectionJSON;
+    if (projection !== undefined) readResponseProjectionState(restored, JSON.parse(projection));
     prefix = restored;
     return prefix;
   }
@@ -255,6 +260,7 @@ export function createResponseExecutionRuntime(
   const completion = admission
     ? createResponseCompletion({
         storage: admission.storage,
+        getFileCipher: admission.getFileCipher,
         cleanupCheckpoint: cleanupResponseCheckpoint,
         confirmExecution: createResponseExecutionConfirmation(continuation.jobs!),
         releaseExecution: createResponseExecutionRelease(continuation.jobs!),
@@ -265,6 +271,7 @@ export function createResponseExecutionRuntime(
     | 'onEnrolled'
     | 'afterPause'
     | 'afterSettle'
+    | 'release'
     | 'clientRequestId'
     | 'resume'
     | 'retainTerminalPersistence'
@@ -282,6 +289,9 @@ export function createResponseExecutionRuntime(
           : {}),
         onEnrolled: async (execution) => {
           enrolledExecution = execution;
+          /* Opened before the 202 below: once the response has ended, the tool loader, the strict
+           * check and the key's grant would find no context for this request. */
+          getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
           const current = await admission.storage.read(
             admission.record,
             admission.record.responseId,
@@ -344,6 +354,7 @@ export function createResponseExecutionRuntime(
             store: true,
           });
         },
+        release: () => cleanupMCPRequestContextForReq(req),
         afterPause: async (execution) => {
           if (!execution.isPaused || !execution.ownsSettlement)
             throw new Error('Background response pause ownership changed');
@@ -383,6 +394,7 @@ export function createResponseExecutionRuntime(
           }
           const stopped = await createResponseRetirement({
             storage: admission.storage,
+            recoverTerminal: completion!.finish,
             jobs: continuation.jobs!,
             cleanupCheckpoint: cleanupResponseCheckpoint,
           })(admission.record, admission.record.responseId);

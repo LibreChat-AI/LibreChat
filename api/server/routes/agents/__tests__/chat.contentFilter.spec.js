@@ -48,6 +48,7 @@ jest.mock('~/server/middleware/validate/subagentThreadTurn', () => (_req, _res, 
 jest.mock('~/server/services/Endpoints/agents', () => ({
   initializeClient: jest.fn(),
 }));
+jest.mock('~/server/services/MCP', () => ({ getAccessibleMCPServers: jest.fn() }));
 jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
   createOpenIDSessionTokenProvider: jest.fn(),
 }));

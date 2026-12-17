@@ -18,6 +18,7 @@ import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { constructAzureResponsesURL, constructAzureURL } from '~/utils/azure';
 import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
+import { rememberOpenAITransport } from './transportIdentity';
 import { transformToOpenAIConfig } from './transform';
 import { createFetch } from '~/utils/generators';
 
@@ -395,6 +396,14 @@ export function getOpenAIConfig(
       }) as unknown as Fetch;
     }
   }
+
+  rememberOpenAITransport(configOptions, {
+    baseURL: configOptions.baseURL,
+    proxy: guardedAzureProxy ?? proxy,
+    shouldProtectUserBaseURL,
+    directEndpoint,
+    allowedAddresses: options.allowedAddresses,
+  });
 
   const result: t.OpenAIConfigResult = {
     llmConfig,

@@ -29,6 +29,7 @@ const {
   getOpenIdProxyDispatcher,
   getOpenIdRoleSyncOptions,
   preserveAdminOAuthState,
+  applyGoogleOfflineAuth,
   getOpenIDAuthorizationAudience,
   getOpenIdRolesForOpenIdSync,
   getOpenIdAdminRoleOutcome,
@@ -157,6 +158,11 @@ class CustomOpenIDStrategy extends OpenIDStrategy {
       params.set('nonce', nonce);
       logger.debug('[openidStrategy] Generated nonce for federated provider:', nonce);
     }
+
+    applyGoogleOfflineAuth(params, {
+      issuer: getOpenIdIssuer(this._config),
+      reuse: isEnabled(process.env.OPENID_REUSE_TOKENS),
+    });
 
     return params;
   }

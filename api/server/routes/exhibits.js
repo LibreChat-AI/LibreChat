@@ -1,15 +1,21 @@
 const express = require('express');
-const { generateCheckAccess } = require('@librechat/api');
+const {
+  limiterCache,
+  removePorts,
+  generateCheckAccess,
+  createArtifactReportLimiter,
+} = require('@librechat/api');
 const { PermissionTypes, Permissions } = require('librechat-data-provider');
 const { createFileLimiters } = require('~/server/middleware/limiters/uploadLimiters');
 const { artifactHandlers: handlers } = require('~/server/services/Exhibits');
-const { requireJwtAuth, strictConfigMiddleware } = require('~/server/middleware');
+const { requireJwtAuth, checkBan, strictConfigMiddleware } = require('~/server/middleware');
 const { getRoleByName } = require('~/models');
 
 const router = express.Router();
 
 const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters();
 const limitWrites = [fileUploadIpLimiter, fileUploadUserLimiter];
+const limitReports = createArtifactReportLimiter({ limiterCache, removePorts });
 const checkUse = generateCheckAccess({
   permissionType: PermissionTypes.ARTIFACTS,
   permissions: [Permissions.USE],
@@ -22,6 +28,7 @@ const checkCreate = generateCheckAccess({
 });
 
 router.use(requireJwtAuth);
+router.use(checkBan);
 /** A failed lookup must not bring back the base config: an override may switch this off. */
 router.use(strictConfigMiddleware);
 router.use(handlers.requireEnabled);
@@ -37,6 +44,8 @@ router.delete('/:id/archive', handlers.unarchive);
 router.get('/:id/versions', handlers.listVersions);
 router.post('/:id/versions', limitWrites, handlers.publish);
 router.get('/:id/versions/:number', handlers.getVersion);
+router.get('/:id/versions/:number/view', handlers.view);
+router.post('/:id/versions/:number/report', limitReports, handlers.report);
 router.patch('/:id/versions/:number', limitWrites, handlers.label);
 router.get('/:id/versions/:number/files/*path', handlers.getFile);
 

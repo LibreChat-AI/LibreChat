@@ -78,6 +78,7 @@ import type { CodeContextEntry } from '~/files/code/priming';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { CodeExecutionContext } from './execution';
 import type { AgentExecutionContext } from './runtime';
+import type { MCPSignIn } from '~/mcp/signin';
 import {
   injectSkillCatalog,
   resolveSkillCatalog,
@@ -142,7 +143,9 @@ import { extractAgentContent, extractSkillContent } from '../protection/adapters
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
+import { narrowGrantedTools, omittedSignInServers } from '~/agents/authority/execution';
 import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
+import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -157,8 +160,8 @@ import { hasImageEditResourceTool } from '~/tools/toolkits/mapping';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from './contextUpdates';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
-import { narrowGrantedTools } from '~/agents/authority/execution';
 import { getGoogleInputTokenLimit } from '~/endpoints/google/llm';
+import { registerArtifactTools } from '~/exhibit/tools/register';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
@@ -169,6 +172,7 @@ import { getCodeFileLocation } from '~/files/code/priming';
 import { isFatalAgentInitializationError } from './errors';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
+import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { resolveAgentCodeExecution } from '~/code/agent';
 import { hasActiveFileFieldPolicy } from '~/protection';
 import { applyBackgroundToolCalls } from './background';
@@ -176,6 +180,7 @@ import { admitCurrentFileBudget } from './files/budget';
 import { allowsFileResource } from '~/files/consumers';
 import { applyDeferredToolLoading } from './deferral';
 import { applyTurnDelivery } from './files/delivery';
+import { markProjectFile } from '~/files/rag/owner';
 import { generateArtifactsPrompt } from '~/prompts';
 import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
@@ -415,18 +420,17 @@ async function resolveRuntimeProjectFiles({
   filters?: AppConfig['filters'];
 }): Promise<TFile[]> {
   const files = await resolveChatProjectFiles({
-    project: context,
+    files: context.files,
     resources: context.resources,
-    userId: scope.userId,
     tenantId: scope.tenantId ?? undefined,
     getProjectFiles,
   });
   if (!hasActiveFilePolicy(filters) || files.length === 0) {
-    return files;
+    return files.map(markProjectFile);
   }
+  const ready = new Set(files.map((file) => file.file_id));
   const policyFiles = await resolveChatProjectPolicyFiles({
-    project: { file_ids: files.map((file) => file.file_id) },
-    userId: scope.userId,
+    files: context.files.filter((file) => ready.has(file.file_id)),
     tenantId: scope.tenantId ?? undefined,
     getProjectFiles,
   });
@@ -447,7 +451,7 @@ async function resolveRuntimeProjectFiles({
     }
   }
   assertModelBoundContent({ filters, files: policyFiles });
-  return policyFiles.map(toRuntimeFile);
+  return policyFiles.map((file) => markProjectFile(toRuntimeFile(file)));
 }
 
 /**
@@ -1054,7 +1058,11 @@ export interface InitializeAgentParams {
     deferredToolsEnabled?: boolean;
     /** Whether the loader kept the `agent_builder` marker (capability on, role allowed). */
     agentBuilderEnabled?: boolean;
+    /** The same for the `artifact_tools` marker, which also needs an artifact origin. */
+    artifactToolsEnabled?: boolean;
     mcpToolAliases?: MCPToolAlias[];
+    /** MCP servers the load went without because the user has to sign in. */
+    mcpSignIns?: MCPSignIn[];
     actionsEnabled?: boolean;
     /** Action tool names backed by OAuth — excluded from background dispatch. */
     oauthActionToolNames?: string[];
@@ -2204,7 +2212,6 @@ export async function initializeAgent(
     runtime.chatProjectContextResourcesPromise ??=
       params.req?.chatProjectContextResourcesPromise ??
       hydrateChatProjectContextResources(runtime.chatProjectContext, {
-        userId: requestFileOwnerScope.userId,
         tenantId: requestFileOwnerScope.tenantId,
         getProjectFiles: db.getProjectFiles,
       });
@@ -2471,7 +2478,9 @@ export async function initializeAgent(
     hasDeferredTools: loadedHasDeferredTools,
     deferredToolsEnabled,
     agentBuilderEnabled,
+    artifactToolsEnabled,
     mcpToolAliases,
+    mcpSignIns: loadedSignIns,
     actionsEnabled,
     oauthActionToolNames,
     tools: structuredTools,
@@ -2490,6 +2499,7 @@ export async function initializeAgent(
     toolDefinitions: [],
     hasDeferredTools: false,
     mcpToolAliases: [],
+    mcpSignIns: undefined,
     actionsEnabled: undefined,
     oauthActionToolNames: undefined,
     primedCodeFiles: undefined,
@@ -2684,6 +2694,7 @@ export async function initializeAgent(
     );
   }
 
+  const markerRequest = params.req as Request | undefined;
   if (agentBuilderEnabled === true) {
     const agentsConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
     const builderConfig = agentsConfig?.builder;
@@ -2694,13 +2705,28 @@ export async function initializeAgent(
       writes: await resolveAgentBuilderWrites({
         config: builderConfig,
         toolApproval: agentsConfig?.toolApproval,
-        req: params.req as Request | undefined,
+        req: markerRequest,
         user,
         getRoleByName: db.getRoleByName,
       }),
     });
     toolDefinitions = builderResult.toolDefinitions;
     recordCapabilityToolNames(AgentCapabilities.agent_builder, builderResult.toolNames);
+  }
+
+  let hasArtifactTools = false;
+  if (artifactToolsEnabled === true && db.getRoleByName) {
+    const artifactResult = await registerArtifactTools({
+      logger,
+      toolRegistry,
+      toolDefinitions,
+      user,
+      req: markerRequest,
+      getRoleByName: db.getRoleByName,
+    });
+    toolDefinitions = artifactResult.toolDefinitions;
+    hasArtifactTools = artifactResult.toolNames.length > 0;
+    recordCapabilityToolNames(AgentCapabilities.artifact_tools, artifactResult.toolNames);
   }
 
   if (skillAuthoringAvailable) {
@@ -2725,6 +2751,7 @@ export async function initializeAgent(
       toolRegistry,
       toolDefinitions,
       includeSkillFileInstructions: skillAuthoringAvailable,
+      includeCodeEnvInstructions: effectiveCodeEnvAvailable,
       workspaceTools: attachedWorkspaceTools,
       workspaceOperations: attachedWorkspaceOperations,
     });
@@ -2927,7 +2954,8 @@ export async function initializeAgent(
       .join('\n\n');
   }
 
-  if (agent.artifacts) {
+  /** An agent with both gets one way to make artifacts: the tools, whenever it has them. */
+  if (agent.artifacts && !hasArtifactTools) {
     const artifactsPromptResult = generateArtifactsPrompt({
       endpoint: agent.provider,
       artifacts: agent.artifacts,
@@ -3081,6 +3109,54 @@ export async function initializeAgent(
     toolRegistry = deferral.toolRegistry;
     hasDeferredTools = deferral.hasDeferredTools;
   }
+
+  /**
+   * One tool for each MCP server this agent goes without until its user signs in. Last, so
+   * that no pass above labels, defers or backgrounds it, and an agent without any keeps the
+   * exact definitions it had.
+   */
+  ({ toolDefinitions, toolRegistry } = registerMCPSignInTools({
+    signIns: [
+      ...(loadedSignIns ?? []),
+      /** Read from the agent's own selection: `agent.tools` no longer names a skipped server. */
+      ...unattendedMCPSignIns(
+        omittedSignInServers(params.req, agent.id, [
+          ...(inputAgent.tools ?? []),
+          ...extraAllowedToolNames,
+        ]),
+      ),
+    ],
+    toolDefinitions,
+    toolRegistry,
+    selected: requestedToolNames,
+    toolOptions: agent.tool_options,
+    canAddTools: agent.sdk_runtime == null,
+    limit: (definitions) =>
+      limitToolSurfaceForModel(
+        {
+          provider: agent.provider,
+          model: agent.model_parameters?.model ?? agent.model ?? undefined,
+        },
+        { toolDefinitions: definitions, toolRegistry: undefined },
+      ).toolDefinitions,
+    defer: (added) => {
+      if (!deferralEnabled) {
+        return added;
+      }
+      const deferral = applyDeferredToolLoading({
+        toolDefinitions: added.toolDefinitions,
+        toolRegistry: added.toolRegistry,
+        toolOptions: agent.tool_options,
+        capabilityToolNames,
+        provider: agent.provider,
+      });
+      return {
+        ...added,
+        toolDefinitions: deferral.toolDefinitions,
+        toolRegistry: deferral.toolRegistry ?? added.toolRegistry,
+      };
+    },
+  }));
 
   const hasFinalAgentTools =
     (structuredTools?.length ?? 0) > 0 || (toolDefinitions?.length ?? 0) > 0;

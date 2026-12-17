@@ -188,6 +188,32 @@ describe('ChatPanel message actions', () => {
     expect(await screen.findByRole('menuitem', { name: 'com_ui_feedback_positive' })).toBeVisible();
   });
 
+  it.each([
+    ['text alone', { content: undefined, text: 'West led. \\ui{a} Write `\\ui{a}`.' }],
+    [
+      'content parts',
+      {
+        text: '',
+        content: [{ type: ContentTypes.TEXT as const, text: 'West led. \\ui{a} Write `\\ui{a}`.' }],
+      },
+    ],
+  ])('copies a reply of %s without the marker of a resource it draws', async (_name, saved) => {
+    stored = [
+      { ...prompt, text: 'Draw \\ui{a}' },
+      { ...reply, ...saved },
+    ];
+    routes();
+    mount({ slots: { renderResource: () => <i>chart</i> } });
+    fireEvent.click(await screen.findByRole('button', { name: gallery.title }));
+    await waitFor(() => expect(document.getElementById(reply.messageId)).not.toBeNull());
+    const copyOf = (row: HTMLElement) =>
+      fireEvent.click(within(row).getByRole('button', { name: 'com_ui_copy_to_clipboard' }));
+    copyOf(replyById());
+    expect(copy).toHaveBeenLastCalledWith('West led. Write `\\ui{a}`.', { format: 'text/plain' });
+    copyOf(promptById());
+    expect(copy).toHaveBeenLastCalledWith('Draw \\ui{a}', { format: 'text/plain' });
+  });
+
   it('copies a prompt and a reply as their text', async () => {
     routes();
     mount();

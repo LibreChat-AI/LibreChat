@@ -253,6 +253,42 @@ the app's secret, as GitHub would. The events config may only name environment v
 the server's environment. The fake model calls the `watch` and `unwatch` tools for
 `E2E_WATCH:<owner/repo#number>` and `E2E_UNWATCH:<owner/repo#number>`.
 
+## Golden agent runs
+
+`e2e/golden` records what an agent run does today at each way of starting one, so that a change to
+one of them cannot alter another unseen. It needs no browser and no client build:
+
+```bash
+npm run build:data-provider && npm run build:data-schemas && npm run build:api
+npm run e2e:golden
+```
+
+Each test file starts the real server (`e2e/setup/start-server.js`) with a memory MongoDB, and
+talks to it over HTTP. The model provider and the MCP servers are small servers in the test
+process: a case writes the provider's answers with `run.script`, and nothing of ours is mocked.
+`redis.test.mts` needs Redis at `redis://127.0.0.1:6379/15`, or where `GOLDEN_REDIS_URI` says. It
+holds the chat cases to the recordings made in memory.
+For every case the harness compares, with `recordings/<entry>/<case>.json`:
+
+- what the caller got: the status and the body, or every event in order;
+- what the provider was asked, and which headers each MCP tool call carried;
+- the stored conversations, messages, usage records and API runs.
+
+It also checks in every case, even while recording, that each provider attempt that reported usage
+has exactly one usage record. Ids, times and durations are replaced in `normalize.mts`, and only
+there.
+
+When a change is meant to alter a run, refresh the recordings and review their diff as part of the
+change:
+
+```bash
+npm run e2e:golden:update
+```
+
+`known.test.mts` lists where the entry points differ today: those marked D are to go, those marked K
+are meant. A fix fails there; delete its line and refresh the recordings. To look at a failed run, `GOLDEN_KEEP=true` keeps the
+server's home with its log.
+
 ## Count budgets for a long thread
 
 `e2e/specs/mock/scenarios/thread-budgets.spec.ts` opens a generated 250-row agent conversation and

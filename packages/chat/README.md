@@ -12,6 +12,7 @@ The implementation reference below is for LibreChat maintainers and is not a pub
 | `@librechat/chat/react`          | Hooks, contexts and the host providers an app fills in.              |
 | `@librechat/chat/host`           | Scoped theme and portal primitives for an external React host.       |
 | `@librechat/chat/components`     | The message, part, composer and side-chat components.                |
+| `@librechat/chat/clickhouse`     | An optional card for the tools of a ClickHouse server.               |
 | `@librechat/chat/locales/*`      | The strings the components show, one JSON file per language.         |
 | `@librechat/chat/style.css`      | The package's own hand-written rules, for an app that runs Tailwind. |
 | `@librechat/chat/standalone.css` | Everything, compiled, for an app that does not.                      |
@@ -214,7 +215,8 @@ can do:
 | `onBoundaryError`    | The host hears when a reply's tree threw                    | The fallback is drawn silently      |
 
 `markdownExtensions` returns remark plugins, run after the package's own, and elements by node
-name. LibreChat adds its artifacts, citations and embedded MCP resources this way:
+name. LibreChat adds its artifacts, citations and embedded MCP resources this way. Without a `citation`
+element, the markers a model writes for its sources are taken out of the text, and stay in code:
 
 ```tsx
 const extensions = {
@@ -295,11 +297,26 @@ const slots = { renderers: extendPartRenderers({ toolInfo: { run_select_query: Q
 <ChatPanel baseUrl={url} headers={headers} sessionKey={account} slots={slots} />;
 ```
 
+The name is the tool's full name in the message. For a tool of an MCP server that includes the
+server, as in `run_select_query_mcp_warehouse`.
+
+To give one body to many tools, such as all of one server's, add `matchToolInfo`. It is asked for
+each tool that `toolInfo` does not name, and returns a body or nothing:
+
+```tsx
+const renderers = extendPartRenderers({
+  matchToolInfo: ({ domain }) => (domain === 'warehouse' ? WarehouseBody : undefined),
+});
+```
+
+`domain` is the name of the server or of the action's host, and `functionName` the tool's name
+without it. Both reach the body as props too.
+
 Each body mounts as a component of its own, so it may hold state such as the open tab; keep each
 entry the same component, or that state resets. A name is looked up as the table's own entry, so
 message data cannot reach an inherited member. A
-tool with an entry in `tools` draws that card and ignores its `toolInfo`. With no `toolInfo`, every
-card draws as before.
+tool with an entry in `tools` draws that card and ignores its `toolInfo` and `matchToolInfo`. With
+neither, every card draws as before.
 
 An error part draws the package's `ErrorMessage`; see [Errors](#errors). A web search draws the
 package's card, with the message's streaming results from `SearchContext` and the image, shopping
@@ -307,6 +324,74 @@ and place strips under it. A subagent call draws the package's card: it finds th
 through the messages host's `useAgentsMap`, and the share, strings and run's files through the
 parts host's `useShare` and `useToolCallChrome`. A paused question and the approval controls are
 the package's too; see [Paused runs](#paused-runs).
+
+### ClickHouse tools
+
+`@librechat/chat/clickhouse` is a body for the tools of a ClickHouse MCP server. It shows the query,
+its rows in a table that can be paged and narrowed to some columns, services, tables and costs in
+views of their own, and what the query read. It is drawn with
+[Click UI](https://github.com/ClickHouse/click-ui), an optional peer that only a host of this card
+installs:
+
+```sh
+npm install @clickhouse/click-ui dayjs
+```
+
+```tsx
+import { ChatPanel } from '@librechat/chat/host';
+import { clickHouseToolInfo } from '@librechat/chat/clickhouse';
+import { extendPartRenderers } from '@librechat/chat/components';
+
+const slots = { renderers: extendPartRenderers({ matchToolInfo: clickHouseToolInfo() }) };
+
+<ChatPanel baseUrl={url} headers={headers} sessionKey={account} slots={slots} />;
+```
+
+Sort the styles of Click UI after the chat's, before either loads:
+
+```css
+@layer librechat, clickui;
+```
+
+The card and Click UI load together when the first such card is opened, about 420 kB gzipped with
+styles; the entry itself is a few kilobytes. The host's bundler has to take the stylesheets that
+Click UI's modules import. The card follows the mode of the chat, in Click UI's
+colors, and takes the chat's own in high contrast. It leaves the page's colors, and a Click UI theme
+the page has set, as they are. If it cannot load, or cannot draw a result, the
+parameters and output are shown as for any other tool.
+
+`clickHouseToolInfo` matches each server whose name contains `clickhouse`, in any case; its tools
+are told apart by `functionName`. It takes two components of the host's:
+
+| Option         | Receives                 | Without it                                  |
+| -------------- | ------------------------ | ------------------------------------------- |
+| `chart`        | `rows`, `config`, `mode` | No Chart tab                                |
+| `queryActions` | `query`, `params`        | No actions beside a query, such as "Run it" |
+
+With `chart`, a query that returned several rows with a number in them opens on a Chart tab. The card
+picks the columns and a type, and the reader can change them; drawing is up to the host. Numbers may
+arrive as text, as ClickHouse writes large ones that way. `queryActions` is drawn with the query,
+and with the output where that is shown as plain text.
+
+For other servers, or with something of the host's around the card, use `ClickHouseToolCard` in a
+body of your own. It loads and falls back by itself:
+
+```tsx
+import { ClickHouseToolCard, isClickHouseServer } from '@librechat/chat/clickhouse';
+import type { ToolInfoMatcher, ToolInfoProps } from '@librechat/chat/components';
+
+function QueryBody(props: ToolInfoProps) {
+  return (
+    <>
+      <ClickHouseToolCard {...props} chart={Chart} />
+      <SaveQuery args={props.args} />
+    </>
+  );
+}
+
+const matchToolInfo: ToolInfoMatcher = ({ domain }) =>
+  isClickHouseServer(domain) || domain === 'warehouse' ? QueryBody : undefined;
+```
 
 ### Paused runs
 
@@ -567,7 +652,7 @@ npm run build:data-provider
 npm run build:client-package
 cd packages/chat
 npm pack
-npm publish ./librechat-chat-0.1.0-next.7.tgz --access public --tag next
+npm publish ./librechat-chat-0.1.0-next.18.tgz --access public --tag next
 ```
 
 After the first publish, add a GitHub Actions trusted publisher in the npm package settings:
@@ -580,7 +665,8 @@ Use `next`, not `latest`, until the stable release.
 
 Install `@librechat/chat@next` and import `@librechat/chat/standalone.css` once. The tarball
 includes the UI primitives, protocol code, styles, and fonts. It needs no Tailwind or other
-LibreChat packages. React and React DOM are the only peers.
+LibreChat packages. React and React DOM are the only peers, unless the host adds the card for
+[ClickHouse tools](#clickhouse-tools).
 
 ```tsx
 import { createChatBackend } from '@librechat/chat';
@@ -606,15 +692,16 @@ prerelease line. Keep the version exact, because a range such as `^X.Y.Z-dev.N` 
 
 ### Supported public API
 
-| Entry                            | Supported exports                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                                                                                                                                                                                                                                                                                                                                                                            |
-| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition`                                                                                                                                                                                                                                                                                                                                                                                          |
-| `@librechat/chat/host`           | `ChatPanel`, `ChatPanelProps`, and its parts: `ChatPanelRoot`, `ChatPanelHistory`, `ChatPanelMain`, `ChatPanelHeader`, `ChatPanelNew`, `ChatPanelPicker`, `ChatPanelLink`, `ChatPanelThread`, `ChatPanelLanding`, `ChatPanelMessages`, `ChatPanelAction`, `ChatPanelFork`, `ChatPanelComposer`, with `ChatPanelRootProps`, `ChatPanelPickerProps`, `ChatPanelLinkProps`, `ChatPanelMessagesProps`, `ChatPanelActionProps`, `ChatPanelComposerProps` |
-| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelDescribe`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnTrigger`, `ChatAction`, `ChatDisclosure`                                                                                                                                         |
-| `@librechat/chat/host`           | `ResourceSlotProps`, `UIResource`                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Entry                            | Supported exports                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `@librechat/chat`                | `createChatBackend`, `ChatBackend`, `ChatBackendOptions`                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `@librechat/chat/host`           | `ChatRoot`, `ChatRootProps`, `ChatMode`, `ThemeDefinition`                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `@librechat/chat/host`           | `ChatPanel`, `ChatPanelProps`, and its parts: `ChatPanelRoot`, `ChatPanelHistory`, `ChatPanelMain`, `ChatPanelHeader`, `ChatPanelNew`, `ChatPanelPicker`, `ChatPanelLink`, `ChatPanelThread`, `ChatPanelLanding`, `ChatPanelMessages`, `ChatPanelAction`, `ChatPanelFork`, `ChatPanelComposer`, with `ChatPanelRootProps`, `ChatPanelPickerProps`, `ChatPanelLinkProps`, `ChatPanelMessagesProps`, `ChatPanelActionProps`, `ChatPanelComposerProps`, `ChatMentionSource`, `ChatMentionOption`, `ChatMentionPick` |
+| `@librechat/chat/host`           | `createChatController`, `ChatController`, `ChatControllerOptions`, `ChatOpenResult`, `ChatSubmitOptions`, `ChatSubmitResult`, `ChatSnapshot`, `ChatTarget`, `ChatTargetOption`, `ChatPanelDescribe`, `ChatPanelEvent`, `ChatTurnStart`, `ChatTurnEnding`, `ChatTurnReason`, `ChatTurnTrigger`, `ChatFailureCause`, `ChatAction`, `ChatDisclosure`                                                                                                                                                                |
+| `@librechat/chat/host`           | `ResourceSlotProps`, `UIResource`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `@librechat/chat/markdown`       | `Markdown`, `MarkdownProps`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `@librechat/chat/clickhouse`     | `ClickHouseToolCard`, `clickHouseToolInfo`, `isClickHouseServer`, `ClickHouseToolCardProps`, `ClickHouseToolInfoOptions`, `ClickHouseChartProps`, `ClickHouseQueryActionsProps`, `ChartConfig`, `ChartType`                                                                                                                                                                                                                                                                                                      |
+| `@librechat/chat/standalone.css` | Scoped styles and font declarations                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
 For a chat, use `ChatPanel` or its parts. `ChatPanelRoot` holds a `ChatRoot` of its own, so use
 `ChatRoot` only without a panel, such as around a `Markdown`. `ChatHistory`, `ChatTranscript` and
@@ -628,16 +715,27 @@ after installing the candidate over the previous published `next`, when one exis
 
 ### Compatibility
 
-| Chat           | LibreChat server                                                 | React / React DOM          | TypeScript                                         |
-| -------------- | ---------------------------------------------------------------- | -------------------------- | -------------------------------------------------- |
-| `0.1.0-next.7` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
-| `0.1.0-next.6` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
-| `0.1.0-next.5` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
-| `0.1.0-next.4` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
-| `0.1.0-next.3` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
-| `0.1.0-next.2` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
-| `0.1.0-next.1` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
-| `0.1.0-next.0` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| Chat            | LibreChat server                                                 | React / React DOM          | TypeScript                                         |
+| --------------- | ---------------------------------------------------------------- | -------------------------- | -------------------------------------------------- |
+| `0.1.0-next.18` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.17` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.16` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.15` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.14` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.13` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.12` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.11` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.10` | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.9`  | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.8`  | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.7`  | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.6`  | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.5`  | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.4`  | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.3`  | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.2`  | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.1`  | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
+| `0.1.0-next.0`  | Servers implementing generation protocol v2 and the routes below | 18.3.x, verified on 18.3.1 | 6.0.x with `bundler` resolution, verified on 6.0.3 |
 
 Server compatibility is based on capabilities, not the server's version label. No other server
 release or protocol version has been certified. The fixture uses a mock server, not a live release.
@@ -766,7 +864,7 @@ elements between them, render the parts yourself. This is `ChatPanel`, written o
 
 | Part                | What it owns                                                                                                                        | Its props                                                                                                               |
 | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `ChatPanelRoot`     | The connection, the open chat, theme and translations. One around every other part                                                  | `ChatPanel`'s, without `enterToSend`, `messageActions`, `showScrollButton`                                              |
+| `ChatPanelRoot`     | The connection, the open chat, theme and translations. One around every other part                                                  | `ChatPanel`'s, without `enterToSend`, `mentions`, `placeholder`, `messageActions`, `showScrollButton`                   |
 | `ChatPanelHistory`  | The reader's chats, loading, failure and retry                                                                                      | `children`: rows after the last chat                                                                                    |
 | `ChatPanelMain`     | The box that takes the height the history leaves, as the page's `main`                                                              | `children`                                                                                                              |
 | `ChatPanelHeader`   | The band above the messages                                                                                                         | `children`                                                                                                              |
@@ -778,7 +876,7 @@ elements between them, render the parts yourself. This is `ChatPanel`, written o
 | `ChatPanelMessages` | The messages, their toolbars and the scrolling                                                                                      | `actions` and `scrollButton`, as `messageActions` and `showScrollButton`; `children`: the next two parts                |
 | `ChatPanelAction`   | A button of your own in each message's toolbar, after LibreChat's. Not in `ChatPanel`                                               | `label`, `icon`, `when`, `onSelect`                                                                                     |
 | `ChatPanelFork`     | Branching the chat into a new one, in the menu of each message's toolbar. Not in `ChatPanel`                                        | None                                                                                                                    |
-| `ChatPanelComposer` | The text field, send and stop                                                                                                       | `enterToSend`                                                                                                           |
+| `ChatPanelComposer` | The text field, send and stop                                                                                                       | `enterToSend`, `mentions`, `placeholder`                                                                                |
 
 - A part works anywhere below the root, inside your own elements too. `ChatPanelLanding`,
   `ChatPanelMessages` and `ChatPanelComposer` go in `ChatPanelThread`, and `ChatPanelAction` and
@@ -826,6 +924,64 @@ toolbars:
   </ChatPanelMain>
 </ChatPanelRoot>
 ```
+
+### A hint in the message field
+
+`placeholder`, on `ChatPanel` and `ChatPanelComposer`, is shown while the message field is empty.
+Without it the field is blank.
+
+```tsx
+<ChatPanel {...connection} placeholder="Ask anything, use @ for context" />
+```
+
+It is plain text, and you translate it yourself. A text longer than the field is wide wraps, and the
+field returns to one line once the reader types, so keep it short for a narrow panel. Screen readers
+still name the field as the message input, in the panel's language.
+
+### Offering your own records with `@`
+
+`mentions`, on `ChatPanel` and `ChatPanelComposer`, lists what your sources find when the reader
+types `@` anywhere in a message. Without it, `@` is ordinary text.
+
+```tsx
+import { ChatPanel } from '@librechat/chat/host';
+import type { ChatMentionSource } from '@librechat/chat/host';
+
+type Report = { id: string; label: string; owner: string };
+
+const reports: ChatMentionSource<Report> = {
+  id: 'reports',
+  label: 'Reports',
+  search: (query, signal) =>
+    fetch(`/reports?name=${encodeURIComponent(query)}`, { signal }).then((found) => found.json()),
+  pick: ({ id }) => ({ insert: `@report(${id})` }),
+};
+const mentions = [reports];
+
+<ChatPanel {...connection} mentions={mentions} />;
+```
+
+- `search` gets what was typed after the `@`, which is empty at first, and returns options with an
+  `id`, a `label` and perhaps a `description`, best first. Return an array for what the page already
+  has. It is asked on every keystroke then. After a promise, the next search waits until typing
+  rests for 150 ms, and `signal` aborts a search that is no longer wanted.
+- `pick` returns `{ insert }` to write text in place of what was typed, or `{ open }` to list another
+  source, such as the tables of a database. Returning nothing means the source acted itself; what was
+  typed is taken out.
+- `label` is the heading over a source's options, `icon(option)` draws one for an option on screen,
+  and `limit` is how many options to take from an answer, 8 unless set.
+- Each source is shown as it answers. One that fails is named under the others and reported to the
+  console.
+- Keep each source the same object from render to render, in a constant or `useMemo`. An open list
+  searches again when one changes, which is how records that arrive later get in.
+- No list opens inside an email address, or for pasted text. Names may have spaces: the list closes
+  at a space once nothing fits. Escape closes it and leaves the text.
+- Enter picks from the options that are shown. With none yet while a search runs, it waits: the
+  message is sent as typed once nothing is found or a second has passed. Options that arrive first
+  are shown, and the reader chooses. Typing, Escape or moving the caret takes the Enter back.
+
+The message is sent and stored as the text you insert. To draw that text as something else in the
+transcript, use `markdownExtensions`.
 
 ### The panel's chat, from outside
 
@@ -877,6 +1033,7 @@ function Workspace() {
   `{ opened: false, conversationId, code }` with the code `not_found`, `unavailable` (it could not be
   read; try again), `superseded` (another chat was opened first) or `closed` (the account changed).
   It waits for a panel to load the chat, and never rejects.
+- A failure the reader can do something about has a `cause`, below.
 - `getSnapshot()` has `conversationId`, `title`, `target`, `targetStatus`, `status` and `error`. A
   new chat's `conversationId` is `null` until its first turn runs, and the transcript stays mounted
   when it gets one. A chat that no longer exists ends as `status: 'failed'`, `error: 'not_found'`.
@@ -923,6 +1080,28 @@ The promise settles as soon as the server runs the turn, not when the reply ends
 | `load_failed`          | The chat could not be opened                                                                                                                      |
 | `superseded`, `closed` | Another chat was opened, or the account changed, before it went out                                                                               |
 
+**Signed out, or at a limit.** Two failures are the reader's to solve, so they have a `cause`, a
+`ChatFailureCause`:
+
+| `cause`   | When                                                                                                               |
+| --------- | ------------------------------------------------------------------------------------------------------------------ |
+| `sign_in` | The server answered 401                                                                                            |
+| `limit`   | It answered 429, or named LibreChat's own `message_limit`, `concurrent` or `token_balance`. Not a provider's limit |
+
+The snapshot has it while the last load or turn failed for that reason, whoever started it, and loses
+it with the next try. The results of `open` and `send` and the `turn` events `refused` and `failed` have
+it too. Any other failure has none. The panel tells the reader which of the two it is, and keeps its Retry.
+
+```tsx
+useEffect(
+  () =>
+    chat.subscribe(() => {
+      if (chat.getSnapshot().cause === 'sign_in') openSignIn();
+    }),
+  [chat],
+);
+```
+
 **Unsent text.** A controller keeps the open chat's unsent text while no panel is mounted. Give it a
 storage and each chat keeps its own, also after a reload:
 `createChatController({ drafts: sessionStorage })`. The keys are
@@ -947,26 +1126,45 @@ onEvent={(event) => {
 }}
 ```
 
-| `phase`                              | When                             | What it carries                                                   |
-| ------------------------------------ | -------------------------------- | ----------------------------------------------------------------- |
-| `accepted`, `refused`, `unconfirmed` | Once for each turn that went out | `trigger`, `origin`, `draft`, `target`, and `code` when refused   |
-| `finished`, `failed`, `stopped`      | At most once for each reply      | `responseId`, `durationMs`, `tools`, `resumed`, `left` and `code` |
+| `phase`                              | When                             | What it carries                                                                                     |
+| ------------------------------------ | -------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `accepted`, `refused`, `unconfirmed` | Once for each turn that went out | `trigger`, `origin`, `draft`, `replacesId`, `target`, and `code` and `cause` when refused           |
+| `finished`, `failed`, `stopped`      | At most once for each reply      | `reason`, `responseId`, `firstTextMs`, `durationMs`, `tools`, `resumed`, `left`, `code` and `cause` |
 
 - `trigger` is `send`, `edit` (a prompt edited and sent again), `regenerate` or `continue`. For a
   `send`, `draft` tells text the reader `typed` from text the host `set`, and from host text the
-  reader `edited`.
+  reader `edited`. For a `regenerate`, `replacesId` is the reply it writes again.
+- `reason` says why a reply ended early. A `stopped` always has one:
+
+  | `reason`          | Why                                                                                   |
+  | ----------------- | ------------------------------------------------------------------------------------- |
+  | `user`            | The reader pressed Stop in this panel                                                 |
+  | `tool_call_limit` | It used up the steps a reply may take                                                 |
+  | `replaced`        | A newer turn took its place                                                           |
+  | `unknown`         | The server did not say, as for a stop in another tab                                  |
+  | `output_limit`    | The model reached the limit of what it may write. The `phase` is `finished` for these |
+
+  LibreChat saves a reply that reached the output limit as a whole one, so look for `output_limit` on
+  `finished`. Later versions may name more reasons.
+
+- `firstTextMs` is how long the reader waited for the first text of the answer, in milliseconds from
+  sending. Reasoning and tool calls are not text: when they come first, the time they take is
+  part of it. What the model writes before a tool call is. It is absent when no text came, when the reader left
+  the chat before any did, and for a reply found running. `durationMs` runs from sending to the end.
 - Both kinds carry the same `turnId`, which also names the turn in another tab and after a reload. In
   a new chat `conversation` `created` comes first, with that `turnId` too. The result of `chat.send`
   comes after the turn's event.
 - A reply that outlives its place on screen still ends. When the reader opens another chat, or the
   connection drops, the panel asks the server how the reply is doing, less and less often, and tells
-  the ending with `left: true`. It needs a mounted panel with an `onEvent` for that. `resumed: true` marks a reply the
-  panel found running.
+  the ending with `left: true`. It needs a mounted panel with an `onEvent` for that. The event carries
+  the same as in an open chat: the panel reads the saved reply once (`loadMessage`), and the server says how
+  long the turn took. Where it cannot read the reply, `tools`, `code` and the two limits are missing;
+  an older server does not say the time. `resumed: true` marks a reply the panel found running.
 - A new chat whose first turn was refused has no id, in the event and in the snapshot, because the
   server has no such chat. Where the server did save the failed turn, `conversation` `created` follows
   with the id. To write something of your own to a chat, such as a tag, wait for `finished`: at
   `created` the server may not have stored the chat yet.
-- A reply can end without an event: the page was closed, or the server no longer knows how it ended.
+- A reply can end without an event: the page was closed, or the server kept nothing of it.
 - `code` is one of LibreChat's own error codes, or `target_unavailable`, or `stopped` for a turn the
   reader stopped before it ran, or `replaced` for a reply a newer turn took the place of. Other errors have none, because their text can repeat what was asked.
 
@@ -974,10 +1172,10 @@ onEvent={(event) => {
 `disclosure` what they opened or closed in a reply. Both carry `messageId` and `conversationId`, and no
 text:
 
-| `type`       | What it tells                                                                                                                                         |
-| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `action`     | `copy`; `edit`, saved in place; `feedback`, with the stored `rating`, `null` once cleared; `siblings`, with the message the reader switched away from |
-| `disclosure` | `kind`: `reasoning`, one `tool`, or a `group` of steps; `open`; and the `tool`'s name, also for a group with a single call                            |
+| `type`       | What it tells                                                                                                                                                                                                |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `action`     | `copy`; `edit`, saved in place; `feedback`, with the stored `rating`, `null` once cleared, and `hasText` when the reader wrote something with it; `siblings`, with the message the reader switched away from |
+| `disclosure` | `kind`: `reasoning`, one `tool`, or a `group` of steps; `open`; and the `tool`'s name, also for a group with a single call                                                                                   |
 
 Edit and rerun, Regenerate and Continue send a turn, so they are `turn` events, and a fork is a
 `conversation` event. Your own `ChatPanelAction` calls its `onSelect` alone.
@@ -1003,6 +1201,7 @@ const extendBackend = (stock: ChatBackend) => ({
 | `getConversation`, `getAgent`                                                                     | Yes. `undefined` switches them off: the last reply then names the target                                     |
 | `getStartupConfig`, `updateMessage`, `updateFeedback`, `forkConversation`, downloads and previews | Yes, with the same result shape; optional ones may be `undefined`                                            |
 | `loadMessages`                                                                                    | With care: return the whole message tree, or branches and reruns break                                       |
+| `loadMessage`                                                                                     | Yes. `undefined` switches it off: the ending of a reply that was left then says less                         |
 | `sendMessages`, `reconnectToStream`, `getStatus`, `resume`, `abort`                               | No: the panel's recovery depends on how the stock calls behave. To add fields to a send, use `extendPayload` |
 
 ### Message actions

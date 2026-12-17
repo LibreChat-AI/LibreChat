@@ -206,6 +206,8 @@ export type ParsedServerConfig = MCPOptions & {
   source?: MCPServerSource;
   /** True if access is only via agent (not directly shared with user) */
   consumeOnly?: boolean;
+  /** Ids of the agents that give this user the server, set with `consumeOnly` on a single lookup. */
+  conveyedBy?: string[];
   /** True when inspection failed at startup; the server is known but not fully initialized */
   inspectionFailed?: boolean;
   /**
@@ -242,6 +244,15 @@ export type MCPRequestHeaderResolver = ((
   settle?: () => Promise<void>;
 };
 
+/** The cycle count one connection reports to. */
+export interface CycleCounter {
+  /** Counts a cycle; true when it reaches the limit and starts the cooldown. */
+  record: () => boolean;
+  /** Gives one cycle back, for an attempt that says nothing about a loop. */
+  release: () => void;
+  isBlocked: () => boolean;
+}
+
 export interface BasicConnectionOptions {
   resolveRequestHeaders?: MCPRequestHeaderResolver;
   serverName: string;
@@ -266,6 +277,8 @@ export interface BasicConnectionOptions {
   capabilityProfile?: import('../capabilities').MCPClientCapabilityProfile;
   /** Validated deployment limits captured for App-profile transport parsing. */
   operationLimits?: TMCPAppOperationLimits;
+  /** Counts this user's connection cycles apart from everyone else's. */
+  cycles?: CycleCounter;
 }
 
 /** User context for placeholder resolution in MCP connections (non-OAuth and OAuth alike) */

@@ -68,6 +68,7 @@ import PendingSkillCall from './parts/PendingSkillCall';
 import { SearchContext } from '../react/parts/search';
 import { ParallelContentRenderer } from './Parallel';
 import { AttachmentGroup } from './parts/Attachment';
+import { ArtifactLinks } from './parts/ArtifactLink';
 import { MediaContext } from '../react/parts/media';
 import { MessageContext } from '../react/message';
 import ToolCallGroup from './parts/ToolCallGroup';
@@ -1015,7 +1016,17 @@ const ContentPartsBody = memo(function ContentPartsBody({
           renderAppViews={slots.renderAppViews}
         />,
       );
-      nodes.push(...renderFiles(group.parts.map(({ part }) => part)));
+      const calls = group.parts.map(({ part }) => part);
+      nodes.push(...renderFiles(calls));
+      if (!hideAttachments) {
+        nodes.push(
+          <ArtifactLinks
+            key={`artifacts-${groupId}`}
+            parts={calls}
+            isSubmitting={effectiveIsSubmitting}
+          />,
+        );
+      }
       return nodes;
     });
   };
@@ -1227,6 +1238,11 @@ const ContentPartsBody = memo(function ContentPartsBody({
                 effectiveIsSubmitting &&
                 absoluteIndexAt(segment.labelIndex) === lastContentIdx
           }
+        />,
+        <ArtifactLinks
+          key={`artifacts-${cardKey}`}
+          parts={segment.content}
+          isSubmitting={effectiveIsSubmitting}
         />,
         ...renderFiles(segment.content),
       ];

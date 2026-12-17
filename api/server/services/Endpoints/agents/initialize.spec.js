@@ -1414,7 +1414,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     const req = makeReq();
     delete req.resolvedConversation;
     const getConvoSpy = jest.spyOn(db, 'getConvo').mockReturnValue(conversation.promise);
-    const getChatProjectSpy = jest.spyOn(db, 'getChatProject').mockReturnValue(project.promise);
+    const getGrantSpy = jest.spyOn(db, 'getChatProjectGrant').mockReturnValue(project.promise);
     getEndpointModelsConfig.mockReturnValueOnce(models.promise);
     mockValidateAgentModel.mockImplementationOnce(async ({ agent, getEndpointModels }) => {
       await getEndpointModels(agent.provider);
@@ -1437,20 +1437,28 @@ describe('initializeClient — processAgent ACL gate', () => {
         tenantId: null,
       });
       await new Promise((resolve) => setImmediate(resolve));
-      expect(getChatProjectSpy).toHaveBeenCalledWith(req.user.id, 'project-1');
+      expect(getGrantSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ id: req.user.id }),
+        'project-1',
+      );
 
       models.resolve({});
       project.resolve({
-        _id: 'project-1',
-        instructions: '',
-        contextRevision: 0,
-        file_ids: [],
-        tenantId: null,
+        project: {
+          _id: 'project-1',
+          user: req.user.id,
+          instructions: '',
+          contextRevision: 0,
+          file_ids: [],
+          tenantId: null,
+        },
+        owner: true,
+        permissions: 15,
       });
       await initialization;
     } finally {
       getConvoSpy.mockRestore();
-      getChatProjectSpy.mockRestore();
+      getGrantSpy.mockRestore();
     }
   });
 

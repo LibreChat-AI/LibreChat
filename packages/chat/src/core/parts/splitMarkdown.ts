@@ -5,6 +5,7 @@ import { mathFromMarkdown } from 'mdast-util-math';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { directive } from 'micromark-extension-directive';
 import { directiveFromMarkdown } from 'mdast-util-directive';
+import { artifactDirective } from '../markdown/artifact';
 
 export type MarkdownBlock = {
   /** Exact source slice for this top-level block. */
@@ -97,7 +98,7 @@ const countWithin = (
  */
 export const parseToMdast = (content: string): MdastNode =>
   fromMarkdown(content, {
-    extensions: [gfm(), directive(), math({ singleDollarTextMath: false })],
+    extensions: [gfm(), directive(), artifactDirective(), math({ singleDollarTextMath: false })],
     mdastExtensions: [gfmFromMarkdown(), directiveFromMarkdown(), mathFromMarkdown()],
   }) as MdastNode;
 

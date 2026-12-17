@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { withMongo } from '../db';
 import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
@@ -29,6 +30,14 @@ test.describe('served stream error', () => {
     await expect(messagesView(page).getByText(providerError)).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0);
     await expect(page.getByRole('textbox', { name: 'Message input' })).toBeEnabled();
+
+    const conversationId = new URL(page.url()).pathname.split('/').pop();
+    const rows = await withMongo((db) =>
+      db.collection('messages').find({ conversationId }).toArray(),
+    );
+    const reply = rows.find((row) => row.isCreatedByUser === false);
+    expect(reply).toMatchObject({ model: expect.any(String), error: true });
+    expect(rows.find((row) => row.isCreatedByUser)).toMatchObject({ model: reply?.model });
 
     await page.reload();
     await expect(messagesView(page).getByText(providerError)).toBeVisible({ timeout: 30_000 });

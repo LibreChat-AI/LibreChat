@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { FileSources, PermissionBits } from 'librechat-data-provider';
+import { Constants, FileSources, PermissionBits } from 'librechat-data-provider';
 import {
   createModels,
   createMethods,
@@ -14,7 +14,9 @@ import {
 import type { StoredResponseRecord, ResponseStorage, IUser } from '@librechat/data-schemas';
 import type { RequestHandler, Request, Response } from 'express';
 import type { RunStreamConfig } from '@librechat/agents';
+import type { RemoteAgentWiring, RemoteRequest } from '../remote/express';
 import type { BackgroundResponseWorkerDependencies } from './worker';
+import type { Response as ResponsesBody } from './types';
 import type { ServerRequest } from '~/types/http';
 import {
   createBackgroundResponseWorkerAuth,
@@ -29,13 +31,18 @@ import {
 } from './completion';
 import { buildPendingBackgroundResponse, createBackgroundResponseService } from './background';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { createResponsePersistence, loadForegroundResponseHistory } from './foreground';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { findMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
 import { createResponseContext, convertInputToMessages } from './service';
+import { createKeyRunRecorder, keyRunContext } from '../keyRuns';
 import { createResponseExecutionRuntime } from './runtime';
 import { enrollAgentExecution } from '../remote/lifecycle';
-import { createResponsePersistence } from './foreground';
+import { createRemoteAgentPorts } from '../remote/express';
 import { createResponseResumeAdmission } from './resume';
+import { formatResponseMessages } from './continuation';
 import { buildResponseInputChain } from './persistence';
+import { createResponseReasoning } from './reasoning';
 import { createAgentRunEnvelope } from '../envelope';
 import { buildPendingAction } from '../hitl/policy';
 import { executeAgentRun } from '../remote/host';
@@ -72,10 +79,12 @@ afterAll(async () => {
 });
 beforeEach(async () => {
   await runAsSystem(async () => {
+    await mongoose.models.User.deleteMany({ _id: owner.userId });
     await mongoose.models.StoredResponse.deleteMany({});
     await mongoose.models.ResponseScope?.deleteMany({});
     await mongoose.models.Message.deleteMany({});
     await mongoose.models.Conversation.deleteMany({});
+    await mongoose.models.AgentKeyRun.deleteMany({});
   });
   user = new mongoose.models.User({
     _id: owner.userId,
@@ -98,7 +107,7 @@ beforeEach(async () => {
         background: true,
       }),
       conversationId: '1cb257b0-56a6-40a6-b096-cd6e05f26963',
-      parentMessageId: 'root',
+      parentMessageId: String(Constants.NO_PARENT),
     });
     if (!result.ok) throw new Error('Reservation failed');
     record = result.record;
@@ -357,6 +366,159 @@ describe('background Responses execution handoff', () => {
       expect(await GenerationJobManager.getJob(record.responseId)).toBeUndefined();
     },
   );
+  it.each(['finished', 'shutdown'] as const)(
+    'keeps one MCP context for the run after the 202 and closes its connections once (%s)',
+    async (outcome) => {
+      GenerationJobManager.configure({
+        jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+        eventTransport: new InMemoryEventTransport(),
+      });
+      const disconnect = jest.fn(async () => undefined);
+      let begin!: () => void;
+      const working = new Promise<void>((resolve) => {
+        begin = resolve;
+      });
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const { app } = fixture(async (req, res) => {
+        const runtime = createResponseExecutionRuntime(req, res, {
+          getMessage: async () => null,
+          jobs: GenerationJobManager,
+        });
+        try {
+          await executeAgentRun({
+            envelope: createAgentRunEnvelope({
+              protocol: 'responses',
+              requestId: record.responseId,
+              receivedAt: Date.now(),
+              principal: { id: owner.userId, tenantId: owner.tenantId },
+              payload: req.body,
+            }),
+            runId: record.responseId,
+            conversationId: record.conversationId,
+            ...runtime.hooks,
+            isPrincipalActive: async () => true,
+            execute: async (execution) => {
+              expect(res.writableEnded).toBe(true);
+              const context = getMCPRequestContext(req, res);
+              expect(context).toBeDefined();
+              expect(getMCPRequestContext(req, res)).toBe(context);
+              context?.connections.set('run', { disconnect });
+              begin();
+              if (outcome === 'shutdown') {
+                await new Promise((resolve) =>
+                  execution.signal.addEventListener('abort', resolve, { once: true }),
+                );
+              }
+              expect(disconnect).not.toHaveBeenCalled();
+            },
+          });
+        } finally {
+          finish();
+        }
+      });
+      await request(app)
+        .post('/')
+        .set('x-lc-response-worker', '1')
+        .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' })
+        .send({})
+        .expect(202);
+      await working;
+      if (outcome === 'shutdown') await GenerationJobManager.destroy({ settlementBudgetMs: 5000 });
+      await finished;
+      expect(disconnect).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('records a run refused after its 202 as failed, on the one request it was admitted with', async () => {
+    GenerationJobManager.configure({
+      jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+      eventTransport: new InMemoryEventTransport(),
+    });
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const loadTools = jest.fn();
+    const ports = createRemoteAgentPorts({
+      db: createMethods(mongoose),
+      keyRuns: createKeyRunRecorder(createMethods(mongoose)),
+      loadToolDefinitions: loadTools,
+    } as unknown as RemoteAgentWiring);
+    let admitted: object | undefined;
+    const { app } = fixture((req, res, next) =>
+      keyRunContext(req as RemoteRequest, res, async () => {
+        admitted = req;
+        try {
+          const envelope = createAgentRunEnvelope({
+            protocol: 'responses',
+            requestId: record.responseId,
+            receivedAt: Date.now(),
+            principal: { id: owner.userId, tenantId: owner.tenantId },
+            payload: req.body,
+          });
+          const { services, output } = ports.responses(envelope, {
+            req: req as RemoteRequest,
+            res,
+          });
+          const runtime = output.createRuntime({
+            getMessage: async () => null,
+            jobs: GenerationJobManager,
+          });
+          await executeAgentRun({
+            envelope,
+            runId: record.responseId,
+            conversationId: record.conversationId,
+            record: services.openRecord({
+              runId: record.responseId,
+              agentId: 'agent',
+              entry: 'responses',
+              background: runtime.background,
+            }),
+            ...runtime.hooks,
+            isPrincipalActive: async () => true,
+            execute: async () => {
+              expect(res.writableEnded).toBe(true);
+              const context = getMCPRequestContext(req, res);
+              expect(context).toBeDefined();
+              await services.loadToolDefinitions({} as never);
+              const [loaded] = loadTools.mock.calls[0];
+              expect(loaded.req).toBe(req);
+              expect(getMCPRequestContext(loaded.req, loaded.res)).toBe(context);
+              output.error(404, 'Agent not found: agent', 'not_found', 'model_not_found');
+            },
+            handleExecutionError: () => undefined,
+          });
+        } catch (error) {
+          next(error);
+        } finally {
+          finish();
+        }
+      }),
+    );
+    await request(app)
+      .post('/')
+      .set('x-lc-response-worker', '1')
+      .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' })
+      .send({})
+      .expect(202);
+    await finished;
+
+    expect(loadTools).toHaveBeenCalledTimes(1);
+    expect(findMCPRequestContext(admitted)).toBeUndefined();
+    const runs = await runAsSystem(() => mongoose.models.AgentKeyRun.find({}).lean());
+    expect(runs).toEqual([
+      expect.objectContaining({
+        runId: record.responseId,
+        keyId: 'original-key',
+        background: true,
+        state: 'failed',
+      }),
+    ]);
+  });
+
   it('publishes a safe failure when a required background projection preparation fails', async () => {
     let finish!: () => void;
     const finished = new Promise<void>((resolve) => {
@@ -847,6 +1009,22 @@ describe('background Responses execution handoff', () => {
           markPrepared();
           return result;
         });
+      const agent = {
+        id: record.agentId,
+        model: 'claude',
+        provider: 'anthropic',
+        endpoint: 'anthropic',
+      };
+      const signed = {
+        type: 'thinking',
+        thinking: 'private background reasoning',
+        signature: 'fixture-signature',
+      };
+      const privateReplay = () =>
+        createResponseReasoning(owner, agent, [agent], 'a3'.repeat(32), {
+          store: true,
+          includeEncrypted: false,
+        });
       let starts = 0;
       const announce = jest.fn(async () => {
         expect((await storage.read(owner, record.responseId))?.status).toBe('completed');
@@ -890,6 +1068,32 @@ describe('background Responses execution handoff', () => {
             execute: async (execution) => {
               starts++;
               execution.track(trailingWrite);
+              const response: ResponsesBody = {
+                ...buildPendingBackgroundResponse(record),
+                status: 'completed',
+                output: [
+                  {
+                    type: 'message',
+                    role: 'assistant',
+                    status: 'completed',
+                    id: 'message',
+                    content: [
+                      {
+                        type: 'output_text',
+                        text: '# Exact final answer',
+                        annotations: [],
+                        logprobs: [],
+                      },
+                    ],
+                  },
+                ],
+              };
+              const state = privateReplay();
+              state.capture(
+                { content: [signed, { type: 'text', text: '# Exact final answer' }] },
+                { langgraph_node: 'agent=' + agent.id },
+              );
+              state.append(response);
               await turn.stage(
                 {
                   run: { getInterrupt: () => undefined },
@@ -904,26 +1108,7 @@ describe('background Responses execution handoff', () => {
                     record.parentMessageId,
                   ),
                   transport: { type: 'json', response: res },
-                  response: {
-                    ...buildPendingBackgroundResponse(record),
-                    status: 'completed',
-                    output: [
-                      {
-                        type: 'message',
-                        role: 'assistant',
-                        status: 'completed',
-                        id: 'message',
-                        content: [
-                          {
-                            type: 'output_text',
-                            text: '# Exact final answer',
-                            annotations: [],
-                            logprobs: [],
-                          },
-                        ],
-                      },
-                    ],
-                  },
+                  response,
                 },
                 {
                   saveConvo: methods.saveConvo,
@@ -992,7 +1177,10 @@ describe('background Responses execution handoff', () => {
         expect(visible).toMatchObject({ ok: true, response: { status: 'in_progress' } });
         expect(JSON.stringify(visible)).not.toContain('# Exact final answer');
         const beforeDrain = (await scope(() => storage.read(owner, record.responseId)))!;
-        expect(beforeDrain.preparedTerminal).toBeDefined();
+        expect(beforeDrain.preparedTerminal?.turnJSON).toContain('lc_reason_1.');
+        expect(beforeDrain.preparedTerminal?.responseJSON).not.toMatch(
+          /lc_reason_1|fixture-signature|private background reasoning/,
+        );
         expect(beforeDrain.pendingTerminal).toBeUndefined();
         expect((await scope(async () => storage.read(owner, record.responseId)))?.status).toBe(
           'materializing',
@@ -1032,7 +1220,8 @@ describe('background Responses execution handoff', () => {
           confirmExecution: createResponseExecutionConfirmation(GenerationJobManager),
           releaseExecution: createResponseExecutionRelease(GenerationJobManager),
         });
-        await scope(() => recovery.finish(pending));
+        const recovered = await scope(() => recovery.finish(pending));
+        await scope(() => recovery.finish(recovered));
       }
       if (materializationOutage)
         expect(executionError).toMatchObject({
@@ -1057,6 +1246,32 @@ describe('background Responses execution handoff', () => {
       const saved = await scope(async () => storage.read(owner, record.responseId));
       expect(prepareWithConcurrentProgress).toHaveBeenCalledTimes(1);
       prepareWithConcurrentProgress.mockRestore();
+      await scope(() =>
+        mongoose.models.User.updateOne(
+          { _id: owner.userId },
+          { $set: { tenantId: owner.tenantId, email: 'worker@example.test', provider: 'local' } },
+          { upsert: true },
+        ),
+      );
+      const history = await scope(() =>
+        loadForegroundResponseHistory(
+          {
+            conversationId: record.conversationId,
+            userId: owner.userId,
+            previousResponseId: record.responseId,
+          },
+          createMethods(mongoose),
+        ),
+      );
+      const restored = formatResponseMessages(history, new Set(), true).messages;
+      privateReplay().restore(restored, history, [], record.responseId);
+      expect(restored[restored.length - 1]?.content).toEqual([
+        signed,
+        { type: 'text', text: '# Exact final answer' },
+      ]);
+      expect(saved?.responseJSON).not.toMatch(
+        /lc_reason_1|fixture-signature|private background reasoning/,
+      );
       expect(saved?.status).toBe('completed');
       expect(saved?.preparedTerminal).toBeUndefined();
       expect(JSON.parse(saved!.responseJSON!).output[0].content[0].text).toBe(

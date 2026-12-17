@@ -3,6 +3,8 @@ import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { Pool, ProxyAgent } from 'undici';
+import { checkServerIdentity } from 'node:tls';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import type { AxiosRequestConfig } from 'axios';
 import type { LookupFunction } from 'node:net';
 import type { Dispatcher } from 'undici';
@@ -271,6 +273,63 @@ export function createSSRFSafeProxyAgent(
         }
       })(origin, { ...options, headersTimeout: getTunnelHeadersTimeout(timeouts.headersTimeout) }),
   });
+}
+
+/** Node HTTP agent for streaming clients which use the configured HTTP(S) proxy. */
+export function createSSRFSafeNodeProxyAgent(
+  proxy: string,
+  allowedAddresses?: string[] | null,
+): HttpsProxyAgent<string> {
+  return new (class extends HttpsProxyAgent<string> {
+    override async connect(...[request, options]: Parameters<HttpsProxyAgent<string>['connect']>) {
+      const hostname = options.host?.replace(/^\[|\]$/g, '');
+      if (!hostname) throw new Error('Missing proxy tunnel destination');
+      const lookup = buildSSRFSafeLookup(allowedAddresses, options.port);
+      const addresses = await new Promise<LookupResult>((resolve, reject) => {
+        lookup(hostname, { all: true }, (error, result) => {
+          if (error) reject(error);
+          else resolve(result);
+        });
+      });
+      const targets = Array.isArray(addresses)
+        ? addresses.map(({ address }) => address)
+        : [addresses];
+      for (const [index, target] of targets.entries()) {
+        if (request.destroyed) break;
+        const tlsOptions = options.secureEndpoint
+          ? {
+              servername: isIP(hostname) ? undefined : hostname,
+              checkServerIdentity: (
+                _target: string,
+                certificate: Parameters<typeof checkServerIdentity>[1],
+              ) => checkServerIdentity(hostname, certificate),
+            }
+          : {};
+        let statusCode: number | undefined;
+        const recordStatus = (response: { statusCode: number }) => {
+          statusCode = response.statusCode;
+        };
+        const existingListeners = new Set(request.rawListeners('socket'));
+        request.once('proxyConnect', recordStatus);
+        try {
+          const socket = await super.connect(request, { ...options, ...tlsOptions, host: target });
+          if (index === targets.length - 1 || (statusCode !== 502 && statusCode !== 504)) {
+            return socket;
+          }
+          // The proxy agent attaches a replay listener for its synthetic error socket.
+          // Discard it when retrying instead of replaying a failed CONNECT on a good socket.
+          for (const listener of request.rawListeners('socket')) {
+            if (!existingListeners.has(listener))
+              request.removeListener('socket', listener as (...args: unknown[]) => void);
+          }
+          socket.destroy();
+        } finally {
+          request.removeListener('proxyConnect', recordStatus);
+        }
+      }
+      throw new Error('The proxy tunnel was not started');
+    }
+  })(proxy);
 }
 
 /**

@@ -38,6 +38,10 @@ export * from './mcp/csp';
 /* RBAC */
 export * from './permissions';
 export * from './roles';
+export * from './marketplace';
+export * from './marketplaceInstall';
+export * from './marketplaceModeration';
+export * from './marketplaceRead';
 /* types (exports schemas from `./types` as they contain needed in other defs) */
 export * from './types';
 export * from './types/agents';
@@ -115,6 +119,7 @@ export { default as createPayload, generationServer } from './createPayload';
 // export * from './react-query/react-query-service';
 /* feedback */
 export * from './feedback';
+export * from './findings';
 export * from './parameterSettings';
 export * from './agentToolOptions';
 export * from './backgroundResults';

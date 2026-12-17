@@ -31,6 +31,7 @@ import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { aliasMCPToolOptions } from '~/tools/classification';
 import { resolvedToolApprovalHooksCanMatch } from './hooks';
 import { buildEffectiveToolApprovalPolicy } from './allow';
+import { getMCPSignInRunner } from '~/mcp/signin';
 
 interface ApprovalToolReference {
   readonly name?: string;
@@ -417,6 +418,16 @@ export function canAgentGraphPause({
     for (const name of surface.toolRegistry?.keys() ?? []) reachable.add(name);
     for (const definition of surface.toolDefinitions ?? []) {
       if (definition.name) reachable.add(definition.name);
+    }
+    /** A sign-in tool never asks for approval, but the tools it can add to this run may. */
+    for (const definition of surface.toolDefinitions ?? []) {
+      const signIn = getMCPSignInRunner(definition);
+      if (!signIn || !definition.name) continue;
+      reachable.delete(definition.name);
+      for (const tool of signIn.reachable) {
+        consume(tool);
+        reachable.add(tool);
+      }
     }
     // A closed empty surface cannot review a tool, regardless of unrelated persisted options.
     const sourceOptions =

@@ -3427,7 +3427,12 @@ describe('MCP Apps configuration', () => {
           maxAdmissionRequestsPerMinute: 480,
           maxActiveViews: 7,
           maxActionPreviewChars: 32768,
-          operationLimits: { maxBytes: 6 * 1024 * 1024, timeoutMs: 45_000, maxActive: 8 },
+          operationLimits: {
+            maxBytes: 6 * 1024 * 1024,
+            timeoutMs: 45_000,
+            maxActive: 8,
+            maxActivePerUser: 3,
+          },
           url: 'https://mcp-sandbox.example.com/api/mcp/sandbox',
         },
       }).mcpAppSandbox,
@@ -3439,7 +3444,12 @@ describe('MCP Apps configuration', () => {
       maxAdmissionRequestsPerMinute: 480,
       maxActiveViews: 7,
       maxActionPreviewChars: 32768,
-      operationLimits: { maxBytes: 6 * 1024 * 1024, timeoutMs: 45_000, maxActive: 8 },
+      operationLimits: {
+        maxBytes: 6 * 1024 * 1024,
+        timeoutMs: 45_000,
+        maxActive: 8,
+        maxActivePerUser: 3,
+      },
       url: 'https://mcp-sandbox.example.com/api/mcp/sandbox',
     });
     for (const mcpAppSandbox of [
@@ -3468,6 +3478,8 @@ describe('MCP Apps configuration', () => {
       { operationLimits: { timeoutMs: 10 * 60_000 + 1 } },
       { operationLimits: { maxActive: 0 } },
       { operationLimits: { maxActive: 257 } },
+      { operationLimits: { maxActivePerUser: 0 } },
+      { operationLimits: { maxActivePerUser: 257 } },
       { url: '/api/mcp/sandbox' },
       { url: 'ftp://mcp-sandbox.example.com/api/mcp/sandbox' },
     ]) {
@@ -4171,6 +4183,7 @@ describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
       'endpoints.agents.eventDriven': 'startup',
       'interface.colorModeFromUrl': 'startup',
       'fileConfig.skills.deletionCleanupConcurrency': 'operator',
+      'fileConfig.remoteDocumentOrigins': 'operator',
       'endpoints.agents.managementApi': 'operator',
     });
   });

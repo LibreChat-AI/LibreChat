@@ -11,6 +11,7 @@ const {
   resolvePreAuthAppConfig,
   resolveAppConfigForUser,
 } = require('@librechat/api');
+const accountIsBanned = require('~/cache/accountBan');
 const {
   findUser,
   updateProviderUser: updateUser,
@@ -139,6 +140,10 @@ const ldapLogin = new LdapStrategy(ldapOptions, async (userinfo, done) => {
     const found = await findLdapUser({ findUser, ldapId });
     if (found.error) {
       return done(null, false, { message: ErrorTypes.AUTH_FAILED });
+    }
+
+    if (found.user && (await accountIsBanned(found.user._id))) {
+      return done(null, false, { message: ErrorTypes.AUTH_BANNED });
     }
 
     const appConfig = found.user

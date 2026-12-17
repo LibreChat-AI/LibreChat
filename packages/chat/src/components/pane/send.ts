@@ -1,3 +1,4 @@
+import type { ChatFailureCause } from '../../core/errors/cause';
 import type { ChatTarget } from './target';
 
 /**
@@ -10,6 +11,8 @@ import type { ChatTarget } from './target';
  * is running or waiting. `no_target`, `target_unavailable`: nothing to send to. `load_failed`: the
  * chat could not be opened. `superseded`: another chat was opened first. `closed`: the account
  * changed first.
+ *
+ * `cause` is there when the reader can do something about it: sign in again, or wait for a limit.
  */
 export type ChatSubmitResult =
   | { accepted: true; conversationId: string }
@@ -26,6 +29,7 @@ export type ChatSubmitResult =
         | 'unconfirmed'
         | 'superseded'
         | 'closed';
+      cause?: ChatFailureCause;
     };
 
 /**
@@ -37,6 +41,10 @@ export type TurnResult = ChatSubmitResult | { accepted: false; code: 'taken' };
 /** Whether the turn's text is the server's now. A taken turn most likely runs, so text offered again
  *  would be sent twice. */
 export const landed = (result: TurnResult): boolean => result.accepted || result.code === 'taken';
+
+/** Why it went wrong, when the reader can do something about it. */
+export const causeIn = (result: TurnResult): ChatFailureCause | undefined =>
+  'cause' in result ? result.cause : undefined;
 
 /** Whether the turn went wrong, which the reader is told. One they stopped did not. */
 export const erred = (result: TurnResult): boolean =>

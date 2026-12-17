@@ -8,7 +8,12 @@ import { apiBaseUrl } from 'librechat-data-provider';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { directive } from 'micromark-extension-directive';
 import { directiveFromMarkdown } from 'mdast-util-directive';
-import { remarkApproxTilde, remarkResources, singleDollarMath } from '@librechat/chat';
+import {
+  artifactDirective,
+  remarkApproxTilde,
+  remarkResources,
+  singleDollarMath,
+} from '@librechat/chat';
 import type {
   AlignType,
   Definition,
@@ -414,7 +419,7 @@ export function markdownToHtml(
 ): string {
   const extensions: MicromarkExtension[] = [gfm(), math({ singleDollarTextMath: false })];
   if (mode.variant === 'full') {
-    extensions.push(directive());
+    extensions.push(directive(), artifactDirective());
   }
   if (mode.latex) {
     extensions.push(singleDollarMath());

@@ -64,6 +64,10 @@ const CREDENTIAL_ROUTES = [
   /\/api\/channels\/workspaces\/connect\/?$/i,
   /\/api\/channels\/links\/(?:preview|accept)\/?$/i,
   /\/api\/agents\/[^/]+\/channels\/[^/]+\/?$/i,
+  // Answers with the signed address of an artifact, which is enough to read it.
+  /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/view\/?$/i,
+  // A report holds what the page says, which can include that address. The server removes it later.
+  /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/report\/?$/i,
 ];
 
 const SEARCH_BODY_ROUTE = /\/api\/(?:messages|convos)\/{0,2}$/i;

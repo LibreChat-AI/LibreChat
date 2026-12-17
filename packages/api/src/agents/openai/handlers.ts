@@ -7,7 +7,7 @@ import { createServerToolResults } from './results';
  * streaming format (SSE with chat.completion.chunk objects).
  */
 import { createOpenAIToolCallStream as createAcceptedToolCallStream } from '@librechat/agents/openai';
-import type { Agents } from 'librechat-data-provider';
+import type { Agents, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { Graph } from '@librechat/agents';
 import type {
   ChatCompletionChunkChoice,
@@ -56,6 +56,17 @@ export function createFirstChunk(context: OpenAIResponseContext): ChatCompletion
   };
 }
 
+/** Whether a subagent that loaded during the run lacks a server the first chunk did not name. */
+function gainedMCP(
+  named: readonly ScheduleMCPOutcome[],
+  outcomes: readonly ScheduleMCPOutcome[] = [],
+): boolean {
+  return outcomes.some(
+    ({ agentId, server }) =>
+      !named.some((outcome) => outcome.agentId === agentId && outcome.server === server),
+  );
+}
+
 /** One synchronous output frame; HTTP connection and lifecycle stay with the caller. */
 export interface OpenAIWriter {
   write(frame: string): boolean | void;
@@ -73,6 +84,8 @@ export function writeSSE(writer: OpenAIWriter, data: ChatCompletionChunk | strin
  * Only tracks what's needed for finish_reason and usage - doesn't store content.
  */
 export interface OpenAIStreamTracker {
+  /** The MCP servers the first chunk named as missing. */
+  namedMCP: readonly ScheduleMCPOutcome[];
   /** Successful response completion, installed by the response handlers. */
   serverToolResults?: ServerToolResults;
   toolExecution?: { eagerToolExecution?: false };
@@ -99,8 +112,11 @@ export interface OpenAIStreamTracker {
 /**
  * Create a lightweight stream tracker (doesn't store content)
  */
-export function createOpenAIStreamTracker(): OpenAIStreamTracker {
+export function createOpenAIStreamTracker(
+  namedMCP: readonly ScheduleMCPOutcome[] = [],
+): OpenAIStreamTracker {
   const tracker: OpenAIStreamTracker = {
+    namedMCP,
     hasText: false,
     hasReasoning: false,
     toolCalls: new Map(),
@@ -790,6 +806,7 @@ export interface OpenAIAggregationHandlerConfig {
 type OpenAIContentHandlerConfig = OpenAIContentStreamConfig | OpenAIAggregationHandlerConfig;
 
 type ChatCompletionToolProjectionConfig = {
+  retainResults?: boolean;
   include?: 'server_tool_results'[];
   signal?: AbortSignal;
 } & (
@@ -827,7 +844,7 @@ export function createChatCompletionToolProjection(
     emit,
   });
   const results = config.include?.includes('server_tool_results')
-    ? createServerToolResults({ signal: config.signal, emit })
+    ? createServerToolResults({ signal: config.signal, emit, retain: config.retainResults })
     : undefined;
   const projection = results?.wrap(accepted) ?? accepted;
   // Opt-in observation needs accepted, processed ToolNode completions. Eager
@@ -908,7 +925,10 @@ export function sendFinalChunk(
     reason,
     usage,
   );
-  writeSSE(writer, finalChunk);
+  writeSSE(writer, {
+    ...finalChunk,
+    ...(gainedMCP(tracker.namedMCP, context.mcp) && { mcp: context.mcp }),
+  });
 
   // Send [DONE] marker
   writeSSE(writer, '[DONE]');

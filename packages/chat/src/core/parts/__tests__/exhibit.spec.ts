@@ -1,0 +1,208 @@
+import { ContentTypes } from 'librechat-data-provider';
+import type { StoredContentPart } from 'librechat-data-provider';
+import {
+  parseDraft,
+  parseRefusal,
+  parsePublished,
+  parseFileChanges,
+  writingArtifacts,
+  publishedArtifacts,
+} from '../exhibit';
+
+const result = (artifactId: string, version: number, title = 'Report') =>
+  JSON.stringify({ artifact_id: artifactId, version, kind: 'html', title, entry: 'index.html' });
+
+const call = (name: string, output?: string): StoredContentPart => ({
+  type: ContentTypes.TOOL_CALL,
+  tool_call: { id: `${name}-call`, name, args: '{}', output, type: 'tool_call' },
+});
+
+describe('parsePublished', () => {
+  it('reads what was published', () => {
+    expect(parsePublished(result('artifact_a-1', 3, 'The "big" report\n2026'))).toEqual({
+      artifactId: 'artifact_a-1',
+      version: 3,
+      kind: 'html',
+      title: 'The "big" report\n2026',
+    });
+  });
+
+  it('reads a result whose end was cut off, also inside the title', () => {
+    const whole = result('artifact_a', 12, 'A long title that does not fit');
+    const cut = `${whole.slice(0, whole.indexOf(' that'))}\n…\n"title":"another","size":12}]}`;
+    expect(parsePublished(cut)).toMatchObject({ artifactId: 'artifact_a', title: 'A long title' });
+  });
+
+  it.each([
+    ['no output', undefined],
+    ['a refusal', '{"saved":false,"error":{"code":"syntax_error"}}'],
+    ['an unknown kind', '{"artifact_id":"a","version":1,"kind":"video","title":"x"}'],
+    ['a result that only mentions an artifact', `Saved ${result('artifact_a', 1)}`],
+  ])('finds nothing in %s', (_case, output) => {
+    expect(parsePublished(output)).toBeUndefined();
+  });
+});
+
+it('reads the code of a refusal', () => {
+  const error = { code: 'version_conflict', live_version: 4 };
+  expect(parseRefusal(JSON.stringify({ saved: false, live_version: 4, error }))).toBe(error.code);
+  expect(parseRefusal(result('artifact_a', 1))).toBeUndefined();
+});
+
+describe('publishedArtifacts', () => {
+  it('lists each artifact once, at its newest version', () => {
+    const found = publishedArtifacts([
+      call('create_artifact', result('artifact_a', 1)),
+      undefined,
+      call('update_artifact', result('artifact_a', 2, 'Renamed')),
+      call('create_artifact', result('artifact_b', 1)),
+      call('update_artifact', '{"saved":false,"error":{"code":"busy"}}'),
+      call('create_artifact'),
+    ]);
+    expect(found.map(({ artifactId, version, title }) => [artifactId, version, title])).toEqual([
+      ['artifact_a', 2, 'Renamed'],
+      ['artifact_b', 1, 'Report'],
+    ]);
+  });
+
+  it('believes only the tools that publish', () => {
+    expect(
+      publishedArtifacts([
+        call('read_artifact', result('artifact_a', 1)),
+        call('create_artifact_mcp_server', result('artifact_b', 1)),
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe('parseFileChanges', () => {
+  const create = {
+    title: 'Report',
+    files: [
+      { path: 'index.html', content: '<h1>"Hello"</h1>\n' },
+      { path: 'style.css', content: 'h1 { color: red }' },
+    ],
+  };
+  const update = {
+    files: [{ path: 'new.css', content: 'p {}' }],
+    edits: [
+      { path: 'index.html', old_text: 'Hello', new_text: 'Goodbye' },
+      { path: 'other.html', old_text: 'a', new_text: 'b' },
+      { path: 'index.html', old_text: 'red', new_text: '' },
+    ],
+  };
+
+  it('reads files from an object and from text', () => {
+    expect(parseFileChanges(create)).toEqual(create.files);
+    expect(parseFileChanges(JSON.stringify(create))).toEqual(create.files);
+  });
+
+  it('reads files while they arrive', () => {
+    const text = JSON.stringify(create);
+    expect(parseFileChanges(text.slice(0, text.indexOf(' color')))).toEqual([
+      create.files[0],
+      { path: 'style.css', content: 'h1 {' },
+    ]);
+  });
+
+  it('groups the edits of a file', () => {
+    expect(parseFileChanges(update)).toEqual([
+      update.files[0],
+      {
+        path: 'index.html',
+        edits: [
+          { oldText: 'Hello', newText: 'Goodbye' },
+          { oldText: 'red', newText: '' },
+        ],
+      },
+      { path: 'other.html', edits: [{ oldText: 'a', newText: 'b' }] },
+    ]);
+  });
+
+  it('lists the files that are removed', () => {
+    const remove = ['style.css', 'old.js'];
+    expect(parseFileChanges({ remove })).toEqual(remove.map((path) => ({ path, isRemoved: true })));
+    expect(parseFileChanges({ ...update, remove })).toHaveLength(5);
+  });
+
+  it.each([undefined, '', '{', '[]', '{"files":"x","edits":[null,3]}'])('survives %j', (args) => {
+    expect(parseFileChanges(args)).toEqual([]);
+  });
+});
+
+describe('writingArtifacts', () => {
+  const writer = (
+    id: string,
+    name: string,
+    args: string | object,
+    rest = {},
+  ): StoredContentPart => ({
+    type: ContentTypes.TOOL_CALL,
+    tool_call: { id, name, args, type: 'tool_call', ...rest },
+  });
+
+  it('says what each call is at, and for an update only which artifact it changes', () => {
+    const args = '{"title":"Report","kind":"html","files":[{"pa';
+    const change = '{"artifact_id":"artifact_a","base_version":1';
+    expect(
+      writingArtifacts([
+        writer('new', 'create_artifact', args),
+        writer('early', 'create_artifact', '{"title":"Report","kind":"ht'),
+        writer('change', 'update_artifact', change),
+      ]),
+    ).toEqual([
+      { callId: 'new', args, kind: 'html' },
+      { callId: 'early', args: '{"title":"Report","kind":"ht', kind: undefined },
+      { callId: 'change', args: change, artifactId: 'artifact_a' },
+    ]);
+  });
+
+  it('leaves out calls that have answered, were ended, have not begun or are of other tools', () => {
+    expect(
+      writingArtifacts([
+        writer('a', 'create_artifact', '{"kind":"html"', { output: result('artifact_a', 1) }),
+        writer('b', 'create_artifact', '{"kind":"html"', { runStepStatus: 'cancelled' }),
+        writer('c', 'create_artifact', ''),
+        writer('', 'create_artifact', '{"kind":"html"'),
+        writer('d', 'read_artifact', '{"artifact_id":"artifact_a"'),
+        { type: ContentTypes.TEXT, text: '{"kind":"html"' },
+        undefined,
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe('parseDraft', () => {
+  const html = { path: 'index.html', content: '<h1>Garden</h1>' };
+  const css = { path: 'style.css', content: 'h1 { color: red }' };
+  const draft = (args: object) => parseDraft(JSON.stringify(args));
+
+  it('reads an artifact at every length of its arguments', () => {
+    const args = JSON.stringify({ title: 'Report', kind: 'html', files: [html] });
+    for (let length = 0; length <= args.length; length++) {
+      const { content } = parseDraft(args.slice(0, length));
+      expect(html.content.startsWith(content)).toBe(true);
+    }
+    expect(parseDraft(args)).toEqual({ ...html, title: 'Report', kind: 'html' });
+    expect(parseDraft(args.slice(0, -9)).content).toBe('<h1>Garden');
+  });
+
+  it('shows the page of an artifact, not a style that was written before it', () => {
+    expect(draft({ kind: 'html', files: [css] }).content).toBe('');
+    expect(draft({ kind: 'html', files: [css, html] })).toMatchObject(html);
+    expect(draft({ kind: 'html', files: [{ ...html, path: 'about.html' }, html] })).toMatchObject(
+      html,
+    );
+  });
+
+  it('shows the entry that the call names', () => {
+    const files = [html, { path: 'start.html', content: 'start' }];
+    expect(draft({ kind: 'html', entry: 'start.html', files }).content).toBe('start');
+    expect(draft({ kind: 'html', entry: 'later.html', files }).content).toBe('');
+  });
+
+  it('shows a document or a diagram whatever its file is called', () => {
+    const file = { path: 'notes', content: '# Notes' };
+    expect(draft({ kind: 'document', files: [file] })).toMatchObject(file);
+  });
+});

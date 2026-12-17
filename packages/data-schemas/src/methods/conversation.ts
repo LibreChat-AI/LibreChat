@@ -26,7 +26,6 @@ import type {
   IAgentTriggerDeliveryDocument,
   AppConfig,
   FileExclusionResult,
-  IChatProjectDocument,
   IActiveSubagentThreadLease,
   IConversation,
   IMessage,
@@ -35,7 +34,9 @@ import type {
   IUser,
 } from '~/types';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
+import type { ChatProjectAccessMethods } from './chatProjectAccess';
 import type { FixedScheduleWrites } from './fixedSchedule';
+import type { ChatPublication } from './chatPublication';
 import type { MessageMethods } from './message';
 import {
   MAX_EXCLUDED_FILES,
@@ -66,8 +67,10 @@ import { createGenerationFenceStorage, getGenerationWrites } from './generationF
 import { getTenantId, SYSTEM_TENANT_ID, runAsSystem } from '~/config/tenantContext';
 import { isAgentFadingTier, isAgentFadingTierEntries } from '~/utils/fading';
 import { isCompactionSemanticIndexProjection } from '~/types/compaction';
+import { createChatProjectAccessMethods } from './chatProjectAccess';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { prepareSubagentContentDeletion } from './subagentContent';
+import { createChatPublicationMethods } from './chatPublication';
 import { allowsLegacyProjection } from '~/common/legacySearch';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { holdFiles, holdRows, holdScope } from './fileHolds';
@@ -78,6 +81,12 @@ import { FixedScheduleConflict } from './fixedSchedule';
 import { decrementTagCounts } from './conversationTag';
 import { fixedScheduleClaim } from './fixedSchedule';
 import logger from '~/config/winston';
+
+const CHAT_PUBLICATION_FIELDS = [
+  'chatWriteReservations',
+  'chatPublishedTickets',
+  'chatMembershipRevision',
+];
 
 const ACTOR_CHECKPOINT_FIELDS = [
   'agentEventActor',
@@ -408,14 +417,21 @@ type SaveConversationContext = {
     tenantId: string | null;
     verify: () => Promise<boolean>;
   };
+  /** The project this request already opened for the user, so filing a new chat there needs no
+   *  second access check. Set it only from a server-side access decision. */
+  openedProjectId?: string;
 };
 
 type ConversationProjection = {
+  /** Require this native message reference before returning the conversation. */
+  requiredMessageRef?: string;
+  chatPublicationTarget?: string;
+  requiredChatTicket?: string;
   /** Omit message references from the MongoDB result, not from the stored conversation. */
   omitMessages?: boolean;
 };
 
-export interface ConversationMethods {
+export interface ConversationMethods extends ReturnType<typeof createChatPublicationMethods> {
   getConvoFiles(conversationId: string): Promise<string[]>;
   searchConversation(
     conversationId: string,
@@ -438,6 +454,7 @@ export interface ConversationMethods {
        *  every save without this option still rebuilds the array from the database. */
       /** Casts plain string ids, so callers outside this package need not name the id type. */
       appendMessageIds?: Array<Types.ObjectId | string>;
+      chatPublication?: ChatPublication;
       /** Advance the reply version and clear the catch-up after persisting an assistant reply. */
       stampReply?: boolean;
       /** Durable messageId paired atomically with a reply stamp. */
@@ -859,6 +876,8 @@ export interface ConversationMethodDeps
   ) => Promise<void>;
   /** Whether the deployment serves shared links; omitted means enabled. */
   allowSharedLinks?: boolean;
+  /** Decides which projects a user may file chats in; omitted, groups are read uncached. */
+  projectAccess?: Pick<ChatProjectAccessMethods, 'filterFilingProjects'>;
 }
 
 export function createConversationMethods(
@@ -872,6 +891,7 @@ export function createConversationMethods(
     deps,
   );
   const allowSharedLinks = deps?.allowSharedLinks !== false;
+  const projectAccess = deps?.projectAccess ?? createChatProjectAccessMethods(mongoose);
   const prepareResponseReplacement = createResponseConversationReplacement(mongoose);
   let legacyReceiptExpiryCursor: Types.ObjectId | undefined;
 
@@ -980,7 +1000,13 @@ export function createConversationMethods(
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       return await Conversation.findOne(
-        { user, conversationId },
+        {
+          user,
+          conversationId,
+          ...(options?.requiredMessageRef && { messages: options.requiredMessageRef }),
+          ...(options?.chatPublicationTarget && { _id: options.chatPublicationTarget }),
+          ...(options?.requiredChatTicket && { chatPublishedTickets: options.requiredChatTicket }),
+        },
         options?.omitMessages ? { messages: 0 } : undefined,
       )
         .select('+sessionStarted')
@@ -2599,6 +2625,7 @@ export function createConversationMethods(
       interfaceConfig,
       initialProject,
       initialSession,
+      openedProjectId,
     }: SaveConversationContext,
     {
       conversationId,
@@ -2634,6 +2661,7 @@ export function createConversationMethods(
 
       const appendMessageIds = metadata?.appendMessageIds;
       const update: Record<string, unknown> = { ...convo, user: userId };
+      stripFields(update, CHAT_PUBLICATION_FIELDS);
       delete update.generationWriteEpoch;
       delete update.isTemporary;
       delete update.expiredAt;
@@ -2675,12 +2703,29 @@ export function createConversationMethods(
         'fixedScheduleHold',
         'fixedScheduleClaim',
       ]);
+      delete update.messages;
+      const historyScope = { conversationId, user: userId };
+      const readMembership = () =>
+        Conversation.findOne(historyScope)
+          .select({ _id: 1, chatMembershipRevision: 1 })
+          .session(deps?.saveSession ?? null)
+          .lean<Pick<IConversation, '_id' | 'chatMembershipRevision'>>();
+      // Only full rebuilds take a versioned snapshot. Explicit native appends
+      // and metadata-only writes never read the parent or the messages here.
+      const readHistory = async (parent: Awaited<ReturnType<typeof readMembership>>) => ({
+        parent,
+        messages: await getMessages(historyScope, '_id'),
+      });
+      const replacingConversationId = newConversationId && newConversationId !== conversationId;
+      let history: Awaited<ReturnType<typeof readHistory>> | undefined;
       if (appendMessageIds == null) {
-        update.messages = await getMessages({ conversationId, user: userId }, '_id');
-      } else {
-        delete update.messages;
+        // Initial ID assignment inserts a distinct destination. Keep the original
+        // message scan ahead of its authoritative source absence check.
+        if (replacingConversationId) update.messages = await getMessages(historyScope, '_id');
+        else history = await readHistory(await readMembership());
       }
       const unsetFields: Record<string, number> = { ...(metadata?.unsetFields ?? {}) };
+      stripFields(unsetFields, CHAT_PUBLICATION_FIELDS);
       delete unsetFields.generationWriteEpoch;
       delete unsetFields.lastResponseIsManual;
       delete unsetFields.isMarkedUnread;
@@ -2711,15 +2756,12 @@ export function createConversationMethods(
       delete update.chatProjectId;
       delete unsetFields.chatProjectId;
       if (strictProject == null && metadata?.noUpsert !== true && typeof candidate === 'string') {
-        if (isValidObjectIdString(candidate)) {
-          const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-          const project = await ChatProject.exists({
-            _id: new mongoose.Types.ObjectId(candidate),
-            user: userId,
-          }).session(deps?.saveSession ?? null);
-          if (project != null) {
-            chatProjectIdOnInsert = candidate;
-          }
+        const filing = await projectAccess.filterFilingProjects(userId, [candidate], {
+          opened: openedProjectId,
+          session: deps?.saveSession,
+        });
+        if (filing.has(candidate)) {
+          chatProjectIdOnInsert = candidate;
         }
       }
 
@@ -2812,7 +2854,6 @@ export function createConversationMethods(
         delete unsetFields.expiredAt;
         delete unsetFields.isTemporary;
       }
-      const replacingConversationId = newConversationId && newConversationId !== conversationId;
       if ((!forcedTemporary && responseDeadline) || replacingConversationId) {
         const stored = await Conversation.findOne({ user: userId, conversationId })
           .session(deps?.saveSession ?? null)
@@ -2959,7 +3000,7 @@ export function createConversationMethods(
         operation: Record<string, unknown>,
         upsert: boolean,
       ) => {
-        const write = (
+        const updateParent = (
           where: Record<string, unknown>,
           update: Record<string, unknown>,
           insert: boolean,
@@ -2977,6 +3018,99 @@ export function createConversationMethods(
               timestamps: { createdAt: false, updatedAt: timestampOptions.timestamps !== false },
             }),
           }) as unknown as Promise<ConversationUpdateResult>;
+        const write = async (
+          where: Record<string, unknown>,
+          changes: Record<string, unknown>,
+          insert: boolean,
+          materializing = false,
+        ): Promise<ConversationUpdateResult> => {
+          if (!history) return updateParent(where, changes, insert, materializing);
+          // Each publication or rollback advances the revision only after the
+          // rows that the next scan should observe are already durable. A late
+          // scan cannot drop a completed append or restore a deleted reference.
+          for (let attempt = 0; attempt < 4; attempt++) {
+            const revision = history.parent?.chatMembershipRevision;
+            const guarded = {
+              ...where,
+              ...(history.parent && where._id == null && { _id: history.parent._id }),
+              chatMembershipRevision: revision ?? { $exists: false },
+            };
+            const next = {
+              ...changes,
+              $set: { ...(changes.$set as object), messages: history.messages },
+            };
+            let result: ConversationUpdateResult | undefined;
+            try {
+              result = await updateParent(guarded, next, insert && !history.parent, materializing);
+              if (result.value) return result;
+            } catch (error) {
+              // A first native upsert can race a Chat-created parent at the
+              // unique owner/tenant/conversation index. Recheck that identity.
+              if (!insert || (error as { code?: number }).code !== 11000) throw error;
+            }
+            const current = await readMembership();
+            if (
+              String(current?._id) === String(history.parent?._id) &&
+              current?.chatMembershipRevision === revision
+            ) {
+              if (result) return result;
+              throw new Error('Conflicting conversation identity');
+            }
+            history = await readHistory(current);
+          }
+          throw new Error('Conversation membership changed during history rebuild');
+        };
+        const chat = metadata?.chatPublication;
+        if (chat) {
+          if (target && target !== chat.target)
+            throw new Error('Conflicting Chat write destination');
+          if (
+            appendMessageIds?.length !== chat.messageRefs.length ||
+            appendMessageIds.some((id, index) => String(id) !== chat.messageRefs[index])
+          ) {
+            throw new Error('Chat publication references do not match the reservation');
+          }
+          const owned = { _id: chat.target, chatWriteReservations: chat.token };
+          // The terminal proof and membership change share the guarded parent write.
+          operation.$addToSet = {
+            ...(operation.$addToSet as object),
+            chatPublishedTickets: chat.token,
+          };
+          operation.$inc = { ...(operation.$inc as object), chatMembershipRevision: 1 };
+          const removeTicket = { chatWriteReservations: chat.token };
+          if (!chat.fresh)
+            return write({ ...filter, ...owned }, { ...operation, $pull: removeTicket }, false);
+          if (target || replacingConversationId)
+            throw new Error('Conflicting Chat write destination');
+          const { $setOnInsert, $set, ...rest } = operation;
+          const unsets = rest.$unset;
+          return write(
+            {
+              ...owned,
+              conversationId: 'chat-reservation:' + chat.token,
+              user: { $exists: false },
+            },
+            {
+              ...rest,
+              $pull: removeTicket,
+              $set: {
+                createdAt: new Date(),
+                ...(!(unsets && typeof unsets === 'object' && 'expiredAt' in unsets) && {
+                  expiredAt: null,
+                }),
+                ...($setOnInsert as object),
+                ...($set as object),
+                conversationId,
+              },
+            },
+            false,
+            true,
+          ).then((result) => {
+            if (result.value)
+              result.lastErrorObject = { ...result.lastErrorObject, updatedExisting: false };
+            return result;
+          });
+        }
         if (!target) return write(filter, operation, upsert);
         const stored = { ...filter, conversationId, user: userId };
         // A row this generation already stored is no longer a placeholder.
@@ -3016,16 +3150,14 @@ export function createConversationMethods(
           if (!(await strictProject.verify())) throw new Error('Event automation changed');
         } else {
           if (!isValidObjectIdString(id)) throw new Error('Project context unavailable');
-          const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-          const [project, verified] = await Promise.all([
-            ChatProject.exists({
-              _id: new mongoose.Types.ObjectId(id),
-              user: userId,
+          const [filing, verified] = await Promise.all([
+            projectAccess.filterFilingProjects(userId, [id], {
               tenantId: strictProject.tenantId,
-            }).session(deps?.saveSession ?? null),
+              session: deps?.saveSession,
+            }),
             strictProject.verify(),
           ]);
-          if (project == null || !verified) throw new Error('Project context unavailable');
+          if (!filing.has(id) || !verified) throw new Error('Project context unavailable');
           chatProjectIdOnInsert = id;
         }
       }
@@ -3960,7 +4092,6 @@ export function createConversationMethods(
   async function bulkSaveConvos(conversations: Array<Record<string, unknown>>) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
       await holdRows(
         mongoose,
         conversations.map((convo) => ({
@@ -3971,39 +4102,31 @@ export function createConversationMethods(
       );
 
       /**
-       * Validate project ownership before persisting (mirrors saveConvo). Bulk
-       * paths like import/duplicate/fork can carry a chatProjectId that does not
-       * belong to the user; persisting it would create an orphan assignment that
+       * Validate project access before persisting (mirrors saveConvo). Bulk
+       * paths like import/duplicate/fork can carry a chatProjectId the user may
+       * not file chats in; persisting it would create an orphan assignment that
        * is hidden from both the project and the unassigned filter.
        */
-      const candidatePairs = new Map<string, { user: string; projectId: string }>();
+      const candidates = new Map<string, Set<string>>();
       for (const convo of conversations) {
         if (
           typeof convo.user === 'string' &&
           typeof convo.chatProjectId === 'string' &&
           isValidObjectIdString(convo.chatProjectId)
         ) {
-          candidatePairs.set(`${convo.user}:${convo.chatProjectId}`, {
-            user: convo.user,
-            projectId: convo.chatProjectId,
-          });
+          const projectIds = candidates.get(convo.user) ?? new Set<string>();
+          candidates.set(convo.user, projectIds.add(convo.chatProjectId));
         }
       }
 
-      const ownedProjects = new Set<string>();
-      if (candidatePairs.size > 0) {
-        const owned = await ChatProject.find({
-          $or: [...candidatePairs.values()].map(({ user, projectId }) => ({
-            _id: new mongoose.Types.ObjectId(projectId),
-            user,
-          })),
-        })
-          .select('_id user')
-          .lean<Array<{ _id: { toString: () => string }; user: string }>>();
-        for (const project of owned) {
-          ownedProjects.add(`${project.user}:${project._id.toString()}`);
-        }
-      }
+      const filingProjects = new Set<string>();
+      await Promise.all(
+        [...candidates].map(async ([user, projectIds]) => {
+          for (const id of await projectAccess.filterFilingProjects(user, [...projectIds])) {
+            filingProjects.add(`${user}:${id}`);
+          }
+        }),
+      );
 
       /**
        * Capture each conversation's existing project so a bulk move (import that
@@ -4047,6 +4170,7 @@ export function createConversationMethods(
         delete sanitized.codeApprovalModeChangedAt;
         delete sanitized.initial_agent_id;
         delete sanitized.toolApprovalAllows;
+        stripFields(sanitized, CHAT_PUBLICATION_FIELDS);
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
         delete sanitized.codeEnvironmentRevision;
         stripActorCheckpointFields(sanitized);
@@ -4058,7 +4182,7 @@ export function createConversationMethods(
           'fixedScheduleClaim',
         ]);
         if (typeof sanitized.user === 'string' && typeof sanitized.chatProjectId === 'string') {
-          if (ownedProjects.has(`${sanitized.user}:${sanitized.chatProjectId}`)) {
+          if (filingProjects.has(`${sanitized.user}:${sanitized.chatProjectId}`)) {
             affectedProjectStats.set(`${sanitized.user}:${sanitized.chatProjectId}`, {
               user: sanitized.user,
               projectId: sanitized.chatProjectId,
@@ -5382,6 +5506,7 @@ export function createConversationMethods(
     bulkSaveConvos,
     getConvosByCursor,
     getConvosQueried,
+    ...createChatPublicationMethods(mongoose),
     getConvo,
     getSessionStartState,
     getConvoTitleState,

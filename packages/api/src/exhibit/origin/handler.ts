@@ -1,14 +1,24 @@
 import { createHash } from 'node:crypto';
-import type { RequestHandler, Response } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import type { ViewGrant, ViewTokens } from './token';
 import type { ArtifactOrigin } from './address';
 import type { ReaderBundle } from './reader';
 import { contentTypeOf, readerPolicy, filePolicy, viewPolicy, FRAME_SANDBOX } from './policy';
 
 const PREFIX = '/exhibit/';
+/** Kept, and asked for again at each use, so that a copy does not outlive the access to it. */
+const CHECKED = 'private, no-cache';
 const IMMUTABLE = 'public, max-age=31536000, immutable';
 const READER_PREFIX = `${PREFIX}reader/`;
+const VIEW = /^\/exhibit\/[^/]+\/view$/;
 const ROUTE = /^\/exhibit\/([^/]+)\/(?:(view|reader)|files\/(.+))$/;
+
+/**
+ * White behind the artifact, as in a browser tab. Without it the dark theme of LibreChat shows
+ * through a page that sets no background, behind that page's black text.
+ */
+const FRAME_STYLE =
+  'html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}iframe{background:#fff}';
 
 export interface ServedFile {
   path: string;
@@ -28,7 +38,7 @@ export interface OriginHandlerDeps<File extends ServedFile = ServedFile> {
   /** Our own two scripts: one for the page around an artifact, one inside it. */
   scripts: { view: string; shim: string };
   reader: ReaderBundle;
-  /** A published version of an artifact that still exists, in the tenant of the grant. */
+  /** The version, if it still exists and the person of the grant may still read it. */
   loadVersion: (grant: ViewGrant) => Promise<ServedVersion<File> | null>;
   loadContent: (grant: ViewGrant, file: File) => Promise<string | Buffer | null>;
   /** Called without address or content: the address is a credential. */
@@ -92,6 +102,29 @@ function injectShim(html: string, scriptUrl: string): string {
   return `${html.slice(0, start)}<script src="${scriptUrl}"></script>${html.slice(start)}`;
 }
 
+const STANDALONE = new Set(['document', 'object', 'embed']);
+
+/**
+ * Whether a request does not come from LibreChat's frame. A page opened in a tab of its own has no
+ * frame around it and could navigate anywhere. The check of the person is what protects the
+ * content; this only makes a copied address useless in a browser.
+ *
+ * `Sec-Fetch-Site` would not help: the artifact has no origin, so its own requests count as
+ * cross-site, like those of any other page.
+ */
+function isOutside(req: Request, isSecure: boolean): boolean {
+  /** A sandboxed page sends `null`. Another site that reads the address sends its own origin. */
+  if ((req.get('Origin') ?? 'null') !== 'null') {
+    return true;
+  }
+  const dest = req.get('Sec-Fetch-Dest');
+  if (dest === undefined) {
+    /** Browsers leave it out on plain http. On https all that can run LibreChat send it. */
+    return isSecure;
+  }
+  return STANDALONE.has(dest) || (VIEW.test(req.path) && dest !== 'iframe');
+}
+
 function decodePath(value: string): string | undefined {
   try {
     return decodeURIComponent(value);
@@ -110,8 +143,8 @@ export function createClosedOrigin(origin: ArtifactOrigin): RequestHandler {
 
 /**
  * Serves artifact content, and only that, on the artifact origin, and nothing of it anywhere
- * else. It belongs in front of cookies, sessions and body parsing: the signed address is the
- * only thing it looks at.
+ * else. It belongs in front of cookies, sessions and body parsing: who asks is in the signed
+ * address, and nowhere else.
  */
 export function createOriginHandler<File extends ServedFile = ServedFile>(
   deps: OriginHandlerDeps<File>,
@@ -145,12 +178,12 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       const frameUrl = isRead ? readerUrl : contentUrl;
       /** An image or text file cannot say that it is there, so the frame's own event has to do. */
       const isPlain = !isRead && !contentTypeOf(version.entry).startsWith('text/html');
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader('Cache-Control', CHECKED);
       res.setHeader('Content-Security-Policy', viewPolicy({ scriptUrl, frameUrl, ancestors }));
       res
         .type('text/html; charset=utf-8')
         .send(
-          `<!doctype html><html><head><meta charset="utf-8"><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style></head>` +
+          `<!doctype html><html><head><meta charset="utf-8"><style>${FRAME_STYLE}</style></head>` +
             `<body><iframe sandbox="${FRAME_SANDBOX}" referrerpolicy="no-referrer"></iframe>` +
             `<script src="${scriptUrl}" data-src="${escapeAttribute(isRead ? readerUrl : entryUrl)}" data-hosts="${escapeAttribute(ancestors.join(' '))}"${isPlain ? ' data-plain' : ''}></script></body></html>`,
         );
@@ -165,7 +198,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
       const styles = reader.styles.map(
         (name) => `<link rel="stylesheet" href="${bundleUrl}${name}">`,
       );
-      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.setHeader('Cache-Control', CHECKED);
       res.setHeader(
         'Content-Security-Policy',
         readerPolicy({
@@ -192,7 +225,7 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     }
     const type = contentTypeOf(file.path);
     const isPage = type.startsWith('text/html');
-    res.setHeader('Cache-Control', 'private, max-age=3600, immutable');
+    res.setHeader('Cache-Control', CHECKED);
     res.setHeader('ETag', `"${file.sha256}${isPage ? `-${shim.name.slice(5, 21)}` : ''}"`);
     res.setHeader(
       'Content-Security-Policy',
@@ -240,13 +273,9 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     /** The artifact has no origin of its own, so it needs this to read its own files. */
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    /**
-     * Opened in a tab of its own, a page has no frame around it and could navigate anywhere.
-     * `Vary` keeps a browser from answering the tab with what a frame has put in its cache.
-     */
-    res.vary('Sec-Fetch-Dest');
-    const isTab = req.get('Sec-Fetch-Dest') === 'document';
-    if ((req.method !== 'GET' && req.method !== 'HEAD') || isTab) {
+    /** Keeps a browser from answering a tab with what a frame has put in its cache. */
+    res.vary('Sec-Fetch-Dest, Origin');
+    if ((req.method !== 'GET' && req.method !== 'HEAD') || isOutside(req, origin.isSecure)) {
       return notFound(res);
     }
     const script = scripts.get(req.path);

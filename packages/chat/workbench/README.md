@@ -21,6 +21,10 @@ The address names the view, so a link reproduces it.
 - `/compose` shows one chat twice: `Composed.tsx`, which puts the panel together from the parts the
   package exports, beside the stock `ChatPanel`. The two must look the same, and `measure` draws
   `streaming` on both. Edit `Composed.tsx` to try a layout a host might want.
+- `/history` is a host that draws the history itself, outside the panel. `History.tsx` holds the list:
+  it marks the open chat, opens one through the controller, keeps an entry of the host's own between
+  the chats, and is read again when a chat is created, a reply finishes and a title arrives. It has
+  two saved chats of its own and ignores `scenario`.
 
 | Parameter  | Values                                                  |
 | ---------- | ------------------------------------------------------- |
@@ -43,6 +47,12 @@ The address names the view, so a link reproduces it.
 - `resources` draws a chart, a table and a button where a saved reply names them, then sends a turn
   that places two in a carousel and one from the saved reply.
 - `cards` is not a chat: it draws tool, reasoning and error cards in each state they can end in.
+- `artifacts` draws the rows of the artifact tools in each state, and the row that opens an artifact.
+- `clickhouse` draws the optional card for a ClickHouse server's tools in each state, with a stand-in
+  chart and action of the host's, and once without either.
+
+Type `@` in any of them for the host's tables, which it has at hand, and its reports, which take as
+long as a request would.
 
 The panel runs its real backend. Its requests are answered in the page, so nothing reaches a
 network. To draw a running LibreChat instead:

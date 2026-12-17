@@ -163,10 +163,18 @@ const MESSAGES: Readonly<
   old_text_too_large: 'Use shorter old_text values, or send the whole file with files.',
   edits_failed: 'Read the file again and correct every edit listed here.',
   syntax_error: 'The checker did not recognise this syntax. Correct it and send the change again.',
-  busy: 'Too many checks are running. Try again shortly.',
+  busy: 'The server is too busy to apply edits now. Nothing is known to be wrong with them. Send the same change again shortly.',
   check_failed:
-    'Checking took too long or needed too much memory. Send less content, or split large files.',
-  content_too_large: 'Split the change over several updates, or use edits instead of whole files.',
+    'The server could not apply these edits. Nothing is known to be wrong with them. Send the whole file with files instead.',
+  content_too_large:
+    'Save a part first and add the rest with updates, or use edits instead of whole files.',
+  entry_required:
+    'There are several files that could open first. Name one with entry, or call it index.html.',
+  entry_not_found: 'entry must be the path of one of the files.',
+  invalid_path: 'Use relative paths such as index.html or css/style.css.',
+  file_too_large: 'Split this file into smaller ones.',
+  version_too_large: 'Make the files smaller, or remove some.',
+  too_many_files: 'Put several files into one.',
   kind_unsupported: 'React artifacts cannot be changed with this tool yet.',
   audience_changed: 'Other people can see this artifact than you assumed. Check before you repeat.',
   blocked_content: 'The content rules of this server do not allow this content.',

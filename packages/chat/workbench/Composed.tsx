@@ -9,13 +9,16 @@ import {
   ChatPanelRoot,
   ChatPanelThread,
 } from '@librechat/chat/host';
-import type { ChatPanelRootProps } from '@librechat/chat/host';
+import type { ChatPanelComposerProps, ChatPanelRootProps } from '@librechat/chat/host';
 
 /**
  * The stock panel written out from the parts the package exports, as a host that adds, moves or
  * leaves out something starts. Nothing is changed here, so it has to look and cost the same.
  */
-export function Composed(root: Omit<ChatPanelRootProps, 'children'>) {
+type ComposedProps = Omit<ChatPanelRootProps, 'children'> &
+  Pick<ChatPanelComposerProps, 'mentions'>;
+
+export function Composed({ mentions, ...root }: ComposedProps) {
   return (
     <ChatPanelRoot {...root}>
       <ChatPanelHistory />
@@ -26,7 +29,7 @@ export function Composed(root: Omit<ChatPanelRootProps, 'children'>) {
         </ChatPanelHeader>
         <ChatPanelThread>
           <ChatPanelMessages />
-          <ChatPanelComposer />
+          <ChatPanelComposer mentions={mentions} />
         </ChatPanelThread>
       </ChatPanelMain>
     </ChatPanelRoot>

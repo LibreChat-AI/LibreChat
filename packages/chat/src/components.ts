@@ -65,6 +65,8 @@ export type {
   AgentToolCall,
   PartRenderers,
   ToolInfoProps,
+  ToolInfoMatch,
+  ToolInfoMatcher,
   PartRenderProps,
   ToolRenderProps,
   ToolInfo,

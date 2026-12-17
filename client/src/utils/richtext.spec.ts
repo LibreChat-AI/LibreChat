@@ -154,6 +154,11 @@ describe('markdownToHtml', () => {
     expect(markdownToHtml(':::artifact{title="Chart component"}\ncode here\n:::')).toBe(
       '<p>Chart component</p>',
     );
+    expect(
+      markdownToHtml(
+        ':::artifact{identifier="chart", type="image/svg+xml", title="Chart component"}\ncode here\n:::',
+      ),
+    ).toBe('<p>Chart component</p>');
   });
 
   it('falls back to the button default for an untitled artifact', () => {

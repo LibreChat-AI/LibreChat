@@ -47,6 +47,22 @@ it('reads the session through the configured backend with fresh auth and encoded
   );
 });
 
+it('reads one stored message by its encoded ids', async () => {
+  const stored = { messageId: 'reply?1', conversationId: 'id/slash', text: 'North led.' };
+  const fetch = jest.spyOn(globalThis, 'fetch');
+  fetch.mockResolvedValueOnce(Response.json([stored]));
+  fetch.mockResolvedValueOnce(Response.json([]));
+  const backend = createChatBackend({ baseUrl: 'https://example.test/', headers: () => ({}) });
+  const target = { conversationId: 'id/slash', messageId: 'reply?1' };
+  const { signal } = new AbortController();
+  await expect(backend.loadMessage?.(target, signal)).resolves.toEqual(stored);
+  expect(fetch).toHaveBeenLastCalledWith(
+    'https://example.test/api/messages/id%2Fslash/reply%3F1',
+    expect.objectContaining({ signal }),
+  );
+  await expect(backend.loadMessage?.(target)).resolves.toBeNull();
+});
+
 it('downloads only validated backend-relative code output routes with current headers', async () => {
   const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('csv'));
   const backend = createChatBackend({

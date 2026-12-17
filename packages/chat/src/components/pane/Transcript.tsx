@@ -7,6 +7,7 @@ import type { MutableRefObject, ReactElement, ReactNode } from 'react';
 import type { ChatFinishResult, ChatState } from '../../core/chat';
 import type { ChatLink, ChatPhase, Outgoing } from './controller';
 import type { ChatBackend } from '../../core/transport/backend';
+import type { ChatFailureCause } from '../../core/errors/cause';
 import type { ChatTurnStart, ChatTurnTrigger } from './events';
 import type { ChatSubmitResult, TurnResult } from './send';
 import type { ChatTrigger } from '../../core/types';
@@ -14,12 +15,13 @@ import type { ChatTarget } from './target';
 import type { SpecPreset } from './config';
 import type { Carried } from './rerun';
 import { regeneration, continuation, replyAgent, replySender, agentOf, carry } from './rerun';
+import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments';
+import { bringsText, failureCode, followReply } from './turns';
 import { backendId, messagesKey, statusOf } from './backend';
 import { HEADERS_ERROR } from '../../core/transport/headers';
-import { mergeAttachments } from '../../core/attachments';
+import { causeKeys, causeOf } from '../../core/errors/cause';
 import { createEventApplier } from '../../core/apply';
 import { agentTarget, targetFields } from './target';
-import { failureCode, followReply } from './turns';
 import { erred, landed, reported } from './send';
 import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
@@ -140,9 +142,10 @@ function Transcript({
   const initial = conversationId === Constants.NEW_CONVO ? empty : query.data;
   useReport(watcher, initial ? undefined : loadPhase(query.isError ? query.error : undefined));
   if (!initial && query.isError) {
+    const cause = causeBehind(query.error);
     return (
       <Notice>
-        <p role="alert">{localize('com_ui_conversation_load_error')}</p>
+        <p role="alert">{localize(cause ? causeKeys[cause] : 'com_ui_conversation_load_error')}</p>
         <Button type="button" disabled={query.isFetching} onClick={() => void query.refetch()}>
           {localize('com_ui_retry')}
         </Button>
@@ -181,7 +184,12 @@ function loadPhase(error: unknown): ChatPhase {
   if (error === undefined) {
     return loading;
   }
-  return { status: 'failed', error: statusOf(error) === 404 ? 'not_found' : 'unavailable' };
+  const cause = causeBehind(error);
+  return {
+    status: 'failed',
+    error: statusOf(error) === 404 ? 'not_found' : 'unavailable',
+    ...(cause && { cause }),
+  };
 }
 
 /** Reports each change of what the transcript is doing; nothing while the caller has no say. */
@@ -189,11 +197,12 @@ function useReport(watcher: Watcher | undefined, phase: ChatPhase | undefined): 
   const report = watcher?.report;
   const status = phase?.status;
   const error = phase?.error ?? null;
+  const cause = phase?.cause;
   useEffect(() => {
     if (report && status) {
-      report({ status, error });
+      report({ status, error, ...(cause && { cause }) });
     }
-  }, [report, status, error]);
+  }, [report, status, error, cause]);
 }
 
 /**
@@ -254,6 +263,10 @@ function answerOf(error: unknown): unknown {
     : undefined;
 }
 
+/** Why a call failed, when the reader can do something about it. */
+const causeBehind = (error: unknown): ChatFailureCause | undefined =>
+  causeOf({ status: statusOf(error), code: failureCode(answerOf(error)) });
+
 /** What a start that failed says about its turn. Only a client error is the server's own no: one
  *  that failed, or a proxy in front of it, may have started the turn all the same. Without the
  *  host's headers nothing was sent. */
@@ -266,7 +279,8 @@ function refusal(error: unknown, target: ChatTarget | undefined): ChatSubmitResu
   if (status < 400 || status >= 500) {
     return UNCONFIRMED;
   }
-  return status === 404 && target?.agentId ? GONE : REFUSED;
+  const cause = causeBehind(error);
+  return status === 404 && target?.agentId ? GONE : { ...REFUSED, ...(cause && { cause }) };
 }
 
 /** Whether a turn the server had started ended on its agent being gone. */
@@ -277,6 +291,31 @@ function isAgentGone(data: ChatErrorData | null | undefined): boolean {
     code === ErrorTypes.AGENT_NOT_FOUND ||
     (typeof error === 'string' && error.includes(ErrorTypes.AGENT_NOT_FOUND))
   );
+}
+
+/** A flag read through `useSyncExternalStore`, as the chat is. Set beside a change to the chat, the
+ *  two are drawn together; React draws its own state later, so each would draw every row. */
+type Flag = {
+  get: () => boolean;
+  set: (next: boolean) => void;
+  subscribe: (listener: () => void) => () => void;
+};
+
+function createFlag(): Flag {
+  let value = false;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set(next) {
+      if (next === value) return;
+      value = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
 }
 
 function Recovery({
@@ -312,9 +351,12 @@ function Recovery({
   const [attachments, setAttachments] = useState<ReadonlyMap<string, TAttachment[]>>(
     () => new Map(),
   );
-  const [refreshing, setRefreshing] = useState(false);
+  const [refreshing] = useState(createFlag);
   const [failed, setFailed] = useState(false);
   const [problem, setProblem] = useState<Problem>();
+  /** Why the saved messages could not be read again, and why the last turn or attachment failed. */
+  const [unread, setUnread] = useState<ChatFailureCause>();
+  const [cause, setCause] = useState<ChatFailureCause>();
   const [retry, setRetry] = useState<() => void>(() => () => undefined);
   useEffect(() => {
     let messages = seed;
@@ -325,6 +367,8 @@ function Recovery({
     let began = true;
     /** LibreChat's code for the last failure, if it has one. */
     let code: string | undefined;
+    /** What lies behind that failure, if the reader can do something about it. */
+    let why: ChatFailureCause | undefined;
     function conclude(result: TurnResult) {
       began = true;
       outcome.current = result;
@@ -369,7 +413,7 @@ function Recovery({
     }
     async function reconcile(probingReplacement = false) {
       if (disposed || follow.conversationId === Constants.NEW_CONVO) return;
-      setRefreshing(true);
+      refreshing.set(true);
       setFailed(false);
       try {
         const conversation = follow.conversationId;
@@ -397,6 +441,7 @@ function Recovery({
               return true;
             }
           }
+          setUnread(causeBehind(result.error));
           setFailed(true);
           return false;
         }
@@ -412,7 +457,7 @@ function Recovery({
       } catch {
         if (!disposed) setFailed(true);
       } finally {
-        if (!disposed) setRefreshing(false);
+        if (!disposed) refreshing.set(false);
       }
     }
     const state: ChatState = {
@@ -434,7 +479,8 @@ function Recovery({
         if (!id) return;
         setAttachments((current) => {
           const next = new Map(current);
-          next.set(id, mergeAttachments(current.get(id), [data]));
+          const held = current.get(id) ?? [];
+          next.set(id, replaceSearchSnapshot(held, data) ?? mergeAttachments(held, [data]));
           return next;
         });
       },
@@ -478,6 +524,8 @@ function Recovery({
     let foreign = false;
     /** How the last turn sent from here was started. */
     let kind: ChatTurnTrigger = 'send';
+    /** The reply that turn writes again, if it does. */
+    let replacesId: string | undefined;
     /** Whether the chat last joined a reply, rather than sent a turn. */
     let attaching = false;
     const reply = followReply(
@@ -495,7 +543,12 @@ function Recovery({
           receivedTerminal = false;
           refreshedWithoutStream = false;
           attaching = true;
-          const stream = await backend.reconnectToStream(request);
+          why = undefined;
+          setCause(undefined);
+          const stream = await backend.reconnectToStream(request).catch((error: unknown) => {
+            why = causeBehind(error);
+            throw error;
+          });
           refreshedWithoutStream = !stream && !request.abortSignal?.aborted;
           if (stream && !disposed) reply.join(stream);
           if (refreshedWithoutStream) {
@@ -512,13 +565,22 @@ function Recovery({
           receivedTerminal = false;
           refreshedWithoutStream = false;
           began = false;
+          why = undefined;
+          setCause(undefined);
           outcome.current = UNCONFIRMED;
           const sentAt = Date.now();
-          if (turn) host.current.watcher?.send({ trigger: kind, target: turn });
+          if (turn) {
+            host.current.watcher?.send({
+              trigger: kind,
+              target: turn,
+              ...(replacesId !== undefined && { replacesId }),
+            });
+          }
           const result = await backend.sendMessages(request).catch((error: unknown) => {
             if (!disposed) {
               outcome.current = refusal(error, turn);
               code = failureCode(answerOf(error));
+              why = causeBehind(error);
             }
             throw error;
           });
@@ -542,7 +604,9 @@ function Recovery({
         abort(request) {
           if (!backend.abort)
             return Promise.reject(new Error('Transcript cannot stop a generation'));
-          return backend.abort(request);
+          const answer = backend.abort(request);
+          reply.stop(answer);
+          return answer;
         },
       },
       async prepareRequest({ chatId, input, trigger, messageId, messages }) {
@@ -553,6 +617,7 @@ function Recovery({
         foreign = false;
         const source = carried.current;
         kind = source ? 'edit' : KINDS[trigger];
+        replacesId = kind === 'regenerate' ? messageId : undefined;
         reply.leave();
         reply.clear();
         code = undefined;
@@ -593,6 +658,14 @@ function Recovery({
       },
       applyEvent: applier.applyEvent,
       onEvent(event) {
+        if (event.type === 'created') {
+          reply.name(event.data.turn?.responseMessageId);
+        } else if (event.type === 'sync') {
+          reply.name(event.data.resumeState?.responseMessageId);
+        }
+        if (bringsText(event, kind !== 'continue')) {
+          reply.text();
+        }
         if (event.type === 'created' || event.type === 'sync') {
           begin();
         } else if (event.type === 'final') {
@@ -606,14 +679,19 @@ function Recovery({
           }
           receivedTerminal = true;
           code = failureCode(event.data.error);
+          why = causeOf({ code });
           mayBeUnsaved =
             event.data.earlyAbort === true ||
             (event.data.reconcile === true && event.data.reconcileReason !== 'generation_replaced');
-        } else if (event.type === 'error' && event.status == null) {
+        } else if (event.type === 'error' && event.status != null) {
+          why = causeOf({ status: event.status });
+        } else if (event.type === 'error') {
           /* Started, then refused before it ran: nothing is saved, so the composer keeps the text. */
           code = failureCode(event.data);
+          why = causeOf({ code });
           if (!began) {
-            conclude(turn?.agentId && isAgentGone(event.data) ? GONE : REFUSED);
+            const refused = { ...REFUSED, ...(why && { cause: why }) };
+            conclude(turn?.agentId && isAgentGone(event.data) ? GONE : refused);
             reply.clear();
           }
           receivedTerminal = true;
@@ -631,6 +709,7 @@ function Recovery({
         }
         reply.end(result, receivedTerminal, code);
         setProblem(problemOf(result));
+        setCause(isError ? why : undefined);
         if (isError && !isDisconnect && !foreign && turn?.agentId) {
           host.current.watcher?.fail(turn.agentId);
         }
@@ -662,9 +741,7 @@ function Recovery({
       follow.dispose();
       applier.reset();
     };
-  }, [backend, client, id, refetch, seed, sessionKey]);
-  const reloading = useRef(refreshing);
-  reloading.current = refreshing;
+  }, [backend, client, id, refetch, refreshing, seed, sessionKey]);
   /** The same functions for the life of the chat: every row reads them, so new ones would
    *  re-render the whole thread. */
   const controls = useMemo(() => {
@@ -673,7 +750,7 @@ function Recovery({
     }
     const idle = (messageId?: string) =>
       choose(chat.messages, host.current.route, messageId) != null &&
-      !reloading.current &&
+      !refreshing.get() &&
       chat.connection === 'idle' &&
       chat.status !== 'submitted' &&
       !chat.pendingAction;
@@ -734,29 +811,30 @@ function Recovery({
         ),
       stop: () => void chat.stop().catch(() => undefined),
     };
-  }, [chat]);
-  return chat && controls ? (
+  }, [chat, refreshing]);
+  /* The same tree before the chat is there as after: another one would mount every row twice. */
+  return (
     <Live
       chat={chat}
+      initial={initial}
       attachments={attachments}
       refreshing={refreshing}
       failed={failed}
       problem={problem}
+      cause={failed ? unread : cause}
       retry={retry}
       again={again}
       approvals={backend.resume != null}
       watcher={watcher}
-      send={backend.sendMessages ? controls.send : undefined}
-      submit={backend.sendMessages ? controls.submit : undefined}
-      regenerate={backend.sendMessages ? controls.regenerate : undefined}
-      proceed={backend.sendMessages ? controls.proceed : undefined}
-      update={controls.update}
-      stop={backend.abort ? controls.stop : undefined}
+      send={backend.sendMessages && controls?.send}
+      submit={backend.sendMessages && controls?.submit}
+      regenerate={backend.sendMessages && controls?.regenerate}
+      proceed={backend.sendMessages && controls?.proceed}
+      update={controls?.update}
+      stop={backend.abort && controls?.stop}
     >
       {children}
     </Live>
-  ) : (
-    <>{children({ messages: initial, recovering: true, running: false })}</>
   );
 }
 
@@ -796,10 +874,12 @@ const NOTICES: Record<Problem, string> = {
 
 function Live({
   chat,
+  initial,
   attachments,
   refreshing,
   failed,
   problem,
+  cause,
   retry,
   again,
   send,
@@ -812,12 +892,15 @@ function Live({
   stop,
   children,
 }: {
-  chat: Chat;
+  /** Absent for the first draw, which shows the `initial` messages. */
+  chat?: Chat;
+  initial: TMessage[];
   watcher?: Watcher;
   attachments: ReadonlyMap<string, TAttachment[]>;
-  refreshing: boolean;
+  refreshing: Flag;
   failed: boolean;
   problem?: Problem;
+  cause?: ChatFailureCause;
   retry: () => void;
   again: MutableRefObject<() => void>;
   send?: ChatTranscriptState['send'];
@@ -830,23 +913,22 @@ function Live({
   children: ChatTranscriptProps['children'];
 }): ReactElement {
   const localize = useLocalize();
-  const subscribe = useCallback((listener: () => void) => chat.subscribe(listener), [chat]);
-  useSyncExternalStore(
-    subscribe,
-    () => chat.version,
-    () => chat.version,
+  const subscribe = useCallback(
+    (listener: () => void) => chat?.subscribe(listener) ?? (() => undefined),
+    [chat],
   );
-  const recovering =
-    refreshing ||
-    chat.connection !== 'idle' ||
-    chat.status === 'submitted' ||
-    chat.pendingAction != null;
-  const running =
-    chat.status === 'submitted' || chat.status === 'streaming' || chat.pendingAction != null;
+  const version = () => chat?.version;
+  useSyncExternalStore(subscribe, version, version);
+  const reloading = useSyncExternalStore(refreshing.subscribe, refreshing.get, refreshing.get);
+  const status = chat?.status;
+  const pending = chat?.pendingAction != null;
+  const recovering = reloading || chat?.connection !== 'idle' || status === 'submitted' || pending;
+  const running = status === 'submitted' || status === 'streaming' || pending;
   const settled: ChatPhase['status'] = recovering ? 'loading' : 'ready';
-  const active: ChatPhase['status'] = chat.pendingAction != null ? 'paused' : 'running';
-  useReport(watcher, { status: running ? active : settled, error: null });
-  const messages = useLiveMessages(chat.messages, attachments);
+  const active: ChatPhase['status'] = pending ? 'paused' : 'running';
+  useReport(watcher, chat && { status: running ? active : settled, error: null, cause });
+  const messages = useLiveMessages(chat?.messages ?? initial, attachments);
+  const general = failed || !problem ? 'com_ui_conversation_load_error' : NOTICES[problem];
   const content = children({
     messages,
     recovering,
@@ -861,11 +943,9 @@ function Live({
   return (
     <>
       {approvals ? <Approvals chat={chat}>{content}</Approvals> : content}
-      {(failed || (chat.status === 'error' && problem)) && (
+      {chat && (failed || (status === 'error' && problem)) && (
         <Notice>
-          <p role="alert">
-            {localize(failed || !problem ? 'com_ui_conversation_load_error' : NOTICES[problem])}
-          </p>
+          <p role="alert">{localize(cause ? causeKeys[cause] : general)}</p>
           <Button
             type="button"
             disabled={recovering}

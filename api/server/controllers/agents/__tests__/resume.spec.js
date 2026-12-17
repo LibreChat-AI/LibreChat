@@ -160,7 +160,10 @@ jest.mock('~/models', () => ({
   saveMessage: (...args) => mockSaveMessage(...args),
   stampForcedRetention: (...args) => mockStampForcedRetention(...args),
   getConvo: (...args) => mockGetConvo(...args),
-  getChatProject: (...args) => mockGetChatProject(...args),
+  getChatProjectGrant: async (viewer, id) => {
+    const project = await mockGetChatProject(viewer.id, id);
+    return project && { project, owner: true, permissions: 15 };
+  },
   getMessages: (...args) => mockGetMessages(...args),
   getFiles: (...args) => mockGetFiles(...args),
   getProjectFiles: (...args) => mockGetProjectFiles(...args),
@@ -599,11 +602,17 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           expiresAt: new Date(Date.now() + 60_000),
         });
         const claim = await store.claim(scope, proposal.id);
-        const recorded = await store.record(scope, proposal.id, claim, {
-          status: 'copied',
-          conversationId: CONVO_ID,
-          anchor: { sourceMessageId: 'tip', messageId: THREAD_PARENT_ID },
-        });
+        const recorded = await store.record(
+          scope,
+          proposal.id,
+          claim,
+          {
+            status: 'copied',
+            conversationId: CONVO_ID,
+            anchor: { sourceMessageId: 'tip', messageId: THREAD_PARENT_ID },
+          },
+          { deadline: new Date(Date.now() + 60_000), keepUntil: new Date(Date.now() + 120_000) },
+        );
         if (!recorded) throw new Error('Could not record fixture copy');
         const binding = {
           agentId: AGENT_ID,
@@ -3181,6 +3190,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           : getChatProjectContextKey({
               ...projectRecord(pendingRevision),
               projectId: 'project-1',
+              files: [{ file_id: 'file-1', user: USER_ID }],
               resources: [toCanonicalProjectResource(projectResource)],
             });
       mockGetConvo.mockResolvedValue(projectConversation);
@@ -4254,6 +4264,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
       const client = await mockInitializeClient.mock.results[0].value.then((r) => r.client);
       expect(client.resumeCompletion).toHaveBeenCalledWith(expect.objectContaining({ runSteps }));
+      expect(client.responseMessageId).toBe(RESPONSE_MSG_ID);
     });
 
     it('restores authored skills only from the claimed generation metadata', async () => {

@@ -56,6 +56,8 @@ export type MCPReinitializeFailureReason =
   | 'unreachable'
   | 'missing_custom_user_vars'
   | 'oauth_required'
+  /** The server answered 401 or 403 to a connection made with the user's saved values. */
+  | 'credentials_rejected'
   | 'initialization_failed';
 
 export interface MCPReinitializeResponse {

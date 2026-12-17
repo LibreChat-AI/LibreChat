@@ -180,9 +180,7 @@ jobs:
                   require(len(names) == len(set(names)) and required.issubset(names),
                           f'Missing or duplicate full-suite jobs: {filename}')
                   require(all(job.get('status') == 'completed' and job.get('head_sha') == dev
-                              and (job.get('conclusion') == 'success'
-                                   or (job.get('name') == 'Codegraph select'
-                                       and job.get('conclusion') == 'skipped')) for job in jobs),
+                              and job.get('conclusion') == 'success' for job in jobs),
                           f'Failed, skipped, or incomplete full-suite job: {filename}')
                   latest = api(f'actions/runs/{run_id}')
                   require(all(latest.get(key) == run.get(key) for key in (

@@ -5,6 +5,9 @@ const {
   createArtifactService,
   createArtifactSweeper,
   createArtifactHandlers,
+  createViewLinks,
+  createDraftChecker,
+  draftWorkerPath,
   getLocalStorageRegion,
 } = require('@librechat/api');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
@@ -13,6 +16,7 @@ const { grantPermission } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { getAppConfig } = require('~/server/services/Config');
+const isBanned = require('~/cache/accountBan');
 const db = require('~/models');
 
 const store = createArtifactStore({ getFileStrategy, getStrategyFunctions });
@@ -26,22 +30,38 @@ const startArtifactSweep = createArtifactSweeper({
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
 
+const check = createArtifactAccess({ db, hasCapability });
+
 const artifactService = createArtifactService({
   db,
   store,
   logger,
   grantPermission,
-  check: createArtifactAccess({ db, hasCapability }),
+  check,
 });
 
-const artifactHandlers = createArtifactHandlers({ service: artifactService, logger });
+const artifactHandlers = createArtifactHandlers({
+  logger,
+  service: artifactService,
+  links: createViewLinks(process.env),
+});
+
+/** What the artifact tools of agents are built from. Starts no process before the first check. */
+const artifactTools = {
+  logger,
+  service: artifactService,
+  checker: createDraftChecker(draftWorkerPath(), { logger }),
+};
 
 const mountArtifactOrigin = createArtifactMount({
   db,
+  check,
   store,
   logger,
+  isBanned,
+  getAppConfig,
   env: process.env,
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
 
-module.exports = { startArtifactSweep, artifactHandlers, mountArtifactOrigin };
+module.exports = { startArtifactSweep, artifactHandlers, artifactTools, mountArtifactOrigin };

@@ -1,0 +1,465 @@
+import { Readable } from 'node:stream';
+import { logger } from '@librechat/data-schemas';
+import { Providers, formatAgentMessages } from '@librechat/agents';
+import type { InputItem } from '../responses/types';
+import type { ChatMessage } from '../openai/types';
+import type { FileInputHost } from './documents';
+import type { ServerRequest } from '~/types';
+import { convertInputToMessages } from '../responses/service';
+import { createValidPdf } from '~/files/encode/pdf.fixture';
+import { resolveRemoteInputFiles } from './documents';
+import { convertMessages } from '../openai/service';
+
+const payload = { filename: 'notes.txt', file_data: 'data:text/plain;base64,d29ya3M=' };
+function host(provider = Providers.OPENAI, config?: ServerRequest['config']) {
+  const primaryConfig = { endpoint: provider, provider, model_parameters: {} };
+  return {
+    req: { config } as ServerRequest,
+    principal: { userId: 'owner', tenantId: 'tenant' },
+    primaryConfig,
+    recipients: [primaryConfig],
+    getOwnedFiles: jest.fn(),
+    getStrategyFunctions: jest.fn(),
+  } satisfies FileInputHost;
+}
+
+describe('remote document inputs', () => {
+  it.each([
+    [Providers.OPENAI, { type: 'file', file: payload }],
+    [
+      Providers.ANTHROPIC,
+      { type: 'document', source: { type: 'text', data: 'works', media_type: 'text/plain' } },
+    ],
+    [Providers.GOOGLE, { type: 'media', data: 'd29ya3M=', mimeType: 'text/plain' }],
+    [
+      Providers.BEDROCK,
+      { type: 'file', source_type: 'base64', data: 'd29ya3M=', mime_type: 'text/plain' },
+    ],
+  ] as const)(
+    'formats Chat and Responses files for %s and preserves part order',
+    async (provider, expected) => {
+      const deps = host(provider);
+      const chat: ChatMessage[] = [
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'before' },
+            { type: 'file', file: payload },
+            { type: 'text', text: 'after' },
+          ],
+        },
+      ];
+      const responses: InputItem[] = [
+        {
+          role: 'user',
+          content: [
+            { type: 'input_text', text: 'before' },
+            { type: 'input_file', ...payload },
+            { type: 'input_text', text: 'after' },
+          ],
+        },
+      ];
+      const expectedContent = [
+        { type: 'text', text: 'before' },
+        expect.objectContaining(expected),
+        { type: 'text', text: 'after' },
+      ];
+      const chatMap = await resolveRemoteInputFiles('chat', chat, deps);
+      const responsesMap = await resolveRemoteInputFiles('responses', responses, deps);
+      expect(
+        formatAgentMessages(convertMessages(chat, chatMap) as never).messages[0].content,
+      ).toEqual(expectedContent);
+      expect(
+        formatAgentMessages(convertInputToMessages(responses, 2, responsesMap)).messages[0].content,
+      ).toEqual(expectedContent);
+      expect(convertInputToMessages(responses)[0].content).toContainEqual({
+        type: 'text',
+        text: '[File: notes.txt]',
+      });
+      expect(deps.getOwnedFiles).not.toHaveBeenCalled();
+      expect(deps.getStrategyFunctions).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([Providers.OPENAI, Providers.ANTHROPIC, Providers.GOOGLE, Providers.BEDROCK])(
+    'keeps a file inside a function result a filename placeholder for %s',
+    async (provider) => {
+      const deps = host(provider);
+      const output = [
+        { type: 'input_text' as const, text: 'before' },
+        { type: 'input_file' as const, ...payload },
+        { type: 'input_file' as const, filename: 'stored.pdf', file_id: 'stored' },
+        { type: 'input_file' as const, file_url: 'https://files.example/a?token=private' },
+      ];
+      const input: InputItem[] = [
+        { role: 'user', content: [{ type: 'input_file', ...payload }] },
+        { type: 'function_call', call_id: 'c', name: 'report', arguments: '{}' },
+        { type: 'function_call_output', call_id: 'c', output },
+      ];
+      const files = await resolveRemoteInputFiles('responses', input, deps);
+      expect(files?.size).toBe(1);
+      const { messages } = formatAgentMessages(convertInputToMessages(input, 2, files));
+      const result = messages[messages.length - 1];
+      expect(result.content).toEqual([
+        { type: 'text', text: 'before' },
+        { type: 'text', text: '[File: notes.txt]' },
+        { type: 'text', text: '[File: stored.pdf]' },
+        { type: 'text', text: '[File: unknown]' },
+      ]);
+      expect(await resolveRemoteInputFiles('responses', input.slice(1), deps)).toBeUndefined();
+      expect(deps.getOwnedFiles).not.toHaveBeenCalled();
+      expect(deps.getStrategyFunctions).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([Providers.OPENAI, Providers.ANTHROPIC, Providers.GOOGLE, Providers.BEDROCK])(
+    'rejects malformed PDF data for %s',
+    async (provider) => {
+      const part = {
+        type: 'input_file',
+        filename: 'read.pdf',
+        file_data: 'data:application/pdf;base64,YnJva2Vu',
+      };
+      await expect(
+        resolveRemoteInputFiles('responses', [{ role: 'user', content: [part] }], host(provider)),
+      ).rejects.toMatchObject({ status: 400 });
+    },
+  );
+
+  it.each(['chat', 'responses'] as const)(
+    'explicitly rejects external file URLs for %s',
+    async (protocol) => {
+      const fields = { file_url: 'https://example.com/report.pdf' };
+      const part =
+        protocol === 'chat' ? { type: 'file', file: fields } : { type: 'input_file', ...fields };
+      await expect(
+        resolveRemoteInputFiles(protocol, [{ role: 'user', content: [part] }], host()),
+      ).rejects.toMatchObject({ status: 400 });
+    },
+  );
+
+  it('uses the Azure Responses wire shape and rejects Azure Chat Completions', async () => {
+    const deps = host(Providers.AZURE);
+    const part = { type: 'input_file', ...payload };
+    const input = [{ role: 'user', content: [part] }];
+    await expect(resolveRemoteInputFiles('responses', input, deps)).rejects.toThrow(
+      'does not support',
+    );
+    deps.primaryConfig.model_parameters = { useResponsesApi: true };
+    const files = await resolveRemoteInputFiles('responses', input, deps);
+    expect(files?.get(part)).toEqual({ type: 'input_file', ...payload });
+  });
+
+  describe('agents that cannot read documents', () => {
+    const azure = {
+      endpoint: 'azureOpenAI',
+      provider: 'azureOpenAI',
+      model_parameters: { useResponsesApi: false },
+    };
+    const input = [{ role: 'user', content: [{ type: 'file', file: payload }] }];
+    const run = (
+      agent: Partial<FileInputHost['primaryConfig']>,
+      handoffs = [] as (typeof azure)[],
+    ) => {
+      const deps = host(Providers.OPENAI, {
+        fileConfig: { endpoints: { azureOpenAI: { supportedMimeTypes: ['application/pdf'] } } },
+      } as unknown as ServerRequest['config']);
+      const primaryConfig = { ...deps.primaryConfig, ...agent };
+      return resolveRemoteInputFiles('chat', input, {
+        ...deps,
+        primaryConfig,
+        recipients: [primaryConfig, ...handoffs],
+      });
+    };
+
+    it.each([
+      ['a loaded subagent', { subagentAgentConfigs: [azure] }],
+      ['a subagent loaded on demand', { lazySubagentConfigs: [azure] }],
+      ['a member of a subagent graph', { subagentGraphConfigs: [{ memberConfigs: [azure] }] }],
+    ])('do not block the file when they are %s, which never receives it', async (_kind, agent) => {
+      expect((await run(agent))?.size).toBe(1);
+    });
+
+    it('block the file when they take over the conversation', async () => {
+      await expect(run({}, [azure])).rejects.toThrow('does not support document input');
+    });
+  });
+
+  it('batches references by owner and tenant, reads each unique stored file once, and preserves repeated positions', async () => {
+    const deps = host(Providers.GOOGLE);
+    deps.getOwnedFiles.mockResolvedValue([
+      {
+        file_id: 'f',
+        source: 'local',
+        filepath: 'f.txt',
+        filename: 'f.txt',
+        type: 'text/plain',
+        bytes: 5,
+      },
+    ]);
+    const getDownloadStream = jest.fn(async () => Readable.from(['works']));
+    deps.getStrategyFunctions.mockReturnValue({ getDownloadStream });
+    const left = { type: 'file', file: { file_id: 'f' } };
+    const right = { ...left };
+    const input = [{ role: 'user', content: [left, right] }];
+    const files = await resolveRemoteInputFiles('chat', input, deps);
+    expect(deps.getOwnedFiles).toHaveBeenCalledWith(['f'], { userId: 'owner', tenantId: 'tenant' });
+    expect(getDownloadStream).toHaveBeenCalledTimes(1);
+    expect(files?.get(left)).toEqual({ type: 'media', mimeType: 'text/plain', data: 'd29ya3M=' });
+    expect(files?.get(right)).toEqual(files?.get(left));
+  });
+
+  it.each(['two IDs', 'repeated ID', 'mixed inline and ID'])(
+    'enforces the Responses aggregate byte cap before any blob read: %s',
+    async (variant) => {
+      const deps = host(Providers.OPENAI, {
+        fileConfig: {
+          serverFileSizeLimit: 256,
+          endpoints: { default: { fileSizeLimit: 256, totalSizeLimit: 512, fileLimit: 8 } },
+        },
+      } as unknown as ServerRequest['config']);
+      const MiB = 1024 * 1024;
+      const file = (id: string, bytes: number) => ({
+        file_id: id,
+        filename: 'report.txt',
+        type: 'text/plain',
+        source: 'local',
+        filepath: id,
+        bytes,
+      });
+      deps.getOwnedFiles.mockResolvedValue([
+        file('a', variant === 'mixed inline and ID' ? 50 * MiB : 26 * MiB),
+        file('b', 26 * MiB),
+      ]);
+      const first = { type: 'input_file', file_id: 'a' };
+      const second =
+        variant === 'mixed inline and ID'
+          ? { type: 'input_file', ...payload }
+          : { type: 'input_file', file_id: variant === 'two IDs' ? 'b' : 'a' };
+      const input = [{ role: 'user', content: [first, second] }];
+      await expect(resolveRemoteInputFiles('responses', input, deps)).rejects.toMatchObject({
+        status: 413,
+      });
+      expect(deps.getStrategyFunctions).not.toHaveBeenCalled();
+    },
+  );
+
+  it('bounds the storage stream by the size admitted for the request', async () => {
+    const deps = host(Providers.GOOGLE);
+    deps.getOwnedFiles.mockResolvedValue([
+      {
+        file_id: 'small',
+        filename: 'notes.txt',
+        type: 'text/plain',
+        source: 'local',
+        filepath: 'notes.txt',
+        bytes: 1,
+      },
+    ]);
+    deps.getStrategyFunctions.mockReturnValue({
+      getDownloadStream: async () => Readable.from(['longer']),
+    });
+    const input = [{ role: 'user', content: [{ type: 'input_file', file_id: 'small' }] }];
+    await expect(resolveRemoteInputFiles('responses', input, deps)).rejects.toMatchObject({
+      status: 413,
+    });
+  });
+
+  it('sanitizes unexpected storage errors before they can reach the client or its logs', async () => {
+    const deps = host(Providers.GOOGLE);
+    deps.getOwnedFiles.mockResolvedValue([
+      {
+        file_id: 'f',
+        filename: 'f.txt',
+        type: 'text/plain',
+        source: 'local',
+        filepath: 'f.txt',
+        bytes: 10,
+      },
+    ]);
+    deps.getStrategyFunctions.mockReturnValue({
+      getDownloadStream: async () => {
+        throw new Error('https://example.org/a?X-Amz-Signature=private');
+      },
+    });
+    const input = [{ role: 'user', content: [{ type: 'input_file', file_id: 'f' }] }];
+    await expect(resolveRemoteInputFiles('responses', input, deps)).rejects.toMatchObject({
+      status: 502,
+      message: 'Document storage could not be read.',
+    });
+  });
+
+  it('rejects binary input labeled as text before it enters a model message', async () => {
+    const input = [
+      {
+        role: 'user',
+        content: [
+          { type: 'input_file', filename: 'a.txt', file_data: 'data:text/plain;base64,/wA=' },
+        ],
+      },
+    ];
+    await expect(resolveRemoteInputFiles('responses', input, host())).rejects.toMatchObject({
+      status: 400,
+    });
+  });
+
+  it('retains explicit PDF detail only for recipients that can accept it', async () => {
+    const deps = host(Providers.OPENAI);
+    deps.primaryConfig.model_parameters = { useResponsesApi: true };
+    const part = {
+      type: 'input_file',
+      filename: 'a.pdf',
+      file_data: 'data:application/pdf;base64,' + createValidPdf(1).toString('base64'),
+      detail: 'low',
+    };
+    const input = [{ role: 'user', content: [part] }];
+    expect((await resolveRemoteInputFiles('responses', input, deps))?.get(part)).toMatchObject({
+      type: 'input_file',
+      detail: 'low',
+    });
+    await expect(
+      resolveRemoteInputFiles('responses', input, host(Providers.ANTHROPIC)),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('fails a mixed accessible/inaccessible batch before opening storage', async () => {
+    const deps = host();
+    deps.getOwnedFiles.mockResolvedValue([{ file_id: 'a', bytes: 5 }]);
+    const input = [
+      { role: 'user', content: ['a', 'b'].map((file_id) => ({ type: 'input_file', file_id })) },
+    ];
+    await expect(resolveRemoteInputFiles('responses', input, deps)).rejects.toMatchObject({
+      status: 404,
+      message: 'File not found.',
+    });
+    expect(deps.getStrategyFunctions).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {},
+    { file_data: 'test' },
+    { ...payload, file_id: 'id' },
+    { ...payload, file_data: 'data:text/plain;base64,a==' },
+    { ...payload, file_data: 'data:text/plain;base64,not-valid!' },
+    { file_id: { $ne: null } },
+  ])(
+    'rejects malformed file data or references before looking up stored files',
+    async (invalid) => {
+      const deps = host();
+      await expect(
+        resolveRemoteInputFiles(
+          'chat',
+          [{ role: 'user', content: [{ type: 'file', file: invalid }] }],
+          deps,
+        ),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(deps.getOwnedFiles).not.toHaveBeenCalled();
+    },
+  );
+
+  it('applies the configured custom endpoint MIME policy before encoding', async () => {
+    const deps = host(Providers.OPENAI, {
+      fileConfig: {
+        endpoints: { 'private-endpoint': { supportedMimeTypes: ['application/pdf'] } },
+      },
+    } as unknown as ServerRequest['config']);
+    const agent = { ...deps.primaryConfig, endpoint: 'private-endpoint' };
+    const input = [{ role: 'user', content: [{ type: 'file', file: payload }] }];
+    await expect(
+      resolveRemoteInputFiles('chat', input, {
+        ...deps,
+        primaryConfig: agent,
+        recipients: [agent],
+      }),
+    ).rejects.toMatchObject({ status: 400, message: expect.stringContaining('disallowed') });
+  });
+
+  it('counts every occurrence of the same file against the configured limit', async () => {
+    const deps = host(Providers.OPENAI, {
+      fileConfig: { endpoints: { openAI: { fileLimit: 1 } } },
+    } as unknown as ServerRequest['config']);
+    deps.getOwnedFiles.mockResolvedValue([{ file_id: 'owned', type: 'text/plain', bytes: 20 }]);
+    const input = [
+      { role: 'user', content: [1, 2].map(() => ({ type: 'input_file', file_id: 'owned' })) },
+    ];
+    await expect(resolveRemoteInputFiles('responses', input, deps)).rejects.toMatchObject({
+      status: 413,
+    });
+    expect(deps.getOwnedFiles).not.toHaveBeenCalled();
+    expect(deps.getStrategyFunctions).not.toHaveBeenCalled();
+  });
+
+  it('does no I/O or work for a text-only request on a host without storage', async () => {
+    await expect(
+      resolveRemoteInputFiles('chat', [{ role: 'user', content: 'hello' }]),
+    ).resolves.toBeUndefined();
+  });
+});
+
+it.each(['chat', 'responses'] as const)(
+  'redacts file metadata lookup diagnostics on %s',
+  async (protocol) => {
+    const log = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    try {
+      const deps = host();
+      const error = Object.assign(new Error('private-driver-diagnostic'), {
+        status: 503,
+        details: 'private-storage-location',
+      });
+      deps.getOwnedFiles.mockRejectedValue(error);
+      const part =
+        protocol === 'chat'
+          ? { type: 'file', file: { file_id: 'f' } }
+          : { type: 'input_file', file_id: 'f' };
+      await expect(
+        resolveRemoteInputFiles(protocol, [{ role: 'user', content: [part] }], deps),
+      ).rejects.toMatchObject({
+        status: 502,
+        code: 'file_storage_unavailable',
+        message: 'Document storage could not be read.',
+      });
+      expect(log).toHaveBeenCalledWith('[Remote file input] Metadata lookup failed', {
+        type: 'Error',
+        status: 503,
+      });
+      expect(JSON.stringify(log.mock.calls)).not.toContain('private-');
+      expect(deps.getStrategyFunctions).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  },
+);
+
+it('cancels a pending uploaded document read with the execution signal', async () => {
+  const abort = new AbortController();
+  const { promise: started, resolve: opened } = Promise.withResolvers<AbortSignal>();
+  const deps = host(Providers.GOOGLE);
+  deps.getOwnedFiles.mockResolvedValue([
+    {
+      file_id: 'f',
+      source: 'local',
+      filepath: 'f.txt',
+      filename: 'f.txt',
+      type: 'text/plain',
+      bytes: 5,
+    },
+  ]);
+  const getDownloadStream = jest.fn(async (_req, _path, options: { signal: AbortSignal }) => {
+    opened(options.signal);
+    await new Promise<void>((_, reject) =>
+      options.signal.addEventListener('abort', () => reject(options.signal.reason), { once: true }),
+    );
+    return Readable.from(['works']);
+  });
+  deps.getStrategyFunctions.mockReturnValue({ getDownloadStream });
+  const reading = resolveRemoteInputFiles(
+    'responses',
+    [{ role: 'user', content: [{ type: 'input_file', file_id: 'f' }] }],
+    { ...deps, signal: abort.signal },
+  );
+  const signal = await started;
+  abort.abort();
+  expect(signal.aborted).toBe(true);
+  await expect(reading).rejects.toMatchObject({ message: 'Document request cancelled.' });
+  expect(getDownloadStream).toHaveBeenCalledTimes(1);
+});

@@ -10,7 +10,7 @@ import {
   useLayoutEffect,
 } from 'react';
 import { useSetAtom } from 'jotai';
-import { useLocalize } from '@librechat/client';
+import { hasCoarsePointer, useLocalize } from '@librechat/client';
 import {
   Constants,
   ContentTypes,
@@ -27,6 +27,7 @@ import type {
 import type { Context, Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import type { MessageAction, MessageActions, RowActions } from '../pane/actions';
 import type { Disclosure } from '../../react/parts/disclosure';
+import type { ClipboardSource } from '../../core/clipboard';
 import type { ThreadRow } from '../../core/thread';
 import type { TurnResult } from '../pane/send';
 import {
@@ -48,6 +49,7 @@ import { MessageToolbar } from '../messages/HoverButtons';
 import useAttachments from '../messages/useAttachments';
 import { useMessagePartsHost } from '../../react/host';
 import { siblingIdxFamily } from '../../react/thread';
+import { causeIn, erred, landed } from '../pane/send';
 import { getPartKeyIndex } from '../../core/content';
 import ScrollButton from '../messages/ScrollButton';
 import { hasParallelLanes } from '../../core/lanes';
@@ -55,7 +57,7 @@ import { useChatInterface } from '../pane/config';
 import { LoadingSpinner } from '../pane/ChatPane';
 import { useListedAgent } from '../pane/Agents';
 import ContentRow from '../messages/ContentRow';
-import { erred, landed } from '../pane/send';
+import { scroller } from '../messages/scroller';
 import { toolNames } from '../pane/turns';
 import { ForkProvider } from './Fork';
 import { StoredFiles } from './Files';
@@ -163,6 +165,9 @@ function Actions({
   const latest = useRef(messages);
   latest.current = messages;
   const getMessages = useCallback(() => latest.current, []);
+  const end = useRef(tail);
+  end.current = tail;
+  const getTail = useCallback(() => end.current, []);
   const conversation = useMemo(
     (): TConversation => ({
       conversationId: chatId,
@@ -175,8 +180,8 @@ function Actions({
     [chatId, agentId],
   );
   const note = useCallback<RowActions['note']>(
-    ({ messageId }, action, rating) =>
-      link.note({ type: 'action', action, messageId, conversationId: chatId, rating }),
+    ({ messageId }, action, feedback) =>
+      link.note({ type: 'action', action, messageId, conversationId: chatId, ...feedback }),
     [link, chatId],
   );
   const disclose = useCallback<RowActions['disclose']>(
@@ -206,7 +211,7 @@ function Actions({
       offered,
       withheld,
       busy: recovering,
-      tail,
+      getTail,
       getMessages,
       regenerate:
         regenerate && offered.has('regenerate')
@@ -224,7 +229,7 @@ function Actions({
                 /* The same answer comes as soon as it is known, and again when the turn is over. */
                 if (result === last) return;
                 last = result;
-                if (!landed(result)) back(!erred(result));
+                if (!landed(result)) back(!erred(result), causeIn(result));
               };
               void submit(text, parentMessageId, source, told).then(
                 (result) => landed(result) && refresh(),
@@ -261,7 +266,10 @@ function Actions({
                     text: feedback.text,
                   };
                   setRatings((held) => new Map(held).set(message.messageId, { feedback: stored }));
-                  note(message, 'feedback', feedback?.rating ?? null);
+                  note(message, 'feedback', {
+                    rating: feedback?.rating ?? null,
+                    hasText: Boolean(feedback?.text?.trim()),
+                  });
                 })
                 .catch(() => undefined)
           : undefined,
@@ -275,7 +283,7 @@ function Actions({
     offered,
     withheld,
     recovering,
-    tail,
+    getTail,
     getMessages,
     regenerate,
     proceed,
@@ -308,7 +316,7 @@ function Column({
   extended: boolean;
 }): ReactElement {
   const localize = useLocalize();
-  const { owner, recovering, running } = useThread('ChatPanelMessages');
+  const { owner, running, focus } = useThread('ChatPanelMessages');
   const { messages, rows } = useWithin(RowsContext, 'ChatPanelMessages', 'ChatPanelThread');
   /* The column mounts once per conversation and opens on its end below, so the list's own landing
      is off: it moves every container around the marker, and the host page is one of them. */
@@ -318,6 +326,7 @@ function Column({
     messagesEndRef,
     followBottom,
     cancelGlide,
+    isGliding,
     debouncedHandleScroll,
     handleNearBottomChange,
   } = useMessageScrolling({
@@ -330,6 +339,10 @@ function Column({
     holdEnd: true,
   });
   const scrollToEnd = useCallback(() => followBottom('smooth'), [followBottom]);
+  /** On a touch screen the composer would bring up the keyboard, over what the reader came to see. */
+  const passFocus = useCallback(() => {
+    if (!hasCoarsePointer()) focus();
+  }, [focus]);
   /** The one prompt open in the editor, as LibreChat's view keeps one at a time. */
   const [editing, setEditing] = useState<string | null>(null);
   /* Sending takes the reader to the end. An edit sent again and refused opens its editor while that
@@ -358,11 +371,7 @@ function Column({
   const last = rows.length - 1;
   return (
     <div className="relative flex-1 overflow-hidden overflow-y-auto">
-      <div
-        ref={scrollableRef}
-        className="h-full w-full scrollbar-gutter-stable overflow-y-auto"
-        onScroll={debouncedHandleScroll}
-      >
+      <div {...scroller} ref={scrollableRef} onScroll={debouncedHandleScroll}>
         <div ref={contentRef} className="flex flex-col pt-4 pb-9">
           {rows.length === 0 ? (
             <div className="text-text-secondary flex w-full items-center justify-center p-3 text-base">
@@ -375,7 +384,7 @@ function Column({
                   key={row.message.messageId}
                   row={row}
                   isLast={index === last}
-                  isSubmitting={recovering && index === last && !row.message.isCreatedByUser}
+                  isSubmitting={running && index === last && !row.message.isCreatedByUser}
                   editing={editing === row.message.messageId}
                   setEditing={setEditing}
                   extended={extended}
@@ -394,12 +403,18 @@ function Column({
         messagesEndRef={messagesEndRef}
         scrollHandler={scrollToEnd}
         onNearBottomChange={handleNearBottomChange}
+        isGliding={isGliding}
+        onFocusLost={passFocus}
       />
     </div>
   );
 }
 
 const noActions: ReadonlySet<MessageAction> = new Set();
+
+/** What a row above the newest is told in place of that one's id, which changes twice in each turn
+ *  and would draw every saved row again. */
+const elsewhere = '';
 
 /** The host's part of one message's toolbar. */
 function Extra({
@@ -498,8 +513,13 @@ const Row = memo(function Row({
       }),
     [messageId, setEditing],
   );
-  const source = useMemo(() => getMessageClipboardSource(message), [message]);
-  const write = useClipboardCopy({ text: source.text, content: source.content, searchResults });
+  const source = useMemo((): ClipboardSource => {
+    const { text, content, variant, isCreatedByUser } = getMessageClipboardSource(message);
+    /* A task's results are drawn without resources, so their markers are copied as shown. */
+    const typed = variant === 'lite' || isCreatedByUser === true;
+    return { text, content, searchResults, isCreatedByUser: typed };
+  }, [message, searchResults]);
+  const write = useClipboardCopy(source);
   const copy = useCallback(
     (setIsCopied: Dispatch<SetStateAction<boolean>>) => {
       if (write(setIsCopied)) note?.(latest.current, 'copy');
@@ -509,10 +529,7 @@ const Row = memo(function Row({
   /* What the host draws in place of a reply's markers is not text, so a reply of markers alone
      has nothing to copy. */
   const resources = useMessagePartsHost().renderContentParts?.drawsResources === true;
-  const copyable = useMemo(
-    () => hasCopyableText({ text: source.text, content: source.content, searchResults, resources }),
-    [source, searchResults, resources],
-  );
+  const copyable = useMemo(() => hasCopyableText({ ...source, resources }), [source, resources]);
   const getCanCopy = useCallback(() => copyable, [copyable]);
   const regenerate = actions?.regenerate;
   const onRegenerate = useCallback(() => regenerate?.(messageId), [regenerate, messageId]);
@@ -555,7 +572,8 @@ const Row = memo(function Row({
         conversation={actions.conversation}
         regenerate={onRegenerate}
         handleContinue={onContinue}
-        latestMessageId={actions.tail}
+        latestMessageId={isLast ? messageId : elsewhere}
+        getLatestMessageId={actions.getTail}
         isLast={isLast}
         handleFeedback={rate ? onFeedback : undefined}
         rating={actions.ratings.get(messageId)}

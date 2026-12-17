@@ -254,6 +254,56 @@ describe("a host's own action", () => {
   });
 });
 
+describe('the toolbar of a message above the newest', () => {
+  it('is drawn again once when a turn is over, though the saved messages are read again', async () => {
+    const asked = { ...prompt, messageId: 'asked', parentMessageId: 'reply', text: 'And then?' };
+    const answer = { ...reply, messageId: 'answer', parentMessageId: 'asked', text: 'South.' };
+    routes['POST /api/agents/chat/agents'] = {
+      body: {
+        streamId: id,
+        conversationId: id,
+        generationCreatedAt: 3000,
+        generationProtocolVersion: 2,
+        status: 'started',
+      },
+    };
+    await mount();
+    const read = jest.mocked(getSpeechText);
+    /** Strict mode draws everything twice. */
+    const drawn = () => {
+      const count = read.mock.calls.filter(([{ text }]) => text === prompt.text).length / 2;
+      read.mockClear();
+      return count;
+    };
+    /** Outside `act`, which would draw together what a browser draws one after the other. */
+    const write = async (frame: object) => {
+      Stream.opened[0].write(frame);
+    };
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'And then?' } });
+    fireEvent.click(screen.getByRole('button', { name: 'com_nav_send_message' }));
+    await waitFor(() => expect(Stream.opened).toHaveLength(1));
+    await write({ created: true, message: asked, turn: { responseMessageId: 'answer' } });
+    await screen.findByText('And then?');
+    drawn();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    routes[`GET /api/messages/${id}`] = { body: [prompt, reply, asked, answer], held };
+    await write({
+      final: true,
+      conversation: { conversationId: id },
+      requestMessage: asked,
+      responseMessage: answer,
+    });
+    await screen.findByText('South.');
+    expect(drawn()).toBe(0);
+    release();
+    await screen.findByRole('button', { name: 'com_nav_send_message' });
+    expect(drawn()).toBe(1);
+  });
+});
+
 describe('forking', () => {
   const start = async () => {
     fireEvent.click(rowOf('North led.').getByRole('button', { name: 'com_ui_more_options' }));
@@ -284,7 +334,7 @@ describe('forking', () => {
   it('copies the chat and opens the copy', async () => {
     const { chat } = await mount({ extra: <ChatPanelFork /> });
     await start();
-    expect(await screen.findByText('A copy.')).toBeVisible();
+    await waitFor(() => expect(screen.getByText('A copy.')).toBeVisible());
     expect(asked()).toEqual([
       expect.objectContaining({
         body: {
@@ -345,7 +395,11 @@ describe('what the host is told', () => {
     routes[`GET /api/messages/${id}`] = { body: [prompt, reply, other] };
     routes[`PUT /api/messages/${id}/prompt`] = { body: {} };
     routes[`PUT /api/messages/${id}/other/feedback`] = {
-      body: { messageId: 'other', conversationId: id, feedback: { rating: 'thumbsDown' } },
+      body: {
+        messageId: 'other',
+        conversationId: id,
+        feedback: { rating: 'thumbsDown', text: SECRET },
+      },
     };
     await mount({}, 'West led.');
     fireEvent.click(rowOf('West led.').getByRole('button', { name: 'com_ui_copy_to_clipboard' }));
@@ -367,7 +421,7 @@ describe('what the host is told', () => {
     expect(told('action')).toEqual([
       { ...at, action: 'copy', messageId: 'other' },
       { ...at, action: 'edit', messageId: 'prompt' },
-      { ...at, action: 'feedback', messageId: 'other', rating: 'thumbsDown' },
+      { ...at, action: 'feedback', messageId: 'other', rating: 'thumbsDown', hasText: true },
       { ...at, action: 'siblings', messageId: 'other' },
     ]);
     expect(JSON.stringify(events)).not.toContain(SECRET);

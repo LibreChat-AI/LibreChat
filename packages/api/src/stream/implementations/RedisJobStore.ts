@@ -46,6 +46,7 @@ import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { RecoveredSteerPayload } from '~/stream/SteerRecovery';
 import type { ProviderLease } from '../internal/providerLease';
+import type { StreamEvent } from '~/types/events';
 import {
   JobCreationSupersededError,
   JobStatusTransitionDeadlineError,
@@ -80,6 +81,7 @@ import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuati
 import { instrumentIORedisClient, RedisUseCases } from '~/cache/redisTelemetry';
 import { RecoveredSteerPayloadMismatchError } from '~/stream/SteerRecovery';
 import { recordPayload, isMemoryTelemetryActive } from '~/telemetry/memory';
+import { readLoggedAttachment } from '~/stream/internal/attachments';
 import { SCHEDULE_MCP_FAILURE_PATCH_LUA } from '../scheduleFailure';
 import { parseTerminalPersistenceOwner } from '~/stream/metadata';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
@@ -187,7 +189,8 @@ function assertCreateIdempotencyArguments(
 const RETAIN_TERMINAL_LUA = `
 local function retainTerminal(job, key, ttl)
   local row = redis.call('HMGET', job, 'status', 'terminalPersistencePending', 'createdAt',
-    'userId', 'tenantId', 'userMessage', 'responseMessageId', 'idempotencyClientRequestId', 'finalEvent')
+    'userId', 'tenantId', 'userMessage', 'responseMessageId', 'idempotencyClientRequestId', 'finalEvent',
+    'completedAt')
   if row[1] ~= 'complete' and row[1] ~= 'aborted' and row[1] ~= 'error' then return end
   if row[2] == '1' or not row[4] or not row[6] or not row[7] then return end
   local ok, user = pcall(cjson.decode, row[6])
@@ -215,6 +218,7 @@ local function retainTerminal(job, key, ttl)
     end
   end
   if row[8] then outcome.clientRequestId = row[8] end
+  if row[10] then outcome.completedAt = tonumber(row[10]) end
   redis.call('SET', key, cjson.encode({userId=row[4],tenantId=row[5],outcome=outcome}), 'EX', ttl)
 end
 `;
@@ -4882,6 +4886,7 @@ export class RedisJobStore implements IJobStoreV2 {
     reconstructedEventCount?: number;
     durableEventCount?: number;
     frontier?: ChunkFrontier;
+    attachments?: StreamEvent[];
   } | null> {
     // 1. Prefer the HOST content array (same-instance fast path): it already
     // contains host-authored steer parts the SDK graph never sees.
@@ -4959,9 +4964,16 @@ export class RedisJobStore implements IJobStoreV2 {
       'on_agent_update',
     ]);
 
+    const attachments: StreamEvent[] = [];
     for (const chunk of chunks) {
       const event = chunk as { event?: string; data?: unknown };
       if (!event.event || !event.data) {
+        continue;
+      }
+
+      const attachment = readLoggedAttachment(event);
+      if (attachment != null) {
+        attachments.push(attachment);
         continue;
       }
 
@@ -5179,6 +5191,7 @@ export class RedisJobStore implements IJobStoreV2 {
     const frontier = readChunkFrontier(chunks);
     return {
       content: filtered,
+      attachments,
       ...(frontier != null && { frontier }),
       ...(options?.durableOnly === true && {
         reconstructedEventCount: chunks.length,

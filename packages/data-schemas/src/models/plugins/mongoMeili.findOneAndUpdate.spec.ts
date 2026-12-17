@@ -15,6 +15,7 @@
 import mongoose from 'mongoose';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import type { Document, Filter, FindOneAndUpdateOptions, UpdateFilter } from 'mongodb';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 
 const MEILI_ENV_KEYS = ['SEARCH', 'MEILI_HOST', 'MEILI_MASTER_KEY'] as const;
@@ -372,5 +373,55 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
     await wait(50);
     expect(mockAddDocuments).not.toHaveBeenCalled();
     expect(mockUpdateDocuments).not.toHaveBeenCalled();
+  });
+
+  test('keeps _id-only Message.findOneAndUpdate projections pure inclusion when injecting private excludeFromIndexPath', async () => {
+    const { createModels } = await import('~/models');
+    createModels(mongoose);
+    const Message = mongoose.models.Message;
+    const scope = { user: 'docdb-meili-owner', conversationId: 'docdb-meili-chat' };
+    const created = await Message.create({
+      ...scope,
+      messageId: 'docdb-meili-msg',
+      text: 'before',
+      isCreatedByUser: false,
+      subagentTask: { attemptKey: 'attempt-1', status: 'running' },
+    });
+
+    const projections: Array<Record<string, unknown> | undefined> = [];
+    const original = Message.collection.findOneAndUpdate.bind(Message.collection);
+    const spy = jest.spyOn(Message.collection, 'findOneAndUpdate').mockImplementation(((
+      filter: Filter<Document>,
+      update: UpdateFilter<Document> | Document[],
+      options?: FindOneAndUpdateOptions,
+    ) => {
+      projections.push(options?.projection as Record<string, unknown> | undefined);
+      return options ? original(filter, update, options) : original(filter, update);
+    }) as typeof Message.collection.findOneAndUpdate);
+
+    try {
+      const viaSelect = await Message.findOneAndUpdate(
+        { _id: created._id },
+        { $set: { text: 'after-select' } },
+        { new: true },
+      )
+        .select('_id')
+        .lean();
+      const viaOption = await Message.findOneAndUpdate(
+        { _id: created._id },
+        { $set: { text: 'after-option' } },
+        { new: true, projection: { _id: 1 } },
+      ).lean();
+
+      expect(viaSelect).toEqual({ _id: created._id });
+      expect(viaOption).toEqual({ _id: created._id });
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(projections).toEqual([
+      { _id: 1, subagentTask: 1 },
+      { _id: 1, subagentTask: 1 },
+    ]);
   });
 });

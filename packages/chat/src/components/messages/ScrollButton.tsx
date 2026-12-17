@@ -13,6 +13,12 @@ export type MessagesScrollButtonProps = {
   messagesEndRef: RefObject<HTMLDivElement>;
   scrollHandler: (event: MouseEvent<HTMLButtonElement>) => void;
   onNearBottomChange: (isNearBottom: boolean) => void;
+  /** Whether the reader is being taken to the end. The control waits for that trip to be over:
+   *  one that outlasts the delay below would fade it in and straight out again. */
+  isGliding?: () => boolean;
+  /** The control goes while it has the focus, which falls back to the page unless it is put
+   *  somewhere else now. */
+  onFocusLost?: () => void;
 };
 
 const intersectionThreshold = 0.85;
@@ -97,6 +103,8 @@ const ScrollButton: MemoExoticComponent<
   messagesEndRef,
   scrollHandler,
   onNearBottomChange,
+  isGliding,
+  onFocusLost,
   overlayHeight = 0,
 }: MessagesScrollButtonProps & { overlayHeight?: number }): ReactElement | null {
   const panelOpen = useAtomValue(composerOverlayCountFamily(conversationId)) > 0;
@@ -118,9 +126,14 @@ const ScrollButton: MemoExoticComponent<
       ([entry]) => {
         onNearBottomChange(entry.isIntersecting);
         clearTimeout(timeoutIdRef.current);
-        timeoutIdRef.current = setTimeout(() => {
+        const settle = () => {
+          if (!entry.isIntersecting && isGliding?.()) {
+            timeoutIdRef.current = setTimeout(settle, visibilityDebounceRate);
+            return;
+          }
           setShowScrollButton(!entry.isIntersecting);
-        }, visibilityDebounceRate);
+        };
+        timeoutIdRef.current = setTimeout(settle, visibilityDebounceRate);
       },
       { root: scrollableRef.current, threshold: intersectionThreshold },
     );
@@ -131,7 +144,16 @@ const ScrollButton: MemoExoticComponent<
       observer.disconnect();
       clearTimeout(timeoutIdRef.current);
     };
-  }, [messagesEndRef, scrollableRef, onNearBottomChange]);
+  }, [messagesEndRef, scrollableRef, onNearBottomChange, isGliding]);
+
+  /* The control is disabled as it fades out, which takes its focus without a blur React hears of. */
+  const focused = useRef(false);
+  useLayoutEffect(() => {
+    if (phase === 'exit' && focused.current) {
+      focused.current = false;
+      onFocusLost?.();
+    }
+  }, [phase, onFocusLost]);
 
   if (phase == null) {
     return null;
@@ -145,6 +167,8 @@ const ScrollButton: MemoExoticComponent<
       maximizeChatSpace={maximizeChatSpace}
       overlayHeight={overlayHeight}
       interactive={phase === 'entered'}
+      onFocus={() => (focused.current = true)}
+      onBlur={() => (focused.current = false)}
     />
   );
 });

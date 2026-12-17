@@ -29,8 +29,9 @@ import {
   parseOrigin,
   parseTitle,
 } from './manifest';
-import { countLabelled, isVersionPublished } from './read';
+import { asTombstone, countLabelled, isVersionPublished } from './read';
 import { getSafeErrorFields } from '~/utils/errors';
+import { PURGE_DELAY_MS } from './collect';
 import logger from '~/config/winston';
 
 /*
@@ -508,11 +509,9 @@ export function createExhibitPublishMethods(
 
   async function hideArtifact(filter: QueryFilter<IArtifact>): Promise<LeanArtifact | null> {
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
-    return Artifact.findOneAndUpdate(
-      { ...filter, deletingAt: { $exists: false } },
-      { $set: { deletingAt: new Date(), title: '' }, $unset: { description: 1 } },
-      { returnDocument: 'after' },
-    ).lean<LeanArtifact>();
+    return Artifact.findOneAndUpdate({ ...filter, deletingAt: { $exists: false } }, asTombstone(), {
+      returnDocument: 'after',
+    }).lean<LeanArtifact>();
   }
 
   const tombstoneArtifact = (artifactId: string): Promise<LeanArtifact | null> =>
@@ -526,6 +525,24 @@ export function createExhibitPublishMethods(
       deletingAt: { $exists: false },
     });
     return created !== null;
+  }
+
+  /**
+   * The row an earlier attempt left. While the sweep has not looked at it, that look is put off,
+   * so that this attempt has the time to record the owner. A look that is done is not repeated:
+   * the owner was known then, and whatever happened to the grants since was somebody's wish.
+   */
+  async function resume(
+    filter: QueryFilter<IArtifact>,
+    checkAt: Date,
+  ): Promise<LeanArtifact | null> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const pending = await Artifact.findOneAndUpdate(
+      { ...filter, checkAt: { $exists: true } },
+      { $set: { checkAt } },
+      { returnDocument: 'after', timestamps: false },
+    ).lean<LeanArtifact>();
+    return pending ?? Artifact.findOne(filter).lean<LeanArtifact>();
   }
 
   async function createArtifact(
@@ -559,6 +576,7 @@ export function createExhibitPublishMethods(
       kind,
       title: title.value,
       ...(description.value && { description: description.value }),
+      checkAt: new Date(Date.now() + PURGE_DELAY_MS),
     };
     const write = (artifact: LeanArtifact) =>
       commit(
@@ -594,11 +612,7 @@ export function createExhibitPublishMethods(
         throw error;
       }
       [artifact, version] = await Promise.all([
-        Artifact.findOne({
-          artifactId,
-          author,
-          deletingAt: { $exists: false },
-        }).lean<LeanArtifact>(),
+        resume({ artifactId, author, deletingAt: { $exists: false } }, fields.checkAt),
         findCall(artifactId, callKey),
       ]);
     }

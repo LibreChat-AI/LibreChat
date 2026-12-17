@@ -159,9 +159,9 @@ export default function MCPCardActions({
         </RowAction>
       )}
 
-      {/* On-demand servers stay idle between requests, so their user variables
-          must remain configurable without a live transport connection. */}
-      {(isConnected || requestScoped) && hasCustomUserVars && (
+      {/* Saved credentials stay within reach in every settled state: a server that rejects
+          them never connects, and Connect alone would only retry the rejected value. */}
+      {hasCustomUserVars && (
         <RowAction pinned={pinned} label={localize('com_ui_configure')} onClick={onConfigClick}>
           <KeyRound className="size-4" aria-hidden="true" />
         </RowAction>

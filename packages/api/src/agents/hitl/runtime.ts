@@ -7,8 +7,8 @@ import type { TToolApprovalPolicy } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
 import type { ResolvedToolApprovalHook, ToolApprovalHookContext } from './hooks';
 import type { MCPToolAlias } from '~/tools/classification';
+import { isHITLEnabled, keepOnlyDenials, mapToolApprovalPolicy } from './policy';
 import { SEND_MESSAGE, START_SESSION } from '../sessions/contract';
-import { isHITLEnabled, mapToolApprovalPolicy } from './policy';
 import { buildToolApprovalHooks } from './hooks';
 import { EDIT_FILE_TOOL_NAME } from '../tools';
 import { normalizeEditArgs } from '../edits';
@@ -64,6 +64,8 @@ export function buildHITLRunWiring(
   resolvedProgrammaticHooks?: readonly ResolvedToolApprovalHook[],
   nativeEditFileAgentIds: ReadonlySet<string> = new Set(),
   sessionReview?: HookCallback<'PreToolUse'>,
+  /** Calls the static policy can deny but never asks about, such as a sign-in tool's. */
+  exempt?: (input: Parameters<HookCallback<'PreToolUse'>>[0]) => boolean,
 ): HITLRunWiring | undefined {
   if (!isHITLEnabled(policy)) {
     return undefined;
@@ -121,12 +123,13 @@ export function buildHITLRunWiring(
   // Static config-driven policy (mode/allow/deny/ask) — the baseline.
   registry.register('PreToolUse', {
     hooks: [
-      withNormalizedEdits(async (input, signal) =>
-        createToolPolicyHook(mapToolApprovalPolicy(activePolicy, input.toolName) ?? {})(
+      withNormalizedEdits(async (input, signal) => {
+        const callPolicy = exempt?.(input) ? keepOnlyDenials(activePolicy) : activePolicy;
+        return createToolPolicyHook(mapToolApprovalPolicy(callPolicy, input.toolName) ?? {})(
           input,
           signal,
-        ),
-      ),
+        );
+      }),
     ],
   });
 

@@ -1,0 +1,21 @@
+{
+  "caller": {
+    "refused": {
+      "conversation": "undefined",
+      "createdAt": null,
+      "reply": {
+        "body": "event: message\ndata: {\"message\":{\"sender\":\"User\",\"messageId\":\"<id:1>\",\"parentMessageId\":\"00000000-0000-0000-0000-000000000000\",\"conversationId\":\"<id:2>\",\"isCreatedByUser\":true,\"text\":\"A forbidden word\"},\"created\":true}\n\nevent: error\ndata: {\"sender\":\"\",\"messageId\":\"<id:3>\",\"conversationId\":\"<id:2>\",\"parentMessageId\":\"<id:1>\",\"unfinished\":false,\"error\":true,\"final\":true,\"text\":\"{\\\"type\\\":\\\"moderation\\\"}\",\"isCreatedByUser\":false}\n\n",
+        "status": 200,
+        "type": ""
+      }
+    }
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [],
+    "messages": [],
+    "usage": []
+  }
+}
