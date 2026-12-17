@@ -25,6 +25,7 @@ import type { Express } from 'express';
 import type { ArtifactStorageStrategy } from '../store';
 import type { OriginMountDeps } from './mount';
 import type { ViewGrant } from './token';
+import { checkStoredAccountBan } from '~/auth/ban';
 import { createArtifactAccess } from '../access';
 import { createArtifactStore } from '../store';
 import { createArtifactMount } from './mount';
@@ -51,6 +52,8 @@ let root: string;
 let server: MongoMemoryServer;
 let db: AllMethods;
 const errors = jest.fn();
+/** What the ban log holds, by account. */
+const bans = new Map<string, unknown>();
 
 /** The local file strategy, reduced to what a store needs, on a real directory. */
 const disk = {
@@ -88,7 +91,10 @@ afterAll(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
-beforeEach(() => errors.mockClear());
+beforeEach(() => {
+  errors.mockClear();
+  bans.clear();
+});
 
 async function configure(origin?: object, dist = root, enabled = true): Promise<AppConfig> {
   const config = configSchema.parse({ version: '1.3.19', exhibits: { enabled, origin } });
@@ -108,6 +114,8 @@ async function start(
     db,
     check: createArtifactAccess({ db, hasCapability: async () => true }),
     getAppConfig: async () => config,
+    isBanned: (id) =>
+      checkStoredAccountBan(id, () => ({ get: async (key) => bans.get(key) }), true),
     env,
     store,
     logger: { error: errors },
@@ -289,6 +297,10 @@ describe('createArtifactMount', () => {
           process.env.ENFORCE_TWO_FACTOR_AUTHENTICATION = 'true';
         },
       ],
+      [
+        'the account is banned',
+        async (userId) => bans.set(userId, { expiresAt: Date.now() + 3_600_000 }),
+      ],
       ['the account is gone', async (_id) => mongoose.models.User.deleteOne({ _id })],
       ['the artifact is deleted', () => db.tombstoneArtifact(made.artifact.artifactId)],
     ])('closes within half a minute once %s', async (_name, change) => {
@@ -306,6 +318,14 @@ describe('createArtifactMount', () => {
       const off = await configure({ url: `https://${HOST}` }, root, false);
       const closed = await start(undefined, { getAppConfig: async () => off });
       expect(await statusFor(closed, made)).toBe(404);
+    });
+
+    it('opens again after a ban, and stays closed while the ban log cannot be read', async () => {
+      bans.set(made.artifact.author.toString(), { expiresAt: Date.now() - 1 });
+      expect(await statusFor(app, made)).toBe(200);
+      const isBanned = jest.fn().mockRejectedValue(new Error('PRIVATE'));
+      expect(await statusFor(await start(undefined, { isBanned }), made)).toBe(500);
+      expect(JSON.stringify(errors.mock.calls)).not.toContain('PRIVATE');
     });
 
     it('does not take a failed lookup for an answer', async () => {

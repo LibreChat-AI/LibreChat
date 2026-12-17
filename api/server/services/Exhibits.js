@@ -16,6 +16,7 @@ const { grantPermission } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
 const { getAppConfig } = require('~/server/services/Config');
+const isBanned = require('~/cache/accountBan');
 const db = require('~/models');
 
 const store = createArtifactStore({ getFileStrategy, getStrategyFunctions });
@@ -57,6 +58,7 @@ const mountArtifactOrigin = createArtifactMount({
   check,
   store,
   logger,
+  isBanned,
   getAppConfig,
   env: process.env,
   loadConfig: () => getAppConfig({ baseOnly: true }),
