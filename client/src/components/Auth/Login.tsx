@@ -10,6 +10,7 @@ import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import SocialButton from '~/components/Auth/SocialButton';
 import { hasPublishedPolicies } from '~/utils/policies';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { AuthSkeleton } from './Status';
 import { useAuthImage } from './image';
 import { useLocalize } from '~/hooks';
 import LoginForm from './LoginForm';
@@ -30,7 +31,7 @@ function Login() {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { error, setError, login } = useAuthContext();
-  const { startupConfig } = useOutletContext<TLoginLayoutContext>();
+  const { startupConfig, isFetching } = useOutletContext<TLoginLayoutContext>();
 
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
@@ -183,6 +184,10 @@ function Login() {
         </div>
       </div>
     );
+  }
+
+  if (startupConfig == null && isFetching) {
+    return <AuthSkeleton />;
   }
 
   return (

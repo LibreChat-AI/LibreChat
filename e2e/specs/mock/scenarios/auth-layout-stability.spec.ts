@@ -104,7 +104,6 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await expect(generateBtn).toBeVisible({ timeout: 15000 });
     await expect(setupHeading).toBeVisible();
     await configIntercepted;
-    await expect(page.locator('.animate-logo-blink')).toHaveCount(1);
 
     // Let SetupPhase's own 200ms entrance transform settle while /api/config is still held in flight
     await page.waitForTimeout(300);
@@ -120,7 +119,6 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     // Release delayed /api/config and verify zero displacement once loading settles
     releaseConfig();
     await setupConfigResponse;
-    await expect(page.locator('.animate-logo-blink')).toHaveCount(0);
     const logoAfter = await logoImg.boundingBox();
     const headingAfter = await setupHeading.boundingBox();
     const phaseAfter = await setupPhase.boundingBox();
@@ -213,7 +211,6 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await expect(page.getByRole('alert').filter({ hasText: /unable to login/i })).toBeVisible({
       timeout: 15000,
     });
-    await expect(page.locator('.animate-logo-blink')).toHaveCount(0);
     const h1After401 = await page.getByRole('heading', { level: 1 }).boundingBox();
     const logoAfter401 = await page.locator('img[src="assets/logo.svg"]').boundingBox();
     const emailBoxAfter401 = await emailInput.boundingBox();

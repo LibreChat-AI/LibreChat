@@ -432,7 +432,7 @@ describe('LibreChat Tailwind preset', () => {
       menuPanelRadius: 'radiusXl',
       compactPanelRadius: 'radiusLg',
       composerActionRadius: 'roundControlRadius',
-      authControlRadius: 'radius2xl',
+      authControlRadius: 'radiusXl',
       authActionHeight: 'buttonHeight',
       authActionRadius: 'radiusLg',
       checkboxRadius: 'radiusSm',

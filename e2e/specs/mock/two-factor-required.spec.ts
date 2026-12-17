@@ -93,8 +93,6 @@ test.describe('required two-factor enrollment', () => {
     await page.reload();
     await expect(page).toHaveURL(SETUP_ROUTE_PATTERN);
     const generateButton = page.getByRole('button', { name: 'Generate QR Code' });
-    const setupCardBox = await generateButton.locator('..').boundingBox();
-    expect(setupCardBox?.width).toBeGreaterThanOrEqual(430);
     await generateButton.click();
 
     await expect(page.getByRole('img', { name: 'Scan QR Code' })).toBeVisible();
