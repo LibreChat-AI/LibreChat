@@ -2154,4 +2154,29 @@ describe('oversized Code API file rejections (HTTP 413)', () => {
     expect(recovered).toEqual([expect.objectContaining({ id: 'remote-flaky', name: 'flaky.csv' })]);
     expect(getProvisionedCodeFileNotice(recovered)).toContain('"scan.pdf" (30 MB)');
   });
+
+  it('clears stale oversized entries once a re-queued file provisions successfully', async () => {
+    const file = makeFile({
+      file_id: 'resized-pdf',
+      filename: 'report.pdf',
+      bytes: 2 * 1024 * 1024,
+    });
+    const provisionState = {
+      ...state([file], []),
+      tooLargeCodeFiles: [file],
+    };
+    const ctx: ProvisionToolContext = {
+      provisionState,
+      pendingOversizedCodeFiles: [file],
+    };
+    const h = buildHarness({
+      contexts: [['agent-a', ctx]],
+    });
+
+    const provisioned = await h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    expect(provisioned).toHaveLength(1);
+    expect(provisionState.tooLargeCodeFiles).toBeUndefined();
+    expect(ctx.pendingOversizedCodeFiles).toBeUndefined();
+    expect(getProvisionedCodeFileNotice(provisioned)).toBeUndefined();
+  });
 });

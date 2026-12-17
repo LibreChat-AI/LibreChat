@@ -603,32 +603,48 @@ export function createProvisionFilesCallback({
       signal?.throwIfAborted();
       /* Files sharing one refused request fail for one reason; it is logged once. */
       const loggedReasons = new Set<unknown>();
+      const succeededCodeFileIds = new Set<string>();
       results.forEach((result, index) => {
-        if (result.status === 'rejected') {
-          const file = queuedCodeFiles[index];
-          if (isCodeApiPayloadTooLargeError(result.reason)) {
-            logger.warn(
-              `[provisionFiles] Skipping "${file.filename}" (${file.file_id}): rejected by Code API as too large (HTTP 413)`,
-            );
-            markCodeApiFileTooLarge(uploadRegistry, codeRouteKey, file, tooLargeCacheOptions);
-            recordOversized(file);
-            return;
-          }
-          if (!loggedReasons.has(result.reason)) {
-            loggedReasons.add(result.reason);
-            logger.error('[provisionFiles] Code env provisioning failed', result.reason);
-          }
-          failedCodeFiles.push(file);
-          codeFailureReasons.push(result.reason);
+        const file = queuedCodeFiles[index];
+        if (result.status === 'fulfilled') {
+          succeededCodeFileIds.add(file.file_id);
+          return;
         }
+        if (isCodeApiPayloadTooLargeError(result.reason)) {
+          logger.warn(
+            `[provisionFiles] Skipping "${file.filename}" (${file.file_id}): rejected by Code API as too large (HTTP 413)`,
+          );
+          markCodeApiFileTooLarge(uploadRegistry, codeRouteKey, file, tooLargeCacheOptions);
+          recordOversized(file);
+          return;
+        }
+        if (!loggedReasons.has(result.reason)) {
+          loggedReasons.add(result.reason);
+          logger.error('[provisionFiles] Code env provisioning failed', result.reason);
+        }
+        failedCodeFiles.push(file);
+        codeFailureReasons.push(result.reason);
       });
       provisionState.codeEnvFiles = failedCodeFiles;
+      if (succeededCodeFileIds.size > 0) {
+        for (let i = oversizedCodeFiles.length - 1; i >= 0; i--) {
+          if (succeededCodeFileIds.has(oversizedCodeFiles[i].file_id)) {
+            oversizedCodeFiles.splice(i, 1);
+          }
+        }
+        if (provisionState.tooLargeCodeFiles?.length) {
+          const remainingTooLarge = provisionState.tooLargeCodeFiles.filter(
+            (file) => !succeededCodeFileIds.has(file.file_id),
+          );
+          provisionState.tooLargeCodeFiles =
+            remainingTooLarge.length > 0 ? remainingTooLarge : undefined;
+        }
+      }
       if (provisionedCodeFiles.length > 0) {
         ctx.pendingProvisionedCodeFiles = provisionedCodeFiles;
       }
-      if (oversizedCodeFiles.length > 0) {
-        ctx.pendingOversizedCodeFiles = oversizedCodeFiles;
-      }
+      ctx.pendingOversizedCodeFiles =
+        oversizedCodeFiles.length > 0 ? oversizedCodeFiles : undefined;
     }
 
     if (needsSearch && provisionState.vectorDBFiles.length > 0) {

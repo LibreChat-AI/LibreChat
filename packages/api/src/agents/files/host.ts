@@ -290,25 +290,35 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
                 ),
               ).values(),
             ];
-            const priorTooLargeIds = new Set(
-              (state.tooLargeCodeFiles ?? []).map((file) => file.file_id),
-            );
+            const incomingCodeEnv = primed.provisionState?.codeEnvFiles ?? [];
             const incomingTooLarge = primed.provisionState?.tooLargeCodeFiles ?? [];
+            const incomingTooLargeIds = new Set(incomingTooLarge.map((file) => file.file_id));
+            const refreshedAvailableIds = new Set([
+              ...incomingCodeEnv.map((file) => file.file_id),
+              ...(primed.tool_resources?.execute_code?.files ?? []).map((file) => file.file_id),
+            ]);
+            const retainedTooLarge = (state.tooLargeCodeFiles ?? []).filter(
+              (file) => !removed.has(file.file_id) && !refreshedAvailableIds.has(file.file_id),
+            );
+            const priorTooLargeIds = new Set(retainedTooLarge.map((file) => file.file_id));
             const newTooLarge = incomingTooLarge.filter(
               (file) => !priorTooLargeIds.has(file.file_id),
             );
             state.codeEnvFiles = merge(
-              state.codeEnvFiles,
-              primed.provisionState?.codeEnvFiles ?? [],
+              state.codeEnvFiles.filter((file) => !incomingTooLargeIds.has(file.file_id)),
+              incomingCodeEnv,
             );
             state.vectorDBFiles = merge(
               state.vectorDBFiles,
               primed.provisionState?.vectorDBFiles ?? [],
             );
-            const mergedTooLarge = merge(state.tooLargeCodeFiles ?? [], incomingTooLarge);
+            const mergedTooLarge = merge(retainedTooLarge, incomingTooLarge);
             state.tooLargeCodeFiles = mergedTooLarge.length > 0 ? mergedTooLarge : undefined;
             if (newTooLarge.length > 0 || context.pendingOversizedCodeFiles) {
-              const mergedPending = merge(context.pendingOversizedCodeFiles ?? [], newTooLarge);
+              const retainedPending = (context.pendingOversizedCodeFiles ?? []).filter(
+                (file) => !removed.has(file.file_id) && !refreshedAvailableIds.has(file.file_id),
+              );
+              const mergedPending = merge(retainedPending, newTooLarge);
               context.pendingOversizedCodeFiles =
                 mergedPending.length > 0 ? mergedPending : undefined;
             }
