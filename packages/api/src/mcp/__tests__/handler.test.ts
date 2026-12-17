@@ -1738,6 +1738,55 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
       });
     });
 
+    describe('auto-discovered configured clients', () => {
+      const metadata = {
+        serverUrl: 'https://mcp.example.com',
+        clientId: 'test-client-id',
+        clientSecret: '',
+        clientSource: 'configured' as const,
+        tokenEndpoint: 'https://auth.example.com/oauth/token',
+        revocationEndpoint: 'https://auth.example.com/oauth/revoke',
+      };
+
+      it('revokes for a public client at the recorded token endpoint origin', async () => {
+        mockFetch.mockResolvedValueOnce({ ok: true, status: 200 } as Response);
+
+        await MCPOAuthHandler.revokeOAuthToken(mockServerName, mockToken, 'refresh', metadata);
+
+        expect(mockFetch).toHaveBeenCalledWith(
+          new URL(metadata.revocationEndpoint),
+          expect.objectContaining({
+            method: 'POST',
+            redirect: 'error',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              token: mockToken,
+              token_type_hint: 'refresh_token',
+              client_id: metadata.clientId,
+            }).toString(),
+          }),
+        );
+      });
+
+      it.each([
+        { clientSecret: 'test-client-secret' },
+        { tokenEndpoint: undefined },
+        { revocationEndpoint: 'https://untrusted.example.com/oauth/revoke' },
+      ])(
+        'rejects unpinned revocation without a public client and a shared origin (%o)',
+        async (overrides) => {
+          await expect(
+            MCPOAuthHandler.revokeOAuthToken(mockServerName, mockToken, 'refresh', {
+              ...metadata,
+              ...overrides,
+            }),
+          ).rejects.toThrow('revocation endpoint is not trusted');
+
+          expect(mockFetch).not.toHaveBeenCalled();
+        },
+      );
+    });
+
     it('should successfully revoke an access token with client_secret_basic auth', async () => {
       const metadata = {
         serverUrl: 'https://auth.example.com',

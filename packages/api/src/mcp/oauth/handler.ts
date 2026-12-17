@@ -2342,18 +2342,20 @@ export class MCPOAuthHandler {
       metadata.revocationEndpoint != null
         ? new URL(metadata.revocationEndpoint)
         : new URL('/revoke', metadata.serverUrl);
-    if (metadata.clientSource !== 'dynamic') {
-      const { clientSource, tokenEndpoint, configuredTokenEndpoint, configuredRevocationEndpoint } =
-        metadata;
-      // An outbound address check does not authorize a provider to receive configured credentials.
+    const { clientSource, tokenEndpoint, configuredTokenEndpoint, configuredRevocationEndpoint } =
+      metadata;
+    const isConfiguredPublicClient = clientSource === 'configured' && !metadata.clientSecret;
+    if (clientSource !== 'dynamic') {
+      // Confidential clients need an operator pin before revocation can send their shared secret.
       const trusted =
         clientSource === 'configured' &&
         metadata.revocationEndpoint != null &&
         (configuredRevocationEndpoint != null
           ? this.oauthUrlsMatch(revokeUrl.href, configuredRevocationEndpoint)
           : tokenEndpoint != null &&
-            configuredTokenEndpoint != null &&
-            this.oauthUrlsMatch(tokenEndpoint, configuredTokenEndpoint) &&
+            (configuredTokenEndpoint != null
+              ? this.oauthUrlsMatch(tokenEndpoint, configuredTokenEndpoint)
+              : isConfiguredPublicClient) &&
             new URL(tokenEndpoint).origin === revokeUrl.origin);
       if (!trusted) {
         throw new Error('MCP OAuth revocation endpoint is not trusted for the configured client');
@@ -2377,7 +2379,9 @@ export class MCPOAuthHandler {
     const body = new URLSearchParams({ token });
     body.set('token_type_hint', tokenType === 'refresh' ? 'refresh_token' : 'access_token');
 
-    if (authMethod === 'client_secret_basic') {
+    if (isConfiguredPublicClient) {
+      body.set('client_id', metadata.clientId);
+    } else if (authMethod === 'client_secret_basic') {
       const credentials = Buffer.from(`${metadata.clientId}:${metadata.clientSecret}`).toString(
         'base64',
       );
