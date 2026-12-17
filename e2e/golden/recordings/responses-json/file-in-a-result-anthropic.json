@@ -161,8 +161,16 @@
                   "type": "text"
                 },
                 {
-                  "text": "[File: notes.txt]",
-                  "type": "text"
+                  "citations": {
+                    "enabled": true
+                  },
+                  "context": "File: \"notes.txt\"",
+                  "source": {
+                    "data": "The sky is green.",
+                    "media_type": "text/plain",
+                    "type": "text"
+                  },
+                  "type": "document"
                 }
               ],
               "tool_use_id": "call_golden_501_1",
@@ -396,10 +404,12 @@
             "callIds": ["call_golden_501_1"],
             "responseId": "<resp:2>"
           },
+          "responseHasFileReplay": true,
           "responseInputRole": "assistant"
         },
         "model": "<agent native>",
         "parentMessageId": "<resp:2>",
+        "responseFileReplay": "<sealed:1>",
         "sender": "Agent",
         "text": "[{\"type\":\"tool_call\",\"responseItemId\":\"<item:2>\",\"tool_call\":{\"id\":\"call_golden_501_1\",\"name\":\"lookup\",\"args\":\"{}\",\"output\":[{\"type\":\"text\",\"text\":\"Found\"},{\"type\":\"text\",\"text\":\"[File: notes.txt]\"}]}}]",
         "unfinished": false,

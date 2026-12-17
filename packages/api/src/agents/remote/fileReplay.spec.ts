@@ -266,6 +266,22 @@ it('continues on a model that cannot read files in tool results with the stored 
     turn.submitted[1].content,
   );
 });
+it('stores a turn whose function result holds a file that no agent read', async () => {
+  const google = { provider: 'google', endpoint: 'google' };
+  const unread = { ...host, primaryConfig: google, recipients: [google] };
+  const { rows, history } = await saved(
+    [
+      { role: 'user', content: [inline] },
+      { type: 'function_call', call_id: 'call', name: 'read', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call', output: [url] },
+    ],
+    unread,
+  );
+  expect(network).not.toHaveBeenCalled();
+  expect(rows[0].responseFileReplay).toEqual(expect.any(String));
+  expect(rows[1].responseFileReplay).toBeUndefined();
+  expect((await run('again', history)).previousMessages[1].content).toEqual(rows[1].content);
+});
 it.each(['owner', 'tenant', 'message', 'ciphertext'])(
   'rejects a transplanted or tampered sealed source: %s',
   async (change) => {

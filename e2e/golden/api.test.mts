@@ -453,7 +453,8 @@ golden(harness, 'responses-json/file-continued', async (run) => {
   };
 });
 
-/* A file that a caller's function returns is not delivered yet; the model reads its name. */
+/* Anthropic reads a file that a caller's function returns. Chat Completions has no place for one in
+ * a tool result, so the model gets its name. */
 for (const model of ['main', 'native'] as const) {
   const file = {
     filename: 'notes.txt',
