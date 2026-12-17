@@ -952,10 +952,12 @@ const ContentPartsBody = memo(function ContentPartsBody({
    *  placeholder) is the same waiting state as no content at all — route it
    *  through EmptyText instead of Markdown's flush initializing dot so both
    *  flows share the gated header-axis nudge. Never solitary mid-stream, so
-   *  empty TEXT after real parts keeps its flush in-flow cursor. */
-  const solitaryEmptyText = safeContent.length === 1 && isEmptyTextPart(safeContent[0]);
+   *  empty TEXT after real parts keeps its flush in-flow cursor. Counts the parts that are
+   *  there: a part the chat leaves out, such as a guide call, is a gap and shows nothing. */
+  const solitaryEmptyText =
+    sequentialParts.length === 1 && isEmptyTextPart(sequentialParts[0].part);
   const showEmptyCursor =
-    (safeContent.length === 0 || solitaryEmptyText) &&
+    (sequentialParts.length === 0 || solitaryEmptyText) &&
     effectiveIsSubmitting &&
     !cursorOwnedElsewhere;
   /** Skips trailing blank label reservations and empty provider placeholders,

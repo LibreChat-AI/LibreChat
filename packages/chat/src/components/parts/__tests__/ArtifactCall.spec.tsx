@@ -128,6 +128,12 @@ describe('the guide a model reads before it writes', () => {
     expect(links()).toHaveLength(1);
   });
 
+  it('leaves the reply waiting, not blank, while the guide is all it has', () => {
+    const { container } = draw([guide('# How to write artifacts')], withPanel(), true);
+    expect(screen.queryByText(/Artifact Guide/)).not.toBeInTheDocument();
+    expect(container.querySelector('.result-thinking')).toBeInTheDocument();
+  });
+
   it('keeps its row when it failed', () => {
     draw([guide('Error processing tool artifact_guide: unavailable'), call({ output: saved() })]);
     expect(screen.getByText(/Ran 2 actions/)).toBeInTheDocument();
