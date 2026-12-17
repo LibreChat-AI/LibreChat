@@ -23,6 +23,7 @@ const express = require('express');
 const { logger } = require('@librechat/data-schemas');
 const {
   keyRunContext,
+  createRemoteModeration,
   createStoredToolContinuation,
   admitResponsesOutputProtection,
   restoreResponseToolSchemas,
@@ -116,6 +117,7 @@ router.post(
   ...agentRunLimiters,
   admitResponsesOutputProtection,
   checkAgentPermission,
+  createRemoteModeration('responses', process.env),
   restoreResponseToolSchemas,
   agentRunConcurrency.admit,
   agentRunBalance.admitBackground,
