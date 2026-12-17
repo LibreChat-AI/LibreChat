@@ -1,4 +1,5 @@
 import type {
+  TPayload,
   TEphemeralAgent,
   CodeEnvironmentMode,
   CodeWorkspaceSelection,
@@ -6,12 +7,17 @@ import type {
 import type { ResponseRequest } from './responses/types';
 import type { JsonPrimitive, JsonValue } from './json';
 import type { ChatCompletionRequest } from './openai';
+import type { ChatTurnOrigin } from './chat/origin';
 import { AGENT_ENVELOPE_MAX_NESTING_DEPTH, cloneJsonValue } from './json';
+import { SERVER_BODY_FIELDS } from './chat/origin';
 
 export const AGENT_RUN_ENVELOPE_VERSION = 1 as const;
 export const AGENT_RUN_ENVELOPE_MAX_NESTING_DEPTH: number = AGENT_ENVELOPE_MAX_NESTING_DEPTH;
 
+/** The protocols of the public agents API. LibreChat's own chat is `ChatRunEnvelope`. */
 export type AgentRunProtocol = 'chat.completions' | 'responses';
+
+export const CHAT_RUN_PROTOCOL = 'librechat.chat' as const;
 
 export type { JsonPrimitive, JsonValue };
 
@@ -57,7 +63,34 @@ export interface ResponsesRunEnvelope extends AgentRunEnvelopeBase {
   payload: ResponsesRunPayload;
 }
 
+/** A run of the public agents API, which `agents/remote` executes. */
 export type AgentRunEnvelope = ChatCompletionRunEnvelope | ResponsesRunEnvelope;
+
+/** A chat request's body as its sender wrote it, without the fields the server owns. */
+export type ChatRunPayload = Partial<TPayload>;
+
+/**
+ * One turn of LibreChat's own chat: started by a person, a schedule, a queued turn or an event,
+ * or resumed by a person. `payload` is what the sender wrote and is never trusted; `origin` is
+ * what the server verified, and only the ingress builds it. Credentials belong in neither.
+ */
+export interface ChatRunEnvelope extends AgentRunEnvelopeBase {
+  protocol: typeof CHAT_RUN_PROTOCOL;
+  operation: 'start' | 'resume';
+  payload: ChatRunPayload;
+  origin: ChatTurnOrigin;
+}
+
+export interface CreateChatRunEnvelopeInput {
+  protocol: typeof CHAT_RUN_PROTOCOL;
+  operation: ChatRunEnvelope['operation'];
+  requestId: string;
+  receivedAt: number;
+  principal: AgentRunPrincipalInput | null | undefined;
+  /** The request body. The fields in `SERVER_BODY_FIELDS` are left out of the envelope. */
+  payload: ChatRunPayload;
+  origin: ChatTurnOrigin;
+}
 
 export type CreateAgentRunEnvelopeInput =
   | {
@@ -112,6 +145,20 @@ function createPrincipal(input: AgentRunPrincipalInput | null | undefined): Agen
   return principal;
 }
 
+const envelopeError = (message: string): AgentRunEnvelopeError =>
+  new AgentRunEnvelopeError(message);
+
+/** The sender's own fields. One that names an origin was not sent by any LibreChat client. */
+function toChatPayload(body: ChatRunPayload): ChatRunPayload {
+  if ('origin' in body) {
+    throw new AgentRunEnvelopeError('payload must not contain an origin');
+  }
+  const own: ChatRunPayload = Object.fromEntries(
+    Object.entries(body).filter(([field]) => !SERVER_BODY_FIELDS.has(field)),
+  );
+  return cloneJsonValue(own, 'payload', envelopeError);
+}
+
 /**
  * Creates the versioned, transport-safe request that crosses the agent execution seam.
  * Runtime objects, provider clients, callbacks, credentials, and Express state belong to
@@ -123,7 +170,10 @@ export function createAgentRunEnvelope(
 export function createAgentRunEnvelope(
   input: CreateResponsesRunEnvelopeInput,
 ): ResponsesRunEnvelope;
-export function createAgentRunEnvelope(input: CreateAgentRunEnvelopeInput): AgentRunEnvelope {
+export function createAgentRunEnvelope(input: CreateChatRunEnvelopeInput): ChatRunEnvelope;
+export function createAgentRunEnvelope(
+  input: CreateAgentRunEnvelopeInput | CreateChatRunEnvelopeInput,
+): AgentRunEnvelope | ChatRunEnvelope {
   const receivedProtocol: string = input.protocol;
   const requestId = assertNonEmptyString(input.requestId, 'requestId');
   if (!Number.isSafeInteger(input.receivedAt) || input.receivedAt < 0) {
@@ -141,11 +191,7 @@ export function createAgentRunEnvelope(input: CreateAgentRunEnvelopeInput): Agen
     return {
       ...base,
       protocol: input.protocol,
-      payload: cloneJsonValue(
-        input.payload,
-        'payload',
-        (message) => new AgentRunEnvelopeError(message),
-      ),
+      payload: cloneJsonValue(input.payload, 'payload', envelopeError),
     };
   }
 
@@ -153,11 +199,17 @@ export function createAgentRunEnvelope(input: CreateAgentRunEnvelopeInput): Agen
     return {
       ...base,
       protocol: input.protocol,
-      payload: cloneJsonValue(
-        input.payload,
-        'payload',
-        (message) => new AgentRunEnvelopeError(message),
-      ),
+      payload: cloneJsonValue(input.payload, 'payload', envelopeError),
+    };
+  }
+
+  if (input.protocol === CHAT_RUN_PROTOCOL) {
+    return {
+      ...base,
+      protocol: input.protocol,
+      operation: input.operation,
+      payload: toChatPayload(input.payload),
+      origin: cloneJsonValue(input.origin, 'origin', envelopeError),
     };
   }
 

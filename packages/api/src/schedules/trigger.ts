@@ -1,5 +1,12 @@
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
+import type { ChatTurnSchedule } from '~/agents/chat/origin';
 import type { Without } from '~/agents/authority/execution';
+import {
+  isTriggered,
+  isManualFire,
+  readScheduled,
+  readChatTurnOrigin,
+} from '../agents/chat/origin';
 
 interface ScheduleTriggerRequest {
   _isAgentTrigger?: boolean;
@@ -52,7 +59,7 @@ function record(value: unknown): TriggerRecord | undefined {
 export function readScheduleFireContext(
   req?: ScheduleTriggerRequest,
 ): ScheduleFireContext | undefined {
-  if (req?._isAgentTrigger !== true) {
+  if (req == null || !isTriggered(req)) {
     return undefined;
   }
   const trigger = record(req.body?.agentTrigger);
@@ -135,16 +142,15 @@ export function captureScheduleFireContext(
 }
 
 export function isScheduleFireRequest(req?: ScheduleTriggerRequest): boolean {
-  return typeof req?._isScheduledFire === 'boolean'
-    ? req._isScheduledFire
-    : readScheduleFireContext(req) != null;
+  return readScheduled(req) ?? readScheduleFireContext(req) != null;
 }
 
 /** Automatic occurrences are bounded by schedule cadence and global capacity. */
 export function exemptFromUserLimiter(req?: ScheduleTriggerRequest): boolean {
-  if (typeof req?._isScheduledFire === 'boolean') {
-    return req._isScheduledFire && req._isManualScheduledFire !== true;
-  }
+  const origin = readChatTurnOrigin(req);
+  if (origin) return origin.concurrencyExempt === true;
+  const scheduled = readScheduled(req);
+  if (scheduled !== undefined) return scheduled && !isManualFire(req);
   const context = readScheduleFireContext(req);
   return context != null && !context.manual;
 }
@@ -189,6 +195,18 @@ export function restoreSkippedMCPServers(
   req._scheduleSignInServers = signIn.length > 0 ? signIn : undefined;
 }
 
+function readServers(
+  req: ScheduleTriggerRequest | undefined,
+): Pick<ChatTurnSchedule, 'skippedServers' | 'checkedServers' | 'signInServers'> {
+  return (
+    readChatTurnOrigin(req)?.schedule ?? {
+      skippedServers: req?._scheduleSkippedServers,
+      checkedServers: req?._scheduleCheckedServers,
+      signInServers: req?._scheduleSignInServers,
+    }
+  );
+}
+
 /**
  * What the request's occurrence went without, as its trigger or its run's record put it on
  * the request. The run host hands it to the grant execution, which the run's tools are
@@ -197,11 +215,11 @@ export function restoreSkippedMCPServers(
 export function readSkippedMCPServers(
   req: ScheduleTriggerRequest | undefined,
 ): Without | undefined {
-  const skip = req?._scheduleSkippedServers;
-  if (!skip?.length) return undefined;
+  const { skippedServers, checkedServers, signInServers } = readServers(req);
+  if (!skippedServers?.length) return undefined;
   return {
-    skip,
-    servers: req?._scheduleCheckedServers ?? [],
-    signIn: req?._scheduleSignInServers ?? [],
+    skip: [...skippedServers],
+    servers: [...(checkedServers ?? [])],
+    signIn: [...(signInServers ?? [])],
   };
 }

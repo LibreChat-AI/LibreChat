@@ -22,6 +22,7 @@ import { PROJECT_CONTEXT_CHANGED_REASON } from '~/projects/resume';
 import { logGenerationResumeFailure } from '~/stream/admission';
 import { isStopConfirmed } from '~/stream/interfaces/IJobStore';
 import { createFixedPauseReferences } from './reference';
+import { readEventBinding } from '~/agents/chat/origin';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { persistFixedOccurrence } from './occurrence';
 import { isPrivateScheduleStream } from './private';
@@ -334,8 +335,7 @@ export function createScheduleResume(
       fixed &&
       (!matchesFixedApproval(job, fixed) ||
         !matchesFixedApprovalRequest(req, fixed) ||
-        (req as Request & { _agentEventBindingParentConversationId?: string })
-          ._agentEventBindingParentConversationId != null)
+        readEventBinding(req)?.parentConversationId != null)
         ? targetChanged
         : undefined,
     inactive(job, live, stop, prune) {

@@ -17,6 +17,7 @@ import type { SessionSend } from './contract';
 import type { ServerRequest } from '~/types';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { handleSteerRequest, getSteerMaxLength } from '../steering/request';
+import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { handleAgentQueuedTurnEnqueue } from '../queuedTurnHttp';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -163,8 +164,8 @@ export function createSessionSend(
     tenantId === SYSTEM_TENANT_ID ||
     tenantId === '_' ||
     !['jwt', 'openidJwt'].includes(req.authStrategy ?? '') ||
-    req._isAgentTrigger ||
-    req._isScheduledFire ||
+    isTriggered(req) ||
+    readScheduled(req) ||
     isTemporaryTurn(req) ||
     !sessionWritePolicyAllows(config) ||
     deps.moderationEnabled

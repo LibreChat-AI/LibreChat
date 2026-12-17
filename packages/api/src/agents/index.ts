@@ -4,6 +4,8 @@ export * from './authorizeTools';
 export * from './attachments';
 export * from './attachable';
 export * from './chain';
+export * from './chat/origin';
+export * from './chat/state';
 export * from './callerCapabilities';
 export * from './client';
 export * from './config';

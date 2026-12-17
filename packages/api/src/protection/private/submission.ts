@@ -17,6 +17,7 @@ import type { PrivateTextCipher } from './crypto';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
 import { authorizeAssistantPersistence } from '../assistant';
 import { createPiiTextTransformer } from '../transform';
+import { isTriggered } from '../../agents/chat/origin';
 import { createPrivateTextCipher } from './crypto';
 import { inspectContent } from '../runtime';
 
@@ -194,7 +195,7 @@ export function createPrivateTextIngress(options: {
     };
     if (
       req.path === '/resume' ||
-      request._isAgentTrigger === true ||
+      isTriggered(req) ||
       body.isEdited ||
       body.isContinued ||
       body.isRegenerate ||

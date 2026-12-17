@@ -47,7 +47,7 @@ import { isShutdownInProgress, registerShutdownTask } from '../../app/shutdown';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '../recovery';
 import { SUBAGENT_COMPLETION_SOURCE } from '../subagentCompletionWakeup';
 import { withDetachedTelemetry } from '~/protection/detached';
-import { AGENT_QUEUED_TURN_SOURCE } from '../queuedTurns';
+import { AGENT_QUEUED_TURN_SOURCE } from '../chat/origin';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { selfOriginFromAddress } from '../../app/origin';
 import { createAgentTriggerExecutionHost } from './host';

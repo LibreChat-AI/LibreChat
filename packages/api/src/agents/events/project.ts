@@ -16,6 +16,8 @@ import { shouldPersistCodeWorkspaceInitializationError } from '~/code/errors';
 import { getUnrequestedCodeApprovalMode } from '~/agents/hitl/byom';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { assertChatProjectInstructions } from '~/projects/turn';
+import { readChatTurnState } from '~/agents/chat/state';
+import { isTriggered } from '~/agents/chat/origin';
 
 export type EventProjectDeps = Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'> &
   ProjectGrantDeps &
@@ -89,7 +91,7 @@ export function getInitializedAgentJobMetadata(
   /** The run's agents once initialized, whose machines decide what an omitted approval mode means. */
   agents: Parameters<typeof getUnrequestedCodeApprovalMode>[1] = [],
 ): Pick<GenerationJobMetadata, 'mcpRequestBody' | 'eventProject' | 'codeApprovalMode'> | undefined {
-  const project = req._eventChatProject;
+  const { project } = readChatTurnState(req);
   const codeApprovalMode = getUnrequestedCodeApprovalMode(req.body?.codeApprovalMode, agents);
   if (
     project == null &&
@@ -141,7 +143,7 @@ type Refusal = 'binding_mismatch' | 'project_unavailable';
 
 function fireOf(req: EventProjectRequest): Record<string, unknown> | undefined {
   const fire = req.body?.agentTrigger;
-  if (req._isAgentTrigger === true && fire != null && typeof fire === 'object') {
+  if (isTriggered(req) && fire != null && typeof fire === 'object') {
     return fire as Record<string, unknown>;
   }
 }
@@ -159,10 +161,11 @@ function isSubscriptionFire(req: EventProjectRequest): boolean {
 
 /** An initialization refusal must not materialize a new subscription chat as an error turn. */
 export function canPersistEventFireError(req: EventProjectRequest): boolean {
+  const { project, codeEnvironment } = readChatTurnState(req);
   return (
     !isSubscriptionFire(req) ||
     req.resolvedConversation != null ||
-    (req._eventChatProject != null && req._codeEnvironmentDecision != null)
+    (project != null && codeEnvironment != null)
   );
 }
 

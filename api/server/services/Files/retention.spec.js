@@ -2,6 +2,7 @@ const mockGetRetentionExpiry = jest.fn();
 const mockGetAgentFileRetentionExpiry = jest.fn();
 
 jest.mock('@librechat/api', () => ({
+  readChatTurnState: jest.requireActual('@librechat/api').readChatTurnState,
   getRetentionExpiry: (...args) => mockGetRetentionExpiry(...args),
   getAgentFileRetentionExpiry: (...args) => mockGetAgentFileRetentionExpiry(...args),
 }));
