@@ -3,8 +3,6 @@ import type { TSpecsConfig } from 'librechat-data-provider';
 import { isTriggered, readEventBinding } from '~/agents/chat/origin';
 
 interface AgentTriggerModelSpecRequest {
-  _isAgentTrigger?: boolean;
-  _agentEventBindingId?: string;
   user?: { id?: string; tenantId?: string };
   config?: { modelSpecs?: Pick<TSpecsConfig, 'enforce' | 'list'> | null };
   body?: Record<string, unknown>;

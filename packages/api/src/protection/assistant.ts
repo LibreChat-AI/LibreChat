@@ -229,8 +229,6 @@ export function isInteractiveAssistantRequest(req: object): boolean {
 export const admitAssistantRequest: RequestHandler = (req, res, next) => {
   const request = req as typeof req & {
     config?: AssistantConfig;
-    _isAgentTrigger?: boolean;
-    _isScheduledFire?: boolean;
   };
   if (!requiresAssistantProtection(request.config)) {
     return next();

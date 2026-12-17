@@ -5,9 +5,7 @@ import { createTriggerExecutionContext } from './context';
 import { findMCPRequestContext } from '~/mcp/request';
 import { grantExecution } from './execution';
 
-type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0] & {
-  _isScheduledFire?: boolean;
-};
+type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
 
 /**
  * What a request's turn is to an event subscription: the run a delivery started or a resume

@@ -24,7 +24,6 @@ export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
 export interface TurnConversationRequest {
   user?: { id?: string };
   body?: { isTemporary?: boolean; newConversationId?: string };
-  _isAgentTrigger?: boolean;
   config?: { interfaceConfig?: AppConfig['interfaceConfig'] };
   /** Server-captured creation time, stamped only when a write inserts the row. */
   conversationCreatedAt?: string;
@@ -33,12 +32,6 @@ export interface TurnConversationRequest {
   resolvedConversation?: Partial<IConversation> | null;
   /** Resolved for this request's user, who may therefore file its chat in that project. */
   chatProjectContext?: Pick<ResolvedChatProjectContext, 'projectId'> | null;
-  _agentEventBindingRetention?: { isTemporary?: boolean; expiredAt?: Date };
-  _eventChatProject?: NonNullable<ConversationWriteContext['initialProject']> & {
-    revision: number;
-  };
-  /** Set for subagent threads, whose rows only their parent run may create. */
-  _agentEventBindingParentConversationId?: string;
 }
 
 /** The conversation fields a turn writes, shared by its seed and its message saves. */

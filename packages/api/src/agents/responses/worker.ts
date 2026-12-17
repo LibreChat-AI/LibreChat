@@ -10,7 +10,6 @@ import type {
 import type { Request, RequestHandler } from 'express';
 import type { ResumedAgentExecutionIdentity } from '../remote/lifecycle';
 import type { ResponseFileCipherFactory } from '../remote/fileCipher';
-import type { TurnConversationRequest } from '~/conversations/save';
 import type { ResponseResumeAdmissionResult } from './types';
 import type { ContextRequest } from '~/middleware/tenant';
 import type { ServerRequest } from '~/types/http';
@@ -19,6 +18,7 @@ import { responseTenantId, isResponseTenantId } from './scope';
 import { rejectResponsesOutputProtection } from './admission';
 import { tenantContextMiddleware } from '~/middleware/tenant';
 import { readBackgroundFileRequest } from './fileRequest';
+import { updateChatTurnState } from '../chat/state';
 
 const audience = 'librechat-responses-worker';
 const purpose = 'responses_background';
@@ -255,19 +255,16 @@ export function createBackgroundResponseWorkerAuth(
             checkpointNamespace: result.checkpointNamespace,
           };
         }
-        const request = req as ServerRequest &
-          Pick<ContextRequest, 'tenantId'> &
-          TurnConversationRequest;
+        const request = req as ServerRequest & Pick<ContextRequest, 'tenantId'>;
         // findUser supplies a lean auth DTO; do not mutate its cached tenant representation.
         request.user = Object.assign({}, user, { id: record.userId, tenantId: claims.tenantId });
         request.tenantId = claims.tenantId;
         // Caller body/headers cannot replace the persisted, already validated request.
         request.body = readBackgroundFileRequest(record, deps.getFileCipher);
         if (record.expiredAt)
-          request._agentEventBindingRetention = {
-            expiredAt: record.expiredAt,
-            isTemporary: record.isTemporary,
-          };
+          updateChatTurnState(request, {
+            retention: { expiredAt: record.expiredAt, isTemporary: record.isTemporary },
+          });
         admitted.set(req, {
           record,
           getFileCipher: deps.getFileCipher,

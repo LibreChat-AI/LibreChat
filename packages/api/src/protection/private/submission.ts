@@ -191,7 +191,6 @@ export function createPrivateTextIngress(options: {
     };
     const request = req as Request & {
       user?: { id?: string; tenantId?: string | null };
-      _isAgentTrigger?: boolean;
     };
     if (
       req.path === '/resume' ||

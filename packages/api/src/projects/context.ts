@@ -67,8 +67,6 @@ export const NO_CHAT_PROJECT_CONTEXT_KEY = 'chat-project:none';
 
 export interface ChatProjectTenantSource {
   user: { id: string; tenantId?: string | null };
-  _agentEventBindingParentConversationId?: string | null;
-  _agentEventBindingTenantId?: string | null;
 }
 
 /** An empty tenant id is no tenant, as the project file queries already treat it. */
