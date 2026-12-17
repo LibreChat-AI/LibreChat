@@ -28,11 +28,14 @@ Follow this order.
      DNS record and certificate.
    - If LibreChat is opened at an address other than `DOMAIN_CLIENT`, list it in
      `origin.frameAncestors`.
-   - On one machine, `http://artifacts.localhost:3080` works without any setup.
+   - On one machine, `http://artifacts.localhost:3080` works without DNS or a certificate. If
+     LibreChat's own policy is enforced (`CSP_ENABLED=true` and `CSP_REPORT_ONLY=false`), add it to
+     `CSP_FRAME_SRC_EXTRA`, because that policy only lets frames load other addresses over https.
 
-   Without a usable address, artifacts can be saved but not shown, and agents do not get the tools.
-   If the address is wrong, for example the one of LibreChat, the server starts without it and logs
-   `exhibits.origin cannot be used` with the reason.
+   Without an address, agents do not get the tools. **With an address that cannot be used**, for
+   example the one of LibreChat, they do get them and save artifacts that nobody can open. The server
+   then logs `exhibits.origin cannot be used` with the reason when it starts, so check the log before
+   you go on.
 
 3. **Allow the agent capability** by adding `artifact_tools` to `endpoints.agents.capabilities`. The
    list replaces the default, so keep the capabilities you already use.
@@ -105,5 +108,6 @@ larger artifact has to be built up over several versions. `librechat.example.yam
 | No "Artifact Library" in the agent panel                               | `artifact_tools` in `endpoints.agents.capabilities`, `enabled`, `origin.url`                                      |
 | The panel says that the artifact could not be opened                   | The address leads to these servers, and the proxy passes on `Host`. The log has lines that start with `[exhibit]` |
 | The panel stays empty, and the browser console names `frame-ancestors` | `origin.frameAncestors` lacks the address LibreChat is opened at                                                  |
+| The panel stays empty, and the browser console names `frame-src`       | `CSP_FRAME_SRC_EXTRA` lacks the address of the artifacts                                                          |
 | `The artifact pages are missing` in the log                            | The client was not built: `npm run frontend`                                                                      |
 | Agents always hear "pending"                                           | With several servers, chat streams have to be shared through Redis                                                |
