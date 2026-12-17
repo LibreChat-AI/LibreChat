@@ -13,6 +13,7 @@ import {
 } from './signin';
 import { endMCPLoad, noteMCPLoadFailure } from '~/agents/authority/readiness';
 import { createMCPRequestContext } from './request';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const define = (name: string, extra: Partial<LCTool> = {}): LCTool => ({
   name,
@@ -450,7 +451,12 @@ it('takes sign-in tools out of a batch by what they are, not by their name', () 
 it.each([
   ['a chat', {}, { res: {} }, true],
   ['a run an API client started', {}, { res: {}, unattended: true }, false],
-  ['a schedule, whose stream nobody watches', { _isScheduledFire: true }, { res: {} }, false],
+  [
+    'a schedule, whose stream nobody watches',
+    { ...asTurn({ scheduled: true }) },
+    { res: {} },
+    false,
+  ],
   ['a run with nowhere to show a prompt', {}, {}, false],
 ])('decides whether someone can sign in during %s', (_label, req, reader, expected) => {
   expect(canSignInDuringRun({ req, ...reader })).toBe(expected);
