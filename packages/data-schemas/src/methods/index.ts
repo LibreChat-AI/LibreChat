@@ -52,6 +52,7 @@ import type {
   AvailableProjectFilesOptions,
   AvailableProjectFilesResult,
   ProjectFileRecord,
+  OwnedFileRecord,
   ProjectFilesOptions,
 } from './file';
 import type { RoleMethods, RoleDeps } from './role';
@@ -792,6 +793,7 @@ export type {
   AvailableProjectFilesOptions,
   AvailableProjectFilesResult,
   ProjectFileRecord,
+  OwnedFileRecord,
   ProjectFilesOptions,
   ToolFavoriteMethods,
   AgentCategoryMethods,

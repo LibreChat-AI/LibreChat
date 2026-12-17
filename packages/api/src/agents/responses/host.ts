@@ -14,6 +14,7 @@ import type { ResponseDecisionDependencies, ResponseDecisionSubmission } from '.
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { BackgroundResponseAuthorityDependencies } from './authority';
 import type { BackgroundResponseTransportDependencies } from './transport';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { BackgroundResponseWorkerDependencies } from './worker';
 import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
@@ -46,6 +47,7 @@ import { responseTenantId } from './scope';
 
 export interface BackgroundResponsesHostDependencies
   extends BackgroundResponseAuthorityDependencies {
+  getFileCipher?: ResponseFileCipherFactory;
   storage: ResponseStorage;
   enqueue: AgentTriggerService['enqueue'];
   /** Reuse the queue owner’s live producer capability; listener binding alone is insufficient. */
@@ -126,6 +128,7 @@ export function createBackgroundResponsesHost(
     Boolean(await resolveAuthority(...args));
   const review = createResponseReview(deps);
   const completion = createResponseCompletion({
+    getFileCipher: deps.getFileCipher,
     storage: deps.storage,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     releaseExecution: createResponseExecutionRelease(deps.jobs),
@@ -222,6 +225,7 @@ export function createBackgroundResponsesHost(
     const user = (req as ServerRequest | undefined)?.user;
     const runs = deps.runs;
     return createBackgroundResponseService({
+      getFileCipher: deps.getFileCipher,
       storage: deps.storage,
       enqueue: queue.enqueue,
       onDispatchError: deps.onError,
@@ -369,6 +373,7 @@ export function createBackgroundResponsesHost(
     authenticate: (ordinary: RequestHandler) =>
       createBackgroundResponseWorkerAuth(
         {
+          getFileCipher: deps.getFileCipher,
           storage: deps.storage,
           signingSecret: deps.signingSecret,
           findUser: deps.findUser,

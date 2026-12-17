@@ -50,6 +50,7 @@ const {
   isContentTraversalProtected,
   isContentTraversalLimitError,
   prependContentTraversalFragments,
+  createPrivateTextCipher,
   assertModelBoundContent,
   collectModelBoundAgentFiles,
   reportLocatorTraversalFailure,
@@ -89,7 +90,7 @@ const {
   validateResponseRequest,
   bindStoredClientResults,
   formatResponseMessages,
-  prepareResponseRunPrompt,
+  prepareRemoteResponsePrompt,
   buildAggregatedResponse,
   buildResponsesUsage,
   createResponseAggregator,
@@ -156,6 +157,7 @@ const agentKeyRuns = require('~/server/services/Agents/keyRuns');
 const { resolveConversationTitle } = require('~/server/services/Endpoints/titlePolicy');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const getAgent = createMarketplaceAwareAgentLoader(db.getAgent);
 const getVersionedAgent = createMarketplaceAwareAgentLoader(db.getAgentWithVersionCount);
 
@@ -959,19 +961,33 @@ const executeResponse = async (envelope, { req, res }) => {
       primaryConfig.toolDefinitions = clientTools.toolDefinitions;
       context.tools = clientTools.appliedTools;
 
-      const prompt = prepareResponseRunPrompt(
+      const prompt = await prepareRemoteResponsePrompt(
         {
           primaryConfig,
           handoffAgents: handoffAgentConfigs.values(),
           modelBoundAgents,
           previousMessages,
-          requestInput: request.input,
           submitted,
+          input: request.input,
+          chain: inputChain.messages,
+          store: request.store,
+          background: responseRuntime.background,
+          conversationId,
           inputMessages,
           appConfig,
           logger,
         },
         {
+          files: {
+            req,
+            signal: execution.signal,
+            principal,
+            primaryConfig,
+            recipients: runAgents,
+            getOwnedFiles: db.getOwnedFiles,
+            getStrategyFunctions,
+            getFileCipher: () => createPrivateTextCipher(process.env.CREDS_KEY),
+          },
           buildRunToolSet,
           formatResponseMessages,
           stripActivityLabelParts,
@@ -988,6 +1004,8 @@ const executeResponse = async (envelope, { req, res }) => {
         initialSummary,
         indexTokenCountMap,
         modelBoundFiles,
+        storedMessages,
+        inputChainMessages,
         reasonState,
       } = prepareResponseReasoningPrompt(prompt, {
         principal,
@@ -1183,7 +1201,7 @@ const executeResponse = async (envelope, { req, res }) => {
             appConfig,
             terminalRunError,
             onTraversalFailure: reportLocatorTraversalFailure,
-            storedMessages: previousMessages,
+            storedMessages,
             resolvedFiles: modelBoundFiles,
           }),
           clientToolNames: clientTools.clientToolNames,
@@ -1270,7 +1288,7 @@ const executeResponse = async (envelope, { req, res }) => {
             agentId,
             agent,
             codeEnvironmentDecision,
-            messages: inputChain.messages,
+            messages: inputChainMessages,
             parentMessageId,
             visibleOutputTokens: tracker.usage.outputTokens,
             mcpServerNames: tracker.mcpServerNames,
@@ -1432,7 +1450,7 @@ const executeResponse = async (envelope, { req, res }) => {
             appConfig,
             terminalRunError,
             onTraversalFailure: reportLocatorTraversalFailure,
-            storedMessages: previousMessages,
+            storedMessages,
             resolvedFiles: modelBoundFiles,
           }),
           clientToolNames: clientTools.clientToolNames,
@@ -1532,7 +1550,7 @@ const executeResponse = async (envelope, { req, res }) => {
             agentId,
             agent,
             codeEnvironmentDecision,
-            messages: inputChain.messages,
+            messages: inputChainMessages,
             parentMessageId,
             visibleOutputTokens: aggregator.usage.outputTokens,
             mcpServerNames: aggregator.mcpServerNames,

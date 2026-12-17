@@ -68,6 +68,8 @@ export function withResponsePersistenceErrors(handler: RequestHandler): RequestH
 export interface ResponseHistoryMessage extends StoredResponseMessage {
   content?: unknown;
   metadata?: Record<string, unknown>;
+  responseFileReplay?: string;
+  expiredAt?: Date | null;
   isUserSubmitted?: boolean;
   userSubmittedPaths?: string[];
   userSubmittedMessageFieldPaths?: { path: string; field: string }[];
@@ -181,10 +183,14 @@ const reasoningEntry = z.object({
 export async function loadForegroundResponseHistory(
   input: { conversationId: string; userId: string; previousResponseId?: string },
   deps: {
-    getMessages: (query: {
-      conversationId: string;
-      user: string;
-    }) => Promise<ResponseHistoryMessage[] | null>;
+    getMessages: (
+      query: {
+        conversationId: string;
+        user: string;
+        messageId?: { $in: string[] };
+      },
+      select?: string,
+    ) => Promise<ResponseHistoryMessage[] | null>;
   },
 ): Promise<ForegroundHistoryMessage[]> {
   try {
@@ -194,6 +200,25 @@ export async function loadForegroundResponseHistory(
     );
     if (input.previousResponseId?.startsWith('resp_') && messages.length === 0)
       throw new ResponsePersistenceError();
+    // A source can hold a whole document, and the branch is known only after the first read. So
+    // the private bytes come in a second one, for that branch, and only when it has files.
+    const replayIds = messages
+      .filter((m) => m.isUserSubmitted && m.metadata?.responseHasFileReplay === true)
+      .map((m) => m.messageId);
+    const envelopes = new Map<string, string>();
+    if (replayIds.length) {
+      const rows = await deps.getMessages(
+        { conversationId: input.conversationId, user: input.userId, messageId: { $in: replayIds } },
+        'messageId expiredAt +responseFileReplay',
+      );
+      for (const row of rows ?? [])
+        if (
+          row.responseFileReplay &&
+          (row.expiredAt == null || row.expiredAt.getTime() > Date.now())
+        )
+          envelopes.set(row.messageId, row.responseFileReplay);
+      if (replayIds.some((id) => !envelopes.has(id))) throw new ResponsePersistenceError();
+    }
     const sources = new Map<string, FunctionCallItem[]>();
     return messages.map((message) => {
       const content = internalHistoryContent(message);
@@ -233,6 +258,9 @@ export async function loadForegroundResponseHistory(
       return {
         ...(responseReasoning.length && { responseReasoning }),
         role: historyRole(message),
+        ...(envelopes.has(message.messageId) && {
+          responseFileReplay: envelopes.get(message.messageId),
+        }),
         content,
         ...(calls?.length && { pendingClientCalls: calls }),
         ...(verified && { clientToolOrigin: verified }),
@@ -341,6 +369,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
         isUserSubmitted: true;
         metadata: {
           responseInputRole: InternalMessage['role'];
+          responseHasFileReplay?: true;
           responseClientToolOrigin?: InternalMessage['clientToolOrigin'];
         };
         text: string;
@@ -349,7 +378,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
         endpoint: string;
         model: string;
       },
-      options: { context: string },
+      options: { context: string; responseFileReplay?: string },
     ) => Promise<unknown>;
   },
 ): Promise<void> {
@@ -367,6 +396,7 @@ export async function saveForegroundResponseInputs<WriteContext>(
           isUserSubmitted: true,
           metadata: {
             responseInputRole: message.role,
+            ...(message.responseFileReplay && { responseHasFileReplay: true as const }),
             ...(message.clientToolOrigin && { responseClientToolOrigin: message.clientToolOrigin }),
           },
           text:
@@ -383,7 +413,10 @@ export async function saveForegroundResponseInputs<WriteContext>(
           endpoint: EModelEndpoint.agents,
           model: input.agentId,
         },
-        { context: 'Responses API - save response input' },
+        {
+          context: 'Responses API - save response input',
+          ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
+        },
       ),
       { messageId: message.messageId, conversationId: input.conversationId },
     );
@@ -652,12 +685,13 @@ export interface ResponseStageInput {
 /** Only missing, immutable projection facts; private output stays in the terminal receipt. */
 export interface ResponseTurnIntent {
   projectionState?: ReturnType<typeof captureResponseProjectionState>;
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   inputs: {
     index: number;
     messageId: string;
     parentMessageId: string;
     clientToolOrigin?: InternalMessage['clientToolOrigin'];
+    responseFileReplay?: string;
     mcpServerNames?: Record<string, string>;
   }[];
   parentMessageId: string;
@@ -748,12 +782,13 @@ export function createResponsePersistence(
       }
       const outputServerNames = resolveOutputServerNames(result);
       const intent: ResponseTurnIntent = {
-        version: 2,
+        version: messages.some((m) => m.responseFileReplay) ? 3 : 2,
         projectionState: captureResponseProjectionState(result),
         inputs: messages.map((message, index) => {
           const inputServerNames = inputServerNamesByIndex?.[index];
           return {
             index,
+            ...(message.responseFileReplay && { responseFileReplay: message.responseFileReplay }),
             messageId: message.messageId,
             parentMessageId: message.parentMessageId,
             ...(message.clientToolOrigin && { clientToolOrigin: message.clientToolOrigin }),

@@ -100,6 +100,7 @@ export interface OpenAITextDocumentBlock {
 /** OpenAI Responses API file format */
 export interface OpenAIInputFileBlock {
   type: 'input_file';
+  detail?: 'auto' | 'low' | 'high';
   filename: string;
   file_data: string;
 }
