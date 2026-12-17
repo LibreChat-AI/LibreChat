@@ -81,6 +81,23 @@ const KNOWN: Difference[] = [
       size(recording('limits/chat-empty-balance'), 'provider') === 0 &&
       size(recording('limits/resume-empty-balance'), 'provider') === 2,
   },
+  /* D16, the memories a refused Responses run has read, leaves nothing to record: the controllers'
+   * own tests hold the order of these steps (`openai.spec.js`, `responses.unit.spec.js`). */
+  {
+    id: 'D15',
+    says: 'a blocked memory is refused before the stream on /responses, inside it on the other',
+    holds: () =>
+      at(recording('worker/blocked-memory-responses'), 'caller', 'answer', 'status') === 400 &&
+      at(recording('worker/blocked-memory-completions'), 'caller', 'answer', 'status') === 200 &&
+      size(recording('worker/blocked-memory-completions'), 'provider') === 0,
+  },
+  {
+    id: 'strict in the background',
+    says: 'a background run with a strict key goes on without a missing server',
+    holds: () =>
+      size(recording('limits/responses-server-gone-strict'), 'provider') === 0 &&
+      size(recording('worker/server-gone-strict'), 'provider') === 1,
+  },
   {
     id: 'stopped runs',
     says: 'a stopped chat turn is charged an estimate, a run left by its API caller nothing',

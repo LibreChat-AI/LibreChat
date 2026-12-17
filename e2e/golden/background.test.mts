@@ -1,25 +1,12 @@
 import type { Reply } from './client.mts';
 import { golden, setup } from './harness.mts';
-import { ask, Remote } from './remote.mts';
+import { ask, over, Remote } from './remote.mts';
 import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
 
 /** Background Responses, which the app accepts only when MongoDB is a replica set. */
 const harness = setup({ replicated: true });
 const remote = new Remote(harness);
-
-/** Reads the response until it looks as `ready` says. */
-async function poll(id: string, ready: (body: unknown) => boolean): Promise<Reply> {
-  const deadline = Date.now() + 60_000;
-  for (;;) {
-    const read = await remote.get(`/responses/${id}`);
-    if (ready(read.body)) return read;
-    if (Date.now() > deadline) throw new Error(`Still waiting: ${JSON.stringify(read)}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
-
-const over = (body: unknown) => !['queued', 'in_progress'].includes(String(at(body, 'status')));
 
 function start(agent: string, input: string): Promise<Reply> {
   return remote.post('responses', ask('responses', agent, input, { background: true }));
@@ -29,7 +16,7 @@ golden(harness, 'responses-background/plain', async (run) => {
   const agent = await run.agent('main');
   run.script('main', { text: ['Done later'] });
   const accepted = await start(agent, 'Take your time');
-  return { accepted, read: await poll(text(accepted.body, 'id'), over) };
+  return { accepted, read: await remote.poll(text(accepted.body, 'id')) };
 });
 
 golden(harness, 'responses-background/mcp-headers', async (run) => {
@@ -40,14 +27,14 @@ golden(harness, 'responses-background/mcp-headers', async (run) => {
     { text: ['Done'] },
   );
   const accepted = await start(agent, 'Use the tool');
-  return { accepted, read: await poll(text(accepted.body, 'id'), over) };
+  return { accepted, read: await remote.poll(text(accepted.body, 'id')) };
 });
 
 golden(harness, 'responses-background/provider-error', async (run) => {
   const agent = await run.agent('main');
   run.script('main', { refuse: { status: 400, message: 'The provider said no' } });
   const accepted = await start(agent, 'Hi');
-  return { accepted, read: await poll(text(accepted.body, 'id'), over) };
+  return { accepted, read: await remote.poll(text(accepted.body, 'id')) };
 });
 
 for (const decision of ['approve', 'reject']) {
@@ -60,7 +47,7 @@ for (const decision of ['approve', 'reject']) {
     );
     const accepted = await start(agent, 'Use the tool');
     const id = text(accepted.body, 'id');
-    const paused = await poll(id, (body) => at(body, 'required_action') != null);
+    const paused = await remote.poll(id, (body) => at(body, 'required_action') != null);
     const path = `/api/agents/responses/${id}/review`;
     const { token } = harness.owner;
     const review = await harness.client.send(path, { token });
@@ -71,7 +58,7 @@ for (const decision of ['approve', 'reject']) {
         decisions: [{ tool_call_id: 'call_golden_101_1', decision }],
       },
     });
-    return { accepted, paused, review, decided, read: await poll(id, over) };
+    return { accepted, paused, review, decided, read: await remote.poll(id) };
   });
 }
 
@@ -84,12 +71,12 @@ golden(harness, 'responses-background/question', async (run) => {
   );
   const accepted = await start(agent, 'Paint it');
   const id = text(accepted.body, 'id');
-  const paused = await poll(id, (body) => at(body, 'required_action') != null || over(body));
+  const paused = await remote.poll(id, (body) => at(body, 'required_action') != null || over(body));
   const decided = await harness.client.send(`/api/agents/responses/${id}/review`, {
     token: harness.owner.token,
     body: { actionId: at(paused.body, 'required_action', 'action_id'), answer: 'Blue' },
   });
-  return { accepted, paused, decided, read: await poll(id, over) };
+  return { accepted, paused, decided, read: await remote.poll(id) };
 });
 
 golden(harness, 'responses-background/cancel', async (run) => {
@@ -102,5 +89,5 @@ golden(harness, 'responses-background/cancel', async (run) => {
     token: harness.owner.key,
     body: {},
   });
-  return { accepted, cancelled, read: await poll(id, over) };
+  return { accepted, cancelled, read: await remote.poll(id) };
 });

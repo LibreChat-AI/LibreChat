@@ -46,6 +46,8 @@ export interface Setup {
    * minute.
    */
   limited?: boolean;
+  /** Agents may use memories, and instructions with the word `BLOCKED` may not reach a model. */
+  filtered?: boolean;
 }
 
 /** The real server in a process of its own, with a memory MongoDB and an empty home. */
