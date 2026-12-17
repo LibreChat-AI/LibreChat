@@ -48,6 +48,7 @@ async function uploadTextAttachment(
       endpoint: MOCK_ENDPOINTS[0].label,
       endpointType: 'custom',
       message_file: 'true',
+      tool_resource: 'context',
       file_id: params.fileId,
       file: {
         name: params.name,
