@@ -230,7 +230,7 @@ export function createSlackRouteStorage(
         isSlackWorkspaceActive(mongoose, { workspaceId, tenantId }),
         isManager(),
       ]);
-      const own = { ...target, revision: route.revision };
+      const own = { ...target, revision: route.revision, unchecked: true };
       if (kept && !deleted && !departed && installed && managed) {
         const checked = await routes.updateOne(own, { $unset: { unchecked: 1, replaced: 1 } });
         if (!checked.matchedCount) return refuse('route_changed');

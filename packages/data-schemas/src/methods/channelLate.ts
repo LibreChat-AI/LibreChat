@@ -32,7 +32,13 @@ export async function settleRoute(
   if (previous) return settleRoute(mongoose, previous);
   const { workspaceId, externalChannelId, channelId, revision, tenantId } = route;
   const routes = createSlackRouteModel(mongoose);
-  const own = { workspaceId, externalChannelId: externalChannelId ?? null, revision };
+  // The assignment may have finished since the route was read.
+  const own = {
+    workspaceId,
+    externalChannelId: externalChannelId ?? null,
+    revision,
+    unchecked: true,
+  };
   if (!route.replaced || (await isChannelScopeClosed(mongoose, tenantId, channelId)))
     await routes.deleteOne(own);
   else await routes.updateOne(own, { $unset: { unchecked: 1, replaced: 1 } });

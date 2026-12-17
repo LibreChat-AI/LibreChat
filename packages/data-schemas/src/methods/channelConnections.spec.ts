@@ -16,6 +16,7 @@ import { closeResponseScopes } from './responseScope';
 import { hasChannelAuthority } from './channelScope';
 import { closeChannelScope } from './channelScope';
 import { interceptWrites } from './test-helpers';
+import { settleRoute } from './channelLate';
 import { createModels } from '~/models';
 
 jest.setTimeout(120_000);
@@ -704,6 +705,29 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         expect(await followed()).toBe('first');
         expect((await routes().read(workspaceId))?.revision).toBe(expectedRevision);
       }));
+
+    it.each(['free', 'occupied'] as const)(
+      'keeps an assignment of a %s target that finished after the cleanup had read it',
+      (target) =>
+        scoped(async () => {
+          await prepare();
+          const expectedRevision = target === 'occupied' ? await occupy() : undefined;
+          const read = async () =>
+            mongoose.models.SlackRoute.findOne({ channelId: 'second', unchecked: true }).lean();
+          let stale: Awaited<ReturnType<typeof read>> = null;
+          const restore = interceptWrites(mongoose, {
+            after: async () => {
+              stale ??= await read();
+            },
+          });
+          const result = await assign('second', { expectedRevision, activate: true });
+          restore();
+          expect(result).toMatchObject({ ok: true });
+          if (!stale) throw new Error('The route was never unchecked');
+          await settleRoute(mongoose, stale);
+          expect(await followed()).toBe('second');
+        }),
+    );
 
     it('leaves a channel active that another assignment came to rely on', () =>
       scoped(async () => {
