@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.21
 
 - `ChatPanel` shows the new branch from the click when a reply is regenerated or continued, or an edited prompt is sent again. The old reply and every turn after it stayed on the page until the server answered, and went away only then. If the server refuses the turn or cannot be reached, the old messages come back with the same answer on show, the reader where they were, and the failure.
 - `ChatPanel`: Stop pressed before the server has answered a message ends the reply on the server too, and the chat then shows what was saved of it.
 - `ChatPanel` and `ChatPanelRoot` take `renderMessageIcon`, the host's own icon beside a message's author. Without it, and for each message it returns `undefined` for, the icon is the one it was.
 - The card of an artifact an agent saves says that its result is being checked, and then how many problems it has. It needs a LibreChat server that reports this.
+- The tool an agent uses to look at an artifact again, `inspect_artifact`, has its own name and the artifact icon.
 
 ## 0.1.0-next.20
 
