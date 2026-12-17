@@ -103,6 +103,7 @@ describe('ToolCard', () => {
 
     const contactLink = screen.getByRole('link', { name: 'Platform Support' });
     expect(contactLink).toHaveAttribute('href', 'mailto:support@example.com');
+    expect(contactLink.closest('div')).toHaveClass('inset-s-4', 'inset-e-20');
   });
 
   test('hides MCP contacts when the interface option is disabled', () => {

@@ -39,13 +39,13 @@ jest.mock('~/config', () => ({
 }));
 
 const mockResolveAllMcpConfigs = jest.fn();
-let config;
+let mockConfig;
 jest.mock('~/server/services/MCP', () => ({
   resolveConfigServers: jest.fn().mockResolvedValue({}),
   resolveMcpConfigNames: jest.fn().mockResolvedValue([]),
   resolveMcpConfigSnapshot: async (...args) => ({
     servers: await mockResolveAllMcpConfigs(...args),
-    config,
+    config: mockConfig,
   }),
 }));
 
@@ -170,7 +170,7 @@ const createUser = async (role = SystemRoles.USER) => {
 
 describe('getMCPServersList', () => {
   beforeEach(() => {
-    config = undefined;
+    mockConfig = undefined;
   });
 
   it('skips the capability probe when no server is DB-backed', async () => {
@@ -338,7 +338,7 @@ describe('getMCPServersList', () => {
     const ownerLookup = jest.spyOn(db, 'getFirstOwnerIdsByResource');
     const userLookup = jest.spyOn(db, 'findOwnerContactUsers');
 
-    config = { interfaceConfig: {} };
+    mockConfig = { interfaceConfig: {} };
     const res = createRes();
     await getMCPServersList({ user: reqUser }, res);
 
@@ -359,7 +359,7 @@ describe('getMCPServersList', () => {
       },
     });
 
-    config = contactConfig;
+    mockConfig = contactConfig;
     const res = createRes();
     await getMCPServersList({ user: reqUser }, res);
 
@@ -392,7 +392,7 @@ describe('getMCPServersList', () => {
       dbServer: { ...createDbConfig(dbId), author: reqUser.id },
     });
 
-    config = contactConfig;
+    mockConfig = contactConfig;
     const res = createRes();
     await getMCPServersList({ user: reqUser }, res);
 
@@ -415,7 +415,7 @@ describe('getMCPServersList', () => {
       dbServer: { ...createDbConfig(dbId), author: author._id.toString() },
     });
 
-    config = contactConfig;
+    mockConfig = contactConfig;
     const res = createRes();
     await getMCPServersList({ user: reqUser }, res);
 
@@ -426,7 +426,7 @@ describe('getMCPServersList', () => {
     const reqUser = await createUser();
     mockResolveAllMcpConfigs.mockResolvedValue({ yamlServer: { ...yamlConfig } });
 
-    config = contactConfig;
+    mockConfig = contactConfig;
     const res = createRes();
     await getMCPServersList({ user: reqUser }, res);
 
@@ -441,7 +441,7 @@ describe('getMCPServersList', () => {
       .spyOn(db, 'getFirstOwnerIdsByResource')
       .mockRejectedValueOnce(new Error('DB'));
 
-    config = contactConfig;
+    mockConfig = contactConfig;
     const res = createRes();
     await getMCPServersList({ user: reqUser }, res);
 

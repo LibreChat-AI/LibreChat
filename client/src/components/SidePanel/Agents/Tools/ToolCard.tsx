@@ -231,7 +231,7 @@ function ToolCardImpl({
       {showMcpContact && item.kind === 'mcp' && (
         <MCPServerContact
           server={item.server}
-          className="[&_a]:!text-text-secondary pointer-events-none absolute right-20 bottom-3 left-4 z-10 text-xs [&_a]:pointer-events-auto [&_a]:font-normal"
+          className="[&_a]:!text-text-secondary pointer-events-none absolute inset-s-4 inset-e-20 bottom-3 z-10 text-xs [&_a]:pointer-events-auto [&_a]:font-normal"
         />
       )}
       {(canFavorite || canConfigure || showInfoOnly) && (
