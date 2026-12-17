@@ -71,6 +71,8 @@ export interface IArtifactVersion {
   totalSize: number;
   /** Labelled versions are never pruned. */
   label?: string;
+  /** When a public link was made for this version. It is not pruned while the link names it. */
+  linkedAt?: Date;
   /** See `isVersionPublished`: the live version may not carry this flag yet. */
   published: boolean;
   createdBy: { user: Types.ObjectId };
@@ -178,6 +180,47 @@ export interface IArtifactReport extends ArtifactReport {
   createdAt: Date;
   updatedAt: Date;
 }
+
+/**
+ * The public address of an artifact. Whoever has it may look, without an account. There is one for
+ * each artifact at most, so that its owner sees at a glance whether the artifact is public.
+ */
+export interface IArtifactLink {
+  /** What the address ends in, and all that keeps the artifact from strangers. */
+  linkId: string;
+  artifactId: string;
+  /** Absent for the live version, whichever that is. */
+  version?: number;
+  /** Who chose its present state. It works only while this person may make the artifact public. */
+  publishedBy: Types.ObjectId;
+  /** Grows with every change, so that nobody replaces a state they have not seen. */
+  revision: number;
+  /** When the link ends and the row is removed. Absent for no end. */
+  expiresAt?: Date;
+  /** When that end, or none, was chosen. A limit on how long links last counts from here. */
+  endChosenAt: Date;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SaveArtifactLinkInput {
+  artifactId: string;
+  /** The link that the person saw, or null if there was none. Anything else is a conflict. */
+  seen: Pick<IArtifactLink, 'linkId' | 'revision'> | null;
+  version?: number;
+  /** Null for no end. Left out, the end of an existing link stays as it is. */
+  expiresAt?: Date | null;
+  publishedBy: string | Types.ObjectId;
+  /** Gives it another address. The one from before stops working. */
+  replace?: boolean;
+}
+
+export type SaveArtifactLinkFailure =
+  | { code: 'version_not_found' }
+  | { code: 'link_conflict'; current: LeanArtifactLink | null };
+
+export type LeanArtifactLink = IArtifactLink & { _id: Types.ObjectId };
 
 export interface ArtifactReportKey {
   artifactId: string;

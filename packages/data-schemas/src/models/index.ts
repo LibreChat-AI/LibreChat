@@ -8,6 +8,7 @@ import {
 } from './listing';
 import {
   createArtifactBlobModel,
+  createArtifactLinkModel,
   createArtifactModel,
   createArtifactReportModel,
   createArtifactVersionModel,
@@ -136,6 +137,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ArtifactVersion: ReturnType<typeof createArtifactVersionModel>;
   ArtifactBlob: ReturnType<typeof createArtifactBlobModel>;
   ArtifactReport: ReturnType<typeof createArtifactReportModel>;
+  ArtifactLink: ReturnType<typeof createArtifactLinkModel>;
   Listing: ReturnType<typeof createListingModel>;
   ListingVersion: ReturnType<typeof createListingVersionModel>;
   ListingBlob: ReturnType<typeof createListingBlobModel>;
@@ -218,6 +220,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     ArtifactVersion: createArtifactVersionModel(mongoose),
     ArtifactBlob: createArtifactBlobModel(mongoose),
     ArtifactReport: createArtifactReportModel(mongoose),
+    ArtifactLink: createArtifactLinkModel(mongoose),
     Listing: createListingModel(mongoose),
     ListingVersion: createListingVersionModel(mongoose),
     ListingBlob: createListingBlobModel(mongoose),
