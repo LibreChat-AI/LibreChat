@@ -357,12 +357,21 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
           throw error;
       }
     }
-    await deps.jobs.abortJob(responseId, {
+    const aborted = await deps.jobs.abortJob(responseId, {
       expectedCreatedAt: record.generationCreatedAt,
+      // A Stop follows the run wherever it goes. A refusal only ends the attempt it looked at.
+      ...(refusal && {
+        expectedProviderExecutionId: providerExecutionId,
+        ...((job.status === 'running' || job.status === 'requires_action') && {
+          expectedActiveStatus: job.status,
+        }),
+      }),
       awaitProviderDrain: true,
       retainTerminalPersistence: true,
       beforePublish: stageCancellation,
     });
+    if (refusal && aborted.failureReason === 'generation_replaced')
+      throw new Error('Refused response changed while it was ended');
     // Closure can win while the outer abort drains. Reuse cleanup authority,
     // without attempting to publish into the now-closed canonical scope.
     const retiredAfterDrain = await finishRetired(owner, responseId, true);

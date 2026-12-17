@@ -800,47 +800,67 @@ describe('a background response whose worker is refused before it starts', () =>
     expect(await scoped(() => storage.read(record, record.responseId))).toEqual(ended);
   });
 
-  it('leaves a resumed run alone that did start', async () => {
-    const f = await fixture(undefined, {
-      validate: async () => true,
-      admitResume: async () => ({ ok: false, code: 'response_resume_unavailable' }),
-    });
-    const { id, action, owner } = await ownerPause(f.credential.id);
-    const paused = (await scoped(() => storage.read(owner, id)))!;
-    const saved = await scoped(() =>
-      storage.reserveResume(
-        owner,
-        id,
-        {
-          generationCreatedAt: paused.generationCreatedAt!,
-          actionId: action.actionId,
-          previousProviderExecutionId: paused.review!.providerExecutionId,
-          intentId: 'intent',
+  it.each(['before', 'while'] as const)(
+    'leaves a resumed run alone that started %s the queue gave it up',
+    async (moment) => {
+      const f = await fixture(undefined, {
+        validate: async () => true,
+        admitResume: async () => ({ ok: false, code: 'response_resume_unavailable' }),
+      });
+      const { id, action, owner } = await ownerPause(f.credential.id);
+      const paused = (await scoped(() => storage.read(owner, id)))!;
+      const saved = await scoped(() =>
+        storage.reserveResume(
+          owner,
+          id,
+          {
+            generationCreatedAt: paused.generationCreatedAt!,
+            actionId: action.actionId,
+            previousProviderExecutionId: paused.review!.providerExecutionId,
+            intentId: 'intent',
+            providerExecutionId: 'next-attempt',
+            fingerprint: 'fingerprint',
+            decisionJSON: '{}',
+            resolutionJSON: '{}',
+          },
+          Date.now(),
+        ),
+      );
+      if (!saved.ok) throw new Error('Missing saved resume');
+      const start = () =>
+        GenerationJobManager.getJobStore().updateJob(id, {
+          status: 'running',
           providerExecutionId: 'next-attempt',
-          fingerprint: 'fingerprint',
-          decisionJSON: '{}',
-          resolutionJSON: '{}',
-        },
-        Date.now(),
-      ),
-    );
-    if (!saved.ok) throw new Error('Missing saved resume');
-    await GenerationJobManager.getJobStore().updateJob(id, {
-      providerExecutionStartedId: 'next-attempt',
-    });
-    await f.host.sourceDispatchers.get('responses.resume')!.settleBeforeDeadLetter!(
-      createResponseResumeEnvelope(saved.record),
-      {
-        code: 'response_acknowledgement_unavailable',
-        message: 'lost',
-        certainty: 'ambiguous',
-        retryable: true,
-        attemptedAt: new Date(),
-      },
-    );
-    expect(await scoped(() => storage.read(owner, id))).toEqual(saved.record);
-    expect((await GenerationJobManager.getJob(id))?.status).toBe('requires_action');
-  });
+          providerExecutionStartedId: 'next-attempt',
+        });
+      const settle = async () =>
+        f.host.sourceDispatchers.get('responses.resume')!.settleBeforeDeadLetter!(
+          createResponseResumeEnvelope(saved.record),
+          {
+            code: 'response_acknowledgement_unavailable',
+            message: 'lost',
+            certainty: 'ambiguous',
+            retryable: true,
+            attemptedAt: new Date(),
+          },
+        );
+      if (moment === 'before') await start();
+      else {
+        const abort = GenerationJobManager.abortJob.bind(GenerationJobManager);
+        const spy = jest
+          .spyOn(GenerationJobManager, 'abortJob')
+          .mockImplementationOnce(async (...args) => {
+            await start();
+            return abort(...args);
+          });
+        await expect(settle()).rejects.toThrow('changed while it was ended');
+        spy.mockRestore();
+      }
+      await settle();
+      expect(await scoped(() => storage.read(owner, id))).toEqual(saved.record);
+      expect((await GenerationJobManager.getJob(id))?.status).toBe('running');
+    },
+  );
 
   it('leaves the response to a worker that enrolled while the queue gave it up', async () => {
     const f = await fixture();
