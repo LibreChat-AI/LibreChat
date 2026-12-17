@@ -6,6 +6,7 @@ import type {
   TPublishArtifact,
   ArtifactVersionEvent,
 } from 'librechat-data-provider';
+import { triggerDownload } from '~/utils/downloadFile';
 
 export const usePublishArtifactMutation = (id: string) => {
   const client = useQueryClient();
@@ -38,6 +39,26 @@ function reportInOrder(id: string, version: number, report: TArtifactReport): Pr
   underway.set(key, sent);
   return sent;
 }
+
+/**
+ * Saves one file of a version to the person's computer. Asked for with their session, so that the
+ * server checks their access. The type keeps the browser from ever opening it as a page here.
+ */
+export const useSaveArtifactFileMutation = (id: string, version: number) => {
+  const client = useQueryClient();
+  return useMutation<void, unknown, string>(
+    async (path) => {
+      const content = await dataService.getArtifactFile(id, version, path);
+      const file = new Blob([content], { type: 'application/octet-stream' });
+      triggerDownload(URL.createObjectURL(file), path.slice(path.lastIndexOf('/') + 1));
+    },
+    {
+      retry: false,
+      /** The artifact itself may be gone, which the panel says once it has asked. */
+      onError: () => void client.invalidateQueries([QueryKeys.artifact, id]),
+    },
+  );
+};
 
 /** For the agent of this person, which cannot look by itself. The panel does not depend on it. */
 export const useReportArtifactMutation = (id: string, version: number) =>

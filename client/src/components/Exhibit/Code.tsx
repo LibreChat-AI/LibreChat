@@ -1,12 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import copy from 'copy-to-clipboard';
 import * as Ariakit from '@ariakit/react';
-import { Check, ChevronDown } from 'lucide-react';
-import { Button, DropdownPopup, RetryableError } from '@librechat/client';
+import { Check, ChevronDown, Download } from 'lucide-react';
 import { CopyButton, langFromPath, useLazyHighlight } from '@librechat/chat/components';
+import { Button, Spinner, DropdownPopup, RetryableError, useToastContext } from '@librechat/client';
 import type { TArtifactVersion } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common/menus';
-import { useArtifactFileQuery } from '~/data-provider/Exhibits';
+import { useArtifactFileQuery, useSaveArtifactFileMutation } from '~/data-provider/Exhibits';
 import useLocalize from '~/hooks/useLocalize';
 import Loading from './Loading';
 
@@ -36,6 +36,46 @@ function Copy({ text }: { text: string }) {
         timer.current = setTimeout(() => setCopied(false), COPIED_MS);
       }}
     />
+  );
+}
+
+/** In place of a text that is not shown: the reason, and the file itself. */
+function Hidden({
+  reason,
+  path,
+  version,
+  artifactId,
+}: {
+  reason: string;
+  path: string;
+  version: number;
+  artifactId: string;
+}) {
+  const localize = useLocalize();
+  const { showToast } = useToastContext();
+  const { mutate, isLoading } = useSaveArtifactFileMutation(artifactId, version);
+  const save = () =>
+    mutate(path, {
+      onError: () => showToast({ status: 'error', message: localize('com_ui_exhibit_file_error') }),
+    });
+  return (
+    <div className="text-text-secondary flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-sm">
+      <p>{reason}</p>
+      <Button
+        type="button"
+        variant="outline"
+        onClick={save}
+        disabled={isLoading}
+        aria-label={localize('com_ui_exhibit_file_download', { 0: path })}
+      >
+        {isLoading ? (
+          <Spinner className="size-4" aria-hidden="true" />
+        ) : (
+          <Download className="size-4" aria-hidden="true" />
+        )}
+        {localize('com_ui_download')}
+      </Button>
+    </div>
   );
 }
 
@@ -95,9 +135,13 @@ export default function Code({ artifactId, version, path, onChoose }: CodeProps)
   const draw = () => {
     if (isLarge || data?.text === null) {
       return (
-        <p className="text-text-secondary flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm">
-          {localize(isLarge ? 'com_ui_exhibit_file_large' : 'com_ui_exhibit_file_binary')}
-        </p>
+        <Hidden
+          key={file.path}
+          path={file.path}
+          version={number}
+          artifactId={artifactId}
+          reason={localize(isLarge ? 'com_ui_exhibit_file_large' : 'com_ui_exhibit_file_binary')}
+        />
       );
     }
     if (data) {
