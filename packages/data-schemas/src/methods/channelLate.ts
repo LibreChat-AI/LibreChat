@@ -2,11 +2,13 @@ import type { createIndexesWithRetry } from '~/utils/retry';
 import type { SlackRouteRecord } from '~/models/slackRoute';
 import { isChannelScopeClosed, retireAgentChannel } from './channelScope';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
+import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
 import { isChannelOwnerClosed } from './channelOwner';
 import { restoreRoute } from './slackRouteScope';
+import { settleBotManagers } from './slackBotAccess';
 
 const checked = { $unset: { unchecked: 1 } } as const;
 
@@ -18,6 +20,7 @@ export const lateConnectionModels = (
   createChannelIdentityModel(mongoose),
   createSlackRouteModel(mongoose),
   createAgentApiKeyModel(mongoose),
+  createSlackWorkspaceModel(mongoose),
 ];
 
 /**
@@ -58,11 +61,12 @@ export async function eraseLateConnections(
   const identities = createChannelIdentityModel(mongoose);
   const keys = createAgentApiKeyModel(mongoose);
   const late = { unchecked: true };
-  const [created, linked, routed, issued] = await Promise.all([
+  const [created, linked, routed, issued, managed] = await Promise.all([
     channels.find(late).limit(limit).read('primary').lean(),
     identities.find(late).limit(limit).read('primary').lean(),
     createSlackRouteModel(mongoose).find(late).limit(limit).read('primary').lean(),
     keys.find(late).limit(limit).read('primary').lean(),
+    createSlackWorkspaceModel(mongoose).find(late).limit(limit).read('primary').lean(),
   ]);
   for (const { _id, tenantId, channelId, createdBy } of created) {
     const [abandoned, closed] = await Promise.all([
@@ -89,5 +93,6 @@ export async function eraseLateConnections(
     if (await isChannelOwnerClosed(mongoose, owner)) await keys.deleteOne({ _id });
     else await keys.updateOne({ _id }, checked);
   }
-  return [created, linked, routed, issued].some((rows) => rows.length === limit);
+  for (const { _id } of managed) await settleBotManagers(mongoose, _id);
+  return [created, linked, routed, issued, managed].some((rows) => rows.length === limit);
 }

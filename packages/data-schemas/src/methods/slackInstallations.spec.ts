@@ -1,0 +1,540 @@
+import mongoose from 'mongoose';
+import { ResourceType, PermissionBits, PrincipalType } from 'librechat-data-provider';
+import type { SlackWorkspaceInstallResult } from './slackWorkspace';
+import type { SlackWorkspaceRecord } from '~/models/slackWorkspace';
+import { interceptWrites, overtaken, stopAfter, topologies } from './test-helpers';
+import { tenantStorage, runAsSystem } from '~/config/tenantContext';
+import { eraseChannelPersistenceForUser } from './channelErasure';
+import { createResponseScopeModel } from '~/models/responseScope';
+import { createChannelScopeModel } from '~/models/channelScope';
+import { createSlackWorkspaceStorage } from './slackWorkspace';
+import { createChannelRunStorage } from './channelRun';
+import { createSlackRouteStorage } from './slackRoute';
+import { closeResponseScopes } from './responseScope';
+import { createModels } from '~/models';
+
+jest.setTimeout(180_000);
+
+const appId = 'A1';
+const admin = 'c'.repeat(24);
+const [anna, ben] = ['a'.repeat(24), 'b'.repeat(24)];
+const scoped = <T>(work: () => Promise<T>, tenantId = 'org-a') =>
+  tenantStorage.run({ tenantId }, work);
+const store = () => createSlackWorkspaceStorage(mongoose);
+const rows = (name: string) => mongoose.models[name].collection;
+
+const start = (stateHash: string, extra = {}) =>
+  store().startInstall({
+    stateHash,
+    userId: admin,
+    appId,
+    clientId: '1.2',
+    expiresAt: new Date(Date.now() + 60_000),
+    ...extra,
+  });
+const claim = async (stateHash: string) => {
+  const flow = await store().claimInstall(stateHash, admin, new Date());
+  if (!flow) throw new Error('Install unavailable');
+  return flow.callbackId;
+};
+const complete = (stateHash: string, callbackId: string, teamId = 'T1', token = stateHash) =>
+  store().completeInstall(
+    stateHash,
+    callbackId,
+    { appId, teamId, teamName: 'Team', botUserId: 'U1', scopes: [], encryptedBotToken: token },
+    new Date(),
+  );
+const install = async (stateHash: string, teamId = 'T1') => {
+  await start(stateHash);
+  return complete(stateHash, await claim(stateHash), teamId);
+};
+const workspace = async (filter: object = {}) => {
+  const found = await rows('SlackWorkspace').findOne<SlackWorkspaceRecord>(filter);
+  if (!found) throw new Error('Workspace missing');
+  return found;
+};
+const setManagers = async (userIds: string[], revision?: string) => {
+  const current = await workspace();
+  return store().setBotManagers({
+    workspaceId: current.workspaceId,
+    revision: revision ?? current.revision,
+    userIds,
+    actorId: admin,
+    maxManagers: 5,
+  });
+};
+/** Who manages the bot according to every reader, which all have to agree. */
+const managers = async () => {
+  const { workspaceId, status } = await workspace();
+  const found: string[] = [];
+  for (const userId of [anna, ben]) {
+    const [view, list] = await Promise.all([
+      store().metadata(workspaceId, userId),
+      store().list(undefined, 50, userId),
+    ]);
+    expect(list.workspaces).toHaveLength(view?.canManageBot ? 1 : 0);
+    if (view?.canManageBot) found.push(userId);
+  }
+  const named = (await store().botManagers(workspaceId))?.managers.map(({ id }) => id).sort();
+  if (status === 'active') expect(named).toEqual(found);
+  return found;
+};
+const entries = async () =>
+  (await rows('AclEntry').find({ resourceType: ResourceType.SLACK_BOT }).toArray())
+    .map(({ principalId }) => String(principalId))
+    .sort();
+const grant = async (userId: string) =>
+  rows('AclEntry').insertOne({
+    tenantId: 'org-a',
+    resourceType: ResourceType.SLACK_BOT,
+    resourceId: (await mongoose.models.SlackWorkspace.findOne({}).lean<{ _id: object }>())?._id,
+    principalType: PrincipalType.USER,
+    principalId: new mongoose.Types.ObjectId(userId),
+    permBits: PermissionBits.VIEW | PermissionBits.EDIT,
+  });
+/** No state of the database may ever hold a token of a workspace that is not connected. */
+const expectNoStrayToken = async () => {
+  expect(
+    await rows('SlackWorkspace').countDocuments({
+      status: 'disconnected',
+      encryptedBotToken: { $exists: true },
+    }),
+  ).toBe(0);
+  expect(
+    await rows('SlackWorkspace').countDocuments({
+      status: 'active',
+      encryptedBotToken: { $exists: false },
+    }),
+  ).toBe(0);
+};
+/** Runs `event` before read or write number `index` of the work, for the same organization. */
+const interleave = <T>(
+  index: number,
+  event: () => Promise<unknown>,
+  work: () => Promise<T>,
+  last = Infinity,
+) => overtaken(mongoose, index, last, () => scoped(event), work, { reads: true });
+const connected = () => rows('SlackWorkspace').countDocuments({ status: 'active' });
+
+const configure = async () => {
+  const app = await store().configureApp(
+    { appId, clientId: '1.2', encryptedClientSecret: 'secret', encryptedSigningSecret: 'secret' },
+    admin,
+    (await store().app(appId))?.revision,
+  );
+  if (!app) throw new Error('App unavailable');
+  return app.revision;
+};
+const eraseAccount = async (userId: string) => {
+  const owner = { userId, tenantId: 'org-a' };
+  await closeResponseScopes(mongoose, owner);
+  await eraseChannelPersistenceForUser(mongoose, owner);
+};
+const maintain = () =>
+  runAsSystem(async () => {
+    const runs = createChannelRunStorage(mongoose);
+    while (await runs.eraseLateRows(1));
+  });
+const prepare = async () => {
+  for (const name of [
+    'User',
+    'SlackWorkspace',
+    'SlackInstall',
+    'SlackInstallGeneration',
+    'AclEntry',
+    'ChannelScope',
+    'ResponseScope',
+  ])
+    await rows(name).deleteMany({});
+  await rows('User').insertMany(
+    [admin, anna, ben].map((id) => ({
+      _id: new mongoose.Types.ObjectId(id),
+      tenantId: 'org-a',
+      email: `${id}@example.test`,
+    })),
+  );
+};
+
+describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
+  let stop: () => Promise<unknown>;
+  beforeAll(async () => {
+    const server = await topologies[topology]();
+    stop = server.stop;
+    await mongoose.connect(server.uri, { autoIndex: false });
+    createModels(mongoose);
+    createChannelScopeModel(mongoose);
+    createResponseScopeModel(mongoose);
+    createSlackRouteStorage(mongoose);
+    createChannelRunStorage(mongoose);
+    store();
+  });
+  beforeEach(() => scoped(prepare));
+  afterAll(async () => {
+    await mongoose.disconnect();
+    await stop();
+  });
+
+  it('really is the topology the suite names', async () => {
+    const hello = await mongoose.connection.db!.admin().command({ hello: 1 });
+    expect(Boolean(hello.setName)).toBe(topology === 'replica set');
+  });
+
+  /** Every state from which an installation can be completed. */
+  const beginnings = {
+    'a new workspace': async () => undefined,
+    'a disconnected workspace': async () => {
+      await install('earlier');
+      await store().disconnect((await workspace()).workspaceId);
+    },
+    'a connected workspace': async () => {
+      await install('earlier');
+      await setManagers([anna]);
+    },
+  };
+
+  describe.each(Object.keys(beginnings) as Array<keyof typeof beginnings>)(
+    'when an installation completes for %s',
+    (name) => {
+      const begin = async () => {
+        await prepare();
+        await beginnings[name]();
+        await start('late');
+        return claim('late');
+      };
+
+      it('can be repeated after a stop behind any single write', () =>
+        scoped(async () => {
+          for (let last = 1, stopped = true; stopped; last++) {
+            const callbackId = await begin();
+            stopped = await stopAfter(mongoose, last, () => complete('late', callbackId));
+            await expectNoStrayToken();
+            await maintain();
+            expect(await store().claimInstall('late', admin, new Date())).toBeNull();
+            expect((await install('again')).ok).toBe(true);
+            await expectNoStrayToken();
+            expect(await workspace()).toMatchObject({
+              status: 'active',
+              encryptedBotToken: 'again',
+            });
+            expect(await managers()).toEqual(name === 'a connected workspace' ? [anna] : []);
+            await maintain();
+            expect(await entries()).toEqual(await managers());
+            expect(await rows('SlackWorkspace').countDocuments({ unchecked: true })).toBe(0);
+          }
+        }));
+
+      it('brings no credentials back while the workspace is disconnected', () =>
+        scoped(async () => {
+          for (let index = 1, ran = true; ran; index++) {
+            const callbackId = await begin();
+            const disconnect = async () => {
+              for (const { workspaceId } of (await store().list()).workspaces)
+                await store().disconnect(workspaceId);
+            };
+            const result = await interleave(index, disconnect, () => complete('late', callbackId));
+            ran = result.ran;
+            expect(result.outcome).toEqual({ result: expect.anything() });
+            await expectNoStrayToken();
+            if (name !== 'a new workspace' && ran) expect(await connected()).toBe(0);
+          }
+        }));
+
+      it('brings no credentials back while the app is removed', () =>
+        scoped(async () => {
+          for (let index = 1, ran = true; ran; index++) {
+            await prepare();
+            const revision = await configure();
+            await beginnings[name]();
+            await start('late');
+            const callbackId = await claim('late');
+            let removed: string | undefined;
+            const result = await interleave(
+              index,
+              async () => {
+                const { revision: current } = (await store().app(appId)) ?? { revision };
+                removed = await store().removeApp(appId, current);
+              },
+              () => complete('late', callbackId),
+            );
+            ran = result.ran;
+            expect(result.outcome).toEqual({ result: expect.anything() });
+            await expectNoStrayToken();
+            if (!ran) continue;
+            const app = await store().app(appId);
+            if (removed === 'removed') {
+              expect(app).toBeNull();
+              expect(await connected()).toBe(0);
+            } else {
+              expect(removed).toBe('workspace_in_use');
+              expect(app).not.toBeNull();
+              expect(await connected()).toBe(1);
+            }
+          }
+        }));
+
+      it('keeps the newer of two installations', () =>
+        scoped(async () => {
+          for (let index = 1, ran = true; ran; index++) {
+            const callbackId = await begin();
+            await start('newer');
+            const newer = await claim('newer');
+            const results: SlackWorkspaceInstallResult[] = [];
+            const result = await interleave(
+              index,
+              async () => results.push(await complete('newer', newer)),
+              () => complete('late', callbackId),
+            );
+            ran = result.ran;
+            expect(result.outcome).toEqual({ result: expect.anything() });
+            if (!ran) continue;
+            expect(results).toEqual([expect.objectContaining({ ok: true })]);
+            expect(await rows('SlackWorkspace').countDocuments({})).toBe(1);
+            expect(await workspace()).toMatchObject({
+              status: 'active',
+              encryptedBotToken: 'newer',
+            });
+          }
+        }));
+    },
+  );
+
+  it.each(['T1', 'T2'])(
+    'leaves the workspace of another organization alone that connects %s meanwhile',
+    (teamId) =>
+      scoped(async () => {
+        for (let index = 1, ran = true; ran; index++) {
+          await prepare();
+          await start('late');
+          const callbackId = await claim('late');
+          const foreign: SlackWorkspaceInstallResult[] = [];
+          const result = await interleave(
+            index,
+            () =>
+              scoped(async () => {
+                await start('foreign');
+                foreign.push(await complete('foreign', await claim('foreign'), teamId));
+              }, 'org-b'),
+            () => complete('late', callbackId),
+          );
+          ran = result.ran;
+          if (!ran) continue;
+          const active = await rows('SlackWorkspace').find({ status: 'active' }).toArray();
+          expect(active).toHaveLength(1);
+          const first = foreign[0].ok;
+          expect(active[0]).toMatchObject(
+            first
+              ? { tenantId: 'org-b', encryptedBotToken: 'foreign' }
+              : { tenantId: 'org-a', encryptedBotToken: 'late' },
+          );
+          expect(result.outcome).toEqual({
+            result: first
+              ? { ok: false, code: 'workspace_in_use' }
+              : expect.objectContaining({ ok: true }),
+          });
+          await expectNoStrayToken();
+        }
+      }),
+  );
+
+  it('gives a disconnected workspace back when the app turns out to be taken', () =>
+    scoped(async () => {
+      await beginnings['a disconnected workspace']();
+      const before = await workspace();
+      await start('late');
+      const callbackId = await claim('late');
+      const restore = interceptWrites(mongoose, {
+        before: async ({ name, args }) => {
+          if (name !== 'findOneAndUpdate' || !JSON.stringify(args).includes('"active"')) return;
+          restore();
+          await rows('SlackWorkspace').insertOne({
+            appId,
+            teamId: 'T2',
+            tenantId: 'org-b',
+            workspaceId: 'foreign',
+            revision: 'foreign',
+            status: 'active',
+          });
+        },
+      });
+      expect(await complete('late', callbackId)).toEqual({ ok: false, code: 'workspace_in_use' });
+      expect(await workspace({ teamId: 'T1' })).toEqual(before);
+    }));
+
+  it('starts no installation for a deleted account', () =>
+    scoped(async () => {
+      for (let index = 1, ran = true; ran; index++) {
+        await prepare();
+        const result = await interleave(
+          index,
+          () => eraseAccount(admin),
+          () => start('late'),
+        );
+        ran = result.ran;
+        if (!ran) continue;
+        expect(result.outcome).toEqual({ error: 'Slack installer is no longer active' });
+        expect(await rows('SlackInstall').countDocuments({})).toBe(0);
+      }
+    }));
+
+  it('finishes a disconnect after a stop behind any single write', () =>
+    scoped(async () => {
+      for (let last = 1, stopped = true; stopped; last++) {
+        await prepare();
+        await beginnings['a connected workspace']();
+        await start('late');
+        const { workspaceId } = await workspace();
+        stopped = await stopAfter(mongoose, last, () => store().disconnect(workspaceId));
+        await expectNoStrayToken();
+        expect(await complete('late', await claim('late'))).toEqual({
+          ok: false,
+          code: 'stale_install',
+        });
+        if (await connected()) expect(await store().disconnect(workspaceId)).toBe(true);
+        expect(await connected()).toBe(0);
+        expect(await managers()).toEqual([]);
+        await maintain();
+        expect(await entries()).toEqual([]);
+        await expectNoStrayToken();
+      }
+    }));
+
+  it('disconnects although the credentials are renewed meanwhile', () =>
+    scoped(async () => {
+      for (let index = 1, ran = true; ran; index++) {
+        await prepare();
+        await beginnings['a connected workspace']();
+        await start('late');
+        const callbackId = await claim('late');
+        const { workspaceId } = await workspace();
+        const result = await interleave(
+          index,
+          () => complete('late', callbackId),
+          () => store().disconnect(workspaceId),
+        );
+        ran = result.ran;
+        expect(result.outcome).toEqual({ result: true });
+        expect(await connected()).toBe(0);
+        await expectNoStrayToken();
+      }
+    }));
+
+  it('finishes the removal of an app after a stop behind any single write', () =>
+    scoped(async () => {
+      for (let last = 1, stopped = true; stopped; last++) {
+        await prepare();
+        await configure();
+        await beginnings['a disconnected workspace']();
+        await start('late');
+        const callbackId = await claim('late');
+        const { revision } = (await store().app(appId))!;
+        stopped = await stopAfter(mongoose, last, () => store().removeApp(appId, revision));
+        expect((await complete('late', callbackId)).ok).toBe(false);
+        const left = await store().app(appId);
+        if (left) expect(await store().removeApp(appId, left.revision)).toBe('removed');
+        expect(await store().app(appId)).toBeNull();
+        expect(await connected()).toBe(0);
+        const [generation] = await rows('SlackInstallGeneration').find({}).toArray();
+        expect(generation).not.toHaveProperty('encryptedClientSecret');
+        expect(generation).not.toHaveProperty('encryptedSigningSecret');
+      }
+    }));
+
+  describe('when the bot managers change', () => {
+    const seed = async () => {
+      await prepare();
+      await install('earlier');
+      await setManagers([anna]);
+    };
+
+    it('ends and grants access with the first write, also when the server stops there', () =>
+      scoped(async () => {
+        for (let last = 1, stopped = true; stopped; last++) {
+          await seed();
+          stopped = await stopAfter(mongoose, last, async () => {
+            expect(await setManagers([ben])).toMatchObject({ ok: true });
+          });
+          // The first write only makes sure that the administrator's account is open.
+          const [decided] = [(await workspace()).managers?.userIds];
+          expect(await managers()).toEqual(decided);
+          if (last > 3) expect(decided).toEqual([ben]);
+          await maintain();
+          expect(await entries()).toEqual(decided);
+          expect(await managers()).toEqual(decided);
+          expect(await rows('SlackWorkspace').countDocuments({ unchecked: true })).toBe(0);
+        }
+      }));
+
+    it('lets the last of two changes decide, also for the permission entries', () =>
+      scoped(async () => {
+        for (let index = 1, ran = true; ran; index++) {
+          await seed();
+          const { revision } = await workspace();
+          const result = await interleave(
+            index,
+            async () => expect(await setManagers([anna, ben])).toMatchObject({ ok: true }),
+            () => setManagers([ben], revision),
+          );
+          ran = result.ran;
+          if (!ran) continue;
+          const { managers: list } = await workspace();
+          expect(await managers()).toEqual([anna, ben]);
+          expect(list?.userIds).toEqual([anna, ben]);
+          expect(await entries()).toEqual([anna, ben]);
+        }
+      }));
+
+    it('leaves no trace of an account that is deleted meanwhile', () =>
+      scoped(async () => {
+        for (let index = 1, ran = true; ran; index++) {
+          for (let last = 1, stopped = true; stopped; last++) {
+            await seed();
+            const result = await interleave(
+              index,
+              () => eraseAccount(ben),
+              () => setManagers([anna, ben]),
+              last,
+            );
+            ran = result.ran;
+            stopped = result.stopped;
+            if (!ran) break;
+            if (stopped) await maintain();
+            expect(await entries()).not.toContain(ben);
+            expect((await workspace()).managers?.userIds).not.toContain(ben);
+          }
+        }
+      }));
+
+    it('leaves nobody in charge of a workspace that is disconnected meanwhile', () =>
+      scoped(async () => {
+        for (let index = 1, ran = true; ran; index++) {
+          await seed();
+          const { workspaceId } = await workspace();
+          const result = await interleave(
+            index,
+            () => store().disconnect(workspaceId),
+            () => setManagers([ben]),
+          );
+          ran = result.ran;
+          if (!ran) continue;
+          expect(await managers()).toEqual([]);
+          expect(await entries()).toEqual([]);
+        }
+      }));
+
+    it('follows the permission entries after a change by an older server', () =>
+      scoped(async () => {
+        await seed();
+        // An older server renews the revision and writes the entries only.
+        await rows('SlackWorkspace').updateOne({}, { $set: { revision: 'older' } });
+        await rows('AclEntry').deleteMany({});
+        await grant(ben);
+        expect(await managers()).toEqual([ben]);
+        await start('refresh');
+        expect((await complete('refresh', await claim('refresh'))).ok).toBe(true);
+        expect(await managers()).toEqual([ben]);
+        expect(await setManagers([anna])).toMatchObject({ ok: true });
+        expect(await managers()).toEqual([anna]);
+        expect(await entries()).toEqual([anna]);
+      }));
+  });
+});

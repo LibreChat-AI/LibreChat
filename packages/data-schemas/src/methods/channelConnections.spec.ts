@@ -1,8 +1,8 @@
 import mongoose from 'mongoose';
-import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { ResourceType, PermissionBits, PrincipalType } from 'librechat-data-provider';
 import type { ChannelIdentityRecord } from './channelIdentity';
 import type { AgentChannelRecord } from './channel';
+import { interceptWrites, overtaken, stopAfter, topologies } from './test-helpers';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createResponseScopeModel } from '~/models/responseScope';
@@ -13,9 +13,7 @@ import { createSlackRouteStorage } from './slackRoute';
 import { createChannelRunStorage } from './channelRun';
 import { createAgentChannelMethods } from './channel';
 import { closeResponseScopes } from './responseScope';
-import { hasChannelAuthority } from './channelScope';
-import { closeChannelScope } from './channelScope';
-import { interceptWrites } from './test-helpers';
+import { closeChannelScope, hasChannelAuthority } from './channelScope';
 import { settleRoute } from './channelLate';
 import { createModels } from '~/models';
 
@@ -116,61 +114,6 @@ const assign = (channelId: string, overrides: Partial<Assignment> = {}) =>
     ...overrides,
   });
 
-/** Ends the process right behind its `last` write. False when the work made fewer writes. */
-async function stopAfter(last: number, work: () => Promise<unknown>): Promise<boolean> {
-  let count = 0;
-  const restore = interceptWrites(mongoose, {
-    before: () => {
-      if (count >= last) throw new Error('Server stopped');
-    },
-    after: () => {
-      if (++count >= last) throw new Error('Server stopped');
-    },
-  });
-  await work().catch((error: Error) => {
-    if (error.message !== 'Server stopped') throw error;
-  });
-  restore();
-  return count >= last;
-}
-
-/**
- * Runs `event` right before write number `index` of the work, and ends the process of the work
- * `last` writes later. Says whether the work made that many writes.
- */
-async function overtaken<T>(
-  index: number,
-  last: number,
-  event: () => Promise<unknown>,
-  work: () => Promise<T>,
-) {
-  let phase: 'before' | 'during' | 'after' = 'before';
-  let count = 0;
-  let writes = 0;
-  const halt = () => {
-    if (phase === 'after' && writes >= last) throw new Error('Server stopped');
-  };
-  const restore = interceptWrites(mongoose, {
-    before: async () => {
-      halt();
-      if (phase !== 'before' || ++count !== index) return;
-      phase = 'during';
-      await event();
-      phase = 'after';
-    },
-    after: () => {
-      if (phase === 'after') writes++;
-      halt();
-    },
-  });
-  const outcome = await work().then(
-    (result) => ({ result }),
-    (error: Error) => ({ error: error.message }),
-  );
-  restore();
-  return { ran: count >= index, stopped: writes >= last, outcome };
-}
-
 /** The account deletion as it runs in production: closed first, then swept. */
 const eraseAccount = async (userId: string) => {
   const owner = { userId, tenantId };
@@ -204,20 +147,6 @@ const reset = async () => {
     await rows(name).deleteMany({});
 };
 
-const topologies = {
-  standalone: async () => {
-    const server = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-    return { uri: server.getUri(), stop: () => server.stop() };
-  },
-  'replica set': async () => {
-    const server = await MongoMemoryReplSet.create({
-      replSet: { count: 1 },
-      instanceOpts: [{ args: ['--nounixsocket'] }],
-    });
-    return { uri: server.getUri(), stop: () => server.stop() };
-  },
-};
-
 describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
   let stop: () => Promise<unknown>;
   beforeAll(async () => {
@@ -237,7 +166,13 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
   });
 
   it('builds the indexes of the marked rows before the cleanup looks for them', async () => {
-    const names = ['AgentChannel', 'ChannelIdentity', 'SlackRoute', 'AgentApiKey'];
+    const names = [
+      'AgentChannel',
+      'ChannelIdentity',
+      'SlackRoute',
+      'AgentApiKey',
+      'SlackWorkspace',
+    ];
     for (const name of names)
       await rows(name)
         .dropIndex('unchecked_1')
@@ -319,7 +254,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         for (let last = 1, stopped = true; stopped; last++) {
           await reset();
           await before();
-          const result = await overtaken(index, last, deletions[deleted], write);
+          const result = await overtaken(mongoose, index, last, deletions[deleted], write);
           ran = result.ran;
           stopped = result.stopped;
           if (ran && !stopped && (await stored())) throw new Error(`Row left at write ${index}`);
@@ -352,7 +287,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         for (let last = 1, stopped = true; stopped; last++) {
           await reset();
           await before();
-          stopped = await stopAfter(last, write);
+          stopped = await stopAfter(mongoose, last, write);
           const left = await stored();
           // Nothing else knows whether the manager and the workspace were checked for a route.
           const abandoned = await rows('SlackRoute').countDocuments({ unchecked: true });
@@ -375,7 +310,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           await methods().createAgentChannel(own());
           await identities().saveChannelIdentity(accepted(), null);
           expect(await hasChannelAuthority(mongoose, authority)).toBe(true);
-          stopped = await stopAfter(last, () => eraseChannel('own'));
+          stopped = await stopAfter(mongoose, last, () => eraseChannel('own'));
           expect(await hasChannelAuthority(mongoose, authority)).toBe(false);
           expect(
             await methods().updateAgentChannel('own', users.creator, { status: 'active' }),
@@ -407,6 +342,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
             // Runs of other people keep the deleted channel until they are over.
             await rows('ChannelRun').insertOne({ tenantId, channelId: 'own', state: 'executing' });
             const result = await overtaken(
+              mongoose,
               index,
               Infinity,
               () => eraseAccount(users.creator),
@@ -449,6 +385,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       const { encryptedBotToken: _token, encryptedSigningSecret: _secret, ...bare } = own();
       await rows('AgentChannel').replaceOne({ channelId: 'own' }, { ...bare, status: 'disabled' });
       const { outcome } = await overtaken(
+        mongoose,
         1,
         Infinity,
         () => rows('AgentChannel').updateOne({}, { $set: { encryptedBotToken: 'ciphertext' } }),
@@ -528,7 +465,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
               await prepare();
               const expectedRevision = target === 'occupied' ? await occupy() : undefined;
               const earlier = await snapshot();
-              const result = await overtaken(index, Infinity, endings[code], () =>
+              const result = await overtaken(mongoose, index, Infinity, endings[code], () =>
                 assign('second', { expectedRevision, activate: true }),
               );
               ran = result.ran;
@@ -839,7 +776,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         for (let last = 1, stopped = true; stopped; last++) {
           await prepare();
           const expectedRevision = await occupy();
-          stopped = await stopAfter(last, () =>
+          stopped = await stopAfter(mongoose, last, () =>
             assign('second', { expectedRevision, activate: true }),
           );
           const [current] = (await snapshot()).routes;
@@ -882,7 +819,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
             'revoked',
           );
         };
-        const result = await overtaken(index, Infinity, revoke, () =>
+        const result = await overtaken(mongoose, index, Infinity, revoke, () =>
           identities().saveChannelIdentity(confirmation, 'accepted'),
         );
         ran = result.ran;

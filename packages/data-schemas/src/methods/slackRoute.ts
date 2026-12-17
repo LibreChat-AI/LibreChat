@@ -5,7 +5,6 @@ import type { SlackRouteRecord } from '~/models/slackRoute';
 import { isChannelOwnerClosed, openChannelOwner } from './channelOwner';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
-import { isSlackWorkspaceActive } from './slackWorkspaceScope';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
 import { createChannelIndexGate } from './channelIndexes';
@@ -137,9 +136,9 @@ export function createSlackRouteStorage(
       if (!workspace) return { ok: false, code: 'workspace_unavailable' };
       if (previous?.revision !== input.expectedRevision)
         return { ok: false, code: 'route_changed' };
-      const isManager = async () =>
-        input.isBotAdmin === true || botAccess.allows(workspace, userId);
-      if (!(await isManager())) return { ok: false, code: 'bot_access_required' };
+      const isManager = async (record: typeof workspace) =>
+        input.isBotAdmin === true || botAccess.allows(record, userId);
+      if (!(await isManager(workspace))) return { ok: false, code: 'bot_access_required' };
       const parent = { channelId, tenantId: tenantId ?? null, type: 'slack' as const };
       const channel = await channels
         .findOne({
@@ -223,15 +222,18 @@ export function createSlackRouteStorage(
         const active = { ...parent, status: 'active' as const };
         return (await channels.updateOne(active, { $unset: { unchecked: 1 } })).matchedCount === 1;
       };
-      const [kept, deleted, departed, installed, managed] = await Promise.all([
+      const [kept, deleted, departed, installed] = await Promise.all([
         keepChannel(),
         isChannelScopeClosed(mongoose, tenantId, channelId),
         isChannelOwnerClosed(mongoose, { userId, tenantId }),
-        isSlackWorkspaceActive(mongoose, { workspaceId, tenantId }),
-        isManager(),
+        workspaces
+          .findOne({ workspaceId, tenantId: tenantId ?? null, status: 'active' })
+          .read('primary')
+          .lean(),
       ]);
+      const managed = installed != null && (await isManager(installed));
       const own = { ...target, revision: route.revision, unchecked: true };
-      if (kept && !deleted && !departed && installed && managed) {
+      if (kept && !deleted && !departed && managed) {
         const checked = await routes.updateOne(own, { $unset: { unchecked: 1, replaced: 1 } });
         if (!checked.matchedCount) return refuse('route_changed');
         if (input.activate)

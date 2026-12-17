@@ -18,6 +18,7 @@ import { createAgentChannelModel } from '~/models/channel';
 import { createGuildModel } from '~/models/discord/guild';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { retireAgentChannel } from './channelScope';
+import { eraseBotManagers } from './slackBotAccess';
 
 /** Validate operation configuration before the caller closes irreversible admission fences. */
 export function resolveChannelErasureConfig(
@@ -169,6 +170,7 @@ export async function eraseChannelPersistenceForUser(
     tenantId: owner.tenantId || { $in: [null, ''] },
     userId: owner.userId,
   });
+  await eraseBotManagers(mongoose, { tenantId: owner.tenantId, userIds: [owner.userId] });
   const channels = createAgentChannelModel(mongoose);
   await createIndexesWithRetry(channels);
   const connections = channels
