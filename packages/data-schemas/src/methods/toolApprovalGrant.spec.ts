@@ -143,7 +143,7 @@ test('one-time review bindings cannot become stored grants', async () => {
   expect(await mongoose.models.ToolApprovalGrant.countDocuments()).toBe(0);
 });
 
-test('OAuth consent is generation-bound without hashing renewable token bytes', async () => {
+test('OAuth consent survives credential rotation but expires on reauthorization', async () => {
   const owner = new mongoose.Types.ObjectId().toString();
   const authScope = { userId: owner, conversationId: 'oauth-chat' };
   const bound = { ...grant, serverName: 'db', oauthEpoch: 'grant-a' };
@@ -159,12 +159,18 @@ test('OAuth consent is generation-bound without hashing renewable token bytes', 
   expect((await storage.getToolApprovalGrants(authScope, [bound]))[0].approved).toBe(true);
   await mongoose.models.Token.updateOne(
     { _id: row._id },
-    { $set: { token: 'synthetic-refreshed-token' } },
+    {
+      $set: {
+        token: 'synthetic-refreshed-token',
+        'metadata.credential_set_id': 'renewed',
+        'metadata.authorization_id': 'grant-a',
+      },
+    },
   );
   expect((await storage.getToolApprovalGrants(authScope, [bound]))[0].approved).toBe(true);
   await mongoose.models.Token.updateOne(
     { _id: row._id },
-    { $set: { 'metadata.credential_set_id': 'grant-b' } },
+    { $set: { metadata: { credential_set_id: 'grant-b', authorization_id: 'grant-b' } } },
   );
   const changed = (await storage.getToolApprovalGrants(authScope, [bound]))[0];
   expect(changed.oauthEpoch).toBe('grant-b');

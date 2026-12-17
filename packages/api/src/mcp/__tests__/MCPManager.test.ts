@@ -2746,7 +2746,7 @@ describe('MCPManager', () => {
           .mockRejectedValueOnce(new Error('Non-200 status code (401)'))
           .mockResolvedValueOnce(toolResult);
         const connection = createConnection(request);
-        connection.getOAuthCredentialSetId = () => epoch;
+        connection.getOAuthApprovalEpoch = () => epoch;
         attachOAuthHandler((active) => {
           if (replaceAccount) epoch = 'account-b';
           active.emit('oauthHandled');
@@ -2781,7 +2781,7 @@ describe('MCPManager', () => {
         let epoch = 'account-a';
         const request = jest.fn().mockResolvedValue(toolResult);
         const connection = createConnection(request);
-        connection.getOAuthCredentialSetId = () => epoch;
+        connection.getOAuthApprovalEpoch = () => epoch;
         const manager = await createManager(connection);
         const authorize = jest.fn(async () => {
           epoch = 'account-b';

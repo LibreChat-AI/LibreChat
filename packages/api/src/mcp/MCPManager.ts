@@ -2279,7 +2279,7 @@ Please follow these instructions when using tools from the respective MCP server
           options?.signal?.throwIfAborted();
           await assertToolApprovalTransportEpoch(
             serverName,
-            connection!.getOAuthCredentialSetId?.() ?? null,
+            connection!.getOAuthApprovalEpoch?.() ?? null,
             true,
           );
           return withMCPRequestSignal(

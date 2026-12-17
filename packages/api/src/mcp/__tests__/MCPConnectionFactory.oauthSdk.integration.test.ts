@@ -987,6 +987,7 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
         await connection.disconnect();
         await connection.connect();
         expect(loaded?.credential_set_id).toBe(connection.getOAuthCredentialSetId());
+        expect(connection.getOAuthApprovalEpoch()).toBe(initial.credential_set_id);
         expect((await connection.fetchTools()).some((tool) => tool.name === 'echo')).toBe(true);
       } finally {
         releasePublication();
