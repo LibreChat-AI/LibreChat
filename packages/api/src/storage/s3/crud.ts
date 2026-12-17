@@ -564,7 +564,13 @@ async function saveReadableToS3({
   }
 }
 
-const defaultRemoteFiles = createRemoteFileDownloader();
+let defaultRemoteFiles: RemoteFileDownloader | undefined;
+
+/** Built on first use so importing this module does not touch undici. */
+function getDefaultRemoteFiles(): RemoteFileDownloader {
+  defaultRemoteFiles ??= createRemoteFileDownloader();
+  return defaultRemoteFiles;
+}
 
 export async function saveURLToS3WithMetadata(
   {
@@ -578,7 +584,7 @@ export async function saveURLToS3WithMetadata(
     useInlinePath,
     urlBuilder,
   }: SaveURLParams & { urlBuilder?: UrlBuilder },
-  download: RemoteFileDownloader['fetchRemoteFile'] = defaultRemoteFiles.fetchRemoteFile,
+  download: RemoteFileDownloader['fetchRemoteFile'] = getDefaultRemoteFiles().fetchRemoteFile,
 ): Promise<SaveURLResult> {
   try {
     const maxBytes = getRemoteFileFetchMaxBytes();
