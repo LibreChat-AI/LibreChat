@@ -437,6 +437,7 @@ describe('createRemoteAgentExecutor', () => {
     const seedAggregator = jest.fn();
     const sdkFiles = { session: { bind: jest.fn(), close: jest.fn() }, selectFiles: jest.fn() };
     const files = jest.fn((host: object) => host);
+    const skillSessions = new Map([['code', { session_id: 'skills' }]]);
     Object.assign(runtime, {
       seedAggregator,
       processRun: resumed.processRun,
@@ -447,6 +448,7 @@ describe('createRemoteAgentExecutor', () => {
     });
     Object.assign(host.services, {
       buildScopedContext: async () => new Map(),
+      primeSkills: async () => ({ initialSessions: skillSessions }),
       getConfigServers: async () => undefined,
       buildMemory: async () => '',
       checkMCPLoad: () => undefined,
@@ -460,6 +462,7 @@ describe('createRemoteAgentExecutor', () => {
     expect(seedAggregator).toHaveBeenCalledWith(expect.objectContaining({ textChunks: [] }));
     const [params] = createRemoteRun.mock.calls[0];
     expect(params.processRun).toBe(resumed.processRun);
+    expect(params.initialSessions).toBe(skillSessions);
     expect(params.sdkFiles).toBe(sdkFiles.session);
     expect(files).toHaveBeenCalledWith(
       expect.objectContaining({ selectSdkFiles: sdkFiles.selectFiles }),
