@@ -95,7 +95,8 @@ export default function Panel({
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
   const draft = useMemo(() => (drawn ? parseDraft(drawn) : null), [drawn]);
   const newest = known?.currentVersion ?? version;
-  const show = (next: number) => onShow(next, next < newest);
+  /** The list of versions may have been loaded since, and know of a newer one. */
+  const show = (next: number, listed = next) => onShow(next, next < Math.max(newest, listed));
   /**
    * Only names the artifact. What the page says about its errors stays out of the person's own
    * words: the agent reads it with its tool, where it is marked as coming from the page.
