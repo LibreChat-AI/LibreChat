@@ -1,5 +1,5 @@
-import { Callback } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
+import { Callback, encodingForModel } from '@librechat/agents';
 import { EModelEndpoint, ResourceType } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
@@ -12,6 +12,7 @@ import type { AgentRunPrincipal } from '../envelope';
 import { createSubagentUsageSink, recordCollectedUsage } from '../usage';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createCachedTokenCounter } from '../client';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
 import { createRun } from '../run';
@@ -189,6 +190,7 @@ interface RunHelpers {
   getSafeErrorMetadata: typeof getSafeErrorMetadata;
   resolveRecursionLimit: typeof resolveRecursionLimit;
   createSubagentUsageSink: typeof createSubagentUsageSink;
+  createCachedTokenCounter: typeof createCachedTokenCounter;
 }
 
 /** The one place where the remote agent API builds the graph of a prepared run. */
@@ -200,7 +202,7 @@ export async function createRemoteRun(
     execution,
     conversationId,
     requestBody,
-    setup: { runAgents, userMCPAuthMap },
+    setup: { primaryConfig, runAgents, userMCPAuthMap },
     messages,
     indexTokenCountMap,
     initialSummary,
@@ -221,13 +223,22 @@ export async function createRemoteRun(
     getSafeErrorMetadata,
     resolveRecursionLimit,
     createSubagentUsageSink,
+    createCachedTokenCounter,
   },
 ): Promise<RemoteRun> {
   const { appConfig } = services;
   const { signal } = execution;
+  const model = primaryConfig.model_parameters?.model || primaryConfig.model || '';
+  /** Passed on every run: the SDK makes its own only when counts come with the messages, and
+   *  without a counter it neither shortens nor summarizes a history that is too long. */
+  const tokenCounter = await helpers.createCachedTokenCounter(
+    encodingForModel(model),
+    appConfig?.endpoints?.[EModelEndpoint.agents]?.tokenCountCache,
+  );
   const run = await helpers.createRun({
     messages,
     ...options,
+    tokenCounter,
     sdkModelHost: services.sdkModelHost,
     sdkFiles,
     agents: runAgents,
