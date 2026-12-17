@@ -31,13 +31,13 @@ import {
   createGenerationFenceStorage,
 } from './generationFence';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
+import { MEILI_INTERNAL_FIELDS, withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { activeExpirationFilter, createFallbackRetentionDate } from '~/utils/retention';
 import { FixedScheduleConflict, noFixedScheduleHold } from './fixedSchedule';
 import { fitBoundAppSnapshots, hasBoundAppSnapshots } from './appSnapshots';
 import { clearDeletionJournal, deletionJournal } from './deletionJournal';
 import { applySharedParents, retainSharedParents } from './shareParents';
 import { prepareSubagentContentDeletion } from './subagentContent';
-import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
 import { createCheckpointWriter } from './checkpointPublication';
 import { sharedFileIds, getMessagesUpToTarget } from './share';
@@ -347,6 +347,7 @@ function sanitizeMessageUpdate(update: Record<string, unknown>): Record<string, 
           'playgroundSequence',
           'playgroundTurn',
           'playgroundOrigin',
+          ...MEILI_INTERNAL_FIELDS,
         ].includes(key),
     ),
   );
@@ -2065,6 +2066,10 @@ export function createMessageMethods(
         upsertedCount: 0,
         upsertedIds: {} as Record<number, unknown>,
       };
+      const meiliModel = Message as Model<IMessage> &
+        Partial<Pick<SchemaWithMeiliMethods, 'prepareBulkMeiliWrite' | 'enqueueBulkMeiliSync'>>;
+      const meiliStamp = ordinary.length > 0 ? meiliModel.prepareBulkMeiliWrite?.() : null;
+      const failedOrdinary = new Set<number>();
       if (ordinary.length) {
         try {
           result = await tenantSafeBulkWrite(
@@ -2073,6 +2078,12 @@ export function createMessageMethods(
               updateOne: {
                 ...op.updateOne,
                 filter: { ...op.updateOne.filter, ...NO_BOUND_APPS },
+                update: meiliStamp
+                  ? {
+                      ...op.updateOne.update,
+                      $set: { ...op.updateOne.update.$set, ...meiliStamp },
+                    }
+                  : op.updateOne.update,
               },
             })),
             { ordered: false },
@@ -2088,7 +2099,19 @@ export function createMessageMethods(
           )
             throw error;
           result = failure.result;
-          for (const { index } of failure.writeErrors) guarded.push(ordinary[index]);
+          for (const { index } of failure.writeErrors) {
+            failedOrdinary.add(index);
+            guarded.push(ordinary[index]);
+          }
+        }
+        if (meiliStamp) {
+          const messageIds = ordinary
+            .filter((_, index) => !failedOrdinary.has(index))
+            .map((op) => op.updateOne.filter.messageId)
+            .filter((id): id is string => typeof id === 'string' && id.length > 0);
+          if (messageIds.length > 0) {
+            meiliModel.enqueueBulkMeiliSync?.(meiliStamp._meiliIndexVersion, messageIds);
+          }
         }
       }
       // Ordinary imports stay batched; exceptional App rows are admitted one at a time.
