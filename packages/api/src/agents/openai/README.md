@@ -139,4 +139,4 @@ Configured endpoint and provider limits apply before a model run opens. Chat Com
 
 For a Responses turn saved with `store: true`, pass the returned `id` as `previous_response_id` on the next request to reuse the original documents. LibreChat retains an encrypted source on the stored message and rechecks current access, file expiry and content policy on continuation. A changed remote document returns HTTP 409. Messages saved by older versions with only a filename require the caller to submit the file again. Background workers and API replicas use the same stable `CREDS_KEY` to read retained files.
 
-The packaged Chat Completions service accepts trusted `fileInputs.getFiles` and `fileInputs.getStrategyFunctions` bindings for storage-backed resolution.
+The packaged Chat Completions service accepts trusted `fileInputs.getOwnedFiles` and `fileInputs.getStrategyFunctions` bindings for storage-backed resolution.

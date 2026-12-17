@@ -150,6 +150,41 @@ describe('remote document inputs', () => {
     expect(files?.get(part)).toEqual({ type: 'input_file', ...payload });
   });
 
+  describe('agents that cannot read documents', () => {
+    const azure = {
+      endpoint: 'azureOpenAI',
+      provider: 'azureOpenAI',
+      model_parameters: { useResponsesApi: false },
+    };
+    const input = [{ role: 'user', content: [{ type: 'file', file: payload }] }];
+    const run = (
+      agent: Partial<FileInputHost['primaryConfig']>,
+      handoffs = [] as (typeof azure)[],
+    ) => {
+      const deps = host(Providers.OPENAI, {
+        fileConfig: { endpoints: { azureOpenAI: { supportedMimeTypes: ['application/pdf'] } } },
+      } as unknown as ServerRequest['config']);
+      const primaryConfig = { ...deps.primaryConfig, ...agent };
+      return resolveRemoteInputFiles('chat', input, {
+        ...deps,
+        primaryConfig,
+        recipients: [primaryConfig, ...handoffs],
+      });
+    };
+
+    it.each([
+      ['a loaded subagent', { subagentAgentConfigs: [azure] }],
+      ['a subagent loaded on demand', { lazySubagentConfigs: [azure] }],
+      ['a member of a subagent graph', { subagentGraphConfigs: [{ memberConfigs: [azure] }] }],
+    ])('do not block the file when they are %s, which never receives it', async (_kind, agent) => {
+      expect((await run(agent))?.size).toBe(1);
+    });
+
+    it('block the file when they take over the conversation', async () => {
+      await expect(run({}, [azure])).rejects.toThrow('does not support document input');
+    });
+  });
+
   it('batches references by owner and tenant, reads each unique stored file once, and preserves repeated positions', async () => {
     const deps = host(Providers.GOOGLE);
     deps.getOwnedFiles.mockResolvedValue([

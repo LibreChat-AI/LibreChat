@@ -35,7 +35,7 @@ import { convertInputToMessages } from '../responses/service';
 import { assertAgentAttachmentLimits } from '../attachments';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { collectReachableAgents } from '../traversal';
+
 export interface FileInputHost {
   req: ServerRequest;
   signal?: AbortSignal;
@@ -45,6 +45,7 @@ export interface FileInputHost {
   replayedParts?: ReadonlySet<object>;
   principal: FileOwnerScope;
   primaryConfig: DocumentRecipient;
+  /** The agents that read the history: the primary one and its handoffs. A subagent gets only its task. */
   recipients: DocumentRecipient[];
   getOwnedFiles: (fileIds: string[], owner: FileOwnerScope) => Promise<OwnedFileRecord[]>;
   getStrategyFunctions: (source: string) => StrategyFunctions;
@@ -166,7 +167,7 @@ export async function resolveRemoteInputFiles(
 
   if (!host) throw new FileInputError('This execution host does not support file inputs.');
   const { req, principal, primaryConfig } = host;
-  const recipients = collectReachableAgents(host.recipients).filter(
+  const recipients = host.recipients.filter(
     (agent) => agent === primaryConfig || agent.provider != null,
   );
   const policies = recipients.map((agent) => {
