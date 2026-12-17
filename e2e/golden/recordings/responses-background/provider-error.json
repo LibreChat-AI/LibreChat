@@ -49,7 +49,7 @@
         "created_at": "<time>",
         "error": {
           "code": "execution_failed",
-          "message": "The Agent could not complete this request.",
+          "message": "400 The provider said no (Response id: <resp:1>)",
           "type": "server_error"
         },
         "frequency_penalty": 0,

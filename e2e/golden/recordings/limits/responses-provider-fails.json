@@ -4,7 +4,7 @@
       "body": {
         "error": {
           "code": "golden_refused",
-          "message": "400 The provider said no",
+          "message": "400 The provider said no (Response id: <resp:1>)",
           "param": null,
           "type": "invalid_request"
         }
@@ -38,7 +38,7 @@
         "created_at": "<time>",
         "error": null,
         "frequency_penalty": 0,
-        "id": "<resp:1>",
+        "id": "<resp:2>",
         "incomplete_details": null,
         "instructions": null,
         "max_output_tokens": null,
@@ -153,7 +153,7 @@
         "keyId": "<object:1>",
         "outputTokens": 0,
         "reason": "golden_refused",
-        "runId": "<resp:2>",
+        "runId": "<resp:1>",
         "startedAt": "<time>",
         "state": "failed",
         "user": "<user>"
@@ -167,7 +167,7 @@
         "inputTokens": 1101,
         "keyId": "<object:1>",
         "outputTokens": 101,
-        "runId": "<resp:1>",
+        "runId": "<resp:2>",
         "startedAt": "<time>",
         "state": "succeeded",
         "user": "<user>"
@@ -180,7 +180,7 @@
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
-        "messageId": "<resp:1>",
+        "messageId": "<resp:2>",
         "model": "golden-main",
         "rate": 6,
         "rawAmount": -101,
@@ -194,7 +194,7 @@
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
-        "messageId": "<resp:1>",
+        "messageId": "<resp:2>",
         "model": "golden-main",
         "rate": 6,
         "rawAmount": -1101,

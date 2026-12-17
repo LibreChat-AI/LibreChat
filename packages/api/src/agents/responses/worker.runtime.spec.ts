@@ -37,6 +37,7 @@ import { findMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
 import { createResponseContext, convertInputToMessages } from './service';
 import { createKeyRunRecorder, keyRunContext } from '../keyRuns';
 import { createRemoteAgentExecutor } from '../remote/executor';
+import { createRemoteRunFailure } from '../failures/remote';
 import { createResponseExecutionRuntime } from './runtime';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createRemoteAgentPorts } from '../remote/express';
@@ -51,6 +52,13 @@ import { GenerationJobManager } from '~/stream';
 import { createResponseTurn } from './turn';
 import { getBanIp } from '~/middleware/ban';
 import * as helpers from '~/index';
+
+const failure = createRemoteRunFailure({
+  logger: { error: jest.fn(), debug: jest.fn() },
+  source: '[Test]',
+  responseId: 'resp_1',
+  protectionEnabled: false,
+});
 
 // Load the compiled entry as a suite dependency, outside the settlement test's deadline.
 const compiled = jest.requireActual<{
@@ -286,6 +294,7 @@ describe('background Responses execution handoff', () => {
           .mockRejectedValueOnce(new Error('Injected Mongo publication failure'));
       const { app } = fixture(async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -386,6 +395,7 @@ describe('background Responses execution handoff', () => {
       });
       const { app } = fixture(async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -516,6 +526,7 @@ describe('background Responses execution handoff', () => {
     const prepare = jest.spyOn(storage, 'prepareTerminal');
     const { app } = fixture(async (req, res) => {
       const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
         getMessage: async () => null,
         jobs: GenerationJobManager,
       });
@@ -593,7 +604,10 @@ describe('background Responses execution handoff', () => {
     expect(JSON.parse(saved.responseJSON!)).toMatchObject({
       status: 'failed',
       output: [],
-      error: { code: 'execution_failed' },
+      error: {
+        code: 'execution_failed',
+        message: 'Response storage is unavailable. Please try again.',
+      },
     });
     expect(saved.responseJSON).not.toContain('private database failure');
     expect(await GenerationJobManager.getJob(record.responseId)).toMatchObject({
@@ -614,6 +628,7 @@ describe('background Responses execution handoff', () => {
           endpoints: { agents: { checkpointer: { type: 'memory' } } },
         };
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -636,6 +651,7 @@ describe('background Responses execution handoff', () => {
     let admitted: boolean | undefined;
     const { app } = fixture(async (req, res) => {
       admitted = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
         getMessage: async () => null,
         jobs: GenerationJobManager,
       }).background;
@@ -652,7 +668,10 @@ describe('background Responses execution handoff', () => {
     const direct = express();
     direct.use(express.json());
     direct.post('/', (req, res) => {
-      const runtime = createResponseExecutionRuntime(req, res, { getMessage: async () => null });
+      const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
+        getMessage: async () => null,
+      });
       res.json({
         background: runtime.background,
         tools: runtime.toolContext({ createdAt: 1 }),
@@ -666,6 +685,7 @@ describe('background Responses execution handoff', () => {
   it('does not enable interactive execution from caller fields without an installed resume validator', async () => {
     const { app } = fixture(async (req, res) => {
       const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
         getMessage: async () => null,
         jobs: GenerationJobManager,
       });
@@ -945,6 +965,7 @@ describe('background Responses execution handoff', () => {
     const { app } = fixture(
       async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -1081,6 +1102,7 @@ describe('background Responses execution handoff', () => {
       });
       const { app } = fixture(async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -1337,6 +1359,7 @@ describe('background Responses execution handoff', () => {
       .mockRejectedValueOnce(new Error('terminal publication unavailable'));
     const { app } = fixture(async (req, res) => {
       const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
         getMessage: async () => null,
         jobs: GenerationJobManager,
       });
@@ -1435,6 +1458,7 @@ describe('background Responses execution handoff', () => {
       };
       const { app } = fixture(async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -1511,6 +1535,7 @@ describe('background Responses execution handoff', () => {
       let starts = 0;
       const { app } = fixture(async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });
@@ -1561,6 +1586,7 @@ describe('background Responses execution handoff', () => {
       const errors: unknown[] = [];
       const { app } = fixture(async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: (error) => failure.describe(error, []),
           getMessage: async () => null,
           jobs: GenerationJobManager,
         });

@@ -230,24 +230,13 @@ it('fences an in-flight personal-link acceptance before erasing its account', ()
     };
     const acceptance = storage.saveChannelIdentity(accepted, 'one');
     await waitForPause(started, acceptance);
-    let deleted = false;
-    const deletion = createUserMethods(mongoose)
-      .deleteUserById(userId)
-      .then((value) => {
-        deleted = true;
-        return value;
-      });
-    const drained = Promise.allSettled([acceptance, deletion]);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(deleted).toBe(false);
+      await createUserMethods(mongoose).deleteUserById(userId);
     } finally {
       release();
       paused.mockRestore();
-      await drained;
     }
-    expect(await acceptance).toBe(true);
-    await deletion;
+    expect(await acceptance).toBe(false);
     expect(await storage.readChannelLink(tenantId, 'link')).toBeNull();
     expect(await storage.saveChannelIdentity(accepted, null)).toBe(false);
   }));
@@ -273,7 +262,7 @@ it('rejects new tickets and delayed acceptance after irreversible channel closur
     expect(await storage.readChannelLink(tenantId, 'link')).toMatchObject({ state: 'revoked' });
   }));
 
-it('serializes live identity insertion with channel closure', () =>
+it('refuses an in-flight identity insertion when the channel closes before it is stored', () =>
   scope(async () => {
     let entered!: () => void;
     let release!: () => void;
@@ -292,21 +281,14 @@ it('serializes live identity insertion with channel closure', () =>
     });
     const pending = storage.saveChannelIdentity(identity(), null);
     await waitForPause(started, pending);
-    let closed = false;
-    const closure = closeChannelScope(mongoose, tenantId, 'channel').then(() => {
-      closed = true;
-    });
-    const drained = Promise.allSettled([pending, closure]);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(closed).toBe(false);
+      await closeChannelScope(mongoose, tenantId, 'channel');
     } finally {
       release();
       paused.mockRestore();
-      await drained;
     }
-    expect(await pending).toBe(true);
-    await closure;
+    expect(await pending).toBe(false);
+    expect(await mongoose.models.ChannelIdentity.countDocuments({ tenantId })).toBe(0);
     expect(await storage.saveChannelIdentity({ ...identity(), revision: 'late' }, 'one')).toBe(
       false,
     );
@@ -453,7 +435,7 @@ it('cannot move a revoked full record out of a closed channel to escape retireme
     expect(await mongoose.models.ChannelIdentity.countDocuments({ tenantId })).toBe(0);
   }));
 
-it('serializes revoked insertion with retirement and erases its private payload before returning', () =>
+it('erases the private payload of an in-flight revoked insertion after retirement', () =>
   scope(async () => {
     let entered!: () => void;
     let release!: () => void;
@@ -472,25 +454,17 @@ it('serializes revoked insertion with retirement and erases its private payload 
     });
     const insertion = storage.saveChannelIdentity(inState('revoked', 'revoked-race'), null);
     await waitForPause(started, insertion);
-    let retired = false;
-    const retirement = retireAgentChannel(mongoose, {
-      tenantId,
-      channelId: 'channel',
-      createdBy: 'connection-owner',
-    }).then(() => {
-      retired = true;
-    });
-    const drained = Promise.allSettled([insertion, retirement]);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(retired).toBe(false);
+      await retireAgentChannel(mongoose, {
+        tenantId,
+        channelId: 'channel',
+        createdBy: 'connection-owner',
+      });
     } finally {
       release();
       paused.mockRestore();
-      await drained;
     }
-    expect(await insertion).toBe(true);
-    await retirement;
+    expect(await insertion).toBe(false);
     expect(await mongoose.models.ChannelIdentity.countDocuments({ tenantId })).toBe(0);
   }));
 
@@ -628,7 +602,7 @@ it('converges concurrent owner revocations on one immutable revision transition'
     expect(await storage.readChannelLink(tenantId, 'link')).toMatchObject({ state: 'revoked' });
   }));
 
-it('never recreates consent after erasure wins between its lookup and revocation write', () =>
+it('never recreates consent after erasure wins right before the revocation write', () =>
   scope(async () => {
     await storage.saveChannelIdentity({ ...identity(), state: 'active', userId: 'owner-a' }, null);
     let entered!: () => void;
@@ -640,12 +614,11 @@ it('never recreates consent after erasure wins between its lookup and revocation
       release = resolve;
     });
     const collection = mongoose.models.ChannelIdentity.collection;
-    const read = collection.findOne.bind(collection);
-    const paused = jest.spyOn(collection, 'findOne').mockImplementationOnce(async (...args) => {
-      const result = await read(...args);
+    const update = collection.updateOne.bind(collection);
+    const paused = jest.spyOn(collection, 'updateOne').mockImplementationOnce(async (...args) => {
       entered();
       await gate;
-      return result;
+      return update(...args);
     });
     const revocation = storage.revokeChannelIdentity(
       { tenantId, userId: 'owner-a', linkId: 'link', revision: 'one' },
