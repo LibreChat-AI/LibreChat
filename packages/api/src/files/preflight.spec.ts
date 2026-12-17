@@ -147,4 +147,54 @@ describe('upload content preflight', () => {
     ).resolves.toBeUndefined();
     expect(readFile).not.toHaveBeenCalled();
   });
+
+  it('decodes UTF-16 LE and Latin-1 text uploads for PII inspection and strict uninspectable policy', async () => {
+    const utf16Blocked = Buffer.concat([
+      Buffer.from([0xff, 0xfe]),
+      Buffer.from('Caf\u00e9 PRIVATE-SECRET', 'utf16le'),
+    ]);
+    await expect(
+      assertUploadContentAllowed({
+        ...baseInput,
+        filters: filters(['content'], 'block'),
+        file: {
+          originalname: 'utf16.txt',
+          mimetype: 'text/plain',
+          path: '/tmp/utf16',
+          size: utf16Blocked.length,
+        },
+        readFile: jest.fn().mockResolvedValue(utf16Blocked),
+      }),
+    ).rejects.toMatchObject({ code: 'content_filter_block' });
+
+    const latin1Clean = Buffer.from('Cr\u00e8me br\u00fbl\u00e9e', 'latin1');
+    await expect(
+      assertUploadContentAllowed({
+        ...baseInput,
+        filters: filters(['content'], 'block'),
+        file: {
+          originalname: 'latin1.txt',
+          mimetype: 'text/plain',
+          path: '/tmp/latin1',
+          size: latin1Clean.length,
+        },
+        readFile: jest.fn().mockResolvedValue(latin1Clean),
+      }),
+    ).resolves.toBeUndefined();
+
+    const latin1Blocked = Buffer.from('Cr\u00e8me PRIVATE-SECRET', 'latin1');
+    await expect(
+      assertUploadContentAllowed({
+        ...baseInput,
+        filters: filters(['content'], 'block'),
+        file: {
+          originalname: 'latin1-pii.txt',
+          mimetype: 'text/plain',
+          path: '/tmp/latin1-pii',
+          size: latin1Blocked.length,
+        },
+        readFile: jest.fn().mockResolvedValue(latin1Blocked),
+      }),
+    ).rejects.toMatchObject({ code: 'content_filter_block' });
+  });
 });

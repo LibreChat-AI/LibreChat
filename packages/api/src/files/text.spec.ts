@@ -43,7 +43,7 @@ jest.mock('../utils', () => ({
     }
     return 'Error';
   }),
-  readFileAsString: jest.fn(),
+  readFileAsBuffer: jest.fn(),
 }));
 
 // Now import everything after mocks are in place
@@ -53,7 +53,7 @@ import axios from 'axios';
 import FormData from 'form-data';
 import type { ServerRequest } from '~/types';
 import { generateShortLivedToken } from '~/crypto/jwt';
-import { logAxiosError, readFileAsString } from '~/utils';
+import { logAxiosError, readFileAsBuffer } from '~/utils';
 
 const mockedFs = fs as jest.Mocked<typeof fs>;
 const mockedAxios = axios as jest.Mocked<typeof axios>;
@@ -61,7 +61,7 @@ const mockedFormData = FormData as jest.MockedClass<typeof FormData>;
 const mockedGenerateShortLivedToken = generateShortLivedToken as jest.MockedFunction<
   typeof generateShortLivedToken
 >;
-const mockedReadFileAsString = readFileAsString as jest.MockedFunction<typeof readFileAsString>;
+const mockedReadFileAsBuffer = readFileAsBuffer as jest.MockedFunction<typeof readFileAsBuffer>;
 const mockedLogAxiosError = logAxiosError as jest.MockedFunction<typeof logAxiosError>;
 const mockedLoggerError = logger.error as jest.MockedFunction<typeof logger.error>;
 
@@ -95,14 +95,14 @@ describe('text', () => {
       const mockText = 'Hello, world!';
       const mockBytes = Buffer.byteLength(mockText, 'utf8');
 
-      mockedReadFileAsString.mockResolvedValue({
-        content: mockText,
+      mockedReadFileAsBuffer.mockResolvedValue({
+        content: Buffer.from(mockText),
         bytes: mockBytes,
       });
 
       const result = await parseTextNative(mockFile);
 
-      expect(mockedReadFileAsString).toHaveBeenCalledWith('/tmp/test.txt', {
+      expect(mockedReadFileAsBuffer).toHaveBeenCalledWith('/tmp/test.txt', {
         fileSize: 100,
       });
       expect(result).toEqual({
@@ -114,7 +114,7 @@ describe('text', () => {
 
     it('should handle file read errors', async () => {
       const mockError = new Error('File not found');
-      mockedReadFileAsString.mockRejectedValue(mockError);
+      mockedReadFileAsBuffer.mockRejectedValue(mockError);
 
       await expect(parseTextNative(mockFile)).rejects.toThrow('File not found');
     });
@@ -137,8 +137,8 @@ describe('text', () => {
       const mockText = 'Native parsing result';
       const mockBytes = Buffer.byteLength(mockText, 'utf8');
 
-      mockedReadFileAsString.mockResolvedValue({
-        content: mockText,
+      mockedReadFileAsBuffer.mockResolvedValue({
+        content: Buffer.from(mockText),
         bytes: mockBytes,
       });
 
@@ -161,8 +161,8 @@ describe('text', () => {
       const mockText = 'Native parsing result';
       const mockBytes = Buffer.byteLength(mockText, 'utf8');
 
-      mockedReadFileAsString.mockResolvedValue({
-        content: mockText,
+      mockedReadFileAsBuffer.mockResolvedValue({
+        content: Buffer.from(mockText),
         bytes: mockBytes,
       });
 
@@ -189,8 +189,8 @@ describe('text', () => {
       const mockText = 'Native parsing result';
       const mockBytes = Buffer.byteLength(mockText, 'utf8');
 
-      mockedReadFileAsString.mockResolvedValue({
-        content: mockText,
+      mockedReadFileAsBuffer.mockResolvedValue({
+        content: Buffer.from(mockText),
         bytes: mockBytes,
       });
 
@@ -251,8 +251,8 @@ describe('text', () => {
       const mockText = 'Native parsing result';
       const mockBytes = Buffer.byteLength(mockText, 'utf8');
 
-      mockedReadFileAsString.mockResolvedValue({
-        content: mockText,
+      mockedReadFileAsBuffer.mockResolvedValue({
+        content: Buffer.from(mockText),
         bytes: mockBytes,
       });
 
@@ -283,8 +283,8 @@ describe('text', () => {
       const mockText = 'Native parsing result';
       const mockBytes = Buffer.byteLength(mockText, 'utf8');
 
-      mockedReadFileAsString.mockResolvedValue({
-        content: mockText,
+      mockedReadFileAsBuffer.mockResolvedValue({
+        content: Buffer.from(mockText),
         bytes: mockBytes,
       });
 
@@ -328,8 +328,8 @@ describe('text', () => {
         const mockText = '# Heading\n\n**bold** text';
         const mockBytes = Buffer.byteLength(mockText, 'utf8');
 
-        mockedReadFileAsString.mockResolvedValue({
-          content: mockText,
+        mockedReadFileAsBuffer.mockResolvedValue({
+          content: Buffer.from(mockText),
           bytes: mockBytes,
         });
 
@@ -341,7 +341,7 @@ describe('text', () => {
 
         expect(mockedAxios.get).not.toHaveBeenCalled();
         expect(mockedAxios.post).not.toHaveBeenCalled();
-        expect(mockedReadFileAsString).toHaveBeenCalledWith('/tmp/test.txt', {
+        expect(mockedReadFileAsBuffer).toHaveBeenCalledWith('/tmp/test.txt', {
           fileSize: 100,
         });
         expect(result).toEqual({
@@ -413,7 +413,7 @@ describe('text', () => {
             allowNativeFallback: false,
           }),
         ).rejects.toThrow('native fallback is disabled');
-        expect(mockedReadFileAsString).not.toHaveBeenCalled();
+        expect(mockedReadFileAsBuffer).not.toHaveBeenCalled();
       });
 
       it('should throw instead of native parsing when the health check fails', async () => {
@@ -428,7 +428,7 @@ describe('text', () => {
             allowNativeFallback: false,
           }),
         ).rejects.toThrow('native fallback is disabled');
-        expect(mockedReadFileAsString).not.toHaveBeenCalled();
+        expect(mockedReadFileAsBuffer).not.toHaveBeenCalled();
       });
 
       it('should throw instead of native parsing when the RAG text call fails', async () => {
@@ -444,7 +444,7 @@ describe('text', () => {
             allowNativeFallback: false,
           }),
         ).rejects.toThrow('native fallback is disabled');
-        expect(mockedReadFileAsString).not.toHaveBeenCalled();
+        expect(mockedReadFileAsBuffer).not.toHaveBeenCalled();
       });
 
       it('does not log protected filenames or provider response data', async () => {

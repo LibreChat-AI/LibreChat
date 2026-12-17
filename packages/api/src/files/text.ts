@@ -4,36 +4,12 @@ import { createReadStream } from 'fs';
 import { logger } from '@librechat/data-schemas';
 import { FileSources } from 'librechat-data-provider';
 import type { ServerRequest } from '~/types';
-import { logAxiosError, readFileAsString } from '~/utils';
+import { logAxiosError, readFileAsBuffer } from '~/utils';
 import { getFileExtractionLogDetails } from './extract';
 import { generateShortLivedToken } from '~/crypto/jwt';
 import { getRagFileOptions } from './rag/upload';
-
-const MARKDOWN_MIME_TYPES = new Set([
-  'text/markdown',
-  'text/x-markdown',
-  'text/md',
-  'application/markdown',
-  'application/x-markdown',
-]);
-
-const MARKDOWN_EXTENSIONS_RE = /\.(md|markdown|mdown|mkdn|mkd|mdwn)$/i;
-
-function normalizeMimeType(mimetype: string): string {
-  if (!mimetype) {
-    return '';
-  }
-  const semi = mimetype.indexOf(';');
-  const base = semi === -1 ? mimetype : mimetype.slice(0, semi);
-  return base.trim().toLowerCase();
-}
-
-function isMarkdownFile(file: Express.Multer.File): boolean {
-  if (MARKDOWN_MIME_TYPES.has(normalizeMimeType(file.mimetype))) {
-    return true;
-  }
-  return MARKDOWN_EXTENSIONS_RE.test(file.originalname ?? '');
-}
+import { decodeTextBuffer } from './decode';
+import { isMarkdownFile } from './mime';
 
 /**
  * Attempts to parse text using RAG API, falls back to native text parsing.
@@ -159,13 +135,14 @@ export async function parseTextNative(file: Express.Multer.File): Promise<{
   bytes: number;
   source: string;
 }> {
-  const { content: text, bytes } = await readFileAsString(file.path, {
+  const { content: buffer } = await readFileAsBuffer(file.path, {
     fileSize: file.size,
   });
+  const text = decodeTextBuffer(buffer);
 
   return {
     text,
-    bytes,
+    bytes: Buffer.byteLength(text, 'utf8'),
     source: FileSources.text,
   };
 }

@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { isNativelyReadableText } from 'librechat-data-provider';
 import type { FileConfig, FiltersConfig } from 'librechat-data-provider';
 import {
   canInspectUploadExtractedTextAfterProcessing,
@@ -13,7 +14,8 @@ import {
 import { extractFileContent } from '../protection/adapters/submissions';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { inspectContent } from '../protection/runtime';
-import { isBinaryBuffer } from '../skills/binary';
+import { tryDecodeTextBuffer } from './decode';
+import { isMarkdownFile } from './mime';
 
 export const MAX_FILTERABLE_TEXT_BYTES: number = 15 * 1024 * 1024;
 
@@ -101,12 +103,18 @@ export async function assertUploadContentAllowed(input: UploadContentPolicyInput
       }
     } else {
       const buffer = await (input.readFile ?? readFile)(path);
-      if (isBinaryBuffer(buffer)) {
+      const allowWindows1252 =
+        isNativelyReadableText(mimeType ?? '') ||
+        isMarkdownFile({
+          mimetype: mimeType,
+          originalname: input.file?.originalname,
+        });
+      const text = tryDecodeTextBuffer(buffer, { allowWindows1252 });
+      if (text == null) {
         if (blockedField != null && !deferExtractedTextFailClose) {
           throw new UninspectableFileError(blockedField);
         }
       } else {
-        const text = buffer.toString('utf8');
         if (inspectContentField) {
           submittedFile.content = text;
         }
