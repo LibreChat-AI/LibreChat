@@ -6,6 +6,7 @@ import { TooltipAnchor, useMenuEscape, useToastContext } from '@librechat/client
 import { hasConcreteConversationId, isInitialNewConversation } from '@librechat/chat';
 import { Check, ChevronDown, FilePen, FileQuestionMark, FileTerminal } from 'lucide-react';
 import {
+  activeGenerationCreatedAtByConvoId,
   submissionByIndex,
   runApprovalFamily,
   settleApprovalPickAtom,
@@ -117,9 +118,10 @@ export default function CodeApprovalMenu({
       return;
     }
     if (record == null || id == null) return;
-    const pick = { conversationId: id, mode };
+    const generationCreatedAt = jotai.get(activeGenerationCreatedAtByConvoId(id)) ?? undefined;
+    const pick = { conversationId: id, mode, generationCreatedAt };
     jotai.set(runApprovalFamily(id), { pick });
-    recordSavedApproval(queryClient, id, mode);
+    recordSavedApproval(queryClient, id, mode, generationCreatedAt);
     queryClient.setQueryData<TConversation>([QueryKeys.conversation, id], (cached) => ({
       ...(cached ?? record),
       codeApprovalMode: mode,

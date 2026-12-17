@@ -64,7 +64,11 @@ export function useChatApprovalHost(): ApprovalResumeHost {
         // snapshot superseded the local choice. A fresh pick replaces that snapshot.
         const resumeCodeApprovalMode =
           jotai.get(liveApprovalModeFamily(id)) == null
-            ? readPendingApproval(queryClient, id)
+            ? readPendingApproval(
+                queryClient,
+                id,
+                jotai.get(activeGenerationCreatedAtByConvoId(id)),
+              )
             : undefined;
         return {
           conversationId: id,

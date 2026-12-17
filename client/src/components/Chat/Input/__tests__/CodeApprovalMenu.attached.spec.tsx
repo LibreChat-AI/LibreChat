@@ -287,8 +287,30 @@ describe('CodeApprovalMenu on a run this view attached to', () => {
       }),
     );
 
-    expect(store.get(runApprovalFamily(ID))).toEqual({ pick: { conversationId: ID, mode: 'ask' } });
+    expect(store.get(runApprovalFamily(ID))).toEqual({
+      pick: { conversationId: ID, mode: 'ask', generationCreatedAt: STARTED_AT },
+    });
     expect(await decide('reject')).toMatchObject({ resumeCodeApprovalMode: 'ask' });
+  });
+
+  test('a failed Full access pick does not carry forward to a newer Ask generation', async () => {
+    const store = await open('ask');
+    jest
+      .mocked(dataService.setCodeApprovalMode)
+      .mockRejectedValueOnce({ response: { status: 404 } });
+    await pick(FULL);
+    act(() => {
+      store.set(attachRunApprovalAtom, {
+        conversationId: ID,
+        createdAt: STARTED_AT + 1,
+        mode: 'ask',
+        askedAt: Date.now() + 1,
+      });
+      store.set(activeGenerationCreatedAtByConvoId(ID), STARTED_AT + 1);
+    });
+
+    expect(picker()).toHaveTextContent(ASK);
+    expect(await decide('reject')).not.toHaveProperty('resumeCodeApprovalMode');
   });
 
   test('a pick made while the status is being read is not replaced by it', async () => {
