@@ -243,10 +243,10 @@ export const updateArtifact = (
 
     const { fileSize } = limitsOf(caller);
     const startMs = settingsOf(caller).tools.checkStartMs;
-    const loadSources = async () => {
+    const loadSources = async (loadSignal: AbortSignal) => {
       const sources = new Map<string, string>();
       const binary = new Set<string>();
-      for (const [path, content] of await read(edited)) {
+      for (const [path, content] of await read(edited, loadSignal)) {
         if (isUtf8(content)) {
           sources.set(path, content.toString('utf8'));
         } else {

@@ -72,6 +72,28 @@ describe('createDraftChecker', () => {
     expect(loadSources).toHaveBeenCalledTimes(1);
   });
 
+  it('releases a slot immediately when source loading is cancelled', async () => {
+    checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 1 });
+    const controller = new AbortController();
+    let started: (signal: AbortSignal) => void = () => undefined;
+    const loading = new Promise<AbortSignal>((resolve) => {
+      started = resolve;
+    });
+    const first = run(file('go'), {
+      signal: controller.signal,
+      loadSources: (signal) => {
+        started(signal);
+        return new Promise(() => undefined);
+      },
+    });
+    const loadSignal = await loading;
+    controller.abort();
+
+    await expect(first).rejects.toThrow('cancelled');
+    expect(loadSignal.aborted).toBe(true);
+    await expect(run(file('go'))).resolves.toEqual(passed);
+  });
+
   it('leaves the line when the run is cancelled', async () => {
     checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 1 });
     const first = new AbortController();

@@ -53,7 +53,7 @@ const objects = new Map<string, Buffer>();
 const errors = jest.fn();
 const checks = jest.fn(
   async (job: DraftJob, options?: CheckOptions): Promise<CheckerResult> =>
-    prepareDraft({ ...job, ...(await options?.loadSources?.()) }),
+    prepareDraft({ ...job, ...(await options?.loadSources?.(new AbortController().signal)) }),
 );
 
 async function grant(type: PrincipalType, principalId: string | null, id: string, role: string) {
@@ -397,7 +397,7 @@ describe('update_artifact', () => {
         unchecked: [{ path: 'index.html', reason: 'no_verdict' }],
       });
       checks.mockImplementation(async (job, options) =>
-        prepareDraft({ ...job, ...(await options?.loadSources?.()) }),
+        prepareDraft({ ...job, ...(await options?.loadSources?.(new AbortController().signal)) }),
       );
     },
   );
@@ -405,7 +405,7 @@ describe('update_artifact', () => {
   it('answers a conflict that only shows when publishing the same way', async () => {
     const { user, artifact_id } = await setup();
     checks.mockImplementationOnce(async (job, options) => {
-      const source = await options?.loadSources?.();
+      const source = await options?.loadSources?.(new AbortController().signal);
       const files = [{ path: 'app.js', content: 'let a' }];
       await service.publish(as(user).caller, artifact_id, { baseVersion: 1, files });
       return prepareDraft({ ...job, ...source });
