@@ -4,7 +4,6 @@ import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
   uniqueName,
-  mockReply,
   messagesView,
   getCodeExecs,
   selectMockEndpoint,
@@ -52,9 +51,13 @@ test('a conversation continues running code after the Code API rejects an oversi
     page.getByTestId('composer-tray').getByRole('button', { name: smallName }),
   ).toBeVisible({ timeout: 15000 });
 
-  await sendMessageAndWaitForCompletion(page, `E2E_EXECUTE_CODE:${uniqueName('turn1')}`);
+  const turn1Token = uniqueName('turn1');
+  await sendMessageAndWaitForCompletion(page, `E2E_EXECUTE_CODE:${turn1Token}`);
 
-  await expect(mockReply(page).last()).toBeVisible();
+  await expect(
+    messagesView(page).getByText(`E2E execute_code complete: ${turn1Token}`),
+  ).toBeVisible();
+  await expect(messagesView(page).getByText(`"${oversizedName}"`).first()).toBeVisible();
   await expect(messagesView(page).getByText(/Failed to provision/)).toHaveCount(0);
   await expect
     .poll(async () => (await getCodeProvisionedUploads(page)).map((u) => u.filename), {
@@ -74,8 +77,12 @@ test('a conversation continues running code after the Code API rejects an oversi
   );
   expect(firstTurnFailures.length).toBeGreaterThan(0);
 
-  await sendMessageAndWaitForCompletion(page, `E2E_EXECUTE_CODE:${uniqueName('turn2')}`);
+  const turn2Token = uniqueName('turn2');
+  await sendMessageAndWaitForCompletion(page, `E2E_EXECUTE_CODE:${turn2Token}`);
 
+  await expect(
+    messagesView(page).getByText(`E2E execute_code complete: ${turn2Token}`),
+  ).toBeVisible();
   await expect(messagesView(page).getByText(/Failed to provision/)).toHaveCount(0);
   await expect
     .poll(async () => (await getCodeExecs(page)).length, { timeout: 15000 })
