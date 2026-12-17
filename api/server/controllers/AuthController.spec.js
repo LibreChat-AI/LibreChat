@@ -599,6 +599,27 @@ describe('graphTokenController', () => {
     expect(exchangeOboToken).not.toHaveBeenCalled();
   });
 
+  it('returns the picker token when Entra includes extra read-only delegated scopes', async () => {
+    const token = jwt.sign(
+      {
+        aud: '00000003-0000-0ff1-ce00-000000000000',
+        scp: 'AllSites.Read Files.Read.All Group.Read.All GroupMember.Read.All People.Read User.Read User.ReadBasic.All',
+      },
+      'test-key',
+    );
+    exchangeOboToken.mockResolvedValue({ access_token: token, expires_in: 3600, scope: policy });
+
+    await graphTokenController(req, res);
+
+    expect(res.json).toHaveBeenCalledWith({
+      access_token: token,
+      token_type: 'Bearer',
+      expires_in: 3600,
+      scope: policy,
+    });
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
   it.each([
     { aud: '00000003-0000-0ff1-ce00-000000000000', scp: 'AllSites.Read AllSites.Write' },
     {
@@ -617,6 +638,11 @@ describe('graphTokenController', () => {
 
     expect(res.status).toHaveBeenCalledWith(403);
     expect(res.json).not.toHaveBeenCalledWith(expect.objectContaining({ access_token: returned }));
+    expect(logger.warn).toHaveBeenCalledWith(
+      '[sharePoint] Rejected picker token',
+      expect.objectContaining({ reason: expect.any(String) }),
+    );
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain(returned);
   });
 
   it('should return 400 when scopes query param is missing', async () => {
