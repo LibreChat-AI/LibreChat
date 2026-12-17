@@ -62,7 +62,7 @@ const KNOWN: Difference[] = [
   },
   {
     id: 'D12',
-    says: 'an agent whose subagents share files fails on the API routes',
+    says: 'an agent whose subagents share files is refused on the API routes',
     holds: () =>
       ROUTES.every(
         (route) =>
@@ -71,7 +71,7 @@ const KNOWN: Difference[] = [
             'caller',
             'answer',
             'status',
-          ) === 500,
+          ) === 400,
       ),
   },
   {
