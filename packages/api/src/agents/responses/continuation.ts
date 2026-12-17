@@ -47,6 +47,8 @@ export function formatResponseMessages(
   tools: Set<string>,
   preserveReasoningContent = false,
   preserveTextContent = false,
+  /** The skills of earlier `skill` calls, except those whose instructions this turn adds itself. */
+  { bodies, fresh }: { bodies?: Map<string, string>; fresh?: Set<string> } = {},
 ): ReturnType<typeof formatAgentMessages> {
   const aliases = new Map<string, { name: string; itemId?: string }>();
   let prefix: string | undefined;
@@ -84,16 +86,16 @@ export function formatResponseMessages(
     return content ? { ...message, content } : message;
   });
   const options =
-    preserveReasoningContent || preserveTextContent
-      ? { preserveReasoningContent, preserveTextContent }
+    preserveReasoningContent || preserveTextContent || fresh?.size
+      ? { preserveReasoningContent, preserveTextContent, skipSkillBodyNames: fresh }
       : undefined;
   if (!aliases.size && !itemSources.size)
-    return formatAgentMessages(rounds, {}, tools, undefined, options);
+    return formatAgentMessages(rounds, {}, tools, bodies, options);
   const formatted = formatAgentMessages(
     history,
     {},
     new Set([...tools, ...aliases.keys()]),
-    undefined,
+    bodies,
     options,
   );
   for (const message of formatted.messages) {
