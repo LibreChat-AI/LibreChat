@@ -75,7 +75,8 @@ export interface TxData {
   /** Subset of `writeTokens` written to the 12-hour cache */
   write12hTokens?: number;
   readTokens?: number;
-  balance?: Partial<TCustomConfig['balance']>;
+  /** `null` when the caller resolved no balance config: the same as none. */
+  balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: { enabled?: boolean };
 }
 

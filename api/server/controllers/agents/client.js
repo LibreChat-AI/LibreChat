@@ -28,20 +28,24 @@ const {
   prefetchMCPConfig,
   createMCPConfigResolver,
   isMemoryAgentEnabled,
+  usageDeps,
   recordCollectedUsage,
+  collectedUsageParams,
+  detachedUsageDeps,
+  detachedUsageParams,
+  recordTurnFallbackUsage,
+  createSubagentUsageEmitter,
   resolveRunUsageContext,
   grantExecution,
   scheduleExecution,
   asksEveryUse,
   createScheduledMCPPolicyRecorder,
-  recordFallbackTokenUsage,
   getAgentPromptTokenEstimate,
   createDetachedSubagentUsageRecorder,
   createUsageCollector,
   sendEvent,
   computeUsageCostUSD,
   aggregateEmittedUsage,
-  resolveAgentTokenConfig,
   buildPersistedContextUsage,
   resolveRetainedToolTokens,
   computeSummaryUsedTokens,
@@ -3681,54 +3685,35 @@ class AgentClient extends BaseClient {
   }
 
   /**
-   * Resolves the endpoint token config for a usage item by its producing agent
-   * (multi-endpoint graphs: connected agents + subagents). A known agent's
-   * config is authoritative — including `undefined`, which prices with built-in
-   * rates (e.g. a non-custom agent in a custom-primary graph). Only an
-   * untagged/unknown agent falls back to the primary config, so single-endpoint
-   * graphs are unchanged.
-   * @param {UsageMetadata} usage
-   * @returns {import('@librechat/api').EndpointTokenConfig | undefined}
+   * Who and what this turn's usage is charged to (`TurnUsage` in `@librechat/api`). Read where a
+   * charge is made, so a recorder made earlier keeps the values of its own moment.
+   * @returns {import('@librechat/api').TurnUsage}
    */
-  resolveAgentEndpointTokenConfig(usage) {
-    return resolveAgentTokenConfig({
-      agentId: usage?.agentId,
-      byAgentId: this.options.endpointTokenConfigByAgentId,
-      fallback: this.options.endpointTokenConfig,
-      resolver: this.options.resolveEndpointTokenConfig,
-      usage,
-    });
+  usageTurn() {
+    const options = this.options;
+    return {
+      caller: options?.req,
+      user: this.user,
+      conversationId: this.conversationId,
+      messageId: this.responseMessageId,
+      model: this.model ?? options?.agent?.model_parameters?.model,
+      rates: {
+        endpointTokenConfig: options?.endpointTokenConfig,
+        endpointTokenConfigByAgentId: options?.endpointTokenConfigByAgentId,
+        resolveEndpointTokenConfig: options?.resolveEndpointTokenConfig,
+      },
+    };
   }
 
   /**
-   * @param {Object} params
-   * @param {string} [params.model]
-   * @param {string} [params.context='message']
-   * @param {AppConfig['balance']} [params.balance]
-   * @param {AppConfig['transactions']} [params.transactions]
-   * @param {UsageMetadata[]} [params.collectedUsage=this.collectedUsage]
+   * Charges collected usage; see `CollectedCharge` in `@librechat/api` for the parameters.
+   * @param {import('@librechat/api').CollectedCharge & {
+   *   collectedUsage?: UsageMetadata[];
+   *   updateStreamUsage?: boolean;
+   * }} params
    */
   async recordCollectedUsage({
-    model,
-    balance,
-    transactions,
-    context = 'message',
     collectedUsage = this.collectedUsage,
-    /**
-     * Rates for usage that did NOT run on the agent's endpoint — currently
-     * activity labels pointed at a different `activityEndpoint`. Without it
-     * the caller's config was dropped here and the balance transaction was
-     * written at the primary agent's rates while the UI cost was computed at
-     * the label's, so the two disagreed. `undefined` keeps the agent default.
-     */
-    endpointTokenConfig,
-    /**
-     * True when this usage ran on a DIFFERENT endpoint than the agent, making
-     * `endpointTokenConfig` authoritative even when it is `undefined` (a
-     * built-in endpoint prices from the shared table). Presence of the value
-     * cannot express that, which is why the caller states it outright.
-     */
-    crossEndpoint = false,
     /**
      * Whether this recording owns `getStreamUsage()`. Only the PRIMARY
      * generation does. Secondary usage (activity labels) must still be
@@ -3739,41 +3724,10 @@ class AgentClient extends BaseClient {
      * fallback and leaving the real generation unbilled.
      */
     updateStreamUsage = true,
+    ...charge
   }) {
-    /** Per-agent resolution keys off the AGENT's config map, which cannot
-     *  describe a label running on a different endpoint — so an explicit
-     *  config wins outright rather than being second-guessed per usage row.
-     *
-     *  Keyed on the caller's discriminator, NOT on `endpointTokenConfig !==
-     *  undefined`: a built-in label endpoint prices from the shared table, so
-     *  `undefined` is its meaningful value. Reading that as "no override" is
-     *  what silently restored the primary's custom rates. */
-    const overrideTokenConfig = crossEndpoint === true;
-    const result = await recordCollectedUsage(
-      {
-        spendTokens: db.spendTokens,
-        spendStructuredTokens: db.spendStructuredTokens,
-        pricing: { getMultiplier: db.getMultiplier, getCacheMultiplier: db.getCacheMultiplier },
-        bulkWriteOps: { insertMany: db.bulkInsertTransactions, updateBalance: db.updateBalance },
-      },
-      {
-        user: this.user ?? this.options.req.user?.id,
-        conversationId: this.conversationId,
-        collectedUsage,
-        model: model ?? this.model ?? this.options.agent.model_parameters.model,
-        context,
-        messageId: this.responseMessageId,
-        balance,
-        transactions,
-        endpointTokenConfig: overrideTokenConfig
-          ? endpointTokenConfig
-          : this.options.endpointTokenConfig,
-        ...(overrideTokenConfig
-          ? {}
-          : { resolveEndpointTokenConfig: (usage) => this.resolveAgentEndpointTokenConfig(usage) }),
-      },
-    );
-
+    const params = collectedUsageParams(this.usageTurn(), { ...charge, collectedUsage });
+    const result = await recordCollectedUsage(usageDeps(db), params);
     if (result && updateStreamUsage) {
       this.usage = result;
     }
@@ -3788,102 +3742,29 @@ class AgentClient extends BaseClient {
   }
 
   /**
-   * Builds the subagent usage emitter for {@link createSubagentUsageSink}.
-   * Streams each billed child-run usage to the client as an `on_token_usage`
-   * event tagged `subagent` (folds into session cost/totals, not the live
-   * gauge), with the authoritative cost when `interface.contextCost` is on.
-   * Returns undefined when there's no stream to write to.
+   * The subagent usage emitter for {@link createSubagentUsageSink}; see
+   * `createSubagentUsageEmitter` in `@librechat/api`.
    * @param {AppConfig} [appConfig]
-   * @returns {((usage: UsageMetadata) => void) | undefined}
+   * @returns {((usage: UsageMetadata) => Promise<void>) | undefined}
    */
   buildSubagentUsageEmitter(appConfig) {
-    /** Detached children can report usage after `disposeClient` has cleared the
-     * parent client. Snapshot every value the emitter needs now; the returned
-     * callback must not dereference mutable client state. */
-    const options = this.options;
-    const res = options.res;
-    const streamId = readChatTurnState(options.req).streamId || null;
-    if (!res && !streamId) {
-      return undefined;
-    }
-    const includeCost = appConfig?.interfaceConfig?.contextCost === true;
-    const responseMessageId = this.responseMessageId;
-    const jobCreatedAt = this.jobCreatedAt;
-    const usageEmitSink = this.usageEmitSink;
-    const pendingSubagentEmits = this.pendingSubagentEmits;
-    const endpointTokenConfig = options.endpointTokenConfig;
-    const endpointTokenConfigByAgentId =
-      options.endpointTokenConfigByAgentId instanceof Map
-        ? new Map(options.endpointTokenConfigByAgentId)
-        : options.endpointTokenConfigByAgentId;
-    let subagentUsageSeq = this.subagentUsageSeq;
-    return (usage) => {
-      subagentUsageSeq += 1;
-      const cache_creation =
-        usage.input_token_details?.cache_creation ?? usage.cache_creation_input_tokens;
-      const cache_read = usage.input_token_details?.cache_read ?? usage.cache_read_input_tokens;
-      const data = {
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        total_tokens: usage.total_tokens,
-        input_token_details:
-          cache_creation == null && cache_read == null ? undefined : { cache_creation, cache_read },
-        model: usage.model,
-        provider: usage.provider,
-        usage_type: 'subagent',
-        runId: jobCreatedAt != null ? `${responseMessageId}:${jobCreatedAt}` : responseMessageId,
-        /** Unique per child call for reconnect/resume dedupe. */
-        seq: subagentUsageSeq,
-        /** Price with the SUBAGENT's own endpoint token config (its endpoint may
-         *  differ from the parent's); `usage.agentId` is tagged by the sink. */
-        cost: includeCost
-          ? computeUsageCostUSD(
-              usage,
-              { getMultiplier: db.getMultiplier, getCacheMultiplier: db.getCacheMultiplier },
-              resolveAgentTokenConfig({
-                agentId: usage?.agentId,
-                byAgentId: endpointTokenConfigByAgentId,
-                fallback: endpointTokenConfig,
-              }),
-            )
-          : undefined,
-      };
-      if (data.cost != null) {
-        /** The detached task collector persists this same usage object on the
-         * child message after the emitter has attached authoritative cost. */
-        usage.cost = data.cost;
-      }
-      /** Fold into the response's usage rollup (synchronously, regardless of
-       *  emit success) so the persisted total matches the live session, which
-       *  also folds subagent usage into its cost/totals. */
-      if (usageEmitSink) {
-        usageEmitSink.push(data);
-      }
-      /** The sink fires this without awaiting, so retain the promise and flush
-       *  it in chatCompletion's finally — emitChunk persists (HSET) before
-       *  publishing, and job cleanup must not race that persist or resumed
-       *  clients miss billed subagent usage. */
-      const emit = (async () => {
-        try {
-          if (streamId) {
-            await GenerationJobManager.emitChunk(
-              streamId,
-              {
-                event: UsageEvents.ON_TOKEN_USAGE,
-                data,
-              },
-              { expectedCreatedAt: jobCreatedAt },
-            );
-          } else {
-            sendEvent(res, { event: UsageEvents.ON_TOKEN_USAGE, data });
-          }
-        } catch (err) {
-          logger.warn('[AgentClient] Failed to emit subagent usage', getSafeErrorMetadata(err));
-        }
-      })();
-      pendingSubagentEmits.push(emit);
-      return emit;
-    };
+    return createSubagentUsageEmitter({
+      caller: this.options.req,
+      res: this.options.res,
+      appConfig,
+      responseMessageId: this.responseMessageId,
+      jobCreatedAt: this.jobCreatedAt,
+      sink: this.usageEmitSink,
+      pending: this.pendingSubagentEmits,
+      seq: this.subagentUsageSeq,
+      rates: {
+        endpointTokenConfig: this.options.endpointTokenConfig,
+        endpointTokenConfigByAgentId: this.options.endpointTokenConfigByAgentId,
+      },
+      jobs: GenerationJobManager,
+      send: sendEvent,
+      methods: db,
+    });
   }
 
   /**
@@ -3895,30 +3776,9 @@ class AgentClient extends BaseClient {
    * @returns {(usage: UsageMetadata) => Promise<void>}
    */
   buildDetachedSubagentUsageRecorder(balance, transactions) {
-    const options = this.options;
-    const billing = {
-      user: this.user ?? options?.req?.user?.id,
-      conversationId: this.conversationId,
-      messageId: this.responseMessageId,
-      model: this.model ?? options?.agent?.model_parameters?.model,
-      endpointTokenConfig: options?.endpointTokenConfig,
-      endpointTokenConfigByAgentId: options?.endpointTokenConfigByAgentId,
-    };
     return createDetachedSubagentUsageRecorder(
-      {
-        spendTokens: db.spendTokens,
-        spendStructuredTokens: db.spendStructuredTokens,
-        pricing: {
-          getMultiplier: db.getMultiplier,
-          getCacheMultiplier: db.getCacheMultiplier,
-        },
-        bulkWriteOps: {
-          insertMany: db.bulkInsertTransactions,
-          updateBalance: db.updateBalance,
-        },
-        isPrincipalActive: db.isAgentTriggerPrincipalActive,
-      },
-      { ...billing, balance, transactions },
+      detachedUsageDeps(db),
+      detachedUsageParams(this.usageTurn(), balance, transactions),
     );
   }
 
@@ -6325,28 +6185,19 @@ class AgentClient extends BaseClient {
     completionTokens,
     context,
   }) {
-    await recordFallbackTokenUsage(
-      { spendTokens: db.spendTokens },
-      {
-        usage,
-        context,
-        collectedUsage: this.collectedUsage,
-        contentParts: this.contentParts,
-        maxContextTokens: this.maxContextTokens,
-        aborted: this.abortController?.signal?.aborted === true,
-        promptTokens,
-        completionTokens,
-        txMetadata: {
-          model,
-          balance,
-          transactions,
-          messageId: this.responseMessageId,
-          conversationId: this.conversationId,
-          user: this.user ?? this.options.req.user?.id,
-          endpointTokenConfig: this.options.endpointTokenConfig,
-        },
-      },
-    );
+    await recordTurnFallbackUsage(db, this.usageTurn(), {
+      model,
+      usage,
+      balance,
+      transactions,
+      promptTokens,
+      completionTokens,
+      context,
+      collectedUsage: this.collectedUsage,
+      contentParts: this.contentParts,
+      maxContextTokens: this.maxContextTokens,
+      aborted: this.abortController?.signal?.aborted === true,
+    });
   }
 
   /** Anthropic Claude models use a distinct BPE tokenizer; all others default to o200k_base. */
