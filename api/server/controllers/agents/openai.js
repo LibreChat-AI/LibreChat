@@ -38,7 +38,7 @@ const {
   validateRequest,
   initializeAgent,
   assertAgentModelAllowed,
-  prepareOpenAIRunPrompt,
+  prepareRemoteChatPrompt,
   getBalanceConfig,
   injectSkillPrimes,
   extractManualSkills,
@@ -133,6 +133,7 @@ const { resolveConfigServers } = require('~/server/services/MCP');
 const agentKeyRuns = require('~/server/services/Agents/keyRuns');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const getAgent = createMarketplaceAwareAgentLoader(db.getAgent);
 const getVersionedAgent = createMarketplaceAwareAgentLoader(db.getAgentWithVersionCount);
 
@@ -776,6 +777,32 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         prompt: request.messages,
       });
 
+      const { formattedMessages, initialSummary, indexTokenCountMap, applyContext } =
+        await prepareRemoteChatPrompt(
+          {
+            messages: request.messages,
+            primaryConfig,
+            handoffAgents: handoffAgentConfigs.values(),
+            logger,
+          },
+          {
+            convertMessages,
+            files: {
+              req,
+              signal: execution.signal,
+              principal,
+              primaryConfig,
+              recipients: runAgents,
+              getOwnedFiles: db.getOwnedFiles,
+              getStrategyFunctions,
+            },
+            buildRunToolSet,
+            formatAgentMessages,
+            stripActivityLabelParts,
+            injectSkillPrimes,
+          },
+        );
+
       // Determine if streaming is enabled (check both request and agent config)
       const streamingDisabled = !!primaryConfig.model_parameters?.disableStreaming;
       const isStreaming = request.stream === true && !streamingDisabled;
@@ -872,23 +899,6 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       };
 
       const summarizationConfig = appConfig?.summarization;
-
-      const { formattedMessages, initialSummary, indexTokenCountMap, applyContext } =
-        prepareOpenAIRunPrompt(
-          {
-            messages: request.messages,
-            primaryConfig,
-            handoffAgents: handoffAgentConfigs.values(),
-            logger,
-          },
-          {
-            convertMessages,
-            buildRunToolSet,
-            formatAgentMessages,
-            stripActivityLabelParts,
-            injectSkillPrimes,
-          },
-        );
 
       /**
        * Create a simple handler that processes data

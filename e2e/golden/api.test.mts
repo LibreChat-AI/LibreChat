@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import type { Reply } from './client.mts';
+import type { Json } from './json.mts';
 import { golden, setup } from './harness.mts';
 import { MODELS } from './config.mts';
-import { arrived, ask, ENTRIES, received, Remote, ROUTES } from './remote.mts';
+import { arrived, ask, askAboutFile, ENTRIES, received, Remote, ROUTES } from './remote.mts';
 import { Gate } from './timeline.mts';
 import { text } from './json.mts';
 
@@ -77,6 +78,12 @@ for (const entry of ENTRIES) {
       { text: ['Done'] },
     );
     return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
+  });
+
+  golden(harness, name('file'), async (run) => {
+    const agent = await run.agent('native', { model: 'native' });
+    run.script('native', { text: ['Green'] });
+    return { answer: await remote.run(entry, askAboutFile(route, agent, 'What colour?')) };
   });
 
   golden(harness, name('approval'), async (run) => {
@@ -303,6 +310,93 @@ golden(harness, 'completions-json/tool-history', async (run) => {
     }),
   };
 });
+
+golden(harness, 'completions-json/file-refused', async (run) => {
+  const agent = await run.agent('native', { model: 'native' });
+  const content = [{ type: 'file', file: { file_id: 'not-mine' } }];
+  const question = { role: 'user', content: 'Look it up' };
+  const call = { id: 'call_a', type: 'function', function: { name: 'lookup', arguments: '{}' } };
+  const calls = { role: 'assistant', content: null, tool_calls: [call] };
+  return {
+    notFound: await remote.post('completions', {
+      model: agent,
+      messages: [{ role: 'user', content }],
+    }),
+    inAResult: await remote.post('completions', {
+      model: agent,
+      messages: [question, calls, { role: 'tool', tool_call_id: 'call_a', content }],
+    }),
+  };
+});
+
+golden(harness, 'responses-json/file-refused', async (run) => {
+  const agent = await run.agent('native', { model: 'native' });
+  const ask = (file: Json) =>
+    remote.post('responses', {
+      model: agent,
+      input: [{ role: 'user', content: [{ type: 'input_file', ...file }] }],
+    });
+  return {
+    notFound: await ask({ file_id: 'not-mine' }),
+    /* Downloads are off until the operator names the sites they may come from. */
+    download: await ask({ file_url: 'https://example.com/notes.txt' }),
+  };
+});
+
+golden(harness, 'responses-json/file-continued', async (run) => {
+  const agent = await run.agent('native', { model: 'native' });
+  run.script('native', { text: ['Green'] }, { text: ['Still green'] });
+  const first = await remote.post(
+    'responses',
+    askAboutFile('responses', agent, 'What colour?', { store: true }),
+  );
+  return {
+    first,
+    second: await remote.post(
+      'responses',
+      ask('responses', agent, 'And now?', {
+        store: true,
+        previous_response_id: text(first.body, 'id'),
+      }),
+    ),
+  };
+});
+
+/* A file that a caller's function returns is not delivered yet; the model reads its name. */
+for (const model of ['main', 'native'] as const) {
+  const file = {
+    filename: 'notes.txt',
+    file_data: `data:text/plain;base64,${Buffer.from('The sky is green.').toString('base64')}`,
+  };
+  const name = model === 'main' ? 'file-in-a-result' : 'file-in-a-result-anthropic';
+
+  golden(harness, `responses-json/${name}`, async (run) => {
+    const agent = await run.agent(model, { model });
+    const tools = [{ type: 'function', name: 'lookup', parameters: { type: 'object' } }];
+    run.script(model, { tools: [{ name: 'lookup', args: {} }] }, { text: ['Read'] });
+    const asked = await remote.post(
+      'responses',
+      ask('responses', agent, 'Look it up', { store: true, tools }),
+    );
+    const answered = await remote.post('responses', {
+      model: agent,
+      store: true,
+      tools,
+      previous_response_id: text(asked.body, 'id'),
+      input: [
+        {
+          type: 'function_call_output',
+          call_id: text(asked.body, 'output', 0, 'call_id'),
+          output: [
+            { type: 'input_text', text: 'Found' },
+            { type: 'input_file', ...file },
+          ],
+        },
+      ],
+    });
+    return { answered };
+  });
+}
 
 golden(harness, 'responses-json/stored', async (run) => {
   const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });

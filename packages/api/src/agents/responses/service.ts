@@ -1,3 +1,5 @@
+import type { DocumentBlock } from '~/types';
+import { hasNonPersistableDocumentUrl } from '../remote/documentUrl';
 /**
  * Open Responses API Service
  *
@@ -171,6 +173,13 @@ export function validateResponseRequest(
     return { valid: false, error: 'background responses require store: true' };
   }
 
+  if (request.store !== false && hasNonPersistableDocumentUrl(request.input)) {
+    return {
+      valid: false,
+      error:
+        'Stored Responses require document URLs without query strings, credentials or fragments.',
+    };
+  }
   if (request.temperature != null) {
     const temp = request.temperature;
     if (typeof temp !== 'number' || !Number.isFinite(temp) || temp < 0 || temp > 2) {
@@ -396,6 +405,7 @@ export type InternalMessage = {
   content: string | Array<InternalContentPart | InternalToolCallPart>;
   name?: string;
   clientToolOrigin?: { responseId: string; callIds: string[] };
+  responseFileReplay?: string;
 };
 
 function isInputMessage(
@@ -415,6 +425,7 @@ function isInputMessage(
 export function convertInputToMessages(
   input: string | InputItem[],
   version: 1 | 2 = 2,
+  files?: ReadonlyMap<object, DocumentBlock>,
 ): InternalMessage[] {
   // Simple string input becomes a user message
   if (typeof input === 'string') {
@@ -449,7 +460,7 @@ export function convertInputToMessages(
       if (typeof messageItem.content === 'string') {
         content = messageItem.content;
       } else if (Array.isArray(messageItem.content)) {
-        content = convertContentParts(messageItem.content);
+        content = convertContentParts(messageItem.content, files);
       } else {
         content = '';
       }
@@ -532,7 +543,10 @@ export function convertInputToMessages(
 }
 
 /** Maps Open Responses content parts to the content parts LibreChat persists. */
-function convertContentParts(parts: (InputContent | ModelContent)[]): InternalContentPart[] {
+function convertContentParts(
+  parts: (InputContent | ModelContent)[],
+  files?: ReadonlyMap<object, DocumentBlock>,
+): InternalContentPart[] {
   return parts
     .filter((part): part is InputContent | ModelContent => part != null)
     .map((part): InternalContentPart | null => {
@@ -552,6 +566,8 @@ function convertContentParts(parts: (InputContent | ModelContent)[]): InternalCo
         };
       }
       if (part.type === 'input_file') {
+        const document = files?.get(part);
+        if (document) return document;
         const filePart = part as { filename?: string };
         return { type: 'text', text: `[File: ${filePart.filename ?? 'unknown'}]` };
       }
@@ -585,7 +601,9 @@ export function extractResponseInputFileContent(
     }
     for (const part of parts as Array<Partial<InputContent> | null>) {
       if (part?.type === 'input_file') {
-        fragments.push(...extractFileContent({ name: part.filename }));
+        // Only a message's document URL is read; in a function result the file is its name.
+        const uri = isInputMessage(item) ? part.file_url : undefined;
+        fragments.push(...extractFileContent({ name: part.filename, uri }));
         continue;
       }
       if (

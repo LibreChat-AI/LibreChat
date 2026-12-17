@@ -29,9 +29,15 @@ export interface OpenAIRefusalContentPart {
   refusal: string;
 }
 
+export interface OpenAIFileContentPart {
+  type: 'file';
+  file: { file_id?: string; file_data?: string; filename?: string };
+}
+
 export type OpenAIContentPart =
   | OpenAITextContentPart
   | OpenAIImageContentPart
+  | OpenAIFileContentPart
   | OpenAIRefusalContentPart;
 
 /**

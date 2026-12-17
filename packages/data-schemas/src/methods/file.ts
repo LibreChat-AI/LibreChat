@@ -189,6 +189,12 @@ export type ProjectFileRecord = {
   text?: string;
 };
 
+/** A user's stored file as a run reads it, without database types. */
+export type OwnedFileRecord = Pick<
+  ProjectFileRecord,
+  'file_id' | 'filename' | 'filepath' | 'storageKey' | 'bytes' | 'type' | 'metadata' | 'expiredAt'
+> & { source: string };
+
 type ProjectFileRecordSource = Pick<
   IMongoFile,
   | '_id'
@@ -580,6 +586,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     ownerScope?: FileOwnerScope,
   ) => Promise<IMongoFile[]>;
   getUserCodeFiles: (fileIds: string[], ownerScope: FileOwnerScope) => Promise<IMongoFile[]>;
+  getOwnedFiles: (fileIds: string[], owner: FileOwnerScope) => Promise<OwnedFileRecord[]>;
   getDeferredProvisionFiles: (
     fileIds: string[],
     ownerScope: FileOwnerScope,
@@ -1598,6 +1605,23 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
   }
 
   /**
+   * Files of exactly this user and tenant, by ID. An owner without a tenant gets only files
+   * without one. A missing file is left out of the result, and a failed query throws.
+   */
+  async function getOwnedFiles(
+    fileIds: string[],
+    owner: FileOwnerScope,
+  ): Promise<OwnedFileRecord[]> {
+    if (!fileIds.length) return [];
+    const files = await getFiles({
+      file_id: { $in: fileIds },
+      user: owner.userId,
+      $and: [{ tenantId: owner.tenantId ?? null }],
+    });
+    return files ?? [];
+  }
+
+  /**
    * Retrieves user-uploaded execute_code files (not code-generated) by their file IDs.
    * These are files with fileIdentifier metadata but context is NOT execute_code (e.g., agents or message_attachment).
    * File IDs should be collected from message.files arrays in the current thread.
@@ -2606,6 +2630,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     getToolFilesByIds,
     getCodeGeneratedFiles,
     getUserCodeFiles,
+    getOwnedFiles,
     getDeferredProvisionFiles,
     claimCodeFile,
     commitCodeFile,
