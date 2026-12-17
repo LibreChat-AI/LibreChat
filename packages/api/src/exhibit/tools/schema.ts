@@ -103,7 +103,7 @@ Send one update at a time for each artifact.`;
 
 export const READ_ARTIFACT_DESCRIPTION: string = `Read an artifact. Without path it returns the details, the file list and, if it is small, the entry file. With path it returns that file's text. Use offset and limit (in lines) for long files and continue from next_offset.
 
-This does not open the artifact for the person. It leaves a row in the chat from which they can open it.
+Only you see what this returns: it does not open the artifact for the person. It leaves a row in the chat. If they want to see the artifact, tell them to select that row, and do not say that you opened it.
 
 If the result is marked partial, you have not seen the whole file. Never send it back as the full content; use edits.
 
