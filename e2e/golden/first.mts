@@ -105,6 +105,16 @@ const setup: Scene = async (harness) => {
   };
 };
 
+/** Waits until the conversation has stored the given number of messages. */
+async function saved(harness: Harness, conversation: string, count: number): Promise<void> {
+  const deadline = Date.now() + 20_000;
+  const messages = harness.store.db.collection('messages');
+  while ((await messages.countDocuments({ conversationId: conversation })) < count) {
+    if (Date.now() > deadline) throw new Error(`The conversation never stored ${count} messages`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 /** Uploads a file to attach to a message, as the browser does, and returns what it gets back. */
 async function upload(
   harness: Harness,
@@ -142,6 +152,8 @@ const long: Scene = async (harness) => {
     const extra = parent ? { conversationId: conversation, parentMessageId: parent } : {};
     const { started } = await chat.run(chat.turn(agent, `Question ${turn}`, extra));
     conversation = started.conversation;
+    /** The stream ends before the reply is stored; the next turn must follow this reply. */
+    await saved(harness, conversation, (turn + 1) * 2);
     parent = (await chat.last(conversation)).reply;
   }
   const db = harness.store.db;
