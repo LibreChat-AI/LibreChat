@@ -12,6 +12,8 @@ export const MODELS = {
   other: 'golden-other',
   title: 'golden-title',
   native: 'golden-native',
+  /** What an agent on the native protocol is changed to. */
+  successor: 'golden-native-successor',
 } as const;
 
 /** The whole server configuration. Written as JSON, which is also YAML. */
@@ -91,7 +93,7 @@ export function createConfig(
           provider: 'anthropic',
           apiKey: 'golden-provider-key',
           baseURL: new URL(urls.provider).origin,
-          models: { default: [MODELS.native], fetch: false },
+          models: { default: [MODELS.native, MODELS.successor], fetch: false },
           titleConvo: false,
           modelDisplayLabel: NATIVE,
         },

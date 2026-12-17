@@ -24,6 +24,40 @@
             "choices": [
               {
                 "delta": {
+                  "reasoning": "A tool "
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<time>",
+            "id": "<completion:1>",
+            "model": "<agent native>",
+            "object": "chat.completion.chunk"
+          }
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
+                  "reasoning": "helps."
+                },
+                "finish_reason": null,
+                "index": 0
+              }
+            ],
+            "created": "<time>",
+            "id": "<completion:1>",
+            "model": "<agent native>",
+            "object": "chat.completion.chunk"
+          }
+        },
+        {
+          "data": {
+            "choices": [
+              {
+                "delta": {
                   "content": "LookingDone"
                 },
                 "finish_reason": null,
@@ -120,6 +154,11 @@
         },
         {
           "content": [
+            {
+              "signature": "golden-signature",
+              "thinking": "A tool helps.",
+              "type": "thinking"
+            },
             {
               "text": "Looking",
               "type": "text"

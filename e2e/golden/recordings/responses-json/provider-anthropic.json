@@ -49,13 +49,25 @@
           {
             "content": [
               {
+                "text": "A tool helps.",
+                "type": "reasoning_text"
+              }
+            ],
+            "id": "<item:1>",
+            "status": "completed",
+            "summary": [],
+            "type": "reasoning"
+          },
+          {
+            "content": [
+              {
                 "annotations": [],
                 "logprobs": [],
                 "text": "Looking",
                 "type": "output_text"
               }
             ],
-            "id": "<item:1>",
+            "id": "<item:2>",
             "role": "assistant",
             "status": "completed",
             "type": "message"
@@ -63,14 +75,14 @@
           {
             "arguments": "{\"value\":\"one\"}",
             "call_id": "call_golden_501_1",
-            "id": "<item:2>",
+            "id": "<item:3>",
             "name": "echo_mcp_plain",
             "status": "completed",
             "type": "function_call"
           },
           {
             "call_id": "call_golden_501_1",
-            "id": "<item:3>",
+            "id": "<item:4>",
             "output": "plain echo one",
             "status": "completed",
             "type": "function_call_output"
@@ -84,7 +96,7 @@
                 "type": "output_text"
               }
             ],
-            "id": "<item:4>",
+            "id": "<item:5>",
             "role": "assistant",
             "status": "completed",
             "type": "message"
@@ -183,6 +195,11 @@
         },
         {
           "content": [
+            {
+              "signature": "golden-signature",
+              "thinking": "A tool helps.",
+              "type": "thinking"
+            },
             {
               "text": "Looking",
               "type": "text"
