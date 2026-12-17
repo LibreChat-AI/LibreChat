@@ -1,3 +1,4 @@
+import { ResourceType } from 'librechat-data-provider';
 import type { RemoteAgentHelpers, RemoteAgentPorts, RemoteAgentWiring } from './express';
 import type { RemoteAgentServices } from './ports';
 import { PreflightError, endMCPLoad, noteMCPLoadFailure } from '~/agents/authority/readiness';
@@ -69,6 +70,7 @@ function createPorts(helpers?: RemoteAgentHelpers) {
     async (_filter: { id: string }): Promise<unknown> => null,
   );
   const getRoleByName = jest.fn(async () => null);
+  const filterFilesByAgentAccess = jest.fn(async () => []);
   const wiring = {
     ...Object.fromEntries(names.map((name) => [name, note(name)])),
     keyRuns: { open: note('open') },
@@ -79,12 +81,14 @@ function createPorts(helpers?: RemoteAgentHelpers) {
       getRoleByName,
       getAgentApiKeyById: jest.fn(async () => null),
     },
+    filterFilesByAgentAccess,
   } as unknown as RemoteAgentWiring;
   return {
     seen,
     getAgent,
     getAgentWithVersionCount,
     getRoleByName,
+    filterFilesByAgentAccess,
     names: [...names, 'open', 'admit'],
     ports: createRemoteAgentPorts(wiring, helpers),
   };
@@ -125,6 +129,16 @@ describe('createRemoteAgentPorts', () => {
     }
     for (const name of ['admit', 'prepareGrant', 'loadToolDefinitions', 'loadTools', 'toolEnd'])
       expect(seen.get(name)).toEqual({ req: http.req, res: http.res });
+  });
+
+  it('reads an agent’s files under the remote agent permission', async () => {
+    const { ports, filterFilesByAgentAccess } = createPorts();
+    const params = { files: [], userId: 'user-1', agentId: 'agent-1' };
+    await ports.deps.initializerDb.filterFilesByAgentAccess?.(params);
+    expect(filterFilesByAgentAccess).toHaveBeenCalledWith({
+      ...params,
+      resourceType: ResourceType.REMOTE_AGENT,
+    });
   });
 
   it('gives the helpers of this package the same request', async () => {
@@ -229,7 +243,10 @@ describe('createRemoteAgentPorts', () => {
     const agent = { id: 'agent-1', marketplace: { disabled: false } };
     const copy = { id: 'agent-1', marketplace: { disabled: true } };
 
-    expect(Object.keys(ports.deps).sort()).toEqual(['getAgent', 'getVersionedAgent']);
+    const { db, initializerDb, ...rest } = ports.deps;
+    const offered: unknown[] = [db, initializerDb, rest].flatMap((group) => Object.values(group));
+    expect(offered).not.toContain(getAgent);
+    expect(offered).not.toContain(getAgentWithVersionCount);
     for (const [lookup, load] of [
       [getAgent, ports.deps.getAgent],
       [getAgentWithVersionCount, ports.deps.getVersionedAgent],

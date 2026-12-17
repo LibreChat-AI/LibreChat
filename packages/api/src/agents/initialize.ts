@@ -997,6 +997,11 @@ export type InitializedAgent = Agent & {
 };
 
 export const DEFAULT_MAX_CONTEXT_TOKENS = 32000;
+/** `endpoint` is the agent's provider, which can be the name of a custom endpoint. */
+export type AgentEndpointOption = Partial<Omit<TEndpointOption, 'endpoint'>> & {
+  endpoint?: string | null;
+};
+
 /**
  * Parameters for initializing an agent
  * Matches the CJS signature from api/server/services/Endpoints/agents/agent.js
@@ -1081,7 +1086,7 @@ export interface InitializeAgentParams {
     repositoryInstructionSource?: RepositoryInstructionSource;
   } | null>;
   /** Endpoint option (contains model_parameters and endpoint info) */
-  endpointOption?: Partial<TEndpointOption>;
+  endpointOption?: AgentEndpointOption;
   /** The model spec this agent runs under: the conversation's for the primary agent, the added
    *  pane's for its agent, a handoff target's own. Its `vision` outranks the endpoint config. */
   modelSpec?: TModelSpec | null;

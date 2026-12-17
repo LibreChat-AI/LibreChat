@@ -217,6 +217,15 @@ jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('@librechat/api', () => ({
   createRemoteAgentPorts: (wiring) =>
     jest.requireActual('@librechat/api').createRemoteAgentPorts(wiring, require('@librechat/api')),
+  admitRemoteAgentRun: (...args) =>
+    jest.requireActual('@librechat/api').admitRemoteAgentRun(...args, require('@librechat/api')),
+  setUpRemoteAgentRun: (...args) =>
+    jest.requireActual('@librechat/api').setUpRemoteAgentRun(...args, {
+      ...require('@librechat/api'),
+      canAuthorSkillFiles: mockCanAuthorSkillFiles,
+      isFatalAgentInitializationError: require('~/server/services/ToolService')
+        .isFatalAgentInitializationError,
+    }),
   createPrivateTextCipher: (...args) =>
     jest.requireActual('@librechat/api').createPrivateTextCipher(...args),
   discoverRemoteRunAgents: (params, deps) => {

@@ -1,4 +1,10 @@
 import type { Agent, ResourceType, TAttachment } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
+import type {
+  InitializeAgentDbMethods,
+  InitializeAgentParams,
+  InitializedAgent,
+} from '../initialize';
 import type {
   OpenAIRunContextDeps,
   OpenAIRunContextParams,
@@ -12,16 +18,23 @@ import type { GeneratedFileQueueDeps, createGeneratedFileQueue } from '~/files/p
 import type { RemoteDiscoveryDeps, RemoteDiscoveryParams, RemoteRunAgents } from './discovery';
 import type { ChatCompletionResponse, OpenAIResponseContext } from '../openai/types';
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
-import type { InitializeAgentParams, InitializedAgent } from '../initialize';
+import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
+import type { ResolveChatProjectContextDeps } from '~/projects/context';
+import type { AgentTokenContextLike, TokenConfigStore } from '../usage';
+import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { BalanceReservation } from '~/middleware/checkBalance';
 import type { createChatCompletionOutput } from '../openai/output';
+import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { ResponseStageInput } from '../responses/foreground';
 import type { DiscoverConnectedAgentsDeps } from '../discovery';
 import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
+import type { CheckAccessParams } from '~/middleware/access';
+import type { ProjectGrantDeps } from '~/projects/access';
 import type { buildInlineMemoryContext } from '../memory';
 import type { AgentExecutionContext } from '../runtime';
+import type { SkillAccessDeps } from '~/skills/access';
 import type { AgentExecutionConnection } from './host';
 import type { OpenAIWriter } from '../openai/handlers';
 import type { ParsedServerConfig } from '~/mcp/types';
@@ -98,15 +111,54 @@ export type RemoteTurnFacts = Partial<
   Pick<AgentExecutionContext, 'turnStartedAt' | 'resolvedConversation' | 'chatProjectContext'>
 >;
 
+type SkillMethods = Required<
+  Pick<InitializeAgentDbMethods, 'listSkillsByAccess' | 'listAlwaysApplySkills' | 'getSkillByName'>
+>;
+type SkillId = NonNullable<InitializeAgentParams['accessibleSkillIds']>[number];
+
+/** What a run keeps of each of its agents for the model's tool calls and for pricing usage. */
+export type RemoteToolContext = AgentTokenContextLike & { agent: Agent };
+
+/** What admitting and preparing a run reads of the database, beside the initializer's own reads. */
+export interface RemoteRunDb
+  extends Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'>,
+    Pick<OpenAIRunContextParams, 'getFormattedMemories'>,
+    Pick<LoadSkillStatesParams, 'getUserById'>,
+    Pick<CheckAccessParams, 'getRoleByName'>,
+    ProjectGrantDeps {
+  readAdmittedConvoCodeEnvironmentDecision(
+    userId: string,
+    conversationId: string,
+  ): ReturnType<Parameters<typeof resolveAdmittedCodeEnvironmentDecision>[0]['readDecision']>;
+}
+
 /**
  * The same for every run, created once when the server loads.
  *
- * Both lookups treat an agent copied from the Marketplace and taken down since as not found.
- * The plain database lookup is left out on purpose, so that no step of a run can use it.
+ * Both agent lookups treat an agent copied from the Marketplace and taken down since as not
+ * found. The plain database lookup is left out on purpose, so that no step of a run can use it.
  */
-export type RemoteAgentDeps = Required<
-  Pick<DiscoverConnectedAgentsDeps, 'getAgent' | 'getVersionedAgent'>
->;
+export interface RemoteAgentDeps
+  extends Required<
+      Pick<DiscoverConnectedAgentsDeps, 'getAgent' | 'getVersionedAgent' | 'getAppConfig'>
+    >,
+    Pick<SkillAccessDeps<SkillId>, 'findAccessibleResources' | 'withDeploymentSkillIds'>,
+    GetRemoteAgentPermissionsDeps {
+  db: RemoteRunDb;
+  /** The agent initializer's own reads, skills aside. */
+  initializerDb: Omit<InitializeAgentDbMethods, keyof SkillMethods>;
+  getSkillMethods(): SkillMethods;
+  buildAgentToolContext(params: { agent: Agent; config: InitializedAgent }): RemoteToolContext;
+  /** Whether the deployment, the caller's role and the caller's own setting allow memories. */
+  resolveMemoryAvailability(params: {
+    enabledCapabilities: ReadonlySet<string>;
+    memoryConfig: AppConfig['memory'];
+    user: AgentExecutionContext['user'];
+    getRoleByName: CheckAccessParams['getRoleByName'];
+  }): boolean | Promise<boolean>;
+  getLinkedInstructionsResolver(): NonNullable<InitializeAgentParams['resolveLinkedInstructions']>;
+  getTokenConfigStore(): TokenConfigStore | undefined;
+}
 
 /**
  * What one run may use on behalf of its authenticated caller. Ingress binds it to the request,
