@@ -34,9 +34,9 @@ import {
   resolveCheckpointerConfig,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
+import { AgentFileSharingError, AgentRunBalanceError, MCP_NOT_READY_MESSAGE } from '../errors';
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
 import { combineResponseSegments, seedResponseAggregator } from './segments';
-import { AgentRunBalanceError, MCP_NOT_READY_MESSAGE } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
 import { PreflightError, refusedMCP } from '../authority/readiness';
@@ -164,6 +164,8 @@ export interface ResponseExecutionRuntime {
 function backgroundFailure(error: unknown): ResponseError {
   if (error instanceof AgentRunBalanceError)
     return { type: error.type, code: error.code, message: error.message };
+  if (error instanceof AgentFileSharingError)
+    return { type: 'invalid_request', code: error.code, message: error.message };
   // A strict run refused because an MCP server it needs did not load, as a foreground one is.
   if (error instanceof PreflightError)
     return {
