@@ -1,7 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { Agent, fetch } from 'undici';
 import { pipeline } from 'node:stream/promises';
-import { logger } from '@librechat/data-schemas';
 import { Readable, Transform } from 'node:stream';
 import { DEFAULT_CLIENT_LIMITS, fileConfig, mbToBytes } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -54,7 +53,7 @@ type Dependencies = {
   clear: (req: PickerRequest, res: Response, user?: string, tenant?: string) => void;
   getConfig: () => Promise<Pick<AppConfig, 'fileConfig' | 'config'> | undefined>;
   log: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
-  warn?: (details: PickerRejection) => void;
+  warn: (details: PickerRejection) => void;
   proxy: (target: string | URL) => Dispatcher | undefined;
   request?: typeof fetch;
 };
@@ -152,9 +151,6 @@ export function createSharePointHandlers(deps: Dependencies): {
   download: Handler;
 } {
   const request = deps.request ?? fetch;
-  const warn =
-    deps.warn ??
-    ((details: PickerRejection) => logger.warn('[sharePoint] Rejected picker token', details));
   let direct: Agent | undefined;
   const dispatcher = (url: string | URL) =>
     deps.proxy(url) ?? (direct ??= new Agent({ connect: createSSRFSafeUndiciConnect() }));
@@ -212,7 +208,7 @@ export function createSharePointHandlers(deps: Dependencies): {
           const token = await deps.exchange(user, assertion, scope);
           const rejection = checkPickerToken(token.access_token, policy);
           if (rejection) {
-            warn(rejection);
+            deps.warn(rejection);
             return reject(403, 'Entra did not issue the configured SharePoint picker permissions');
           }
           return send(() =>

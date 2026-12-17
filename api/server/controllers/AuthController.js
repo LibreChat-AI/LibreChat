@@ -544,6 +544,7 @@ const { picker: graphTokenController, download: sharePointDownloadController } =
     getConfig: getAppConfig,
     proxy: getProxyDispatcherForUrl,
     log: (metadata) => logger.error('[sharePoint] Integration request failed', metadata),
+    warn: (details) => logger.warn('[sharePoint] Rejected picker token', details),
   });
 
 module.exports = {
