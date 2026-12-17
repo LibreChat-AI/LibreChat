@@ -394,6 +394,52 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         }
       }));
 
+    it.each([false, true])(
+      'never lets the newest receipt expire when the other server stops (counted before: %s)',
+      (before) =>
+        scoped(async () => {
+          for (let index = 1, ran = true; ran; index++) {
+            for (let last = 1, stopped = true; stopped; last++) {
+              await prepare();
+              if (before) await count(one);
+              const result = await overtaken(
+                mongoose,
+                index,
+                last,
+                () => count(two),
+                () => (before ? project(one) : count(one)),
+                { reads: true },
+              );
+              ran = result.ran;
+              stopped = result.stopped;
+              if (!ran) break;
+              // The worker only sees open votes, so the others have to be right already.
+              const state = await receipts();
+              expect(state.two).toBe('kept');
+              expect(state.one).not.toBe('kept');
+            }
+          }
+        }),
+    );
+
+    it('replaces only votes with the same reaction, whichever name it has', () =>
+      scoped(async () => {
+        const named = (record: ChannelFeedbackEventRecord, reaction: string) => ({
+          ...record,
+          event: { ...record.event, reaction },
+        });
+        const votes = [
+          named(one, '+1'),
+          named(event('other', 1), 'thumbsdown'),
+          named(two, 'thumbsup'),
+        ];
+        for (const vote of votes) await storage().admitChannelFeedbackEvent(vote);
+        await storage().ensureChannelFeedback(ledger());
+        await storage().saveChannelFeedback(ledger(1, votes[1], votes[2]), 0);
+        for (const vote of votes) await storage().markChannelFeedbackEvent(vote);
+        expect(await receipts()).toEqual({ one: 'expires', other: 'kept', two: 'kept' });
+      }));
+
     it('is not brought back by a late save, mark or export', () =>
       scoped(async () => {
         await count(one);
