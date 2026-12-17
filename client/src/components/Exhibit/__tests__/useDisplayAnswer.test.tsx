@@ -117,6 +117,20 @@ it.each<[string, () => ArtifactVersionEvent]>([
   });
 });
 
+it('opens and moves nothing for a run that only inspects a version', async () => {
+  const inspection = { ...event, inspect: true };
+  await answer(inspection);
+  expect(store.get(exhibitAtom)).toBeNull();
+  expect(store.get(savedAtom)).toEqual({});
+  expect(decline).toHaveBeenCalledTimes(1);
+
+  store.set(exhibitAtom, artifact);
+  await answer(inspection);
+  await answer({ ...inspection, version: 2 });
+  expect(store.get(exhibitAtom)).toEqual(artifact);
+  expect(decline).toHaveBeenCalledTimes(2);
+});
+
 it('does not mind when the answer cannot be sent', async () => {
   decline.mockRejectedValue(new Error('offline'));
   await answer({ ...event, version: 2 });

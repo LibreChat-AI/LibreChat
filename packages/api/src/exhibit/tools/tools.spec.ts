@@ -618,6 +618,7 @@ describe('an agent that has the marker', () => {
     'update_artifact',
     'read_artifact',
     'list_artifacts',
+    'inspect_artifact',
     'artifact_guide',
   ];
   let isCapable: boolean;
@@ -864,6 +865,75 @@ describe('an agent that has the marker', () => {
         note: expect.any(String),
       });
       expect(emitChunk).not.toHaveBeenCalled();
+    });
+
+    describe('when it is asked later', () => {
+      const inspect = (artifact_id: string, version?: number) => ({
+        id: 'call_9',
+        name: 'inspect_artifact',
+        args: { artifact_id, ...(version !== undefined && { version }) },
+      });
+
+      it('gives the whole report that has come in since, and asks nobody', async () => {
+        const user = member();
+        channel = undefined;
+        const { artifact_id } = await answerOf(user, call);
+        const parsed = parseReport(findings);
+        if (!parsed.ok) {
+          throw new Error(parsed.error.code);
+        }
+        await service.report(as(user.id).caller, artifact_id, 1, parsed.value);
+        const emitChunk = watch(user, () => {});
+        const answer = await answerOf(user, inspect(artifact_id));
+        expect(answer).toMatchObject({
+          artifact_id,
+          version: 1,
+          live_version: 1,
+          /** The next change repeats it. Without it here, a model guessed. */
+          shared_with: 'owner',
+          render: { status: 'errors', trust: 'untrusted', reported_at: expect.any(String) },
+        });
+        expect(answer.render.errors).toHaveLength(7);
+        expect(emitChunk).not.toHaveBeenCalled();
+      });
+
+      it('asks the client without a report, which then changes nothing for the person', async () => {
+        const user = member();
+        channel = undefined;
+        const { artifact_id } = await answerOf(user, call);
+        const emitChunk = watch(user, (event) =>
+          send(user, event, { declined: true, renderId: event.ask }),
+        );
+        const { render } = await answerOf(user, inspect(artifact_id, 1));
+        expect(render).toMatchObject({ status: 'pending', reason: 'not_open' });
+        expect(emitChunk.mock.calls[0][1].data).toMatchObject({ inspect: true, version: 1 });
+      });
+
+      it('never gives the report of another person', async () => {
+        const [user, reader] = [member(), member()];
+        watch(user, (event) => send(user, event, findings));
+        const { artifact_id } = await answerOf(user, call);
+        channel = undefined;
+        expect(await answerOf(reader, inspect(artifact_id))).toEqual({
+          error: expect.objectContaining({ code: 'not_found' }),
+        });
+        const row = await db.getArtifact(artifact_id);
+        const id = row?._id.toString() ?? '';
+        await grant(PrincipalType.USER, reader.id, id, AccessRoleIds.ARTIFACT_VIEWER);
+        expect((await answerOf(reader, inspect(artifact_id))).render).toMatchObject({
+          status: 'pending',
+          reason: 'no_viewer',
+        });
+      });
+
+      it('says that a version does not exist', async () => {
+        const user = member();
+        channel = undefined;
+        const { artifact_id } = await answerOf(user, call);
+        expect(await answerOf(user, inspect(artifact_id, 4))).toEqual({
+          error: expect.objectContaining({ code: 'version_not_found', live_version: 1 }),
+        });
+      });
     });
 
     it('reports a version that a resumed run has saved before', async () => {

@@ -17,7 +17,14 @@ interface Problem {
  * Says in one line what is wrong with the artifact, and on request each thing that is. The page
  * wrote these texts about itself, so they are shown as they are, never as markup or a link.
  */
-export default function Problems({ findings }: { findings: TArtifactFindings }) {
+export default function Problems({
+  findings,
+  onFix,
+}: {
+  findings: TArtifactFindings;
+  /** Left out where the person cannot have the artifact changed. */
+  onFix?: () => void;
+}) {
   const localize = useLocalize();
   const listId = useId();
   const [isOpen, setOpen] = useState(false);
@@ -60,6 +67,11 @@ export default function Problems({ findings }: { findings: TArtifactFindings }) 
         <p role="status" className="min-w-0 grow py-1">
           {summary}
         </p>
+        {onFix && (
+          <Button size="sm" type="button" variant="ghost" onClick={onFix}>
+            {localize('com_ui_exhibit_fix')}
+          </Button>
+        )}
         {problems.length > 0 && (
           <Button
             size="sm"

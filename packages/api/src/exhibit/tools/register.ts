@@ -19,10 +19,12 @@ import {
   updateArtifactSchema,
   artifactGuideSchema,
   listArtifactsSchema,
+  inspectArtifactSchema,
   readArtifactSchema,
   CREATE_ARTIFACT_DESCRIPTION,
   UPDATE_ARTIFACT_DESCRIPTION,
   ARTIFACT_GUIDE_DESCRIPTION,
+  INSPECT_ARTIFACT_DESCRIPTION,
   LIST_ARTIFACTS_DESCRIPTION,
   READ_ARTIFACT_DESCRIPTION,
 } from './schema';
@@ -32,12 +34,14 @@ import {
   ARTIFACT_GUIDE,
   LIST_ARTIFACTS,
   READ_ARTIFACT,
+  INSPECT_ARTIFACT,
 } from './names';
 import { checkAccessWithRequestCache } from '~/middleware/access';
 import { createArtifact, updateArtifact } from './write';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { listArtifacts, readArtifact } from './read';
 import { toToolParameters } from '~/tools/schema';
+import { inspectArtifact } from './inspect';
 import { artifactGuide } from './guide';
 
 /** Stands for all artifact tools in an agent's `tools`. */
@@ -109,6 +113,12 @@ const SPECS: ReadonlyMap<string, ArtifactToolSpec> = new Map(
       description: LIST_ARTIFACTS_DESCRIPTION,
       schema: listArtifactsSchema,
       run: listArtifacts,
+    }),
+    define({
+      name: INSPECT_ARTIFACT,
+      description: INSPECT_ARTIFACT_DESCRIPTION,
+      schema: inspectArtifactSchema,
+      run: inspectArtifact,
     }),
     define({
       name: ARTIFACT_GUIDE,

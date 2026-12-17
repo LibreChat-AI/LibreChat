@@ -26,6 +26,7 @@ export type ToolFriendlyNameKey =
   | 'com_ui_tool_name_update_artifact'
   | 'com_ui_tool_name_read_artifact'
   | 'com_ui_tool_name_list_artifacts'
+  | 'com_ui_tool_name_inspect_artifact'
   | 'com_ui_tool_name_artifact_guide'
   | 'com_ui_tool_name_read_file';
 
@@ -57,6 +58,7 @@ export function getToolFriendlyNameKeys(): Readonly<Record<string, ToolFriendlyN
     update_artifact: 'com_ui_tool_name_update_artifact',
     read_artifact: 'com_ui_tool_name_read_artifact',
     list_artifacts: 'com_ui_tool_name_list_artifacts',
+    inspect_artifact: 'com_ui_tool_name_inspect_artifact',
     artifact_guide: 'com_ui_tool_name_artifact_guide',
   };
   return toolFriendlyNameKeys;
