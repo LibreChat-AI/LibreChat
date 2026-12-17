@@ -36,6 +36,7 @@ import { captureTrigger } from '~/agents/authority/trigger';
 import { createRunPolicy } from '~/agents/authority/run';
 import { sanitizeJobMetadata } from '~/stream/metadata';
 import { getMCPRequestContext } from '~/mcp/request';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createSafeUser } from '~/utils/env';
 
 const queryTool: Tool = {
@@ -194,7 +195,7 @@ function setup(
   const delivered = (agentId: string, keyId: string) =>
     createTriggerExecutionContext({
       user,
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: agentId,
         clientRequestId: 'trigger_delivery',
@@ -265,7 +266,7 @@ function setup(
     };
     const turn = {
       user,
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: addressed,
         conversationId: 'conversation',

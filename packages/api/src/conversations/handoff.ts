@@ -68,7 +68,6 @@ type Shape = {
     recoverySteerId?: string;
     endpointOption?: { endpoint?: string };
   };
-  _isAgentTrigger?: boolean;
 };
 
 export function checkHandoffRequest(

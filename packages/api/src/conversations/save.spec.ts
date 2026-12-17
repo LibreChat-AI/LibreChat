@@ -16,6 +16,7 @@ import {
   getCodeApprovalPreservedFields,
   resolvePersistedCodeApprovalMode,
 } from '~/agents/hitl/byom';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 type Store = Pick<
   ConversationMethods,
@@ -99,7 +100,7 @@ it('keeps the approved title and provenance on direct error inserts and admissio
   const conversationId = randomUUID();
   const req = {
     ...createRequest(userId),
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }, createRequest(userId)),
     body: {
       newConversationId: conversationId,
       agentTrigger: {
@@ -129,7 +130,7 @@ it('keeps the approved title and provenance on direct error inserts and admissio
   const row = await store.searchConversation(conversationId, '-messages +sessionStarted');
   expect(row).toMatchObject({ title: 'Renamed', titleSetByUser: true, sessionStarted: true });
   expect(row).not.toHaveProperty('messages');
-  const unsigned = getConversationWriteContext({ ...req, _isAgentTrigger: false });
+  const unsigned = getConversationWriteContext({ ...req, ...asTurn({ triggered: false }, req) });
   expect(unsigned).not.toHaveProperty('initialSession');
 });
 
@@ -208,7 +209,7 @@ describe('seedTurnConversation', () => {
     const conversationId = randomUUID();
     const req = {
       ...createRequest(userId),
-      _agentEventBindingParentConversationId: randomUUID(),
+      ...asTurn({ eventBinding: { parentConversationId: randomUUID() } }, createRequest(userId)),
     };
 
     await seedTurnConversation(store, seedFields(req, conversationId));

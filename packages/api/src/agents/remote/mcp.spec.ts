@@ -26,6 +26,7 @@ import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
 import { restoreExecutionContext } from '~/agents/authority/context';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getMCPRequestContext } from '~/mcp/request';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const deployment = (mcpStrict?: boolean) => ({
   endpoints: { agents: { remoteApi: mcpStrict == null ? {} : { mcpStrict } } },
@@ -42,7 +43,7 @@ function loaded(req: MCPLoadRequest): MCPLoadRequest {
 
 const event = (source: Record<string, unknown>): MCPLoadRequest => ({
   user: { id: 'owner' },
-  _isAgentTrigger: true,
+  ...asTurn({ triggered: true }),
   body: {
     agent_id: 'agent_a',
     clientRequestId: 'trigger_abc',

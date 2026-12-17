@@ -218,7 +218,6 @@ function toEvent(delivery?: Delivery): TMessageTrigger['event'] | undefined {
 
 /** The request a subscription's turn is served on, as far as `toMessageTrigger` reads it. */
 interface DetailRequest {
-  _isAgentTrigger?: boolean;
   body?: { agentTrigger?: unknown; agentEvent?: unknown } | null;
 }
 
@@ -261,18 +260,13 @@ export function toMessageTrigger(
   };
 }
 
-/** The request a turn is served on, where the chat route keeps what `toMessageTrigger` returned. */
-interface TurnRequest {
-  _messageTrigger?: TMessageTrigger;
-}
-
 /**
  * A first message of the turn a request serves, recording what started the turn. The message
  * is returned as it is when the turn has no such record, so a caller stamps every first
  * message it builds without asking whether a trigger started it.
  */
 export function stampMessageTrigger<T extends object | null | undefined>(
-  req: TurnRequest | undefined,
+  req: object | undefined,
   message: T,
 ): T {
   const trigger = readChatTurnState(req).trigger;

@@ -1,3 +1,4 @@
+import { asTurn } from '~/agents/chat/turn.helper';
 import { resolveRunPause } from './pause';
 
 const ask = { canPause: true, sharedStore: false, getCheckpointer: async () => ({}) };
@@ -5,7 +6,7 @@ const ask = { canPause: true, sharedStore: false, getCheckpointer: async () => (
 function trigger(source: Record<string, unknown>) {
   return {
     user: { id: 'owner-1' },
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: 'agent_1',
       clientRequestId: 'delivery-1',
@@ -33,7 +34,7 @@ describe('resolveRunPause', () => {
 
   it("asks a schedule's run as before", async () => {
     await expect(
-      resolveRunPause({ ...ask, req: { _isScheduledFire: true } as never }),
+      resolveRunPause({ ...ask, req: { ...asTurn({ scheduled: true }) } as never }),
     ).resolves.toEqual({ capable: false, prunes: true, missing: 'shared_store' });
   });
 

@@ -33,35 +33,15 @@ export interface ChatTurnState {
 /** See `ORIGIN` in `agents/chat/origin.ts` for why this is a registered symbol. */
 const STATE: unique symbol = Symbol.for('librechat.chat.state');
 
-/** The request fields that held these values before `ChatTurnState` did. */
 interface StateCarrier {
   readonly [STATE]?: ChatTurnState;
-  readonly _agentEventBindingRetention?: ChatTurnState['retention'];
-  readonly _agentEventTaskId?: string;
-  readonly _agentEventTriggerProjection?: SubagentTriggerProjection;
-  readonly _messageTrigger?: TMessageTrigger;
-  readonly _resumableStreamId?: string;
-  readonly _eventChatProject?: EventProjectFence;
-  readonly _codeEnvironmentDecision?: ConversationCodeEnvironmentDecision;
 }
 
 const EMPTY: ChatTurnState = Object.freeze({});
 
 /** What the request's run has worked out so far. Empty for a request that runs none. */
-export function readChatTurnState(req: object | null | undefined): ChatTurnState {
-  if (req == null) return EMPTY;
-  const from: StateCarrier = req;
-  return (
-    from[STATE] ?? {
-      retention: from._agentEventBindingRetention,
-      task: from._agentEventTaskId,
-      projection: from._agentEventTriggerProjection,
-      trigger: from._messageTrigger,
-      streamId: from._resumableStreamId,
-      project: from._eventChatProject,
-      codeEnvironment: from._codeEnvironmentDecision,
-    }
-  );
+export function readChatTurnState(req: StateCarrier | object | null | undefined): ChatTurnState {
+  return (req != null && STATE in req ? req[STATE] : undefined) ?? EMPTY;
 }
 
 /**

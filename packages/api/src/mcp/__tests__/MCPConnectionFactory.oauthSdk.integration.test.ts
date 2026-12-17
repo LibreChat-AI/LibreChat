@@ -41,6 +41,7 @@ import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { MCPTokenStorage, MCPOAuthHandler } from '~/mcp/oauth';
 import { createScheduleMCPPreflight } from '~/schedules/mcp';
 import { getMCPRequestContext } from '~/mcp/request';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
@@ -1704,7 +1705,7 @@ describe('MCPConnectionFactory OAuth against real SDK Streamable HTTP server', (
         ) {
           const req = {
             user: { id: USER_ID },
-            _isAgentTrigger: true,
+            ...asTurn({ triggered: true }),
             body: {
               agent_id: agentId,
               clientRequestId: 'trigger_abc',
