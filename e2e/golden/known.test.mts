@@ -28,19 +28,6 @@ const KNOWN: Difference[] = [
       ERRORS.every((name) => !contains(`responses-stream/${name}`, 'caller', 'response.failed')),
   },
   {
-    id: 'D10',
-    says: 'an API run offers tools in the background whose late result nobody gets',
-    holds: () =>
-      size(recording('entries/tool-that-outlives-the-run-chat'), 'provider') === 3 &&
-      ROUTES.every((route) => {
-        const name = `entries/tool-that-outlives-the-run-${route}`;
-        return (
-          contains(name, 'provider', 'check_background_task') &&
-          size(recording(name), 'provider') === 2
-        );
-      }),
-  },
-  {
     id: 'D12',
     says: 'an agent whose subagents share files is refused on the API routes',
     holds: () =>
