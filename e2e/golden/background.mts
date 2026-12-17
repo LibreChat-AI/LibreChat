@@ -87,6 +87,27 @@ export function backgroundCases(harness: Harness, options: Options = {}): void {
     return { accepted, paused, decided, read: await remote.poll(id) };
   });
 
+  record('responses-background/cancel-after-approval', async (run) => {
+    const agent = await run.agent('main', { tools: ['guarded_mcp_plain'] });
+    run.script('main', { tools: [{ name: 'guarded_mcp_plain', args: { value: 'one' } }] });
+    const id = text((await start(agent, 'Use the tool')).body, 'id');
+    const paused = await remote.poll(id, (body) => at(body, 'required_action') != null);
+    harness.mcp.holdTool = new Gate();
+    const decided = await harness.client.send(`/api/agents/responses/${id}/review`, {
+      token: harness.owner.token,
+      body: {
+        actionId: text(paused.body, 'required_action', 'action_id'),
+        decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
+      },
+    });
+    await harness.timeline.reached('mcp', 'plain guarded');
+    const cancelled = await harness.client.send(`/api/agents/v1/responses/${id}/cancel`, {
+      token: harness.owner.key,
+      body: {},
+    });
+    return { decided, cancelled, read: await remote.poll(id) };
+  });
+
   record('responses-background/cancel', async (run) => {
     const agent = await run.agent('main');
     run.script('main', { text: ['Half an answer'], hold: new Gate() });

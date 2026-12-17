@@ -267,6 +267,29 @@ for (const route of ROUTES) {
     return { answer: { status: stream.status } };
   });
 
+  golden(harness, `${route}-stream/caller-leaves-during-a-tool`, async (run) => {
+    const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });
+    run.script('main', { tools: [{ name: 'echo_mcp_plain', args: { value: 'one' } }] });
+    harness.mcp.holdTool = new Gate();
+    const stream = await remote.open(route, ask(route, agent, 'Use the tool'));
+    await harness.timeline.reached('mcp', 'plain echo');
+    stream.leave();
+    await stream.ended;
+    return { answer: { status: stream.status } };
+  });
+
+  golden(harness, `${route}-stream/error-after-a-tool`, async (run) => {
+    const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });
+    run.script(
+      'main',
+      { tools: [{ name: 'echo_mcp_plain', args: { value: 'one' } }] },
+      { refuse: { status: 400, message: 'The provider said no' } },
+    );
+    const stream = await remote.open(route, ask(route, agent, 'Use the tool'));
+    await stream.ended;
+    return { answer: received(stream) };
+  });
+
   golden(harness, `${route}-stream/text-while-it-is-written`, async (run) => {
     const agent = await run.agent('main');
     const hold = new Gate();
