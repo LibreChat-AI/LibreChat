@@ -74,7 +74,7 @@ export interface OpenArtifact {
   version: TArtifactVersion | null;
   audience: ArtifactAudience;
   /** Contents by path. Paths the version does not have are left out. */
-  read: (paths: readonly string[]) => Promise<Map<string, Buffer>>;
+  read: (paths: readonly string[], signal?: AbortSignal) => Promise<Map<string, Buffer>>;
 }
 
 export interface ArtifactServiceDeps {
@@ -220,14 +220,16 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
   async function load(
     { content, storage, tenantId }: LeanArtifactBlob,
     config: AppConfig,
+    signal?: AbortSignal,
   ): Promise<Buffer> {
+    signal?.throwIfAborted();
     if (content !== undefined) {
       return Buffer.from(content);
     }
     if (!storage) {
       throw new Error('[exhibit] Content has no location');
     }
-    return store.read({ storage, tenantId }, config);
+    return store.read({ storage, tenantId }, config, signal);
   }
 
   const reserver = ({ user, config }: ArtifactCaller) =>
@@ -546,13 +548,18 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     if (!snapshot) {
       return fail('not_found');
     }
-    const read = async (paths: readonly string[]): Promise<Map<string, Buffer>> => {
+    const read = async (
+      paths: readonly string[],
+      signal?: AbortSignal,
+    ): Promise<Map<string, Buffer>> => {
+      signal?.throwIfAborted();
       const wanted = new Set(paths);
       const files = snapshot.version?.files.filter((file) => wanted.has(file.path)) ?? [];
       const blobs = await db.getArtifactBlobs(
         id,
         files.map(({ blobId }) => blobId),
       );
+      signal?.throwIfAborted();
       const limit = createConcurrencyLimiter(settingsOf({ user, config }).uploadConcurrency);
       const contents = new Map(
         await Promise.all(
@@ -560,7 +567,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
             limit(
               async (): Promise<[string, Buffer]> => [
                 blob._id.toString(),
-                await load(blob, config),
+                await load(blob, config, signal),
               ],
             ),
           ),

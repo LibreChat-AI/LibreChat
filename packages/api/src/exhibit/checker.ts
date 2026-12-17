@@ -60,6 +60,8 @@ export interface CheckOptions {
    */
   startMs?: number;
   signal?: AbortSignal;
+  /** Read stored edit sources only after a checker slot has been reserved. */
+  loadSources?: (signal: AbortSignal) => Promise<Pick<DraftJob, 'sources' | 'binary'>>;
 }
 
 export interface DraftChecker {
@@ -89,6 +91,30 @@ const cancelled = (): DOMException => new DOMException('Artifact check cancelled
 function throwIfCancelled(signal?: AbortSignal): void {
   if (signal?.aborted) {
     throw cancelled();
+  }
+}
+
+async function loadBeforeDeadline(
+  load: NonNullable<CheckOptions['loadSources']>,
+  remainingMs: number,
+  signal?: AbortSignal,
+) {
+  const deadline = AbortSignal.timeout(Math.max(remainingMs, 0));
+  const budget = signal ? AbortSignal.any([deadline, signal]) : deadline;
+  let onAbort: () => void = () => undefined;
+  try {
+    budget.throwIfAborted();
+    const aborted = new Promise<never>((_resolve, reject) => {
+      onAbort = () => reject(budget.reason);
+      budget.addEventListener('abort', onAbort, { once: true });
+    });
+    return await Promise.race([load(budget), aborted]);
+  } catch (error) {
+    throwIfCancelled(signal);
+    if (deadline.aborted) return undefined;
+    throw error;
+  } finally {
+    budget.removeEventListener('abort', onAbort);
   }
 }
 
@@ -260,7 +286,7 @@ export function createDraftChecker(
     });
 
   return {
-    async run(job, { startMs = START_MS, signal } = {}) {
+    async run(job, { startMs = START_MS, signal, loadSources } = {}) {
       signal?.throwIfAborted();
       const askedAt = Date.now();
       const report = (reason: FailureReason, attempt: number, since: number, isFresh: boolean) =>
@@ -283,6 +309,16 @@ export function createDraftChecker(
         return { ok: false, error: { code: 'busy' } };
       }
       try {
+        throwIfCancelled(signal);
+        if (loadSources) {
+          const sources = await loadBeforeDeadline(
+            loadSources,
+            startMs - (Date.now() - askedAt),
+            signal,
+          );
+          if (!sources) return { ok: false, error: { code: 'busy' } };
+          job = { ...job, ...sources };
+        }
         for (let attempt = 1; attempt <= ATTEMPTS && !closed; attempt++) {
           throwIfCancelled(signal);
           const since = Date.now();

@@ -61,12 +61,37 @@ describe('createDraftChecker', () => {
     checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 1, logger });
     const controller = new AbortController();
     const first = run(file('wait'), { signal: controller.signal });
-    await expect(run(file('go'), { startMs: 200 })).resolves.toEqual(refused('busy'));
+    const loadSources = jest.fn().mockResolvedValue({ sources: new Map() });
+    await expect(run(file('go'), { startMs: 200, loadSources })).resolves.toEqual(refused('busy'));
+    expect(loadSources).not.toHaveBeenCalled();
     expect(failures()).toEqual([{ reason: 'no_place', attempt: 1 }]);
-    const next = run(file('go'));
+    const next = run(file('go'), { loadSources });
     controller.abort();
     await expect(first).rejects.toThrow('cancelled');
     await expect(next).resolves.toEqual(passed);
+    expect(loadSources).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases a slot immediately when source loading is cancelled', async () => {
+    checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 1 });
+    const controller = new AbortController();
+    let started: (signal: AbortSignal) => void = () => undefined;
+    const loading = new Promise<AbortSignal>((resolve) => {
+      started = resolve;
+    });
+    const first = run(file('go'), {
+      signal: controller.signal,
+      loadSources: (signal) => {
+        started(signal);
+        return new Promise(() => undefined);
+      },
+    });
+    const loadSignal = await loading;
+    controller.abort();
+
+    await expect(first).rejects.toThrow('cancelled');
+    expect(loadSignal.aborted).toBe(true);
+    await expect(run(file('go'))).resolves.toEqual(passed);
   });
 
   it('leaves the line when the run is cancelled', async () => {
