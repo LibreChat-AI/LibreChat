@@ -62,8 +62,26 @@ it('preserves local schema keywords only within caller function parameters at th
   expect(hosted.body.body.tools[0].parameters).not.toHaveProperty('$defs');
 });
 
+it('drops the keys that schema generators add and the model does not need', async () => {
+  const value = { $comment: 'internal', type: 'string' };
+  const parameters = {
+    $schema: 'http://json-schema.org/draft-07/schema#',
+    $id: 'https://example.invalid/lookup',
+    ...definition,
+    $defs: { value },
+  };
+  const response = await request(app)
+    .post(endpoint)
+    .set('authorization', 'Bearer fixture')
+    .send({ tools: [{ type: 'function', name: 'lookup', parameters }] })
+    .expect(200);
+  expect(response.body.body.tools[0].parameters).toEqual(definition);
+});
+
 it.each([
   { $where: 'unsafe' },
+  { properties: { field: { $id: 'https://example.invalid/nested' } } },
+  { properties: { $schema: { type: 'string' } } },
   { $ref: 'https://example.invalid/schema' },
   { $ref: '#/definitions/__proto__' },
   { $ref: '#/definitions/%63onstructor' },

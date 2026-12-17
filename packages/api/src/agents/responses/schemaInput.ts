@@ -23,6 +23,13 @@ function localPointer(ref: unknown): boolean {
   }
 }
 
+/** Keys generators add that say nothing about the arguments. A nested `$id` would move the base of
+ * the references below it, so only the one at the root is dropped. */
+function isAnnotation(key: string, depth: number): boolean {
+  return key === '$schema' || key === '$comment' || (key === '$id' && depth === 0);
+}
+
+/** Checks a schema in place and drops its annotation keys. */
 function safeSchema(
   value: unknown,
   budget: { remaining: number; maxDepth: number },
@@ -40,6 +47,10 @@ function safeSchema(
   for (const key in fields) {
     if (!Object.prototype.hasOwnProperty.call(fields, key)) continue;
     const child = fields[key];
+    if (position === 'schema' && isAnnotation(key, depth)) {
+      delete fields[key];
+      continue;
+    }
     if (
       unsafeNames.has(key) ||
       key.includes('.') ||
