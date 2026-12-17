@@ -4969,6 +4969,8 @@ describe('initializeAgent — execute_code capability expansion', () => {
     expect(readFile?.description).toContain('SKILL.md');
     const createFile = result.toolDefinitions?.find((d) => d.name === 'create_file');
     expect(createFile?.description).toContain('skills/');
+    expect(createFile?.description).toContain('Do NOT use it for general documents');
+    expect(createFile?.description).not.toContain('/mnt/data/');
     expect(result.skillAuthoringAvailable).toBe(true);
     expect(result.fileAuthoringToolNames).toEqual(new Set(['create_file', 'edit_file']));
   });

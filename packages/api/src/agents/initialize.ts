@@ -2751,6 +2751,7 @@ export async function initializeAgent(
       toolRegistry,
       toolDefinitions,
       includeSkillFileInstructions: skillAuthoringAvailable,
+      includeCodeEnvInstructions: effectiveCodeEnvAvailable,
       workspaceTools: attachedWorkspaceTools,
       workspaceOperations: attachedWorkspaceOperations,
     });
