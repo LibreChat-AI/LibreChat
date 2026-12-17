@@ -27,5 +27,8 @@ export const opened: Record<
   visitor: { label: 'An older version, only viewing', id: 'visitor', version: 3 },
   pruned: { label: 'A version no longer kept', id: 'garden', version: 1 },
   files: { label: 'Files of all sorts', id: 'assorted', version: 1 },
+  faulty: { label: 'Problems', id: 'shelved-faulty', version: 1 },
+  undrawn: { label: 'Problem in a diagram', id: 'shelved-broken', version: 1 },
+  empty: { label: 'Shows nothing', id: 'shelved-blank', version: 1 },
   contested: { label: 'Someone else changes it', id: 'contested', version: 3 },
 };

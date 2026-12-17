@@ -28,7 +28,9 @@ show a document or diagram; the button next to it loads it again. A page whose s
 
 `/panel/` shows LibreChat's panel (`client/src/components/Exhibit`) in each of its states, with the
 app's styles and texts. The last ones open an artifact with several versions, which `library.mts`
-keeps in memory; a version restored there is gone after a restart. `?state=<name>&theme=<light|dark>` opens one; the names are in
+keeps in memory; a version restored there is gone after a restart. `faulty`, `undrawn` and `empty` have
+something wrong with them. `?state=shelved-<case>` opens any case of `versions.mts` with the whole panel,
+and `/api/artifacts/shelved-<case>/versions/1/report` answers what was last reported about it. `?state=<name>&theme=<light|dark>` opens one; the names are in
 `panel/states.mts`. The page needs the built packages: `npm run build:data-provider` and
 `npm run build:client-package`.
 

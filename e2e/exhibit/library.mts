@@ -18,6 +18,8 @@ interface Shelf {
   permissions: number;
   /** Version 1 first. `null` is one that is no longer kept. */
   versions: ({ label?: string; files: Fixture['files'] } | null)[];
+  /** What is shown, if not the report. */
+  fixture?: Fixture;
   /** Someone else always publishes first. */
   contested?: true;
 }
@@ -27,6 +29,17 @@ export interface Library {
   router: Router;
   find: (id: string, number: number) => Fixture | undefined;
 }
+
+/** One of each thing that can go wrong in a page that loads. */
+const faulty = `<!doctype html><link rel="stylesheet" href="style.css">
+<h1>Stock list</h1>
+<p>Counted on <span id="date">…</span></p>
+<img src="photo.png" alt="The store">
+<script src="stock.js"></script>
+<script>
+fetch('https://api.example.com/stock').catch(() => {});
+fetch('stock.json').then((answer) => answer.json()).catch(() => {});
+</script>`;
 
 const { files: current, ...dashboard } = fixtures.dashboard;
 const edition = (name: string, label?: string) => ({
@@ -40,6 +53,8 @@ const edition = (name: string, label?: string) => ({
 /** Artifacts with several versions, kept in memory. A restored version is gone after a restart. */
 export function createLibrary(
   sign: (id: string, version: number) => { url: string; expiresAt: number },
+  /** Each also gets a place here, as `shelved-<name>`. */
+  versions: Record<string, Fixture>,
 ): Library {
   const editions = () => [
     null,
@@ -65,23 +80,45 @@ export function createLibrary(
       ],
     },
     contested: { permissions: VIEW | EDIT, versions: editions(), contested: true },
+    ...Object.fromEntries(
+      Object.entries({
+        ...versions,
+        faulty: {
+          title: 'Stock list',
+          kind: 'html',
+          entry: 'index.html',
+          files: {
+            'index.html': faulty,
+            'style.css': current['style.css'],
+            'stock.js':
+              "document.getElementById('date').textContent = new Date().toDateString();\nconst rows = { items: [] };\nrows.map((row) => row.name);\n",
+          },
+        } satisfies Fixture,
+      }).map(([id, fixture]): [string, Shelf] => [
+        `shelved-${id}`,
+        { permissions: VIEW | EDIT, versions: [{ files: fixture.files }], fixture },
+      ]),
+    ),
   };
 
-  const artifactOf = (id: string, { permissions, versions }: Shelf): TArtifact => ({
+  /** The last report on each version, as the server would keep it for this person. */
+  const reports = new Map<string, unknown>();
+
+  const artifactOf = (id: string, { permissions, versions, fixture }: Shelf): TArtifact => ({
     _id: id,
     permissions,
     revision: 1,
     author: 'ana',
     artifactId: id,
-    kind: 'html',
-    title: 'Garden shop report',
+    kind: fixture?.kind ?? 'html',
+    title: fixture?.title ?? 'Garden shop report',
     currentVersion: versions.length,
     createdAt: new Date(0).toISOString(),
     updatedAt: new Date(0).toISOString(),
   });
-  const summaryOf = ({ versions }: Shelf, number: number): TArtifactVersionSummary => ({
+  const summaryOf = ({ versions, fixture }: Shelf, number: number): TArtifactVersionSummary => ({
     number,
-    entry: dashboard.entry,
+    entry: fixture?.entry ?? dashboard.entry,
     totalSize: 4_096,
     fileCount: Object.keys(current).length,
     label: versions[number - 1]?.label,
@@ -147,6 +184,13 @@ export function createLibrary(
       version: versionOf(shelf, number),
     });
   });
+  router.post('/:id/versions/:number/report', ({ params, body }, res) => {
+    reports.set(`${params.id}:${params.number}`, body);
+    res.status(204).end();
+  });
+  router.get('/:id/versions/:number/report', ({ params }, res) => {
+    res.json(reports.get(`${params.id}:${params.number}`) ?? null);
+  });
   router.get('/:id/versions/:number/files/*path', ({ params }, res) => {
     const files = shelves[params.id].versions[Number(params.number) - 1]?.files ?? {};
     const path = [params.path].flat().join('/');
@@ -161,7 +205,7 @@ export function createLibrary(
     router,
     find: (id, number) => {
       const version = Object.hasOwn(shelves, id) ? shelves[id].versions[number - 1] : undefined;
-      return version ? { ...dashboard, files: version.files } : undefined;
+      return version ? { ...dashboard, ...shelves[id].fixture, files: version.files } : undefined;
     },
   };
 }

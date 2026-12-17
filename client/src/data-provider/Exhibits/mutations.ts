@@ -1,6 +1,6 @@
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { TArtifactDetail, TPublishArtifact } from 'librechat-data-provider';
+import type { TArtifactDetail, TArtifactReport, TPublishArtifact } from 'librechat-data-provider';
 
 export const usePublishArtifactMutation = (id: string) => {
   const client = useQueryClient();
@@ -16,3 +16,10 @@ export const usePublishArtifactMutation = (id: string) => {
     },
   );
 };
+
+/** For the agent of this person, which cannot look by itself. The panel does not depend on it. */
+export const useReportArtifactMutation = (id: string, version: number) =>
+  useMutation<void, unknown, TArtifactReport>(
+    (report) => dataService.reportArtifact(id, version, report),
+    { retry: false },
+  );

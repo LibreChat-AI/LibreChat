@@ -1,3 +1,6 @@
+import { readArtifactFindings } from 'librechat-data-provider';
+import type { TArtifactFindings } from 'librechat-data-provider';
+
 /** A frame that could not be loaded still fires `load`; one that could has said hello by then. */
 const GRACE_MS = 1_000;
 const SILENCE_MS = 8_000;
@@ -17,6 +20,8 @@ export interface FrameEvents {
   /** No answer in time. `isReachable` when the page around the artifact was there at least. */
   onSilent: (isReachable: boolean) => void;
   onLink: (url: string) => void;
+  /** What was found out about the artifact. Comes again if it has changed some seconds later. */
+  onFindings: (findings: TArtifactFindings) => void;
 }
 
 export interface FrameLink {
@@ -62,6 +67,13 @@ export function connectFrame(
     if (data?.method === 'exhibit/failed') {
       window.clearTimeout(timer);
       events.onFailed();
+      return;
+    }
+    if (data?.method === 'exhibit/report') {
+      const findings = readArtifactFindings(data.params);
+      if (findings) {
+        events.onFindings(findings);
+      }
       return;
     }
     if (data?.method === 'ui/open-link') {
