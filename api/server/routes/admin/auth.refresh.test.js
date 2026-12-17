@@ -584,7 +584,11 @@ describe('admin auth social route availability', () => {
     expect(storeAndStripChallenge).toHaveBeenCalledTimes(1);
     expect(passport.authenticate).toHaveBeenCalledWith(
       'googleAdmin',
-      expect.objectContaining({ session: false }),
+      expect.objectContaining({
+        session: false,
+        accessType: 'offline',
+        prompt: 'consent',
+      }),
     );
   });
 });
