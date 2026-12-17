@@ -1,3 +1,4 @@
+const { logger } = require('@librechat/data-schemas');
 const { ViolationTypes } = require('librechat-data-provider');
 const {
   isEnabled,
@@ -6,6 +7,8 @@ const {
   getBanIp,
   persistViolationBan,
   clearSessionHintCookie,
+  stopUserGenerations,
+  GenerationJobManager,
 } = require('@librechat/api');
 const { deleteAllUserSessions } = require('~/models');
 const getLogStores = require('./getLogStores');
@@ -73,6 +76,13 @@ const banViolation = async (req, res, errorMessage) => {
 
   req.ip = removePorts(req);
   await persistViolationBan(errorMessage, banLogs, duration, getBanIp(req));
+  if (errorMessage.ban === true) {
+    // The violation can originate in the run being stopped. Let its request
+    // unwind independently of the provider drain.
+    void stopUserGenerations(user_id, req.user?.tenantId ?? undefined, GenerationJobManager).catch(
+      () => logger.warn('[BAN] Could not stop all generations for the banned account'),
+    );
+  }
 };
 
 module.exports = banViolation;
