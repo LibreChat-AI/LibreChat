@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { createHmac } from 'node:crypto';
-import { isTriggered, readTurnKind } from '~/agents/chat/origin';
+import { isTriggered, readTurnKind } from '../agents/chat/origin';
 
 export const AGENT_TRIGGER_SCOPE = 'agent_trigger';
 

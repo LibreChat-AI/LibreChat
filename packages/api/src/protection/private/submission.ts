@@ -17,8 +17,8 @@ import type { PrivateTextCipher } from './crypto';
 import { ContentFilterError, isContentFilterError } from '../../middleware/contentFilter';
 import { authorizeAssistantPersistence } from '../assistant';
 import { createPiiTextTransformer } from '../transform';
+import { isTriggered } from '../../agents/chat/origin';
 import { createPrivateTextCipher } from './crypto';
-import { isTriggered } from '~/agents/chat/origin';
 import { inspectContent } from '../runtime';
 
 interface PrivateTextMessage {

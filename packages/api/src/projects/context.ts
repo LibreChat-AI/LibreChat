@@ -5,7 +5,7 @@ import type { TEndpointOption, TChatProjectsConfig } from 'librechat-data-provid
 import type { CanonicalProjectResource, GetProjectFiles } from './resources';
 import { PARTIAL_RESOLVED_CONVERSATION } from '../agents/conversationSymbols';
 import { resolveChatProjectResources } from './resources';
-import { readEventBinding } from '~/agents/chat/origin';
+import { readEventBinding } from '../agents/chat/origin';
 
 export interface ResolvedChatProjectContext {
   projectId: string;

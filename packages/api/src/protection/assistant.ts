@@ -35,7 +35,7 @@ import type { RequestHandler } from 'express';
 import type { FinalEvent, FinalMessageFields, ServerSentEvent } from '~/types/events';
 import type { GenerationJob, ResumeState } from '~/types/stream';
 import { createPatternContentInspector } from './detectors/pattern';
-import { isTriggered, readScheduled } from '~/agents/chat/origin';
+import { isTriggered, readScheduled } from '../agents/chat/origin';
 
 /** Frames passed to the SSE writer, including its attachment-level envelopes. */
 export type AssistantReplayFrame = (

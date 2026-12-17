@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isTriggered } from '~/agents/chat/origin';
+import { isTriggered } from '../chat/origin';
 
 export const SESSION_START_SOURCE = 'agent-session-start';
 export const SESSION_START_EVENT = 'agent.session.start';

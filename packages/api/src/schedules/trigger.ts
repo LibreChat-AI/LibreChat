@@ -1,7 +1,12 @@
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { ChatTurnSchedule } from '~/agents/chat/origin';
 import type { Without } from '~/agents/authority/execution';
-import { isTriggered, isManualFire, readScheduled, readChatTurnOrigin } from '~/agents/chat/origin';
+import {
+  isTriggered,
+  isManualFire,
+  readScheduled,
+  readChatTurnOrigin,
+} from '../agents/chat/origin';
 
 interface ScheduleTriggerRequest {
   _isAgentTrigger?: boolean;

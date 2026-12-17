@@ -6,7 +6,7 @@ import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
 import { isReservedSubagentThreadId } from './subagentThreadIds';
 import { getRetiredConversationRefusal } from './conversation';
 import { isAgentEventRetentionActive } from './eventRetention';
-import { isTriggered } from '~/agents/chat/origin';
+import { isTriggered } from './chat/origin';
 
 export const CHILD_THREAD_READ_ONLY_ERROR =
   'This subagent thread is view-only. Continue it from its parent agent or create a separate chat.';

@@ -14,8 +14,8 @@ import { canSettleScheduleInitialization, registerFixedOccurrenceJob } from './o
 import { isValidMessageId, MAX_RESPONSE_MESSAGE_ID_LENGTH } from '../utils/message';
 import { verifyFixedScheduleToken } from '../crypto/jwt';
 import { captureScheduleFireContext } from './trigger';
+import { isManualFire } from '../agents/chat/origin';
 import { isPrivateScheduleStream } from './private';
-import { isManualFire } from '~/agents/chat/origin';
 
 type FixedDispatch = Parameters<ScheduleMethods['getFixedScheduleJob']>[0] & {
   anchor: string;
