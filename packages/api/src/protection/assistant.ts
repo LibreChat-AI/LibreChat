@@ -35,6 +35,7 @@ import type { RequestHandler } from 'express';
 import type { FinalEvent, FinalMessageFields, ServerSentEvent } from '~/types/events';
 import type { GenerationJob, ResumeState } from '~/types/stream';
 import { createPatternContentInspector } from './detectors/pattern';
+import { isTriggered, readScheduled } from '~/agents/chat/origin';
 
 /** Frames passed to the SSE writer, including its attachment-level envelopes. */
 export type AssistantReplayFrame = (
@@ -239,8 +240,8 @@ export const admitAssistantRequest: RequestHandler = (req, res, next) => {
   if (
     req.method !== 'POST' ||
     /^\/resume\/?$/i.test(req.path) ||
-    request._isAgentTrigger ||
-    request._isScheduledFire ||
+    isTriggered(req) ||
+    readScheduled(req) ||
     typeof body?.text !== 'string' ||
     body.compact ||
     body.isRegenerate ||

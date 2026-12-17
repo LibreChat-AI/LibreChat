@@ -5,6 +5,7 @@ import type { TEndpointOption, TChatProjectsConfig } from 'librechat-data-provid
 import type { CanonicalProjectResource, GetProjectFiles } from './resources';
 import { PARTIAL_RESOLVED_CONVERSATION } from '../agents/conversationSymbols';
 import { resolveChatProjectResources } from './resources';
+import { readEventBinding } from '~/agents/chat/origin';
 
 export interface ResolvedChatProjectContext {
   projectId: string;
@@ -80,9 +81,8 @@ export function isSameChatProjectTenant(
 
 /** Bound child conversations resolve project context in the event binding's tenant. */
 export function getChatProjectTenantId(req: ChatProjectTenantSource): string | null | undefined {
-  return req._agentEventBindingParentConversationId != null
-    ? req._agentEventBindingTenantId
-    : req.user.tenantId || undefined;
+  const binding = readEventBinding(req);
+  return binding?.parentConversationId != null ? binding.tenantId : req.user.tenantId || undefined;
 }
 
 export interface AgentProjectContextRequest extends ChatProjectTenantSource {

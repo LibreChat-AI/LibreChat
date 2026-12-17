@@ -1,5 +1,6 @@
 import { EModelEndpoint, resolveModelSpecEndpoint } from 'librechat-data-provider';
 import type { TSpecsConfig } from 'librechat-data-provider';
+import { isTriggered, readEventBinding } from '~/agents/chat/origin';
 
 interface AgentTriggerModelSpecRequest {
   _isAgentTrigger?: boolean;
@@ -22,7 +23,7 @@ export function restoreAgentTriggerModelSpec(req: AgentTriggerModelSpecRequest):
   const { body } = req;
   const modelSpecs = req.config?.modelSpecs;
   if (
-    req._isAgentTrigger !== true ||
+    !isTriggered(req) ||
     body == null ||
     body.spec != null ||
     body.endpoint !== EModelEndpoint.agents ||
@@ -52,11 +53,11 @@ export function restoreAgentTriggerModelSpec(req: AgentTriggerModelSpecRequest):
       return;
     }
     storedSpec = conversation.spec;
+    const bindingId = readEventBinding(req)?.bindingId;
     // Only the guard can establish this binding context after checking its owner and parent.
     if (
       storedSpec == null &&
-      (!req._agentEventBindingId ||
-        conversation.agentEventBinding?.bindingId !== req._agentEventBindingId)
+      (!bindingId || conversation.agentEventBinding?.bindingId !== bindingId)
     ) {
       return;
     }

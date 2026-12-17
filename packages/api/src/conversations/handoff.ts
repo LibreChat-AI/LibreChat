@@ -15,6 +15,7 @@ import type { TerminalJobClaim } from '~/stream/GenerationJobManager';
 import type { createNativeFork } from './fork';
 import type { GenerationJob } from '~/types';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isTriggered } from '~/agents/chat/origin';
 import { isEnabled } from '~/utils/common';
 
 type HandoffTurn = Parameters<HandoffStore['bind']>[3];
@@ -79,7 +80,7 @@ export function checkHandoffRequest(
   const body = req.body;
   if (
     scheduled ||
-    req._isAgentTrigger ||
+    isTriggered(req) ||
     body.endpointOption?.endpoint !== 'agents' ||
     !body.conversationId ||
     body.conversationId === 'new' ||

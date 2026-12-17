@@ -18,6 +18,7 @@ import { ContentFilterError, isContentFilterError } from '../../middleware/conte
 import { authorizeAssistantPersistence } from '../assistant';
 import { createPiiTextTransformer } from '../transform';
 import { createPrivateTextCipher } from './crypto';
+import { isTriggered } from '~/agents/chat/origin';
 import { inspectContent } from '../runtime';
 
 interface PrivateTextMessage {
@@ -194,7 +195,7 @@ export function createPrivateTextIngress(options: {
     };
     if (
       req.path === '/resume' ||
-      request._isAgentTrigger === true ||
+      isTriggered(req) ||
       body.isEdited ||
       body.isContinued ||
       body.isRegenerate ||

@@ -15,6 +15,7 @@ import { isValidMessageId, MAX_RESPONSE_MESSAGE_ID_LENGTH } from '../utils/messa
 import { verifyFixedScheduleToken } from '../crypto/jwt';
 import { captureScheduleFireContext } from './trigger';
 import { isPrivateScheduleStream } from './private';
+import { isManualFire } from '~/agents/chat/origin';
 
 type FixedDispatch = Parameters<ScheduleMethods['getFixedScheduleJob']>[0] & {
   anchor: string;
@@ -228,7 +229,7 @@ export async function checkFixedDispatchLive(
   if (!ref) return;
   if (
     !(await isLive(ref.scheduleId, ref.configRevision, {
-      automatic: req._isManualScheduledFire !== true,
+      automatic: !isManualFire(req),
       scheduledFor: ref.scheduledFor,
       fixed: { ...ref, dispatch: true },
       policy: true,
@@ -494,7 +495,7 @@ export function createScheduleDispatch(
     checkLegacy(id, revision, scheduledFor) {
       if (!id || ref) return;
       return live(id, revision as number | undefined, {
-        automatic: req._isManualScheduledFire !== true,
+        automatic: !isManualFire(req),
         policy: true,
         // Validate this occurrence's recorded destination, not a later schedule pin.
         scheduledFor: scheduledFor as RecordScheduleOutcomeInput['scheduledFor'],
