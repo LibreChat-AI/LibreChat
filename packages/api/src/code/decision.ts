@@ -21,8 +21,9 @@ export interface ConversationCodeEnvironmentDecision {
 
 export type StoredConversationDecision = Pick<
   TConversation,
-  'conversationId' | 'codeEnvironmentMode' | 'codeWorkspaces'
+  'codeEnvironmentMode' | 'codeWorkspaces'
 > & {
+  conversationId?: string;
   codeEnvironmentRevision?: number;
   /** Read in the same snapshot as the workspaces, so a lane report can be fenced by exactly the
    *  attachment the run was admitted on. Absent when the read did not carry it. */

@@ -1,14 +1,7 @@
 const { nanoid } = require('nanoid');
 const { logger } = require('@librechat/data-schemas');
 const { Callback, formatAgentMessages } = require('@librechat/agents');
-const {
-  CacheKeys,
-  EModelEndpoint,
-  ResourceType,
-  PermissionBits,
-  AgentCapabilities,
-} = require('librechat-data-provider');
-const { getLogStores } = require('~/cache');
+const { EModelEndpoint, ResourceType, PermissionBits } = require('librechat-data-provider');
 const {
   writeSSE,
   createRun,
@@ -21,16 +14,11 @@ const {
   buildAgentContextAttachmentsByAgentId,
   AgentRunEnvelopeError,
   createAgentRunEnvelope,
-  createAgentExecutionContext,
   createMCPRuntimeRequestBody,
-  loadSkillStates,
-  loadSkillAccess,
   sendFinalChunk,
   buildCompletionUsage,
   createSafeUser,
   validateRequest,
-  initializeAgent,
-  assertAgentModelAllowed,
   prepareRemoteChatPrompt,
   getBalanceConfig,
   injectSkillPrimes,
@@ -42,7 +30,6 @@ const {
   recordCollectedUsage,
   createSubagentUsageSink,
   getTransactionsConfig,
-  createAgentTokenConfigResolver,
   resolveRecursionLimit,
   inspectContent,
   extractMessageContent,
@@ -59,107 +46,31 @@ const {
   reportLocatorTraversalFailure,
   hasModelBoundContentProtection,
   createApiModelCallbacks,
-  isContentFilterError,
   getSafeErrorMetadata,
   createToolExecuteHandler,
   createOwnedToolEndHandler,
   completeOpenAIToolCalls,
-  resolveAgentScopedSkillIds,
   isChatCompletionValidationFailure,
   stripActivityLabelParts,
   executeAgentRun,
   waitForAgentExecutionWrites,
-  resolveApiConversationProject,
-  projectsAccessFor,
-  projectReaderFor,
-  resolveAdmittedCodeEnvironmentDecision,
   createTerminalRunErrorObserver,
   getModelEndUsage,
-  hasEntityEmbeddings,
   createGeneratedFileQueue,
+  admitRemoteAgentRun,
+  setUpRemoteAgentRun,
 } = require('@librechat/api');
 const {
   contextualizeModelUsage,
   agentLogHandlerObj,
 } = require('~/server/controllers/agents/callbacks');
-const {
-  getAccessibleMcpServerNames,
-  isFatalAgentInitializationError,
-} = require('~/server/services/ToolService');
-const {
-  findAccessibleResources,
-  getEffectivePermissions,
-} = require('~/server/services/PermissionService');
-const {
-  getSkillToolDeps,
-  getSkillDbMethods,
-  canAuthorSkillFiles,
-  withDeploymentSkillIds,
-  buildAgentToolContext,
-  resolveMemoryAvailability,
-} = require('~/server/services/Endpoints/agents/skillDeps');
-const { getAppConfig } = require('~/server/services/Config');
-const { checkSessionsAlive, loadCodeApiKey } = require('~/server/services/Files/provision');
-const {
-  getLinkedInstructionsResolver,
-} = require('~/server/services/Endpoints/agents/linkedInstructions');
+const { findAccessibleResources } = require('~/server/services/PermissionService');
+const { getSkillToolDeps } = require('~/server/services/Endpoints/agents/skillDeps');
 const remoteAgentPorts = require('~/server/controllers/agents/remote');
-const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
+const { getAgent } = remoteAgentPorts.deps;
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-const { getAgent, getVersionedAgent } = remoteAgentPorts.deps;
-
-const filterFilesByRemoteAgentAccess = (params) =>
-  filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT });
-
-/**
- * Creates a tool loader function for the agent.
- * @param {Object} runtime
- * @param {import('@librechat/api').RemoteAgentServices} runtime.services
- * @param {AbortSignal} runtime.signal - The abort signal
- * @param {boolean} [runtime.definitionsOnly=true] - When true, returns only serializable
- *   tool definitions without creating full tool instances (for event-driven mode)
- */
-function createToolLoader({ services, signal, unattended, definitionsOnly = true }) {
-  return async function loadTools({
-    tools,
-    model,
-    agentId,
-    provider,
-    tool_options,
-    tool_resources,
-    repositoryInstructions,
-    prefetchRepositoryInstructions,
-    requestBody,
-    codeExecutionContext,
-    attachedEnvironmentOptOut,
-    accessibleMcpServerNames,
-  }) {
-    const agent = { id: agentId, tools, provider, model, tool_options, repositoryInstructions };
-    try {
-      return await services.loadToolDefinitions({
-        agent,
-        prefetchRepositoryInstructions,
-        signal,
-        requestBody,
-        tool_resources,
-        codeExecutionContext,
-        attachedEnvironmentOptOut,
-        agentResourceType: ResourceType.REMOTE_AGENT,
-        definitionsOnly,
-        accessibleMcpServerNames,
-        streamId: null, // No resumable stream for OpenAI compat
-        unattended,
-      });
-    } catch (error) {
-      if (isFatalAgentInitializationError(error, { signal }) || isContentFilterError(error)) {
-        throw error;
-      }
-      logger.error('Error loading tools for agent ' + agentId, getSafeErrorMetadata(error));
-    }
-  };
-}
 
 /**
  * Send an error response in OpenAI format
@@ -328,74 +239,39 @@ const executeOpenAIChatCompletion = async (envelope, { services, output }) => {
     },
     balance: services.balance,
     execute: async (execution, scope) => {
-      const agentPromise = getAgent({ id: agentId });
-      // Validation may return before this promise is awaited; preserve the original
-      // promise for the later await while avoiding an unhandled speculative rejection.
-      agentPromise.catch(() => {});
-      if (request.conversation_id != null) {
-        const project = await resolveApiConversationProject(
-          {
-            userId: principal.userId,
-            tenantId: principal.tenantId,
-            conversationId: request.conversation_id,
-            rejectSubagentThread: request.store === true,
-          },
-          {
-            getConvo: db.getConvo,
-            getChatProject: projectReaderFor({ ...principal, id: principal.userId }, db),
-            getProjectFiles: db.getProjectFiles,
-            canUseProjects: projectsAccessFor(principal, db),
-            projectsConfig: appConfig?.projects,
-            logger,
-            logPrefix: '[OpenAI API]',
-          },
-        );
-        if (!project.ok) {
+      const admission = await admitRemoteAgentRun(
+        {
+          envelope,
+          conversationId,
+          continued:
+            request.conversation_id == null
+              ? undefined
+              : {
+                  conversationId: request.conversation_id,
+                  rejectSubagentThread: request.store === true,
+                },
+          logPrefix: '[OpenAI API]',
+        },
+        services,
+        remoteAgentPorts.deps,
+      );
+      if (!admission.ok) {
+        const { code, status, message } = admission.error;
+        if (code === 'agent_not_found') {
           return output.error(
-            project.status,
-            project.message,
-            project.reason === 'server_error' ? 'server_error' : 'invalid_request_error',
+            404,
+            `Agent not found: ${agentId}`,
+            'invalid_request_error',
+            'model_not_found',
           );
         }
-        services.publish({
-          resolvedConversation: project.conversation,
-          chatProjectContext: project.context,
-        });
-      }
-
-      const agent = await agentPromise;
-      if (!agent) {
         return output.error(
-          404,
-          `Agent not found: ${agentId}`,
-          'invalid_request_error',
-          'model_not_found',
+          status,
+          message,
+          code === 'server_error' ? 'server_error' : 'invalid_request_error',
         );
       }
-
-      const { getEndpointModels } = services;
-      await assertAgentModelAllowed({ agent, getEndpointModels });
-      services.publish({ turnStartedAt: envelope.receivedAt });
-      const { decision: codeEnvironmentDecision, conversation: admittedConversation } =
-        await resolveAdmittedCodeEnvironmentDecision({
-          appConfig,
-          conversation: services.resolvedConversation,
-          conversationId,
-          requestedMode: request.code_environment_mode,
-          requestedSelections: request.code_workspaces,
-          readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(principal.userId, id),
-        });
-      services.publish({ resolvedConversation: admittedConversation });
-      const agentRuntime = createAgentExecutionContext({
-        user: services.user,
-        appConfig,
-        requestBody: request,
-        turnStartedAt: envelope.receivedAt,
-        conversationCreatedAt: services.conversationCreatedAt,
-        resolvedConversation: services.resolvedConversation,
-        hasResolvedConversation: services.hasResolvedConversation,
-        chatProjectContext: services.chatProjectContext,
-      });
+      const { agent, runtime, codeEnvironmentDecision } = admission.value;
 
       const parentMessageId = request.parent_message_id ?? null;
       let mcpParentMessageId;
@@ -416,251 +292,41 @@ const executeOpenAIChatCompletion = async (envelope, { services, output }) => {
       });
 
       const agentsEConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
-      const allowedProviders = new Set(agentsEConfig?.allowedProviders);
       const ordinaryToolCancellationEnabled =
         agentsEConfig?.backgroundTasks?.ordinaryToolCancellation === true;
       const backgroundCompletionResultMaxChars =
         agentsEConfig?.backgroundTasks?.completionResultMaxChars;
 
-      // Under `remoteApi.integrations.mode: delegated`, a personal key's run may use only
-      // the MCP servers and tools its owner granted that key for this agent.
-      await services.prepareGrant({ executionContext, signal: execution.signal });
-
-      // Whether the run is refused, rather than run without, an MCP server that does not load.
-      await services.resolveMCPStrict();
-      // Create tool loader
-      const loadToolsForSignal = (signal) =>
-        createToolLoader({
-          services,
-          signal,
-          unattended: executionContext.unattended,
-        });
-      const loadTools = loadToolsForSignal(execution.signal);
-
-      // Initialize the agent first to check for disableStreaming
-      const endpointOption = {
-        endpoint: agent.provider,
-        model_parameters: agent.model_parameters ?? {},
-      };
-      const skillDbMethods = getSkillDbMethods();
-
-      const dbMethods = {
-        getProjectFiles: db.getProjectFiles,
-        getConvoFiles: db.getConvoFiles,
-        getConvoExcludedFiles: db.getConvoExcludedFiles,
-        getFiles: db.getFiles,
-        filterFilesByAgentAccess: filterFilesByRemoteAgentAccess,
-        getUserKey: db.getUserKey,
-        getMessages: db.getMessages,
-        getAccessibleMcpServerNames,
-        recordFilesUsage: db.recordFilesUsage,
-        getUserKeyValues: db.getUserKeyValues,
-        getUserCodeFiles: db.getUserCodeFiles,
-        getDeferredProvisionFiles: db.getDeferredProvisionFiles,
-        checkSessionsAlive,
-        adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
-        hasEntityEmbeddings,
-        loadCodeApiKey,
-        getToolFilesByIds: db.getToolFilesByIds,
-        getCodeGeneratedFiles: db.getCodeGeneratedFiles,
-        listSkillsByAccess: skillDbMethods.listSkillsByAccess,
-        listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
-        getSkillByName: skillDbMethods.getSkillByName,
-        getRoleByName: db.getRoleByName,
-      };
-
-      const enabledCapabilities = new Set(agentsEConfig?.capabilities);
-      const codeCapabilityEnabled = enabledCapabilities.has(AgentCapabilities.execute_code);
-      const fileSearchCapabilityEnabled = enabledCapabilities.has(AgentCapabilities.file_search);
-      /** Started before the memory read rather than awaited on its own line, so
-       *  the role lookup overlaps that query instead of preceding it. Skipped
-       *  when the deployment has both capabilities off — both flags are false
-       *  either way, so the read would be pure load on every request. One
-       *  lookup answers both. */
-      const toolRoleGrants =
-        codeCapabilityEnabled || fileSearchCapabilityEnabled
-          ? services.resolveToolRoleGrants()
-          : null;
-      const memoryAvailable = await resolveMemoryAvailability({
-        enabledCapabilities,
-        memoryConfig: appConfig?.memory,
-        user: services.user,
-        getRoleByName: db.getRoleByName,
-      });
-      /** The deployment switch AND the role grant: `initializeAgent` rebuilds
-       *  `bash_tool`, `read_file` and the workspace file tools from this flag,
-       *  and forwards the code-environment context to their handlers. */
-      const codeEnvAvailable = codeCapabilityEnabled && (await toolRoleGrants)?.runCode === true;
-      /** The same pairing for the other gated tool, read only by the resend-file
-       *  priming: `false` skips re-hydrating prior-turn `file_search` files for
-       *  a tool the loader is about to drop. */
-      const fileSearchAvailable =
-        fileSearchCapabilityEnabled && (await toolRoleGrants)?.fileSearch === true;
-      /** Called by `initializeAgent` only when an agent's built provider config
-       *  turns native web search on. It reaches the initializer with `runtime`
-       *  and no `req`, so this is what lets it join the grants memoized on this
-       *  request instead of issuing its own read. */
-      const resolveWebSearchGrant = async () => (await services.resolveToolRoleGrants()).webSearch;
-      /** Resolves any agent's `instructionsPrompt` link this run encounters — primary
-       *  or handoff. No default resolution path, unlike `resolveWebSearchGrant`. */
-      const resolveLinkedInstructions = getLinkedInstructionsResolver();
-      const skillsCapabilityEnabled = enabledCapabilities.has(AgentCapabilities.skills);
-      const ephemeralSkillsToggle = request.ephemeralAgent?.skills === true;
-      const { accessibleSkillIds, editableSkillIds, skillCreateAllowed } = await loadSkillAccess(
-        { enabled: skillsCapabilityEnabled, userId: principal.userId, role: principal.role },
-        {
-          findAccessibleResources,
-          withDeploymentSkillIds,
-          canCreateSkill: services.canCreateSkill,
-        },
-      );
-
-      const { skillStates, defaultActiveOnShare } = await loadSkillStates({
-        userId: principal.userId,
-        appConfig,
-        getUserById: db.getUserById,
-        accessibleSkillIds,
-      });
-
-      const primaryScopedSkillIds = resolveAgentScopedSkillIds({
-        agent,
-        accessibleSkillIds,
-        skillsCapabilityEnabled,
-        ephemeralSkillsToggle,
-      });
-      const primaryScopedEditableSkillIds = resolveAgentScopedSkillIds({
-        agent,
-        accessibleSkillIds: editableSkillIds,
-        skillsCapabilityEnabled,
-        ephemeralSkillsToggle,
-      });
-
-      const primaryConfig = await initializeAgent(
-        {
-          runtime: agentRuntime,
-          loadTools,
-          requestFiles: [],
-          conversationId,
-          parentMessageId,
-          requestBody: mcpRequestBody,
-          agent,
-          endpointOption,
-          allowedProviders,
-          isInitialAgent: true,
-          useChatProjectContext: true,
-          accessibleSkillIds: primaryScopedSkillIds,
-          skillAuthoringAvailable: canAuthorSkillFiles({
-            agent,
-            scopedEditableSkillIds: primaryScopedEditableSkillIds,
-            skillCreateAllowed,
-            skillsCapabilityEnabled,
-            ephemeralSkillsToggle,
-          }),
-          codeEnvAvailable,
-          fileSearchAvailable,
-          resolveWebSearchGrant,
-          resolveLinkedInstructions,
-          backgroundToolsAvailable: enabledCapabilities.has(AgentCapabilities.run_in_background),
-          toolIntentsAvailable: enabledCapabilities.has(AgentCapabilities.tool_intents),
-          statefulSessionsAvailable: enabledCapabilities.has(
-            AgentCapabilities.stateful_code_sessions,
-          ),
-          allowedStatefulCodeEnvironments: agentsEConfig?.statefulCodeSessions?.allowedEnvironments,
-          memoryAvailable,
-          skillStates,
-          defaultActiveOnShare,
-          manualSkills,
-          signal: execution.signal,
-        },
-        dbMethods,
-      );
-
       const {
+        primaryConfig,
+        memoryAvailable,
+        modelBoundAgents,
         agentToolContexts,
         handoffAgentConfigs,
         runAgents,
         userMCPAuthMap,
         getRoutedToolContext,
         getToolContext,
-      } = await services.discover(
+        resolveEndpointTokenConfig,
+      } = await setUpRemoteAgentRun(
         {
-          signal: execution.signal,
           agent,
-          primaryConfig,
-          endpointOption,
-          allowedProviders,
-          getEndpointModels,
-          loadTools,
+          runtime,
+          envelope,
+          executionContext,
           conversationId,
           parentMessageId,
           requestBody: mcpRequestBody,
-          codeEnvAvailable,
-          fileSearchAvailable,
-          resolveWebSearchGrant,
-          resolveLinkedInstructions,
-          memoryAvailable,
-          skillCreateAllowed,
-          skillAccess: {
-            accessibleSkillIds,
-            editableSkillIds,
-            skillsCapabilityEnabled,
-            ephemeralSkillsToggle,
-            skillStates,
-            defaultActiveOnShare,
-            listSkillsByAccess: skillDbMethods.listSkillsByAccess,
-            listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
-            getAccessibleMcpServerNames,
-          },
-          getRunContext: () => ({
-            userId,
-            memoryAvailable,
-            getFormattedMemories: db.getFormattedMemories,
-            mcpManager,
-            configServers,
-            user: services.user,
-            logger,
-          }),
+          manualSkills,
+          signal: execution.signal,
+          getMCP: () => ({ mcpManager, configServers }),
           onMCPLoad: (outcomes) => {
             context.mcp = outcomes;
           },
         },
-        {
-          getAgent,
-          getVersionedAgent,
-          loadToolsForSignal,
-          getAppConfig,
-          buildAgentToolContext,
-          canAuthorSkillFiles,
-          initializeAgent,
-          db: dbMethods,
-          getEffectivePermissions,
-        },
+        services,
+        remoteAgentPorts.deps,
       );
-      const { resolveEndpointTokenConfig } = await createAgentTokenConfigResolver({
-        agentToolContexts,
-        fallback: primaryConfig.endpointTokenConfig,
-        appConfig,
-        primaryEndpoint: primaryConfig.endpoint,
-        userId: services.user?.id,
-        tenantId: services.user?.tenantId,
-        tokenConfigStore: getLogStores(CacheKeys.TOKEN_CONFIG),
-      });
-      const modelBoundAgentsById = new Map();
-      const pendingModelBoundAgents = [...runAgents];
-      for (let index = 0; index < pendingModelBoundAgents.length; index++) {
-        const runAgent = pendingModelBoundAgents[index];
-        if (!runAgent?.id || modelBoundAgentsById.has(runAgent.id)) {
-          continue;
-        }
-        modelBoundAgentsById.set(runAgent.id, runAgent);
-        for (const subagent of runAgent.subagentAgentConfigs?.values?.() ?? []) {
-          pendingModelBoundAgents.push(subagent);
-        }
-        for (const graph of runAgent.subagentGraphConfigs ?? []) {
-          pendingModelBoundAgents.push(...graph.memberConfigs);
-        }
-      }
-      const modelBoundAgents = [...modelBoundAgentsById.values()];
       const manualSkillPrimes = primaryConfig.manualSkillPrimes;
       const alwaysApplySkillPrimes = primaryConfig.alwaysApplySkillPrimes;
       const modelBoundFiles = collectModelBoundAgentFiles(modelBoundAgents);

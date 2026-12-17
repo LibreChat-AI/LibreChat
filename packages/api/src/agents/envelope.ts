@@ -1,4 +1,8 @@
-import type { TEphemeralAgent } from 'librechat-data-provider';
+import type {
+  TEphemeralAgent,
+  CodeEnvironmentMode,
+  CodeWorkspaceSelection,
+} from 'librechat-data-provider';
 import type { ResponseRequest } from './responses/types';
 import type { JsonPrimitive, JsonValue } from './json';
 import type { ChatCompletionRequest } from './openai';
@@ -29,6 +33,8 @@ export interface AgentRunPayloadExtensions {
   manualSkills?: string[];
   timezone?: string;
   isTemporary?: boolean;
+  code_environment_mode?: CodeEnvironmentMode;
+  code_workspaces?: CodeWorkspaceSelection[];
 }
 
 export type ChatCompletionRunPayload = ChatCompletionRequest & AgentRunPayloadExtensions;

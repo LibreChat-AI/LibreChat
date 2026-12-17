@@ -30,11 +30,8 @@ const CLASSIFIED = {
    *  startup batch from the one grant read that batch joins. */
   'api/server/services/Endpoints/agents/initialize.js': 2,
   /** `codeEnvAvailable` and `fileSearchAvailable` for the OpenAI-compatible
-   *  route, both paired with the shared grant read. */
-  'api/server/controllers/agents/openai.js': 2,
-  /** `codeEnvAvailable` and `fileSearchAvailable` for the Responses route,
-   *  both paired with the shared grant read. */
-  'api/server/controllers/agents/responses.js': 2,
+   *  and Responses routes, both paired with the shared grant read. */
+  'packages/api/src/agents/remote/setup.ts': 2,
   /** `codeEnvAvailable` for the memory-agent initializer. */
   'api/server/controllers/agents/client.js': 1,
   /** Upload processing: a consumer-map entry, the role-gated consumer checks,

@@ -1,8 +1,9 @@
 import { logger } from '@librechat/data-schemas';
-import { hasActivePiiPatterns } from 'librechat-data-provider';
+import { hasActivePiiPatterns, ResourceType } from 'librechat-data-provider';
 import type { Agent } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type {
+  RemoteRunDb,
   RemoteAgentDeps,
   RemoteAgentHost,
   RemoteChatOutput,
@@ -40,6 +41,7 @@ import { discoverRemoteRunAgents } from './discovery';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
 import { buildInlineMemoryContext } from '../memory';
 import { isGranted } from '../authority/execution';
+import { hasEntityEmbeddings } from '~/files/rag';
 import { writeDone } from '../responses/handlers';
 import { setupStreamingResponse } from '../sse';
 
@@ -54,13 +56,33 @@ interface Http {
 
 type AgentLookup = (filter: { id: string }) => Promise<Agent | null | undefined>;
 
-/** The app's own functions behind a run. Each is called with the request the run came from. */
-export interface RemoteAgentWiring {
+/** The initializer's reads that are functions of the app rather than of its database. */
+type AppInitialization = Pick<
+  RemoteAgentDeps['initializerDb'],
+  'checkSessionsAlive' | 'loadCodeApiKey' | 'getAccessibleMcpServerNames'
+>;
+
+type FileAccessFilter = NonNullable<RemoteAgentDeps['initializerDb']['filterFilesByAgentAccess']>;
+type FileAccessParams = Parameters<FileAccessFilter>[0];
+
+/** The app's own functions behind a run, which know neither the run nor its request. */
+type AppDeps = Omit<RemoteAgentDeps, 'db' | 'initializerDb' | 'getAgent' | 'getVersionedAgent'>;
+
+/** The app's own functions behind a run. Those bound to a run get the request it came from. */
+export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   db: {
     getAgent: AgentLookup;
     getAgentWithVersionCount: AgentLookup;
     getRoleByName: ResolveToolRoleGrantsParams['getRoleByName'];
-  } & MCPStrictDeps;
+  } & RemoteRunDb &
+    Omit<
+      RemoteAgentDeps['initializerDb'],
+      keyof AppInitialization | 'filterFilesByAgentAccess' | 'hasEntityEmbeddings'
+    > &
+    MCPStrictDeps;
+  filterFilesByAgentAccess(
+    params: FileAccessParams & { resourceType: ResourceType },
+  ): ReturnType<FileAccessFilter>;
   keyRuns: Pick<KeyRunRecorder, 'open'>;
   balance: Pick<AgentRunBalance, 'admit'>;
   prepareGrant: AgentKeyMCPGrantHost['prepare'];
@@ -291,6 +313,55 @@ function bindResponsesOutput(
   };
 }
 
+/** Names each read, so that a run cannot reach the plain agent lookup through the database. */
+function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
+  const { db, filterFilesByAgentAccess } = wiring;
+  return {
+    getAgent: createMarketplaceAwareAgentLoader(db.getAgent),
+    getVersionedAgent: createMarketplaceAwareAgentLoader(db.getAgentWithVersionCount),
+    db: {
+      getConvo: db.getConvo,
+      getUserById: db.getUserById,
+      getRoleByName: db.getRoleByName,
+      getProjectFiles: db.getProjectFiles,
+      getChatProjectGrant: db.getChatProjectGrant,
+      getFormattedMemories: db.getFormattedMemories,
+      readAdmittedConvoCodeEnvironmentDecision: db.readAdmittedConvoCodeEnvironmentDecision,
+    },
+    initializerDb: {
+      getProjectFiles: db.getProjectFiles,
+      getConvoFiles: db.getConvoFiles,
+      getConvoExcludedFiles: db.getConvoExcludedFiles,
+      getFiles: db.getFiles,
+      filterFilesByAgentAccess: (params) =>
+        filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT }),
+      getUserKey: db.getUserKey,
+      getMessages: db.getMessages,
+      getAccessibleMcpServerNames: wiring.getAccessibleMcpServerNames,
+      recordFilesUsage: db.recordFilesUsage,
+      getUserKeyValues: db.getUserKeyValues,
+      getUserCodeFiles: db.getUserCodeFiles,
+      getDeferredProvisionFiles: db.getDeferredProvisionFiles,
+      checkSessionsAlive: wiring.checkSessionsAlive,
+      adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
+      hasEntityEmbeddings,
+      loadCodeApiKey: wiring.loadCodeApiKey,
+      getToolFilesByIds: db.getToolFilesByIds,
+      getCodeGeneratedFiles: db.getCodeGeneratedFiles,
+      getRoleByName: db.getRoleByName,
+    },
+    getSkillMethods: wiring.getSkillMethods,
+    getAppConfig: wiring.getAppConfig,
+    buildAgentToolContext: wiring.buildAgentToolContext,
+    resolveMemoryAvailability: wiring.resolveMemoryAvailability,
+    getLinkedInstructionsResolver: wiring.getLinkedInstructionsResolver,
+    getTokenConfigStore: wiring.getTokenConfigStore,
+    findAccessibleResources: wiring.findAccessibleResources,
+    withDeploymentSkillIds: wiring.withDeploymentSkillIds,
+    getEffectivePermissions: wiring.getEffectivePermissions,
+  };
+}
+
 /** Makes a run's host from an Express request, for both protocols of the remote agent API. */
 export function createRemoteAgentPorts(
   wiring: RemoteAgentWiring,
@@ -315,10 +386,7 @@ export function createRemoteAgentPorts(
     return bindServices(http, wiring, helpers);
   };
   return {
-    deps: {
-      getAgent: createMarketplaceAwareAgentLoader(wiring.db.getAgent),
-      getVersionedAgent: createMarketplaceAwareAgentLoader(wiring.db.getAgentWithVersionCount),
-    },
+    deps: createDeps(wiring),
     chat: (envelope, http) => ({
       services: admit(http, envelope.payload),
       output: bindChatOutput(http, wiring, helpers),

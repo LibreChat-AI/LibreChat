@@ -10,12 +10,7 @@ import {
   AgentCapabilities,
   Tools,
 } from 'librechat-data-provider';
-import type {
-  Agent,
-  GraphEdge,
-  TEndpointOption,
-  AgentSubagentGraph,
-} from 'librechat-data-provider';
+import type { Agent, GraphEdge, AgentSubagentGraph } from 'librechat-data-provider';
 import type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
 import type { SubagentResolveContext } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
@@ -99,7 +94,7 @@ export interface DiscoverConnectedAgentsParams {
    * Used by the deprecated Agent Chain feature.
    */
   agent_ids?: string[];
-  endpointOption?: Partial<TEndpointOption>;
+  endpointOption?: InitializeAgentParams['endpointOption'];
   allowedProviders: Set<string>;
   /** Each referenced agent's provider is known only once it is loaded, so its models load then. */
   getEndpointModels: ValidateAgentModelParams['getEndpointModels'];
