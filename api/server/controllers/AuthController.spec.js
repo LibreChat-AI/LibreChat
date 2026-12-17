@@ -3388,7 +3388,10 @@ describe('resetPasswordController', () => {
     expect(awaitAuthUserDocEviction).not.toHaveBeenCalled();
     expect(updateUser).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(400);
-    expect(res.json).toHaveBeenCalledWith({ message: 'Invalid or expired password reset token' });
+    expect(res.json).toHaveBeenCalledWith({
+      code: 'INVALID_RESET_TOKEN',
+      message: 'Invalid or expired password reset token',
+    });
   });
 
   it.each([
