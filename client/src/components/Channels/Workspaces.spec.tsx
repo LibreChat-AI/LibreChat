@@ -503,10 +503,10 @@ test('a grant for an app no longer configured remains removable and is not prese
   expect(await workspaceAction('com_ui_slack_workspaces_disconnect')).toBeEnabled();
 });
 
-test('explains the storage requirement without displaying a remote error body', async () => {
+test('reports a failed connection without displaying a remote error body', async () => {
   connect.mockRejectedValueOnce({
     isAxiosError: true,
-    response: { data: { error: { code: 'transactions_unavailable' }, private: 'not-for-display' } },
+    response: { data: { error: { code: 'unavailable' }, private: 'not-for-display' } },
   });
   const user = userEvent.setup();
   response.workspaces = [];
@@ -514,7 +514,7 @@ test('explains the storage requirement without displaying a remote error body', 
   await user.click(
     await screen.findByRole('button', { name: /com_ui_slack_workspaces_connect(?:_another)?/ }),
   );
-  await screen.findByText('com_ui_channels_transaction_required');
+  await screen.findByText('com_ui_slack_workspaces_error');
   expect(screen.queryByText('not-for-display')).not.toBeInTheDocument();
 });
 

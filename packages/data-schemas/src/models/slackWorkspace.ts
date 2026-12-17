@@ -8,7 +8,6 @@ export interface SlackWorkspaceRecord extends SlackWorkspace {
   encryptedBotToken?: string;
   installOrder: number;
   removedAt?: Date;
-  authorityWrites?: number;
   /**
    * Who manages the bot, valid for one revision of the workspace. Without a valid list the
    * permission entries decide, which older servers write. Newer ones keep them as a copy.
@@ -62,7 +61,6 @@ export function createSlackWorkspaceModel(
       scopes: { type: [String], required: true },
       encryptedBotToken: { type: String, select: false },
       installOrder: { type: Number, required: true },
-      authorityWrites: { type: Number, default: 0 },
       removedAt: Date,
       managers: {
         type: new Schema(

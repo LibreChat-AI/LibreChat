@@ -9,13 +9,12 @@ import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createChannelIdentityStorage } from './channelIdentity';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
-import { withRequiredTransaction } from '~/utils/transactions';
 import { createSlackDispatchStorage } from './slackDispatch';
 import { createSlackRouteStorage } from './slackRoute';
-import { touchChannelAuthority } from './channelScope';
 import { createChannelRunStorage } from './channelRun';
 import { createAgentChannelMethods } from './channel';
 import { closeResponseScopes } from './responseScope';
+import { hasChannelAuthority } from './channelScope';
 import { waitForPause } from './test-helpers';
 import { createModels } from '~/models';
 
@@ -800,7 +799,7 @@ describe('workspace routing and live channel authority', () => {
       expect(await channels.getActiveAgentChannel('binding-a')).toBeNull();
     }));
 
-  it('joins identity and run admission to the same workspace disconnect fence', async () =>
+  it('ends the authority of a channel with the connection of its workspace', async () =>
     scoped(async () => {
       const workspaceId = await install();
       await binding(workspaceId);
@@ -812,10 +811,7 @@ describe('workspace routing and live channel authority', () => {
         teamId: 'T123',
         appId: 'A123',
       };
-      const admit = (teamId = 'T123') =>
-        withRequiredTransaction(db, (session) =>
-          touchChannelAuthority(db, { ...authority, teamId }, session),
-        );
+      const admit = (teamId = 'T123') => hasChannelAuthority(db, { ...authority, teamId });
       expect(await admit('TOTHER')).toBe(false);
       expect(await admit()).toBe(true);
       await installations.disconnect(workspaceId);

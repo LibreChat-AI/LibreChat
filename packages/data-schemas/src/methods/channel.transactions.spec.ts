@@ -1,8 +1,7 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
-import { withChannelFeedbackAuthority } from './channelFeedbackScope';
-import { TransactionUnavailableError } from '~/utils/transactions';
+import { createChannelFeedbackStorage } from './channelFeedback';
 import { createChannelIdentityStorage } from './channelIdentity';
 import { createAgentApiKeyMethods } from './agentApiKey';
 import { createChannelRunStorage } from './channelRun';
@@ -17,7 +16,7 @@ jest.mock('~/config/winston', () => ({
   error: jest.fn(),
 }));
 
-describe('transactional channel feedback fails before private persistence', () => {
+describe('on engines without transactions', () => {
   const standalone = new mongoose.Mongoose();
   const ferret = process.env.FERRETDB_URI ? new mongoose.Mongoose() : undefined;
   const engines: Array<readonly [string, typeof standalone]> = [
@@ -41,37 +40,6 @@ describe('transactional channel feedback fails before private persistence', () =
   });
 
   describe.each(engines)('%s', (_name, db) => {
-    it('rejects feedback writes before payload insertion', async () => {
-      const userId = new db.Types.ObjectId();
-      const channelId = randomUUID();
-      const effect = jest.fn();
-      await expect(
-        withChannelFeedbackAuthority(
-          db,
-          {
-            tenantId: '_',
-            channelId,
-            channelRevision: 'revision',
-            teamId: 'team',
-            agentId: 'agent',
-            runId: 'run',
-            responseId: 'resp_test',
-            messageId: 'resp_test',
-            conversationId: randomUUID(),
-            principalId: String(userId),
-            externalMessageKey: 'message',
-            traceId: 'trace',
-            centralTraceExportEnabled: false,
-          },
-          effect,
-        ),
-      ).rejects.toBeInstanceOf(TransactionUnavailableError);
-      expect(effect).not.toHaveBeenCalled();
-      for (const model of ['ChannelReply', 'ChannelFeedback', 'ChannelFeedbackEvent']) {
-        expect(await db.model(model).countDocuments()).toBe(0);
-      }
-    });
-
     it('keeps ordinary personal API keys and missing-channel cleanup available', async () => {
       const userId = new db.Types.ObjectId();
       const keys = createAgentApiKeyMethods(db);
@@ -89,7 +57,7 @@ describe('transactional channel feedback fails before private persistence', () =
   });
 });
 
-describe('channel transactions with a secondaryPreferred client default', () => {
+describe('channel storage with a secondaryPreferred client default', () => {
   const db = new mongoose.Mongoose();
   let mongo: MongoMemoryReplSet;
   beforeAll(async () => {
@@ -102,7 +70,7 @@ describe('channel transactions with a secondaryPreferred client default', () => 
     await mongo?.stop();
   });
 
-  it('commits channel, link, run, credential, feedback and retirement operations', async () => {
+  it('stores channel, link, run, credential, feedback and retirement operations', async () => {
     const userId = new db.Types.ObjectId();
     const channelId = randomUUID();
     const channels = createAgentChannelMethods(db);
@@ -202,9 +170,7 @@ describe('channel transactions with a secondaryPreferred client default', () => 
       traceId: 'trace',
       centralTraceExportEnabled: false,
     };
-    expect(await withChannelFeedbackAuthority(db, mapping, async () => 'authorized')).toBe(
-      'authorized',
-    );
+    expect(await createChannelFeedbackStorage(db).putChannelReply(mapping)).toMatchObject(mapping);
     expect(
       await retireAgentChannel(db, { channelId, createdBy: String(userId) }, true),
     ).toMatchObject({ status: 'deleting' });

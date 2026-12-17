@@ -1,10 +1,5 @@
 import { z } from 'zod';
-import {
-  getTenantId,
-  runAsSystem,
-  tenantStorage,
-  TransactionUnavailableError,
-} from '@librechat/data-schemas';
+import { getTenantId, runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import {
   tenantIdSchema,
   sharedSlackRouteLookupSchema,
@@ -85,12 +80,7 @@ export function createSlackDispatchHandlers(deps: {
         await action(req, res);
       } catch (error) {
         deps.logError(getSafeErrorMetadata(error));
-        res.status(503).json({
-          error:
-            error instanceof TransactionUnavailableError
-              ? error.code
-              : 'slack_dispatch_unavailable',
-        });
+        res.status(503).json({ error: 'slack_dispatch_unavailable' });
       }
     };
   const enabled = (settings: Settings) =>
