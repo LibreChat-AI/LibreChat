@@ -48,6 +48,8 @@ export type MessageScrolling = {
   cancelGlide: () => void;
   /** Whether a smooth trip to the end is under way. */
   isGliding: () => boolean;
+  /** Puts the reader back where they were, and keeps them on the end only if that is the end. */
+  returnTo: (top: number) => void;
   /** Reports content added above the reader, by its height. */
   handleInsertAbove: (height: number) => void;
 };
@@ -350,6 +352,22 @@ export default function useMessageScrolling({
 
   const isGliding = useCallback(() => isGlidingRef.current, []);
 
+  const returnTo = useCallback(
+    (top: number) => {
+      const scrollEl = scrollableRef.current;
+      if (!scrollEl) {
+        return;
+      }
+      cancelGlide();
+      scrollEl.scrollTop = top;
+      isStuckRef.current = distanceFromEnd() <= detachThreshold;
+      isNearBottomRef.current = getIsNearBottom();
+      rememberScrollPosition();
+      rememberResting();
+    },
+    [cancelGlide, distanceFromEnd, getIsNearBottom, rememberResting, rememberScrollPosition],
+  );
+
   const clampScrollToContent = useCallback(() => {
     const scrollEl = scrollableRef.current;
     if (!scrollEl) {
@@ -633,6 +651,7 @@ export default function useMessageScrolling({
     followBottom,
     cancelGlide,
     isGliding,
+    returnTo,
     debouncedHandleScroll,
     handleNearBottomChange,
     handleInsertAbove,

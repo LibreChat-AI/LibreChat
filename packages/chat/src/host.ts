@@ -40,6 +40,7 @@ export type {
 export type { ChatPanelDescribe, ChatTargetOption } from './components/pane/Agents';
 export { ChatPanelRoot } from './components/panel/Root';
 export type { ChatPanelRootProps } from './components/panel/Root';
+export type { MessageIconProps } from './react/messages/host';
 export { ChatPanelHeader, ChatPanelMain, ChatPanelNew } from './components/panel/Layout';
 export { ChatPanelHistory } from './components/panel/History';
 export { ChatPanelPicker } from './components/panel/Picker';

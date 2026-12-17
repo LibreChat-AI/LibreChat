@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 
 const headers = { Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' };
-const fixture = async (page: Page, action: 'reset' | 'finish') =>
+const fixture = async (page: Page, action: 'reset' | 'finish' | 'branch') =>
   expect(
     (await page.request.post(`/deployment/embed/api/fixture/${action}`, { headers })).ok(),
   ).toBe(true);
@@ -520,3 +520,98 @@ for (const hold of [true, false]) {
     await expect.poll(() => stops.length).toBe(1);
   });
 }
+
+const five = 'q1 a1 q2 a2 q3 a3 q4 a4 q5 a5';
+
+/** Opens a chat on the older of two first answers, the branch that holds all five turns. */
+async function branch(page: Page) {
+  await fixture(page, 'branch');
+  await page.reload();
+  await page.getByRole('button', { name: 'Branches', exact: true }).click();
+  const newest = page.locator('.message-render').filter({ hasText: 'Answer b1' });
+  await newest.hover();
+  await newest.getByRole('navigation').getByRole('button').first().click();
+  await expect(page.getByText('Answer a5')).toBeVisible();
+}
+
+type Painted = { rows: string; top: number };
+
+/** Presses Regenerate on the first answer, and reads what the browser painted from there on: the
+ *  messages, each by its name, and where the first question stands in the panel. */
+async function rerun(page: Page): Promise<() => Promise<Painted[]>> {
+  const answer = page.locator('.message-render').filter({ hasText: 'Answer a1' });
+  await answer.hover();
+  const button = answer.getByRole('button', { name: 'Régénérer' });
+  await button.scrollIntoViewIfNeeded();
+  await page.evaluate(() => {
+    const painted: Painted[] = [];
+    Object.assign(window, { painted });
+    const look = () => {
+      const rows = [...document.querySelectorAll<HTMLElement>('.message-render')];
+      const names = rows.map(
+        ({ innerText }) => /(?:Question|Answer) (\w+)/.exec(innerText)?.[1] ?? '…',
+      );
+      const panel = rows[0]?.closest('[data-chat-panel]')?.getBoundingClientRect().top ?? 0;
+      const top = Math.round((rows[0]?.getBoundingClientRect().top ?? 0) - panel);
+      const last = painted[painted.length - 1];
+      const now = { rows: names.join(' '), top };
+      if (last?.rows !== now.rows || last.top !== now.top) painted.push(now);
+      requestAnimationFrame(look);
+    };
+    requestAnimationFrame(look);
+  });
+  await button.click();
+  return () => page.evaluate(() => (window as Window & { painted?: Painted[] }).painted ?? []);
+}
+
+test('a regenerated answer is painted on its own branch from the click to the end', async ({
+  page,
+}) => {
+  await branch(page);
+  await page.route('**/api/agents/chat/agents', async (route) => {
+    await page.waitForTimeout(300);
+    await route.continue();
+  });
+  const painted = await rerun(page);
+  await expect(page.getByText('Answer 1 from Sales analyst')).toBeVisible();
+  await fixture(page, 'finish');
+  await expect(page.getByTestId('status')).toHaveText('ready ready');
+  const steps = await painted();
+  expect(steps.map(({ rows }) => rows)).toEqual([five, 'q1 …', 'q1 1']);
+  expect(steps[2].top).toBe(steps[1].top);
+});
+
+test('a regenerate the server refuses leaves the reader where they were', async ({ page }) => {
+  await branch(page);
+  await page.route('**/api/agents/chat/agents', (route) =>
+    route.fulfill({ status: 400, json: {} }),
+  );
+  const painted = await rerun(page);
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(page.getByText('Answer a5')).toBeVisible();
+  const steps = await painted();
+  expect(steps.map(({ rows }) => rows)).toEqual([five, 'q1 …', five]);
+  expect(steps[2].top).toBe(steps[0].top);
+});
+
+test('Stop before the server has answered ends the reply there and shows what it kept', async ({
+  page,
+}) => {
+  await branch(page);
+  let arrived: (() => void) | undefined;
+  const running = new Promise<void>((resolve) => {
+    arrived = resolve;
+  });
+  await page.route('**/api/agents/chat/agents', async (route) => {
+    /* The server runs the turn, and its answer never gets here. */
+    await route.fetch();
+    arrived?.();
+  });
+  await rerun(page);
+  await running;
+  await page.getByRole('button', { name: /^Arrêter/ }).click();
+  await expect(page.getByText('Answer 1 from Sales analyst')).toBeVisible();
+  await expect(page.getByText('Answer a5')).toHaveCount(0);
+  await expect(page.getByTestId('status')).toHaveText('ready ready');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});

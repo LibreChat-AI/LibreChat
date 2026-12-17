@@ -33,6 +33,26 @@ const saved = (conversationId, title, agent) => [
   },
 ];
 
+/** Five turns under the older of two first answers, too long together for the column. */
+function branched() {
+  const id = 'embed-branches';
+  const ask = (name, parent) =>
+    row(id, name, parent, { isCreatedByUser: true, text: `Question ${name}` });
+  const answer = (name, parent) =>
+    row(id, name, parent, {
+      text: `Answer ${name}. ${'The figures for the quarter by region. '.repeat(24)}`,
+      endpoint: 'agents',
+      model: agents[0].id,
+      sender: agents[0].name,
+    });
+  const messages = [ask('q1', root), answer('a1', 'q1'), answer('b1', 'q1')];
+  for (const turn of [2, 3, 4, 5]) {
+    messages.push(ask(`q${turn}`, `a${turn - 1}`), answer(`a${turn}`, `q${turn}`));
+  }
+  const conversation = { title: 'Branches', endpoint: 'agents', agent_id: agents[0].id };
+  return [id, { conversation: { conversationId: id, ...conversation }, messages }];
+}
+
 let chats;
 let turns;
 let count;
@@ -70,10 +90,18 @@ function start(endpoint, payload) {
   };
   const label = specs.find(({ name }) => name === payload.spec)?.label;
   const agent = agents.find(({ id }) => id === payload.agent_id);
-  const prompt = row(conversationId, `prompt-${turn}`, payload.parentMessageId, {
-    isCreatedByUser: true,
-    text: payload.text,
-  });
+  /** A rerun answers a stored prompt again. Any other turn stores its own, under the id the client
+   *  asked for, if it did. */
+  const replayed =
+    payload.isRegenerate &&
+    chat.messages.find(({ messageId }) => messageId === payload.overrideParentMessageId);
+  const promptId = payload.overrideUserMessageId?.split('__')[0] ?? `prompt-${turn}`;
+  const prompt =
+    replayed ||
+    row(conversationId, promptId, payload.parentMessageId, {
+      isCreatedByUser: true,
+      text: payload.text,
+    });
   const model = agent?.id ?? payload.model;
   const reply = row(conversationId, `reply-${turn}`, prompt.messageId, {
     text: `Answer ${turn} from ${agent?.name ?? `${endpoint} ${payload.model}`}`,
@@ -89,9 +117,14 @@ function start(endpoint, payload) {
     spec: payload.spec,
     agent_id: agent?.id ?? `${endpoint}__${payload.model}`,
   };
-  chat.messages.push(prompt);
+  if (!replayed) chat.messages.push(prompt);
   chats.set(conversationId, chat);
-  const running = { prompt, reply, createdAt: 5000 + turn, readers: new Set() };
+  const shape = {
+    responseMessageId: reply.messageId,
+    ...(replayed && { isRegenerate: true }),
+    ...(payload.isContinued && { isContinued: true, sourceMessageId: payload.responseMessageId }),
+  };
+  const running = { prompt, reply, shape, createdAt: 5000 + turn, readers: new Set() };
   turns.set(conversationId, running);
   return {
     streamId: conversationId,
@@ -105,13 +138,13 @@ function start(endpoint, payload) {
 function follow(res, id) {
   const running = turns.get(id);
   if (!running) return json(res, 404, {});
-  const { prompt, reply, readers } = running;
+  const { prompt, reply, shape, readers } = running;
   const runId = reply.messageId;
   res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
   send(res, {
     created: true,
     message: { ...prompt, responseMessageId: runId },
-    turn: { responseMessageId: runId },
+    turn: shape,
   });
   send(res, {
     event: 'on_run_step',
@@ -176,6 +209,7 @@ export async function handleWorkspace(req, res, url) {
     const payload = await read(req);
     if (area === 'fixture') {
       if (id === 'reset') reset();
+      else if (id === 'branch') chats.set(...branched());
       else finish();
       json(res, 200, {});
     } else if (area === 'convos' && id === 'fork') {
@@ -191,6 +225,9 @@ export async function handleWorkspace(req, res, url) {
       }));
       chats.set(conversation.conversationId, { conversation, messages });
       json(res, 200, { conversation, messages });
+    } else if (area === 'agents' && id === 'abort') {
+      if (turns.has(payload.conversationId)) finish();
+      json(res, 200, { success: true, aborted: payload.conversationId });
     } else if (area === 'agents' && rest[0] === 'chat') {
       const agent = payload.endpoint === 'agents';
       const usable = agent
