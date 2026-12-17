@@ -326,6 +326,29 @@ describe('useFileHandling', () => {
     consoleLog.mockRestore();
   });
 
+  it('shows localized recovery instructions when a text upload cannot be decoded', async () => {
+    const useFileHandling = await loadHook();
+    const { result } = renderHook(() => useFileHandling());
+    await act(async () => {
+      await result.current.handleFiles([new File(['data'], 'menu.txt', { type: 'text/plain' })]);
+    });
+    const body = mockMutate.mock.calls[0][0] as FormData;
+    const message = 'com_error_files_unsupported_text_encoding';
+    mockLocalize.mockImplementation((key) => (key === message ? 'Save as UTF-8' : key));
+    try {
+      act(() =>
+        mockUploadOptions.onError?.({ response: { status: 400, data: { message } } }, body),
+      );
+      await waitFor(() =>
+        expect(mockShowToast).toHaveBeenCalledWith(
+          expect.objectContaining({ message: 'Save as UTF-8', status: 'error' }),
+        ),
+      );
+    } finally {
+      mockLocalize.mockImplementation((key) => key);
+    }
+  });
+
   it('stages exact pasted text synchronously while config is pending and cancels without uploading', async () => {
     mockIsConfigPending = true;
     let release!: () => void;
