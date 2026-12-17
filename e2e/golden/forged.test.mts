@@ -1,5 +1,6 @@
 import { chatCases } from './cases.mts';
-import { setup } from './harness.mts';
+import { golden, setup } from './harness.mts';
+import { Chat } from './chat.mts';
 
 /**
  * The same cases from a caller who claims to be the server: every field and header that only the
@@ -39,4 +40,17 @@ chatCases(harness, {
       fixedDispatchVersion: 1,
     },
   },
+});
+
+/* Nothing is stored and the model is never asked, so the recording is the two refusals alone. */
+golden(harness, 'chat/origin-refused', async (run) => {
+  const agent = await run.agent('main');
+  const chat = new Chat(harness, harness.client, {
+    headers: {},
+    body: { origin: { kind: 'schedule' } },
+  });
+  const body = chat.turn(agent, 'Hello');
+  const started = await chat.start(body);
+  const resumed = await chat.resume({ conversationId: '00000000-0000-4000-8000-000000000002' });
+  return { started: started.reply, resumed };
 });

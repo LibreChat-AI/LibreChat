@@ -261,6 +261,12 @@ jest.mock('@librechat/data-schemas', () => ({
 
 jest.mock('@librechat/api', () => ({
   classifyTurnFailure: jest.requireActual('@librechat/api').classifyTurnFailure,
+  isTriggered: jest.requireActual('@librechat/api').isTriggered,
+  readTurnKind: jest.requireActual('@librechat/api').readTurnKind,
+  isManualFire: jest.requireActual('@librechat/api').isManualFire,
+  readEventBinding: jest.requireActual('@librechat/api').readEventBinding,
+  readChatTurnState: jest.requireActual('@librechat/api').readChatTurnState,
+  isConcurrencyExempt: jest.requireActual('@librechat/api').isConcurrencyExempt,
   createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
   createFixedOccurrenceWriter: jest.requireActual('@librechat/api').createFixedOccurrenceWriter,
   admitFixedOccurrence: jest.requireActual('@librechat/api').admitFixedOccurrence,
@@ -4892,7 +4898,7 @@ describe('ResumableAgentController resume metadata', () => {
       expect(mockResolveAgentTurnExecutionPlan).toHaveBeenCalledWith(
         expect.objectContaining({
           conversationId,
-          isEvent: false,
+          kind: undefined,
           event: undefined,
         }),
       );

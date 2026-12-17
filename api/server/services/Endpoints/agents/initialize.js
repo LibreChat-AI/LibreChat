@@ -81,6 +81,8 @@ const {
   admitResolvedAgent,
   resolveEventMCPStrict,
   checkMCPLoad,
+  readEventBinding,
+  readChatTurnState,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -302,7 +304,7 @@ const initializeClientWithProvider = async ({
   const startupTelemetry = getAgentStartupTelemetry(req);
 
   /** @type {string | null} */
-  const streamId = req._resumableStreamId || null;
+  const streamId = readChatTurnState(req).streamId || null;
 
   /** @type {Array<UsageMetadata>} */
   const collectedUsage = [];
@@ -2081,20 +2083,21 @@ const initializeClientWithProvider = async ({
   });
   usageCost.resolveEndpointTokenConfig = resolveEndpointTokenConfig;
 
-  const eventTaskId = req._agentEventTaskId;
+  const eventTaskId = readChatTurnState(req).task;
+  const eventBinding = readEventBinding(req);
   const eventChildActivity =
-    req._agentEventBindingParentConversationId != null &&
+    eventBinding?.parentConversationId != null &&
     typeof conversationId === 'string' &&
     conversationId !== '' &&
     typeof eventTaskId === 'string' &&
     eventTaskId !== ''
       ? {
           runId: streamId ?? eventTaskId,
-          parentRunId: req._agentEventBindingParentConversationId,
+          parentRunId: eventBinding.parentConversationId,
           subagentRunId: eventTaskId,
           subagentType: primaryConfig.id,
           subagentAgentId: primaryConfig.id,
-          parentAgentId: req._agentEventBindingParentAgentId,
+          parentAgentId: eventBinding.parentAgentId,
           publish: (event) =>
             subagentThreadTaskStore.publishTaskActivity(conversationId, eventTaskId, event),
         }
@@ -2326,7 +2329,7 @@ function createInitializeClient(dependencies = {}) {
             retainScheduleMCPCompletion(
               identity,
               {
-                streamId: params.req._resumableStreamId,
+                streamId: readChatTurnState(params.req).streamId,
                 createdAt: params.jobCreatedAt,
               },
               GenerationJobManager.getJobStore(),
@@ -2343,7 +2346,7 @@ function createInitializeClient(dependencies = {}) {
             executionContext: params.executionContext,
             host: dependencies.scheduledBearerHost,
             signal: params.signal,
-            streamId: params.req._resumableStreamId,
+            streamId: readChatTurnState(params.req).streamId,
             jobCreatedAt: params.jobCreatedAt,
             recordFailure: (input) =>
               require('~/server/services/Schedules').recordMCPToolAuthFailure(input),
