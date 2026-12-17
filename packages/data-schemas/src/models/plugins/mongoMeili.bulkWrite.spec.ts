@@ -238,7 +238,7 @@ describe('mongoMeili bulk write indexing (duplicate, fork, import)', () => {
 
   test('excludes temporary bulk-saved chats and removes previously indexed entries overwritten as temporary', async () => {
     const user = new mongoose.Types.ObjectId().toString();
-    const conversationId = 'temp-convo-1';
+    const conversationId = 'temp|convo-1';
 
     await bulkSaveConvos([
       {
@@ -272,7 +272,7 @@ describe('mongoMeili bulk write indexing (duplicate, fork, import)', () => {
     });
 
     expect(mockAddDocuments).not.toHaveBeenCalled();
-    expect(mockDeleteDocuments).toHaveBeenCalledWith([conversationId]);
+    expect(mockDeleteDocuments).toHaveBeenCalledWith(['temp--convo-1']);
   });
 
   test('reconciles a bulk-saved document updated concurrently while batch indexing is in flight', async () => {

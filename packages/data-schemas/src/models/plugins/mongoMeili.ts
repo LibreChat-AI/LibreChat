@@ -444,10 +444,13 @@ const createMeiliMongooseModel = ({
     return await model.findById(doc._id).select(selection).exec();
   };
 
+  const getMeiliDocumentId = (doc: DocumentWithMeiliIndex): string => {
+    const raw = String(doc[primaryKey as keyof DocumentWithMeiliIndex]);
+    return primaryKey === 'conversationId' && raw.includes('|') ? raw.replace(/\|/g, '--') : raw;
+  };
+
   const deleteDocumentAndWait = async (doc: DocumentWithMeiliIndex): Promise<void> => {
-    const deletion = await index.deleteDocument(
-      String(doc[primaryKey as keyof DocumentWithMeiliIndex]),
-    );
+    const deletion = await index.deleteDocument(getMeiliDocumentId(doc));
     await waitForTask(deletion.taskUid);
   };
 
@@ -628,9 +631,7 @@ const createMeiliMongooseModel = ({
             }
 
             if (nonIndexableDocs.length > 0) {
-              const deleteIds = nonIndexableDocs.map((doc) =>
-                String(doc[primaryKey as keyof DocumentWithMeiliIndex]),
-              );
+              const deleteIds = nonIndexableDocs.map((doc) => getMeiliDocumentId(doc));
               await retryDetachedMeiliWrite(async () => {
                 try {
                   const deletion = await index.deleteDocuments(deleteIds);
