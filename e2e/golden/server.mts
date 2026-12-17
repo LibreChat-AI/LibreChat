@@ -47,6 +47,8 @@ export interface Setup {
    * minute.
    */
   limited?: boolean;
+  /** An API key's run may use only the MCP servers its owner approved for the key. */
+  delegated?: boolean;
   /** Agents may use memories, and instructions with the word `BLOCKED` may not reach a model. */
   filtered?: boolean;
 }

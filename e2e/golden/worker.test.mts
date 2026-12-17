@@ -1,7 +1,7 @@
 import { golden, setup } from './harness.mts';
-import { ask, Remote, ROUTES } from './remote.mts';
+import { ask, over, Remote, ROUTES } from './remote.mts';
 import { BLOCKED } from './config.mts';
-import { text } from './json.mts';
+import { at, text } from './json.mts';
 
 /**
  * What a run is refused for once it has started: by the worker of a background response, which is
@@ -37,13 +37,46 @@ golden(harness, 'worker/low-balance', async (run) => {
 
 golden(harness, 'worker/server-gone-strict', async (run) => {
   const agent = await run.agent('main', { tools: ['echo_mcp_gone', 'echo_mcp_plain'] });
-  /* A strict key is refused this in the foreground. The worker does not see what is missing. */
-  run.script('main', { text: ['Done without it'] });
   const strict = await remote.key({ mcpStrict: true });
   const body = ask('responses', agent, 'Use the tool', { background: true });
   const accepted = await remote.post('responses', body, strict);
   return { accepted, read: await remote.poll(text(accepted.body, 'id'), undefined, strict) };
 });
+
+golden(harness, 'worker/server-gone', async (run) => {
+  const agent = await run.agent('main', { tools: ['echo_mcp_gone', 'echo_mcp_plain'] });
+  run.script('main', { text: ['Done without it'] });
+  const body = ask('responses', agent, 'Use the tool', { background: true });
+  const accepted = await remote.post('responses', body);
+  return { accepted, read: await remote.poll(text(accepted.body, 'id')) };
+});
+
+/* `bound` needs values of the run, so each part of a run connects to it anew. */
+for (const strict of [true, false]) {
+  golden(harness, `worker/server-gone-while-paused${strict ? '-strict' : ''}`, async (run) => {
+    const agent = await run.agent('main', { tools: ['guarded_mcp_plain', 'echo_mcp_bound'] });
+    run.script(
+      'main',
+      { tools: [{ name: 'guarded_mcp_plain', args: { value: 'one' } }] },
+      ...(strict ? [] : [{ text: ['Done without it'] }]),
+    );
+    const key = await remote.key({ mcpStrict: strict });
+    const body = ask('responses', agent, 'Use the tool', { background: true });
+    const accepted = await remote.post('responses', body, key);
+    const id = text(accepted.body, 'id');
+    const waiting = (read: unknown) => at(read, 'required_action') != null || over(read);
+    const paused = await remote.poll(id, waiting, key);
+    harness.mcp.down.add('bound');
+    const decided = await harness.client.send(`/api/agents/responses/${id}/review`, {
+      token: harness.owner.token,
+      body: {
+        actionId: at(paused.body, 'required_action', 'action_id'),
+        decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
+      },
+    });
+    return { accepted, paused, decided, read: await remote.poll(id, over, key) };
+  });
+}
 
 for (const route of ROUTES) {
   golden(harness, `worker/blocked-memory-${route}`, async (run) => {

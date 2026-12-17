@@ -92,13 +92,6 @@ const KNOWN: Difference[] = [
       size(recording('worker/blocked-memory-completions'), 'provider') === 0,
   },
   {
-    id: 'strict in the background',
-    says: 'a background run with a strict key goes on without a missing server',
-    holds: () =>
-      size(recording('limits/responses-server-gone-strict'), 'provider') === 0 &&
-      size(recording('worker/server-gone-strict'), 'provider') === 1,
-  },
-  {
     id: 'stopped runs',
     says: 'a stopped chat turn is charged an estimate, a run left by its API caller nothing',
     holds: () =>

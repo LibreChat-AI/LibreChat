@@ -286,6 +286,56 @@ describe('executeAgentRun', () => {
     expect(order).toEqual(['journal', 'provider', 'execute', 'drain', 'publish']);
   });
 
+  describe('release', () => {
+    const failure = new Error('failed');
+    const fail = async () => {
+      throw failure;
+    };
+
+    it.each([
+      ['finishes', {}],
+      ['fails', { execute: fail }],
+      ['cannot be published', { onEnrolled: fail }],
+      ['cannot be settled', { afterSettle: fail }],
+    ])('runs once, after settlement, when the run %s', async (_outcome, overrides) => {
+      const release = jest.fn(async () => undefined);
+      const run = executeAgentRun({
+        envelope: createEnvelope(),
+        runId: 'run-1',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        execute: async () => undefined,
+        release,
+        ...overrides,
+      });
+
+      await run.catch((error) => expect(error).toBe(failure));
+
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(release.mock.invocationCallOrder[0]).toBeGreaterThan(
+        manager.completeJob.mock.invocationCallOrder[0],
+      );
+    });
+
+    it('runs once for a run that another server started first', async () => {
+      manager.beginProviderExecution.mockResolvedValue(false);
+      const release = jest.fn(async () => undefined);
+
+      await expect(
+        executeAgentRun({
+          envelope: createEnvelope(),
+          runId: 'run-1',
+          conversationId: 'conversation-1',
+          isPrincipalActive: async () => true,
+          execute: async () => undefined,
+          release,
+        }),
+      ).rejects.toMatchObject({ code: 'RUN_REPLACED' });
+
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('does not start provider work if durable enrollment publication fails', async () => {
     const failure = new Error('enrollment journal unavailable');
     const execute = jest.fn();
