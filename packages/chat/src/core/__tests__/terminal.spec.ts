@@ -1,4 +1,5 @@
-import type { TMessage, TSubmission } from 'librechat-data-provider';
+import { Constants } from 'librechat-data-provider';
+import type { TConversation, TMessage, TSubmission } from 'librechat-data-provider';
 import type { TerminalContext, StreamStatusResponse } from '../resumable';
 import {
   ResumableRun,
@@ -123,6 +124,37 @@ describe('handoffToReplacement', () => {
       handoffToReplacement(ctx, 'c-1', { ...replacement, generationProtocolVersion: 1 }),
     ).resolves.toBe(false);
     expect(ctx.sub.run.replacementHandoff).toBe(false);
+  });
+
+  it('adopts the saved conversation id and flushes pending deltas for a new-chat handoff', async () => {
+    const { ctx, host, run } = setup();
+    run.optimisticStreamIds.add('c-1');
+    const newSub = new ResumableSubscription(run, host, {
+      streamId: 'c-1',
+      submission,
+      isResume: false,
+      generationCreatedAt: 2000,
+      generationProtocolVersion: 2,
+    });
+    newSub.claim();
+
+    await expect(handoffToReplacement({ ...ctx, sub: newSub }, 'c-1', replacement)).resolves.toBe(
+      true,
+    );
+
+    const update = (host.pane.updateConversation as jest.Mock).mock.calls[0]?.[0] as (
+      current: TConversation | null,
+    ) => TConversation | null;
+    expect(update({ conversationId: Constants.NEW_CONVO } as TConversation)).toEqual({
+      conversationId: 'c-1',
+    });
+    expect(update({ conversationId: 'c-existing' } as TConversation)).toEqual({
+      conversationId: 'c-existing',
+    });
+    expect(host.events.flushPendingDeltas).toHaveBeenCalledTimes(1);
+    expect((host.events.flushPendingDeltas as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(
+      (host.events.clearStepMaps as jest.Mock).mock.invocationCallOrder[0],
+    );
   });
 });
 
