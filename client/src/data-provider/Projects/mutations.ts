@@ -30,15 +30,19 @@ export const useCreateProjectMutation = (): UseMutationResult<
 };
 
 export const useUpdateProjectMutation = (): UseMutationResult<
-  TChatProject,
+  TChatProject | undefined,
   unknown,
   TUpdateChatProjectRequest,
   unknown
 > => {
   const queryClient = useQueryClient();
   return useMutation((payload: TUpdateChatProjectRequest) => dataService.updateProject(payload), {
-    onSuccess: (project) => {
-      queryClient.setQueryData([QueryKeys.project, project._id], project);
+    onSuccess: (project, { projectId }) => {
+      if (project) {
+        queryClient.setQueryData([QueryKeys.project, projectId], project);
+      } else {
+        queryClient.invalidateQueries([QueryKeys.project, projectId]);
+      }
       queryClient.invalidateQueries([QueryKeys.projects]);
     },
   });

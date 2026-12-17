@@ -1661,9 +1661,15 @@ export function getProjectById(projectId: string): Promise<t.TChatProject> {
   return request.get(endpoints.projectById(projectId));
 }
 
-export function updateProject(payload: t.TUpdateChatProjectRequest): Promise<t.TChatProject> {
+export async function updateProject(
+  payload: t.TUpdateChatProjectRequest,
+): Promise<t.TChatProject | undefined> {
   const { projectId, ...data } = payload;
-  return request.patch(endpoints.projectById(projectId), data);
+  const project: t.TChatProject | '' | undefined = await request.patch(
+    endpoints.projectById(projectId),
+    data,
+  );
+  return project || undefined;
 }
 
 export function deleteProject(projectId: string): Promise<t.TDeleteChatProjectResponse> {
