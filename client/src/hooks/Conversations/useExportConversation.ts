@@ -19,7 +19,7 @@ import useBuildMessageTree from '~/hooks/Messages/useBuildMessageTree';
 import { isUnacknowledgedUserMessage } from '~/utils/messages';
 import { importWithRecovery } from '~/lib/assets/lazy';
 import { NotificationSeverity } from '~/common';
-import { formatMessageText } from './format';
+import { formatMessageCSVText, formatMessageText } from './format';
 import { cleanupPreset } from '~/utils';
 import { useLocalize } from '~/hooks';
 
@@ -196,10 +196,16 @@ export default function useExportConversation({
         if (!message) {
           continue;
         }
-        data.push(message);
+        data.push({
+          ...message,
+          text: formatMessageCSVText({ message, localize }),
+        });
       }
-    } else {
-      data.push(messages);
+    } else if (messages) {
+      data.push({
+        ...messages,
+        text: formatMessageCSVText({ message: messages, localize }),
+      });
     }
 
     const exportFromJSON = await loadExportFromJSON();
