@@ -5,6 +5,7 @@ const {
   createArtifactService,
   createArtifactSweeper,
   createArtifactHandlers,
+  createPublicAccess,
   createViewLinks,
   createDraftChecker,
   draftWorkerPath,
@@ -53,6 +54,14 @@ const artifactTools = {
   checker: createDraftChecker(draftWorkerPath(), { logger }),
 };
 
+const openPublicLink = createPublicAccess({
+  db,
+  check,
+  isBanned,
+  getAppConfig,
+  env: process.env,
+});
+
 const mountArtifactOrigin = createArtifactMount({
   db,
   check,
@@ -60,6 +69,7 @@ const mountArtifactOrigin = createArtifactMount({
   logger,
   isBanned,
   getAppConfig,
+  openPublicLink,
   env: process.env,
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
