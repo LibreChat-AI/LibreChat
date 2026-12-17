@@ -275,6 +275,51 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           expect(await stored()).toBe(1);
         }));
 
+      /** Runs `event` in full right before the row is stored, and stops the writer behind it. */
+      const storeLate = async (event: () => Promise<unknown>) => {
+        let phase: 'before' | 'during' | 'after' = 'before';
+        const restore = interceptWrites(mongoose, {
+          before: async ({ collection }) => {
+            if (phase !== 'before' || collection !== rows(name).collectionName) return;
+            phase = 'during';
+            await event();
+            phase = 'after';
+          },
+          after: ({ collection }) => {
+            if (phase === 'after' && collection === rows(name).collectionName)
+              throw new Error('Server stopped');
+          },
+        });
+        const outcome = await write().catch((error: Error) => error.message);
+        restore();
+        expect(outcome).toBe('Server stopped');
+        expect(await rows(name).countDocuments({ unchecked: true })).toBe(1);
+      };
+
+      it.each(Object.keys(deletions) as Array<keyof typeof deletions>)(
+        'is erased by the cleanup when %s is deleted before it is stored and its writer stops',
+        (deleted) =>
+          scoped(async () => {
+            await storeLate(deletions[deleted]);
+            await maintain();
+            expect(await rows(name).countDocuments({})).toBe(0);
+          }),
+      );
+
+      it('keeps the deadline it missed when its writer stops after storing it', () =>
+        scoped(async () => {
+          const deadline = new Date(Date.now() + DAY);
+          await storeLate(() =>
+            createResponseRetention(mongoose)(owner, mapping.conversationId, deadline),
+          );
+          expect((await rows(name).findOne({}))?.expiredAt).toBeUndefined();
+          await maintain();
+          const rowsLeft = await rows(name).find({}).toArray();
+          expect(rowsLeft).toHaveLength(1);
+          expect(rowsLeft[0]).toMatchObject({ expiredAt: deadline });
+          expect(rowsLeft[0].unchecked).toBeUndefined();
+        }));
+
       it('is stored once when it arrives several times at once', () =>
         scoped(async () => {
           const results = await Promise.all(Array.from({ length: 8 }, () => write()));
