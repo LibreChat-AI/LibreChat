@@ -95,7 +95,7 @@ it('keeps a deleting parent until admitted work drains and rejects delayed admis
     await expect(runs.admit(event(), 102)).rejects.toMatchObject({ code: 'invalid_transition' });
   }));
 
-it('waits for an inserting admission before deciding whether deletion can finish', () =>
+it('finishes a deletion beside an inserting admission, which is then refused', () =>
   scope(async () => {
     await methods.createAgentChannel(channel());
     let entered!: () => void;
@@ -115,23 +115,14 @@ it('waits for an inserting admission before deciding whether deletion can finish
     });
     const admission = runs.admit(event(), 100);
     await waitForPause(started, admission);
-    let finished = false;
-    const deletion = methods.deleteAgentChannel('channel', 'owner').then((result) => {
-      finished = true;
-      return result;
-    });
-    const drained = Promise.allSettled([admission, deletion]);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(finished).toBe(false);
+      expect(await methods.deleteAgentChannel('channel', 'owner')).toEqual({ status: 'deleted' });
     } finally {
       release();
       paused.mockRestore();
-      await drained;
     }
-    expect(await admission).toMatchObject({ duplicate: false });
-    expect(await deletion).toEqual({ status: 'pending_drain' });
-    expect(await methods.getAgentChannel('channel')).toMatchObject({ status: 'deleting' });
+    await expect(admission).rejects.toMatchObject({ code: 'invalid_transition' });
+    expect(await mongoose.models.ChannelRun.countDocuments({})).toBe(0);
   }));
 
 it('leaves deletion retryable after dependent erasure fails', () =>

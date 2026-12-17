@@ -260,6 +260,7 @@ describe('prepareResponseRunPrompt', () => {
       new Set(),
       false,
       false,
+      { bodies: undefined, fresh: new Set() },
     );
     expect(seenAgentInstructions).toEqual(['You are a librarian.']);
     expect(primaryConfig.instructions).toBe('You are a librarian.\n\nAnswer in German.');

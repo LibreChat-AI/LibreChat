@@ -21,6 +21,10 @@ import type {
   PreparedOpenAIRunPrompt,
 } from './prompt';
 import type {
+  PrimeInvokedSkillsForProfilesDeps,
+  primeInvokedSkillsForProfiles,
+} from '../skillFiles';
+import type {
   ResponseExecutionRuntime,
   createResponseExecutionRuntime,
 } from '../responses/runtime';
@@ -241,6 +245,13 @@ export interface RemoteAgentServices
   checkMCPLoad(): ReturnType<typeof checkMCPLoad>;
   resolveToolRoleGrants(): Promise<ToolRoleGrants>;
   canCreateSkill(): Promise<boolean>;
+  /** Loads the skills that earlier turns used, as far as the caller may still see them. */
+  primeSkills(
+    params: Pick<
+      PrimeInvokedSkillsForProfilesDeps,
+      'payload' | 'signal' | 'accessibleSkillIds' | 'executionProfiles'
+    >,
+  ): ReturnType<typeof primeInvokedSkillsForProfiles>;
   getEndpointModels: RemoteDiscoveryParams['getEndpointModels'];
   getConfigServers(): Promise<Record<string, ParsedServerConfig> | undefined>;
 

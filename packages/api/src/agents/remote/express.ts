@@ -17,6 +17,7 @@ import type {
 import type { ChatCompletionRunEnvelope, ResponsesRunEnvelope } from '../envelope';
 import type { ResolveToolRoleGrantsParams } from '~/tools/rolePermissions';
 import type { GeneratedFileQueueDeps } from '~/files/provision/callback';
+import type { PrimeInvokedSkillsForProfilesDeps } from '../skillFiles';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { AgentKeyMCPGrantHost } from '~/apiKeys/grants';
 import type { OpenAIResponseContext } from '../openai/types';
@@ -33,6 +34,7 @@ import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
+import { primeInvokedSkillsForProfiles } from '../skillFiles';
 import { resolveRequestTenantId } from '~/middleware/tenant';
 import { createMarketplaceAwareAgentLoader } from '../load';
 import { isTemporaryTurn } from '~/conversations/retention';
@@ -79,6 +81,18 @@ type ResponseRuntimeOptions = Parameters<typeof createResponseExecutionRuntime>[
 type ResponseRuntimeStorage = NonNullable<ResponseRuntimeOptions['toolApprovalStorage']> &
   Required<Pick<ResponseRuntimeOptions, 'getMessage' | 'addConvoToolApprovalAllows'>>;
 
+/** How the skills of earlier turns and their files are read. */
+type SkillPrimeDeps = Pick<
+  PrimeInvokedSkillsForProfilesDeps,
+  | 'getSkillByName'
+  | 'listSkillFiles'
+  | 'getSessionInfo'
+  | 'checkIfActive'
+  | 'getStrategyFunctions'
+  | 'batchUploadCodeEnvFiles'
+  | 'updateSkillFileCodeEnvIds'
+>;
+
 /** The app's own functions behind a run. Those bound to a run get the request it came from. */
 export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   db: {
@@ -101,6 +115,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   balance: Pick<AgentRunBalance, 'admit'>;
   prepareGrant: AgentKeyMCPGrantHost['prepare'];
   canCreateSkill(params: Pick<Http, 'req'>): Promise<boolean>;
+  getSkillToolDeps(): ReturnType<RemoteAgentDeps['getSkillToolDeps']> & SkillPrimeDeps;
   getEndpointModels(
     req: ServerRequest,
     ...args: Parameters<RemoteAgentServices['getEndpointModels']>
@@ -139,6 +154,7 @@ export interface RemoteAgentHelpers {
   discoverRemoteRunAgents: typeof discoverRemoteRunAgents;
   buildInlineMemoryContext: typeof buildInlineMemoryContext;
   sendResponsesErrorResponse: typeof sendResponsesErrorResponse;
+  primeInvokedSkillsForProfiles: typeof primeInvokedSkillsForProfiles;
 }
 
 export interface RemoteAgentPorts {
@@ -216,6 +232,8 @@ function bindServices(
     resolveToolRoleGrants: () =>
       helpers.resolveToolRoleGrants({ req, getRoleByName: db.getRoleByName }),
     canCreateSkill: () => wiring.canCreateSkill({ req }),
+    primeSkills: (params) =>
+      helpers.primeInvokedSkillsForProfiles({ ...wiring.getSkillToolDeps(), ...params, req }),
     getEndpointModels: (...args) => wiring.getEndpointModels(req, ...args),
     getConfigServers: () => wiring.getConfigServers(req),
 
@@ -436,6 +454,7 @@ export function createRemoteAgentPorts(
     discoverRemoteRunAgents,
     buildInlineMemoryContext,
     sendResponsesErrorResponse,
+    primeInvokedSkillsForProfiles,
   },
 ): RemoteAgentPorts {
   /** Helpers that take the request still read its body, which is the validated payload from here. */
