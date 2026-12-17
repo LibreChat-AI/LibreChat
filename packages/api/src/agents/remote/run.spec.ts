@@ -5,10 +5,10 @@ import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './
 import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
 import type { RemoteRunSetup } from './setup';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
+import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
+import { createSubagentUsageSink, recordFallbackTokenUsage } from '../usage';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { createCachedTokenCounter } from '../client';
-import { createSubagentUsageSink } from '../usage';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
 
@@ -112,8 +112,84 @@ describe('createRemoteRun', () => {
     expect(settleUsage).not.toHaveBeenCalled();
     await expect(run.execute().catch((failure) => failure)).resolves.toBe(error);
 
-    expect(settleUsage.mock.calls).toEqual([[outcome, usage]]);
+    expect(settleUsage.mock.calls).toEqual([[outcome, usage, undefined]]);
     expect(step.tracked).toEqual([settled]);
+  });
+
+  it('measures the prompt and the answer of a stopped run, and no run stopped before it began', async () => {
+    const controller = new AbortController();
+    const step = createStep({}, controller);
+    const written = jest.fn();
+    const settleUsage = jest.fn<Promise<unknown>, Parameters<SettleUsage>>(async () => undefined);
+    let handlers: RemoteRunParams['handlers'];
+    const run = await createRemoteRun(
+      {
+        ...step,
+        messages: [new HumanMessage('Hi')],
+        handlers: { on_message_delta: { handle: written } },
+        collectedUsage: [],
+        settleUsage,
+        processRun: async () => {
+          for (const text of ['Half an ', 'answer']) {
+            const delta = { id: 'step', delta: { content: [{ type: 'text', text }] } };
+            handlers?.on_message_delta.handle('on_message_delta', delta as never);
+          }
+          controller.abort();
+          throw new Error('aborted');
+        },
+      },
+      createServices(),
+      {
+        createRun: async (params) => {
+          handlers = params.customHandlers;
+          return {} as RemoteRun['run'];
+        },
+        createSafeUser,
+        getSafeErrorMetadata,
+        resolveRecursionLimit,
+        createSubagentUsageSink,
+        createCachedTokenCounter: async () => () => 7,
+      },
+    );
+
+    await expect(run.execute()).rejects.toThrow('aborted');
+    expect(written).toHaveBeenCalledTimes(2);
+    expect(settleUsage.mock.calls[0][2]?.()).toEqual({
+      promptTokens: 7,
+      completionTokens: countFormattedMessageTokens(
+        { role: 'assistant', content: 'Half an answer' },
+        'o200k_base',
+      ),
+    });
+
+    await expect(run.execute()).rejects.toThrow('aborted');
+    expect(settleUsage.mock.calls[1]).toEqual(['stopped', [], undefined]);
+  });
+
+  it('leaves a resumed run without an estimate, since its prompt was charged before the pause', async () => {
+    const settleUsage = jest.fn<Promise<unknown>, Parameters<SettleUsage>>(async () => undefined);
+    const run = await createRemoteRun(
+      {
+        ...createStep(),
+        messages: [new HumanMessage('Hi')],
+        handlers: {},
+        collectedUsage: [],
+        options: { messages: [] },
+        processRun: async () => undefined,
+        settleUsage,
+      },
+      createServices(),
+      {
+        createRun: async () => ({}) as RemoteRun['run'],
+        createSafeUser,
+        getSafeErrorMetadata,
+        resolveRecursionLimit,
+        createSubagentUsageSink,
+        createCachedTokenCounter: async () => () => 7,
+      },
+    );
+    await run.execute();
+    expect(settleUsage).toHaveBeenCalledWith('completed', [], undefined);
   });
 
   it('keeps the caller and the grant of the run whatever its protocol adds', async () => {
@@ -231,23 +307,34 @@ describe('createRemoteRun', () => {
 });
 
 describe('createRemoteUsageSettlement', () => {
-  const settle = (recordCollectedUsage: jest.Mock) =>
+  const settle = (
+    recordCollectedUsage: jest.Mock,
+    fallback: typeof recordFallbackTokenUsage = jest.fn(),
+  ) =>
     createRemoteUsageSettlement(createStep(), createServices(), deps, {
       getBalanceConfig,
       getSafeErrorMetadata,
       recordCollectedUsage,
       getTransactionsConfig,
+      recordFallbackTokenUsage: fallback,
     });
+  const estimate = jest.fn(() => ({ promptTokens: 40, completionTokens: 4 }));
 
-  it('charges a completed run and nothing for one that failed or was stopped', async () => {
+  beforeEach(() => {
+    estimate.mockClear();
+    jest.mocked(deps.db.spendTokens).mockClear();
+  });
+
+  it.each([
+    ['completed', 'message'],
+    ['failed', 'message'],
+    ['stopped', 'abort'],
+  ] as const)('charges a %s run once for what was reported', async (outcome, context) => {
     const record = jest.fn(async () => undefined);
-    const settleUsage = settle(record);
+    await settle(record, recordFallbackTokenUsage)(outcome, usage, estimate);
 
-    expect(settleUsage('failed', usage)).toBeUndefined();
-    expect(settleUsage('stopped', usage)).toBeUndefined();
-    expect(record).not.toHaveBeenCalled();
-
-    await settleUsage('completed', usage);
+    expect(estimate).not.toHaveBeenCalled();
+    expect(deps.db.spendTokens).not.toHaveBeenCalled();
     expect(record).toHaveBeenCalledTimes(1);
     expect(record).toHaveBeenCalledWith(
       expect.objectContaining({ spendTokens: deps.db.spendTokens }),
@@ -257,8 +344,35 @@ describe('createRemoteUsageSettlement', () => {
         conversationId: 'conversation-1',
         collectedUsage: usage,
         model: 'gpt-4',
+        context,
       }),
     );
+  });
+
+  it.each([
+    ['stopped', 1],
+    ['failed', 0],
+    ['completed', 0],
+  ] as const)('estimates a %s run without a report %i times', async (outcome, times) => {
+    await settle(
+      jest.fn(async () => undefined),
+      recordFallbackTokenUsage,
+    )(outcome, [], estimate);
+
+    expect(deps.db.spendTokens).toHaveBeenCalledTimes(times);
+    if (!times) return;
+    expect(deps.db.spendTokens).toHaveBeenCalledWith(
+      expect.objectContaining({ context: 'abort', messageId: 'run-1', user: 'user-1' }),
+      { promptTokens: 40, completionTokens: 4 },
+    );
+  });
+
+  it('charges nothing for a run stopped before it began', async () => {
+    await settle(
+      jest.fn(async () => undefined),
+      recordFallbackTokenUsage,
+    )('stopped', [], undefined);
+    expect(deps.db.spendTokens).not.toHaveBeenCalled();
   });
 
   it('does not fail an answered run when its usage cannot be recorded', async () => {

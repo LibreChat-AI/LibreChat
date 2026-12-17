@@ -151,9 +151,9 @@
         "endedAt": "<time>",
         "entry": "responses",
         "expiresAt": "<time>",
-        "inputTokens": 0,
+        "inputTokens": 6,
         "keyId": "<object:1>",
-        "outputTokens": 0,
+        "outputTokens": 6,
         "runId": "<resp:1>",
         "startedAt": "<time>",
         "state": "cancelled",
@@ -161,6 +161,35 @@
       }
     ],
     "messages": [],
-    "usage": []
+    "usage": [
+      {
+        "context": "abort",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": "<estimate>",
+        "tokenType": "completion",
+        "tokenValue": "<estimate>",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "abort",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": "<estimate>",
+        "tokenType": "prompt",
+        "tokenValue": "<estimate>",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
   }
 }
