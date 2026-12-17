@@ -270,6 +270,8 @@ export function createOriginHandler<File extends ServedFile = ServedFile>(
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-DNS-Prefetch-Control', 'off');
+    /** Asks for a process apart from LibreChat, which a script that never ends would stop as well. */
+    res.setHeader('Origin-Agent-Cluster', '?1');
     /** The artifact has no origin of its own, so it needs this to read its own files. */
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');

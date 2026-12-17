@@ -33,6 +33,7 @@ test.beforeAll(async () => {
         },
       },
       picture: page('<p>text</p><img src="late.png">'),
+      endless: page('<p>text</p><script>for (;;);</script>'),
       links: page(`<a href="${LINK}">out</a>`),
       eager: page(
         `<a href="${LINK}">out</a><p>idle</p><script>setInterval(() => document.querySelector('a').click(), 100)</script>`,
@@ -108,6 +109,17 @@ test('says why there is nothing to see', async ({ page: tab }) => {
   }
   await retry(tab).click();
   await expect(artifact(tab).locator('.tile')).toHaveCount(3);
+});
+
+test('goes on working beside a script that never ends', async ({ page: tab, browserName }) => {
+  test.skip(browserName !== 'chromium', 'the others ignore the request for a process apart');
+  test.setTimeout(45_000);
+  await open(tab, 'endless');
+  await expect(tab.getByText('The artifact is taking long to start')).toBeVisible({
+    timeout: 20_000,
+  });
+  await tab.getByRole('button', { name: 'Close' }).click();
+  await expect(tab.locator('section iframe')).toHaveCount(0);
 });
 
 test('keeps offering to try again', async ({ page: tab }) => {
