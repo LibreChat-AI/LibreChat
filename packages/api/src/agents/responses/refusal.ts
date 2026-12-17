@@ -1,6 +1,5 @@
 import { tenantStorage } from '@librechat/data-schemas';
 import type { StoredResponseRecord } from '@librechat/data-schemas';
-import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { AgentTriggerDeliveryFailure } from '../triggers/engine';
 import type { createResponseRetirement } from './retirement';
 import type { ResponseError } from './types';
@@ -8,7 +7,6 @@ import { RESPONSE_WORKER_TOKEN_EXPIRED } from './worker';
 import { responseTenantId } from './scope';
 
 export interface ResponseRefusalDependencies {
-  jobs: Pick<GenerationJobManagerClass, 'getJob'>;
   retire: ReturnType<typeof createResponseRetirement>;
   /** Frees the run slot that a queued response holds until a worker takes it. */
   release?: (userId: string, responseId: string) => Promise<void>;
@@ -45,14 +43,9 @@ export function createResponseRefusal(
     tenantStorage.run(
       { tenantId: responseTenantId(record.tenantId), userId: record.userId },
       async () => {
-        const { userId, responseId, resume } = record;
-        if (resume) {
-          const job = await deps.jobs.getJob(responseId);
-          if (job?.metadata.providerExecutionStartedId === resume.providerExecutionId) return;
-        }
-        // A response its owner already stopped stays cancelled.
-        const error = record.cancellationRequestedAt == null ? refusalError(failure) : undefined;
-        const outcome = await deps.retire(record, responseId, undefined, error);
+        const { userId, responseId } = record;
+        const error = refusalError(failure);
+        const outcome = await deps.retire(record, responseId, undefined, { record, error });
         await deps.release?.(userId, responseId);
         // Without its job a paused run cannot be ended here. Its review tells the owner so.
         if (outcome === 'pending') deps.onError(new Error('Refused response could not be ended'));

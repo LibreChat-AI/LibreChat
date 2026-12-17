@@ -1,9 +1,6 @@
 import type { StoredResponseRecord } from '@librechat/data-schemas';
 import type { AgentTriggerDeliveryFailure } from '../triggers/engine';
 import type { ResponseRefusalDependencies } from './refusal';
-import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
-import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
-import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createResponseRefusal, refusalError } from './refusal';
 import { RESPONSE_WORKER_TOKEN_EXPIRED } from './worker';
 
@@ -51,66 +48,18 @@ describe('refusalError', () => {
 });
 
 describe('createResponseRefusal', () => {
-  let jobs: GenerationJobManagerClass;
-  beforeEach(() => {
-    jobs = new GenerationJobManagerClass();
-    jobs.configure({
-      jobStore: new InMemoryJobStore(),
-      eventTransport: new InMemoryEventTransport(),
-    });
-    jobs.initialize();
-  });
-  afterEach(() => jobs.destroy());
-
-  function setup(outcome: 'stopped' | 'pending' = 'stopped') {
+  it.each(['stopped', 'pending'] as const)('frees the run slot when it is %s', async (outcome) => {
     const retire = jest.fn<
       ReturnType<ResponseRefusalDependencies['retire']>,
       Parameters<ResponseRefusalDependencies['retire']>
     >(async () => outcome);
     const release = jest.fn(async () => {});
     const onError = jest.fn();
-    return {
-      retire,
-      release,
-      onError,
-      refuse: createResponseRefusal({ jobs, retire, release, onError }),
-    };
-  }
 
-  const resume = {
-    actionId: 'action',
-    previousProviderExecutionId: 'first',
-    intentId: 'intent',
-    providerExecutionId: 'second',
-    fingerprint: 'decision',
-    decisionJSON: '{}',
-    resolutionJSON: '{}',
-    state: 'reserved' as const,
-    reservedAt: 0,
-  };
+    await createResponseRefusal({ retire, release, onError })(record, failure(403));
 
-  it('leaves a resumed run that did start to settle its own response', async () => {
-    const f = setup();
-    await jobs.createJob(record.responseId, record.userId, record.conversationId);
-    await jobs.getJobStore().updateJob(record.responseId, { providerExecutionStartedId: 'second' });
-
-    await f.refuse({ ...record, resume }, failure(503));
-
-    expect(f.retire).not.toHaveBeenCalled();
-    expect(f.release).not.toHaveBeenCalled();
-  });
-
-  it('keeps a response its owner already stopped cancelled', async () => {
-    const f = setup();
-    await f.refuse({ ...record, cancellationRequestedAt: 1 }, failure(401));
-    expect(f.retire.mock.calls[0][3]).toBeUndefined();
-    expect(f.release).toHaveBeenCalledWith('user', 'resp_refused');
-  });
-
-  it('reports a paused run that cannot be ended without its job', async () => {
-    const f = setup('pending');
-    await f.refuse({ ...record, resume }, failure(401));
-    expect(f.retire.mock.calls[0][3]).toMatchObject({ code: 'response_authority_changed' });
-    expect(f.onError).toHaveBeenCalledTimes(1);
+    expect(retire.mock.calls[0][3]).toMatchObject({ record, error: { code: 'its_code' } });
+    expect(release).toHaveBeenCalledWith('user', 'resp_refused');
+    expect(onError).toHaveBeenCalledTimes(outcome === 'pending' ? 1 : 0);
   });
 });

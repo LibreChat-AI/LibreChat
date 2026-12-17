@@ -33,6 +33,7 @@ import {
 import { createAgentTriggerService, createAgentTriggerProducerBinding } from '../triggers/service';
 import { mintBackgroundResponseWorkerToken, mintResponseResumeWorkerToken } from './worker';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { createBackgroundResponseEnvelope, createResponseResumeEnvelope } from './queue';
 import { buildPendingBackgroundResponse, canonicalResponseJSON } from './background';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
@@ -41,7 +42,6 @@ import { PreflightError } from '~/agents/authority/preflight';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { createAgentRunConcurrency } from '../limits/runs';
-import { createBackgroundResponseEnvelope } from './queue';
 import { buildResponseInputChain } from './persistence';
 import { MCP_NOT_READY_MESSAGE } from '~/agents/errors';
 import { createBackgroundResponsesHost } from './host';
@@ -800,6 +800,48 @@ describe('a background response whose worker is refused before it starts', () =>
     expect(await scoped(() => storage.read(record, record.responseId))).toEqual(ended);
   });
 
+  it('leaves a resumed run alone that did start', async () => {
+    const f = await fixture(undefined, {
+      validate: async () => true,
+      admitResume: async () => ({ ok: false, code: 'response_resume_unavailable' }),
+    });
+    const { id, action, owner } = await ownerPause(f.credential.id);
+    const paused = (await scoped(() => storage.read(owner, id)))!;
+    const saved = await scoped(() =>
+      storage.reserveResume(
+        owner,
+        id,
+        {
+          generationCreatedAt: paused.generationCreatedAt!,
+          actionId: action.actionId,
+          previousProviderExecutionId: paused.review!.providerExecutionId,
+          intentId: 'intent',
+          providerExecutionId: 'next-attempt',
+          fingerprint: 'fingerprint',
+          decisionJSON: '{}',
+          resolutionJSON: '{}',
+        },
+        Date.now(),
+      ),
+    );
+    if (!saved.ok) throw new Error('Missing saved resume');
+    await GenerationJobManager.getJobStore().updateJob(id, {
+      providerExecutionStartedId: 'next-attempt',
+    });
+    await f.host.sourceDispatchers.get('responses.resume')!.settleBeforeDeadLetter!(
+      createResponseResumeEnvelope(saved.record),
+      {
+        code: 'response_acknowledgement_unavailable',
+        message: 'lost',
+        certainty: 'ambiguous',
+        retryable: true,
+        attemptedAt: new Date(),
+      },
+    );
+    expect(await scoped(() => storage.read(owner, id))).toEqual(saved.record);
+    expect((await GenerationJobManager.getJob(id))?.status).toBe('requires_action');
+  });
+
   it('leaves the response to a worker that enrolled while the queue gave it up', async () => {
     const f = await fixture();
     const record = await reserveUnstarted(f.credential.id);
@@ -812,16 +854,19 @@ describe('a background response whose worker is refused before it starts', () =>
       });
       return publish(owner, id, revision, update);
     });
-    await f.host.sourceDispatchers.get('responses')!.settleBeforeDeadLetter!(
-      createBackgroundResponseEnvelope(record),
-      {
-        code: 'response_acknowledgement_unavailable',
-        message: 'lost',
-        certainty: 'ambiguous',
-        retryable: true,
-        attemptedAt: new Date(),
-      },
-    );
+    const settle = async () =>
+      f.host.sourceDispatchers.get('responses')!.settleBeforeDeadLetter!(
+        createBackgroundResponseEnvelope(record),
+        {
+          code: 'response_acknowledgement_unavailable',
+          message: 'lost',
+          certainty: 'ambiguous',
+          retryable: true,
+          attemptedAt: new Date(),
+        },
+      );
+    await expect(settle()).rejects.toThrow('changed while it was ended');
+    await settle();
     const current = await scoped(() => storage.read(record, record.responseId));
     expect(current).toMatchObject({ status: 'in_progress', generationCreatedAt: 1234 });
     expect(current?.cancellationRequestedAt).toBeUndefined();

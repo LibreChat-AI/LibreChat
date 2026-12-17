@@ -28,6 +28,12 @@ export interface ResponseRetirementDependencies {
   now?: () => number;
 }
 
+/** A delivery the queue gave up: why, and the response as it was when that was decided. */
+export interface RefusedDelivery {
+  record: StoredResponseRecord;
+  error: ResponseError;
+}
+
 const terminal = (record: StoredResponseRecord) =>
   ['completed', 'failed', 'incomplete', 'cancelled'].includes(record.status);
 
@@ -36,8 +42,8 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
   owner: ResponseOwner,
   responseId: string,
   confirmRestartOrphan?: (record: StoredResponseRecord) => Promise<boolean>,
-  /** Ends the response as failed for this reason. Without one it is cancelled. */
-  refusal?: ResponseError,
+  /** Ends the response as failed, unless its run did start or its owner stopped it. */
+  refusal?: RefusedDelivery,
 ) => Promise<'stopped' | 'pending'> {
   const recover =
     deps.recoverTerminal ??
@@ -164,8 +170,10 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     return 'stopped';
   }
   return async (owner, responseId, confirmRestartOrphan, refusal) => {
-    const status = refusal ? ('failed' as const) : ('cancelled' as const);
-    const outcome = { status, ...(refusal ? { error: refusal } : {}) };
+    const outcome = ({ cancellationRequestedAt }: StoredResponseRecord) =>
+      refusal && cancellationRequestedAt == null
+        ? { status: 'failed' as const, error: refusal.error }
+        : { status: 'cancelled' as const };
     // Only a Stop records its intent. A refusal tried again must not read its own as the owner's.
     let record = refusal
       ? await deps.storage.read(owner, responseId)
@@ -180,16 +188,23 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     if (record.pendingTerminal) {
       return terminal(await recover(record)) ? 'stopped' : 'pending';
     }
+    // A late worker enrolled this run, or a later one, after all: that run settles the response.
+    if (refusal && refusal.record.generationCreatedAt !== record.generationCreatedAt)
+      return 'stopped';
     if (record.generationCreatedAt == null) {
+      const ending = outcome(record);
       const response = {
         ...buildPendingBackgroundResponse(record),
-        ...outcome,
+        ...ending,
         completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
       };
-      const ended = await deps.storage.publish(owner, responseId, record.revision, {
-        status,
-        responseJSON: JSON.stringify(response),
-      });
+      const ended = await deps.storage.publish(
+        owner,
+        responseId,
+        record.revision,
+        { status: ending.status, responseJSON: JSON.stringify(response) },
+        { unstopped: ending.status === 'failed' },
+      );
       // This CAS beats enrollment publication, which must succeed before provider startup.
       if (ended.ok) return 'stopped';
       record = await deps.storage.read(owner, responseId);
@@ -202,11 +217,8 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
         await recover(record);
         return 'stopped';
       }
-      if (refusal) {
-        // A late worker enrolled after all: its run settles the response.
-        if (record.generationCreatedAt != null) return 'stopped';
-        throw new Error('Refused response changed while it was ended');
-      }
+      // The next try decides anew from the response as it is now.
+      if (refusal) throw new Error('Refused response changed while it was ended');
     }
     const job = await deps.jobs.getJob(responseId);
     if (!job) {
@@ -243,6 +255,13 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       job.metadata.responseMessageId !== record.responseId
     )
       throw new Error('Response retirement generation changed');
+    if (
+      refusal &&
+      (record.resume?.providerExecutionId !== refusal.record.resume?.providerExecutionId ||
+        (record.resume &&
+          job.metadata.providerExecutionStartedId === record.resume.providerExecutionId))
+    )
+      return 'stopped';
     const epoch = record.generationCreatedAt;
     const agentId = record.agentId;
     const conversationId = record.conversationId;
@@ -293,10 +312,11 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       if (!refusal && current.cancellationRequestedAt == null)
         throw new Error('Response cancellation intent is unavailable');
       if (current.review && (!proof.checkpointNamespace || !deps.cleanupCheckpoint)) return;
+      const ending = outcome(current);
       const response = {
         ...buildPendingBackgroundResponse(current),
         model: current.agentId,
-        ...outcome,
+        ...ending,
         completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
       };
       const receipt = {
@@ -305,7 +325,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
         ...(proof.providerExecutionOwnerId == null
           ? {}
           : { ownerId: proof.providerExecutionOwnerId }),
-        status,
+        status: ending.status,
         responseJSON: JSON.stringify(response),
         ...(current.review
           ? {
@@ -320,7 +340,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
         const staged = await deps.storage.stageTerminal(
           owner,
           responseId,
-          { execution: current },
+          { execution: current, unstopped: ending.status === 'failed' },
           receipt,
         );
         if (!staged.ok) throw new Error('Response retirement receipt conflicted');

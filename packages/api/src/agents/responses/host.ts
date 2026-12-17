@@ -143,7 +143,6 @@ export function createBackgroundResponsesHost(
     recoverTerminal: completion.finish,
   });
   const refuse = createResponseRefusal({
-    jobs: deps.jobs,
     retire,
     release: deps.runs?.release,
     onError: deps.onError,
