@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { Agent, fetch } from 'undici';
 import { pipeline } from 'node:stream/promises';
+import { logger } from '@librechat/data-schemas';
 import { Readable, Transform } from 'node:stream';
 import { DEFAULT_CLIENT_LIMITS, fileConfig, mbToBytes } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
@@ -16,6 +17,8 @@ const graph = 'https://graph.microsoft.com';
 const sharePointId = '00000003-0000-0ff1-ce00-000000000000';
 const pickerScopes = new Set(['AllSites.Read', 'MyFiles.Read']);
 const downloadScopes = new Set(['Files.Read', 'Files.Read.All', 'Sites.Read.All']);
+const readOnlyScope = /^[A-Za-z][A-Za-z0-9]*\.(?:Read|Read\.All|ReadBasic\.All)$/;
+const elevatedScope = /(?:Write|Manage|FullControl)/i;
 const itemId = /^[A-Za-z0-9_!.-]{1,512}$/;
 const sharePointHost = /^[a-z0-9-]+\.sharepoint\.com$/i;
 const downloadHost = /^(?:[a-z0-9-]+\.sharepoint\.com|[a-z0-9-]+\.files\.1drv\.com)$/i;
@@ -30,6 +33,17 @@ type Options = {
   pickerScope?: string;
   graphScope?: string;
 };
+type PickerRejectionReason =
+  | 'unverifiable_token'
+  | 'unexpected_audience'
+  | 'unexpected_roles'
+  | 'missing_scp'
+  | 'missing_configured_scopes'
+  | 'disallowed_scopes';
+type PickerRejection = {
+  reason: PickerRejectionReason;
+  unexpectedScopes?: string[];
+};
 type Dependencies = {
   options: () => Options;
   exchange: (user: OpenIDUser, assertion: string, scope: string) => Promise<Token>;
@@ -40,6 +54,7 @@ type Dependencies = {
   clear: (req: PickerRequest, res: Response, user?: string, tenant?: string) => void;
   getConfig: () => Promise<Pick<AppConfig, 'fileConfig' | 'config'> | undefined>;
   log: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
+  warn?: (details: PickerRejection) => void;
   proxy: (target: string | URL) => Dispatcher | undefined;
   request?: typeof fetch;
 };
@@ -78,23 +93,43 @@ function pickerPolicy(options: Options) {
   return { audience: base.origin, scope: requested.join(' '), scopes };
 }
 
-function allowedPickerToken(token: string, policy: NonNullable<ReturnType<typeof pickerPolicy>>) {
+function isReadOnlyScope(scope: string): boolean {
+  return readOnlyScope.test(scope) && !elevatedScope.test(scope);
+}
+
+function checkPickerToken(
+  token: string,
+  policy: NonNullable<ReturnType<typeof pickerPolicy>>,
+): PickerRejection | undefined {
   // The input is the trusted Entra exchange result, including on a cache hit. Inspect
   // the access token itself because requested scopes can differ from granted scopes.
   const claims = jwt.decode(token);
-  if (
-    !claims ||
-    typeof claims === 'string' ||
-    (claims.aud !== sharePointId && claims.aud !== policy.audience) ||
-    claims.roles != null ||
-    typeof claims.scp !== 'string'
-  ) {
-    return false;
+  if (!claims || typeof claims === 'string') {
+    return { reason: 'unverifiable_token' };
   }
-  const granted = new Set(claims.scp.trim().split(/\s+/));
-  return (
-    granted.size === policy.scopes.size && [...granted].every((scope) => policy.scopes.has(scope))
+  if (claims.aud !== sharePointId && claims.aud !== policy.audience) {
+    return { reason: 'unexpected_audience' };
+  }
+  if (claims.roles != null) {
+    return { reason: 'unexpected_roles' };
+  }
+  if (typeof claims.scp !== 'string') {
+    return { reason: 'missing_scp' };
+  }
+
+  const granted = new Set(claims.scp.trim().split(/\s+/).filter(Boolean));
+  const unexpected = [...granted].filter(
+    (scope) => !policy.scopes.has(scope) && !isReadOnlyScope(scope),
   );
+  if (unexpected.length > 0) {
+    return {
+      reason: 'disallowed_scopes',
+      unexpectedScopes: unexpected.slice(0, 50).map((scope) => scope.slice(0, 128)),
+    };
+  }
+  if (![...policy.scopes].every((scope) => granted.has(scope))) {
+    return { reason: 'missing_configured_scopes' };
+  }
 }
 
 function graphScope(configured: string | undefined) {
@@ -117,6 +152,9 @@ export function createSharePointHandlers(deps: Dependencies): {
   download: Handler;
 } {
   const request = deps.request ?? fetch;
+  const warn =
+    deps.warn ??
+    ((details: PickerRejection) => logger.warn('[sharePoint] Rejected picker token', details));
   let direct: Agent | undefined;
   const dispatcher = (url: string | URL) =>
     deps.proxy(url) ?? (direct ??= new Agent({ connect: createSSRFSafeUndiciConnect() }));
@@ -172,7 +210,9 @@ export function createSharePointHandlers(deps: Dependencies): {
       if (!download) {
         const issue: Parameters<Dependencies['deliver']>[1] = async (send) => {
           const token = await deps.exchange(user, assertion, scope);
-          if (!allowedPickerToken(token.access_token, policy)) {
+          const rejection = checkPickerToken(token.access_token, policy);
+          if (rejection) {
+            warn(rejection);
             return reject(403, 'Entra did not issue the configured SharePoint picker permissions');
           }
           return send(() =>
