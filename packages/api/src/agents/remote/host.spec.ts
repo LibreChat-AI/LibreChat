@@ -76,8 +76,6 @@ describe('executeAgentRun', () => {
       return true;
     });
     const admission = {
-      req: {},
-      res: {},
       user: 'user-1',
       agent: { model: 'gpt-4o-mini' },
       prompt: 'hello',
@@ -112,7 +110,7 @@ describe('executeAgentRun', () => {
         isPrincipalActive: async () => true,
         balance: { admit: async () => Promise.reject(refusal) },
         execute: async (_execution, scope) => {
-          await scope.admitBalance({ req: {}, res: {}, user: 'user-1', agent: {}, prompt: '' });
+          await scope.admitBalance({ user: 'user-1', agent: {}, prompt: '' });
           return 'done';
         },
         handleExecutionError,
@@ -130,7 +128,7 @@ describe('executeAgentRun', () => {
         conversationId: 'conversation-1',
         isPrincipalActive: async () => true,
         execute: async (_execution, scope) => {
-          await scope.admitBalance({ req: {}, res: {}, user: 'user-1', agent: {}, prompt: '' });
+          await scope.admitBalance({ user: 'user-1', agent: {}, prompt: '' });
           return 'done';
         },
       }),

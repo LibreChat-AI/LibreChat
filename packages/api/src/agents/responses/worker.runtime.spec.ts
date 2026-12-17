@@ -14,6 +14,7 @@ import {
 import type { StoredResponseRecord, ResponseStorage, IUser } from '@librechat/data-schemas';
 import type { RequestHandler, Request, Response } from 'express';
 import type { RunStreamConfig } from '@librechat/agents';
+import type { RemoteAgentWiring, RemoteRequest } from '../remote/express';
 import type { BackgroundResponseWorkerDependencies } from './worker';
 import type { Response as ResponsesBody } from './types';
 import type { ServerRequest } from '~/types/http';
@@ -32,15 +33,17 @@ import { buildPendingBackgroundResponse, createBackgroundResponseService } from 
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { createResponsePersistence, loadForegroundResponseHistory } from './foreground';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { findMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
 import { createResponseContext, convertInputToMessages } from './service';
+import { createKeyRunRecorder, keyRunContext } from '../keyRuns';
 import { createResponseExecutionRuntime } from './runtime';
 import { enrollAgentExecution } from '../remote/lifecycle';
+import { createRemoteAgentPorts } from '../remote/express';
 import { createResponseResumeAdmission } from './resume';
 import { formatResponseMessages } from './continuation';
 import { buildResponseInputChain } from './persistence';
 import { createResponseReasoning } from './reasoning';
 import { createAgentRunEnvelope } from '../envelope';
-import { getMCPRequestContext } from '~/mcp/request';
 import { buildPendingAction } from '../hitl/policy';
 import { executeAgentRun } from '../remote/host';
 import { GenerationJobManager } from '~/stream';
@@ -81,6 +84,7 @@ beforeEach(async () => {
     await mongoose.models.ResponseScope?.deleteMany({});
     await mongoose.models.Message.deleteMany({});
     await mongoose.models.Conversation.deleteMany({});
+    await mongoose.models.AgentKeyRun.deleteMany({});
   });
   user = new mongoose.models.User({
     _id: owner.userId,
@@ -427,6 +431,93 @@ describe('background Responses execution handoff', () => {
       expect(disconnect).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('records a run refused after its 202 as failed, on the one request it was admitted with', async () => {
+    GenerationJobManager.configure({
+      jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+      eventTransport: new InMemoryEventTransport(),
+    });
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const loadTools = jest.fn();
+    const ports = createRemoteAgentPorts({
+      db: createMethods(mongoose),
+      keyRuns: createKeyRunRecorder(createMethods(mongoose)),
+      loadToolDefinitions: loadTools,
+    } as unknown as RemoteAgentWiring);
+    let admitted: object | undefined;
+    const { app } = fixture((req, res, next) =>
+      keyRunContext(req as RemoteRequest, res, async () => {
+        admitted = req;
+        try {
+          const envelope = createAgentRunEnvelope({
+            protocol: 'responses',
+            requestId: record.responseId,
+            receivedAt: Date.now(),
+            principal: { id: owner.userId, tenantId: owner.tenantId },
+            payload: req.body,
+          });
+          const { services, output } = ports.responses(envelope, {
+            req: req as RemoteRequest,
+            res,
+          });
+          const runtime = output.createRuntime({
+            getMessage: async () => null,
+            jobs: GenerationJobManager,
+          });
+          await executeAgentRun({
+            envelope,
+            runId: record.responseId,
+            conversationId: record.conversationId,
+            record: services.openRecord({
+              runId: record.responseId,
+              agentId: 'agent',
+              entry: 'responses',
+              background: runtime.background,
+            }),
+            ...runtime.hooks,
+            isPrincipalActive: async () => true,
+            execute: async () => {
+              expect(res.writableEnded).toBe(true);
+              const context = getMCPRequestContext(req, res);
+              expect(context).toBeDefined();
+              await services.loadToolDefinitions({} as never);
+              const [loaded] = loadTools.mock.calls[0];
+              expect(loaded.req).toBe(req);
+              expect(getMCPRequestContext(loaded.req, loaded.res)).toBe(context);
+              output.error(404, 'Agent not found: agent', 'not_found', 'model_not_found');
+            },
+            handleExecutionError: () => undefined,
+          });
+        } catch (error) {
+          next(error);
+        } finally {
+          finish();
+        }
+      }),
+    );
+    await request(app)
+      .post('/')
+      .set('x-lc-response-worker', '1')
+      .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' })
+      .send({})
+      .expect(202);
+    await finished;
+
+    expect(loadTools).toHaveBeenCalledTimes(1);
+    expect(findMCPRequestContext(admitted)).toBeUndefined();
+    const runs = await runAsSystem(() => mongoose.models.AgentKeyRun.find({}).lean());
+    expect(runs).toEqual([
+      expect.objectContaining({
+        runId: record.responseId,
+        keyId: 'original-key',
+        background: true,
+        state: 'failed',
+      }),
+    ]);
+  });
 
   it('publishes a safe failure when a required background projection preparation fails', async () => {
     let finish!: () => void;

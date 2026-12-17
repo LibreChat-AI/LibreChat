@@ -3,7 +3,8 @@ import type {
   AgentExecutionEnrollmentDeps,
   ResumedAgentExecutionIdentity,
 } from './lifecycle';
-import type { AgentRunBalance, AgentRunBalanceParams } from '../balance';
+import type { BalanceReservation } from '~/middleware/checkBalance';
+import type { AgentRunAdmission } from '../balance';
 import type { AgentRunEnvelope } from '../envelope';
 import type { KeyRunRecord } from '../keyRuns';
 import { enrollAgentExecution, enrollResumedAgentExecution } from './lifecycle';
@@ -30,7 +31,9 @@ export interface ExecuteAgentRunParams<Result> {
   onEnrolled?: (execution: AgentExecutionEnrollment) => void | Promise<void>;
   execute: (execution: AgentExecutionEnrollment, scope: AgentRunScope) => Promise<Result>;
   /** Admits the run against its owner's balance when the run asks, through `scope`. */
-  balance?: Pick<AgentRunBalance, 'admit'>;
+  balance?: {
+    admit: (params: AgentRunAdmission) => Promise<BalanceReservation | undefined>;
+  };
   handleExecutionError?: (error: unknown, signal?: AbortSignal) => Result | Promise<Result>;
   beforeSettle?: (
     execution: AgentExecutionEnrollment,
@@ -57,7 +60,7 @@ export interface AgentRunScope {
    * agent and prompt. Refused with `AgentRunBalanceError`. The hold lasts until the run has
    * settled and its usage is recorded. Does nothing for a run given no balance.
    */
-  admitBalance(params: AgentRunBalanceParams): Promise<void>;
+  admitBalance(params: AgentRunAdmission): Promise<void>;
 }
 
 type HostedRun<Result> = Omit<ExecuteAgentRunParams<Result>, 'execute' | 'balance' | 'release'> & {

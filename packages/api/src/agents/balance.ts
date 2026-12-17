@@ -33,6 +33,9 @@ export interface AgentRunBalanceParams extends Owner {
   prompt: unknown;
 }
 
+/** The same admission as a run asks for it: whose request it is, its host knows. */
+export type AgentRunAdmission = Omit<AgentRunBalanceParams, 'req' | 'res'>;
+
 export interface AgentRunBalance {
   /**
    * Holds the estimated prompt cost of an API run against its owner's balance, as the chat UI

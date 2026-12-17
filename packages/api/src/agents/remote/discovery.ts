@@ -45,13 +45,13 @@ type DiscoveryParams = Pick<
   | 'resolveLinkedInstructions'
   | 'memoryAvailable'
 >;
-type RemoteDiscoveryParams = DiscoveryParams &
+export type RemoteDiscoveryParams = DiscoveryParams &
   Pick<HookParams, 'getRunContext' | 'getClientToolNames' | 'onMCPLoad'> & {
     agent: Agent;
     skillAccess: SkillAccess;
     skillCreateAllowed: boolean;
   };
-type RemoteDiscoveryDeps<TContext> = Pick<
+export type RemoteDiscoveryDeps<TContext> = Pick<
   DiscoverConnectedAgentsDeps,
   'getAgent' | 'db' | 'initializeAgent'
 > &
@@ -68,7 +68,7 @@ type RemoteDiscoveryDeps<TContext> = Pick<
     ): boolean;
   };
 
-interface RemoteRunAgents<TContext> {
+export interface RemoteRunAgents<TContext> {
   agentToolContexts: Map<string, TContext>;
   handoffAgentConfigs: Map<string, InitializedAgent>;
   runAgents: InitializedAgent[];

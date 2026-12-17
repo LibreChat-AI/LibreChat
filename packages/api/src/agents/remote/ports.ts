@@ -1,0 +1,215 @@
+import type { Agent, ResourceType, TAttachment } from 'librechat-data-provider';
+import type {
+  OpenAIRunContextDeps,
+  OpenAIRunContextParams,
+  PreparedOpenAIRunPrompt,
+} from './prompt';
+import type {
+  ResponseExecutionRuntime,
+  createResponseExecutionRuntime,
+} from '../responses/runtime';
+import type { GeneratedFileQueueDeps, createGeneratedFileQueue } from '~/files/provision/callback';
+import type { RemoteDiscoveryDeps, RemoteDiscoveryParams, RemoteRunAgents } from './discovery';
+import type { ChatCompletionResponse, OpenAIResponseContext } from '../openai/types';
+import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
+import type { InitializeAgentParams, InitializedAgent } from '../initialize';
+import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
+import type { BalanceReservation } from '~/middleware/checkBalance';
+import type { createChatCompletionOutput } from '../openai/output';
+import type { ResponseStageInput } from '../responses/foreground';
+import type { DiscoverConnectedAgentsDeps } from '../discovery';
+import type { buildAgentScopedContext } from '../attachments';
+import type { ToolRoleGrants } from '~/tools/rolePermissions';
+import type { buildInlineMemoryContext } from '../memory';
+import type { AgentExecutionContext } from '../runtime';
+import type { AgentExecutionConnection } from './host';
+import type { OpenAIWriter } from '../openai/handlers';
+import type { ParsedServerConfig } from '~/mcp/types';
+import type { AgentRunAdmission } from '../balance';
+import type { KeyRunRecorder } from '../keyRuns';
+import type { FileInputHost } from './documents';
+import type { KeyInput } from '~/apiKeys/grants';
+import type { checkMCPLoad } from './mcp';
+import type { createRun } from '../run';
+
+type WithoutHttp<T> = Omit<T, 'req' | 'res'>;
+type DefinitionRequest = Parameters<NonNullable<InitializeAgentParams['loadTools']>>[0];
+type LoadedTools = Awaited<ReturnType<ToolExecuteOptions['loadTools']>>;
+
+/** What a run asks the host's tool loader for when it needs the definitions of an agent's tools. */
+export interface RemoteToolDefinitionsParams
+  extends Pick<
+    DefinitionRequest,
+    | 'requestBody'
+    | 'tool_resources'
+    | 'codeExecutionContext'
+    | 'attachedEnvironmentOptOut'
+    | 'accessibleMcpServerNames'
+    | 'prefetchRepositoryInstructions'
+  > {
+  agent: Pick<
+    DefinitionRequest,
+    'tools' | 'model' | 'provider' | 'tool_options' | 'repositoryInstructions'
+  > & { id: string };
+  agentResourceType: ResourceType.REMOTE_AGENT;
+  definitionsOnly: boolean;
+  unattended: boolean;
+  signal?: AbortSignal;
+  streamId: string | null;
+  jobCreatedAt?: number;
+}
+
+/** What a run asks the host's tool loader for when the model calls tools. */
+export interface RemoteToolExecutionParams
+  extends Pick<
+    InitializedAgent,
+    | 'toolRegistry'
+    | 'tool_resources'
+    | 'actionsEnabled'
+    | 'userMCPAuthMap'
+    | 'intentToolNames'
+    | 'mcpAvailableTools'
+    | 'backgroundToolNames'
+    | 'requestScopedConnections'
+    | 'accessibleMcpServerNames'
+  > {
+  agent: Agent;
+  agentResourceType: ResourceType.REMOTE_AGENT;
+  toolNames: string[];
+  unattended: boolean;
+  conversationId: string;
+  requestBody: AgentExecutionContext['requestBody'];
+  callerCapabilityProjection?: Parameters<ToolExecuteOptions['loadTools']>[3];
+  signal?: AbortSignal;
+  streamId?: string | null;
+  jobCreatedAt?: number;
+}
+
+export interface RemoteToolEndOptions {
+  artifactPromises: Promise<TAttachment | null>[];
+  queueGeneratedFile: ReturnType<typeof createGeneratedFileQueue>;
+  streamId?: string | null;
+  jobCreatedAt?: number;
+}
+
+/** What a run's conversation turned out to be, for every later step and for the helpers that
+ *  read it from the request. A field that is given is recorded, even as `undefined`. */
+export type RemoteTurnFacts = Partial<
+  Pick<AgentExecutionContext, 'turnStartedAt' | 'resolvedConversation' | 'chatProjectContext'>
+>;
+
+/**
+ * The same for every run, created once when the server loads.
+ *
+ * Both lookups treat an agent copied from the Marketplace and taken down since as not found.
+ * The plain database lookup is left out on purpose, so that no step of a run can use it.
+ */
+export type RemoteAgentDeps = Required<
+  Pick<DiscoverConnectedAgentsDeps, 'getAgent' | 'getVersionedAgent'>
+>;
+
+/**
+ * What one run may use on behalf of its authenticated caller. Ingress binds it to the request,
+ * so a run needs neither the request nor the response.
+ */
+export interface RemoteAgentServices
+  extends Pick<
+    AgentExecutionContext,
+    'user' | 'appConfig' | 'conversationCreatedAt' | 'resolvedConversation' | 'chatProjectContext'
+  > {
+  /** The personal API key the run was started with, if any. */
+  readonly keyId?: string;
+  readonly sdkModelHost?: Parameters<typeof createRun>[0]['sdkModelHost'];
+  /** Whether the conversation was looked up at all, which its value alone does not tell. */
+  readonly hasResolvedConversation: boolean;
+  /** What the conversation writes of this turn read: the caller, retention and project. */
+  readonly turn: ResponseStageInput['request'];
+  publish(facts: RemoteTurnFacts): void;
+
+  openRecord(run: Parameters<KeyRunRecorder['open']>[1]): ReturnType<KeyRunRecorder['open']>;
+  readonly balance: {
+    admit(params: AgentRunAdmission): Promise<BalanceReservation | undefined>;
+  };
+
+  prepareGrant(params: Pick<KeyInput, 'executionContext' | 'signal'>): Promise<void>;
+  isGranted(): boolean;
+  isTemporary(): boolean;
+  resolveMCPStrict(): Promise<boolean>;
+  checkMCPLoad(): ReturnType<typeof checkMCPLoad>;
+  resolveToolRoleGrants(): Promise<ToolRoleGrants>;
+  canCreateSkill(): Promise<boolean>;
+  getEndpointModels: RemoteDiscoveryParams['getEndpointModels'];
+  getConfigServers(): Promise<Record<string, ParsedServerConfig> | undefined>;
+
+  loadToolDefinitions(
+    params: RemoteToolDefinitionsParams,
+  ): ReturnType<NonNullable<InitializeAgentParams['loadTools']>>;
+  loadTools(params: RemoteToolExecutionParams): Promise<LoadedTools>;
+  enrichTools(params: { result: LoadedTools; ctx: object }): LoadedTools;
+  provisionFiles(params: GeneratedFileQueueDeps): NonNullable<ToolExecuteOptions['provisionFiles']>;
+
+  discover<TContext>(
+    params: WithoutHttp<RemoteDiscoveryParams>,
+    deps: RemoteDiscoveryDeps<TContext>,
+  ): Promise<RemoteRunAgents<TContext>>;
+  buildScopedContext(
+    params: WithoutHttp<Parameters<typeof buildAgentScopedContext>[0]>,
+  ): ReturnType<typeof buildAgentScopedContext>;
+  buildMemory(
+    params: WithoutHttp<Parameters<typeof buildInlineMemoryContext>[0]>,
+  ): ReturnType<typeof buildInlineMemoryContext>;
+  applyContext(
+    apply: PreparedOpenAIRunPrompt['applyContext'],
+    params: WithoutHttp<OpenAIRunContextParams>,
+    deps?: OpenAIRunContextDeps,
+  ): Promise<void>;
+  files(host: WithoutHttp<FileInputHost>): FileInputHost;
+}
+
+/** The answer of one protocol. A run's every reply, refusals included, goes through it. */
+interface RemoteOutput<Writer extends OpenAIWriter> {
+  readonly writer: Writer;
+  /** Sends the headers of an event stream. */
+  beginStream(): void;
+  /**
+   * Answers with an error. Throws once an answer was sent, as a background run's was before its
+   * model starts: the error is then the only thing that ends the run as failed.
+   */
+  error(status: number, message: string, type?: string, code?: string, cause?: unknown): void;
+  toolEnd(options: RemoteToolEndOptions): ToolEndCallback;
+  summarization(streaming: boolean): Parameters<typeof createRun>[0]['customHandlers'];
+}
+
+export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
+  readonly connection: AgentExecutionConnection;
+  end(): void;
+  json(body: ChatCompletionResponse | undefined): void;
+  /** Answers a run that failed, inside its stream once that is open. */
+  executionError(error: unknown, context: OpenAIResponseContext): void;
+  /** The projection behind both wire modes and the stored copy. */
+  createCompletion(
+    options: Omit<Parameters<typeof createChatCompletionOutput>[0], 'req' | 'writer'>,
+  ): ReturnType<typeof createChatCompletionOutput>;
+}
+
+type ResponseTransport = ResponseStageInput['transport'];
+
+export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig['res']> {
+  /** Answers a run that failed, inside its stream once that is open. */
+  executionError(error: unknown): void;
+  /** Also answers a background worker, before its run starts. */
+  createRuntime(
+    options: Parameters<typeof createResponseExecutionRuntime>[2],
+  ): ResponseExecutionRuntime;
+  /** The tool end callback of a stream, which reports attachments as events of this protocol. */
+  streamToolEnd(options: RemoteToolEndOptions & { tracker: ResponseTracker }): ToolEndCallback;
+  /** Where the finished response goes: the open stream, or one JSON body. */
+  transport(
+    stream?: Pick<Extract<ResponseTransport, { type: 'stream' }>, 'finalize' | 'fail'>,
+  ): ResponseTransport;
+}
+
+export interface RemoteAgentHost<Output extends RemoteChatOutput | RemoteResponsesOutput> {
+  services: RemoteAgentServices;
+  output: Output;
+}
