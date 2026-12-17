@@ -47,16 +47,30 @@
         "object": "response",
         "output": [
           {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Looking",
+                "type": "output_text"
+              }
+            ],
+            "id": "<item:1>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
+          },
+          {
             "arguments": "{\"value\":\"one\"}",
             "call_id": "call_golden_501_1",
-            "id": "<item:1>",
+            "id": "<item:2>",
             "name": "echo_mcp_plain",
             "status": "completed",
             "type": "function_call"
           },
           {
             "call_id": "call_golden_501_1",
-            "id": "<item:2>",
+            "id": "<item:3>",
             "output": "plain echo one",
             "status": "completed",
             "type": "function_call_output"
@@ -66,11 +80,11 @@
               {
                 "annotations": [],
                 "logprobs": [],
-                "text": "LookingDone",
+                "text": "Done",
                 "type": "output_text"
               }
             ],
-            "id": "<item:3>",
+            "id": "<item:4>",
             "role": "assistant",
             "status": "completed",
             "type": "message"
