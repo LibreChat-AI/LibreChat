@@ -391,4 +391,94 @@ describe('shared-file event execution identity', () => {
       content: 'search results',
     });
   });
+
+  it('screens oversized-file provisioning notices through the tool output PII filter', async () => {
+    const oversized = {
+      file_id: 'pii-pdf',
+      filename: 'PROTECTED-SCAN.pdf',
+      filepath: '/uploads/PROTECTED-SCAN.pdf',
+      type: 'application/pdf',
+      user: 'user-1',
+      object: 'file',
+      bytes: 60 * 1024 * 1024,
+      embedded: false,
+      usage: 0,
+      context: FileContext.message_attachment,
+    } as TFile;
+    const provisionFiles = createProvisionFilesCallback({
+      req: { user: { id: 'user-1' } } as never,
+      fileStorage: {
+        recovery: createFileProvisionRecovery(),
+        acquireFileProvision: jest.fn(async () => true),
+        releaseFileProvision: jest.fn(async () => true),
+        commitFileProvision: jest.fn(async () => true),
+      },
+      agentToolContexts: new Map([
+        [
+          'worker',
+          {
+            provisionState: {
+              codeEnvFiles: [oversized],
+              vectorDBFiles: [],
+              aliveFileIds: new Set(),
+              agentScopedFileIds: new Set(),
+            },
+          },
+        ],
+      ]),
+      provisionToCodeEnv: jest.fn(async ({ onUploadStart }) => {
+        onUploadStart?.();
+        onUploadStart?.('rejected');
+        throw Object.assign(new Error('413'), { isAxiosError: true, response: { status: 413 } });
+      }) as never,
+      provisionToVectorDB: jest.fn() as never,
+      updateFile: jest.fn(async () => ({})),
+      updateCodeEnvRef: jest.fn(async () => ({})),
+      addEmbeddedEntity: jest.fn(async () => ({})),
+    });
+    const codeTool = tool(async () => 'stdout:\n4', {
+      name: 'execute_code',
+      description: 'Execute code',
+      schema: z.object({ code: z.string() }),
+    });
+    const handler = createToolExecuteHandler({
+      loadTools: async () => ({ loadedTools: [codeTool] }),
+      provisionFiles,
+    });
+
+    const results = await new Promise<ToolExecuteResult[]>((resolve, reject) => {
+      void handler.handle('on_tool_execute', {
+        agentId: 'worker',
+        configurable: {
+          req: {
+            user: { id: 'user-1' },
+            config: {
+              filters: {
+                toolArguments: {
+                  pii: {
+                    fields: ['output'],
+                    starterPatterns: [],
+                    customPatterns: [
+                      {
+                        id: 'protected-output',
+                        label: 'protected output',
+                        regex: 'PROTECTED-[A-Z-]+',
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        },
+        toolCalls: [{ id: 'c1', name: 'execute_code', args: { code: 'print(2+2)' } }],
+        resolve,
+        reject,
+      });
+    });
+
+    expect(results[0].status).toBe('error');
+    expect(String(results[0].content)).not.toContain('PROTECTED-SCAN');
+    expect(String(results[0].errorMessage ?? '')).not.toContain('PROTECTED-SCAN');
+  });
 });

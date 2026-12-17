@@ -2724,6 +2724,22 @@ export const agentsEndpointSchema = baseEndpointSchema
       codeApiUploadConcurrency: z.number().int().min(1).max(100).optional().default(3),
       /** Maximum wall-clock time spent waiting on Code API rate limits per operation. */
       codeApiMaxRetryWaitMs: z.number().int().min(0).max(300_000).optional().default(20_000),
+      /** Milliseconds a file rejected by the Code API with HTTP 413 stays skipped on that route; 0 disables caching. */
+      codeApiTooLargeCacheTtlMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(86_400_000)
+        .optional()
+        .default(900_000),
+      /** Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. */
+      codeApiTooLargeCacheMaxEntries: z
+        .number()
+        .int()
+        .min(1)
+        .max(100_000)
+        .optional()
+        .default(1_024),
       /** S3 avatar re-signing for agent list responses. */
       avatarRefresh: z
         .object({

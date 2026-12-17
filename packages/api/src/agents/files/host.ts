@@ -290,6 +290,13 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
                 ),
               ).values(),
             ];
+            const priorTooLargeIds = new Set(
+              (state.tooLargeCodeFiles ?? []).map((file) => file.file_id),
+            );
+            const incomingTooLarge = primed.provisionState?.tooLargeCodeFiles ?? [];
+            const newTooLarge = incomingTooLarge.filter(
+              (file) => !priorTooLargeIds.has(file.file_id),
+            );
             state.codeEnvFiles = merge(
               state.codeEnvFiles,
               primed.provisionState?.codeEnvFiles ?? [],
@@ -298,6 +305,13 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
               state.vectorDBFiles,
               primed.provisionState?.vectorDBFiles ?? [],
             );
+            const mergedTooLarge = merge(state.tooLargeCodeFiles ?? [], incomingTooLarge);
+            state.tooLargeCodeFiles = mergedTooLarge.length > 0 ? mergedTooLarge : undefined;
+            if (newTooLarge.length > 0 || context.pendingOversizedCodeFiles) {
+              const mergedPending = merge(context.pendingOversizedCodeFiles ?? [], newTooLarge);
+              context.pendingOversizedCodeFiles =
+                mergedPending.length > 0 ? mergedPending : undefined;
+            }
             context.provisionState = state;
           }
           const removedCodeIds = new Set(
@@ -446,14 +460,32 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
         }
         /* A child sees only the files it was granted, so the producer's late uploads and
          * generated files stay with the context that holds them. */
+        const priorChildTooLargeIds = new Set(
+          (existingContext?.provisionState?.tooLargeCodeFiles ?? []).map((file) => file.file_id),
+        );
         const context: TContext = existingContext ?? {
           ...source,
           pendingProvisionedCodeFiles: undefined,
+          pendingOversizedCodeFiles: undefined,
           generatedFiles: undefined,
         };
         context.tool_resources = primed.tool_resources;
         context.provisionState = provisionState;
         context.codeExecutionContext = codeExecutionContext;
+        const newChildTooLarge = (primed.provisionState?.tooLargeCodeFiles ?? []).filter(
+          (file) => !priorChildTooLargeIds.has(file.file_id),
+        );
+        if (newChildTooLarge.length > 0 || context.pendingOversizedCodeFiles) {
+          const retainedPending = (context.pendingOversizedCodeFiles ?? []).filter((file) =>
+            admittedIds.has(file.file_id),
+          );
+          const mergedPending = [
+            ...new Map(
+              [...retainedPending, ...newChildTooLarge].map((file) => [file.file_id, file]),
+            ).values(),
+          ];
+          context.pendingOversizedCodeFiles = mergedPending.length > 0 ? mergedPending : undefined;
+        }
         if (context.pendingProvisionedCodeFiles) {
           const currentCodeIds = new Set(
             [

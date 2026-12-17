@@ -10,6 +10,7 @@ import type { UploadBatchMember } from './batch';
 import type { ServerRequest } from '~/types';
 import {
   createCodeApiRateLimitBudget,
+  getCodeApiTooLargeCacheOptions,
   isCodeApiFileTooLarge,
   isCodeApiPayloadTooLargeError,
   isCodeApiRateLimitError,
@@ -483,9 +484,12 @@ export function createProvisionFilesCallback({
         provisionState.codeEnvDestinations.set(file.file_id, destination);
       }
       const uploadRegistry = req.app?.locals?.codeApiUploadRegistry;
+      const tooLargeCacheOptions = getCodeApiTooLargeCacheOptions(req);
       const uploads: typeof plannedUploads = [];
       for (const upload of plannedUploads) {
-        if (isCodeApiFileTooLarge(uploadRegistry, codeRouteKey, upload.file)) {
+        if (
+          isCodeApiFileTooLarge(uploadRegistry, codeRouteKey, upload.file, tooLargeCacheOptions)
+        ) {
           recordOversized(upload.file);
           continue;
         }
@@ -606,7 +610,7 @@ export function createProvisionFilesCallback({
             logger.warn(
               `[provisionFiles] Skipping "${file.filename}" (${file.file_id}): rejected by Code API as too large (HTTP 413)`,
             );
-            markCodeApiFileTooLarge(uploadRegistry, codeRouteKey, file);
+            markCodeApiFileTooLarge(uploadRegistry, codeRouteKey, file, tooLargeCacheOptions);
             recordOversized(file);
             return;
           }

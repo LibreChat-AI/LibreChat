@@ -48,14 +48,19 @@ export function getCodeApiRetryAfterMs(error: unknown): number | null {
 export const MAX_CODE_API_RATE_LIMIT_WAIT_MS: number = CODE_API_RATE_LIMIT_WAIT_DEFAULT_MS;
 export const CODE_API_UPLOAD_CONCURRENCY_DEFAULT = 3;
 
-/** Bounded in-memory record of files the Code API refused with HTTP 413 on a route.
- *  Prevents later turns from repeatedly streaming oversized files only to get 413 again,
- *  while expiring so an operator raising the Code API limit takes effect without a restart. */
-const CODE_API_TOO_LARGE_CACHE_MAX = 1024;
-const CODE_API_TOO_LARGE_TTL_MS = 15 * 60 * 1000;
+/** Default bounds for the in-memory Code API HTTP 413 rejection cache; overridden via
+ *  `endpoints.agents.codeApiTooLargeCacheTtlMs` and `codeApiTooLargeCacheMaxEntries`. */
+export const CODE_API_TOO_LARGE_CACHE_MAX_DEFAULT = 1_024;
+export const CODE_API_TOO_LARGE_TTL_DEFAULT_MS = 15 * 60 * 1000;
+
+export interface CodeApiTooLargeCacheOptions {
+  ttlMs: number;
+  maxEntries: number;
+}
 
 interface TooLargeFileEntry {
   bytes: number;
+  markedAt: number;
   expiresAt: number;
 }
 
@@ -66,6 +71,14 @@ export interface CodeApiUploadRegistry {
 
 export function createCodeApiUploadRegistry(): CodeApiUploadRegistry {
   return { scopes: new Map(), tooLarge: new Map() };
+}
+
+export function getCodeApiTooLargeCacheOptions(req?: ServerRequest): CodeApiTooLargeCacheOptions {
+  const agents = req?.config?.endpoints?.agents;
+  return {
+    ttlMs: agents?.codeApiTooLargeCacheTtlMs ?? CODE_API_TOO_LARGE_TTL_DEFAULT_MS,
+    maxEntries: agents?.codeApiTooLargeCacheMaxEntries ?? CODE_API_TOO_LARGE_CACHE_MAX_DEFAULT,
+  };
 }
 
 function tooLargeFileKey(route: string, fileId: string): string {
@@ -81,21 +94,28 @@ export function markCodeApiFileTooLarge(
   registry: CodeApiUploadRegistry | undefined,
   route: string,
   file: { file_id?: string; bytes?: number },
-  now = Date.now(),
+  options: { ttlMs?: number; maxEntries?: number; now?: number } = {},
 ): void {
   if (!registry || !file.file_id) {
     return;
   }
-  const cache = (registry.tooLarge ??= new Map());
+  const ttlMs = options.ttlMs ?? CODE_API_TOO_LARGE_TTL_DEFAULT_MS;
+  const maxEntries = Math.max(1, options.maxEntries ?? CODE_API_TOO_LARGE_CACHE_MAX_DEFAULT);
+  const now = options.now ?? Date.now();
   const key = tooLargeFileKey(route, file.file_id);
+  if (ttlMs <= 0) {
+    registry.tooLarge?.delete(key);
+    return;
+  }
+  const cache = (registry.tooLarge ??= new Map());
   cache.delete(key);
-  if (cache.size >= CODE_API_TOO_LARGE_CACHE_MAX) {
+  if (cache.size >= maxEntries) {
     for (const [entryKey, entry] of cache) {
       if (entry.expiresAt <= now) {
         cache.delete(entryKey);
       }
     }
-    while (cache.size >= CODE_API_TOO_LARGE_CACHE_MAX) {
+    while (cache.size >= maxEntries) {
       const oldest = cache.keys().next().value;
       if (oldest === undefined) {
         break;
@@ -105,7 +125,8 @@ export function markCodeApiFileTooLarge(
   }
   cache.set(key, {
     bytes: normalizeFileBytes(file.bytes),
-    expiresAt: now + CODE_API_TOO_LARGE_TTL_MS,
+    markedAt: now,
+    expiresAt: now + ttlMs,
   });
 }
 
@@ -114,18 +135,27 @@ export function isCodeApiFileTooLarge(
   registry: CodeApiUploadRegistry | undefined,
   route: string,
   file: { file_id?: string; bytes?: number },
-  now = Date.now(),
+  options: { ttlMs?: number; now?: number } = {},
 ): boolean {
+  const ttlMs = options.ttlMs ?? CODE_API_TOO_LARGE_TTL_DEFAULT_MS;
+  if (ttlMs <= 0) {
+    return false;
+  }
   const cache = registry?.tooLarge;
   if (!cache || !file.file_id) {
     return false;
   }
+  const now = options.now ?? Date.now();
   const key = tooLargeFileKey(route, file.file_id);
   const entry = cache.get(key);
   if (!entry) {
     return false;
   }
-  if (entry.expiresAt <= now || entry.bytes !== normalizeFileBytes(file.bytes)) {
+  if (
+    entry.expiresAt <= now ||
+    entry.markedAt + ttlMs <= now ||
+    entry.bytes !== normalizeFileBytes(file.bytes)
+  ) {
     cache.delete(key);
     return false;
   }

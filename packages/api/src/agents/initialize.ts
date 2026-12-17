@@ -3383,10 +3383,14 @@ export async function initializeAgent(
 
   prepareQueuedCodeFileContext(initializedAgent, [initializedAgent], user?.id);
   const queuedFileContext = initializedAgent.dynamicToolContextMap?.queued_code_files;
-  if (typeof queuedFileContext === 'string') {
+  const oversizedFileContext = initializedAgent.dynamicToolContextMap?.oversized_code_files;
+  const modelBoundCodeNotes = [queuedFileContext, oversizedFileContext]
+    .filter((note): note is string => typeof note === 'string')
+    .map((content) => ({ content }));
+  if (modelBoundCodeNotes.length > 0) {
     assertModelBoundContent({
       filters: appConfig?.filters,
-      files: [{ content: queuedFileContext }],
+      files: modelBoundCodeNotes,
     });
   }
 

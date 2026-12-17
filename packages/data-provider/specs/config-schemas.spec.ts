@@ -627,6 +627,25 @@ describe('agentsEndpointSchema', () => {
     ).toBe(60_000);
     expect(agentsEndpointSchema.safeParse({ codeApiMaxRetryWaitMs: -1 }).success).toBe(false);
     expect(agentsEndpointSchema.safeParse({ codeApiMaxRetryWaitMs: 300_001 }).success).toBe(false);
+    expect(agentsEndpointSchema.parse({}).codeApiTooLargeCacheTtlMs).toBe(900_000);
+    expect(
+      agentsEndpointSchema.parse({ codeApiTooLargeCacheTtlMs: 0 }).codeApiTooLargeCacheTtlMs,
+    ).toBe(0);
+    expect(agentsEndpointSchema.safeParse({ codeApiTooLargeCacheTtlMs: -1 }).success).toBe(false);
+    expect(agentsEndpointSchema.safeParse({ codeApiTooLargeCacheTtlMs: 86_400_001 }).success).toBe(
+      false,
+    );
+    expect(agentsEndpointSchema.parse({}).codeApiTooLargeCacheMaxEntries).toBe(1_024);
+    expect(
+      agentsEndpointSchema.parse({ codeApiTooLargeCacheMaxEntries: 2_048 })
+        .codeApiTooLargeCacheMaxEntries,
+    ).toBe(2_048);
+    expect(agentsEndpointSchema.safeParse({ codeApiTooLargeCacheMaxEntries: 0 }).success).toBe(
+      false,
+    );
+    expect(
+      agentsEndpointSchema.safeParse({ codeApiTooLargeCacheMaxEntries: 100_001 }).success,
+    ).toBe(false);
   });
 
   describe('avatarRefresh', () => {
