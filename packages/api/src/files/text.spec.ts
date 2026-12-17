@@ -156,6 +156,27 @@ describe('text', () => {
       expect(mockedAxios.get).not.toHaveBeenCalled();
     });
 
+    it('should reject Latin-1 text when fileConfig.text.allowWindows1252Fallback is false', async () => {
+      const latin1Buf = Buffer.from('Cr\u00e8me br\u00fbl\u00e9e', 'latin1');
+      mockedReadFileAsBuffer.mockResolvedValue({
+        content: latin1Buf,
+        bytes: latin1Buf.length,
+      });
+
+      const strictReq = {
+        user: { id: 'user123' },
+        config: { fileConfig: { text: { allowWindows1252Fallback: false } } },
+      } as ServerRequest;
+
+      await expect(
+        parseText({
+          req: strictReq,
+          file: mockFile,
+          file_id: mockFileId,
+        }),
+      ).rejects.toThrow('com_error_files_unsupported_text_encoding');
+    });
+
     it('should fall back to native parsing when health check fails', async () => {
       process.env.RAG_API_URL = 'http://rag-api.test';
       const mockText = 'Native parsing result';

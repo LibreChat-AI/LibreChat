@@ -717,6 +717,7 @@ export const fileConfig = {
   },
   text: {
     supportedMimeTypes: defaultTextMimeTypes,
+    allowWindows1252Fallback: true,
   },
   stt: {
     supportedMimeTypes: defaultSTTMimeTypes,
@@ -852,6 +853,7 @@ export const fileConfigSchema = z.object({
   text: z
     .object({
       supportedMimeTypes: supportedMimeTypesSchema.optional(),
+      allowWindows1252Fallback: z.boolean().optional(),
     })
     .optional(),
   stt: z

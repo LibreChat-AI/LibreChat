@@ -23,14 +23,11 @@ export class SpreadsheetBusyError extends Error {
 export class UnsupportedTextEncodingError extends Error {
   readonly code = 'UNSUPPORTED_TEXT_ENCODING';
   readonly userErrorStatusCode = 400;
+  readonly reason?: string;
 
   constructor(reason?: string) {
-    super(
-      reason
-        ? `Unable to extract text from file: ${reason}`
-        : 'Unable to extract text from file: unsupported or unreadable text encoding.',
-    );
+    super('com_error_files_unsupported_text_encoding');
     this.name = 'UnsupportedTextEncodingError';
-    Object.setPrototypeOf(this, UnsupportedTextEncodingError.prototype);
+    this.reason = reason;
   }
 }

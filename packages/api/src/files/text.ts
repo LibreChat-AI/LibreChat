@@ -3,6 +3,7 @@ import FormData from 'form-data';
 import { createReadStream } from 'fs';
 import { logger } from '@librechat/data-schemas';
 import { FileSources } from 'librechat-data-provider';
+import type { DecodeTextOptions } from './decode';
 import type { ServerRequest } from '~/types';
 import { logAxiosError, readFileAsBuffer } from '~/utils';
 import { getFileExtractionLogDetails } from './extract';
@@ -48,13 +49,16 @@ export async function parseText({
     }
     logger.error(message, getExtractionLogDetails(error).errorMetadata);
   };
+  const decodeOptions: DecodeTextOptions = {
+    allowWindows1252: req.config?.fileConfig?.text?.allowWindows1252Fallback ?? true,
+  };
   const nativeFallback = (): Promise<{ text: string; bytes: number; source: string }> => {
     if (!allowNativeFallback) {
       throw new Error(
         `[parseText] RAG text extraction unavailable for ${fileLabel} and native fallback is disabled`,
       );
     }
-    return parseTextNative(file);
+    return parseTextNative(file, decodeOptions);
   };
 
   if (!process.env.RAG_API_URL) {
@@ -67,7 +71,7 @@ export async function parseText({
     logger.debug(
       `[parseText] Markdown file detected (${markdownFileLabel}, ${file.mimetype}), using native parsing to preserve raw formatting`,
     );
-    return parseTextNative(file);
+    return parseTextNative(file, decodeOptions);
   }
 
   const userId = req.user?.id;
@@ -130,7 +134,10 @@ export async function parseText({
  * @param file - The uploaded file
  * @returns
  */
-export async function parseTextNative(file: Express.Multer.File): Promise<{
+export async function parseTextNative(
+  file: Express.Multer.File,
+  options?: DecodeTextOptions,
+): Promise<{
   text: string;
   bytes: number;
   source: string;
@@ -138,7 +145,7 @@ export async function parseTextNative(file: Express.Multer.File): Promise<{
   const { content: buffer } = await readFileAsBuffer(file.path, {
     fileSize: file.size,
   });
-  const text = decodeTextBuffer(buffer);
+  const text = decodeTextBuffer(buffer, options);
 
   return {
     text,

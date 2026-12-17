@@ -2036,6 +2036,7 @@
   "com_ui_attach_error_total_size": "Total file size limit exceeded for endpoint:",
   "com_ui_attach_error_type": "Unsupported file type for endpoint:",
   "com_error_files_provider_audio_format": "This audio format cannot be attached directly to this model. Convert the file to WAV or MP3 and upload it again, or choose Upload as Text if transcription is configured.",
+  "com_error_files_unsupported_text_encoding": "This file could not be read as text. Save it as UTF-8 or UTF-16 with a byte order mark and upload it again.",
   "com_ui_attach_remove": "Remove file",
   "com_ui_attached_image": "Attached image",
   "com_ui_attachment": "Attachment",

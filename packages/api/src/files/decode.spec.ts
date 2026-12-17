@@ -3,7 +3,6 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import { FileSources } from 'librechat-data-provider';
 import { UnsupportedTextEncodingError } from './upload/errors';
-import { resolveUploadErrorMessage } from '~/utils/files';
 import { decodeTextBuffer } from './decode';
 import { parseTextNative } from './text';
 
@@ -75,12 +74,8 @@ describe('decodeTextBuffer', () => {
       expect(caught).toBeInstanceOf(UnsupportedTextEncodingError);
       const err = caught as UnsupportedTextEncodingError;
       expect(err.userErrorStatusCode).toBe(400);
-      expect(resolveUploadErrorMessage(err, 'Error processing file', false)).toContain(
-        'Unable to extract text from',
-      );
-      expect(resolveUploadErrorMessage(err, 'Error processing file', true)).toBe(
-        'Unable to extract text from file',
-      );
+      expect(err.code).toBe('UNSUPPORTED_TEXT_ENCODING');
+      expect(err.message).toBe('com_error_files_unsupported_text_encoding');
     }
   });
 });

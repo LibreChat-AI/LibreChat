@@ -196,5 +196,20 @@ describe('upload content preflight', () => {
         readFile: jest.fn().mockResolvedValue(latin1Blocked),
       }),
     ).rejects.toMatchObject({ code: 'content_filter_block' });
+
+    await expect(
+      assertUploadContentAllowed({
+        ...baseInput,
+        fileConfig: mergeFileConfig({ text: { allowWindows1252Fallback: false } }),
+        filters: filters(['content'], 'block'),
+        file: {
+          originalname: 'latin1-disabled.txt',
+          mimetype: 'text/plain',
+          path: '/tmp/latin1-disabled',
+          size: latin1Clean.length,
+        },
+        readFile: jest.fn().mockResolvedValue(latin1Clean),
+      }),
+    ).rejects.toMatchObject({ code: 'content_filter_uninspectable' });
   });
 });

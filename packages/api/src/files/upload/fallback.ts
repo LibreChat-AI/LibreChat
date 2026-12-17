@@ -5,6 +5,7 @@ import type {
   EndpointFileConfig,
   TDefaultLLMDeliveryPath,
 } from 'librechat-data-provider';
+import type { DecodeTextOptions } from '~/files/decode';
 import type { ServerRequest } from '~/types';
 import {
   extractInspectableFileText,
@@ -47,7 +48,10 @@ export interface UploadFallbackTextExtractors {
     file: Express.Multer.File;
     req?: Pick<ServerRequest, 'config'>;
   }) => Promise<ExtractedText>;
-  parseTextNative: (file: Express.Multer.File) => Promise<ExtractedText>;
+  parseTextNative: (
+    file: Express.Multer.File,
+    options?: DecodeTextOptions,
+  ) => Promise<ExtractedText>;
 }
 
 const builtInExtractors: UploadFallbackTextExtractors = { parseDocument, parseTextNative };
@@ -121,12 +125,15 @@ export async function resolveUploadFallbackText({
     return undefined;
   };
   try {
+    const decodeOptions: DecodeTextOptions = {
+      allowWindows1252: req?.config?.fileConfig?.text?.allowWindows1252Fallback ?? true,
+    };
     const result = await extractInspectableFileText({
       filters,
       extract: () =>
         plan === UPLOAD_FALLBACK_TEXT_PLANS.documentParser
           ? extractors.parseDocument({ file, req })
-          : extractors.parseTextNative(file),
+          : extractors.parseTextNative(file, decodeOptions),
     });
     const text = result?.text;
     if (typeof text !== 'string' || text.trim().length === 0) {

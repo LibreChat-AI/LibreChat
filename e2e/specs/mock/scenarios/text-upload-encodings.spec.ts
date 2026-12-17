@@ -145,7 +145,7 @@ test.describe('text attachment encoding detection', () => {
       });
       expect(res.status, res.text).toBe(400);
       const body = res.body as { message?: string };
-      expect(body.message).toContain('Unable to extract text from');
+      expect(body.message).toBe('com_error_files_unsupported_text_encoding');
 
       const count = await withMongo((db) =>
         db.collection('files').countDocuments({ filename: payload.name }),

@@ -14,6 +14,7 @@ import {
 import { extractFileContent } from '../protection/adapters/submissions';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { inspectContent } from '../protection/runtime';
+import { isBinaryBuffer } from '../skills/binary';
 import { tryDecodeTextBuffer } from './decode';
 import { isMarkdownFile } from './mime';
 
@@ -103,13 +104,15 @@ export async function assertUploadContentAllowed(input: UploadContentPolicyInput
       }
     } else {
       const buffer = await (input.readFile ?? readFile)(path);
-      const allowWindows1252 =
-        isNativelyReadableText(mimeType ?? '') ||
-        isMarkdownFile({
-          mimetype: mimeType,
-          originalname: input.file?.originalname,
+      const native = isNativelyReadableText(mimeType ?? '') || isMarkdownFile(input.file ?? {});
+      let text: string | null;
+      if (native) {
+        text = tryDecodeTextBuffer(buffer, {
+          allowWindows1252: input.fileConfig.text?.allowWindows1252Fallback,
         });
-      const text = tryDecodeTextBuffer(buffer, { allowWindows1252 });
+      } else {
+        text = isBinaryBuffer(buffer) ? null : buffer.toString('utf8');
+      }
       if (text == null) {
         if (blockedField != null && !deferExtractedTextFailClose) {
           throw new UninspectableFileError(blockedField);
