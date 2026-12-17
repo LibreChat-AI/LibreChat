@@ -112,7 +112,9 @@ test.describe('composer queue rail', () => {
     await interruptNow.click();
 
     await expect(row).toHaveCount(0, { timeout: 30000 });
-    await expect(messagesView(page).getByText(queueText)).toBeVisible({ timeout: 30000 });
+    /** In a turn, and not only in the row that holds its place until the server confirms it. */
+    await expect(messageTurns(page).getByText(queueText)).toBeVisible({ timeout: 30000 });
+    await expect(page.getByTestId('pending-steers')).toHaveCount(0);
   });
 
   test('Queued rows reorder with the keyboard @scenario:queued-rows-reorder-with-the-keyboard', async ({
