@@ -155,6 +155,41 @@ describe('handleFrame', () => {
     );
   });
 
+  it('hydrates inline created and sync on an initial stream and keeps delivering live steps', async () => {
+    const { host, emit } = attach({ isResume: false });
+    const liveDelta = {
+      event: StepEvents.ON_MESSAGE_DELTA,
+      data: { id: 'step-1', delta: { content: { type: 'text', text: 'world' } } },
+    };
+
+    await emit({
+      type: 'created',
+      data: { created: true, message: { ...userMessage, messageId: 'u-2' } },
+    } as ChatEvent);
+    await emit({
+      type: 'sync',
+      data: {
+        sync: true,
+        resumeState: {
+          runSteps: [],
+          aggregatedContent: [{ type: 'text', text: 'Hello ' }],
+          userMessage: { ...userMessage, messageId: 'u-2' },
+          responseMessageId: 'u-2_',
+          conversationId: 'c-1',
+        },
+        pendingEvents: [],
+      },
+    } as ChatEvent);
+    await emit({ type: 'step', data: liveDelta } as ChatEvent);
+
+    expect(host.events.createdHandler).toHaveBeenCalledTimes(1);
+    expect(host.events.syncStepMessage).toHaveBeenCalledTimes(1);
+    expect(host.events.stepHandler).toHaveBeenCalledWith(
+      liveDelta,
+      expect.objectContaining({ userMessage: expect.objectContaining({ messageId: 'u-2' }) }),
+    );
+  });
+
   it('settles a final frame and publishes the run end', async () => {
     const { host, run, emit } = attach();
     const responseMessage = { messageId: 'r-1', conversationId: 'c-1' } as TMessage;
