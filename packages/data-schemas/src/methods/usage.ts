@@ -6,7 +6,13 @@ import { createUsageModel } from '~/models/usage';
 const dayMs = 86_400_000;
 
 type Item = { tenantId: string | undefined; kind: UsageKind; itemId: string };
-type Use = Item & { userId: string; secret: string; at?: Date; failed?: boolean };
+type Use = Item & {
+  userId: string;
+  secret: string;
+  at?: Date;
+  failed?: boolean;
+  retentionDays?: number;
+};
 
 export interface UsageMethods {
   recordItemUsage(input: Use): Promise<void>;
@@ -30,7 +36,10 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
   const model = createUsageModel(mongoose);
 
   async function recordItemUsage(input: Use) {
-    const { userId, secret, at = new Date(), failed = false } = input;
+    const { userId, secret, at = new Date(), failed = false, retentionDays = 90 } = input;
+    if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 90) {
+      throw new RangeError('Invalid usage retention');
+    }
     if (!secret || !userId) {
       throw new Error('Missing item usage identity');
     }
@@ -45,7 +54,8 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
       {
         $inc: { uses: 1, failed: Number(failed) },
         $max: { lastUsed: at },
-        $setOnInsert: { expiresAt: new Date(day.getTime() + 90 * dayMs) },
+        // A change of policy can shorten a live bucket but never extend its lifetime.
+        $min: { expiresAt: new Date(day.getTime() + retentionDays * dayMs) },
       },
       { upsert: true },
     );
@@ -60,7 +70,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
       users: { count: number }[];
       totals: { uses: number; failed: number; lastUsed: Date }[];
     }>([
-      { $match: { ...identity(input), day } },
+      { $match: { ...identity(input), day, expiresAt: { $gt: now } } },
       {
         $facet: {
           users: [{ $group: { _id: '$actor' } }, { $count: 'count' }],

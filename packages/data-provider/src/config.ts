@@ -4568,6 +4568,8 @@ export const interfaceSchema = z
     feedback: z.boolean().optional(),
     /** Collect and expose daily item usage only when explicitly enabled. */
     usageStats: z.boolean().default(false),
+    /** Maximum lifetime of newly recorded usage buckets, in UTC calendar days. */
+    usageStatsRetentionDays: z.number().int().min(1).max(90).default(90),
     /** Administrators read Insights by default; false leaves it to `ENABLE_INSIGHTS`, the switch
      *  that opens it to everyone with agent access, as it was before. The object form keeps that
      *  switch as `enabled` and sets how many rows each ranking returns. */
@@ -4869,6 +4871,7 @@ export const interfaceSchema = z
     feedback: true,
     insights: true,
     usageStats: false,
+    usageStatsRetentionDays: 90,
     peoplePicker: {
       users: true,
       groups: true,

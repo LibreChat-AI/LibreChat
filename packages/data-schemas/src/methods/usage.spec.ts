@@ -83,3 +83,12 @@ it('separates digests, reads and purges across tenants including the tenantless 
   expect((await getItemUsage(query)).uses).toBe(1);
   expect((await getItemUsage({ ...query, tenantId: 'two' })).uses).toBe(1);
 });
+
+it('honors shorter retention before TTL cleanup without extending an existing deadline', async () => {
+  await recordItemUsage({ ...use, at: now, retentionDays: 1 });
+  await recordItemUsage({ ...use, at: now });
+  expect((await getItemUsage(query)).uses).toBe(2);
+  const tomorrow = new Date('2100-01-02T00:00:00Z');
+  expect((await getItemUsage({ ...query, now: tomorrow })).uses).toBe(0);
+  expect(await model.countDocuments({ expiresAt: tomorrow })).toBe(1);
+});
