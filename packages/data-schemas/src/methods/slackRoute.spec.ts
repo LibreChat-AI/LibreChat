@@ -507,11 +507,12 @@ describe('workspace routing and live channel authority', () => {
       const reached = new Promise<void>((resolve) => {
         paused = resolve;
       });
-      const model = db.models.SlackWorkspace;
-      const update = model.updateOne.bind(model);
-      const spy = jest.spyOn(model, 'updateOne').mockImplementationOnce((...args) => {
+      const collection = db.models.SlackRoute.collection;
+      const insert = collection.insertOne.bind(collection);
+      const spy = jest.spyOn(collection, 'insertOne').mockImplementationOnce(async (...args) => {
         paused();
-        return resumed.then(() => update(...args)) as ReturnType<typeof model.updateOne>;
+        await resumed;
+        return insert(...args);
       });
       const assignment = routes.assign({
         workspaceId,
