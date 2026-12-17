@@ -17,8 +17,10 @@ const {
   createRemoteExecutionContext,
   getRemoteRunKeyId,
   createChunk,
-  createChatCompletionToolProjection,
   discoverRemoteRunAgents,
+  createChatCompletionOutput,
+  resolveChatConversationId,
+  handleChatStorageError,
   applyContextToAgent,
   buildRunToolSet,
   convertMessages,
@@ -75,11 +77,8 @@ const {
   createMarketplaceAwareAgentLoader,
   createToolExecuteHandler,
   createOwnedToolEndHandler,
-  buildNonStreamingResponse,
   completeOpenAIToolCalls,
-  createOpenAIStreamTracker,
   resolveAgentScopedSkillIds,
-  createOpenAIContentAggregator,
   isChatCompletionValidationFailure,
   stripActivityLabelParts,
   executeAgentRun,
@@ -361,7 +360,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
     `[OpenAI API] Response ${responseId} started for agent ${agentId}, stream: ${request.stream}`,
   );
 
-  const conversationId = request.conversation_id ?? nanoid();
+  const conversationId = resolveChatConversationId(request);
   /** @type {Promise<import('librechat-data-provider').TAttachment | null>[]} */
   const artifactPromises = [];
   let artifactWritesCovered = false;
@@ -408,7 +407,9 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
     },
     handleExecutionError: (error, signal) => {
       terminalRunError.log(error, signal);
-      return handleExecutionError({ error, res, context, appConfig });
+      return handleChatStorageError(error, res, () =>
+        handleExecutionError({ error, res, context, appConfig }),
+      );
     },
     balance: agentRunBalance,
     execute: async (execution, scope) => {
@@ -422,6 +423,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
             userId: principal.userId,
             tenantId: principal.tenantId,
             conversationId: request.conversation_id,
+            rejectSubagentThread: request.store === true,
           },
           {
             getConvo: db.getConvo,
@@ -807,9 +809,17 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
       const streamingDisabled = !!primaryConfig.model_parameters?.disableStreaming;
       const isStreaming = request.stream === true && !streamingDisabled;
 
-      // Create tracker for streaming or aggregator for non-streaming
-      const tracker = isStreaming ? createOpenAIStreamTracker(context.mcp) : null;
-      const aggregator = isStreaming ? null : createOpenAIContentAggregator();
+      const output = createChatCompletionOutput({
+        req,
+        request,
+        context,
+        conversationId,
+        streaming: isStreaming,
+        writer: res,
+        signal: execution.signal,
+        storage: db,
+      });
+      const { tracker, projection } = output;
       // Set up response for streaming
       if (isStreaming) {
         setupStreamingResponse(res);
@@ -911,46 +921,6 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
         },
       });
 
-      /**
-       * Stream text content in OpenAI format
-       */
-      const streamText = (text) => {
-        if (!text) {
-          return;
-        }
-        if (isStreaming) {
-          tracker.addText();
-          writeSSE(res, createChunk(context, { content: text }));
-        } else {
-          aggregator.addText(text);
-        }
-      };
-
-      /**
-       * Stream reasoning content in OpenAI format (OpenRouter convention)
-       */
-      const streamReasoning = (text) => {
-        if (!text) {
-          return;
-        }
-        if (isStreaming) {
-          tracker.addReasoning();
-          writeSSE(res, createChunk(context, { reasoning: text }));
-        } else {
-          aggregator.addReasoning(text);
-        }
-      };
-
-      const projection = createChatCompletionToolProjection({
-        streaming: isStreaming,
-        signal: execution.signal,
-        tracker,
-        aggregator,
-        writer: res,
-        context,
-        include: request.include,
-      });
-
       // Event handlers for OpenAI-compatible streaming
       const handlers = {
         ...projection.handlers,
@@ -960,7 +930,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           if (Array.isArray(content)) {
             for (const part of content) {
               if (part.type === 'text' && part.text) {
-                streamText(part.text);
+                output.text(part.text);
               }
             }
           }
@@ -973,7 +943,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
             for (const part of content) {
               const text = part.think || part.text;
               if (text) {
-                streamReasoning(text);
+                output.reasoning(text);
               }
             }
           }
@@ -1124,6 +1094,8 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
 
       const usage = buildCompletionUsage(collectedUsage);
 
+      const completion = await output.complete(usage);
+
       // Finalize response
       const duration = Date.now() - requestStartTime;
       if (isStreaming) {
@@ -1157,16 +1129,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
           artifactWritesCovered = true;
         }
 
-        const response = buildNonStreamingResponse(
-          context,
-          aggregator.getText(),
-          aggregator.getReasoning(),
-          aggregator.toolCalls,
-          usage,
-          true,
-          projection.response(),
-        );
-        res.json(response);
+        res.json(completion);
         logger.debug(
           `[OpenAI API] Response ${responseId} completed in ${duration}ms (non-streaming)`,
         );

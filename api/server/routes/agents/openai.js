@@ -26,6 +26,7 @@ const {
   createAgentTriggerIngressHandlers,
   createMessageFilterPii,
   admitChatCompletionOutputProtection,
+  createStoredChatReader,
 } = require('@librechat/api');
 const {
   OpenAIChatCompletionController,
@@ -140,6 +141,10 @@ router.post(
   agentRunConcurrency.admit,
   agentRunConcurrency.run(OpenAIChatCompletionController),
 );
+
+const storedChat = { getMessages: db.getMessages, getConvo: db.getConvo };
+router.get('/chat/completions/:id', createStoredChatReader(storedChat));
+router.get('/chat/completions/:id/messages', createStoredChatReader(storedChat, true));
 
 /**
  * @route GET /v1/models
