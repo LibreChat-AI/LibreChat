@@ -474,6 +474,9 @@ function writeRuntimeMockConfig() {
    *  port: the template hard-codes 8889, so an `E2E_LABEL_PORT` override that
    *  moved only the server and its health check would report ready while
    *  every activity-label request went to the wrong port. */
+  const sdkPort = positiveIntegerEnv('E2E_REMOTE_SDK_PORT');
+  if (sdkPort != null)
+    config = config.replace('127.0.0.1:8804/sdk', '127.0.0.1:' + sdkPort + '/sdk');
   if (LABEL_PORT !== '8889') {
     config = config.split('127.0.0.1:8889').join(`127.0.0.1:${LABEL_PORT}`);
   }

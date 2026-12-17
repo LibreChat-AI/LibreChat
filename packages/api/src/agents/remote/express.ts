@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import { hasActivePiiPatterns, ResourceType } from 'librechat-data-provider';
+import type { FileMethods } from '@librechat/data-schemas';
 import type { Agent } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type {
@@ -28,6 +29,7 @@ import { createChatCompletionOutput, handleChatStorageError } from '../openai/ou
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { getUserFacingProviderError, getAgentErrorMetadata } from '../errors';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
@@ -83,6 +85,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
     getAgent: AgentLookup;
     getAgentWithVersionCount: AgentLookup;
     getRoleByName: ResolveToolRoleGrantsParams['getRoleByName'];
+    getRunFileCandidates: FileMethods['getRunFileCandidates'];
   } & RemoteRunDb &
     Omit<
       RemoteAgentDeps['initializerDb'],
@@ -173,6 +176,18 @@ function bindServices(
     get sdkModelHost() {
       return req.app?.locals?.sdkModelHost;
     },
+    openSdkFiles: (agent) =>
+      createRemoteSdkFileTurn({
+        agent,
+        req,
+        host: req.app?.locals?.sdkFileHost,
+        loadFiles: (ids) =>
+          db.getRunFileCandidates(ids, resolveRequestTenantId(req), { storageOnly: true }),
+        filterFiles: (params) =>
+          wiring.filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT }),
+        getStrategyFunctions: wiring.getStrategyFunctions,
+        audit: (event) => logger.warn('[agents:sdk-files]', event),
+      }),
     get conversationCreatedAt() {
       return req.conversationCreatedAt;
     },

@@ -12,6 +12,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { ContentTraversalLimitError, TextContentFragment } from '~/protection';
 import type { RemoteAgentDeps, RemoteAgentHost, RemoteChatOutput } from './ports';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
+import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { ChatCompletionRunEnvelope } from '../envelope';
 import type { OpenAIResponseContext } from '../openai/types';
 import type { MessageDeltaData } from '../openai/handlers';
@@ -276,6 +277,7 @@ export async function runRemoteChat(
   const conversationId = resolveChatConversationId(request);
   const artifactPromises: Promise<TAttachment | null>[] = [];
   let artifactWritesCovered = false;
+  let sdkFiles: RemoteSdkFileTurn | undefined;
   const waitForArtifacts = () =>
     waitForAgentExecutionWrites(artifactPromises).catch((error) => {
       logger.warn(`${LOG_PREFIX} Error processing artifacts:`, helpers.getSafeErrorMetadata(error));
@@ -294,6 +296,9 @@ export async function runRemoteChat(
     /** Conversation delete-all uses the shared owner-admission fence. Remote
      * execution must observe it after durable enrollment and before provider work. */
     isPrincipalActive: deps.db.isSubagentOwnerAdmissible,
+    release: async () => {
+      await sdkFiles?.session.close();
+    },
     beforeSettle: (execution) => {
       if (!artifactWritesCovered && artifactPromises.length > 0) {
         execution.track(waitForArtifacts());
@@ -414,6 +419,7 @@ export async function runRemoteChat(
         prompt: request.messages,
       });
 
+      sdkFiles = services.openSdkFiles(agent);
       const { formattedMessages, initialSummary, indexTokenCountMap, applyContext } =
         await prepareRemoteChatPrompt(
           {
@@ -431,6 +437,7 @@ export async function runRemoteChat(
               recipients: runAgents,
               getOwnedFiles: deps.db.getOwnedFiles,
               getStrategyFunctions: deps.getStrategyFunctions,
+              selectSdkFiles: sdkFiles?.selectFiles,
             }),
             buildRunToolSet: helpers.buildRunToolSet,
             formatAgentMessages,
@@ -577,6 +584,7 @@ export async function runRemoteChat(
           }),
           collectedUsage,
           options: projection.runOptions,
+          sdkFiles: sdkFiles?.session,
           settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
         },
         services,
