@@ -1,0 +1,40 @@
+{
+  "caller": {
+    "notFound": {
+      "body": {
+        "error": {
+          "code": "invalid_file_input",
+          "message": "File not found.",
+          "param": null,
+          "type": "invalid_request_error"
+        }
+      },
+      "status": 404,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent native>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 0,
+        "keyId": "<object:1>",
+        "outputTokens": 0,
+        "reason": "invalid_file_input",
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "failed",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": []
+  }
+}

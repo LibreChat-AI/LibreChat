@@ -29,6 +29,41 @@ export function ask(route: Route, agent: string, content: string, extra: Json = 
     : { model: agent, input: content, ...extra };
 }
 
+/** A question with a small text file beside it, put the way each protocol puts it. */
+export function askAboutFile(route: Route, agent: string, content: string, extra: Json = {}): Json {
+  const file = {
+    filename: 'notes.txt',
+    file_data: `data:text/plain;base64,${Buffer.from('The sky is green.').toString('base64')}`,
+  };
+  return route === 'completions'
+    ? {
+        model: agent,
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: content },
+              { type: 'file', file },
+            ],
+          },
+        ],
+        ...extra,
+      }
+    : {
+        model: agent,
+        input: [
+          {
+            role: 'user',
+            content: [
+              { type: 'input_text', text: content },
+              { type: 'input_file', ...file },
+            ],
+          },
+        ],
+        ...extra,
+      };
+}
+
 /** Calls the two API routes with the owner's key. */
 export class Remote {
   private harness: Harness;

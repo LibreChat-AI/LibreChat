@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import type { Reply } from './client.mts';
+import type { Json } from './json.mts';
 import { golden, setup } from './harness.mts';
 import { MODELS } from './config.mts';
-import { arrived, ask, ENTRIES, received, Remote, ROUTES } from './remote.mts';
+import { arrived, ask, askAboutFile, ENTRIES, received, Remote, ROUTES } from './remote.mts';
 import { Gate } from './timeline.mts';
 import { text } from './json.mts';
 
@@ -77,6 +78,12 @@ for (const entry of ENTRIES) {
       { text: ['Done'] },
     );
     return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
+  });
+
+  golden(harness, name('file'), async (run) => {
+    const agent = await run.agent('native', { model: 'native' });
+    run.script('native', { text: ['Green'] });
+    return { answer: await remote.run(entry, askAboutFile(route, agent, 'What colour?')) };
   });
 
   golden(harness, name('approval'), async (run) => {
@@ -273,6 +280,50 @@ golden(harness, 'completions-json/tool-history', async (run) => {
       model: agent,
       messages: [question, calls, one, again],
     }),
+  };
+});
+
+golden(harness, 'completions-json/file-refused', async (run) => {
+  const agent = await run.agent('native', { model: 'native' });
+  const content = [{ type: 'file', file: { file_id: 'not-mine' } }];
+  return {
+    notFound: await remote.post('completions', {
+      model: agent,
+      messages: [{ role: 'user', content }],
+    }),
+  };
+});
+
+golden(harness, 'responses-json/file-refused', async (run) => {
+  const agent = await run.agent('native', { model: 'native' });
+  const ask = (file: Json) =>
+    remote.post('responses', {
+      model: agent,
+      input: [{ role: 'user', content: [{ type: 'input_file', ...file }] }],
+    });
+  return {
+    notFound: await ask({ file_id: 'not-mine' }),
+    /* Downloads are off until the operator names the sites they may come from. */
+    download: await ask({ file_url: 'https://example.com/notes.txt' }),
+  };
+});
+
+golden(harness, 'responses-json/file-continued', async (run) => {
+  const agent = await run.agent('native', { model: 'native' });
+  run.script('native', { text: ['Green'] }, { text: ['Still green'] });
+  const first = await remote.post(
+    'responses',
+    askAboutFile('responses', agent, 'What colour?', { store: true }),
+  );
+  return {
+    first,
+    second: await remote.post(
+      'responses',
+      ask('responses', agent, 'And now?', {
+        store: true,
+        previous_response_id: text(first.body, 'id'),
+      }),
+    ),
   };
 });
 
