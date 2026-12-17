@@ -25,10 +25,10 @@ import {
   selectCodeFileGenerations,
   planCodeSnapshotMounts,
 } from '~/files/code/destinations';
+import { allowsFileResource, canConsumeCodeFile } from '~/files/consumers';
 import { getCodeEnvScope, isCodeRefInScope } from '~/files/code/scope';
 import { isEditableImageFile } from '~/tools/toolkits/imageContext';
 import { getSnapshotReceipt } from '~/files/code/receipt';
-import { allowsFileResource } from '~/files/consumers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { TOOL_RESOURCE_KEYS } from './orphans';
 
@@ -677,7 +677,7 @@ const computeProvisionState = async ({
       needsCodeEnv &&
       codeFileIds.has(file.file_id) &&
       allowsResource(file, EToolResources.execute_code) &&
-      canToolResourceConsume(EToolResources.execute_code, file.type ?? '')
+      canConsumeCodeFile(file)
     ) {
       const legacyRef = file.metadata?.codeEnvRef;
       const routeRef = codeEnvRefForRoute(file, activeCodeRouteKey);

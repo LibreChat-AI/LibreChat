@@ -183,6 +183,14 @@ export type RunFileProvenance = {
   inputFileIds: string[];
 };
 
+/** Provenance of an embedded MCP binary resource persisted for code execution. */
+export type MCPFileTransferMetadata = {
+  serverName: string;
+  toolName: string;
+  uri?: string;
+  sha256: string;
+};
+
 /** Shared wire bound, not a deployment setting. */
 export const MAX_FILE_TEXT_PREVIEW_LENGTH = 240;
 /** Identifies the bytes of one generated attachment when its file ID is reused. */
@@ -251,6 +259,7 @@ export type TFile = {
   metadata?: {
     runFile?: RunFileProvenance;
     codeOutput?: CodeOutputProvenance;
+    mcpFileTransfer?: MCPFileTransferMetadata;
     fileIdentifier?: string;
     /**
      * Structured form of `fileIdentifier`. Persisted alongside the

@@ -41,6 +41,7 @@ const {
   feedSubagentAggregator,
   getAttachmentOwnership,
   getImageAttachmentContent,
+  enqueueMCPFileArtifacts,
   collectToolCallIds,
   createToolTimingAdapter,
   stampCommandExecutor,
@@ -1020,6 +1021,20 @@ function createToolEndCallback({
       );
     }
 
+    enqueueMCPFileArtifacts?.({
+      artifact: output.artifact,
+      metadata,
+      toolCallId: output.tool_call_id,
+      getOwnership: () => getAttachmentOwnership(metadata),
+      artifactPromises,
+      queueGeneratedFile,
+      emit: (fileMetadata) => {
+        if ((streamId || res.headersSent) && isStreamWritable(res, streamId)) {
+          writeAttachment(res, streamId, fileMetadata, jobCreatedAt);
+        }
+      },
+    });
+
     if (output.artifact.content) {
       /** @type {FormattedContent[]} */
       const content = getImageAttachmentContent(output.artifact);
@@ -1396,6 +1411,25 @@ function createResponsesToolEndCallback({
         }),
       );
     }
+
+    enqueueMCPFileArtifacts?.({
+      artifact: output.artifact,
+      metadata,
+      toolCallId: output.tool_call_id,
+      getOwnership: () => getAttachmentOwnership(metadata),
+      artifactPromises,
+      queueGeneratedFile,
+      emit: (fileMetadata) => {
+        if (isStreamWritable(res, null)) {
+          writeResponsesAttachment(
+            res,
+            tracker,
+            buildResponsesAttachment(fileMetadata, output.tool_call_id),
+            metadata,
+          );
+        }
+      },
+    });
 
     if (output.artifact.content) {
       /** @type {FormattedContent[]} */

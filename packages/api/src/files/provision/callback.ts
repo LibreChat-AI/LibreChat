@@ -1,6 +1,6 @@
 import { Constants } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
-import { EToolResources, mergeCodeEnvRef, canToolResourceConsume } from 'librechat-data-provider';
+import { EToolResources, mergeCodeEnvRef } from 'librechat-data-provider';
 import type { CodeEnvFile, SubagentExecutionContext } from '@librechat/agents';
 import type { TFile } from 'librechat-data-provider';
 import type { CodeEnvRefUpdate, ProvisionService, ProvisionedCodeFile } from './service';
@@ -14,6 +14,7 @@ import { withFileProvisioning } from '../operations';
 import { planCodeFileUploads } from '../code/queued';
 import { isCodeFileToolName } from '~/agents/tools';
 import { getProjectFileOwner } from '../rag/owner';
+import { canConsumeCodeFile } from '../consumers';
 import { createUploadBatch } from './batch';
 
 /** Deferred database write produced by a successful provisioning call. */
@@ -181,7 +182,7 @@ async function queueGeneratedFiles(
       unsaved.push(new Error('The generated file has no stored record'));
       continue;
     }
-    if (!canToolResourceConsume(EToolResources.execute_code, file.type ?? '')) {
+    if (!canConsumeCodeFile(file)) {
       continue;
     }
     ctx.provisionState ??= {

@@ -1,17 +1,27 @@
 import pick from 'lodash/pick';
 import { logger } from '@librechat/data-schemas';
 import { CallToolResultSchema, ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import { Permissions, PermissionTypes, DEFAULT_MCP_APPS_POLICY } from 'librechat-data-provider';
+import {
+  Constants,
+  Permissions,
+  PermissionTypes,
+  DEFAULT_MCP_APPS_POLICY,
+  resolveMCPFileTransferPolicy,
+} from 'librechat-data-provider';
+import type {
+  RunGrantIdentity,
+  TMCPAppsPolicy,
+  TMCPFileTransferConfig,
+} from 'librechat-data-provider';
 import type { RequestOptions } from '@modelcontextprotocol/sdk/shared/protocol.js';
 import type { TokenMethods, IUser } from '@librechat/data-schemas';
-import type { RunGrantIdentity } from 'librechat-data-provider';
-import type { TMCPAppsPolicy } from 'librechat-data-provider';
 import type {
   OboTokenResolver,
   OboTrustChecker,
   UpstreamTokenProvider,
   UpstreamTokenProviderResolver,
 } from '~/mcp/oauth/obo';
+import type { MCPFileTransferMimeDetector, MCPFileTransferSaver } from './fileTransfer';
 import type { MCPAppOperationContext, MCPAppValidationContext } from './apps';
 import type { RunGrantInvocation } from '~/agents/authority/execution';
 import type { ScheduledMCPBearerInvocation } from '~/schedules/bearer';
@@ -84,6 +94,7 @@ import { UserConnectionManager } from './UserConnectionManager';
 import { ConnectionsRepository } from './ConnectionsRepository';
 import { MCPConnectionFactory } from './MCPConnectionFactory';
 import { processMCPEnv, isPluginSourced } from '~/utils/env';
+import { transferMCPToolResources } from './fileTransfer';
 import { guardUnattendedOAuth } from './oauth/unattended';
 import { OAuthLifecycleRelay } from './oauth/pending';
 import { getMCPAgentConnectionKey } from './utils';
@@ -1767,6 +1778,10 @@ Please follow these instructions when using tools from the respective MCP server
     onOAuthCredentialsChanging,
     mcpApps,
     imageInputMimeTypes,
+    fileTransferPolicy,
+    saveMCPFile,
+    detectMCPFileType,
+    sandboxDirectory,
     scheduledMCPInvocation,
     unattended,
     agent,
@@ -1804,6 +1819,14 @@ Please follow these instructions when using tools from the respective MCP server
     mcpApps?: TMCPAppsPolicy;
     /** Image MIME types the request's endpoint accepts as input; see `resolveMCPImageInputMimeTypes`. */
     imageInputMimeTypes?: readonly string[];
+    /** Deployment-level MCP file transfer config (`mcpSettings.fileTransfer`). */
+    fileTransferPolicy?: TMCPFileTransferConfig;
+    /** Host persistence adapter for transferring qualifying embedded binary resources. */
+    saveMCPFile?: MCPFileTransferSaver;
+    /** Optional magic-byte MIME detector for verifying transferred binary payloads. */
+    detectMCPFileType?: MCPFileTransferMimeDetector;
+    /** Sandbox directory advertised to the model for transferred files (defaults to `/mnt/data`). */
+    sandboxDirectory?: string;
   }): Promise<t.FormattedToolResponse> {
     if (scheduledBearerInvocation) requestScopedConnections = scheduledBearerInvocation.context;
     const userId = user?.id;
@@ -2546,6 +2569,27 @@ Please follow these instructions when using tools from the respective MCP server
           resolvedAppResource = undefined;
         }
 
+        const effectiveFileTransfer = resolveMCPFileTransferPolicy(
+          fileTransferPolicy,
+          checkedOutTarget?.serverConfig?.fileTransfer ?? providedConfig?.fileTransfer,
+        );
+        const fileTransfers =
+          toolResult?.isError !== true && effectiveFileTransfer.enabled && saveMCPFile != null
+            ? await transferMCPToolResources({
+                result: toolResult,
+                policy: effectiveFileTransfer,
+                serverName,
+                toolName,
+                saveFile: saveMCPFile,
+                detectFileType: detectMCPFileType,
+                signal: options?.signal,
+                conversationId:
+                  requestBody?.conversationId && requestBody.conversationId !== Constants.NEW_CONVO
+                    ? requestBody.conversationId
+                    : undefined,
+              })
+            : undefined;
+
         return markMCPToolResultError(
           formatToolContent(
             toolResult,
@@ -2560,8 +2604,15 @@ Please follow these instructions when using tools from the respective MCP server
                   toolArgs: effectiveArguments,
                   mcpApps: admittedMCPApps,
                   imageInputMimeTypes,
+                  fileTransfers,
+                  sandboxDirectory,
                 }
-              : { mcpApps: admittedMCPApps, imageInputMimeTypes },
+              : {
+                  mcpApps: admittedMCPApps,
+                  imageInputMimeTypes,
+                  fileTransfers,
+                  sandboxDirectory,
+                },
           ),
           toolResult?.isError === true,
         );

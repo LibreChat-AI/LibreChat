@@ -2132,6 +2132,8 @@ async function loadToolsForExecution({
          *  turn already advertised. */
         accessibleMcpServerNames,
         toolRegistry,
+        codeExecutionContext,
+        runFileSharingActive: runFileCodeExecutionContext != null,
         requestScopedConnections: mcpRequestScopedConnections,
         upstreamTokenProvider,
         upstreamTokenProviderResolver,

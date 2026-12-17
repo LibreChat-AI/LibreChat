@@ -17,6 +17,7 @@ import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { addFileToResource, primeResources } from '~/agents/resources';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { resolveResendToolResources } from '~/agents/initialize';
+import { getMCPFileArtifacts } from '~/mcp/fileTransfer';
 import { createRunFileSession } from './session';
 
 export interface RunFileToolContext extends ProvisionToolContext {
@@ -516,6 +517,13 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
   ): Promise<void> => {
     const executionContext = metadata.executionContext as SubagentExecutionContext | undefined;
     if (!session.isActive() || executionContext == null) return callback(data, metadata);
+    const mcpFiles = getMCPFileArtifacts(data.output.artifact);
+    if (mcpFiles.length > 0) {
+      const producerId = metadata.executingAgentId ?? metadata.agentId ?? metadata.agent_id;
+      if (typeof producerId === 'string' && producerId.length > 0) {
+        session.recordFiles?.(producerId, executionContext, mcpFiles);
+      }
+    }
     if (!isCodeArtifactToolOutput(data.output) && !isCodeFileToolName(data.output.name)) {
       return callback(data, metadata);
     }

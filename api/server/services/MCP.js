@@ -55,6 +55,7 @@ const {
   getMCPUserConnectionPoolKey,
   bindRunGrantInvocation,
   RunGrantPolicyError,
+  withMCPConversationId,
 } = require('@librechat/api');
 const {
   Time,
@@ -660,6 +661,10 @@ async function createMCPToolsImpl({
   oboIdentityContext,
   mcpApps,
   imageInputMimeTypes,
+  fileTransferPolicy,
+  saveMCPFile,
+  detectMCPFileType,
+  sandboxDirectory,
   streamId = null,
   jobCreatedAt,
   unattended,
@@ -763,6 +768,10 @@ async function createMCPToolsImpl({
       oboIdentityContext,
       mcpApps,
       imageInputMimeTypes,
+      fileTransferPolicy,
+      saveMCPFile,
+      detectMCPFileType,
+      sandboxDirectory,
       config: serverConfig,
     });
     if (toolInstance) {
@@ -1166,6 +1175,11 @@ function createToolInstance({
        * is required for OBO since the grant sends the access token to the IdP
        * as the jwt-bearer assertion.
        */
+      const invocationRequestBody = config?.configurable?.requestBody ?? capturedRequestBody;
+      const effectiveRequestBody = withMCPConversationId
+        ? withMCPConversationId(invocationRequestBody, config?.metadata?.thread_id)
+        : invocationRequestBody;
+
       return await oauthPrompt.run(() =>
         invokeTool(mcpManager, {
           scheduledBearerInvocation,
@@ -1181,7 +1195,7 @@ function createToolInstance({
             signal: derivedSignal,
           },
           user: effectiveUser,
-          requestBody: config?.configurable?.requestBody ?? capturedRequestBody,
+          requestBody: effectiveRequestBody,
           requestScopedConnections:
             config?.configurable?.requestScopedConnections ?? capturedRequestScopedConnections,
           customUserVars,
