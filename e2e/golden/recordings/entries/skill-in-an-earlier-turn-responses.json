@@ -200,6 +200,10 @@
           "role": "assistant"
         },
         {
+          "content": "Skill base directory: /mnt/data/skills/golden-responses\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-responses/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n# Greeting\n\nAlways greet twice.",
+          "role": "user"
+        },
+        {
           "content": "And goodbye?",
           "role": "user"
         }
