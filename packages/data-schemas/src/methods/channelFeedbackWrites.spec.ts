@@ -277,6 +277,26 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           expect(await rows(name).countDocuments({ unchecked: true })).toBe(0);
         }));
 
+      it('returns the row of a server that was faster, where the database reports the conflict', () =>
+        scoped(async () => {
+          let raced = false;
+          const restore = interceptWrites(mongoose, {
+            before: async ({ collection }) => {
+              if (raced || collection !== rows(name).collectionName) return;
+              raced = true;
+              await write();
+              throw new mongoose.mongo.MongoServerError({ code: 11000, errmsg: 'duplicate key' });
+            },
+          });
+          try {
+            expect(await write()).toMatchObject({ tenantId });
+          } finally {
+            restore();
+          }
+          expect(raced).toBe(true);
+          expect(await stored()).toBe(1);
+        }));
+
       it('can be repeated after a stop behind any single write', () =>
         scoped(async () => {
           for (let last = 1, stopped = true; stopped; last++) {
