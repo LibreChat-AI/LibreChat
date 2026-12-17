@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.17
 
 - A host can tell a lost sign-in and a reached limit from other failures. `cause` is `sign_in` or `limit` on the `turn` events `refused` and `failed`, on what `send` and `open` resolve with, and on the controller's snapshot until the next try. The reader is told which of the two it is, in place of a general failure. Existing fields keep their values.
 - `ChatComposer` takes `{ accepted, cause }` from `onSend` too. A boolean works as before.
