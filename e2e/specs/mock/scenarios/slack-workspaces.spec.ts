@@ -209,9 +209,7 @@ for (const theme of ['light', 'dark'] as const) {
     const access = page.getByRole('dialog', { name: 'Manage bot access', exact: true });
     await expect(access.getByRole('combobox', { name: 'Add a bot manager' })).toBeVisible();
     await access.getByRole('combobox', { name: 'Add a bot manager' }).fill('alex');
-    await expect(
-      access.getByText('Could not search your organization’s users. Try again.'),
-    ).toBeVisible();
+    await expect(access.getByText('Could not search users. Try again.')).toBeVisible();
     await expect(access.getByText('No results found', { exact: true })).toHaveCount(0);
     if (process.env.E2E_SLACK_WORKSPACES_VISUAL_PREFIX)
       await page.screenshot({
