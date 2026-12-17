@@ -123,11 +123,13 @@ for (const [entry, begin] of Object.entries(entries())) {
     const args = { value: 'one', run_in_background: true };
     run.script('main', { tools: [{ name: 'echo_mcp_plain', args }] }, { text: ['It runs'] });
     if (entry === 'chat') run.script('main', { text: ['It has finished'] });
+    /* The API offers no tool in the background, so its run waits for this one. */
+    if (entry !== 'chat') return put(agent, 'Use the tool');
     const hold = new Gate();
     harness.mcp.holdTool = hold;
     const seen = await put(agent, 'Use the tool');
     hold.open();
-    if (entry === 'chat') await harness.timeline.reached('provider', 'golden-main', 3);
+    await harness.timeline.reached('provider', 'golden-main', 3);
     return seen;
   });
 

@@ -153,7 +153,7 @@
         "expiresAt": "<time>",
         "inputTokens": 6,
         "keyId": "<object:1>",
-        "outputTokens": 6,
+        "outputTokens": 4,
         "runId": "<resp:1>",
         "startedAt": "<time>",
         "state": "cancelled",

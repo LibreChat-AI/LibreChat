@@ -1517,6 +1517,7 @@ endpoints:
   #     # 1000000). Read from this file only.
   #     sharedCacheSlots: 65536
   #   # "run_in_background" makes Code Interpreter tools eligible by default and enables per-tool MCP opt-in.
+  #   # Runs through the Chat Completions and Responses API are never offered it.
   #   # "tool_intents" enables live model-written labels for native tools and opted-in MCP tools.
   #   # (optional) Require user approval before matching tool calls. Disabled by default.
   #   toolApproval:

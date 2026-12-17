@@ -110,7 +110,8 @@ export function backgroundCases(harness: Harness, options: Options = {}): void {
 
   record('responses-background/cancel', async (run) => {
     const agent = await run.agent('main');
-    run.script('main', { text: ['Half an answer'], hold: new Gate() });
+    /* No text: the caller cannot see how much of it the app has read, and that much is charged. */
+    run.script('main', { hold: new Gate() });
     const accepted = await start(agent, 'Take your time');
     const id = text(accepted.body, 'id');
     await harness.timeline.reached('provider', 'golden-main held');

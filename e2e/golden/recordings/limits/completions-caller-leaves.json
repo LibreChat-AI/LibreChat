@@ -78,7 +78,7 @@
         "expiresAt": "<time>",
         "inputTokens": 4,
         "keyId": "<object:1>",
-        "outputTokens": 4,
+        "outputTokens": 7,
         "runId": "<completion:2>",
         "startedAt": "<time>",
         "state": "cancelled",
@@ -110,7 +110,7 @@
         "model": "golden-main",
         "rate": 6,
         "rawAmount": "<estimate>",
-        "tokenType": "completion",
+        "tokenType": "prompt",
         "tokenValue": "<estimate>",
         "updatedAt": "<time>",
         "user": "<user>"
@@ -124,7 +124,7 @@
         "model": "golden-main",
         "rate": 6,
         "rawAmount": "<estimate>",
-        "tokenType": "prompt",
+        "tokenType": "completion",
         "tokenValue": "<estimate>",
         "updatedAt": "<time>",
         "user": "<user>"

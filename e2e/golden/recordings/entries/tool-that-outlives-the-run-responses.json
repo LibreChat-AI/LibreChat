@@ -57,7 +57,7 @@
           {
             "call_id": "call_golden_101_1",
             "id": "<item:2>",
-            "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"echo_mcp_plain\",\"status\":\"running\",\"message\":\"Started \\\"echo_mcp_plain\\\" in the background. This tool can return a live artifact, so you must call check_background_task with background_task_id \\\"<id:1>\\\" and wait_s until it completes; do not end the turn expecting artifact delivery from an automatic continuation. If the settled result is content-only, the host may still resume you automatically. The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+            "output": "plain echo one",
             "status": "completed",
             "type": "function_call_output"
           },
@@ -145,7 +145,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_plain"],
+      "tools": ["echo_mcp_plain"],
       "usage": {
         "input": 1101,
         "output": 101
@@ -172,7 +172,7 @@
           ]
         },
         {
-          "content": "{\"background_task_id\":\"<id:1>\",\"tool\":\"echo_mcp_plain\",\"status\":\"running\",\"message\":\"Started \\\"echo_mcp_plain\\\" in the background. This tool can return a live artifact, so you must call check_background_task with background_task_id \\\"<id:1>\\\" and wait_s until it completes; do not end the turn expecting artifact delivery from an automatic continuation. If the settled result is content-only, the host may still resume you automatically. The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+          "content": "plain echo one",
           "name": "echo_mcp_plain",
           "role": "tool",
           "tool_call_id": "call_golden_101_1"
@@ -181,7 +181,7 @@
       "model": "golden-main",
       "outcome": "answered",
       "stream": true,
-      "tools": ["check_background_task", "echo_mcp_plain"],
+      "tools": ["echo_mcp_plain"],
       "usage": {
         "input": 1102,
         "output": 102
@@ -194,7 +194,7 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "files": [],
@@ -237,14 +237,14 @@
             "type": "text"
           }
         ],
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "error": false,
         "isCreatedByUser": true,
         "isTemporary": false,
         "isUserSubmitted": true,
-        "messageId": "<id:3>",
+        "messageId": "<id:2>",
         "metadata": {
           "responseInputRole": "user"
         },
@@ -264,7 +264,7 @@
               "id": "call_golden_101_1",
               "mcpServerName": "plain",
               "name": "echo_mcp_plain",
-              "output": "{\"background_task_id\":\"<id:1>\",\"tool\":\"echo_mcp_plain\",\"status\":\"running\",\"message\":\"Started \\\"echo_mcp_plain\\\" in the background. This tool can return a live artifact, so you must call check_background_task with background_task_id \\\"<id:1>\\\" and wait_s until it completes; do not end the turn expecting artifact delivery from an automatic continuation. If the settled result is content-only, the host may still resume you automatically. The tool field identifies the originating tool, not the polling tool. Status request: {\\\"name\\\":\\\"check_background_task\\\",\\\"arguments\\\":{\\\"background_task_id\\\":\\\"<id:1>\\\"}}\"}",
+              "output": "plain echo one",
               "roundId": "<step:1>",
               "runStepStatus": "completed"
             },
@@ -275,7 +275,7 @@
             "type": "text"
           }
         ],
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "error": false,
@@ -366,7 +366,7 @@
           }
         },
         "model": "<agent main>",
-        "parentMessageId": "<id:3>",
+        "parentMessageId": "<id:2>",
         "sender": "Agent",
         "text": "It runs",
         "tokenCount": 203,
@@ -378,7 +378,7 @@
     "usage": [
       {
         "context": "message",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
@@ -392,7 +392,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
@@ -406,7 +406,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
@@ -420,7 +420,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
         "messageId": "<resp:1>",
