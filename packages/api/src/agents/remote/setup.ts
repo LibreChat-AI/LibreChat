@@ -284,7 +284,9 @@ export async function setUpRemoteAgentRun(
       fileSearchAvailable,
       resolveWebSearchGrant,
       resolveLinkedInstructions,
-      backgroundToolsAvailable: capabilities.has(AgentCapabilities.run_in_background),
+      /** No later turn of an API run would report what a tool does after the run, so no agent of
+       *  one is offered background calls, whatever the deployment or the agent allows. */
+      backgroundToolsAvailable: false,
       toolIntentsAvailable: capabilities.has(AgentCapabilities.tool_intents),
       statefulSessionsAvailable: capabilities.has(AgentCapabilities.stateful_code_sessions),
       allowedStatefulCodeEnvironments: agentsConfig?.statefulCodeSessions?.allowedEnvironments,
