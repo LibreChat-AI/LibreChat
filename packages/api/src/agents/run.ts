@@ -3952,13 +3952,6 @@ export async function createRun({
    */
   const asksUserQuestions =
     hitlCapable && !askToolAdminDisabled && agents.some(agentRequestsAskUserQuestion);
-  if (hitl || asksUserQuestions || eventActorCheckpointing) {
-    const checkpointer = await getAgentCheckpointer(
-      agentsEndpointConfig?.checkpointer,
-      conversationId ?? requestBody?.conversationId,
-    );
-    graphConfig.compileOptions = { ...graphConfig.compileOptions, checkpointer };
-  }
 
   /**
    * The run's hook registry: tool policy hooks (when approval is enabled)
@@ -4056,6 +4049,15 @@ export async function createRun({
       // the run on an un-resumable interrupt.
       askDecisionSupported: hitl != null,
     });
+  }
+
+  if (hitl || asksUserQuestions || eventActorCheckpointing) {
+    const checkpointer = await getAgentCheckpointer(
+      agentsEndpointConfig?.checkpointer,
+      conversationId ?? requestBody?.conversationId,
+      hooks.hasHookFor('Stop', resolvedRunId) || hooks.hasHookFor('StopFinalize', resolvedRunId),
+    );
+    graphConfig.compileOptions = { ...graphConfig.compileOptions, checkpointer };
   }
 
   const streamLimits = resolveStreamLimits(agentsEndpointConfig, appConfig?.exhibits);
