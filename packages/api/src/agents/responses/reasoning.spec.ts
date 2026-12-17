@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
-import { Providers, initializeModel } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
 import { responseReasoningLimitsSchema } from 'librechat-data-provider';
-import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
+import { AIMessage, HumanMessage, ToolMessage } from '@librechat/agents/langchain/messages';
+import { Providers, initializeModel, appendProviderMessageProvenance } from '@librechat/agents';
 import type { ResponseReasoningLimits, TAgentsEndpoint } from 'librechat-data-provider';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Response as ServerResponse } from 'express';
 import type { Response as ResponsesBody } from './types';
 import {
@@ -246,7 +248,7 @@ it('sends original signed and redacted Bedrock blocks through Converse', async (
   });
 });
 
-it('rejects conflicting duplicates, expiry, stored scope changes and protected input without disclosing native values', () => {
+it('rejects conflicting duplicates and expiry of submitted items, and issues none for protected input', () => {
   const capture = (configOverrides: Record<string, unknown> = {}) =>
     createResponseReasoning(owner, config, [config], key, {
       includeEncrypted: true,
@@ -268,21 +270,6 @@ it('rejects conflicting duplicates, expiry, stored scope changes and protected i
   const ai = () =>
     new AIMessage({ content: 'answer', additional_kwargs: { sourceMessageId: 'resp_owned' } });
   const history = [{ messageId: 'resp_owned', responseReasoning: [receipt] }];
-  for (const other of [
-    context(config, { ...owner, userId: 'other' }),
-    context(config, { ...owner, tenantId: 'other' }),
-    context({ ...config, model: 'other' }),
-    context({ ...config, endpoint: 'other' }),
-    capture({ protectedInput: true }),
-  ]) {
-    for (const attempt of [
-      () => other.restore([ai()], history, []),
-      () => other.restore([ai()], [], [item]),
-    ]) {
-      expect(attempt).toThrow(ResponseReasoningError);
-      expect(attempt).not.toThrow(/provider-ciphertext|rs_native/);
-    }
-  }
   expect(() =>
     capture().restore([ai()], history, [
       { ...item, encrypted_content: `${item.encrypted_content}invalid` },
@@ -327,21 +314,16 @@ describe('configured replay limits', () => {
     responseReasoningLimitsSchema.parse(change);
   const turn = (state = prepare(), text = 'answer') => {
     const response = visible(text);
-    state
-      .wrapHandlers({
-        on_reasoning_delta: { handle: jest.fn() },
-        on_chat_model_end: { handle: jest.fn() },
-      })
-      .on_chat_model_end.handle(
-        'on_chat_model_end',
-        {
-          output: {
-            content: text,
-            response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
-          },
+    state.wrapHandlers({ on_chat_model_end: { handle: jest.fn() } }).on_chat_model_end.handle(
+      'on_chat_model_end',
+      {
+        output: {
+          content: text,
+          response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
         },
-        { langgraph_node: 'agent=agent' },
-      );
+      },
+      { langgraph_node: 'agent=agent' },
+    );
     state.append(response);
     return [...response.output, { role: 'user' as const, content: 'next' }];
   };
@@ -382,21 +364,346 @@ describe('configured replay limits', () => {
   });
 });
 
-it.each([
-  ['openAI', true],
-  ['anthropic', false],
-  ['bedrock', false],
-])('passes on every model end, and %s reasoning deltas: %s', (provider, visibleDeltas) => {
-  const delta = jest.fn();
-  const end = jest.fn();
-  const handlers = context({ ...config, provider }).wrapHandlers({
-    on_reasoning_delta: { handle: delta },
-    on_chat_model_end: { handle: end },
+describe('reasoning that can no longer be used', () => {
+  const native = {
+    content: 'answer',
+    response_metadata: { ...openaiOutput, __openai_responses_origin__: 'native' },
+  };
+  const policy = { includeEncrypted: true, store: true };
+  const session = (
+    agent: Parameters<typeof createResponseReasoning>[1] = config,
+    change: {
+      user?: typeof owner;
+      agents?: Parameters<typeof createResponseReasoning>[2];
+      secret?: string;
+      policy?: Partial<Parameters<typeof createResponseReasoning>[4]>;
+    } = {},
+  ) =>
+    createResponseReasoning(
+      change.user ?? owner,
+      agent,
+      change.agents ?? [agent],
+      'secret' in change ? change.secret : key,
+      { ...policy, ...change.policy },
+    );
+  const issue = () => {
+    const state = session();
+    state.capture(native, { langgraph_node: 'agent=agent' });
+    const response = visible('answer');
+    state.append(response);
+    const item = response.output[1];
+    if (item?.type !== 'reasoning' || !item.encrypted_content) throw new Error('Expected an item');
+    return { id: item.id, encrypted_content: item.encrypted_content };
+  };
+  const answer = (text = 'answer') =>
+    new AIMessage({ content: text, additional_kwargs: { sourceMessageId: 'resp_owned' } });
+  const row = (...responseReasoning: ReturnType<typeof issue>[]) => ({
+    messageId: 'resp_owned',
+    responseReasoning,
   });
-  handlers.on_reasoning_delta.handle('on_reasoning_delta', {});
-  handlers.on_chat_model_end.handle('on_chat_model_end', undefined, 'metadata', 'graph');
-  expect(delta).toHaveBeenCalledTimes(visibleDeltas ? 1 : 0);
-  expect(end).toHaveBeenCalledWith('on_chat_model_end', undefined, 'metadata', 'graph');
+  let warn: jest.SpyInstance;
+  beforeEach(() => {
+    warn = jest.spyOn(logger, 'warn').mockImplementation();
+  });
+  afterEach(() => warn.mockRestore());
+
+  it.each([
+    ['the model changed', session({ ...config, model: 'other' }), 'unreadable', 'answer'],
+    ['the endpoint changed', session({ ...config, endpoint: 'other' }), 'unreadable', 'answer'],
+    [
+      'the provider key changed',
+      session({ ...config, model_parameters: { apiKey: 'rotated' } }),
+      'unreadable',
+      'answer',
+    ],
+    ['CREDS_KEY was rotated', session(config, { secret: '7b'.repeat(32) }), 'unreadable', 'answer'],
+    [
+      'CREDS_KEY is missing',
+      session(config, { secret: undefined }),
+      'agent_cannot_replay',
+      'answer',
+    ],
+    ['the agent is another', session({ ...config, id: 'other' }), 'unreadable', 'answer'],
+    [
+      'the user is another',
+      session(config, { user: { ...owner, userId: 'other' } }),
+      'unreadable',
+      'answer',
+    ],
+    [
+      'the tenant is another',
+      session(config, { user: { ...owner, tenantId: 'other' } }),
+      'unreadable',
+      'answer',
+    ],
+    [
+      'a handoff agent was added',
+      session(config, { agents: [config, { ...config, id: 'second' }] }),
+      'agent_cannot_replay',
+      'answer',
+    ],
+    [
+      'content protection was turned on',
+      session(config, { policy: { protectedInput: true } }),
+      'agent_cannot_replay',
+      'answer',
+    ],
+    [
+      'another summary model was set',
+      session(config, { policy: { summarization: { enabled: true, model: 'other' } } }),
+      'agent_cannot_replay',
+      'answer',
+    ],
+    ['the stored text was edited', session(), 'history_mismatch', 'edited'],
+  ])(
+    'when %s, a stored turn goes on without it and a submitted item is refused',
+    (_cause, state, reason, text) => {
+      const receipt = issue();
+      const messages = [answer(text), new HumanMessage('next')];
+      const before = JSON.stringify(messages);
+      const same = state.prepareProviderPrompt(
+        messages,
+        [row(receipt)],
+        'next',
+        'resp_owned',
+        true,
+      );
+      expect(same).toBe(messages);
+      expect(JSON.stringify(messages)).toBe(before);
+      expect(warn.mock.calls).toEqual([
+        [
+          `[Responses API] Continuing without stored reasoning that cannot be used (items: 1, reason: ${reason})`,
+        ],
+      ]);
+      const item = { type: 'reasoning' as const, ...receipt };
+      for (const history of [[], [row(receipt)]]) {
+        const attempt = () => state.restore([answer(text)], history, [item]);
+        expect(attempt).toThrow(ResponseReasoningError);
+        expect(attempt).not.toThrow(/provider-ciphertext|rs_native/);
+      }
+    },
+  );
+
+  it.each([
+    ['a malformed id', (good: ReturnType<typeof issue>) => [{ ...good, id: 'rs_native' }]],
+    [
+      'a changed ciphertext',
+      (good: ReturnType<typeof issue>) => [
+        { ...good, encrypted_content: `${good.encrypted_content.slice(0, -8)}AAAAAAA=` },
+      ],
+    ],
+    [
+      'two values under one id',
+      (good: ReturnType<typeof issue>) => [
+        good,
+        { ...good, encrypted_content: issue().encrypted_content },
+      ],
+    ],
+    [
+      'a good item beside a bad one',
+      (good: ReturnType<typeof issue>) => [good, { ...issue(), id: good.id.replace(/.$/, 'x') }],
+    ],
+  ])('drops all of a stored turn for %s', (_kind, receipts) => {
+    const messages = [answer()];
+    expect(session().restore(messages, [row(...receipts(issue()))], [])).toEqual({ restored: 0 });
+    expect(messages[0].additional_kwargs.reasoning).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not continue from the provider's own copy once an earlier turn was left out", () => {
+    const turns = ['first', 'second'].map((text) => {
+      const state = session();
+      const output = {
+        content: text,
+        response_metadata: {
+          ...openaiOutput,
+          __openai_responses_origin__: 'native',
+          id: 'resp_provider_' + text,
+          store: true,
+        },
+      };
+      state.capture(output, { langgraph_node: 'agent=agent' });
+      const response = visible(text);
+      state.append(response);
+      const item = response.output[1];
+      if (item?.type !== 'reasoning' || !item.encrypted_content)
+        throw new Error('Expected an item');
+      return {
+        messageId: 'resp_' + text,
+        responseReasoning: [{ id: item.id, encrypted_content: item.encrypted_content }],
+      };
+    });
+    const replay = (first: string) =>
+      session().restore(
+        [first, 'second'].map(
+          (content, index) =>
+            new AIMessage({
+              content,
+              additional_kwargs: { sourceMessageId: turns[index].messageId },
+            }),
+        ),
+        turns,
+        [],
+        'resp_second',
+      );
+    expect(replay('first').previous).toEqual({
+      previousResponseId: 'resp_provider_second',
+      startIndex: 2,
+    });
+    expect(replay('edited')).toEqual({ restored: 1 });
+  });
+
+  it('leaves expired reasoning out without a warning', () => {
+    const history = [row(issue())];
+    jest.useFakeTimers();
+    try {
+      jest.setSystemTime(Date.now() + 30 * 24 * 60 * 60 * 1000);
+      expect(session().restore([answer()], history, [])).toEqual({ restored: 0 });
+    } finally {
+      jest.useRealTimers();
+    }
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('keeps the reasoning of other turns, and never joins the segments of a turn it drops', () => {
+    const agent = { ...config, provider: 'anthropic', endpoint: 'anthropic', model: 'claude' };
+    const signed = (thinking: string) => ({ type: 'thinking', thinking, signature: thinking });
+    const native = ({ id, name, args }: { id: string; name: string; args: object }) => [
+      signed(id),
+      { type: 'text', text: 'Looking ' + id },
+      { type: 'tool_use', id, name, input: args },
+    ];
+    const issueTurn = (turn: string) => {
+      const calls = ['a', 'b'].map((name) => ({ id: turn + name, name: 'lookup', args: { name } }));
+      const state = session(agent, { policy: { includeEncrypted: false } });
+      for (const call of calls)
+        state.capture(
+          {
+            content: native(call),
+            tool_calls: [call],
+          },
+          { langgraph_node: 'agent=agent' },
+        );
+      const response = empty();
+      state.append(response);
+      const messageId = 'resp_' + turn;
+      const said = (content: string, tool_calls: typeof calls = []) => {
+        const message = new AIMessage({ content, tool_calls });
+        appendProviderMessageProvenance(message, {
+          attribution: 'model',
+          sourceMessageId: messageId,
+        });
+        return message;
+      };
+      return {
+        said,
+        history: { messageId, responseReasoning: getPrivateResponseReasoning(response) },
+        messages: calls.flatMap((call) => [
+          said('Looking ' + call.id),
+          said('', [call]),
+          new ToolMessage({ content: 'found', tool_call_id: call.id }),
+        ]),
+      };
+    };
+    const first = issueTurn('first');
+    const second = issueTurn('second');
+    expect(first.history.responseReasoning).toHaveLength(2);
+    const edited = first.messages.slice();
+    edited[3] = first.said('Edited');
+    const messages: BaseMessage[] = [...edited, ...second.messages];
+    const result = session(agent).restore(messages, [first.history, second.history], []);
+    expect(result).toEqual({ restored: 2 });
+    expect(messages.slice(0, edited.length)).toEqual(edited);
+    expect(messages.slice(edited.length).map((message) => message.content)).toEqual([
+      native({ id: 'seconda', name: 'lookup', args: { name: 'a' } }),
+      'found',
+      native({ id: 'secondb', name: 'lookup', args: { name: 'b' } }),
+      'found',
+    ]);
+    expect(warn.mock.calls).toEqual([
+      [expect.stringContaining('items: 2, reason: history_mismatch')],
+    ]);
+  });
+});
+
+describe.each(['anthropic', 'bedrock'])('readable reasoning of a %s run', (provider) => {
+  const agent = {
+    ...config,
+    provider,
+    endpoint: provider,
+    model: 'claude-fixture',
+    model_parameters: {
+      credentials: { accessKeyId: 'fixture-id', secretAccessKey: 'fixture-key' },
+    },
+  };
+  const block =
+    provider === 'anthropic'
+      ? { type: 'thinking', thinking: 'A tool helps.', signature: 'private-signature' }
+      : {
+          type: 'reasoning_content',
+          reasoningText: { text: 'A tool helps.', signature: 'private-signature' },
+        };
+
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])('reaches the caller with include %s and store %s', (includeEncrypted, store) => {
+    const body = { responseId: 'resp_saved', model: agent.id, createdAt: 1 };
+    const state = () =>
+      createResponseReasoning(owner, agent, [agent], key, { includeEncrypted, store });
+    const run = (handlers: ReturnType<typeof createAggregatorEventHandlers>, session = state()) => {
+      const { on_chat_model_end: end } = handlers;
+      const wrapped = session.wrapHandlers({
+        on_reasoning_delta: handlers.on_reasoning_delta,
+        on_message_delta: handlers.on_message_delta,
+        on_chat_model_end: {
+          handle: (event: string, data?: unknown, _metadata?: unknown) => end.handle(event, data),
+        },
+      });
+      wrapped.on_reasoning_delta.handle('on_reasoning_delta', {
+        id: 'step',
+        delta: { content: [{ type: 'think', think: 'A tool helps.' }] },
+      });
+      wrapped.on_message_delta.handle('on_message_delta', {
+        id: 'step',
+        delta: { content: [{ type: 'text', text: 'answer' }] },
+      });
+      wrapped.on_chat_model_end.handle(
+        'on_chat_model_end',
+        { output: { content: [block, { type: 'text', text: 'answer' }] } },
+        { langgraph_node: 'agent=agent' },
+      );
+      return session;
+    };
+    const aggregator = createResponseAggregator();
+    const session = run(createAggregatorEventHandlers(aggregator));
+    const json = buildAggregatedResponse(body, aggregator);
+    session.append(json);
+    const readable = {
+      type: 'reasoning',
+      content: [{ type: 'reasoning_text', text: 'A tool helps.' }],
+    };
+    expect(json.output[0]).toMatchObject(readable);
+    expect(json.output.some((item) => 'encrypted_content' in item)).toBe(includeEncrypted);
+    expect(projectStoredResponseMessage(json, 'root').content[0]).toEqual({
+      type: 'think',
+      think: 'A tool helps.',
+    });
+
+    const write = jest.fn();
+    const stream = createResponsesEventHandlers({
+      res: { write } as unknown as ServerResponse,
+      tracker: createResponseTracker(),
+      context: body,
+    });
+    run(stream.handlers as ReturnType<typeof createAggregatorEventHandlers>);
+    expect(stream.prepareStreamResponse().output[0]).toMatchObject(readable);
+    const sent = write.mock.calls.join('');
+    expect(sent).toContain('A tool helps.');
+    expect(sent + JSON.stringify(json.output)).not.toContain('private-signature');
+  });
 });
 
 it('restores a signed caller tool round only when its original text, arguments and call ID match', async () => {

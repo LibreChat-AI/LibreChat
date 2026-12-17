@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import type { Reply } from './client.mts';
 import { golden, setup } from './harness.mts';
+import { MODELS } from './config.mts';
 import { arrived, ask, ENTRIES, received, Remote, ROUTES } from './remote.mts';
 import { Gate } from './timeline.mts';
 import { text } from './json.mts';
@@ -67,7 +69,11 @@ for (const entry of ENTRIES) {
     const agent = await run.agent('native', { model: 'native', tools: ['echo_mcp_plain'] });
     run.script(
       'native',
-      { text: ['Looking'], tools: [{ name: 'echo_mcp_plain', args: { value: 'one' } }] },
+      {
+        reasoning: 'A tool helps.',
+        text: ['Looking'],
+        tools: [{ name: 'echo_mcp_plain', args: { value: 'one' } }],
+      },
       { text: ['Done'] },
     );
     return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
@@ -280,6 +286,35 @@ golden(harness, 'responses-json/stored', async (run) => {
   const body = ask('responses', agent, 'Use the tool', { store: true });
   const answer = await remote.post('responses', body);
   return { answer, read: await remote.get(`/responses/${text(answer.body, 'id')}`) };
+});
+
+/* Claude's signed thinking is only good for the model that wrote it. The second turn sends it back;
+ * the third runs on another model, so on the visible history alone. */
+golden(harness, 'responses-json/model-changed', async (run) => {
+  const agent = await run.agent('native', { model: 'native', tools: ['echo_mcp_plain'] });
+  run.script(
+    'native',
+    {
+      reasoning: 'A tool helps.',
+      text: ['Looking'],
+      tools: [{ name: 'echo_mcp_plain', args: { value: 'one' } }],
+    },
+    { reasoning: 'That is all.', text: ['Done'] },
+    { text: ['Still the same model'] },
+  );
+  run.script('successor', { text: ['Another model'] });
+  const turn = (question: string, previous?: Reply) =>
+    remote.post(
+      'responses',
+      ask('responses', agent, question, {
+        store: true,
+        ...(previous && { previous_response_id: text(previous.body, 'id') }),
+      }),
+    );
+  const first = await turn('Use the tool');
+  const same = await turn('Again?', first);
+  await run.change(agent, { model: MODELS.successor });
+  return { first, same, changed: await turn('And now?', same) };
 });
 
 golden(harness, 'responses-json/function-of-the-caller', async (run) => {

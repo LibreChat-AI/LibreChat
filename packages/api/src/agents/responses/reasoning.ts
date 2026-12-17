@@ -1,8 +1,9 @@
 import { z } from 'zod';
+import { logger } from '@librechat/data-schemas';
 import { createHash, randomUUID } from 'node:crypto';
-import { AIMessage } from '@librechat/agents/langchain/messages';
 import { inspectProviderSourceMessageIds } from '@librechat/agents';
 import { responseReasoningLimitsSchema } from 'librechat-data-provider';
+import { AIMessage, isAIMessage } from '@librechat/agents/langchain/messages';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ResponseReasoningLimits } from 'librechat-data-provider';
 import type { InputItem, ReasoningItem, Response, ResponseReasoningReceipt } from './types';
@@ -318,8 +319,49 @@ export class ResponseReasoningError extends Error {
   }
 }
 
+/** Why a stored turn goes on without its reasoning. Expiry is routine and is not reported. */
+type SkipReason = 'agent_cannot_replay' | 'unreadable' | 'history_mismatch' | 'expired';
+
+interface Replay extends ResponseReasoningReceipt {
+  /** Position of the stored turn that holds the receipt; absent when only the caller sent it. */
+  turn?: number;
+  source?: string;
+}
+type VerifiedReplay = Replay & { decoded: z.infer<typeof record> };
+
+/** A turn's original content: its signed blocks put back where the provider wrote them. */
+function signedContent(
+  state: Exclude<NativeState, { kind: 'openai' }>,
+  message: AIMessage,
+): AIMessage['content'] | undefined {
+  let original = message.content;
+  if (typeof original === 'string') original = original ? [{ type: 'text', text: original }] : [];
+  if (state.kind !== 'anthropic' || !state.order) return [...state.blocks, ...original];
+  const text = original.map((part) => (part.type === 'text' ? part.text : '')).join('');
+  const calls = message.tool_calls ?? [];
+  const content: Exclude<AIMessage['content'], string> = [];
+  let offset = 0;
+  let nextCall = 0;
+  let nextBlock = 0;
+  for (const part of state.order) {
+    if (part === nativeReasoningPosition) {
+      const block = state.blocks[nextBlock++];
+      if (!block) return;
+      content.push(block);
+    } else if (part === nativeToolPosition) {
+      const call = calls[nextCall++];
+      if (!call) return;
+      content.push({ type: 'tool_use', id: call.id, name: call.name, input: call.args });
+    } else {
+      content.push({ type: 'text', text: text.slice(offset, offset + part) });
+      offset += part;
+    }
+  }
+  if (offset === text.length && nextCall === calls.length && nextBlock === state.blocks.length)
+    return content;
+}
+
 type ReasoningHandlers = {
-  on_reasoning_delta: { handle: (event: string, data: unknown) => void };
   on_chat_model_end: {
     handle: (
       event: string,
@@ -344,7 +386,7 @@ export function createResponseReasoning(
     limits?: Partial<ResponseReasoningLimits>;
   },
 ): {
-  /** Keeps what each model call returns, and hides thinking deltas whose signature must stay private. */
+  /** Keeps what each model call returns. */
   wrapHandlers<T extends ReasoningHandlers>(handlers: T): T;
   capture(output: unknown, metadata: unknown): void;
   prepareProviderPrompt(
@@ -354,12 +396,16 @@ export function createResponseReasoning(
     previousResponseId: string | undefined,
     allowPrevious: boolean,
   ): BaseMessage[];
+  /**
+   * Puts reasoning back into `messages`. What the caller sent must be valid, or the request is refused. A
+   * stored turn whose reasoning cannot be used keeps its visible history and loses all of its reasoning.
+   */
   restore(
     messages: BaseMessage[],
     history: readonly HistoryView[],
     input: string | InputItem[],
     previousResponseId?: string,
-  ): { previousResponseId: string; startIndex: number } | undefined;
+  ): { restored: number; previous?: { previousResponseId: string; startIndex: number } };
   append(response: Response, stream?: StreamHandlerConfig): void;
 } {
   const params = object(agent.model_parameters);
@@ -404,10 +450,8 @@ export function createResponseReasoning(
   let bytes = 0;
   return {
     wrapHandlers(handlers) {
-      const hidden = ['anthropic', 'bedrock'].includes(provider);
       return {
         ...handlers,
-        on_reasoning_delta: hidden ? { handle: () => {} } : handlers.on_reasoning_delta,
         on_chat_model_end: {
           handle: (event, data, metadata, graph) => {
             this.capture(data?.output, metadata);
@@ -479,8 +523,15 @@ export function createResponseReasoning(
         };
       }
       if (!hasResponseReasoning(history, input)) return messages;
+      const original = messages;
       messages = messages.slice();
-      const prior = this.restore(messages, history, input, previousResponseId);
+      const { restored, previous: prior } = this.restore(
+        messages,
+        history,
+        input,
+        previousResponseId,
+      );
+      if (!restored) return original;
       if (
         !prior ||
         !allowPrevious ||
@@ -495,7 +546,7 @@ export function createResponseReasoning(
       return messages.slice(prior.startIndex);
     },
     restore(messages, history, input, previousResponseId) {
-      const submitted: Array<ResponseReasoningReceipt & { source?: string }> = [];
+      const submitted: Replay[] = [];
       let submittedBytes = 0;
       if (Array.isArray(input)) {
         for (const item of input) {
@@ -509,125 +560,166 @@ export function createResponseReasoning(
       }
       const submittedIds = new Set(submitted.map((receipt) => receipt.id));
       // Keep a bounded suffix of server-issued state. Older turns can still use their visible history.
-      const receipts: typeof submitted = [];
+      const receipts: Replay[] = [];
       let storedBytes = 0;
-      stored: for (let index = history.length - 1; index >= 0; index--) {
-        const message = history[index];
-        const issued = message.responseReasoning;
+      stored: for (let turn = history.length - 1; turn >= 0; turn--) {
+        const { responseReasoning: issued, messageId: source } = history[turn];
         if (!issued) continue;
+        const start = receipts.length;
         for (let cursor = issued.length - 1; cursor >= 0; cursor--) {
           const receipt = issued[cursor];
           storedBytes += receipt.encrypted_content.length;
-          if (receipts.length >= maxReplayItems || storedBytes > maxReplayBytes) break stored;
-          receipts.push({ ...receipt, source: message.messageId });
+          if (receipts.length >= maxReplayItems || storedBytes > maxReplayBytes) {
+            receipts.length = start;
+            break stored;
+          }
+          receipts.push({ ...receipt, source, turn });
         }
       }
       receipts.reverse().push(...submitted);
-      if (!receipts.length) return;
-      const seen = new Map<string, string>();
-      const verified: Array<{
-        receipt: (typeof receipts)[number];
-        decoded: z.infer<typeof record>;
-      }> = [];
+      if (!receipts.length) return { restored: 0 };
+      const skipped = new Map<number, SkipReason>();
+      /** Refuses what the caller sent; a stored turn goes on without any of its reasoning. */
+      const skip = ({ id, turn }: Replay, reason: SkipReason) => {
+        if (turn === undefined || submittedIds.has(id)) throw new ResponseReasoningError();
+        if (!skipped.has(turn)) skipped.set(turn, reason);
+      };
+      const usable = ({ id, turn }: Replay) =>
+        turn === undefined || submittedIds.has(id) || !skipped.has(turn);
+      const seen = new Map<string, Replay>();
+      let verified: VerifiedReplay[] = [];
       for (const receipt of receipts) {
         const { id, encrypted_content: token } = receipt;
+        if (!cipher) {
+          skip(receipt, 'agent_cannot_replay');
+          continue;
+        }
+        const prior = seen.get(id);
+        if (prior) {
+          if (prior.encrypted_content === token) continue;
+          skip(receipt, 'unreadable');
+          skip(prior, 'unreadable');
+          continue;
+        }
+        seen.set(id, receipt);
         if (
           typeof id !== 'string' ||
           !/^rs_[a-f\d]{32}$/.test(id) ||
           typeof token !== 'string' ||
           !token.startsWith(marker) ||
-          !cipher
-        )
-          throw new ResponseReasoningError();
-        const prior = seen.get(id);
-        if (prior !== undefined) {
-          if (prior !== token) throw new ResponseReasoningError();
+          token.length > 2 * LIMIT
+        ) {
+          skip(receipt, 'unreadable');
           continue;
         }
-        seen.set(id, token);
-        if (token.length > 2 * LIMIT) throw new ResponseReasoningError();
         let decoded: z.infer<typeof record>;
         try {
           decoded = record.parse(JSON.parse(cipher.open(token.slice(marker.length), binding(id))));
         } catch {
-          throw new ResponseReasoningError();
+          skip(receipt, 'unreadable');
+          continue;
         }
         if (decoded.expires < Math.floor(Date.now() / 1000)) {
-          if (receipt.source && !submittedIds.has(id)) continue;
-          throw new ResponseReasoningError();
+          skip(receipt, 'expired');
+          continue;
         }
-        verified.push({ receipt, decoded });
+        verified.push({ ...receipt, decoded });
       }
       const wantedIds = new Set<string>();
-      const storedAnchors = new Map<string, Map<string, BaseMessage | null | undefined>>();
-      for (const { receipt, decoded } of verified) {
-        if (receipt.source) {
-          const sources = storedAnchors.get(decoded.anchor) ?? new Map();
-          sources.set(receipt.source, undefined);
-          storedAnchors.set(decoded.anchor, sources);
-        }
-        if (decoded.itemId && submittedIds.has(receipt.id)) {
-          wantedIds.add(receipt.id);
-          wantedIds.add(decoded.itemId);
-        }
+      for (const { id, decoded } of verified) {
+        if (!decoded.itemId || !submittedIds.has(id)) continue;
+        wantedIds.add(id);
+        wantedIds.add(decoded.itemId);
       }
       const presented =
         wantedIds.size && Array.isArray(input) ? indexSubmittedItems(input, wantedIds) : undefined;
-      if (
-        !restoreSignedToolTurns(
-          messages,
-          verified.flatMap(({ receipt, decoded }) => {
-            const order = decoded.state.kind === 'anthropic' ? decoded.state.order : undefined;
-            return receipt.source && !order ? [] : [{ ...decoded, order, source: receipt.source }];
-          }),
-          visibleAnchor,
-        )
-      )
-        throw new ResponseReasoningError();
-      const assistants = messages.filter((message) => message.getType() === 'ai');
-      const anchors = new Map<string, BaseMessage | null>();
-      const byItem = new Map<string, { message: BaseMessage; anchor: string } | null>();
-      for (const message of assistants) {
-        const itemId = formattedResponseItems.get(message);
-        const anchor = visibleAnchor(message);
-        if (itemId && wantedIds.has(itemId))
-          byItem.set(itemId, anchor && !byItem.has(itemId) ? { message, anchor } : null);
-        if (!anchor) continue;
-        anchors.set(anchor, anchors.has(anchor) ? null : message);
-        const sources = storedAnchors.get(anchor);
-        if (!sources) continue;
-        const ids = inspectProviderSourceMessageIds(message);
-        if (ids.status === 'valid')
-          for (const source of ids.sourceMessageIds) {
-            if (sources.has(source))
-              sources.set(source, sources.get(source) === undefined ? message : null);
-          }
-      }
       const crossed =
         submitted.length && Array.isArray(input) ? crossedToolResultBoundaries(input) : undefined;
+      /** Finds each item's message in a copy of the history, and the items that fit none. */
+      const place = () => {
+        const draft = messages.slice();
+        const targets = new Map<VerifiedReplay, AIMessage>();
+        const failed: Replay[] = restoreSignedToolTurns(
+          draft,
+          verified.flatMap((entry) => {
+            const { source, decoded } = entry;
+            const order = decoded.state.kind === 'anthropic' ? decoded.state.order : undefined;
+            return source && !order ? [] : [{ ...entry, ...decoded, order, source }];
+          }),
+          visibleAnchor,
+        );
+        if (failed.length) return { draft, targets, failed };
+        const storedAnchors = new Map<string, Map<string, AIMessage | null | undefined>>();
+        for (const { source, decoded } of verified) {
+          if (!source) continue;
+          const sources = storedAnchors.get(decoded.anchor) ?? new Map();
+          sources.set(source, undefined);
+          storedAnchors.set(decoded.anchor, sources);
+        }
+        const anchors = new Map<string, AIMessage | null>();
+        const byItem = new Map<string, { message: AIMessage; anchor: string } | null>();
+        for (const message of draft) {
+          if (!isAIMessage(message)) continue;
+          const itemId = formattedResponseItems.get(message);
+          const anchor = visibleAnchor(message);
+          if (itemId && wantedIds.has(itemId))
+            byItem.set(itemId, anchor && !byItem.has(itemId) ? { message, anchor } : null);
+          if (!anchor) continue;
+          anchors.set(anchor, anchors.has(anchor) ? null : message);
+          const sources = storedAnchors.get(anchor);
+          if (!sources) continue;
+          const ids = inspectProviderSourceMessageIds(message);
+          if (ids.status === 'valid')
+            for (const source of ids.sourceMessageIds) {
+              if (sources.has(source))
+                sources.set(source, sources.get(source) === undefined ? message : null);
+            }
+        }
+        for (const entry of verified) {
+          const { id, source, decoded } = entry;
+          const { itemId, anchor, state } = decoded;
+          const identified = itemId ? byItem.get(itemId) : undefined;
+          let message = itemId ? identified?.message : anchors.get(anchor);
+          if (source) message = storedAnchors.get(anchor)?.get(source);
+          const misplaced =
+            submittedIds.has(id) &&
+            ((itemId && (!presented?.(itemId, id) || identified?.anchor !== anchor)) ||
+              (crossed?.size &&
+                message?.tool_calls?.some((call) => call.id && crossed.has(call.id))));
+          if (!message || misplaced || (state.kind !== 'openai' && !signedContent(state, message)))
+            failed.push(entry);
+          else targets.set(entry, message);
+        }
+        return { draft, targets, failed };
+      };
+      // A dropped turn also gives up the tool segments joined for it, so the rest is placed again.
+      verified = verified.filter(usable);
+      let placed = place();
+      while (placed.failed.length) {
+        for (const entry of placed.failed) skip(entry, 'history_mismatch');
+        verified = verified.filter(usable);
+        placed = place();
+      }
+      const lost = receipts.flatMap((entry) => {
+        const reason =
+          entry.turn === undefined || usable(entry) ? undefined : skipped.get(entry.turn);
+        return reason && reason !== 'expired' ? [reason] : [];
+      });
+      if (lost.length)
+        logger.warn(
+          `[Responses API] Continuing without stored reasoning that cannot be used (items: ${lost.length}, reason: ${[...new Set(lost)].join(', ')})`,
+        );
+      messages.length = 0;
+      for (const message of placed.draft) messages.push(message);
       let previous: { previousResponseId: string; anchor: BaseMessage } | undefined;
-      for (const { receipt, decoded } of verified) {
-        const identified = decoded.itemId ? byItem.get(decoded.itemId) : undefined;
-        if (
-          decoded.itemId &&
-          submittedIds.has(receipt.id) &&
-          (!presented?.(decoded.itemId, receipt.id) || identified?.anchor !== decoded.anchor)
-        )
-          throw new ResponseReasoningError();
-        let message = decoded.itemId ? identified?.message : anchors.get(decoded.anchor);
-        if (receipt.source) message = storedAnchors.get(decoded.anchor)?.get(receipt.source);
-        if (!message) throw new ResponseReasoningError();
-        if (
-          submittedIds.has(receipt.id) &&
-          crossed?.size &&
-          (message as AIMessage).tool_calls?.some((call) => call.id && crossed.has(call.id))
-        )
-          throw new ResponseReasoningError();
+      for (const [{ source, decoded }, message] of placed.targets) {
         const state = decoded.state;
         if (state.kind === 'openai') {
+          // The provider's own copy holds every earlier turn, the ones left out here included.
           if (
-            receipt.source &&
-            receipt.source === previousResponseId &&
+            !lost.length &&
+            source &&
+            source === previousResponseId &&
             state.stored &&
             state.responseId?.startsWith('resp_') &&
             params.zdrEnabled !== true &&
@@ -654,40 +746,18 @@ export function createResponseReasoning(
             ...(state.encrypted_content && { encrypted_content: state.encrypted_content }),
           };
         } else {
-          let original = message.content;
-          if (typeof original === 'string')
-            original = original ? [{ type: 'text', text: original }] : [];
-          if (state.kind === 'anthropic' && state.order) {
-            const text = original.map((part) => (part.type === 'text' ? part.text : '')).join('');
-            const calls = (message as AIMessage).tool_calls ?? [];
-            let offset = 0;
-            let nextCall = 0;
-            let nextBlock = 0;
-            message.content = state.order.map((part) => {
-              if (part === nativeReasoningPosition) return state.blocks[nextBlock++];
-              if (part === nativeToolPosition) {
-                const call = calls[nextCall++];
-                if (!call) throw new ResponseReasoningError();
-                return { type: 'tool_use', id: call.id, name: call.name, input: call.args };
-              }
-              const block = { type: 'text', text: text.slice(offset, offset + part) };
-              offset += part;
-              return block;
-            });
-            if (
-              offset !== text.length ||
-              nextCall !== calls.length ||
-              nextBlock !== state.blocks.length
-            )
-              throw new ResponseReasoningError();
-          } else message.content = [...state.blocks, ...original];
+          message.content = signedContent(state, message) ?? message.content;
         }
       }
-      if (previous)
-        return {
-          previousResponseId: previous.previousResponseId,
-          startIndex: messages.indexOf(previous.anchor) + 1,
-        };
+      return {
+        restored: placed.targets.size,
+        ...(previous && {
+          previous: {
+            previousResponseId: previous.previousResponseId,
+            startIndex: messages.indexOf(previous.anchor) + 1,
+          },
+        }),
+      };
     },
     append(response, stream) {
       if (!captured) {

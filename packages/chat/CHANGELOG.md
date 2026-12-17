@@ -5,6 +5,9 @@
 - A host can tell a lost sign-in and a reached limit from other failures. `cause` is `sign_in` or `limit` on the `turn` events `refused` and `failed`, on what `send` and `open` resolve with, and on the controller's snapshot until the next try. The reader is told which of the two it is, in place of a general failure. Existing fields keep their values.
 - `ChatComposer` takes `{ accepted, cause }` from `onSend` too. A boolean works as before.
 - The keyboard focus is no longer lost when Stop or the control that scrolls to the newest message goes away. It moves to the message field, except on a touch screen, where that would open the keyboard.
+
+## 0.1.0-next.16
+
 - `ChatPanel` lets go of everything it read when it unmounts. Its cache used to keep the chats, and a timer for each request, for five more minutes.
 - Dark mode: keywords in code blocks are slightly lighter (`#3197d4`). On a code surface as light as `#282828` they had a contrast of 4.46:1, and now have 4.57:1.
 - Opening a chat mounts what its thread holds once. It was drawn, taken down and drawn again as soon as the panel began to follow the chat, so every row, a host's own parts among them, mounted twice.

@@ -9,6 +9,7 @@ import {
   messagesView,
   requestJson,
   sendMessage,
+  stopIfRunning,
 } from '../helpers';
 import { cleanupAgent, uniqueAgentName } from '../agents.helpers';
 import { createAgent, selectAgent } from '../subagents.helpers';
@@ -86,11 +87,7 @@ async function signInDuringTurn(page: Page, answer: 'approve' | 'deny', expected
     await expect(view.getByText(expected).first()).toBeVisible({ timeout: 30_000 });
     await expect(signIn).toHaveCount(0);
   } finally {
-    const stop = page.getByRole('button', { name: 'Stop generating' });
-    if (await stop.isVisible({ timeout: 1000 }).catch(() => false)) {
-      await stop.click();
-      await expect(stop).toBeHidden({ timeout: 10_000 });
-    }
+    await stopIfRunning(page);
     try {
       await clearCredential();
     } finally {
