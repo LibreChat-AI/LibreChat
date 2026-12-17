@@ -69,7 +69,9 @@ export interface ResponseTerminalReceipt {
 export interface ResponseDispatchOutbox {
   kind: 'create' | 'resume';
   id: string;
-  state: 'pending' | 'settled';
+  /** `reserved` until the run is admitted and gets its delivery key. Servers that do not know this
+   * state leave such a row alone, so they cannot start a run that is then refused. */
+  state: 'reserved' | 'pending' | 'settled';
 }
 
 export interface StoredResponseRecord {
@@ -156,7 +158,7 @@ export function createStoredResponseModel(
           {
             kind: { type: String, required: true, enum: ['create', 'resume'] },
             id: { type: String, required: true, maxlength: 256 },
-            state: { type: String, required: true, enum: ['pending', 'settled'] },
+            state: { type: String, required: true, enum: ['reserved', 'pending', 'settled'] },
           },
           { _id: false },
         ),

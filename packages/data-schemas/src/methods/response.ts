@@ -10,6 +10,8 @@ import type { FixedScheduleWrites } from './fixedSchedule';
 import type { PublishedTurn } from './responsePublication';
 import type { ResponseTurnWrites } from './responseTurn';
 import {
+  alignResponses,
+  joinResponseScope,
   responseScopeKeys,
   responseOwnerFilter,
   isResponseScopeClosed,
@@ -415,28 +417,20 @@ export function createResponseStorage(
   /** Joins a run to its open conversation and aligns every response with the earliest deadline.
    * Raising the revision also stops a replacement of the conversation id that saw no response. */
   async function admit(owner: ResponseOwner, conversationId: string, deadline?: Date | null) {
-    const scopes = createResponseScopeModel(mongoose);
     const [ownerKey, conversationKey] = responseScopeKeys(owner, conversationId);
-    const conversation = await scopes
-      .findOneAndUpdate(
-        { _id: conversationKey, closed: false },
-        { $inc: { revision: 1 }, ...(deadline ? { $min: { expiredAt: deadline } } : {}) },
-        { new: true },
-      )
-      .lean();
+    const conversation = await joinResponseScope(
+      mongoose,
+      conversationKey,
+      { closed: false },
+      deadline,
+      (expiredAt) => alignResponses(mongoose, owner, conversationId, expiredAt),
+    );
     if (!conversation) return null;
     const { expiredAt } = conversation;
-    if (expiredAt)
-      await model.updateMany(
-        {
-          ...responseOwnerFilter(owner),
-          conversationId,
-          $or: [{ expiredAt: null }, { expiredAt: { $gt: expiredAt } }],
-        },
-        { $set: { expiredAt } },
-      );
     if (expiredAt && expiredAt.getTime() <= Date.now()) return null;
-    const open = await scopes.exists({ _id: ownerKey, closed: false }).read('primary');
+    const open = await createResponseScopeModel(mongoose)
+      .exists({ _id: ownerKey, closed: false })
+      .read('primary');
     return open ? { expiredAt } : null;
   }
   return {
@@ -839,7 +833,7 @@ export function createResponseStorage(
         const created = await model.create({
           ...reservationInput,
           ...(dispatch
-            ? { dispatchOutbox: { kind: 'create', id: input.responseId, state: 'pending' } }
+            ? { dispatchOutbox: { kind: 'create', id: input.responseId, state: 'reserved' } }
             : {}),
           status: 'queued',
           revision: 0,
@@ -850,13 +844,14 @@ export function createResponseStorage(
           throw error;
         const existing = await find();
         if (existing) return replay(existing);
-        if (
-          await model
-            .exists({ ...responseOwnerFilter(input), requestKey: input.requestKey })
-            .read('primary')
-        )
-          return { ok: false, code: 'response_unavailable' };
-        throw error;
+        const expired = await model
+          .findOne({ ...responseOwnerFilter(input), requestKey: input.requestKey })
+          .read('primary')
+          .lean();
+        if (!expired) throw error;
+        // The scope keeps the deadline for the cleanup that follows when the row is gone.
+        await admit(input, expired.conversationId, expired.expiredAt);
+        return { ok: false, code: 'response_unavailable' };
       }
       const admitted = await admit(input, input.conversationId, input.expiredAt);
       if (!admitted) {
@@ -880,7 +875,7 @@ export function createResponseStorage(
     },
     async listPendingDispatches(cursor, limit, includeResume) {
       return scanOwners(cursor, limit, {
-        'dispatchOutbox.state': 'pending',
+        'dispatchOutbox.state': { $in: ['reserved', 'pending'] },
         'dispatchOutbox.kind': { $in: includeResume ? ['create', 'resume'] : ['create'] },
       });
     },
@@ -901,7 +896,7 @@ export function createResponseStorage(
         !record ||
         !marker ||
         !['create', 'resume'].includes(marker.kind) ||
-        !['pending', 'settled'].includes(marker.state)
+        !['reserved', 'pending', 'settled'].includes(marker.state)
       )
         return false;
       if (marker.kind !== token.kind || marker.id !== token.id) return false;
@@ -1029,18 +1024,23 @@ export function createResponseStorage(
       };
     },
     async attachDelivery(owner, responseId, deliveryKey) {
-      const record = await model
-        .findOneAndUpdate(
-          {
-            ...scope(owner),
-            responseId,
-            status: { $in: active },
-            $or: [{ deliveryKey: { $exists: false } }, { deliveryKey }],
-          },
-          { $set: { deliveryKey } },
-          { new: true },
-        )
-        .lean();
+      const filter = { ...scope(owner), responseId, status: { $in: active } };
+      // The first delivery is for an admitted run, which any server may dispatch from now on.
+      const record =
+        (await model
+          .findOneAndUpdate(
+            { ...filter, deliveryKey: { $exists: false }, 'dispatchOutbox.state': 'reserved' },
+            { $set: { deliveryKey, 'dispatchOutbox.state': 'pending' } },
+            { new: true },
+          )
+          .lean()) ??
+        (await model
+          .findOneAndUpdate(
+            { ...filter, $or: [{ deliveryKey: { $exists: false } }, { deliveryKey }] },
+            { $set: { deliveryKey } },
+            { new: true },
+          )
+          .lean());
       return record ? { ok: true, record } : { ok: false, code: 'response_conflict' };
     },
     async publish(owner, responseId, revision, update, guard = {}) {

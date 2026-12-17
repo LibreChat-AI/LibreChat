@@ -10,9 +10,9 @@ import {
   responseOwnerFilter,
   responseScopeKeys,
 } from './responseScope';
+import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
-import { tenantStorage } from '~/config/tenantContext';
 import { createResponseStorage } from './response';
 import { interceptWrites } from './test-helpers';
 import { createModels } from '~/models';
@@ -303,6 +303,89 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       expect(await responses().findOne({})).not.toHaveProperty('expiredAt');
       expect(await storage.confirmReservation(owner, 'resp_one')).toBe(true);
       expect((await responses().findOne({}))?.expiredAt).toEqual(early);
+    }));
+
+  it.each(['a new request', 'a repeated request', 'the chat'] as const)(
+    'leaves no response behind its deadline after a stop, when %s shortens it',
+    (source) =>
+      scoped(async () => {
+        const early = new Date(Date.now() + DAY);
+        const work = {
+          'a new request': () =>
+            reserve({ responseId: 'resp_two', requestKey: 'request-two', expiredAt: early }),
+          'a repeated request': () => reserve({ expiredAt: early }),
+          'the chat': () => retain(early),
+        }[source];
+        let stopped = true;
+        for (let last = 1; stopped; last++) {
+          await reset();
+          await reserve();
+          await storage.attachDelivery(owner, 'resp_one', 'delivery');
+          await storage.settleDispatch(owner, 'resp_one', { kind: 'create', id: 'resp_one' });
+          stopped = await stopAfter(last, work);
+          const scope = await createResponseScopeModel(mongoose)
+            .findById(responseScopeKeys(owner, conversationId)[1])
+            .lean();
+          const older = await responses().findOne({ responseId: 'resp_one' });
+          if (scope?.expiredAt) expect(older?.expiredAt).toEqual(early);
+          if (!stopped) expect(scope?.expiredAt).toEqual(early);
+        }
+      }),
+  );
+
+  it('shortens every response when another one is admitted meanwhile and the server stops', () =>
+    scoped(async () => {
+      const early = new Date(Date.now() + DAY);
+      for (let index = 1, ran = true; ran; index++) {
+        await reset();
+        await reserve();
+        let count = 0;
+        ran = false;
+        const restore = interceptWrites(mongoose, {
+          before: async () => {
+            if (ran || ++count !== index) return;
+            ran = true;
+            await reserve({ responseId: 'resp_two', requestKey: 'request-two' });
+          },
+          after: ({ collection, args }) => {
+            if (
+              ran &&
+              collection === scopes().collectionName &&
+              JSON.stringify(args).includes('$min')
+            )
+              throw new Error('Server stopped');
+          },
+        });
+        await retain(early).catch(() => undefined);
+        restore();
+        const scope = await scopes().findOne({ expiredAt: early });
+        if (scope) expect(await responses().countDocuments({ expiredAt: { $ne: early } })).toBe(0);
+      }
+    }));
+
+  it('offers a run to older servers only after it was admitted', () =>
+    scoped(async () => {
+      // What a server without the `reserved` state looks for, and starts without asking again.
+      const offered = () => responses().countDocuments({ 'dispatchOutbox.state': 'pending' });
+      const seen: number[] = [];
+      const restore = interceptWrites(mongoose, {
+        after: async () => {
+          seen.push(await offered());
+        },
+      });
+      await reserve().finally(restore);
+      expect(seen.length).toBeGreaterThan(2);
+      expect(new Set(seen)).toEqual(new Set([0]));
+      const pending = () => storage.listPendingDispatches(undefined, 10, false);
+      const listed = { responses: [{ ...owner, responseId: 'resp_one' }] };
+      expect(await runAsSystem(pending)).toEqual(listed);
+      await storage.attachDelivery(owner, 'resp_one', 'delivery');
+      expect(await offered()).toBe(1);
+      expect(await runAsSystem(pending)).toEqual(listed);
+      const token = { kind: 'create' as const, id: 'resp_one' };
+      expect(await storage.settleDispatch(owner, 'resp_one', token)).toBe(true);
+      await storage.attachDelivery(owner, 'resp_one', 'delivery');
+      expect((await responses().findOne({}))?.dispatchOutbox.state).toBe('settled');
     }));
 
   it('admits a run or replaces the conversation id, never both', () =>

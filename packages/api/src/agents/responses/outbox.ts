@@ -125,7 +125,7 @@ export function createResponseDispatchOutbox(deps: {
             if (
               !record.dispatchOutbox ||
               !['create', 'resume'].includes(record.dispatchOutbox.kind) ||
-              !['pending', 'settled'].includes(record.dispatchOutbox.state)
+              !['reserved', 'pending', 'settled'].includes(record.dispatchOutbox.state)
             )
               return;
             const kind = record.dispatchOutbox.kind;

@@ -4274,20 +4274,32 @@ describe('Conversation Operations', () => {
         );
       }
 
-      it('rejects background reservation on standalone Mongo before storing private state', async () => {
-        const result = await createResponseStorage(mongoose).reserve({
+      it('accepts a background reservation, and neither keeps nor accepts one after deletion', async () => {
+        const conversationId = uuidv4();
+        await Conversation.create({
+          conversationId,
+          user: 'user123',
+          endpoint: EModelEndpoint.agents,
+        });
+        const reservation = () => ({
           userId: 'user123',
           responseId: uuidv4(),
           requestKey: uuidv4(),
           fingerprint: 'request',
           agentId: 'agent',
           requestJSON: '{"input":"private"}',
-          conversationId: uuidv4(),
+          conversationId,
           parentMessageId: 'root',
         });
-        expect(result).toEqual({ ok: false, code: 'response_unavailable' });
+        const storage = createResponseStorage(mongoose);
+        expect(await storage.reserve(reservation())).toMatchObject({ ok: true, replayed: false });
+        await deleteConvos('user123', { conversationId });
         expect(await mongoose.models.StoredResponse.countDocuments({})).toBe(0);
-        expect(await mongoose.models.ResponseScope.countDocuments({})).toBe(0);
+        expect(await storage.reserve(reservation())).toEqual({
+          ok: false,
+          code: 'response_unavailable',
+        });
+        expect(await mongoose.models.StoredResponse.countDocuments({})).toBe(0);
       });
 
       it('erases only the selected tenant and keeps ordinary deletion nontransactional', async () => {

@@ -2214,7 +2214,7 @@ it('atomically reserves a dispatch outbox and exposes only bounded maintenance i
     const result = await storage.reserve({ ...reservation(), dispatch: true });
     expect(result).toMatchObject({
       ok: true,
-      record: { dispatchOutbox: { kind: 'create', id: 'resp_one', state: 'pending' } },
+      record: { dispatchOutbox: { kind: 'create', id: 'resp_one', state: 'reserved' } },
     });
     const page = await runAsSystem(() => storage.listPendingDispatches(undefined, 1, false));
     expect(page.responses).toEqual([{ ...owner, responseId: 'resp_one' }]);

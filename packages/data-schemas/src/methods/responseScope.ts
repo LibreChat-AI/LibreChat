@@ -11,8 +11,8 @@ import { eraseResponseTickets } from './responseTicket';
 import { runAsSystem } from '~/config/tenantContext';
 import { durableWrite } from '~/utils/durability';
 
-/** A missed attempt means that a reservation got through, which the next look then finds. */
-const REPLACEMENT_ATTEMPTS = 8;
+/** A missed attempt means that another writer got through, which the next look then sees. */
+const CONTENTION_ATTEMPTS = 8;
 
 /** Response-bound conversation IDs are immutable: jobs and checkpoints retain that identity.
  * An empty source scope is closed before replacement so delayed admission cannot orphan data. */
@@ -24,7 +24,7 @@ export function createResponseConversationReplacement(
     const scopes = createResponseScopeModel(mongoose);
     const key = responseScopeKeys(owner, conversationId)[1];
     await initializeResponseScopes(mongoose, [key]);
-    for (let attempt = 0; attempt < REPLACEMENT_ATTEMPTS; attempt++) {
+    for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
       const anchor = await scopes.findById(key).select('revision').read('primary').lean();
       if (!anchor) break;
       // A reservation inserts its row before it raises the revision. Either the row is found
@@ -62,8 +62,70 @@ export async function discoverResponseOwners(
   });
 }
 
-/** Retention intent is monotonic, like erasure: failed parent saves never reopen private data.
- * The scope comes first and every read obeys it, so rows that follow late stay invisible. */
+/**
+ * Raises the scope's revision and, with a deadline, shortens the scope to it. `align` brings the
+ * rows in line. It runs before the scope is shortened, so no stop in between leaves a row that
+ * outlives its scope and that nothing looks for. A row that is admitted meanwhile raises the
+ * revision and causes another look; one that is admitted later finds the new deadline.
+ * Null when no scope matches `open`.
+ */
+export async function joinResponseScope(
+  mongoose: typeof import('mongoose'),
+  key: string,
+  open: { closed?: boolean },
+  deadline: Date | null | undefined,
+  align: (expiredAt: Date) => Promise<void>,
+  session?: ClientSession,
+): Promise<{ expiredAt?: Date } | null> {
+  const scopes = createResponseScopeModel(mongoose);
+  const filter = { _id: key, ...open };
+  for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
+    let guard: { revision?: number } = {};
+    if (deadline) {
+      const current = await scopes
+        .findOne(filter)
+        .read('primary')
+        .session(session ?? null)
+        .lean();
+      if (!current) return null;
+      if (!current.expiredAt || current.expiredAt > deadline) {
+        guard = { revision: current.revision };
+        await align(deadline);
+      }
+    }
+    const scope = await scopes
+      .findOneAndUpdate(
+        { ...filter, ...guard },
+        { $inc: { revision: 1 }, ...(deadline ? { $min: { expiredAt: deadline } } : {}) },
+        { new: true, session },
+      )
+      .lean();
+    if (!scope && guard.revision !== undefined) continue;
+    if (scope?.expiredAt && guard.revision === undefined) await align(scope.expiredAt);
+    return scope;
+  }
+  throw new Error('Response scope is contended');
+}
+
+export async function alignResponses(
+  mongoose: typeof import('mongoose'),
+  owner: ResponseOwner,
+  conversationId: string,
+  expiredAt: Date,
+  session?: ClientSession,
+): Promise<void> {
+  await createStoredResponseModel(mongoose).updateMany(
+    {
+      ...responseOwnerFilter(owner),
+      conversationId,
+      $or: [{ expiredAt: null }, { expiredAt: { $gt: expiredAt } }],
+    },
+    { $set: { expiredAt } },
+    { session },
+  );
+}
+
+/** Retention intent is monotonic, like erasure: failed parent saves never reopen private data. */
 export function createResponseRetention(
   mongoose: typeof import('mongoose'),
   session?: ClientSession,
@@ -73,24 +135,12 @@ export function createResponseRetention(
       throw new TypeError('Invalid response expiration');
     const key = responseScopeKeys(owner, conversationId)[1];
     await initializeResponseScopes(mongoose, [key], session);
-    const anchor = await createResponseScopeModel(mongoose)
-      .findOneAndUpdate(
-        { _id: key },
-        { $min: { expiredAt }, $inc: { revision: 1 } },
-        { new: true, session },
-      )
-      .lean();
-    if (!anchor?.expiredAt) throw new Error('Response retention scope unavailable');
-    await createStoredResponseModel(mongoose).updateMany(
-      {
-        ...responseOwnerFilter(owner),
-        conversationId,
-        $or: [{ expiredAt: null }, { expiredAt: { $gt: anchor.expiredAt } }],
-      },
-      { $set: { expiredAt: anchor.expiredAt } },
-      { session },
-    );
-    await retainChannelFeedbackForOwner(mongoose, owner, conversationId, anchor.expiredAt, session);
+    const align = async (deadline: Date) => {
+      await alignResponses(mongoose, owner, conversationId, deadline, session);
+      await retainChannelFeedbackForOwner(mongoose, owner, conversationId, deadline, session);
+    };
+    if (!(await joinResponseScope(mongoose, key, {}, expiredAt, align, session)))
+      throw new Error('Response retention scope unavailable');
   };
 }
 
@@ -228,7 +278,7 @@ export async function isResponseScopeClosed(
   );
 }
 
-/** When the responses of a conversation expire. Set before any other row learns of it. */
+/** When the responses of a conversation expire. Set before its chat learns of it. */
 export async function readResponseDeadline(
   mongoose: typeof import('mongoose'),
   owner: ResponseOwner,
