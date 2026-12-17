@@ -39,8 +39,6 @@ const {
   withRequestCodeInputs,
   resolveAgentCodeExecution,
   resolveMCPClientCapabilityProfile,
-  resolveMCPFileTransferContext,
-  createRecordExists,
   setMissingCodeFilesContext,
   readChatTurnState,
 } = require('@librechat/api');
@@ -692,43 +690,26 @@ const loadTools = async ({
       }),
   });
 
-  const agentTools = getMCPAgentTools({
-    tools: agent?.tools,
-    registry: options.toolRegistry,
-    serverNames: [...mcpServerNames, ...serverNameAliases.values()],
-  });
-  const mcpFileTransfer =
-    Object.keys(requestedMCPTools).length > 0 && resolveMCPFileTransferContext
-      ? await resolveMCPFileTransferContext({
-          req: options.req,
-          agentToolKeys: agentTools.keys,
-          runFileSharingActive: options.runFileSharingActive === true,
-          sandboxDirectory: getCodeFileLocation(options.codeExecutionContext),
-          endpoint: agent?.endpoint ?? endpoint,
-          checkCapability,
-          checkRunCodePermission: () =>
-            checkToolRolePermission({
-              req: options.req,
-              user: options.req?.user,
-              permissionType: PermissionTypes.RUN_CODE,
-              getRoleByName,
-              context: 'handleTools',
-            }),
-          getFileStrategy,
-          getStrategyFunctions,
-          createFile,
-          fileRecordExists: createRecordExists(findFileById),
-          getRetentionExpiry,
-          detectFileType: determineFileType,
-        })
-      : undefined;
-
   loadedTools.push(
     ...(await loadMCPTools({
       userId: user,
       requestedTools: requestedMCPTools,
       availableTools: options.mcpAvailableTools,
       fileConfig: options.req?.config?.fileConfig,
+      fileTransfer: {
+        req: options.req,
+        runFileSharingActive: options.runFileSharingActive,
+        codeExecutionContext: options.codeExecutionContext,
+        endpoint: agent?.endpoint ?? endpoint,
+        checkCapability,
+        getRoleByName,
+        getFileStrategy,
+        getStrategyFunctions,
+        createFile,
+        findFileById,
+        getRetentionExpiry,
+        detectFileType: determineFileType,
+      },
       endpoint: agent?.endpoint,
       createTools: createMCPTools,
       createTool: createMCPTool,
@@ -736,13 +717,16 @@ const loadTools = async ({
         getMCPServerTools(userId, serverName, config, capabilityProfile),
       context: {
         agentId: agent?.id,
-        agentTools,
+        agentTools: getMCPAgentTools({
+          tools: agent?.tools,
+          registry: options.toolRegistry,
+          serverNames: [...mcpServerNames, ...serverNameAliases.values()],
+        }),
         mcpPermissionContext,
         signal,
         user: safeUser,
         userMCPAuthMap,
         mcpApps: admittedMCPAppsPolicy,
-        ...(mcpFileTransfer ?? {}),
         configServers,
         requestBody: options.requestBody ?? options.req?.body,
         requestScopedConnections,

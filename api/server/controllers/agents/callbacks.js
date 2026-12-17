@@ -42,6 +42,8 @@ const {
   getAttachmentOwnership,
   getImageAttachmentContent,
   enqueueMCPFileArtifacts,
+  createMCPStreamAttachmentEmitter,
+  createMCPResponsesAttachmentEmitter,
   collectToolCallIds,
   createToolTimingAdapter,
   stampCommandExecutor,
@@ -1021,18 +1023,20 @@ function createToolEndCallback({
       );
     }
 
-    enqueueMCPFileArtifacts?.({
+    enqueueMCPFileArtifacts({
       artifact: output.artifact,
       metadata,
       toolCallId: output.tool_call_id,
       getOwnership: () => getAttachmentOwnership(metadata),
       artifactPromises,
       queueGeneratedFile,
-      emit: (fileMetadata) => {
-        if ((streamId || res.headersSent) && isStreamWritable(res, streamId)) {
-          writeAttachment(res, streamId, fileMetadata, jobCreatedAt);
-        }
-      },
+      emit: createMCPStreamAttachmentEmitter({
+        res,
+        streamId,
+        jobCreatedAt,
+        isStreamWritable,
+        writeAttachment,
+      }),
     });
 
     if (output.artifact.content) {
@@ -1412,23 +1416,22 @@ function createResponsesToolEndCallback({
       );
     }
 
-    enqueueMCPFileArtifacts?.({
+    enqueueMCPFileArtifacts({
       artifact: output.artifact,
       metadata,
       toolCallId: output.tool_call_id,
       getOwnership: () => getAttachmentOwnership(metadata),
       artifactPromises,
       queueGeneratedFile,
-      emit: (fileMetadata) => {
-        if (isStreamWritable(res, null)) {
-          writeResponsesAttachment(
-            res,
-            tracker,
-            buildResponsesAttachment(fileMetadata, output.tool_call_id),
-            metadata,
-          );
-        }
-      },
+      emit: createMCPResponsesAttachmentEmitter({
+        res,
+        tracker,
+        metadata,
+        toolCallId: output.tool_call_id,
+        isStreamWritable,
+        buildResponsesAttachment: toAttachmentData,
+        writeResponsesAttachment,
+      }),
     });
 
     if (output.artifact.content) {

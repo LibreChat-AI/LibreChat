@@ -1175,10 +1175,10 @@ function createToolInstance({
        * is required for OBO since the grant sends the access token to the IdP
        * as the jwt-bearer assertion.
        */
-      const invocationRequestBody = config?.configurable?.requestBody ?? capturedRequestBody;
-      const effectiveRequestBody = withMCPConversationId
-        ? withMCPConversationId(invocationRequestBody, config?.metadata?.thread_id)
-        : invocationRequestBody;
+      const effectiveRequestBody = withMCPConversationId(
+        config?.configurable?.requestBody ?? capturedRequestBody,
+        config?.metadata?.thread_id,
+      );
 
       return await oauthPrompt.run(() =>
         invokeTool(mcpManager, {

@@ -22,6 +22,7 @@ import { createGeneratedFileQueue, createProvisionFilesCallback } from '~/files/
 import { createFileProvisionRecovery } from '~/files/operations';
 import { primeResources } from '~/agents/resources';
 import { formatToolContent } from '../parsers';
+import { loadMCPTools } from '../loading';
 
 const SYNTHETIC_PDF = Buffer.from(
   '%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n%%EOF\n',
@@ -183,9 +184,21 @@ describe('MCP binary file transfer to code interpreter', () => {
       },
     );
 
+    const fileStorage = createFakeFileStorage();
+    fileStorage.commitFileProvision.mockImplementation(async (commit) => {
+      const record = storedRecords.get(commit.claim.file_id);
+      if (record && commit.code) {
+        record.metadata = {
+          ...(record.metadata ?? {}),
+          codeEnvRef: commit.code.ref,
+        };
+      }
+      return true;
+    });
+
     const provisionFiles = createProvisionFilesCallback({
       req,
-      fileStorage: createFakeFileStorage(),
+      fileStorage,
       agentToolContexts,
       provisionToCodeEnv,
       provisionToVectorDB: jest.fn(),
@@ -424,6 +437,137 @@ describe('MCP binary file transfer to code interpreter', () => {
     expect(deriveMCPResourceFilename('file:///..', 'message/rfc822', 3, used)).toBe(
       'mcp_attachment_4.eml',
     );
+
+    const longStem = 'a'.repeat(120);
+    const firstLong = deriveMCPResourceFilename(
+      `file:///${longStem}.pdf`,
+      'application/pdf',
+      4,
+      used,
+    );
+    const secondLong = deriveMCPResourceFilename(
+      `file:///${longStem}.pdf`,
+      'application/pdf',
+      5,
+      used,
+    );
+    const thirdLong = deriveMCPResourceFilename(
+      `file:///${longStem}.pdf`,
+      'application/pdf',
+      6,
+      used,
+    );
+    expect(firstLong.length).toBeLessThanOrEqual(120);
+    expect(secondLong.length).toBeLessThanOrEqual(120);
+    expect(thirdLong.length).toBeLessThanOrEqual(120);
+    expect(secondLong).toMatch(/-2\.pdf$/);
+    expect(thirdLong).toMatch(/-3\.pdf$/);
+    expect(new Set([firstLong, secondLong, thirdLong]).size).toBe(3);
+  });
+
+  it('validates and transfers multi-megabyte base64 blobs without RegExp stack overflow', async () => {
+    const largePdf = Buffer.concat([BINARY_PDF, Buffer.alloc(5 * 1024 * 1024, 0x42)]);
+    const saveFile = jest.fn(async ({ filename, mimeType, buffer }) => ({
+      file_id: 'large-pdf-1',
+      filename,
+      type: mimeType,
+      bytes: buffer.byteLength,
+      filepath: `/uploads/user-1/${filename}`,
+      user: 'user-1',
+      source: FileSources.local,
+      context: FileContext.message_attachment,
+      embedded: false,
+      usage: 0,
+      object: 'file' as const,
+      llmDeliveryPath: 'none' as const,
+    }));
+
+    const outcomes = await transferMCPToolResources({
+      result: {
+        content: [
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file:///large-report.pdf',
+              mimeType: 'application/pdf',
+              blob: largePdf.toString('base64'),
+            },
+          },
+        ],
+      },
+      policy: resolveMCPFileTransferPolicy({ enabled: true }),
+      serverName: 'docs',
+      toolName: 'download',
+      saveFile,
+    });
+
+    expect(saveFile).toHaveBeenCalledTimes(1);
+    expect(outcomes.get(0)).toMatchObject({
+      status: 'transferred',
+      sandboxFilename: 'large-report.pdf',
+      bytes: largePdf.byteLength,
+    });
+  });
+
+  it('preserves UTF-8 application/json blobs above maxFileBytes as inline text', async () => {
+    const jsonPayload = JSON.stringify({ data: 'x'.repeat(2048) });
+    const saveFile = jest.fn();
+    const result: t.MCPToolCallResponse = {
+      content: [
+        {
+          type: 'resource',
+          resource: {
+            uri: 'file:///payload.json',
+            mimeType: 'application/json',
+            blob: Buffer.from(jsonPayload, 'utf8').toString('base64'),
+          },
+        },
+      ],
+    };
+
+    const outcomes = await transferMCPToolResources({
+      result,
+      policy: resolveMCPFileTransferPolicy({ enabled: true, maxFileBytes: 1024 }),
+      serverName: 'api',
+      toolName: 'fetch-json',
+      saveFile,
+    });
+
+    expect(saveFile).not.toHaveBeenCalled();
+    expect(outcomes.size).toBe(0);
+    const [formatted] = formatToolContent(result, 'openai', { fileTransfers: outcomes });
+    expect(formatted).toContain(jsonPayload);
+  });
+
+  it('normalizes ObjectId-like user and _id returned by createFile into wire strings', async () => {
+    const objectIdLike = (value: string) => ({ toString: () => value });
+    const saveFile = createMCPFileTransferSaver({
+      req: makeReq(),
+      getFileStrategy: () => FileSources.local,
+      getStrategyFunctions: () => ({
+        saveBuffer: async ({ fileName }) => `/uploads/user-1/${fileName}`,
+        deleteFile: jest.fn(async () => undefined),
+      }),
+      createFile: async (data) => ({
+        ...data,
+        _id: objectIdLike('65f000000000000000000001'),
+        user: objectIdLike('user-1'),
+      }),
+      fileRecordExists: async () => true,
+      getRetentionExpiry: async () => ({}),
+    });
+
+    const saved = await saveFile({
+      buffer: BINARY_PDF,
+      filename: 'invoice.pdf',
+      mimeType: 'application/pdf',
+      sha256: createHash('sha256').update(BINARY_PDF).digest('hex'),
+      serverName: 'mail',
+      toolName: 'fetch',
+    });
+
+    expect(saved.user).toBe('user-1');
+    expect(saved._id).toBe('65f000000000000000000001');
   });
 
   it('cleans up stored bytes when database persistence fails', async () => {
@@ -520,5 +664,45 @@ describe('MCP binary file transfer to code interpreter', () => {
         checkRunCodePermission: jest.fn(async () => false),
       }),
     ).toBeUndefined();
+
+    const managed = await resolveMCPFileTransferContext({
+      ...baseDeps,
+      codeExecutionContext: { environmentType: 'managed' },
+    });
+    expect(managed?.sandboxDirectory).toBe('/mnt/data');
+
+    const attachedWorkspace = await resolveMCPFileTransferContext({
+      ...baseDeps,
+      codeExecutionContext: {
+        environmentType: 'attached',
+        codeWorkspace: { id: 'ws-1', name: 'project' } as never,
+      },
+    });
+    expect(attachedWorkspace?.sandboxDirectory).toBe('$LIBRECHAT_CODE_DATA_DIR');
+
+    const createTools = jest.fn(async () => [{ name: 'loaded' }]);
+    await loadMCPTools({
+      userId: 'user-1',
+      requestedTools: {
+        ms365: [{ type: 'all', toolKey: 'sys_mcp_ms365', serverName: 'ms365', config: {} }],
+      },
+      context: { agentTools: { keys: [Tools.execute_code] } },
+      fileTransfer: {
+        ...baseDeps,
+        codeExecutionContext: {
+          environmentType: 'attached',
+          codeWorkspace: { id: 'ws-1', name: 'project' } as never,
+        },
+      },
+      getAvailableTools: jest.fn(async () => undefined),
+      createTools,
+      createTool: jest.fn(async () => null),
+    });
+    expect(createTools).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sandboxDirectory: '$LIBRECHAT_CODE_DATA_DIR',
+        saveMCPFile: expect.any(Function),
+      }),
+    );
   });
 });

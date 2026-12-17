@@ -20,12 +20,15 @@ import type {
   TMCPFileTransferConfig,
   TMCPFileTransferPolicy,
 } from 'librechat-data-provider';
+import type { CodeExecutionContext } from '~/agents/execution';
 import type { RetentionExpiry } from '~/files/retention';
 import type { StoredUploadRef } from '~/files/orphan';
 import type { ServerRequest } from '~/types';
 import type * as t from './types';
+import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
+import { createRecordExists, withStoredUploadCleanup } from '~/files/orphan';
+import { checkToolRolePermission } from '~/tools/rolePermissions';
 import { getCodeEnvUploadFilename } from '~/files/code/form';
-import { withStoredUploadCleanup } from '~/files/orphan';
 import { getStorageMetadata } from '~/storage/metadata';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isCodeFileToolName } from '~/agents/tools';
@@ -33,9 +36,152 @@ import { flattenArtifactPath } from '~/utils/files';
 
 const LINE_BREAKS = /[\r\n\u2028\u2029]+/g;
 const BASE64_WHITESPACE = /[\t\n\f\r ]/g;
-const STRICT_BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const BASE64_STREAM_CHUNK_CHARS = 65_536;
 const MAX_FILENAME_LENGTH = 120;
 const NAME_MAX = 255;
+
+async function detectBufferMime(
+  buffer: Buffer,
+  detectFileType: MCPFileTransferMimeDetector | undefined,
+  serverName: string,
+  toolName: string,
+): Promise<string> {
+  if (detectFileType) {
+    try {
+      const detected = normalizeMime((await detectFileType(buffer, true))?.mime);
+      if (detected) {
+        return detected;
+      }
+    } catch (error) {
+      logger.debug(
+        `[MCP][fileTransfer][${serverName}][${toolName}] MIME detection failed`,
+        getSafeErrorMetadata(error),
+      );
+    }
+  }
+  return sniffBuiltinMime(buffer) ?? '';
+}
+
+function resolveEffectiveMime(detectedMime: string, declaredMime: string, rawLeaf: string): string {
+  if (detectedMime === 'application/zip' && isZipContainerMime(declaredMime)) {
+    return declaredMime;
+  }
+  if (detectedMime) {
+    return detectedMime;
+  }
+  if (declaredMime && declaredMime !== 'application/octet-stream') {
+    return declaredMime;
+  }
+  return (
+    normalizeMime(inferMimeType(rawLeaf, declaredMime)) ||
+    declaredMime ||
+    'application/octet-stream'
+  );
+}
+
+/**
+ * Classifies an oversized base64 resource in bounded 64 KiB chunks so plain UTF-8 text blobs
+ * (e.g. application/json) and image blobs keep their existing handling without allocating
+ * the full decoded buffer for oversized binary payloads.
+ */
+async function classifyOversizedEncodedBlob({
+  encoded,
+  declaredMime,
+  rawLeaf,
+  allowedMimeSet,
+  detectFileType,
+  serverName,
+  toolName,
+}: {
+  encoded: string;
+  declaredMime: string;
+  rawLeaf: string;
+  allowedMimeSet?: ReadonlySet<string>;
+  detectFileType?: MCPFileTransferMimeDetector;
+  serverName: string;
+  toolName: string;
+}): Promise<'image' | 'text' | 'binary'> {
+  const firstChunk = Buffer.from(encoded.slice(0, BASE64_STREAM_CHUNK_CHARS), 'base64');
+  const detectedMime = await detectBufferMime(firstChunk, detectFileType, serverName, toolName);
+  const effectiveMime = resolveEffectiveMime(detectedMime, declaredMime, rawLeaf);
+  if (isImageResourceMime(effectiveMime)) {
+    return 'image';
+  }
+  const explicitlyAllowed =
+    allowedMimeSet != null &&
+    (allowedMimeSet.has(effectiveMime) ||
+      (declaredMime !== '' && !detectedMime && allowedMimeSet.has(declaredMime)));
+  if (
+    isBinaryDocumentMime(effectiveMime) ||
+    isBinaryDocumentMime(declaredMime) ||
+    explicitlyAllowed
+  ) {
+    return 'binary';
+  }
+
+  const streamDecoder = new TextDecoder('utf-8', { fatal: true });
+  for (let offset = 0; offset < encoded.length; offset += BASE64_STREAM_CHUNK_CHARS) {
+    const chunk =
+      offset === 0
+        ? firstChunk
+        : Buffer.from(encoded.slice(offset, offset + BASE64_STREAM_CHUNK_CHARS), 'base64');
+    if (chunk.includes(0)) {
+      return 'binary';
+    }
+    try {
+      streamDecoder.decode(chunk, { stream: true });
+    } catch {
+      return 'binary';
+    }
+  }
+  try {
+    streamDecoder.decode();
+    return 'text';
+  } catch {
+    return 'binary';
+  }
+}
+
+function isBase64DataChar(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) ||
+    (code >= 0x61 && code <= 0x7a) ||
+    (code >= 0x30 && code <= 0x39) ||
+    code === 0x2b ||
+    code === 0x2f
+  );
+}
+
+/** Validates standard base64 in O(n) time and O(1) stack so multi-megabyte blobs cannot overflow RegExp recursion. */
+function isValidStrictBase64(encoded: string): boolean {
+  const len = encoded.length;
+  if (len === 0 || len % 4 !== 0) {
+    return false;
+  }
+  let dataEnd = len;
+  if (encoded.charCodeAt(len - 1) === 0x3d) {
+    dataEnd -= 1;
+    if (encoded.charCodeAt(len - 2) === 0x3d) {
+      dataEnd -= 1;
+    }
+  }
+  for (let i = 0; i < dataEnd; i++) {
+    if (!isBase64DataChar(encoded.charCodeAt(i))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Normalizes a persisted Mongoose lean record into a wire-format TFile with string user/_id fields. */
+function normalizePersistedFile(file: Record<string, unknown>): TFile {
+  const { _id, user, ...fields } = file;
+  return {
+    ...fields,
+    ...(user != null ? { user: typeof user === 'string' ? user : String(user) } : {}),
+    ...(_id != null ? { _id: typeof _id === 'string' ? _id : String(_id) } : {}),
+  } as TFile;
+}
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
@@ -268,11 +414,17 @@ function trimFilename(name: string, maxLen: number): string {
 function appendDedupSuffix(name: string, counter: number): string {
   const ext = path.posix.extname(name);
   const suffix = `-${counter}`;
-  if (ext.length > 0 && ext.length < name.length) {
-    const stem = name.slice(0, name.length - ext.length);
-    return trimFilename(`${stem}${suffix}${ext}`, MAX_FILENAME_LENGTH);
+  if (
+    ext.length > 0 &&
+    ext.length < name.length &&
+    ext.length + suffix.length < MAX_FILENAME_LENGTH
+  ) {
+    const maxStemLength = MAX_FILENAME_LENGTH - ext.length - suffix.length;
+    const stem = name.slice(0, name.length - ext.length).slice(0, maxStemLength);
+    return `${stem}${suffix}${ext}`;
   }
-  return trimFilename(`${name}${suffix}`, MAX_FILENAME_LENGTH);
+  const maxBaseLength = Math.max(0, MAX_FILENAME_LENGTH - suffix.length);
+  return `${name.slice(0, maxBaseLength)}${suffix}`;
 }
 
 /**
@@ -384,7 +536,7 @@ export async function transferMCPToolResources({
     if (encoded.length === 0) {
       continue;
     }
-    if (encoded.length % 4 !== 0 || !STRICT_BASE64_PATTERN.test(encoded)) {
+    if (!isValidStrictBase64(encoded)) {
       outcomes.set(i, {
         status: 'rejected',
         reason: 'invalid base64 encoding',
@@ -397,20 +549,27 @@ export async function transferMCPToolResources({
       continue;
     }
 
-    const declaredLooksText =
-      declaredMime.startsWith('text/') && !(allowedMimeSet?.has(declaredMime) ?? false);
-    if (!declaredLooksText && estimatedBytes > effectiveMaxFileBytes) {
-      outcomes.set(i, {
-        status: 'rejected',
-        reason: `exceeds maxFileBytes limit of ${effectiveMaxFileBytes} bytes`,
-        bytes: estimatedBytes,
+    const rawLeaf = sanitizeLeafFilename(extractRawSegment(resource.uri));
+    const exceedsFileLimit = estimatedBytes > effectiveMaxFileBytes;
+    const exceedsTotalLimit = totalTransferredBytes + estimatedBytes > policy.maxTotalBytes;
+    if (exceedsFileLimit || exceedsTotalLimit) {
+      const classification = await classifyOversizedEncodedBlob({
+        encoded,
+        declaredMime,
+        rawLeaf,
+        allowedMimeSet,
+        detectFileType,
+        serverName,
+        toolName,
       });
-      continue;
-    }
-    if (!declaredLooksText && totalTransferredBytes + estimatedBytes > policy.maxTotalBytes) {
+      if (classification !== 'binary') {
+        continue;
+      }
       outcomes.set(i, {
         status: 'rejected',
-        reason: `exceeds maxTotalBytes limit of ${policy.maxTotalBytes} bytes`,
+        reason: exceedsFileLimit
+          ? `exceeds maxFileBytes limit of ${effectiveMaxFileBytes} bytes`
+          : `exceeds maxTotalBytes limit of ${policy.maxTotalBytes} bytes`,
         bytes: estimatedBytes,
       });
       continue;
@@ -421,35 +580,8 @@ export async function transferMCPToolResources({
       continue;
     }
 
-    let detectedMime = '';
-    if (detectFileType) {
-      try {
-        detectedMime = normalizeMime((await detectFileType(buffer, true))?.mime);
-      } catch (error) {
-        logger.debug(
-          `[MCP][fileTransfer][${serverName}][${toolName}] MIME detection failed`,
-          getSafeErrorMetadata(error),
-        );
-      }
-    }
-    if (!detectedMime) {
-      detectedMime = sniffBuiltinMime(buffer) ?? '';
-    }
-
-    const rawLeaf = sanitizeLeafFilename(extractRawSegment(resource.uri));
-    let effectiveMime: string;
-    if (detectedMime === 'application/zip' && isZipContainerMime(declaredMime)) {
-      effectiveMime = declaredMime;
-    } else if (detectedMime) {
-      effectiveMime = detectedMime;
-    } else if (declaredMime && declaredMime !== 'application/octet-stream') {
-      effectiveMime = declaredMime;
-    } else {
-      effectiveMime =
-        normalizeMime(inferMimeType(rawLeaf, declaredMime)) ||
-        declaredMime ||
-        'application/octet-stream';
-    }
+    const detectedMime = await detectBufferMime(buffer, detectFileType, serverName, toolName);
+    const effectiveMime = resolveEffectiveMime(detectedMime, declaredMime, rawLeaf);
 
     // Leave detected images to the existing image artifact path.
     if (isImageResourceMime(effectiveMime)) {
@@ -595,7 +727,10 @@ export interface MCPFileTransferStorageDeps {
     }) => Promise<string>;
     deleteFile?: (req: never, file: StoredUploadRef) => Promise<unknown>;
   };
-  createFile: (data: Record<string, unknown>, disableTTL?: boolean) => Promise<TFile>;
+  createFile: (
+    data: Record<string, unknown>,
+    disableTTL?: boolean,
+  ) => Promise<TFile | Record<string, unknown> | null>;
   fileRecordExists: (stored: StoredUploadRef) => Promise<boolean>;
   getRetentionExpiry: (req: ServerRequest) => Promise<RetentionExpiry>;
 }
@@ -700,7 +835,7 @@ export function createMCPFileTransferSaver({
         const retentionExpiry = await retentionExpiryPromise;
         signal?.throwIfAborted();
         beginWrite();
-        return await createFile(
+        const saved = await createFile(
           {
             user: userId,
             ...(tenantId != null ? { tenantId } : {}),
@@ -729,6 +864,10 @@ export function createMCPFileTransferSaver({
           },
           true,
         );
+        if (!saved) {
+          throw new Error('Failed to create persisted file record');
+        }
+        return normalizePersistedFile(saved as Record<string, unknown>);
       },
     );
   };
@@ -741,6 +880,26 @@ export interface ResolvedMCPFileTransferContext {
   sandboxDirectory: string;
 }
 
+export interface MCPFileTransferLoadOptions {
+  req?: ServerRequest;
+  runFileSharingActive?: boolean;
+  codeExecutionContext?: Pick<CodeExecutionContext, 'environmentType' | 'codeWorkspace'> | null;
+  sandboxDirectory?: string;
+  endpoint?: string;
+  endpointType?: EModelEndpoint;
+  checkCapability: (req: ServerRequest, capability: AgentCapabilities) => Promise<boolean>;
+  checkRunCodePermission?: () => Promise<boolean>;
+  getRoleByName?: Parameters<typeof checkToolRolePermission>[0]['getRoleByName'];
+  permissionContext?: string;
+  getFileStrategy: MCPFileTransferStorageDeps['getFileStrategy'];
+  getStrategyFunctions: MCPFileTransferStorageDeps['getStrategyFunctions'];
+  createFile: MCPFileTransferStorageDeps['createFile'];
+  fileRecordExists?: MCPFileTransferStorageDeps['fileRecordExists'];
+  findFileById?: Parameters<typeof createRecordExists>[0];
+  getRetentionExpiry: MCPFileTransferStorageDeps['getRetentionExpiry'];
+  detectFileType?: MCPFileTransferMimeDetector;
+}
+
 /**
  * Authorizes and constructs the request-scoped MCP file-transfer context at the tool-loading
  * boundary. Returns undefined when disabled, unauthenticated, or when code execution is not
@@ -750,24 +909,23 @@ export async function resolveMCPFileTransferContext({
   req,
   agentToolKeys,
   runFileSharingActive = false,
-  sandboxDirectory = '/mnt/data',
+  codeExecutionContext,
+  sandboxDirectory,
   endpoint,
   endpointType,
   checkCapability,
   checkRunCodePermission,
+  getRoleByName,
+  permissionContext = 'handleTools',
   getFileStrategy,
   getStrategyFunctions,
   createFile,
   fileRecordExists,
+  findFileById,
   getRetentionExpiry,
   detectFileType,
-}: MCPFileTransferStorageDeps & {
+}: MCPFileTransferLoadOptions & {
   agentToolKeys: readonly string[];
-  runFileSharingActive?: boolean;
-  sandboxDirectory?: string;
-  checkCapability: (req: ServerRequest, capability: AgentCapabilities) => Promise<boolean>;
-  checkRunCodePermission: () => Promise<boolean>;
-  detectFileType?: MCPFileTransferMimeDetector;
 }): Promise<ResolvedMCPFileTransferContext | undefined> {
   const fileTransferConfig = req?.config?.mcpSettings?.fileTransfer;
   if (!resolveMCPFileTransferPolicy(fileTransferConfig).enabled) {
@@ -784,10 +942,26 @@ export async function resolveMCPFileTransferContext({
   if (!capabilityEnabled) {
     return undefined;
   }
-  const hasPermission = await checkRunCodePermission();
+  let hasPermission = false;
+  if (checkRunCodePermission) {
+    hasPermission = await checkRunCodePermission();
+  } else if (getRoleByName) {
+    hasPermission = await checkToolRolePermission({
+      req: req as Parameters<typeof checkToolRolePermission>[0]['req'],
+      user: req.user,
+      permissionType: PermissionTypes.RUN_CODE,
+      getRoleByName,
+      context: permissionContext,
+    });
+  }
   if (!hasPermission) {
     return undefined;
   }
+
+  const resolvedRecordExists =
+    fileRecordExists ?? (findFileById ? createRecordExists(findFileById) : async () => false);
+  const resolvedSandboxDirectory =
+    sandboxDirectory ?? CODE_FILE_CONTEXT_ROOTS[getCodeFileLocation(codeExecutionContext)];
 
   return {
     fileTransferPolicy: fileTransferConfig!,
@@ -798,11 +972,11 @@ export async function resolveMCPFileTransferContext({
       getFileStrategy,
       getStrategyFunctions,
       createFile,
-      fileRecordExists,
+      fileRecordExists: resolvedRecordExists,
       getRetentionExpiry,
     }),
     detectMCPFileType: detectFileType,
-    sandboxDirectory,
+    sandboxDirectory: resolvedSandboxDirectory,
   };
 }
 
@@ -903,6 +1077,73 @@ export function enqueueMCPFileArtifacts({
       }),
     );
   }
+}
+
+export type MCPAttachmentEmitter = (
+  fileMetadata: TFile & { messageId?: string; toolCallId?: string; conversationId?: string },
+) => void;
+
+export function createMCPStreamAttachmentEmitter({
+  res,
+  streamId,
+  jobCreatedAt,
+  isStreamWritable,
+  writeAttachment,
+}: {
+  res: unknown;
+  streamId: string | null | undefined;
+  jobCreatedAt?: number;
+  isStreamWritable: (res: unknown, streamId: string | null | undefined) => boolean;
+  writeAttachment: (
+    res: unknown,
+    streamId: string | null | undefined,
+    fileMetadata: TFile & { messageId?: string; toolCallId?: string; conversationId?: string },
+    jobCreatedAt?: number,
+  ) => void;
+}): MCPAttachmentEmitter {
+  return (fileMetadata) => {
+    const hasHeadersSent = Boolean((res as { headersSent?: unknown } | undefined)?.headersSent);
+    if ((streamId || hasHeadersSent) && isStreamWritable(res, streamId)) {
+      writeAttachment(res, streamId, fileMetadata, jobCreatedAt);
+    }
+  };
+}
+
+export function createMCPResponsesAttachmentEmitter({
+  res,
+  tracker,
+  metadata,
+  toolCallId,
+  isStreamWritable,
+  buildResponsesAttachment,
+  writeResponsesAttachment,
+}: {
+  res: unknown;
+  tracker: unknown;
+  metadata: unknown;
+  toolCallId?: string;
+  isStreamWritable: (res: unknown, streamId: null) => boolean;
+  buildResponsesAttachment: (
+    fileMetadata: TFile & { messageId?: string; toolCallId?: string; conversationId?: string },
+    toolCallId?: string,
+  ) => unknown;
+  writeResponsesAttachment: (
+    res: unknown,
+    tracker: unknown,
+    attachment: unknown,
+    metadata: unknown,
+  ) => void;
+}): MCPAttachmentEmitter {
+  return (fileMetadata) => {
+    if (isStreamWritable(res, null)) {
+      writeResponsesAttachment(
+        res,
+        tracker,
+        buildResponsesAttachment(fileMetadata, toolCallId),
+        metadata,
+      );
+    }
+  };
 }
 
 /** Fills in the run's thread ID when the request body omits or carries `new` as conversationId. */

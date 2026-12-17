@@ -1,5 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import type { TFileConfig } from 'librechat-data-provider';
+import type { MCPFileTransferLoadOptions, ResolvedMCPFileTransferContext } from './fileTransfer';
+import { resolveMCPFileTransferContext } from './fileTransfer';
 import { resolveMCPImageInputMimeTypes } from './imageInput';
 import { isMCPInitializationError } from './errors';
 
@@ -10,7 +12,7 @@ interface MCPToolRequest<Config> {
   config: Config;
 }
 
-interface MCPToolParameters<Config> {
+interface MCPToolParameters<Config> extends Partial<ResolvedMCPFileTransferContext> {
   index: number;
   serverName: string;
   config: Config;
@@ -20,6 +22,7 @@ interface MCPToolParameters<Config> {
 interface MCPLoadContext {
   signal?: AbortSignal;
   provider?: string;
+  agentTools?: { keys?: readonly string[] };
 }
 
 interface MCPToolLoadOptions<Tool, Catalog, Config, Context extends MCPLoadContext> {
@@ -27,6 +30,7 @@ interface MCPToolLoadOptions<Tool, Catalog, Config, Context extends MCPLoadConte
   requestedTools: Record<string, MCPToolRequest<Config>[]>;
   context: Context;
   fileConfig?: TFileConfig;
+  fileTransfer?: MCPFileTransferLoadOptions;
   endpoint?: string;
   availableTools?: Record<string, Catalog>;
   getAvailableTools: (
@@ -55,6 +59,7 @@ export async function loadMCPTools<Tool, Catalog, Config, Context extends MCPLoa
   requestedTools,
   context,
   fileConfig,
+  fileTransfer,
   endpoint,
   availableTools: catalogs,
   getAvailableTools,
@@ -65,6 +70,14 @@ export async function loadMCPTools<Tool, Catalog, Config, Context extends MCPLoa
   const imageInputMimeTypes =
     fileConfig !== undefined
       ? resolveMCPImageInputMimeTypes({ config: { fileConfig } }, endpoint, context.provider)
+      : undefined;
+  const resolvedFileTransfer =
+    fileTransfer != null && Object.keys(requestedTools).length > 0
+      ? await resolveMCPFileTransferContext({
+          ...fileTransfer,
+          agentToolKeys: context.agentTools?.keys ?? [],
+          endpoint: fileTransfer.endpoint ?? endpoint ?? context.provider,
+        })
       : undefined;
   const loaded: Tool[] = [];
   const pending: Promise<Tool[] | null | undefined>[] = [];
@@ -88,6 +101,7 @@ export async function loadMCPTools<Tool, Catalog, Config, Context extends MCPLoa
         const params = {
           ...context,
           ...(imageInputMimeTypes !== undefined ? { imageInputMimeTypes } : {}),
+          ...(resolvedFileTransfer ?? {}),
           index,
           serverName: config.serverName,
           config: config.config,

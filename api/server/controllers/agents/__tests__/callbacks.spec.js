@@ -49,6 +49,10 @@ jest.mock('@librechat/api', () => ({
   getImageAttachmentContent: jest.requireActual('@librechat/api').getImageAttachmentContent,
   enqueueMCPFileArtifacts: (...args) =>
     jest.requireActual('@librechat/api').enqueueMCPFileArtifacts(...args),
+  createMCPStreamAttachmentEmitter: (...args) =>
+    jest.requireActual('@librechat/api').createMCPStreamAttachmentEmitter(...args),
+  createMCPResponsesAttachmentEmitter: (...args) =>
+    jest.requireActual('@librechat/api').createMCPResponsesAttachmentEmitter(...args),
   captureSubagentIdentity: jest.requireActual('@librechat/api').captureSubagentIdentity,
   feedSubagentAggregator: jest.requireActual('@librechat/api').feedSubagentAggregator,
   createToolTimingAdapter: jest.requireActual('@librechat/api').createToolTimingAdapter,
