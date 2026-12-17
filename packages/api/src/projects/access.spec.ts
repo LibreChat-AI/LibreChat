@@ -12,6 +12,7 @@ import {
   requestProjectReader,
   requireProjectsPermission,
 } from './access';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const role = (permissions: Record<string, Record<string, boolean>>): ProjectsRole => ({
   permissions,
@@ -263,8 +264,7 @@ describe('checkProjectAccess', () => {
     const read = requestProjectReader(
       {
         user,
-        _agentEventBindingParentConversationId: 'parent',
-        _agentEventBindingTenantId: 'tenant-binding',
+        ...asTurn({ eventBinding: { parentConversationId: 'parent', tenantId: 'tenant-binding' } }),
       },
       deps,
     );

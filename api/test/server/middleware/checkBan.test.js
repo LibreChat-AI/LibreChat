@@ -61,6 +61,7 @@ const { ViolationTypes } = require('librechat-data-provider');
 const { findUser } = require('~/models');
 const denyRequest = require('~/server/middleware/denyRequest');
 const uap = require('ua-parser-js');
+const { asTurn } = require('../../helpers/turn');
 
 const createReq = (overrides = {}) => ({
   ip: '192.168.1.1',
@@ -154,7 +155,7 @@ describe('checkBan middleware', () => {
 
     const userKey = 'user:user123';
     const ipKey = 'ip:127.0.0.1';
-    const createTriggerReq = () => createReq({ ip: '127.0.0.1', _isAgentTrigger: true });
+    const createTriggerReq = () => createReq({ ip: '127.0.0.1', ...asTurn({ triggered: true }) });
 
     it('ignores cached and persistent loopback bans without querying either IP key', async () => {
       const ban = { expiresAt: Date.now() + 60000 };
@@ -216,7 +217,7 @@ describe('checkBan middleware', () => {
       const req = createReq({
         ip: '127.0.0.1',
         headers: { 'x-lc-agent-trigger': '1' },
-        _isAgentTrigger: false,
+        ...asTurn({ triggered: false }),
       });
       const res = createRes();
       const next = jest.fn();

@@ -220,7 +220,8 @@ for (const entry of ENTRIES) {
 for (const route of ROUTES) {
   golden(harness, `${route}-json/caller-leaves`, async (run) => {
     const agent = await run.agent('main');
-    run.script('main', { text: ['Half an ans'], hold: new Gate() });
+    /* No text: the caller cannot see how much of it the app has read, and that much is charged. */
+    run.script('main', { hold: new Gate() });
     const asked = remote.begin(route, ask(route, agent, 'Hi'));
     await harness.timeline.reached('provider', 'golden-main held');
     asked.leave();
@@ -262,6 +263,8 @@ for (const route of ROUTES) {
     const stream = await remote.open(route, ask(route, agent, 'Hi'));
     await harness.timeline.reached('client', 'answer first event');
     await harness.timeline.reached('provider', 'golden-main held');
+    /* The app has read what its caller has, and charges for that much. */
+    await arrived(stream, 'Half an ans');
     stream.leave();
     await stream.ended;
     return { answer: { status: stream.status } };

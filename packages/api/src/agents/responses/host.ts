@@ -44,6 +44,7 @@ import { createResponseRetirement } from './retirement';
 import { createResponseDispatchOutbox } from './outbox';
 import { createResponseRefusal } from './refusal';
 import { createResponseReview } from './review';
+import { isTriggered } from '../chat/origin';
 import { responseTenantId } from './scope';
 
 export interface BackgroundResponsesHostDependencies
@@ -110,7 +111,7 @@ export interface BackgroundResponsesHost {
 function ownerReviewUser(req: Request): IUser | undefined {
   if (
     getBackgroundResponseWorkerRecord(req) ||
-    ('_isAgentTrigger' in req && req._isAgentTrigger === true) ||
+    isTriggered(req) ||
     ('apiKeyId' in req && req.apiKeyId != null)
   )
     return;

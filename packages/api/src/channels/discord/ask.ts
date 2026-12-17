@@ -4,7 +4,6 @@ import { readRunTrigger } from '~/agents/authority/trigger';
 import { isTriggered } from '~/agents/chat/origin';
 
 export interface DiscordTriggerRequest {
-  _isAgentTrigger?: boolean;
   body?: {
     agentTrigger?: { event?: { type?: string; source?: { type?: string } } };
     agentCompletion?: { trigger?: unknown };

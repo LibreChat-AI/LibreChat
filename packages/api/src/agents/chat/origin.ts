@@ -20,7 +20,8 @@ export type ChatTurnKind = 'user' | 'schedule' | 'queued' | 'event';
 /** The occurrence a run belongs to, from its verified trigger or from its saved job. */
 export interface ChatTurnSchedule {
   readonly scheduleId: string;
-  readonly scheduledFor: string;
+  /** Missing only for a person's resume of a job that was saved without it. */
+  readonly scheduledFor?: string;
   /** The owner started the occurrence by hand, so it counts against their limits. */
   readonly manual: boolean;
   readonly configRevision?: number;
@@ -38,12 +39,13 @@ export interface ChatTurnSchedule {
 export interface ChatTurnEventBinding {
   readonly bindingId: string;
   readonly parentConversationId: string;
-  readonly parentAgentId: string;
+  /** Missing on an actor whose thread was saved without it. */
+  readonly parentAgentId?: string;
   readonly tenantId?: string;
 }
 
 /**
- * What the server established about a chat turn before the run: plain JSON, built only by
+ * What the server established about a chat turn before the run: plain JSON, built by
  * `buildChatTurnOrigin` where the request comes in, and never changed in place.
  */
 export interface ChatTurnOrigin {
@@ -143,53 +145,50 @@ export function buildChatTurnOrigin(facts: ChatTurnFacts): ChatTurnOrigin {
  */
 const ORIGIN: unique symbol = Symbol.for('librechat.chat.origin');
 
-/** The request fields that held these facts before `ChatTurnOrigin` did. */
 interface OriginCarrier {
   readonly [ORIGIN]?: ChatTurnOrigin;
-  readonly _isAgentTrigger?: boolean;
-  readonly _isScheduledFire?: boolean;
-  readonly _isManualScheduledFire?: boolean;
-  readonly _scheduleConcurrencyExempt?: boolean;
-  readonly _agentEventBindingId?: string;
-  readonly _agentEventBindingParentConversationId?: string | null;
-  readonly _agentEventBindingParentAgentId?: string;
-  readonly _agentEventBindingTenantId?: string | null;
-  readonly body?: unknown;
 }
 
 /** Any request, or a copy or stand-in of one. */
-type Carrier = object | null | undefined;
+type Carrier = OriginCarrier | object | null | undefined;
 
-const NONE: OriginCarrier = Object.freeze({});
-
-function carrier(req: Carrier): OriginCarrier {
-  return req ?? NONE;
+/** The origin an ingress step put on the request. Undefined where none has looked yet. */
+export function readChatTurnOrigin(req: Carrier): ChatTurnOrigin | undefined {
+  return req != null && ORIGIN in req ? req[ORIGIN] : undefined;
 }
 
-/** Puts a turn's origin on its request. For the ingress steps only. */
+/** Puts a turn's origin on its request. For the ingress step that checks the trigger token. */
 export function captureChatTurnOrigin(req: object, facts: ChatTurnFacts): ChatTurnOrigin {
   const origin = buildChatTurnOrigin(facts);
   Object.assign(req, { [ORIGIN]: origin });
   return origin;
 }
 
-/** The origin an ingress step put on the request. */
-export function readChatTurnOrigin(req: Carrier): ChatTurnOrigin | undefined {
-  return carrier(req)[ORIGIN];
+/**
+ * Adds what a later ingress step read from the saved run or the database. It never changes who
+ * sent the request, nor whether the request takes a slot of the concurrency limit.
+ */
+export function extendChatTurnOrigin(
+  req: object,
+  { schedule, eventBinding }: Pick<ChatTurnFacts, 'schedule' | 'eventBinding'>,
+): ChatTurnOrigin {
+  const origin: ChatTurnOrigin = Object.freeze({
+    ...(readChatTurnOrigin(req) ?? buildChatTurnOrigin({ triggered: false })),
+    ...(schedule && { schedule: Object.freeze({ ...schedule }) }),
+    ...(eventBinding && { eventBinding: Object.freeze({ ...eventBinding }) }),
+  });
+  Object.assign(req, { [ORIGIN]: origin });
+  return origin;
 }
 
 /** Who sent the request, or undefined where no ingress step has looked yet. */
 export function readTurnKind(req: Carrier): ChatTurnKind | undefined {
-  const from = carrier(req);
-  if (from[ORIGIN]) return from[ORIGIN].kind;
-  if (typeof from._isAgentTrigger !== 'boolean') return undefined;
-  return toKind(from._isAgentTrigger, from._isScheduledFire === true, from.body);
+  return readChatTurnOrigin(req)?.kind;
 }
 
 /** Whether the server's own trigger host sent the request, proven by its signed token. */
 export function isTriggered(req: Carrier): boolean {
-  const from = carrier(req);
-  return from[ORIGIN] ? from[ORIGIN].kind !== 'user' : from._isAgentTrigger === true;
+  return (readTurnKind(req) ?? 'user') !== 'user';
 }
 
 /**
@@ -197,36 +196,23 @@ export function isTriggered(req: Carrier): boolean {
  * Undefined where no ingress step has looked yet.
  */
 export function readScheduled(req: Carrier): boolean | undefined {
-  const from = carrier(req);
-  return from[ORIGIN] ? from[ORIGIN].schedule != null : from._isScheduledFire;
+  const origin = readChatTurnOrigin(req);
+  return origin && origin.schedule != null;
 }
 
 /** Whether the owner started the request's occurrence by hand. */
 export function isManualFire(req: Carrier): boolean {
-  const from = carrier(req);
-  return from[ORIGIN]
-    ? from[ORIGIN].schedule?.manual === true
-    : from._isManualScheduledFire === true;
+  return readChatTurnOrigin(req)?.schedule?.manual === true;
 }
 
 /** Whether the request's run took no slot of its owner's concurrency limit. */
 export function isConcurrencyExempt(req: Carrier): boolean {
-  const from = carrier(req);
-  return from[ORIGIN]
-    ? from[ORIGIN].concurrencyExempt === true
-    : from._scheduleConcurrencyExempt === true;
+  return readChatTurnOrigin(req)?.concurrencyExempt === true;
 }
 
 /** The event actor the request continues. Undefined for a turn of any other conversation. */
-export function readEventBinding(req: Carrier): Partial<ChatTurnEventBinding> | undefined {
-  const from = carrier(req);
-  if (from[ORIGIN]) return from[ORIGIN].eventBinding;
-  const bindingId = from._agentEventBindingId;
-  const parentConversationId = from._agentEventBindingParentConversationId ?? undefined;
-  const parentAgentId = from._agentEventBindingParentAgentId;
-  const tenantId = from._agentEventBindingTenantId ?? undefined;
-  if ((bindingId ?? parentConversationId ?? parentAgentId ?? tenantId) == null) return undefined;
-  return { bindingId, parentConversationId, parentAgentId, tenantId };
+export function readEventBinding(req: Carrier): ChatTurnEventBinding | undefined {
+  return readChatTurnOrigin(req)?.eventBinding;
 }
 
 export const CLIENT_ORIGIN_REFUSED = 'INVALID_ORIGIN';

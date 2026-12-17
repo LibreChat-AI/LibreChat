@@ -14,6 +14,7 @@ const {
   AgentCapabilities,
   defaultAgentCapabilities,
 } = require('librechat-data-provider');
+const { asTurn } = require('../../../test/helpers/turn');
 
 const mockGetEndpointsConfig = jest.fn();
 const mockGetAppConfig = jest.fn();
@@ -1900,7 +1901,7 @@ describe('ToolService - Action Capability Gating', () => {
 
       it.each([
         ['an API client started', { unattended: true }],
-        ['a schedule started', { req: { _isScheduledFire: true } }],
+        ['a schedule started', { req: { ...asTurn({ scheduled: true }) } }],
       ])('only tells the model about the server in a run %s', async (_label, run) => {
         setUp({ oauthPrompt: 'on_use' });
         const result = await load(run);

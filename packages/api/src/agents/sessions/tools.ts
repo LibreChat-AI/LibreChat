@@ -51,8 +51,6 @@ type Request = Pick<ServerRequest, 'user' | 'resolvedConversation' | 'authStrate
   body?: { isTemporary?: boolean };
   config?: Pick<NonNullable<ServerRequest['config']>, 'config' | 'endpoints' | 'interfaceConfig'>;
   tenantId?: string;
-  _isAgentTrigger?: boolean;
-  _isScheduledFire?: boolean;
 };
 
 function scrub(text: string): string {

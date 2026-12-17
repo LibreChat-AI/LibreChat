@@ -5,6 +5,7 @@ import type { AgentTriggerIngressDependencies } from './ingress';
 import type { AgentTriggerStoredRecord } from './service';
 import { AgentTriggerServiceUnavailableError } from './service';
 import { createAgentTriggerIngressHandlers } from './ingress';
+import { markResolvedEventBinding } from './bindings';
 
 const USER_ID = '507f1f77bcf86cd799439011';
 const API_KEY_ID = '68a1c312abc123abc123abcf';
@@ -72,8 +73,8 @@ function createApp(
       user: user ?? undefined,
       apiKeyId: API_KEY_ID,
       requestId: 'request-from-context',
-      _agentEventBindingResolved: bindingResolved,
     });
+    if (bindingResolved) markResolvedEventBinding(req);
     next();
   });
   app.post('/api/agents/v1/events', handlers.enqueueEvent);

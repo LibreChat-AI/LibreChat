@@ -124,6 +124,7 @@ const {
   isManualFire,
   readEventBinding,
   readChatTurnState,
+  updateChatTurnState,
   isConcurrencyExempt,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
@@ -1706,7 +1707,6 @@ async function continueRequest({
   }
 
   const scheduleConcurrencyExempt = exemptFromConcurrencyLimiter(req);
-  req._scheduleConcurrencyExempt = scheduleConcurrencyExempt;
   if (!scheduleConcurrencyExempt) {
     const { allowed, pendingRequests, limit } = await checkAndIncrementPendingRequest(userId);
     if (!allowed) {
@@ -1742,7 +1742,7 @@ async function continueRequest({
       ? (clientRequestId ?? crypto.randomUUID())
       : undefined;
   if (eventTaskId != null) {
-    req._agentEventTaskId = eventTaskId;
+    updateChatTurnState(req, { task: eventTaskId });
   }
   const preallocatedUserMessageId = resolvePreallocatedUserMessageId({
     isCompaction,
@@ -1813,7 +1813,7 @@ async function continueRequest({
     (rawAgentEventDelivery.deliveryKey === clientRequestId || isInternalDetachedCompletion)
       ? rawAgentEventDelivery
       : undefined;
-  req._agentEventTriggerProjection = getAgentEventTriggerProjection(agentEventDelivery);
+  updateChatTurnState(req, { projection: getAgentEventTriggerProjection(agentEventDelivery) });
 
   try {
     const [context, anchor] = await Promise.all([
@@ -1855,7 +1855,7 @@ async function continueRequest({
     const endpointIconURL = getEndpointIconURL(req, endpointOption);
     const responseModel = getAgentResponseModel(req, endpointOption);
     const executionContext = createTriggerExecutionContext(req);
-    req._messageTrigger = toMessageTrigger(executionContext, req);
+    updateChatTurnState(req, { trigger: toMessageTrigger(executionContext, req) });
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })
       : stampMessageTrigger(
@@ -2069,7 +2069,7 @@ async function continueRequest({
     if (recheckDispatch) await recheckDispatch;
     acceptAgentStartupTelemetry(req, streamId);
     startupTelemetry?.mark('metadata_persisted');
-    req._resumableStreamId = streamId;
+    updateChatTurnState(req, { streamId });
     getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
     let recoveredSteerCommitted = false;
     const commitRecoveredSteer = async () => {
