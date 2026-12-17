@@ -27,6 +27,7 @@ const HANDLED_RESOURCE_TYPES = {
   // user's grants, and a connection left without an owner stays usable by its other shares and
   // managed by holders of manage:events.
   [ResourceType.EVENT_CONNECTION]: 'withdrawTokenConnections',
+  [ResourceType.LISTING]: 'eraseOwnerListings',
 };
 
 /**

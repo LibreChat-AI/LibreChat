@@ -205,6 +205,8 @@ jest.mock('@librechat/api', () => ({
       buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),
       applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
     }),
+  createMarketplaceAwareAgentLoader: (...args) =>
+    jest.requireActual('@librechat/api').createMarketplaceAwareAgentLoader(...args),
   isGranted: (...args) => mockIsGranted(...args),
   createKeyRunRecorder: jest.requireActual('@librechat/api').createKeyRunRecorder,
   collectModelBoundAgentFiles: (...args) =>
@@ -553,6 +555,7 @@ jest.mock('~/server/services/Agents/balance', () => ({
 }));
 
 jest.mock('~/models', () => ({
+  getAgentWithVersionCount: jest.fn(),
   getAgent: jest.fn().mockResolvedValue({ id: 'agent-123', name: 'Test Agent' }),
   getProjectFiles: jest.fn(),
   getFiles: jest.fn(),
@@ -1242,6 +1245,28 @@ describe('OpenAIChatCompletionController', () => {
       userId: 'user-123',
       agentId: undefined,
     });
+  });
+
+  it('hides a disabled marketplace copy from versioned subagent discovery', async () => {
+    const api = require('@librechat/api');
+    const child = { id: 'agent-child', version: 2, marketplace: { disabled: true } };
+    require('~/models').getAgentWithVersionCount.mockResolvedValueOnce(child);
+    api.initializeAgent.mockResolvedValueOnce({
+      id: 'agent-123',
+      model_parameters: {},
+      toolRegistry: {},
+      edges: [],
+      subagents: { enabled: true, allowSelf: false, agent_ids: [child.id] },
+    });
+    let discovered;
+    api.resolveSubagentGraphs.mockImplementationOnce(async (_params, deps) => {
+      discovered = await deps.getVersionedAgent({ id: child.id });
+    });
+    req.config.endpoints.agents.capabilities = ['subagents'];
+
+    await OpenAIChatCompletionController(req, res);
+
+    expect(discovered).toBeNull();
   });
 
   it.each(['graph', 'explicit'])('loads %s subagents', async (kind) => {

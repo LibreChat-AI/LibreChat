@@ -195,6 +195,7 @@
     "re2js": "^2.9.1",
     "@librechat/code": "file:../../vendor/code",
     "saxes": "^6.0.0",
+    "tldts": "^6.1.86",
     "ws": "^8.23.0"
   }
 }

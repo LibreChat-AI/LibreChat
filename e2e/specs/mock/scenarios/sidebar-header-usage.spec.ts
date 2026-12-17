@@ -5,7 +5,7 @@ import { NEW_CHAT_PATH } from '../helpers';
 import { openSidebar } from './sidebar';
 
 /**
- * The labeled rail opens with the brand and its toggle on one row, lists Agent Marketplace with
+ * The labeled rail opens with the brand and its toggle on one row, lists Marketplace with
  * the other destinations, and shows account usage as a card above the user row. The icon rail
  * keeps the logo, a reachable toggle and the compact usage row.
  */

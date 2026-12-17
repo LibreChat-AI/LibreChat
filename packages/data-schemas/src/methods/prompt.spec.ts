@@ -12,6 +12,7 @@ import {
 import type { IPromptGroup, AccessRole as TAccessRole, AclEntry as TAclEntry } from '..';
 import { tenantStorage } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
+import { recountDirtyInstalls } from './installs';
 import { createMethods } from './index';
 
 // Disable console for tests
@@ -786,6 +787,87 @@ describe('Prompt method failure contracts', () => {
     expect(await Prompt.findById(promptId)).toBeNull();
     expect(await PromptGroup.findById(groupId)).toBeNull();
     expect(await AclEntry.countDocuments({ resourceId: new ObjectId(groupId) })).toBe(0);
+  });
+
+  it('keeps the ACL retry keys when detaching a listing fails, so a retry detaches it', async () => {
+    const { groupId } = await createGroupWithPrompt('detach retry');
+    await grantPermission({
+      principalType: PrincipalType.USER,
+      principalId: testUsers.owner._id,
+      resourceType: ResourceType.PROMPTGROUP,
+      resourceId: groupId,
+      accessRoleId: AccessRoleIds.PROMPTGROUP_OWNER,
+      grantedBy: testUsers.owner._id,
+    });
+
+    jest.spyOn(mongoose.models.Listing, 'updateMany').mockRejectedValueOnce(dbError);
+    await expect(methods.deleteUserPrompts(String(testUsers.owner._id))).rejects.toBe(dbError);
+    expect(await AclEntry.countDocuments({ resourceId: new ObjectId(groupId) })).toBeGreaterThan(0);
+  });
+
+  it('repairs an interrupted cleanup after the deleted group can no longer authorize a retry', async () => {
+    const { groupId } = await createGroupWithPrompt('installed copy');
+    const listingId = new ObjectId();
+    await mongoose.models.Listing.collection.insertOne({ _id: listingId, stats: { installs: 1 } });
+    await mongoose.models.Install.create({
+      userId: testUsers.owner._id,
+      listingId,
+      versionId: new ObjectId(),
+      targetType: ResourceType.PROMPTGROUP,
+      targetId: new ObjectId(groupId),
+      state: 'active',
+      idempotencyKey: 'copy-key',
+    });
+
+    jest.spyOn(PromptGroup, 'deleteOne').mockRejectedValueOnce(dbError);
+    await expect(methods.deletePromptGroup({ _id: groupId })).rejects.toBe(dbError);
+    await recountDirtyInstalls(mongoose, 10);
+    expect(await mongoose.models.Install.countDocuments({ listingId })).toBe(1);
+
+    const cleanup = jest
+      .spyOn(mongoose.models.Install, 'deleteMany')
+      .mockRejectedValueOnce(dbError);
+    try {
+      await expect(methods.deletePromptGroup({ _id: groupId })).rejects.toBe(dbError);
+    } finally {
+      cleanup.mockRestore();
+    }
+    expect(await PromptGroup.findById(groupId)).toBeNull();
+    /** A later sweep must finish the cleanup without a second DELETE request. */
+    await recountDirtyInstalls(mongoose, 10);
+
+    expect(await mongoose.models.Install.countDocuments({ listingId })).toBe(0);
+    const listing = await mongoose.models.Listing.findOne({ _id: listingId }).lean<{
+      stats: { installs: number };
+    }>();
+    expect(listing?.stats.installs).toBe(0);
+    await mongoose.models.Listing.collection.deleteMany({ _id: listingId });
+  });
+
+  it('untracks the install when the final revision of an installed copy is deleted', async () => {
+    const { groupId, promptId } = await createGroupWithPrompt('installed last revision');
+    const listingId = new ObjectId();
+    await mongoose.models.Listing.collection.insertOne({ _id: listingId, stats: { installs: 1 } });
+    await mongoose.models.Install.create({
+      userId: testUsers.owner._id,
+      listingId,
+      versionId: new ObjectId(),
+      targetType: ResourceType.PROMPTGROUP,
+      targetId: new ObjectId(groupId),
+      state: 'active',
+      idempotencyKey: 'copy-key-last',
+    });
+
+    await methods.deletePrompt({ promptId, groupId });
+    /** The count is owed a recount; the repair sweep settles it. */
+    await recountDirtyInstalls(mongoose, 10);
+
+    expect(await mongoose.models.Install.countDocuments({ listingId })).toBe(0);
+    const listing = await mongoose.models.Listing.findOne({ _id: listingId }).lean<{
+      stats: { installs: number };
+    }>();
+    expect(listing?.stats.installs).toBe(0);
+    await mongoose.models.Listing.collection.deleteMany({ _id: listingId });
   });
 });
 

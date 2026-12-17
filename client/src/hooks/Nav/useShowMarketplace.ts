@@ -1,5 +1,6 @@
 import { useContext, useMemo } from 'react';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { useGetStartupConfig } from '~/data-provider';
 import { useHasAccess, AuthContext } from '~/hooks';
 
 /**
@@ -32,6 +33,8 @@ export default function useShowMarketplace(): boolean {
     [authContext?.isAuthenticated, authContext?.user],
   );
 
-  // Show agent marketplace when marketplace permission is enabled, auth is ready, and user has access to agents
-  return authReady && hasAccessToAgents && hasAccessToMarketplace;
+  /** The v1 marketplace lists only agents; v2 lists prompts, skills and servers too, so agent access is not required. */
+  const { data: config } = useGetStartupConfig();
+  const agentsRequired = config?.marketplaceV2 !== true;
+  return authReady && hasAccessToMarketplace && (hasAccessToAgents || !agentsRequired);
 }
