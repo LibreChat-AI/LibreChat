@@ -22,6 +22,7 @@ function response() {
       result.statusCode = statusCode;
       return res;
     }),
+    end: jest.fn(() => res),
     json: jest.fn((body: unknown) => {
       result.body = body;
       return res;
@@ -437,6 +438,18 @@ describe('ChatProject handlers', () => {
       expect(edited.result.statusCode).toBe(403);
       expect(deps.updateChatProject).not.toHaveBeenCalled();
     });
+
+    it.each([{}, { instructions: 'changed' }])(
+      'updates a project without returning its content for an edit-only grant (%o)',
+      async (body) => {
+        const { handlers, deps } = setup(shared(PermissionBits.EDIT));
+        const { res, result } = response();
+        await handlers.updateProject(request({ params: { projectId }, body }), res);
+
+        expect(deps.updateChatProject).toHaveBeenCalledWith('other', projectId, body, undefined);
+        expect(result).toEqual({ statusCode: 204, body: undefined });
+      },
+    );
 
     it('saves an edit of an editor on the project of its owner', async () => {
       const { handlers, deps } = setup(shared(PermissionBits.VIEW | PermissionBits.EDIT));
