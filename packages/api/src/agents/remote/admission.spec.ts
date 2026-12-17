@@ -1,6 +1,6 @@
 import type { RemoteAgentDeps, RemoteAgentServices } from './ports';
 import type { RemoteAdmissionParams } from './admission';
-import { AgentModelPolicyError } from '../errors';
+import { AgentFileSharingError, AgentModelPolicyError } from '../errors';
 import { admitRemoteAgentRun } from './admission';
 
 const envelope: RemoteAdmissionParams['envelope'] = {
@@ -13,14 +13,20 @@ const envelope: RemoteAdmissionParams['envelope'] = {
 };
 const agent = { id: 'agent-1', provider: 'openAI', model: 'gpt-4o' };
 
-function createRun(overrides: { getConvo?: jest.Mock; getAgent?: jest.Mock } = {}) {
+function createRun(
+  overrides: {
+    getConvo?: jest.Mock;
+    getAgent?: jest.Mock;
+    appConfig?: RemoteAgentServices['appConfig'];
+  } = {},
+) {
   const getAgent = overrides.getAgent ?? jest.fn(async () => agent);
   const getConvo = overrides.getConvo ?? jest.fn(async () => null);
   const facts: Partial<RemoteAgentServices> = {};
   const services = Object.defineProperties(
     {
       user: { id: 'user-1' },
-      appConfig: {},
+      appConfig: overrides.appConfig ?? {},
       getEndpointModels: jest.fn(async () => ({ openAI: ['gpt-4o'] })),
       publish: jest.fn((given: object) => void Object.assign(facts, given)),
     },
@@ -103,4 +109,29 @@ describe('admitRemoteAgentRun', () => {
     await expect(other.admit()).rejects.toBeInstanceOf(AgentModelPolicyError);
     expect(other.services.publish).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['refuses', true, ['subagents'], true],
+    ['admits', false, ['subagents'], true],
+    ['admits', true, [], true],
+    ['admits', true, ['subagents'], false],
+  ])(
+    '%s a run with file sharing %s, capabilities %j and sharing subagents %s',
+    async (verdict, enabled, capabilities, shareFiles) => {
+      const sharing = { ...agent, subagents: { enabled: true, shareFiles } };
+      const { admit, services } = createRun({
+        getAgent: jest.fn(async () => sharing),
+        appConfig: {
+          endpoints: { agents: { capabilities, fileSharing: { enabled } } },
+        } as unknown as RemoteAgentServices['appConfig'],
+      });
+
+      if (verdict === 'admits') {
+        await expect(admit()).resolves.toMatchObject({ ok: true });
+        return;
+      }
+      await expect(admit()).rejects.toBeInstanceOf(AgentFileSharingError);
+      expect(services.publish).not.toHaveBeenCalled();
+    },
+  );
 });

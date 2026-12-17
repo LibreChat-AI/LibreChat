@@ -231,7 +231,12 @@ export async function setUpRemoteAgentRun(
   const ephemeralSkillsToggle = payload.ephemeralAgent?.skills === true;
   const { accessibleSkillIds, editableSkillIds, skillCreateAllowed } =
     await helpers.loadSkillAccess(
-      { enabled: skillsCapabilityEnabled, userId, role },
+      {
+        enabled: skillsCapabilityEnabled,
+        userId,
+        role,
+        idOnTheSource: services.user?.idOnTheSource,
+      },
       {
         findAccessibleResources: deps.findAccessibleResources,
         withDeploymentSkillIds: deps.withDeploymentSkillIds,

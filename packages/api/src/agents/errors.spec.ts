@@ -16,6 +16,7 @@ import {
   isFatalAgentInitializationError,
   getAgentErrorMetadata,
   AgentNotFoundError,
+  AgentFileSharingError,
   AgentModelPolicyError,
   AGENT_ATTACHMENT_LIMIT_EXCEEDED,
   AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
@@ -193,6 +194,14 @@ describe('LangChain provider error text', () => {
       expect(getAgentErrorMetadata(error, true)).toMatchObject({
         status: 403,
         code: 'model_not_allowed',
+      });
+    });
+    it('tells an API caller why an agent that shares files was refused', () => {
+      const error = new AgentFileSharingError();
+      expect(getUserFacingProviderError(error, true)).toBe(error.message);
+      expect(getAgentErrorMetadata(error, true)).toEqual({
+        status: 400,
+        code: 'file_sharing_unsupported',
       });
     });
     it.each(['model_not_allowed', 'ERR_REMOTE'])(
