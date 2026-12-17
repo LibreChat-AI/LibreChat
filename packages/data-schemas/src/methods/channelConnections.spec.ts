@@ -673,7 +673,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           for (let last = 1, stopped = true; stopped; last++) {
             await prepare();
             const expectedRevision = target === 'occupied' ? await occupy() : undefined;
-            stopped = await stopAfter(last, () =>
+            stopped = await stopAfter(mongoose, last, () =>
               assign('second', { expectedRevision, activate: true }),
             );
             const reached = await followed();
