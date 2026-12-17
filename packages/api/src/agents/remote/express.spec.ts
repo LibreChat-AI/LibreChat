@@ -1,0 +1,278 @@
+import type { RemoteAgentHelpers, RemoteAgentPorts, RemoteAgentWiring } from './express';
+import type { RemoteAgentServices } from './ports';
+import { PreflightError, endMCPLoad, noteMCPLoadFailure } from '~/agents/authority/readiness';
+import { resolveToolRoleGrants } from '~/tools/rolePermissions';
+import { getMCPRequestContext } from '~/mcp/request';
+import { createRemoteAgentPorts } from './express';
+import { getRequestMemories } from '../memory';
+
+type Http = Parameters<RemoteAgentPorts['chat']>[1];
+type Envelope = Parameters<RemoteAgentPorts['chat']>[0];
+
+const payload = { model: 'agent-1', messages: [{ role: 'user' as const, content: 'Hi' }] };
+const principal = { userId: 'user-1' };
+const envelope: Envelope = {
+  version: 1,
+  protocol: 'chat.completions',
+  requestId: 'request-1',
+  receivedAt: 1,
+  principal,
+  payload,
+};
+
+function createHttp(): Http {
+  const response: Record<string, unknown> = {
+    headersSent: false,
+    destroyed: false,
+    writableEnded: false,
+    status: jest.fn(() => response),
+    json: jest.fn(() => {
+      if (response.headersSent) throw new Error('Cannot set headers after they are sent');
+      response.headersSent = true;
+      return response;
+    }),
+    write: jest.fn(() => true),
+    end: jest.fn(),
+    once: jest.fn(),
+    off: jest.fn(),
+    setHeader: jest.fn(),
+    flushHeaders: jest.fn(),
+  };
+  const request = { body: {}, user: { id: 'user-1' }, config: {}, app: { locals: {} } };
+  return { req: request, res: response } as unknown as Http;
+}
+
+/** Notes the request and response each of the app's functions is called with. */
+function createPorts(helpers?: RemoteAgentHelpers) {
+  const seen = new Map<string, { req?: unknown; res?: unknown }>();
+  const positional = new Set(['open', 'getEndpointModels', 'getConfigServers']);
+  const note = (name: string) =>
+    jest.fn((first: { req?: unknown; res?: unknown }) => {
+      seen.set(name, positional.has(name) ? { req: first } : first);
+      return undefined;
+    });
+  const names = [
+    'prepareGrant',
+    'canCreateSkill',
+    'getEndpointModels',
+    'getConfigServers',
+    'loadToolDefinitions',
+    'loadTools',
+    'enrichTools',
+    'provisionFiles',
+    'toolEnd',
+    'streamToolEnd',
+    'summarization',
+  ];
+  const getAgent = jest.fn(async (_filter: { id: string }): Promise<unknown> => null);
+  const getAgentWithVersionCount = jest.fn(
+    async (_filter: { id: string }): Promise<unknown> => null,
+  );
+  const getRoleByName = jest.fn(async () => null);
+  const wiring = {
+    ...Object.fromEntries(names.map((name) => [name, note(name)])),
+    keyRuns: { open: note('open') },
+    balance: { admit: note('admit') },
+    db: {
+      getAgent,
+      getAgentWithVersionCount,
+      getRoleByName,
+      getAgentApiKeyById: jest.fn(async () => null),
+    },
+  } as unknown as RemoteAgentWiring;
+  return {
+    seen,
+    getAgent,
+    getAgentWithVersionCount,
+    getRoleByName,
+    names: [...names, 'open', 'admit'],
+    ports: createRemoteAgentPorts(wiring, helpers),
+  };
+}
+
+/** Parameters are not read here, only the request added to them. */
+const any = {} as never;
+
+const useServices = (services: RemoteAgentServices) => {
+  services.openRecord(any);
+  void services.balance.admit(any);
+  void services.prepareGrant(any);
+  void services.canCreateSkill();
+  void services.getEndpointModels('openAI');
+  void services.getConfigServers();
+  void services.loadToolDefinitions(any);
+  void services.loadTools(any);
+  services.enrichTools(any);
+  services.provisionFiles(any);
+};
+
+describe('createRemoteAgentPorts', () => {
+  it('gives every function of the app the request and response the route received', () => {
+    const { seen, names, ports } = createPorts();
+    const http = createHttp();
+    const chat = ports.chat(envelope, http);
+    const { output } = ports.responses({ ...envelope, protocol: 'responses' } as never, http);
+
+    useServices(chat.services);
+    chat.output.summarization(true);
+    output.toolEnd(any);
+    output.streamToolEnd(any);
+
+    expect([...seen.keys()].sort()).toEqual([...names].sort());
+    for (const { req, res } of seen.values()) {
+      if (req !== undefined) expect(req).toBe(http.req);
+      if (res !== undefined) expect(res).toBe(http.res);
+    }
+    for (const name of ['admit', 'prepareGrant', 'loadToolDefinitions', 'loadTools', 'toolEnd'])
+      expect(seen.get(name)).toEqual({ req: http.req, res: http.res });
+  });
+
+  it('gives the helpers of this package the same request', async () => {
+    const given: unknown[] = [];
+    const note = jest.fn((params: { req?: unknown }) => {
+      given.push(params.req);
+    });
+    const helpers = {
+      isGranted: (req: unknown) => note({ req }),
+      resolveToolRoleGrants: note,
+      discoverRemoteRunAgents: note,
+      buildAgentScopedContext: note,
+      buildInlineMemoryContext: note,
+    } as unknown as RemoteAgentHelpers;
+    const http = createHttp();
+    const { services } = createPorts(helpers).ports.chat(envelope, http);
+
+    services.isGranted();
+    void services.resolveToolRoleGrants();
+    void services.discover(any, any);
+    void services.buildScopedContext(any);
+    void services.buildMemory(any);
+    given.push(services.files(any).req, services.turn);
+    await services.applyContext(async (params) => note(params), any);
+
+    expect(given).toHaveLength(8);
+    for (const req of given) expect(req).toBe(http.req);
+  });
+
+  it('shares role grants and memories with every reader of the request', async () => {
+    const http = createHttp();
+    Object.assign(http.req.user, { role: 'USER' });
+    const { ports, getRoleByName } = createPorts();
+    const { services } = ports.chat(envelope, http);
+    const getFormattedMemories = jest.fn(async () => ({
+      withKeys: 'likes blue',
+      withoutKeys: 'likes blue',
+      totalTokens: 2,
+      memoryTokenMap: {},
+    }));
+
+    const grants = await services.resolveToolRoleGrants();
+    const reads = getRoleByName.mock.calls.length;
+    expect(reads).toBeGreaterThan(0);
+    await expect(resolveToolRoleGrants({ req: http.req, getRoleByName })).resolves.toBe(grants);
+    expect(getRoleByName).toHaveBeenCalledTimes(reads);
+
+    const memory = await services.buildMemory({
+      agent: { id: 'agent-1', memoryToolsRegistered: true },
+      userId: 'user-1',
+      memoryAvailable: true,
+      getFormattedMemories,
+    });
+    expect(memory).toContain('likes blue');
+    await getRequestMemories({ req: http.req, userId: 'user-1', getFormattedMemories });
+    expect(getFormattedMemories).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses a strict run by what the request’s own MCP context recorded', async () => {
+    const http = createHttp();
+    Object.assign(http.req, {
+      config: { endpoints: { agents: { remoteApi: { mcpStrict: true } } } },
+    });
+    const { services } = createPorts().ports.chat(envelope, http);
+    const context = getMCPRequestContext(http.req, undefined, { cleanupOnResponse: false });
+
+    await expect(services.resolveMCPStrict()).resolves.toBe(true);
+    expect(services.checkMCPLoad()).toBeUndefined();
+
+    noteMCPLoadFailure(context, 'warehouse', { reason: 'oauth_required' });
+    endMCPLoad(context, 'agent-1', [{ server: 'warehouse', listed: false }]);
+    expect(() => services.checkMCPLoad()).toThrow(PreflightError);
+  });
+
+  it('lets the request-backed helpers read the validated payload', () => {
+    const http = createHttp();
+    createPorts().ports.chat(envelope, http);
+    expect(http.req.body).toBe(payload);
+  });
+
+  it('tells a conversation that was looked up and not found from one never looked up', () => {
+    const http = createHttp();
+    const { services } = createPorts().ports.chat(envelope, http);
+    expect(services.hasResolvedConversation).toBe(false);
+
+    services.publish({ turnStartedAt: 5 });
+    expect(http.req.turnStartedAt).toBe(5);
+    expect(services.hasResolvedConversation).toBe(false);
+
+    services.publish({ resolvedConversation: undefined });
+    expect(services.resolvedConversation).toBeUndefined();
+    expect(services.hasResolvedConversation).toBe(true);
+
+    const conversation = { conversationId: 'conversation-1' };
+    services.publish({ resolvedConversation: conversation });
+    expect(services.resolvedConversation).toBe(conversation);
+    expect(http.req.resolvedConversation).toBe(conversation);
+  });
+
+  it('offers only lookups that hide a taken-down Marketplace copy', async () => {
+    const { ports, getAgent, getAgentWithVersionCount } = createPorts();
+    const agent = { id: 'agent-1', marketplace: { disabled: false } };
+    const copy = { id: 'agent-1', marketplace: { disabled: true } };
+
+    expect(Object.keys(ports.deps).sort()).toEqual(['getAgent', 'getVersionedAgent']);
+    for (const [lookup, load] of [
+      [getAgent, ports.deps.getAgent],
+      [getAgentWithVersionCount, ports.deps.getVersionedAgent],
+    ] as const) {
+      lookup.mockResolvedValueOnce(agent).mockResolvedValueOnce(copy);
+      await expect(load({ id: 'agent-1' })).resolves.toBe(agent);
+      await expect(load({ id: 'agent-1' })).resolves.toBeNull();
+    }
+  });
+
+  it.each(['chat', 'responses'] as const)(
+    'throws when a %s refusal comes after the answer was sent',
+    (protocol) => {
+      const http = createHttp();
+      const { ports } = createPorts();
+      const { output } =
+        protocol === 'chat'
+          ? ports.chat(envelope, http)
+          : ports.responses({ ...envelope, protocol } as never, http);
+      http.res.status(202).json({ status: 'in_progress' });
+
+      expect(() => output.error(404, 'Agent not found: agent-1')).toThrow('headers');
+    },
+  );
+
+  it('reports a closed connection until the answer has ended', () => {
+    const http = createHttp();
+    const { connection } = createPorts().ports.chat(envelope, http).output;
+    const listener = jest.fn();
+    const stop = connection.onClose(listener);
+    const [event, close] = jest.mocked(http.res.once).mock.calls[0];
+
+    expect(event).toBe('close');
+    close();
+    expect(listener).toHaveBeenCalledTimes(1);
+    Object.assign(http.res, { destroyed: true });
+    expect(connection.isClosed()).toBe(true);
+
+    Object.assign(http.res, { writableEnded: true });
+    close();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(connection.isClosed()).toBe(false);
+    stop();
+    expect(http.res.off).toHaveBeenCalledWith('close', close);
+  });
+});

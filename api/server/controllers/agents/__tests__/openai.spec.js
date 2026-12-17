@@ -185,6 +185,8 @@ jest.mock('~/server/services/ApiKeys/grants', () => ({
 jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 
 jest.mock('@librechat/api', () => ({
+  createRemoteAgentPorts: (wiring) =>
+    jest.requireActual('@librechat/api').createRemoteAgentPorts(wiring, require('@librechat/api')),
   discoverRemoteRunAgents: (params, deps) => {
     const {
       discoverConnectedAgents,
@@ -1327,6 +1329,112 @@ describe('OpenAIChatCompletionController', () => {
       userId: 'user-123',
       agentId: undefined,
     });
+  });
+
+  /** A run keeps its key's record, MCP connections, grants and more per request object. */
+  it.each([false, true])(
+    'gives every helper the request object the route received (stream=%s)',
+    async (stream) => {
+      const api = require('@librechat/api');
+      const modules = {
+        ...api,
+        ...require('~/server/services/ToolService'),
+        ...require('~/server/controllers/agents/callbacks'),
+        ...require('~/server/services/Agents/balance'),
+        prepareGrant: mockPrepareKeyGrant,
+        ...require('~/server/services/MCP'),
+        buildScopedContext: mockBuildAgentScopedContext,
+        buildMemory: mockBuildInlineMemoryContext,
+        isGranted: mockIsGranted,
+      };
+      req.body.stream = stream;
+      api.validateRequest.mockImplementationOnce(
+        jest.requireActual('@librechat/api').validateRequest,
+      );
+      api.initializeAgent.mockImplementationOnce(async (params) => {
+        await params.loadTools({ tools: [], model: 'gpt-4', agentId: 'agent-123' });
+        return {
+          id: 'agent-123',
+          model: 'gpt-4',
+          model_parameters: {},
+          toolRegistry: {},
+          edges: [{ from: 'agent-123', to: 'agent-child' }],
+        };
+      });
+
+      await OpenAIChatCompletionController(req, res);
+
+      const isRequest = (value) =>
+        value != null && typeof value === 'object' && 'config' in value && 'body' in value;
+      const given = new Set();
+      for (const [name, helper] of Object.entries(modules)) {
+        for (const args of helper?.mock?.calls ?? []) {
+          for (const arg of args) {
+            const received = isRequest(arg) ? arg : arg?.req;
+            if (received == null) continue;
+            expect(received).toBe(req);
+            given.add(name);
+          }
+        }
+      }
+      expect([...given]).toEqual(
+        expect.arrayContaining([
+          'admit',
+          'prepareGrant',
+          'isGranted',
+          'loadAgentTools',
+          'buildScopedContext',
+          'discoverConnectedAgents',
+          'resolveConfigServers',
+          'createToolEndCallback',
+        ]),
+      );
+    },
+  );
+
+  it('refuses a run of a disabled marketplace copy', async () => {
+    const api = require('@librechat/api');
+    const copy = { id: 'agent-123', marketplace: { disabled: true } };
+    require('~/models').getAgent.mockResolvedValueOnce(copy);
+
+    await OpenAIChatCompletionController(req, res);
+
+    expect(api.createErrorResponse).toHaveBeenCalledWith(
+      'Agent not found: agent-123',
+      'invalid_request_error',
+      'model_not_found',
+    );
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(api.initializeAgent).not.toHaveBeenCalled();
+    expect(api.createRun).not.toHaveBeenCalled();
+  });
+
+  it('hides a disabled marketplace copy from handoffs and subagents', async () => {
+    const api = require('@librechat/api');
+    const db = require('~/models');
+    const copy = { id: 'agent-child', version: 2, marketplace: { disabled: true } };
+    db.getAgentWithVersionCount.mockResolvedValueOnce(copy);
+    api.initializeAgent.mockResolvedValueOnce({
+      id: 'agent-123',
+      model_parameters: {},
+      toolRegistry: {},
+      edges: [{ from: 'agent-123', to: copy.id }],
+      subagents: { enabled: true, allowSelf: false, agent_ids: [copy.id] },
+    });
+    const discovered = {};
+    api.discoverConnectedAgents.mockImplementationOnce(async (_params, deps) => {
+      db.getAgent.mockResolvedValueOnce(copy);
+      discovered.handoff = await deps.getAgent({ id: copy.id });
+      return { agentConfigs: new Map(), edges: [], userMCPAuthMap: undefined };
+    });
+    api.resolveSubagentGraphs.mockImplementationOnce(async (_params, deps) => {
+      discovered.subagent = await deps.getVersionedAgent({ id: copy.id });
+    });
+    req.config.endpoints.agents.capabilities = ['subagents'];
+
+    await OpenAIChatCompletionController(req, res);
+
+    expect(discovered).toEqual({ handoff: null, subagent: null });
   });
 
   it('hides a disabled marketplace copy from versioned subagent discovery', async () => {
