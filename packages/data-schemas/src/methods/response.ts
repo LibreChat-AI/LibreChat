@@ -952,14 +952,15 @@ export function createResponseStorage(
       const [ownerKey, conversationKey] = responseScopeKeys(owner, source.conversationId);
       const anchors = await createResponseScopeModel(mongoose)
         .find({ _id: { $in: [ownerKey, conversationKey] } })
-        .select('closed expiredAt')
+        .select('closed expiredAt deadline')
         .lean();
       const ownerAnchor = anchors.find((anchor) => anchor._id === ownerKey);
       const conversationAnchor = anchors.find((anchor) => anchor._id === conversationKey);
+      const scopeDeadline =
+        conversationAnchor?.expiredAt ?? (record ? undefined : conversationAnchor?.deadline);
       const expiredAt =
-        conversationAnchor?.expiredAt &&
-        (!source.expiredAt || conversationAnchor.expiredAt < source.expiredAt)
-          ? conversationAnchor.expiredAt
+        scopeDeadline && (!source.expiredAt || scopeDeadline < source.expiredAt)
+          ? scopeDeadline
           : source.expiredAt;
       let retirement: ResponseCleanupIdentity['retirement'];
       if (ownerAnchor?.closed) retirement = 'owner_deleted';
@@ -970,7 +971,7 @@ export function createResponseStorage(
         !record &&
         !ownerAnchor?.closed &&
         !conversationAnchor?.closed &&
-        !(conversationAnchor?.expiredAt && conversationAnchor.expiredAt <= now)
+        !(scopeDeadline && scopeDeadline <= now)
       )
         return null;
       const matchingRetained =

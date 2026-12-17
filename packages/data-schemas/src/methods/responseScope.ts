@@ -65,7 +65,8 @@ export async function discoverResponseOwners(
 /**
  * Raises the scope's revision and, with a deadline, shortens the scope to it. `align` brings the
  * rows in line. It runs before the scope is shortened, so no stop in between leaves a row that
- * outlives its scope and that nothing looks for. A row that is admitted meanwhile raises the
+ * outlives its scope and that nothing looks for. The scope names the deadline before that, so
+ * that the cleanup of a run whose row expires after such a stop still knows the reason. A row that is admitted meanwhile raises the
  * revision and causes another look; one that is admitted later finds the new deadline.
  * Null when no scope matches `open`.
  */
@@ -90,6 +91,7 @@ export async function joinResponseScope(
       if (!current) return null;
       if (!current.expiredAt || current.expiredAt > deadline) {
         guard = { revision: current.revision };
+        await scopes.updateOne(filter, { $min: { deadline } }, { session });
         await align(deadline);
       }
     }

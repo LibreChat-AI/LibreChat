@@ -333,6 +333,32 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       }),
   );
 
+  it.each(['a repeated request', 'the chat'] as const)(
+    'can always clean up a run whose response expired after a stop, when %s shortens it',
+    (who) =>
+      scoped(async () => {
+        const past = new Date(Date.now() - 1000);
+        for (let last = 1, stopped = true; stopped; last++) {
+          await reset();
+          await reserve();
+          const retained = await storage.readCleanupIdentity(owner, 'resp_one');
+          if (!retained) throw new Error('Expected a stored response');
+          stopped = await stopAfter(last, () =>
+            who === 'the chat' ? retain(past) : reserve({ expiredAt: past }),
+          );
+          // What the database does with an expired row on its own.
+          const expired = await responses().deleteMany({ expiredAt: { $lte: new Date() } });
+          const identity = await storage.readCleanupIdentity(owner, 'resp_one', retained);
+          if (expired.deletedCount) {
+            expect(identity).toMatchObject({ retirement: 'expired', expiredAt: past });
+          } else {
+            expect(identity).toMatchObject({ retirement: undefined, expiredAt: undefined });
+            expect((await storage.read(owner, 'resp_one'))?.responseId).toBe('resp_one');
+          }
+        }
+      }),
+  );
+
   it('shortens every response when another one is admitted meanwhile and the server stops', () =>
     scoped(async () => {
       const early = new Date(Date.now() + DAY);
