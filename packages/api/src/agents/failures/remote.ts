@@ -19,6 +19,7 @@ import { getSafeErrorMetadata, getSafeErrorText } from '~/utils/errors';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { PreflightError } from '../authority/readiness';
 import { isOutputTruncationError } from '../truncation';
+import { getHostErrorMessage } from './host';
 
 const RATE_LIMITED_MESSAGE = 'The model provider is limiting requests. Try again later.';
 const STEP_LIMIT_MESSAGE = 'The agent reached its step limit before it finished.';
@@ -206,6 +207,9 @@ export function createRemoteRunFailure({
       if (isOutputTruncationError(error) || isOutputTruncationError(upstream)) {
         return TOOL_CALL_TRUNCATED_MESSAGE;
       }
+      /** A file's name or the like can stand in the host's text, which a content policy withholds. */
+      const host = upstream || protectionEnabled ? undefined : getHostErrorMessage(error);
+      if (host != null) return host;
       const message = upstream && getModelMessage(upstream, agents);
       return `${message || `${GENERIC_PROVIDER_ERROR}.`} (Response id: ${responseId})`;
     },

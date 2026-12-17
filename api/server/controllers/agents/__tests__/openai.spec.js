@@ -869,7 +869,7 @@ describe('OpenAIChatCompletionController', () => {
     await OpenAIChatCompletionController(req, res);
 
     expect(api.createErrorResponse).toHaveBeenCalledWith(
-      'An error occurred while processing the request',
+      'An error occurred while processing the request. (Response id: chatcmpl-mock-nanoid-123)',
       'invalid_request_error',
       null,
     );
@@ -2194,7 +2194,7 @@ describe('OpenAIChatCompletionController', () => {
       ]);
       expect(JSON.stringify(errorLog)).not.toContain(rawValue);
       expect(api.createErrorResponse).toHaveBeenCalledWith(
-        'An error occurred while processing the request',
+        'An error occurred while processing the request. (Response id: chatcmpl-mock-nanoid-123)',
         'server_error',
         null,
       );
@@ -2243,7 +2243,7 @@ describe('OpenAIChatCompletionController', () => {
       );
     });
 
-    it('preserves the legacy provider error when protection is inactive', async () => {
+    it('keeps the text of our own failure out of the JSON answer when protection is inactive', async () => {
       const api = require('@librechat/api');
       const rawValue = 'LEGACY-OPENAI-PROVIDER-ERROR';
       mockProcessStream.mockRejectedValueOnce(
@@ -2253,7 +2253,7 @@ describe('OpenAIChatCompletionController', () => {
       await OpenAIChatCompletionController(req, res);
 
       expect(api.createErrorResponse).toHaveBeenCalledWith(
-        rawValue,
+        'An error occurred while processing the request. (Response id: chatcmpl-mock-nanoid-123)',
         'server_error',
         'ERR_LEGACY_REMOTE',
       );
@@ -2262,16 +2262,23 @@ describe('OpenAIChatCompletionController', () => {
     it.each([
       ['a management-only prompt', { prompts: { pii: {} } }],
       ['an inert message', { messages: { pii: { starterPatterns: [] } } }],
-    ])('preserves the legacy provider error for %s policy', async (_policy, filters) => {
-      const api = require('@librechat/api');
-      const rawValue = 'LEGACY-OPENAI-CONFIGURED-PROVIDER-ERROR';
-      req.config.filters = filters;
-      mockProcessStream.mockRejectedValueOnce(new Error(rawValue));
+    ])(
+      'keeps the text of our own failure out of the JSON answer for %s policy',
+      async (_policy, filters) => {
+        const api = require('@librechat/api');
+        const rawValue = 'LEGACY-OPENAI-CONFIGURED-PROVIDER-ERROR';
+        req.config.filters = filters;
+        mockProcessStream.mockRejectedValueOnce(new Error(rawValue));
 
-      await OpenAIChatCompletionController(req, res);
+        await OpenAIChatCompletionController(req, res);
 
-      expect(api.createErrorResponse).toHaveBeenCalledWith(rawValue, 'server_error', null);
-    });
+        expect(api.createErrorResponse).toHaveBeenCalledWith(
+          'An error occurred while processing the request. (Response id: chatcmpl-mock-nanoid-123)',
+          'server_error',
+          null,
+        );
+      },
+    );
 
     it('keeps the text of our own failure out of the stream and puts it in the log', async () => {
       const api = require('@librechat/api');

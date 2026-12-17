@@ -27,7 +27,6 @@ import type { MCPStrictDeps } from './mcp';
 import { createResponseExecutionRuntime, retireWorkerResponse } from '../responses/runtime';
 import { createChatCompletionOutput, handleChatStorageError } from '../openai/output';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
-import { getUserFacingProviderError, getAgentErrorMetadata } from '../errors';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
@@ -47,6 +46,7 @@ import { discoverRemoteRunAgents } from './discovery';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
 import { buildInlineMemoryContext } from '../memory';
 import { isGranted } from '../authority/execution';
+import { getAgentErrorMetadata } from '../errors';
 import { hasEntityEmbeddings } from '~/files/rag';
 import { writeDone } from '../responses/handlers';
 import { setupStreamingResponse } from '../sse';
@@ -268,7 +268,7 @@ function bindChatOutput(
       .status(status)
       .json(withRefusedMCP(helpers.createErrorResponse(message, type, code ?? null), cause));
   };
-  const providerError = (failure: unknown, streamMessage: string): void => {
+  const providerError = (failure: unknown, message: string): void => {
     const { filters, messageFilter } = req.config ?? {};
     const protectionEnabled =
       hasModelBoundContentProtection(filters) || hasActivePiiPatterns(messageFilter?.pii);
@@ -276,7 +276,7 @@ function bindChatOutput(
      *  OpenAI's clients raise as an error of the request. */
     const answer: RemoteChatOutput['error'] = (status, message, type, code, cause) => {
       if (!res.headersSent) return error(status, message, type, code, cause);
-      const body = helpers.createErrorResponse(streamMessage, type, getSafeErrorCode(code) ?? null);
+      const body = helpers.createErrorResponse(message, type, code ?? null);
       helpers.writeSSE(res, JSON.stringify(withRefusedMCP(body, cause)));
       helpers.writeSSE(res, '[DONE]');
       res.end();
@@ -289,8 +289,7 @@ function bindChatOutput(
     const status = metadata?.status ?? 500;
     const type =
       metadata?.type ?? (status >= 400 && status < 500 ? 'invalid_request_error' : 'server_error');
-    const message = getUserFacingProviderError(failure, protectionEnabled);
-    answer(status, message, type, metadata?.code, failure);
+    answer(status, message, type, getSafeErrorCode(metadata?.code), failure);
   };
   return {
     writer: res,
@@ -334,11 +333,10 @@ function bindResponsesOutput(
     writer: res,
     beginStream: () => helpers.setupStreamingResponse(res),
     error,
-    executionError: (failure) => {
+    executionError: (failure, message) => {
       const { filters, messageFilter } = req.config ?? {};
       const protectionEnabled =
         hasModelBoundContentProtection(filters) || hasActivePiiPatterns(messageFilter?.pii);
-      const message = getUserFacingProviderError(failure, protectionEnabled);
       if (res.headersSent) {
         helpers.writeDone(res);
         res.end();
@@ -353,8 +351,9 @@ function bindResponsesOutput(
       const type =
         metadata?.type ?? (status >= 400 && status < 500 ? 'invalid_request' : 'server_error');
       // A run refused for an MCP server it needs names each server's state beside the error.
-      if (metadata?.code === undefined) error(status, message, type);
-      else error(status, message, type, metadata.code, failure);
+      const code = getSafeErrorCode(metadata?.code);
+      if (code === undefined) error(status, message, type);
+      else error(status, message, type, code, failure);
     },
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
     streamToolEnd: (options) => wiring.streamToolEnd({ ...options, req, res }),

@@ -313,13 +313,16 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
 type ResponseTransport = ResponseStageInput['transport'];
 
 export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig['res']> {
-  /** Answers a run that failed, inside its stream once that is open. */
-  executionError(error: unknown): void;
+  /** Answers a run that failed with `message`. Once its stream is open, it only ends that. */
+  executionError(error: unknown, message: string): void;
   /** Ends what a background worker was to finish, when its run is refused before it starts. */
   retire(): Promise<void>;
   /** Also answers a background worker, before its run starts. */
   createRuntime(
-    options: Pick<Parameters<typeof createResponseExecutionRuntime>[2], 'generateResponseId'>,
+    options: Pick<
+      Parameters<typeof createResponseExecutionRuntime>[2],
+      'generateResponseId' | 'describeFailure'
+    >,
   ): ResponseExecutionRuntime;
   /** The tool end callback of a stream, which reports attachments as events of this protocol. */
   streamToolEnd(

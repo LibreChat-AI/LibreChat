@@ -4,7 +4,7 @@
       "body": {
         "error": {
           "code": "golden_refused",
-          "message": "400 The provider said no",
+          "message": "400 The provider said no (Response id: <completion:1>)",
           "param": null,
           "type": "invalid_request_error"
         }
@@ -25,7 +25,7 @@
           }
         ],
         "created": "<time>",
-        "id": "<completion:1>",
+        "id": "<completion:2>",
         "model": "<agent main>",
         "object": "chat.completion",
         "usage": {
@@ -92,7 +92,7 @@
         "keyId": "<object:1>",
         "outputTokens": 0,
         "reason": "golden_refused",
-        "runId": "<completion:2>",
+        "runId": "<completion:1>",
         "startedAt": "<time>",
         "state": "failed",
         "user": "<user>"
@@ -106,7 +106,7 @@
         "inputTokens": 1101,
         "keyId": "<object:1>",
         "outputTokens": 101,
-        "runId": "<completion:1>",
+        "runId": "<completion:2>",
         "startedAt": "<time>",
         "state": "succeeded",
         "user": "<user>"
@@ -119,7 +119,7 @@
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
-        "messageId": "<completion:1>",
+        "messageId": "<completion:2>",
         "model": "golden-main",
         "rate": 6,
         "rawAmount": -101,
@@ -133,7 +133,7 @@
         "conversationId": "<id:1>",
         "createdAt": "<time>",
         "keyId": "<object:1>",
-        "messageId": "<completion:1>",
+        "messageId": "<completion:2>",
         "model": "golden-main",
         "rate": 6,
         "rawAmount": -1101,

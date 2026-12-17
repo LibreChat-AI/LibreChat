@@ -4,7 +4,7 @@
       "body": {
         "error": {
           "code": null,
-          "message": "terminated",
+          "message": "The model provider closed the connection before the response finished. Try again. (Response id: <completion:1>)",
           "param": null,
           "type": "server_error"
         }

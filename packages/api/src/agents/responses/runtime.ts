@@ -34,9 +34,9 @@ import {
   resolveCheckpointerConfig,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
-import { AgentFileSharingError, AgentRunBalanceError, MCP_NOT_READY_MESSAGE } from '../errors';
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
 import { combineResponseSegments, seedResponseAggregator } from './segments';
+import { AgentFileSharingError, AgentRunBalanceError } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
 import { PreflightError, refusedMCP } from '../authority/readiness';
@@ -161,23 +161,18 @@ export interface ResponseExecutionRuntime {
 }
 
 /** The error a failed background response reports; a refusal for balance keeps its OpenAI code. */
-function backgroundFailure(error: unknown): ResponseError {
-  if (error instanceof AgentRunBalanceError)
-    return { type: error.type, code: error.code, message: error.message };
+function backgroundFailure(error: unknown, message: string): ResponseError {
+  if (error instanceof AgentRunBalanceError) return { type: error.type, code: error.code, message };
   if (error instanceof AgentFileSharingError)
-    return { type: 'invalid_request', code: error.code, message: error.message };
+    return { type: 'invalid_request', code: error.code, message };
   // A strict run refused because an MCP server it needs did not load, as a foreground one is.
   if (error instanceof PreflightError)
     return {
       type: error.status === 503 ? 'server_error' : 'invalid_request',
       code: error.code,
-      message: MCP_NOT_READY_MESSAGE,
+      message,
     };
-  return {
-    type: 'server_error',
-    code: 'execution_failed',
-    message: 'The Agent could not complete this request.',
-  };
+  return { type: 'server_error', code: 'execution_failed', message };
 }
 
 /** Ends the stored response of a worker request refused before its run was enrolled. Nothing else
@@ -205,6 +200,8 @@ export function createResponseExecutionRuntime(
   res: HttpResponse,
   continuation: Parameters<typeof resolveResponseContinuation>[2] & {
     generateResponseId?: () => string;
+    /** What a background response's owner is told about a run that failed. */
+    describeFailure: (error: unknown) => string;
     jobs?: Pick<
       GenerationJobManagerClass,
       'getJob' | 'abortJob' | 'finishProviderTerminalPersistence'
@@ -463,7 +460,7 @@ export function createResponseExecutionRuntime(
             status: cancelled ? 'cancelled' : 'failed',
             completed_at: Math.floor(Date.now() / 1000),
             required_action: undefined,
-            error: cancelled ? null : backgroundFailure(error),
+            error: cancelled ? null : backgroundFailure(error, continuation.describeFailure(error)),
             ...(!cancelled && { mcp: refusedMCP(error) }),
           };
           let final = result;
