@@ -20,6 +20,7 @@ export interface DonutProps {
   /** Names the chart for assistive technology. */
   label: string;
   percent: (share: number) => string;
+  striped?: boolean;
   className?: string;
 }
 
@@ -39,8 +40,10 @@ export const Donut: React.FC<DonutProps> = ({
   totalLabel,
   label,
   percent,
+  striped,
   className,
 }) => {
+  const patternId = React.useId();
   const [hovered, setActive] = React.useState<string | null>(null);
   /** Held to the slices there are now, so one that leaves the data never dims all the rest. */
   const active = slices.some((item) => item.id === hovered) ? hovered : null;
@@ -60,25 +63,67 @@ export const Donut: React.FC<DonutProps> = ({
             strokeWidth="10"
           />
           {sum > 0 &&
-            slices.map((item) => {
+            slices.map((item, index) => {
               const length = (item.value / sum) * circumference;
               const dash = Math.max(0, length - (slices.length > 1 ? gap : 0));
+              const id = `${patternId}-${index}`;
+              const stroke =
+                item.slot > 0 ? seriesStroke[slot(item.slot - 1)] : 'stroke-border-heavy';
+              const arc = {
+                cx: 50,
+                cy: 50,
+                fill: 'none',
+                // Normalize both radii to the same dash lengths and offsets.
+                pathLength: circumference,
+                strokeDasharray: `${dash} ${circumference - dash}`,
+                strokeDashoffset: -offset,
+              };
               const element = (
-                <circle
+                <g
                   key={item.id}
-                  cx="50"
-                  cy="50"
-                  r={radius}
-                  fill="none"
-                  strokeWidth={active === item.id ? 12 : 10}
-                  strokeDasharray={`${dash} ${circumference - dash}`}
-                  strokeDashoffset={-offset}
                   className={cn(
-                    'transition-[opacity,stroke-width] duration-150 motion-reduce:transition-none',
-                    item.slot > 0 ? seriesStroke[slot(item.slot - 1)] : 'stroke-border-heavy',
+                    'transition-opacity duration-150 motion-reduce:transition-none',
                     active != null && active !== item.id && 'opacity-30',
                   )}
-                />
+                >
+                  {striped && (
+                    <defs>
+                      <pattern
+                        id={id}
+                        patternUnits="userSpaceOnUse"
+                        width="2.5"
+                        height="2.5"
+                        patternTransform="rotate(-45)"
+                      >
+                        <path
+                          d="M0 1.25H2.5"
+                          className={stroke}
+                          strokeWidth="2.5"
+                          strokeOpacity="0.11"
+                        />
+                        <path
+                          d="M0 1.25H2.5"
+                          className={stroke}
+                          strokeWidth="0.625"
+                          strokeOpacity="0.39"
+                        />
+                      </pattern>
+                    </defs>
+                  )}
+                  <circle
+                    {...arc}
+                    r={radius}
+                    strokeWidth={active === item.id ? 12 : 10}
+                    stroke={striped ? `url(#${id})` : undefined}
+                    className={cn(
+                      'transition-[stroke-width] duration-150 motion-reduce:transition-none',
+                      !striped && stroke,
+                    )}
+                  />
+                  {striped && dash > 0 && (
+                    <circle {...arc} r={radius + 4.375} className={stroke} strokeWidth="1.25" />
+                  )}
+                </g>
               );
               offset += length;
               return element;

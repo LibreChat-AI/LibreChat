@@ -34,10 +34,7 @@ export default function Rhythm({
   const empty = data.heatmap.every((row) => row.every((value) => value === 0));
 
   return (
-    <Card
-      title={localize('com_insights_rhythm')}
-      description={localize('com_insights_rhythm_definition')}
-    >
+    <Card title={localize('com_insights_rhythm')}>
       {empty ? (
         <Quiet>{localize('com_insights_empty_period')}</Quiet>
       ) : (
