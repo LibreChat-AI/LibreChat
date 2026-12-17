@@ -68,8 +68,8 @@ function Changes({ skillId, id, current }: { skillId: string; id: string; curren
   );
 }
 
-/** One recorded edit: when it happened and who made it, with its changes under it. Restore and
- *  Delete show on hover and on focus. The newest edit, while it is the one that produced the skill
+/** One recorded edit: when it happened and who made it, with its changes under it. Actions
+ *  follow the expanded diff. The newest edit, while it is the one that produced the skill
  *  as it stands, shows Undo in place of Restore. */
 export default function Revision({
   skillId,
@@ -99,7 +99,7 @@ export default function Revision({
   return (
     <Collapsible asChild open={open} onOpenChange={setOpen}>
       <li className="rounded-theme-surface overflow-hidden">
-        <div className="group flex items-center gap-2 py-2 pe-2">
+        <div className="flex items-center gap-2 py-2 pe-2">
           <CollapsibleTrigger asChild>
             <Button type="button" variant="row-content" className="min-w-0 flex-1">
               <span className="bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-sm">
@@ -121,78 +121,58 @@ export default function Revision({
               />
             </Button>
           </CollapsibleTrigger>
-          <div className="flex shrink-0 items-center gap-1">
-            {undoable ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="compact"
-                aria-label={localize('com_ui_skill_revision_undo')}
-                disabled={busy}
-                onClick={() => onRestore(revision, true)}
-              >
-                {localize('com_ui_undo')}
-              </Button>
-            ) : (
-              <TooltipAnchor
-                description={localize('com_ui_skill_revision_restore')}
-                side="top"
-                render={
-                  <Button
-                    type="button"
-                    variant="row-action-reveal"
-                    size="icon-xs"
-                    aria-label={localize('com_ui_skill_revision_restore_label', { 0: when })}
-                    disabled={busy}
-                    onClick={() => onRestore(revision, false)}
-                  >
-                    <RotateCcw className="size-3.5" aria-hidden="true" />
-                  </Button>
-                }
-              />
-            )}
-            {revision.conversationId != null && (
-              <TooltipAnchor
-                description={localize('com_ui_skill_revision_conversation')}
-                side="top"
-                render={
-                  <Button asChild variant="row-action" size="icon-xs">
-                    <Link
-                      to={`/c/${encodeURIComponent(revision.conversationId)}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-text-primary"
-                      aria-label={localize('com_ui_skill_revision_conversation_label', {
-                        0: when,
-                      })}
-                    >
-                      <MessageSquare className="size-3.5" aria-hidden="true" />
-                    </Link>
-                  </Button>
-                }
-              />
-            )}
+          {revision.conversationId != null && (
             <TooltipAnchor
-              description={localize('com_ui_delete')}
+              description={localize('com_ui_skill_revision_conversation')}
               side="top"
               render={
-                <Button
-                  type="button"
-                  variant="row-action-reveal"
-                  size="icon-xs"
-                  aria-label={localize('com_ui_skill_revision_delete_label', { 0: when })}
-                  disabled={busy}
-                  onClick={(event) => onDelete(revision, event.currentTarget)}
-                >
-                  <Trash2 className="text-text-destructive size-3.5" aria-hidden="true" />
+                <Button asChild variant="row-action" size="icon-xs">
+                  <Link
+                    to={`/c/${encodeURIComponent(revision.conversationId)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-text-primary"
+                    aria-label={localize('com_ui_skill_revision_conversation_label', {
+                      0: when,
+                    })}
+                  >
+                    <MessageSquare className="size-3.5" aria-hidden="true" />
+                  </Link>
                 </Button>
               }
             />
-          </div>
+          )}
         </div>
         <CollapsibleContent motion="height">
-          <div className="pb-1">
+          <div className="flex flex-col">
             <Changes skillId={skillId} id={revision._id} current={current} />
+            <div className="flex items-center justify-end gap-1.5 p-3">
+              <Button
+                type="button"
+                variant="outline-toggle"
+                size="compact"
+                aria-label={localize('com_ui_skill_revision_delete_label', { 0: when })}
+                disabled={busy}
+                onClick={(event) => onDelete(revision, event.currentTarget)}
+              >
+                <Trash2 className="text-text-destructive size-3.5" aria-hidden="true" />
+                <span className="text-text-destructive">{localize('com_ui_delete')}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="outline-toggle"
+                size="compact"
+                aria-label={
+                  undoable
+                    ? localize('com_ui_skill_revision_undo')
+                    : localize('com_ui_skill_revision_restore_label', { 0: when })
+                }
+                disabled={busy}
+                onClick={() => onRestore(revision, undoable)}
+              >
+                {localize(undoable ? 'com_ui_undo' : 'com_ui_agent_version_restore')}
+              </Button>
+            </div>
           </div>
         </CollapsibleContent>
       </li>
