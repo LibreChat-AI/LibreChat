@@ -5,7 +5,7 @@ import type { ScheduleMCPCompletionLookup } from './continuation';
 import type { RunGrantOfferDeps } from '~/agents/authority/offer';
 import type { ScheduleInput, ScheduleHost } from './subject';
 import {
-  restoreSkippedMCPServers,
+  toWithout,
   readSkippedMCPServers,
   isScheduleFireRequest,
   readScheduleFireContext,
@@ -134,7 +134,7 @@ export function createScheduleMCPRuntimeHost(
           typeof conversationId === 'string' && conversationId !== ''
             ? await deps.methods.getScheduleConversationOrigin(identity, conversationId)
             : null;
-        if (origin) restoreSkippedMCPServers(req, origin.mcp);
+        const without = origin ? toWithout(origin.mcp) : undefined;
         // Resolved afresh: the turn runs under the grant the schedule holds now, if any, and
         // not at all where the schedule can no longer be put over it. A resumed turn carries
         // the approvals its owner gave while it was paused.
@@ -143,6 +143,7 @@ export function createScheduleMCPRuntimeHost(
           context,
           stage: completion !== undefined ? 'resume' : 'invoke',
           require: 'run',
+          ...(without && { without }),
           options: {
             completion: true,
             scheduleWorkspace: { revision: origin?.revision, useDefaults: false },
@@ -206,11 +207,10 @@ export function createScheduleMCPRuntimeHost(
     },
     /**
      * A fresh occurrence carries what it goes without on its trigger. A request that is not
-     * the occurrence's own reads it back and puts it on the request, where the trigger would
-     * have: a resumed run from the occurrence's run row, and a completion turn from the run
-     * row of the occurrence that started its conversation, so neither stops to ask for a
-     * sign-in nobody is there to give. The conversation is the signed host's, or the saved
-     * job's when the turn is resumed.
+     * the occurrence's own reads it back: a resumed run here, from the occurrence's run row,
+     * and a completion turn in `resolve`, from the run row of the occurrence that started its
+     * conversation, so neither stops to ask for a sign-in nobody is there to give. The
+     * conversation is the signed host's, or the saved job's when the turn is resumed.
      */
     async restore({ req, executionContext, restoredJob }, found) {
       if (
@@ -218,8 +218,7 @@ export function createScheduleMCPRuntimeHost(
         getScheduleSource(executionContext)?.resumed === true &&
         restoredJob?.scheduledFor != null
       )
-        restoreSkippedMCPServers(
-          req,
+        return toWithout(
           await deps.methods.getScheduleRunMCP(found.identity.scheduleId, restoredJob.scheduledFor),
         );
       return readSkippedMCPServers(req);

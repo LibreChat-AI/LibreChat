@@ -51,6 +51,7 @@ import { createAgentRunEnvelope } from '../envelope';
 import { selfOriginFromAddress } from '~/app/origin';
 import { buildPendingAction } from '../hitl/policy';
 import { createAgentRunBalance } from '../balance';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { executeAgentRun } from '../remote/host';
 import { createRunSlots } from '../limits/slots';
 import { GenerationJobManager } from '~/stream';
@@ -306,7 +307,7 @@ async function fixture(
     Object.assign(req, {
       user: browserUser,
       config,
-      _isAgentTrigger: browserMode === 'trigger',
+      ...asTurn({ triggered: browserMode === 'trigger' }),
       apiKeyId: browserMode === 'key' ? 'execution-key' : undefined,
     });
     next();

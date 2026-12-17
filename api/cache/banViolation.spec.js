@@ -6,6 +6,7 @@ const { deleteAllUserSessions } = require('~/models');
 const getLogStores = require('./getLogStores');
 const banViolation = require('./banViolation');
 const checkBan = require('~/server/middleware/checkBan');
+const { setTurn } = require('../test/helpers/turn');
 
 // Mock deleteAllUserSessions since we're testing ban logic, not session deletion
 jest.mock('~/models', () => ({
@@ -92,7 +93,7 @@ describe('banViolation', () => {
       const banLogs = getLogStores(ViolationTypes.BAN);
       await banLogs.delete(ip);
       req.ip = ip;
-      req._isAgentTrigger = true;
+      setTurn(req, { triggered: true });
       errorMessage.violation_count = 20;
 
       await banViolation(req, res, errorMessage);

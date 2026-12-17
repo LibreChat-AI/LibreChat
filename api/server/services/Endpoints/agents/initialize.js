@@ -83,6 +83,7 @@ const {
   checkMCPLoad,
   readEventBinding,
   readChatTurnState,
+  updateChatTurnState,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -767,7 +768,7 @@ const initializeClientWithProvider = async ({
     });
   req.resolvedConversation = admittedConversation;
   /** Trusted, normalized pair used by every persistence path, including init failures. */
-  req._codeEnvironmentDecision = codeEnvironmentDecision;
+  updateChatTurnState(req, { codeEnvironment: codeEnvironmentDecision });
   runtimeRequestBody = {
     ...runtimeRequestBody,
     codeEnvironmentMode: codeEnvironmentDecision.mode,

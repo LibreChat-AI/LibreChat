@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { createModels } = require('@librechat/data-schemas');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { ErrorTypes, ViolationTypes } = require('librechat-data-provider');
+const { asTurn } = require('../../test/helpers/turn');
 
 /** Violation logs are file-backed in production; keep the real namespaced Keyv, swap only the store. */
 jest.mock('~/cache/getLogStores', () => {
@@ -83,7 +84,7 @@ describe('checkBan with namespaced Keyv stores and ObjectId user ids', () => {
       ip: '::1',
       user: { id: userId.toString() },
       headers: {},
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
     };
     const errorMessage = { type: ViolationTypes.CONCURRENT };
 

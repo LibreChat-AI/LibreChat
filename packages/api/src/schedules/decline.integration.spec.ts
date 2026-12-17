@@ -38,6 +38,7 @@ import { buildPendingAction } from '~/agents/hitl/policy';
 import { createFixedPauseReferences } from './reference';
 import { createFixedDispatchJob } from './dispatch';
 import { createSchedulesService } from './service';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const db = new mongoose.Mongoose();
 let mongo: MongoMemoryServer;
@@ -101,7 +102,7 @@ async function fixture(owner: ReturnType<typeof context>, slot: number) {
   const admit = async () => {
     const occurrence = await admitFixedOccurrence(
       {
-        _isAgentTrigger: true,
+        ...asTurn({ triggered: true }),
         body: {
           agentTrigger: {
             version: 1,

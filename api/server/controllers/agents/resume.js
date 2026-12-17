@@ -83,6 +83,7 @@ const {
   resumedTerminalFailure,
   readEventBinding,
   readChatTurnState,
+  updateChatTurnState,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const { decryptMetadata } = require('~/server/services/ActionService');
@@ -1342,7 +1343,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   };
   try {
     if (eventBinding?.parentConversationId != null) {
-      req._agentEventTaskId = job.metadata.idempotencyClientRequestId;
+      updateChatTurnState(req, { task: job.metadata.idempotencyClientRequestId });
       try {
         releaseEventChildLease = await acquireEventChildGenerationLease({
           userId,
@@ -1845,7 +1846,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       // connection store; approved MCP / OAuth-overlay tools would then run without their
       // request-scoped connections. Pre-seeding with a null `res` + `cleanupOnResponse:false`
       // mirrors the normal stream path (request.js); torn down in the `finally` below.
-      req._resumableStreamId = streamId;
+      updateChatTurnState(req, { streamId });
       getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
 
       sendGenerationJson(res, 200, schedule.acknowledgement, generationProtocolVersion);

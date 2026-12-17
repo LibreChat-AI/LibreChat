@@ -11,6 +11,8 @@ const {
   ErrorTypes,
 } = require('librechat-data-provider');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const { readChatTurnState } = require('@librechat/api');
+const { asTurn, setTurn } = require('../../../../test/helpers/turn');
 
 const mockInitializeAgent = jest.fn();
 const mockValidateAgentModel = jest.fn();
@@ -163,7 +165,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     body: { conversationId: 'conv_1', files: [] },
     resolvedConversation: null,
     config: { endpoints: {} },
-    _resumableStreamId: null,
+    ...asTurn({ streamId: null }),
   });
 
   const makeEndpointOption = () => ({
@@ -236,7 +238,7 @@ describe('initializeClient — processAgent ACL gate', () => {
       endpointOption: makeEndpointOption(),
     });
 
-    expect(req._codeEnvironmentDecision).toStrictEqual({
+    expect(readChatTurnState(req).codeEnvironment).toStrictEqual({
       mode,
       ...(codeWorkspaces && { codeWorkspaces }),
     });
@@ -248,8 +250,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     const resolveUpstreamTokenProvider = jest.fn().mockResolvedValue(upstreamTokenProvider);
     const hostInitializeClient = createInitializeClient({ resolveUpstreamTokenProvider });
     const req = makeReq();
-    req._isScheduledFire = true;
-    req._isAgentTrigger = !restored;
+    setTurn(req, { scheduled: true, triggered: !restored });
     req.body.agent_id = PRIMARY_ID;
     req.body.agentTrigger = {
       version: 1,
@@ -323,9 +324,7 @@ describe('initializeClient — processAgent ACL gate', () => {
       const bind = jest.fn((identity) => ({ identity, resolve, reject: jest.fn() }));
       const host = createInitializeClient({ scheduledBearerHost: { bind } });
       const req = makeReq();
-      req._resumableStreamId = 'notification-owner';
-      req._isScheduledFire = true;
-      req._isAgentTrigger = !restored;
+      setTurn(req, { streamId: 'notification-owner', scheduled: true, triggered: !restored });
       req.body.agent_id = PRIMARY_ID;
       req.body.agentTrigger = {
         version: 1,
@@ -387,7 +386,7 @@ describe('initializeClient — processAgent ACL gate', () => {
         },
       });
       req.body.agent_id = 'forged';
-      req._resumableStreamId = 'forged-stream';
+      setTurn(req, { streamId: 'forged-stream' });
       const failure = new ScheduledMCPBearerError('consent_revoked', 'Files');
       await headers.recordFailure(failure);
       expect(receipts).toHaveBeenCalledWith({
@@ -422,8 +421,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     const store = new InMemoryJobStore();
     GenerationJobManager.getJobStore.mockReturnValue(store);
     const req = makeReq();
-    req._isAgentTrigger = true;
-    req._resumableStreamId = 'completion-lineage';
+    setTurn(req, { triggered: true, streamId: 'completion-lineage' });
     req.body.conversationId = 'completion-lineage';
     req.body.agentCompletion = {
       version: 1,
@@ -461,7 +459,11 @@ describe('initializeClient — processAgent ACL gate', () => {
       scheduledFor: new Date(),
       status: 'started',
     });
-    const job = await store.createJob(req._resumableStreamId, req.user.id, req.body.conversationId);
+    const job = await store.createJob(
+      readChatTurnState(req).streamId,
+      req.user.id,
+      req.body.conversationId,
+    );
     try {
       mockInitializeAgent.mockImplementationOnce(async () => {
         expect((await store.getJob(job.streamId)).scheduleMCPCompletion).toEqual(identity);
@@ -483,7 +485,7 @@ describe('initializeClient — processAgent ACL gate', () => {
       mockInitializeAgent.mockClear();
       await expect(
         initializeClient({
-          req: { ...req, _isAgentTrigger: false },
+          req: { ...req, ...asTurn({ triggered: false }, req) },
           res: {},
           endpointOption: makeEndpointOption(),
           signal: new AbortController().signal,
@@ -499,7 +501,7 @@ describe('initializeClient — processAgent ACL gate', () => {
 
   it('hands the approved tool calls of a resumed request to scheduled preparation', async () => {
     const req = makeReq();
-    req._isScheduledFire = true;
+    setTurn(req, { scheduled: true });
     const host = require('~/server/services/Schedules/consent');
     const prepare = jest.spyOn(host, 'resolve').mockResolvedValue(undefined);
     mockInitializeAgent.mockImplementationOnce(async () => makePrimaryConfig([]));
@@ -519,7 +521,7 @@ describe('initializeClient — processAgent ACL gate', () => {
 
   it('preserves the owning cancellation before scheduled preparation begins', async () => {
     const req = makeReq();
-    req._isScheduledFire = true;
+    setTurn(req, { scheduled: true });
     const controller = new AbortController();
     const stop = new Error('Owner stopped');
     controller.abort(stop);
@@ -564,7 +566,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     const keyEvent = async (mcpStrict) => {
       const key = await db.createAgentApiKey({ userId: testUser._id, name: 'events', mcpStrict });
       const req = makeReq();
-      req._isAgentTrigger = true;
+      setTurn(req, { triggered: true });
       req.body.agent_id = PRIMARY_ID;
       req.body.clientRequestId = 'trigger_abc';
       req.body.agentTrigger = {
@@ -749,7 +751,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     } = require('~/server/controllers/agents/callbacks');
     mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
     const req = makeReq();
-    req._resumableStreamId = 'conv_1';
+    setTurn(req, { streamId: 'conv_1' });
 
     await initializeClient({
       req,
@@ -804,11 +806,12 @@ describe('initializeClient — processAgent ACL gate', () => {
       .mockResolvedValueOnce(undefined);
     mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
     const req = makeReq();
-    req._resumableStreamId = 'child-conversation';
+    setTurn(req, { streamId: 'child-conversation' });
     req.body.conversationId = 'child-conversation';
-    req._agentEventTaskId = 'event-task';
-    req._agentEventBindingParentConversationId = 'parent-conversation';
-    req._agentEventBindingParentAgentId = 'parent-agent';
+    setTurn(req, {
+      task: 'event-task',
+      eventBinding: { parentConversationId: 'parent-conversation', parentAgentId: 'parent-agent' },
+    });
 
     await initializeClient({
       req,
@@ -1649,7 +1652,7 @@ describe('initializeClient — subagent loading', () => {
         },
       },
     },
-    _resumableStreamId: null,
+    ...asTurn({ streamId: null }),
   });
 
   const makeEndpointOption = () => ({
@@ -1762,7 +1765,7 @@ describe('initializeClient — subagent loading', () => {
     };
     const executionContext = createTriggerExecutionContext({
       user: { id: testUser._id.toString() },
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: PRIMARY_ID,
         clientRequestId: 'trigger_abc',
@@ -2012,7 +2015,7 @@ describe('initializeClient — subagent loading', () => {
       await grantView(subAgent);
       const key = await db.createAgentApiKey({ userId: testUser._id, name: 'events', mcpStrict });
       const req = makeSubagentReq();
-      req._isAgentTrigger = true;
+      setTurn(req, { triggered: true });
       req.body.agent_id = PRIMARY_ID;
       req.body.clientRequestId = 'trigger_sub';
       req.body.agentTrigger = {
@@ -2741,8 +2744,10 @@ describe('initializeClient — subagent loading', () => {
 
       const eventReq = makeSubagentReq();
       eventReq.config.endpoints.agents.capabilities.push('skills');
-      eventReq._isAgentTrigger = true;
-      eventReq._agentEventBindingParentConversationId = 'parent-conversation';
+      setTurn(eventReq, {
+        triggered: true,
+        eventBinding: { parentConversationId: 'parent-conversation' },
+      });
       await initializeClient({
         req: eventReq,
         res: {},

@@ -198,6 +198,7 @@ const {
   FIXED_APPROVAL_HEADER,
   FIXED_STREAM_HEADER,
   FIXED_STOP_HEADER,
+  readChatTurnState,
 } = require('@librechat/api');
 const AgentController = require('~/server/controllers/agents/request');
 const ResumeAgentController = require('~/server/controllers/agents/resume');
@@ -783,7 +784,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
           expect(this.conversationId).toBe(conversationId);
           expect(this.checkpointNamespace).toBe(checkpointNamespace);
           expect(namespace).toBe(checkpointNamespace);
-          expect(req._resumableStreamId).toBe(streamId);
+          expect(readChatTurnState(req).streamId).toBe(streamId);
           const live = await GenerationJobManager.getJob(streamId);
           expect(live.status).toBe('running');
           expect(live.metadata.providerExecutionStartedId).not.toBe(first);
@@ -1701,7 +1702,7 @@ test('signed fixed fire admits and replays one private controller job without to
       createdAt: receipt.generationCreatedAt,
     });
     expect(entry.streamId).toMatch(/^fixed-schedule:/);
-    expect((await initialized.promise).req._resumableStreamId).toBe(entry.streamId);
+    expect(readChatTurnState((await initialized.promise).req).streamId).toBe(entry.streamId);
     const readsBeforeReplay = getConvo.mock.calls.length;
     expect(await dispatch()).toEqual({ ...receipt, status: 'resumed' });
     expect(getConvo).toHaveBeenCalledTimes(readsBeforeReplay);

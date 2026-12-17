@@ -23,7 +23,7 @@ export function withDetachedTelemetry<Args extends unknown[], Result>(
 
 /** The loopback request has no worker context. Only authentication may classify it as detached. */
 export const protectDetachedDispatchTelemetry: RequestHandler = (
-  req: Parameters<RequestHandler>[0] & { _isAgentTrigger?: boolean },
+  req: Parameters<RequestHandler>[0],
   _res,
   next,
 ) => (isTriggered(req) ? runWithDetachedTelemetry(next, 'dispatch') : next());

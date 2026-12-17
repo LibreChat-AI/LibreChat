@@ -6,7 +6,6 @@ export const AGENT_TRIGGER_SCOPE = 'agent_trigger';
 
 type AgentTriggerRequest = {
   headers?: Record<string, string | string[] | undefined>;
-  _isAgentTrigger?: boolean;
 };
 
 /**

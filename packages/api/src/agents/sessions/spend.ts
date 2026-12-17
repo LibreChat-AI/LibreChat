@@ -14,9 +14,7 @@ import { runAssistantSideEffect } from '~/protection/assistant';
 import { isEnabled } from '~/utils/common';
 
 type SpendOptions = {
-  req?: Pick<ServerRequest, 'body' | 'user' | 'resolvedConversation'> & {
-    _isAgentTrigger?: boolean;
-  };
+  req?: Pick<ServerRequest, 'body' | 'user' | 'resolvedConversation'>;
   units?: number;
   agents: Parameters<typeof prepareSessionSpend>[1];
   stream?: string;
