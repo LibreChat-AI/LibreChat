@@ -1205,7 +1205,7 @@
   "com_ui_speech_not_supported_use_external": "Ваш браузер не поддерживает распознование голоса. Попробуйте переключить на внешний STT (speech to text) в Настройки > Речь.",
   "com_ui_speech_while_submitting": "Невозможно отправить голосовой ввод во время генерации ответа",
   "com_ui_status_prefix": "Статус:",
-  "com_ui_stop": "Остановить генерацию",
+  "com_ui_stop": "Остановить",
   "com_ui_storage": "Хранилище",
   "com_ui_submit": "Отправить",
   "com_ui_support_contact": "Контакты службы поддержки",
