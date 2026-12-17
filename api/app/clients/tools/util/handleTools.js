@@ -40,6 +40,7 @@ const {
   resolveAgentCodeExecution,
   resolveMCPClientCapabilityProfile,
   setMissingCodeFilesContext,
+  readChatTurnState,
 } = require('@librechat/api');
 const {
   AuthType,
@@ -713,7 +714,7 @@ const loadTools = async ({
         upstreamTokenProvider,
         upstreamTokenProviderResolver,
         oboIdentityContext,
-        streamId: options.req?._resumableStreamId || null,
+        streamId: readChatTurnState(options.req).streamId || null,
         jobCreatedAt: options.jobCreatedAt,
         unattended: options.unattended,
         model: agent?.model ?? model,

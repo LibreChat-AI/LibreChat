@@ -12,6 +12,7 @@ import type { ServerRequest } from '~/types';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { AGENT_ATTACHMENT_LIMIT_EXCEEDED } from './errors';
 import { AttachmentSizeError } from '~/files/encode/utils';
+import { readChatTurnState } from '~/agents/chat/state';
 import { countTokens } from '~/utils/tokenizer';
 import { extractFileContext } from '~/files';
 
@@ -468,8 +469,7 @@ export function logAgentMemorySnapshot(
     arrayBuffers: memory.arrayBuffers ?? 0,
     conversationId: context.conversationId,
     messageId: context.messageId,
-    jobId: (context.req as (ServerRequest & { _resumableStreamId?: string }) | undefined)
-      ?._resumableStreamId,
+    jobId: readChatTurnState(context.req).streamId,
     userId: context.req?.user?.id,
     tenantId: context.req?.user?.tenantId,
     modelRunId,

@@ -4,6 +4,7 @@ import { withProtectedTelemetryScope } from '@librechat/data-schemas';
 import type { DetachedLogSource } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
 import { allowsProtectedTrace } from './telemetry';
+import { isTriggered } from '~/agents/chat/origin';
 
 /** A claimed delivery does not authorize a telemetry destination. Never inherit a wake-up request's span. */
 export function runWithDetachedTelemetry<T>(run: () => T, source: DetachedLogSource): T {
@@ -25,4 +26,4 @@ export const protectDetachedDispatchTelemetry: RequestHandler = (
   req: Parameters<RequestHandler>[0] & { _isAgentTrigger?: boolean },
   _res,
   next,
-) => (req._isAgentTrigger === true ? runWithDetachedTelemetry(next, 'dispatch') : next());
+) => (isTriggered(req) ? runWithDetachedTelemetry(next, 'dispatch') : next());

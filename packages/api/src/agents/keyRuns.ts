@@ -21,6 +21,7 @@ import { getBackgroundResponseWorkerRecord } from './responses/worker';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getMCPLoad } from './authority/readiness';
 import { readResumeJob } from '~/schedules/resume';
+import { isTriggered } from '~/agents/chat/origin';
 
 type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
 
@@ -65,7 +66,7 @@ export function getRunKeyId(req: KeyRunRequest): string | undefined {
   if (req.apiKeyId) return req.apiKeyId;
   const worker = getBackgroundResponseWorkerRecord(req)?.sourceKeyId;
   if (worker) return worker;
-  if (req._isAgentTrigger !== true) return;
+  if (!isTriggered(req)) return;
   try {
     return getSourceKey(createTriggerExecutionContext(req));
   } catch {

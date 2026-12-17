@@ -1,6 +1,7 @@
 import type { RunGrantIdentity } from 'librechat-data-provider';
 import type { SubjectAdapter, SubjectInput } from './subject';
 import { isOwnedAbortError } from '~/utils/errors';
+import { isTriggered } from '~/agents/chat/origin';
 import { RunGrantPolicyError } from './policy';
 import { actingPrincipal } from './principal';
 
@@ -14,7 +15,7 @@ export function isCompletionTurn(req: {
   body?: Record<string, unknown>;
 }): boolean {
   return (
-    req._isAgentTrigger === true &&
+    isTriggered(req) &&
     typeof req.body?.conversationId === 'string' &&
     req.body.agentTrigger == null &&
     req.body.agentEventDelivery == null

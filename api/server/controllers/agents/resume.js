@@ -81,6 +81,8 @@ const {
   resumedTerminalOptions,
   resumedTerminalOutcome,
   resumedTerminalFailure,
+  readEventBinding,
+  readChatTurnState,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const { decryptMetadata } = require('~/server/services/ActionService');
@@ -385,7 +387,7 @@ async function persistRePauseProgress({
       messageHistoryRevision: meta.messageHistoryRevision,
       isTemporary: meta.isTemporary ?? req.body?.isTemporary,
       expiredAt:
-        req._agentEventBindingRetention?.expiredAt ??
+        readChatTurnState(req).retention?.expiredAt ??
         (meta.retentionExpiresAt ? new Date(meta.retentionExpiresAt) : undefined),
       interfaceConfig: req?.config?.interfaceConfig,
     },
@@ -630,7 +632,7 @@ async function finalizeResumedTurn({
         isTemporary,
         messageHistoryRevision: meta.messageHistoryRevision,
         expiredAt:
-          req._agentEventBindingRetention?.expiredAt ??
+          readChatTurnState(req).retention?.expiredAt ??
           (meta.retentionExpiresAt ? new Date(meta.retentionExpiresAt) : undefined),
         interfaceConfig: req?.config?.interfaceConfig,
       },
@@ -653,12 +655,11 @@ async function finalizeResumedTurn({
       'api/server/controllers/agents/resume.js - recovered resumed response reference',
     );
     if (appliedEventActor != null) {
+      const eventBinding = readEventBinding(req);
       const recorded = await recordAgentEventActorReconciliation({
         user: userId,
         conversationId,
-        ...(req._agentEventBindingTenantId == null
-          ? {}
-          : { tenantId: req._agentEventBindingTenantId }),
+        ...(eventBinding?.tenantId == null ? {} : { tenantId: eventBinding.tenantId }),
         reconciliation: {
           invocationId: appliedEventActor.invocationId,
           actionAdmitted: true,
@@ -1328,6 +1329,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
   let appliedEventActor;
   let resumeAcknowledged = false;
   let resumeSlotReleased = false;
+  const eventBinding = readEventBinding(req);
   const rejectPendingEventActorResume = async (error) => {
     if (
       eventActorResumePromise != null &&
@@ -1339,17 +1341,17 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     }
   };
   try {
-    if (req._agentEventBindingParentConversationId != null) {
+    if (eventBinding?.parentConversationId != null) {
       req._agentEventTaskId = job.metadata.idempotencyClientRequestId;
       try {
         releaseEventChildLease = await acquireEventChildGenerationLease({
           userId,
-          tenantId: req._agentEventBindingTenantId,
+          tenantId: eventBinding.tenantId,
           conversationId,
           streamId,
           taskId: job.metadata.idempotencyClientRequestId,
           jobCreatedAt: job.createdAt,
-          retentionExpiresAt: req._agentEventBindingRetention?.expiredAt,
+          retentionExpiresAt: readChatTurnState(req).retention?.expiredAt,
         });
       } catch (error) {
         logger.warn('[ResumeAgentController] Event actor resume lease is unavailable', error);
@@ -1370,7 +1372,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       }
       if (releaseEventChildLease == null) {
         const bindingActive = isAgentEventRetentionActive(
-          req._agentEventBindingRetention?.expiredAt,
+          readChatTurnState(req).retention?.expiredAt,
         );
         const currentJob = await GenerationJobManager.getJob(streamId).catch(() => null);
         await rollbackUnconsumedScheduleClaim(currentJob);
@@ -1400,7 +1402,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
       let eventActorRejection;
       try {
         const [eventParent, ownerAdmissible] = await Promise.all([
-          getConvo(userId, req._agentEventBindingParentConversationId),
+          getConvo(userId, eventBinding.parentConversationId),
           isSubagentOwnerAdmissible(userId),
         ]);
         if (!ownerAdmissible) {
@@ -1411,9 +1413,9 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         } else if (
           eventParent == null ||
           eventParent.subagentThread != null ||
-          eventParent.agent_id !== req._agentEventBindingParentAgentId ||
-          (eventParent.tenantId ?? undefined) !== req._agentEventBindingTenantId ||
-          !isAgentEventRetentionActive(req._agentEventBindingRetention?.expiredAt) ||
+          eventParent.agent_id !== eventBinding.parentAgentId ||
+          (eventParent.tenantId ?? undefined) !== eventBinding.tenantId ||
+          !isAgentEventRetentionActive(readChatTurnState(req).retention?.expiredAt) ||
           !isAgentEventRetentionActive(eventParent.expiredAt)
         ) {
           eventActorRejection = {
@@ -1451,9 +1453,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           ? await getAgentEventActorSnapshot({
               user: userId,
               conversationId,
-              ...(req._agentEventBindingTenantId == null
-                ? {}
-                : { tenantId: req._agentEventBindingTenantId }),
+              ...(eventBinding?.tenantId == null ? {} : { tenantId: eventBinding.tenantId }),
             })
           : undefined;
         const suspensionRecord = actorSnapshot?.suspension;
@@ -1595,15 +1595,13 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           durableEventActorRequiresDetachedProducer &&
           actorInvocationId != null &&
           Number.isSafeInteger(actorInvocationGenerationCreatedAt) &&
-          req._agentEventBindingId != null
+          eventBinding?.bindingId != null
         ) {
           req._agentEventDetachedActionLifecycle = createAgentEventActorDetachedActionLifecycle(
             {
               user: userId,
-              ...(req._agentEventBindingTenantId == null
-                ? {}
-                : { tenantId: req._agentEventBindingTenantId }),
-              bindingId: req._agentEventBindingId,
+              ...(eventBinding?.tenantId == null ? {} : { tenantId: eventBinding.tenantId }),
+              bindingId: eventBinding?.bindingId,
               conversationId,
               generationCreatedAt: actorInvocationGenerationCreatedAt,
               turnCreatedAt: job.createdAt,
@@ -1640,10 +1638,8 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           {
             user: userId,
             conversationId,
-            ...(req._agentEventBindingTenantId == null
-              ? {}
-              : { tenantId: req._agentEventBindingTenantId }),
-            bindingId: req._agentEventBindingId,
+            ...(eventBinding?.tenantId == null ? {} : { tenantId: eventBinding.tenantId }),
+            bindingId: eventBinding?.bindingId,
             suspension: durableEventActorSuspension,
             /** One identity spans the Conversation claim and the job's
              * provider-owner CAS. A terminal hook can therefore prove whether

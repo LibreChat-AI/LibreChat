@@ -12,6 +12,7 @@ import type {
 import type { GenericTool } from '@librechat/agents';
 import type { ServerRequest } from '~/types';
 import { createPatternContentInspector } from '~/protection/detectors/pattern';
+import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -108,8 +109,8 @@ export function createSessionReadTools(
     !key ||
     (req.authStrategy !== 'jwt' && req.authStrategy !== 'openidJwt') ||
     isEphemeralAgentId(agentId) ||
-    req._isAgentTrigger ||
-    req._isScheduledFire ||
+    isTriggered(req) ||
+    readScheduled(req) ||
     isTemporaryTurn(req) ||
     req.config?.config?.outputProtection != null
   )

@@ -1,5 +1,6 @@
 import { exemptFromUserLimiter as exemptScheduleFire } from '~/schedules/trigger';
 import { createTriggerExecutionContext } from './context';
+import { isTriggered } from '~/agents/chat/origin';
 
 type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
 
@@ -11,7 +12,7 @@ type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
  */
 export function exemptTriggerFromUserLimiter(req?: TriggerRequest): boolean {
   if (exemptScheduleFire(req)) return true;
-  if (req?._isAgentTrigger !== true) return false;
+  if (req == null || !isTriggered(req)) return false;
   try {
     const source = createTriggerExecutionContext(req)?.source;
     return source?.type === 'trigger' && source.subject?.kind === 'subscription' && !source.manual;

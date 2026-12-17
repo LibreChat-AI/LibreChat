@@ -18,16 +18,28 @@ export interface Started {
   createdAt: number;
 }
 
+/** What a caller adds to pass for something it is not. */
+export interface Forged {
+  headers: Record<string, string>;
+  body: Json;
+}
+
 /** The web chat's requests, shaped as `packages/chat` shapes them. */
 export class Chat {
   private harness: Harness;
 
   private reader: Client;
 
-  /** `reader` is the server a browser follows its runs on, when that is another one. */
-  constructor(harness: Harness, reader: Client = harness.client) {
+  private forged: Forged | undefined;
+
+  /**
+   * `reader` is the server a browser follows its runs on, when that is another one. `forged` is
+   * added to every request that starts or resumes a run.
+   */
+  constructor(harness: Harness, reader: Client = harness.client, forged?: Forged) {
     this.harness = harness;
     this.reader = reader;
+    this.forged = forged;
   }
 
   /** The body of a new message; `extra` turns it into a later one, an edit or a regeneration. */
@@ -52,7 +64,7 @@ export class Chat {
 
   async start(body: Json, path = '/api/agents/chat/agents'): Promise<Started> {
     this.harness.provider.followed = new Gate();
-    const reply = await this.post(path, body, 'start');
+    const reply = await this.send(path, body, 'start');
     return {
       reply,
       conversation: String(at(reply.body, 'conversationId')),
@@ -83,6 +95,18 @@ export class Chat {
     const stream = await this.follow(started);
     await stream.ended;
     return { started, seen: { started: started.reply, ...received(stream) } };
+  }
+
+  resume(body: Json): Promise<Reply> {
+    return this.send('/api/agents/chat/resume', body);
+  }
+
+  /** Starts or resumes a run. */
+  private send(path: string, body: Json, step?: string): Promise<Reply> {
+    const { token } = this.harness.owner;
+    const headers = { ...PROTOCOL, ...this.forged?.headers };
+    const sent = { ...body, ...this.forged?.body };
+    return this.harness.client.send(path, { token, headers, body: sent, step });
   }
 
   post(path: string, body: Json, step?: string): Promise<Reply> {

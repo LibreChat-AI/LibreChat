@@ -332,6 +332,51 @@ describe('subagent child-thread write policy', () => {
     expect(human.status).toBe(409);
   });
 
+  it.each([
+    ['is of another tenant', 'tenant-2'],
+    ['has no tenant', undefined],
+  ])('rejects a binding that %s while the signed-in user has one', async (_label, tenantId) => {
+    const bindingId = `evtbind_${'d'.repeat(48)}`;
+    const child = {
+      ...childConversation(),
+      ...(tenantId && { tenantId }),
+      agentEventBinding: { bindingId, sourceKeyId: 'source-key', actorId: 'player' },
+    } as unknown as IConversation;
+    const getEventBinding = jest.fn(async () => ({
+      conversationId: child.conversationId,
+      agentId: child.agent_id,
+      ...(tenantId && { tenantId }),
+      binding: child.agentEventBinding,
+      lineage: child.subagentThread!,
+    }));
+    /** The parent is the user's own, so only the binding's tenant can refuse the turn. */
+    const getConvo = jest.fn(async (_user, conversationId) =>
+      conversationId === 'parent-conversation'
+        ? ({ conversationId, agent_id: 'parent-agent', tenantId: 'tenant-1' } as IConversation)
+        : child,
+    );
+    const testApp = createApp(
+      getConvo,
+      makeStore(),
+      getEventBinding as AllMethods['getAgentEventBinding'],
+      async () => true,
+    );
+
+    const trigger = await request(testApp)
+      .post('/chat')
+      .set('x-test-trigger', '1')
+      .set('x-lc-agent-event-binding', bindingId)
+      .set('x-lc-agent-event-source-key', 'source-key')
+      .send({ conversationId: 'child-conversation' });
+    const human = await request(testApp)
+      .post('/resume')
+      .send({ conversationId: 'child-conversation', actionId: 'action-1' });
+
+    expect(getEventBinding).toHaveBeenCalled();
+    expect(trigger.status).toBe(409);
+    expect(human.status).toBe(409);
+  });
+
   it('rejects a provisional child before its conversation becomes durable', async () => {
     const store = makeStore();
     jest.spyOn(store, 'isThreadActiveForOwner').mockReturnValue(true);

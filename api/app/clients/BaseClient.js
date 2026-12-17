@@ -51,6 +51,7 @@ const {
   orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
+  readChatTurnState,
 } = require('@librechat/api');
 const {
   Constants,
@@ -507,6 +508,7 @@ class BaseClient {
   }
 
   createUserMessage({ messageId, parentMessageId, conversationId, text, createdAt }) {
+    const { projection } = readChatTurnState(this.options?.req);
     return stampMessageTrigger(this.options?.req, {
       messageId,
       parentMessageId,
@@ -515,9 +517,7 @@ class BaseClient {
       text,
       ...(createdAt != null && { createdAt }),
       isCreatedByUser: true,
-      ...(this.options?.req?._agentEventTriggerProjection != null && {
-        subagentTriggerProjection: this.options.req._agentEventTriggerProjection,
-      }),
+      ...(projection != null && { subagentTriggerProjection: projection }),
     });
   }
 
