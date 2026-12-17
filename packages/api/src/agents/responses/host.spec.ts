@@ -41,6 +41,7 @@ import { PreflightError } from '~/agents/authority/preflight';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { createAgentRunConcurrency } from '../limits/runs';
+import { createBackgroundResponseEnvelope } from './queue';
 import { buildResponseInputChain } from './persistence';
 import { MCP_NOT_READY_MESSAGE } from '~/agents/errors';
 import { createBackgroundResponsesHost } from './host';
@@ -161,6 +162,7 @@ async function fixture(
   ) => Promise<string | { paused: true }> = async () => '# Real Responses lifecycle';
   let beforeReservation: (() => Promise<void>) | undefined;
   let onExecution: ((execution: Promise<void>) => void) | undefined;
+  let workerGate: RequestHandler = (_req, _res, next) => next();
   const producer = createAgentTriggerProducerBinding();
   const host = createBackgroundResponsesHost({
     decisions,
@@ -314,6 +316,11 @@ async function fixture(
       await apiKeyAuth(req as ApiKeyAuthRequest, res, next);
     }),
   );
+  // Whatever the route runs between a worker's sign-in and its handler.
+  router.post('/', (req, res, next) => {
+    if (req.get('x-lc-response-worker') == null) return next();
+    return workerGate(req, res, next);
+  });
   if (concurrency) router.post('/', concurrency.admit, concurrency.run(handlers.create));
   else router.post('/', handlers.create);
   router.get('/:id', handlers.retrieve);
@@ -394,6 +401,9 @@ async function fixture(
     setGenerate: (value: typeof generate) => {
       generate = value;
     },
+    setWorkerGate: (value: RequestHandler) => {
+      workerGate = value;
+    },
   };
 }
 
@@ -436,6 +446,8 @@ async function ownerPause(keyId: string, request?: { key: string; body: object }
       responseJSON: body,
     });
     await execution.beginProviderExecution();
+    const checkpointNamespace = createCheckpointNamespace(owner.userId, tenantId);
+    await GenerationJobManager.getJobStore().updateJob(id, { checkpointNamespace });
     const job = (await GenerationJobManager.getJob(id))!;
     const action = buildPendingAction(
       { type: 'ask_user_question', question: { question: 'Choose an environment' } },
@@ -460,6 +472,11 @@ async function ownerPause(keyId: string, request?: { key: string; body: object }
             expiresAt: action.expiresAt!,
             partialResponseJSON: body,
             pendingActionJSON: JSON.stringify(action),
+            checkpointConfigJSON: JSON.stringify({
+              type: 'mongo',
+              checkpointCollectionName: 'responses_review_checkpoints',
+              checkpointWritesCollectionName: 'responses_review_checkpoint_writes',
+            }),
           },
           body,
         );
@@ -698,8 +715,91 @@ it('registers distinct initial/resume workers and dispatches saved intent throug
   );
   expect(String(authenticatedUser._id)).toBe(owner.userId);
   expect(intentId).toBe(receipt.body.intentId);
+  // The refused resume ends the response instead of leaving its owner waiting.
+  const failed = await f.readUntil(id, 'failed');
+  expect(failed.body).toMatchObject({ output: [], error: { code: 'response_authority_changed' } });
+  expect(failed.body.required_action).toBeUndefined();
   expect(f.inputs).toEqual([]);
-  expect((await GenerationJobManager.getJob(id))?.status).toBe('requires_action');
+  expect((await GenerationJobManager.getJob(id))?.status).not.toBe('requires_action');
+});
+
+describe('a background response whose worker is refused before it starts', () => {
+  const create = (f: Awaited<ReturnType<typeof fixture>>, body: object) =>
+    f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({ model: 'agent', input: 'Hello', ...body });
+
+  it.each([
+    [
+      'a content filter',
+      400,
+      { error: { type: 'invalid_request', code: 'content_filter_block', message: 'secret text' } },
+      { type: 'invalid_request', code: 'content_filter_block' },
+    ],
+    [
+      'a check that names no code',
+      403,
+      { message: 'secret text' },
+      { type: 'invalid_request', code: 'response_admission_rejected' },
+    ],
+    [
+      'a check whose code is free text',
+      404,
+      { error: { code: 'secret text' } },
+      { type: 'not_found', code: 'response_admission_rejected' },
+    ],
+  ])('fails with the reason after %s', async (_case, status, body, error) => {
+    const f = await fixture();
+    f.setWorkerGate((_req, res) => {
+      res.status(status).json(body);
+    });
+    const created = await create(f, { background: true, store: true }).expect(202);
+
+    const failed = await f.readUntil(created.body.id, 'failed');
+
+    expect(failed.body).toMatchObject({ output: [], completed_at: expect.any(Number) });
+    expect(failed.body.error).toEqual({
+      ...error,
+      message: 'This request was refused before the Agent could start.',
+    });
+    expect(JSON.stringify(failed.body)).not.toContain('secret text');
+    expect(f.inputs).toEqual([]);
+    expect(f.errors).toEqual([]);
+  });
+
+  it('fails when the original key is revoked while the response is queued', async () => {
+    const f = await fixture();
+    const record = await reserveUnstarted(f.credential.id);
+    await scoped(() => db.deleteAgentApiKey(f.credential.id, String(user._id)));
+    const dispatcher = f.host.sourceDispatchers.get('responses')!;
+    const envelope = createBackgroundResponseEnvelope(record);
+    const refusal = {
+      code: 'response_authority_changed',
+      message: 'refused',
+      certainty: 'definite' as const,
+      retryable: false,
+      attemptedAt: new Date(),
+      status: 403,
+    };
+    await dispatcher.settleBeforeDeadLetter!(envelope, refusal);
+    const ended = await scoped(() => storage.read(record, record.responseId));
+    expect(ended?.status).toBe('failed');
+    expect(JSON.parse(ended!.responseJSON!).error.code).toBe('response_authority_changed');
+
+    // The queue may ask again after a lost write; the first answer stands.
+    await dispatcher.settleBeforeDeadLetter!(envelope, { ...refusal, code: 'other' });
+    expect(await scoped(() => storage.read(record, record.responseId))).toEqual(ended);
+  });
+
+  it('leaves a foreground request to its own answer', async () => {
+    const f = await fixture();
+    const gate = jest.fn();
+    f.setWorkerGate(gate);
+    await create(f, {}).expect(200);
+    expect(gate).not.toHaveBeenCalled();
+    expect(await runAsSystem(() => mongoose.models.StoredResponse.countDocuments({}))).toBe(0);
+  });
 });
 
 it('accepts a durable owner decision and recovers publication without resubmitting it', async () => {
@@ -1838,6 +1938,21 @@ describe('run concurrency for background responses', () => {
     await f.readUntil(created.body.id, 'cancelled');
     await heldBecomes(0);
     expect(await held()).toBe(0);
+  });
+
+  it('frees the slot of a response whose worker is refused', async () => {
+    const { f, create } = await limited();
+    f.setWorkerGate((_req, res) => {
+      res.status(403).json({ error: { code: 'refused' } });
+    });
+    const created = await create('refused work');
+    expect(created.status).toBe(202);
+
+    await f.readUntil(created.body.id, 'failed');
+
+    await heldBecomes(0);
+    expect(await held()).toBe(0);
+    expect(f.inputs).toHaveLength(0);
   });
 
   it('frees the slot of a response cancelled straight after admission', async () => {

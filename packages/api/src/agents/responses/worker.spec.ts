@@ -695,7 +695,7 @@ it.each([true, false])(
         expect(admissions).toBe(1);
       } else {
         await expect(transport(record)).rejects.toMatchObject({
-          code: 'response_admission_rejected',
+          code: 'invalid_response_worker',
           status: 401,
           retryable: false,
         });

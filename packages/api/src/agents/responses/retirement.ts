@@ -3,6 +3,7 @@ import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseCheckpointIdentity } from './checkpoint';
 import type { ResponseCompletionRecord } from './completion';
+import type { ResponseError } from './types';
 import {
   createResponseCompletion,
   createResponseExecutionRelease,
@@ -31,12 +32,12 @@ const terminal = (record: StoredResponseRecord) =>
   ['completed', 'failed', 'incomplete', 'cancelled'].includes(record.status);
 
 /** Internal cleanup authority: may stop one owned response, never execute or disclose its output. */
-export function createResponseRetirement(
-  deps: ResponseRetirementDependencies,
-): (
+export function createResponseRetirement(deps: ResponseRetirementDependencies): (
   owner: ResponseOwner,
   responseId: string,
   confirmRestartOrphan?: (record: StoredResponseRecord) => Promise<boolean>,
+  /** Ends the response as failed for this reason. Without one it is cancelled. */
+  refusal?: ResponseError,
 ) => Promise<'stopped' | 'pending'> {
   const recover =
     deps.recoverTerminal ??
@@ -162,7 +163,9 @@ export function createResponseRetirement(
     );
     return 'stopped';
   }
-  return async (owner, responseId, confirmRestartOrphan) => {
+  return async (owner, responseId, confirmRestartOrphan, refusal) => {
+    const status = refusal ? ('failed' as const) : ('cancelled' as const);
+    const outcome = { status, ...(refusal ? { error: refusal } : {}) };
     let record = await deps.storage.requestCancellation(
       owner,
       responseId,
@@ -181,15 +184,15 @@ export function createResponseRetirement(
     if (record.generationCreatedAt == null) {
       const response = {
         ...buildPendingBackgroundResponse(record),
-        status: 'cancelled' as const,
+        ...outcome,
         completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
       };
-      const cancelled = await deps.storage.publish(owner, responseId, record.revision, {
-        status: 'cancelled',
+      const ended = await deps.storage.publish(owner, responseId, record.revision, {
+        status,
         responseJSON: JSON.stringify(response),
       });
       // This CAS beats enrollment publication, which must succeed before provider startup.
-      if (cancelled.ok) return 'stopped';
+      if (ended.ok) return 'stopped';
       record = await deps.storage.read(owner, responseId);
       if (!record) {
         const retired = await finishRetired(owner, responseId);
@@ -289,7 +292,7 @@ export function createResponseRetirement(
       const response = {
         ...buildPendingBackgroundResponse(current),
         model: current.agentId,
-        status: 'cancelled' as const,
+        ...outcome,
         completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
       };
       const receipt = {
@@ -298,7 +301,7 @@ export function createResponseRetirement(
         ...(proof.providerExecutionOwnerId == null
           ? {}
           : { ownerId: proof.providerExecutionOwnerId }),
-        status: 'cancelled' as const,
+        status,
         responseJSON: JSON.stringify(response),
         ...(current.review
           ? {

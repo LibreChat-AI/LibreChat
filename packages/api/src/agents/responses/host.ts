@@ -42,6 +42,7 @@ import { unsupportedResponsesOutput } from './admission';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { createResponseRetirement } from './retirement';
 import { createResponseDispatchOutbox } from './outbox';
+import { createResponseRefusal } from './refusal';
 import { createResponseReview } from './review';
 import { responseTenantId } from './scope';
 
@@ -141,6 +142,12 @@ export function createBackgroundResponsesHost(
     cleanupCheckpoint: cleanupResponseCheckpoint,
     recoverTerminal: completion.finish,
   });
+  const refuse = createResponseRefusal({
+    jobs: deps.jobs,
+    retire,
+    release: deps.runs?.release,
+    onError: deps.onError,
+  });
   const transportDependencies: BackgroundResponseTransportDependencies = {
     storage: deps.storage,
     signingSecret: deps.signingSecret,
@@ -166,6 +173,7 @@ export function createBackgroundResponsesHost(
     enqueue: deps.enqueue,
     authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
     execute: transport,
+    refuse,
   });
   const resumeQueue = deps.interactive
     ? createResponseResumeQueue({
@@ -173,6 +181,7 @@ export function createBackgroundResponsesHost(
         enqueue: deps.enqueue,
         authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
         resume: createResponseResumeTransport({ ...transportDependencies, jobs: deps.jobs }),
+        refuse,
       })
     : undefined;
   const decisions =

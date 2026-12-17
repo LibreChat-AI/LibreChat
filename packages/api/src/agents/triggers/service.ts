@@ -92,6 +92,11 @@ export type AgentTriggerCompletionExpedite =
 export interface AgentTriggerSourceDispatcher {
   workerCapability: string;
   dispatch: AgentTriggerExecutionHost['dispatch'];
+  /** Ends what the delivery was for before the queue gives it up. Must be repeatable. */
+  settleBeforeDeadLetter?: (
+    envelope: AgentTriggerEnvelope,
+    failure: AgentTriggerDeliveryFailure,
+  ) => Promise<void>;
   /** Bounded source publication recovery. The canonical queue owns scheduling. */
   recoverPending?: (limit: number, activity: { found: boolean }) => Promise<number>;
 }
@@ -546,6 +551,22 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     return host.dispatch(parsed, options);
   };
 
+  /** A source with its own dispatcher settles its own deliveries. */
+  const settleSource: NonNullable<
+    AgentTriggerDeliveryEngineDeps['settleSourceBeforeDeadLetter']
+  > = async (envelope, failure) => {
+    let parsed: AgentTriggerEnvelope | undefined;
+    try {
+      parsed = parseAgentTriggerEnvelope(envelope);
+    } catch {
+      /* A malformed envelope names no source. */
+    }
+    const source = parsed && deps.sourceDispatchers?.get(parsed.event.source.type);
+    if (parsed && source?.settleBeforeDeadLetter)
+      return source.settleBeforeDeadLetter(parsed, failure);
+    await deps.settleSourceBeforeDeadLetter?.(envelope, failure);
+  };
+
   const drainUser = async (userId: string): Promise<void> => {
     const methods = requireMethods();
     await deliveryEngine?.cancelUser(userId);
@@ -827,9 +848,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
               ],
             ),
             dispatch: dispatchForActivePrincipal,
-            ...(deps.settleSourceBeforeDeadLetter != null && {
-              settleSourceBeforeDeadLetter: deps.settleSourceBeforeDeadLetter,
-            }),
+            settleSourceBeforeDeadLetter: settleSource,
           },
           {
             ...deps.deliveryOptions,
