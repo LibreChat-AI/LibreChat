@@ -16,7 +16,7 @@ import { Chat } from './chat.mts';
  * Compares how long a chat run takes to start on two builds of the server.
  *
  *   npm run build:api   (in both checkouts)
- *   node e2e/golden/first.mts --before <checkout> [--runs 1000] [--block 10] [--delays 0,5]
+ *   node e2e/golden/first.mts --before <checkout> [--runs 1000] [--block 10] [--warm 30] [--delays 0,5]
  *     [--scenes plain,setup,long] [--calibrate] [--out result.json]
  *
  * Not a test: it is read by hand, or by the manual "Golden first token" workflow. Two servers run
@@ -43,6 +43,8 @@ function option(name: string, fallback: string): string {
 const BEFORE = option('before', '');
 const RUNS = Number(option('runs', '1000'));
 const BLOCK = Number(option('block', '10'));
+/** Runs per side before measuring, so neither server measures while it still compiles. */
+const WARM = Number(option('warm', '30'));
 const DELAYS = option('delays', '0,5').split(',').map(Number);
 const SCENES = option('scenes', 'plain,setup,long').split(',');
 const OUT = option('out', '');
@@ -325,13 +327,16 @@ async function measureScenes(delayMs: number, root: string, names: string[]): Pr
         const { next, check } = await SCENE_BY_NAME[name](harness);
         /** A few runs on each side first, which load what the first run of a server loads. */
         for (const side of sides)
-          for (let warm = 0; warm < 5; warm++) {
+          for (let warm = 0; warm < WARM; warm++) {
             await measure(harness, side, await next());
             check?.(harness.provider.attempts[harness.provider.attempts.length - 1]);
           }
         const samples: Record<Side['name'], Sample[]> = { before: [], after: [] };
         for (let done = 0; done < RUNS; done += BLOCK) {
-          for (const side of sides) {
+          /** Each pair of blocks runs before, after, after, before, so going first or second
+           *  costs both sides alike. */
+          const order = (done / BLOCK) % 2 === 0 ? sides : [...sides].reverse();
+          for (const side of order) {
             for (let run = 0; run < Math.min(BLOCK, RUNS - done); run++) {
               samples[side.name].push(await measure(harness, side, await next()));
             }
