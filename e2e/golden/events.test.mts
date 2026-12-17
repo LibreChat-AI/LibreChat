@@ -141,9 +141,10 @@ golden('started', async (run) => {
   harness.mcp.hold = hold;
   const sending = post(event('fire', { target: { agentId: agent } }));
   await harness.timeline.reached('mcp', 'bound initialize');
-  const answered = harness.timeline.count('client', 'event answered');
+  /* The tools cannot load before the hold opens, so an answer that waits for them is missing. */
+  const answered = await harness.timeline.saw('client', 'event answered');
   hold.open();
   const accepted = await sending;
-  assert.equal(answered, 1, 'an event is accepted before its tools are loaded');
+  assert.ok(answered, 'an event is accepted before its tools are loaded');
   return { accepted, delivery: await delivered(accepted) };
 });
