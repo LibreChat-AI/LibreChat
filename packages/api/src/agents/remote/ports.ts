@@ -298,6 +298,8 @@ type ResponseTransport = ResponseStageInput['transport'];
 export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig['res']> {
   /** Answers a run that failed, inside its stream once that is open. */
   executionError(error: unknown): void;
+  /** Ends what a background worker was to finish, when its run is refused before it starts. */
+  retire(): Promise<void>;
   /** Also answers a background worker, before its run starts. */
   createRuntime(
     options: Omit<

@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import type {
   RemoteAgentDeps,
   RemoteAgentHost,
@@ -12,6 +13,7 @@ import type {
 } from '../envelope';
 import type { RemoteResponseHelpers } from './responses';
 import type { RemoteChatHelpers } from './chat';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { runRemoteResponse } from './responses';
 import { runRemoteChat } from './chat';
 
@@ -54,7 +56,17 @@ export function createRemoteAgentExecutor(
       return runRemoteChat(envelope, host, deps, helpers);
     },
     async responses(envelope, host) {
-      assertSameCaller(envelope, host.services);
+      try {
+        assertSameCaller(envelope, host.services);
+      } catch (error) {
+        await host.output.retire().catch((failure) => {
+          logger.error(
+            '[Responses API] Error ending a refused background response:',
+            getSafeErrorMetadata(failure),
+          );
+        });
+        throw error;
+      }
       return runRemoteResponse(envelope, host, deps, helpers);
     },
   };

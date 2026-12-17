@@ -75,6 +75,7 @@ function createResponsesRun(
   const output = {
     error: jest.fn(),
     executionError: jest.fn(),
+    retire: jest.fn(async () => undefined),
     createRuntime: jest.fn(() => runtime),
   };
   const envelope: ResponsesRunEnvelope = {
@@ -250,8 +251,23 @@ describe('createRemoteAgentExecutor', () => {
         'must be executed by a host',
       );
 
+      expect(output.retire).toHaveBeenCalledTimes(1);
       expect(output.createRuntime).not.toHaveBeenCalled();
       expect(services.openRecord).not.toHaveBeenCalled();
+      expect(executeAgentRun).not.toHaveBeenCalled();
+    });
+
+    it('stays refused when its stored response cannot be ended', async () => {
+      const { executor, executeAgentRun } = createExecutor();
+      const { envelope, host, output } = createResponsesRun(
+        { ...caller, id: 'user-2' },
+        background,
+      );
+      output.retire.mockRejectedValueOnce(new Error('storage down'));
+
+      await expect(executor.responses(envelope, host)).rejects.toThrow(
+        'must be executed by a host',
+      );
       expect(executeAgentRun).not.toHaveBeenCalled();
     });
 

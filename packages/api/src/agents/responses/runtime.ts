@@ -178,6 +178,25 @@ function backgroundFailure(error: unknown): ResponseError {
   };
 }
 
+/** Ends the stored response of a worker request refused before its run was enrolled. Nothing else
+ *  would: the queue stops delivering it, and its owner would wait for it until it expires. */
+export async function retireWorkerResponse(
+  req: Request,
+  jobs: Parameters<typeof createResponseRetirement>[0]['jobs'],
+): Promise<void> {
+  const admission = getBackgroundResponseWorkerAdmission(req);
+  if (!admission) return;
+  const { record, storage, getFileCipher } = admission;
+  const retire = createResponseRetirement({
+    jobs,
+    storage,
+    getFileCipher,
+    cleanupCheckpoint: cleanupResponseCheckpoint,
+  });
+  if ((await retire(record, record.responseId)) !== 'stopped')
+    throw new Error('Background response retirement is pending');
+}
+
 /** Adapt only trusted background-worker requests; normal Responses keeps its synchronous lifecycle. */
 export function createResponseExecutionRuntime(
   req: Request,

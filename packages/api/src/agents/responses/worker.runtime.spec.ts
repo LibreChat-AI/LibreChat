@@ -853,6 +853,63 @@ describe('background Responses execution handoff', () => {
     expect(admit).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['a new run', false],
+    ['a resumed run', true],
+  ])(
+    'ends the stored response of %s whose envelope is for another caller, and starts nothing',
+    async (_name, resumed) => {
+      GenerationJobManager.configure({
+        jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+        eventTransport: new InMemoryEventTransport(),
+      });
+      if (resumed) await prepareResume();
+      const admit = createResponseResumeAdmission({
+        storage,
+        jobs: GenerationJobManager,
+        authorize: async () => true,
+        validate: async () => ({ ok: true, provenance: {} }),
+      });
+      const open = jest.fn();
+      const before: (string | undefined)[] = [];
+      const ports = createRemoteAgentPorts({
+        db: createMethods(mongoose),
+        keyRuns: { open },
+      } as unknown as RemoteAgentWiring);
+      const { app } = fixture(
+        async (req, res) => {
+          before.push((await storage.read(owner, record.responseId))?.status);
+          const envelope = createAgentRunEnvelope({
+            protocol: 'responses',
+            requestId: record.responseId,
+            receivedAt: Date.now(),
+            principal: { id: 'another-user', tenantId: owner.tenantId },
+            payload: req.body,
+          });
+          const http = { req: req as RemoteRequest, res };
+          await createRemoteAgentExecutor(ports.deps)
+            .responses(envelope, ports.responses(envelope, http))
+            .catch(() => res.status(500).end());
+        },
+        (saved, _user, intentId) => admit(saved, saved.responseId, intentId),
+      );
+      const mint = resumed ? mintResponseResumeWorkerToken : mintBackgroundResponseWorkerToken;
+      await request(app)
+        .post('/')
+        .set('x-lc-response-worker', '1')
+        .auth(mint(record, secret), { type: 'bearer' })
+        .send({})
+        .expect(500);
+
+      expect(before).toEqual([resumed ? 'in_progress' : 'queued']);
+      expect(open).not.toHaveBeenCalled();
+      const saved = await scope(() => storage.read(owner, record.responseId));
+      expect(saved?.status).toBe('cancelled');
+      expect(JSON.parse(saved?.responseJSON ?? '{}')).toMatchObject({ status: 'cancelled' });
+      expect(await GenerationJobManager.getJob(record.responseId)).toBeUndefined();
+    },
+  );
+
   it('resumes through HTTP using only the saved decision and publishes after the owning segment settles', async () => {
     GenerationJobManager.configure({
       jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),

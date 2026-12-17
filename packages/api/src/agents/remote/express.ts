@@ -23,10 +23,11 @@ import type { ServerRequest } from '~/types/http';
 import type { AgentRunBalance } from '../balance';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { MCPStrictDeps } from './mcp';
+import { createResponseExecutionRuntime, retireWorkerResponse } from '../responses/runtime';
 import { createChatCompletionOutput, handleChatStorageError } from '../openai/output';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { getUserFacingProviderError, getAgentErrorMetadata } from '../errors';
-import { createResponseExecutionRuntime } from '../responses/runtime';
+import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { sendResponsesErrorResponse } from '../responses/service';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
@@ -320,6 +321,7 @@ function bindResponsesOutput(
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
     streamToolEnd: (options) => wiring.streamToolEnd({ ...options, req, res }),
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
+    retire: () => retireWorkerResponse(req, GenerationJobManager),
     createRuntime: (options) =>
       createResponseExecutionRuntime(req, res, {
         ...options,
