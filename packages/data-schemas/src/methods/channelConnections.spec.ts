@@ -640,6 +640,21 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         }
       }));
 
+    it('gives the target back when the new channel is deleted before the route is stored', () =>
+      scoped(async () => {
+        for (let last = 1, stopped = true; stopped; last++) {
+          await prepare();
+          const expectedRevision = await occupy();
+          const erase = () => methods().deleteAgentChannel('second', users.manager);
+          const work = () => assign('second', { expectedRevision, activate: true });
+          const result = await overtaken(2, last, erase, work);
+          stopped = result.stopped;
+          await maintain();
+          expect(await followed()).toBe('first');
+          expect(await rows('SlackRoute').countDocuments({})).toBe(1);
+        }
+      }));
+
     it('gives the target back when the server stops and the new channel is then deleted', () =>
       scoped(async () => {
         await prepare();
