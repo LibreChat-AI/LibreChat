@@ -476,7 +476,6 @@ export default function GenericGrantAccessDialog({
               onPublicToggle={handlePublicToggle}
               onPublicRoleChange={handlePublicRoleChange}
               resourceType={resourceType}
-              orgScope={scopes.scoped}
               className={showPrincipals ? 'pt-2' : undefined}
             />
           )}

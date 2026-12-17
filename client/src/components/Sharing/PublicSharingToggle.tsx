@@ -11,8 +11,6 @@ interface PublicSharingToggleProps {
   onPublicToggle: (isPublic: boolean) => void;
   onPublicRoleChange: (role: AccessRoleIds) => void;
   resourceType?: ResourceType;
-  /** Names the audience as the org. */
-  orgScope?: boolean;
   className?: string;
 }
 
@@ -23,11 +21,10 @@ export default function PublicSharingToggle({
   onPublicToggle,
   onPublicRoleChange,
   resourceType = ResourceType.AGENT,
-  orgScope = false,
   className,
 }: PublicSharingToggleProps) {
   const localize = useLocalize();
-  const label = localize(orgScope ? 'com_ui_share_everyone_in_org' : 'com_ui_share_everyone');
+  const label = localize('com_ui_share_all_users');
 
   return (
     <div className={className}>
