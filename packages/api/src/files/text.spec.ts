@@ -372,6 +372,31 @@ describe('text', () => {
       );
     });
 
+    it('should forward original filename and resolved MIME type to the RAG text endpoint', async () => {
+      process.env.RAG_API_URL = 'http://rag-api.test';
+      const stream = {} as unknown as ReadStream;
+      mockedFs.createReadStream.mockReturnValue(stream);
+      mockedAxios.get.mockResolvedValue({ status: 200, statusText: 'OK' });
+      mockedAxios.post.mockResolvedValue({ data: { text: 'profile content' } });
+
+      await parseText({
+        req: mockReq,
+        file: {
+          ...mockFile,
+          path: '/tmp/staged-uuid-GeneralProfile.wprp',
+          originalname: 'GeneralProfile.wprp',
+          mimetype: 'application/octet-stream',
+        },
+        file_id: mockFileId,
+      });
+
+      const formInstance = mockedFormData.mock.results[0].value as { append: jest.Mock };
+      expect(formInstance.append).toHaveBeenCalledWith('file', stream, {
+        filename: 'GeneralProfile.wprp',
+        contentType: 'application/xml',
+      });
+    });
+
     describe('allowNativeFallback: false', () => {
       const docFile = {
         ...mockFile,

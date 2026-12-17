@@ -90,6 +90,20 @@ describe('validateFiles', () => {
     },
   );
 
+  it.each([
+    ['GeneralProfile_boot_modified.wprp', ''],
+    ['GeneralProfile_boot_modified.wprp', 'application/octet-stream'],
+  ])(
+    'accepts %s with browser MIME type "%s" and normalizes it to application/xml',
+    (name, browserType) => {
+      const fileList = [makeFile(name, browserType, 128)];
+      const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
+      expect(result).toBe(true);
+      expect(fileList[0].type).toBe('application/xml');
+      expect(setError).not.toHaveBeenCalled();
+    },
+  );
+
   it('rejects unknown extensions that report application/octet-stream', () => {
     const fileList = [makeFile('unknown.xyz', 'application/octet-stream', 128)];
     const result = validateFiles({ files, fileList, setError, endpointFileConfig, fileConfig });
