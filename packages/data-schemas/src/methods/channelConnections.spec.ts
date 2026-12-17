@@ -3,6 +3,7 @@ import { ResourceType, PermissionBits, PrincipalType } from 'librechat-data-prov
 import type { ChannelIdentityRecord } from './channelIdentity';
 import type { AgentChannelRecord } from './channel';
 import { interceptWrites, overtaken, stopAfter, topologies } from './test-helpers';
+import { closeChannelScope, hasChannelAuthority } from './channelScope';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createResponseScopeModel } from '~/models/responseScope';
@@ -587,7 +588,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           const expectedRevision = await occupy();
           const erase = () => methods().deleteAgentChannel('second', users.manager);
           const work = () => assign('second', { expectedRevision, activate: true });
-          const result = await overtaken(2, last, erase, work);
+          const result = await overtaken(mongoose, 2, last, erase, work);
           stopped = result.stopped;
           await maintain();
           expect(await followed()).toBe('first');
@@ -658,7 +659,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       scoped(async () => {
         await prepare();
         const expectedRevision = await occupy();
-        await stopAfter(2, () => assign('second', { expectedRevision, activate: true }));
+        await stopAfter(mongoose, 2, () => assign('second', { expectedRevision, activate: true }));
         expect(await followed()).toBe('first');
         await closeChannelScope(mongoose, tenantId, 'second');
         await maintain();
@@ -758,6 +759,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         );
         expect(matchedCount).toBe(1);
         const { outcome } = await overtaken(
+          mongoose,
           2,
           Infinity,
           () =>
