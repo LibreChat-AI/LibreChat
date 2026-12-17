@@ -6301,6 +6301,9 @@ export const exhibitsConfigSchema = z
     /**
      * Links that open one artifact for people without an account. Only who may share the artifact,
      * and whose role has SHARE_PUBLIC, can make one. `ALLOW_SHARED_LINKS=false` ends them as well.
+     *
+     * Turn this on once every server runs a release that knows it. An older one does not see that a
+     * link needs a version, and can remove it with the other old versions.
      */
     publicLinks: z
       .object({
