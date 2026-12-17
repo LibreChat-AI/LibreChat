@@ -353,8 +353,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           await before();
           stopped = await stopAfter(last, write);
           const left = await stored();
+          // Nothing else knows whether the manager and the workspace were checked for a route.
+          const abandoned = await rows('SlackRoute').countDocuments({ unchecked: true });
           await maintain();
-          expect(await stored()).toBe(left);
+          expect(await stored()).toBe(left - abandoned);
           for (const row of ['AgentChannel', 'ChannelIdentity', 'SlackRoute', 'AgentApiKey'])
             expect(await rows(row).countDocuments({ unchecked: { $exists: true } })).toBe(0);
           if (!stopped) expect(left).toBe(1);
@@ -664,6 +666,43 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         await closeChannelScope(mongoose, tenantId, 'second');
         await maintain();
         expect(await followed()).toBe('first');
+      }));
+
+    it.each(['free', 'occupied'] as const)(
+      'takes an assignment of a %s target back when its server stops before the checks',
+      (target) =>
+        scoped(async () => {
+          for (let last = 1, stopped = true; stopped; last++) {
+            await prepare();
+            const expectedRevision = target === 'occupied' ? await occupy() : undefined;
+            stopped = await stopAfter(last, () =>
+              assign('second', { expectedRevision, activate: true }),
+            );
+            const reached = await followed();
+            await endings.bot_access_required();
+            await maintain();
+            expect(await followed()).toBe(reached);
+            // Activation, route, and the mark of the route, which is removed after the checks.
+            expect(reached === 'second').toBe(last > 2);
+          }
+        }),
+    );
+
+    it('refuses an assignment that the cleanup took for an unfinished one', () =>
+      scoped(async () => {
+        await prepare();
+        const expectedRevision = await occupy();
+        const restore = interceptWrites(mongoose, {
+          after: async ({ name, collection }) => {
+            if (name !== 'replaceOne' || collection !== 'slackroutes') return;
+            restore();
+            await maintain();
+          },
+        });
+        const result = await assign('second', { expectedRevision, activate: true });
+        expect(result).toEqual({ ok: false, code: 'route_changed' });
+        expect(await followed()).toBe('first');
+        expect((await routes().read(workspaceId))?.revision).toBe(expectedRevision);
       }));
 
     it('leaves a channel active that another assignment came to rely on', () =>

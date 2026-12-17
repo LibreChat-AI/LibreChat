@@ -20,26 +20,28 @@ export const lateConnectionModels = (
   createAgentApiKeyModel(mongoose),
 ];
 
-/** Keeps a route that was just stored. If its channel was deleted before, the previous one returns. */
+/**
+ * Takes back a route whose assignment did not finish. One that was put back this way carries itself
+ * as `replaced`, and stays unless its channel was deleted meanwhile.
+ */
 export async function settleRoute(
   mongoose: typeof import('mongoose'),
   route: SlackRouteRecord,
 ): Promise<void> {
+  const previous = await restoreRoute(mongoose, route);
+  if (previous) return settleRoute(mongoose, previous);
   const { workspaceId, externalChannelId, channelId, revision, tenantId } = route;
   const routes = createSlackRouteModel(mongoose);
   const own = { workspaceId, externalChannelId: externalChannelId ?? null, revision };
-  if (!(await isChannelScopeClosed(mongoose, tenantId, channelId))) {
-    await routes.updateOne(own, { $unset: { unchecked: 1, replaced: 1 } });
-    return;
-  }
-  const previous = await restoreRoute(mongoose, route);
-  if (previous) await settleRoute(mongoose, previous);
-  else await routes.deleteOne(own);
+  if (!route.replaced || (await isChannelScopeClosed(mongoose, tenantId, channelId)))
+    await routes.deleteOne(own);
+  else await routes.updateOne(own, { $unset: { unchecked: 1, replaced: 1 } });
 }
 
 /**
  * Finishes writers that stopped between storing a row and checking it. A row that was stored
  * after the deletion of its channel or account is erased here; an older one only loses its mark.
+ * An unfinished assignment of a route is taken back, because its other checks are not known here.
  * True when there may be more.
  */
 export async function eraseLateConnections(
