@@ -36,6 +36,8 @@ let user: RemoteRequest['user'];
 let visible: object[] = [];
 /** What the model was asked, without what only names the run. */
 let asked: object[] = [];
+/** What the model does instead of answering. */
+let failure: 'refuse' | 'cut' | undefined;
 const env = { ...process.env };
 
 beforeAll(async () => {
@@ -47,6 +49,11 @@ beforeAll(async () => {
     req.on('end', () => {
       const { messages, model: name, stream } = JSON.parse(body);
       asked.push({ messages, name, stream });
+      if (failure === 'refuse') {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        const error = { message: 'The model said no', code: 'refused' };
+        return res.end(JSON.stringify({ error }));
+      }
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const chunk = (delta: object, finish_reason: string | null = null, usage?: object) =>
         res.write(
@@ -60,6 +67,7 @@ beforeAll(async () => {
           })}\n\n`,
         );
       chunk({ role: 'assistant', content: 'Hello from ' });
+      if (failure === 'cut') return setTimeout(() => res.destroy(), 50);
       chunk({ content: 'the model.' });
       chunk({}, 'stop', { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 });
       res.end('data: [DONE]\n\n');
@@ -132,6 +140,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   asked = [];
+  failure = undefined;
   visible = [];
   GenerationJobManager.configure({
     jobStore: new InMemoryJobStore(),
@@ -372,6 +381,56 @@ describe('a remote agent run without Express', () => {
     expect(http.body).toMatchObject({ object: 'response', status: 'completed' });
     expect(answers.map(stable)).toEqual([stable(http.body)]);
     expect(asked[1]).toEqual(asked[0]);
+  });
+});
+
+describe('a streamed Responses run that fails', () => {
+  const ask = async () => {
+    const payload = { model: 'agent_plain', input: 'Hi', store: false, stream: true };
+    const { text } = await request(createApp()).post('/responses').send(payload).expect(200);
+    const frames = text
+      .split('\n')
+      .filter((line) => line.startsWith('data: '))
+      .map((line) => line.slice('data: '.length));
+    expect(frames.pop()).toBe('[DONE]');
+    return frames.map((frame) => JSON.parse(frame));
+  };
+  const ends = ['response.completed', 'response.failed', 'error'];
+
+  it.each(['refuse', 'cut'] as const)('says so once, as the last event (%s)', async (kind) => {
+    failure = kind;
+    const events = await ask();
+    const last = events[events.length - 1];
+    expect(events.filter(({ type }) => ends.includes(type))).toEqual([last]);
+    expect(events.map((event) => event.sequence_number)).toEqual(events.map((_, index) => index));
+    expect(last).toMatchObject({
+      type: 'response.failed',
+      response: { id: events[0].response.id, status: 'failed', completed_at: null, usage: null },
+    });
+  });
+
+  it('gives the error the JSON answer gives', async () => {
+    failure = 'refuse';
+    const payload = { model: 'agent_plain', input: 'Hi', store: false };
+    const json = await request(createApp()).post('/responses').send(payload).expect(400);
+    const events = await ask();
+    const { error } = events[events.length - 1].response;
+    const { type, message, code } = json.body.error;
+    expect(message).toContain('The model said no');
+    const [failed, refused] = [events[0].response.id, message.match(/resp_\w+/)[0]];
+    expect(error).toEqual({ type, message: message.replace(refused, failed), code });
+  });
+
+  it('keeps what the caller has already received, as incomplete', async () => {
+    failure = 'cut';
+    const events = await ask();
+    expect(events[events.length - 1].response.output).toEqual([
+      expect.objectContaining({
+        type: 'message',
+        status: 'incomplete',
+        content: [expect.objectContaining({ type: 'output_text', text: 'Hello from ' })],
+      }),
+    ]);
   });
 });
 
