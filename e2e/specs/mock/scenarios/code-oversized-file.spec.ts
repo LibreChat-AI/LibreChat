@@ -51,12 +51,9 @@ test('a conversation continues running code after the Code API rejects an oversi
     page.getByTestId('composer-tray').getByRole('button', { name: smallName }),
   ).toBeVisible({ timeout: 15000 });
 
-  const turn1Token = uniqueName('turn1');
-  await sendMessageAndWaitForCompletion(page, `E2E_EXECUTE_CODE:${turn1Token}`);
+  await sendMessageAndWaitForCompletion(page, `E2E_EXEC_UPLOADED:${smallName}`);
 
-  await expect(
-    messagesView(page).getByText(`E2E execute_code complete: ${turn1Token}`),
-  ).toBeVisible();
+  await expect(messagesView(page).getByText(`E2E code exec complete: ${smallName}`)).toBeVisible();
   await expect(messagesView(page).getByText(`"${oversizedName}"`).first()).toBeVisible();
   await expect(messagesView(page).getByText(/Failed to provision/)).toHaveCount(0);
   await expect
@@ -77,11 +74,10 @@ test('a conversation continues running code after the Code API rejects an oversi
   );
   expect(firstTurnFailures.length).toBeGreaterThan(0);
 
-  const turn2Token = uniqueName('turn2');
-  await sendMessageAndWaitForCompletion(page, `E2E_EXECUTE_CODE:${turn2Token}`);
+  await sendMessageAndWaitForCompletion(page, `E2E_EXEC_PERSIST:${smallName}`);
 
   await expect(
-    messagesView(page).getByText(`E2E execute_code complete: ${turn2Token}`),
+    messagesView(page).getByText(`E2E code persistence complete: ${smallName}`),
   ).toBeVisible();
   await expect(messagesView(page).getByText(/Failed to provision/)).toHaveCount(0);
   await expect
