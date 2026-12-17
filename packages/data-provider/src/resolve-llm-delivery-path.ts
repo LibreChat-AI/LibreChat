@@ -5,6 +5,7 @@ import type { TEndpoint } from './config';
 import {
   excelMimeTypes,
   codeTypeMapping,
+  knownMimeUniverse,
   retrievalMimeTypes,
   isExplicitMimeConfig,
   isBedrockDocumentType,
@@ -362,7 +363,17 @@ export function canToolResourceConsume(toolResource: string, mimeType: string): 
 const FILE_SEARCH_ACCEPT_ALIASES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['application/javascript', ['.js']],
   ['application/x-yaml', ['.yaml', '.yml']],
+  ['text/xml', ['.xml']],
+  ['text/x-script.python', ['.py']],
 ];
+
+const FILE_SEARCH_KNOWN_MIME_TYPES: readonly string[] = Array.from(
+  new Set<string>([
+    ...knownMimeUniverse,
+    ...Object.values(codeTypeMapping),
+    ...FILE_SEARCH_ACCEPT_ALIASES.map(([mimeType]) => mimeType),
+  ]),
+);
 
 /**
  * Builds the HTML `<input type="file" accept="...">` value for `file_search`-consumable types,
@@ -370,8 +381,20 @@ const FILE_SEARCH_ACCEPT_ALIASES: ReadonlyArray<readonly [string, readonly strin
  *
  * Derived from {@link canToolResourceConsume} and the shared MIME/extension maps so the file
  * picker stays aligned with upload-time enforcement and excludes unsupported media/archives.
+ * Returns `undefined` when a configured pattern matches no known MIME type so custom `text/*`
+ * types are never hidden by the OS picker.
  */
 export function getFileSearchAccept(supportedMimeTypes?: RegexLike[]): string | undefined {
+  if (
+    supportedMimeTypes != null &&
+    supportedMimeTypes.length > 0 &&
+    !supportedMimeTypes.every((pattern) =>
+      FILE_SEARCH_KNOWN_MIME_TYPES.some((mimeType) => pattern.test(mimeType)),
+    )
+  ) {
+    return undefined;
+  }
+
   const allowed = (mimeType: string): boolean =>
     canToolResourceConsume(EToolResources.file_search, mimeType) &&
     (supportedMimeTypes == null || supportedMimeTypes.some((pattern) => pattern.test(mimeType)));
@@ -385,7 +408,15 @@ export function getFileSearchAccept(supportedMimeTypes?: RegexLike[]): string | 
     }
   };
 
-  if (allowed('text/x-librechat-probe')) {
+  /* Any allowed text/* type emits the text/* wildcard so combined patterns like
+   * ^text/(plain|x-custom)$ still let browsers pick custom text/* subtypes, matching
+   * how buildMimeAccept collapses media categories to their wildcard token. */
+  const hasAllowedText =
+    allowed('text/x-librechat-probe') ||
+    FILE_SEARCH_KNOWN_MIME_TYPES.some(
+      (mimeType) => mimeType.startsWith('text/') && allowed(mimeType),
+    );
+  if (hasAllowedText) {
     push('text/*');
   }
 

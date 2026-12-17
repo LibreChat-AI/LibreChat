@@ -818,6 +818,28 @@ describe('canToolResourceConsume', () => {
       convertStringsToRegex(['^application/pdf$', '^image/png$']),
     );
     expect(intersected).toBe('.pdf,application/pdf');
+    const vttTokens = new Set(
+      (getFileSearchAccept(convertStringsToRegex(['^application/pdf$', '^text/vtt$'])) ?? '').split(
+        ',',
+      ),
+    );
+    expect(vttTokens.has('text/*')).toBe(true);
+    expect(vttTokens.has('.pdf')).toBe(true);
+    expect(vttTokens.has('.vtt')).toBe(true);
+    expect(vttTokens.has('text/vtt')).toBe(true);
+    expect(vttTokens.has('image/*')).toBe(false);
+
+    const mixedCustomText = new Set(
+      (getFileSearchAccept(convertStringsToRegex(['^text/(plain|x-custom)$'])) ?? '').split(','),
+    );
+    expect(mixedCustomText.has('text/*')).toBe(true);
+    expect(mixedCustomText.has('.txt')).toBe(true);
+    expect(mixedCustomText.has('.pdf')).toBe(false);
+    expect(mixedCustomText.has('image/*')).toBe(false);
+
+    expect(
+      getFileSearchAccept(convertStringsToRegex(['^application/pdf$', '^text/x-custom$'])),
+    ).toBeUndefined();
     expect(getFileSearchAccept(convertStringsToRegex(['^image/.*$']))).toBeUndefined();
   });
 });
