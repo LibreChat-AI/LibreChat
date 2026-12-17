@@ -21,18 +21,21 @@ function visibleText(message: AIMessage): string | undefined {
 }
 type Anchor = (message: Pick<AIMessage, 'content' | 'tool_calls'>) => string | undefined;
 
-/** Restore only the assistant segments identified by authenticated, ordered call IDs and the complete digest. */
-export function restoreSignedToolTurns(
+/**
+ * Restore only the assistant segments identified by authenticated, ordered call IDs and the complete digest.
+ * Returns the layouts that do not fit the messages; with any of those, no message is changed.
+ */
+export function restoreSignedToolTurns<T extends TurnLayout>(
   messages: BaseMessage[],
-  layouts: TurnLayout[],
+  layouts: T[],
   anchor: Anchor,
-): boolean {
+): T[] {
   const turns = new Map(
     layouts
       .filter((layout) => layout.callIds?.length)
       .map((layout) => [JSON.stringify([layout.source, layout.anchor]), layout]),
   );
-  if (!turns.size) return true;
+  if (!turns.size) return [];
   const locations = new Map<string | undefined, Map<string, number>>();
   for (const layout of turns.values()) locations.set(layout.source, new Map());
   const stored = [...locations.keys()].some((source) => source !== undefined);
@@ -50,7 +53,9 @@ export function restoreSignedToolTurns(
     }
   }
   const replacements = new Map<BaseMessage, AIMessage | null>();
-  for (const layout of turns.values()) {
+  const claims = new Map<BaseMessage, T>();
+  const failed = new Set<T>();
+  const merge = (layout: T): boolean => {
     const { anchor: expected, source } = layout;
     const ids = layout.callIds!;
     const positions = locations.get(source)!;
@@ -149,8 +154,12 @@ export function restoreSignedToolTurns(
       content = text;
     }
     if (!selected) return false;
-    if (selected.some((message) => replacements.has(message))) return false;
-    if (selected.length === 1) continue;
+    const rivals = selected.flatMap((message) => claims.get(message) ?? []);
+    if (rivals.length) {
+      for (const rival of rivals) failed.add(rival);
+      return false;
+    }
+    if (selected.length === 1) return true;
     const merged = new AIMessage({
       content,
       tool_calls: calls,
@@ -166,9 +175,15 @@ export function restoreSignedToolTurns(
         lineage.flatMap((entry) => entry.provenance.parts),
       );
     }
-    for (const piece of selected) replacements.set(piece, null);
+    for (const piece of selected) {
+      replacements.set(piece, null);
+      claims.set(piece, layout);
+    }
     replacements.set(selected[0], merged);
-  }
+    return true;
+  };
+  for (const layout of turns.values()) if (!merge(layout)) failed.add(layout);
+  if (failed.size) return [...failed];
   if (replacements.size) {
     let next = 0;
     for (const message of messages) {
@@ -177,7 +192,7 @@ export function restoreSignedToolTurns(
     }
     messages.length = next;
   }
-  return true;
+  return [];
 }
 
 /** Pairing by ID later moves results beside their calls. Check public turn boundaries before that move. */

@@ -8,6 +8,7 @@
             "index": 0,
             "message": {
               "content": "LookingDone",
+              "reasoning": "A tool helps.",
               "role": "assistant"
             }
           }
@@ -82,6 +83,11 @@
         },
         {
           "content": [
+            {
+              "signature": "golden-signature",
+              "thinking": "A tool helps.",
+              "type": "thinking"
+            },
             {
               "text": "Looking",
               "type": "text"
