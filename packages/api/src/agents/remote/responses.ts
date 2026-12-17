@@ -11,6 +11,7 @@ import type { ForegroundHistoryMessage } from '../responses/foreground';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { ClientToolHandoff } from '../responses/clientTools';
+import type { RemoteFailureAgent } from '../failures/remote';
 import type { ResponsesRunEnvelope } from '../envelope';
 import type { OpenAIRunContextParams } from './prompt';
 import type { Response } from '../responses/types';
@@ -56,6 +57,7 @@ import {
   prepareResponseReasoningPrompt,
   handleResponseReasoningFailure,
 } from '../responses/prompt';
+import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
 import { bindStoredClientResults, loadForegroundResponseHistory } from '../responses/foreground';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
@@ -66,15 +68,14 @@ import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
 import { buildAgentContextAttachmentsByAgentId } from '../attachments';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
-import { createTerminalRunErrorObserver } from '../failures/terminal';
 import { createRemoteExecutionContext } from '../authority/context';
 import { formatResponseMessages } from '../responses/continuation';
 import { buildResponseInputChain } from '../responses/persistence';
 import { stripActivityLabelParts } from '../activityLabels/wiring';
 import { injectSkillPrimes, extractManualSkills } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
-import { buildInitialToolSessions } from '../codeFilesSession';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
+import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { stripUnusableSummaryParts } from '../compaction';
 import { waitForAgentExecutionWrites } from './lifecycle';
@@ -363,8 +364,10 @@ export async function runRemoteResponse(
     return output.error(refusal.status, refusal.message, 'invalid_request', refusal.code);
   }
 
+  let failureAgents: readonly RemoteFailureAgent[] = [];
   const responseRuntime = output.createRuntime({
     generateResponseId: helpers.generateResponseId,
+    describeFailure: (error) => failure.describe(error, failureAgents),
   });
   const { responseId, background } = responseRuntime;
   const executionContext = helpers.createRemoteExecutionContext({
@@ -374,11 +377,12 @@ export async function runRemoteResponse(
     background,
     keyId: services.keyId,
   });
-  const terminalRunError = createTerminalRunErrorObserver({
+  const failure = createRemoteRunFailure({
     maxProviderErrorChars: appConfig?.endpoints?.agents?.maxProviderErrorChars,
     logger,
-    responseMessageId: responseId,
+    responseId,
     source: LOG_PREFIX,
+    proxy: services.proxy,
     protectionEnabled: hasModelBoundContentProtection(appConfig?.filters, legacyPii),
   });
   const context = helpers.createResponseContext(request, responseId);
@@ -430,8 +434,8 @@ export async function runRemoteResponse(
     },
     handleExecutionError: (error, signal) =>
       handleResponseReasoningFailure(error, output.error, () => {
-        terminalRunError.log(error, signal);
-        return output.executionError(error);
+        failure.log(error, signal);
+        return output.executionError(error, failure.describe(error, failureAgents));
       }),
     balance: services.balance,
     execute: async (execution, scope) => {
@@ -524,6 +528,7 @@ export async function runRemoteResponse(
       const {
         primaryConfig,
         memoryAvailable,
+        accessibleSkillIds,
         modelBoundAgents,
         agentToolContexts,
         handoffAgentConfigs,
@@ -531,12 +536,26 @@ export async function runRemoteResponse(
         getRoutedToolContext,
         resolveEndpointTokenConfig,
       } = setup;
-      const initialSessions = helpers.buildInitialToolSessions({ agents: runAgents });
+      failureAgents = modelBoundAgents;
       helpers.assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
         legacyPii,
         agents: modelBoundAgents,
+      });
+      // Every skill the caller may see counts: the agent may have changed since an earlier turn.
+      const earlierSkills = await services.primeSkills({
+        payload: previousMessages,
+        signal: execution.signal,
+        accessibleSkillIds,
+        executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
+          userId: principal.userId,
+          conversationId,
+        }),
+      });
+      const initialSessions = helpers.buildInitialToolSessions({
+        agents: runAgents,
+        skillSessions: earlierSkills.initialSessions,
       });
 
       const agentScopedContext = await services.buildScopedContext({
@@ -616,6 +635,7 @@ export async function runRemoteResponse(
           modelBoundAgents,
           previousMessages,
           submitted,
+          skills: earlierSkills.skills,
           input: request.input,
           chain: inputChain.messages,
           store: request.store,
@@ -754,7 +774,7 @@ export async function runRemoteResponse(
             handlers,
             modelCallbacks: createApiModelCallbacks({
               appConfig: filterConfig,
-              terminalRunError,
+              terminalRunError: failure,
               onTraversalFailure: reportLocatorTraversalFailure,
               storedMessages: asStoredContent(storedMessages),
               resolvedFiles: modelBoundFiles,

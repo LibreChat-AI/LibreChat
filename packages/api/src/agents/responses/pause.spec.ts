@@ -438,6 +438,7 @@ it.each([
           endpoints: { agents: { checkpointer } },
         };
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: () => 'It failed.',
           getMessage: async () => null,
           jobs: manager,
         });
@@ -863,6 +864,7 @@ it.each(['unchanged', 'environment', 'definition', 'workspace'] as const)(
           endpoints: { agents: { checkpointer } },
         };
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: () => 'It failed.',
           getMessage: async () => null,
           jobs: manager,
         });
@@ -1272,6 +1274,7 @@ it.each([
       );
       app.post('/', async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: () => 'It failed.',
           getMessage: async () => null,
           jobs: manager,
         });
@@ -1726,6 +1729,7 @@ it('persists a session approval before compiling the resumed SDK graph and avoid
       };
       const writes = jest.fn(methods.addConvoToolApprovalAllows);
       const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: () => 'It failed.',
         getMessage: async () => null,
         jobs: manager,
         addConvoToolApprovalAllows: writes,

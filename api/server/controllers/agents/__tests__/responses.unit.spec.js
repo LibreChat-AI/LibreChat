@@ -358,6 +358,7 @@ jest.mock('@librechat/api', () => ({
   createTerminalRunErrorObserver: (...args) =>
     jest.requireActual('@librechat/api').createTerminalRunErrorObserver(...args),
   buildInitialToolSessions: jest.fn().mockReturnValue(mockInitialSessions),
+  primeInvokedSkillsForProfiles: jest.fn(async () => ({})),
   applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
   buildRunToolSet: jest.fn().mockReturnValue(new Set()),
   /** No fixture declares a caller-executed tool, so the handoff stays inert. */
@@ -874,7 +875,7 @@ describe('createResponse controller', () => {
     expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
       res,
       403,
-      'An error occurred while processing the request',
+      'An error occurred while processing the request. (Response id: resp_mock-123)',
       'invalid_request',
     );
   });
@@ -3059,12 +3060,15 @@ describe('createResponse controller', () => {
       const errorLog = logger.error.mock.calls.find(
         ([message]) => message === '[Responses API] Error:',
       );
-      expect(errorLog).toEqual(['[Responses API] Error:', { type: 'Error', status: 502 }]);
+      expect(errorLog).toEqual([
+        '[Responses API] Error:',
+        { type: 'Error', status: 502, responseId: 'resp_mock-123' },
+      ]);
       expect(JSON.stringify(errorLog)).not.toContain(rawValue);
       expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
         res,
         500,
-        'An error occurred while processing the request',
+        'An error occurred while processing the request. (Response id: resp_mock-123)',
         'server_error',
       );
       expect(JSON.stringify(api.sendResponsesErrorResponse.mock.calls)).not.toContain(rawValue);
@@ -3107,14 +3111,15 @@ describe('createResponse controller', () => {
             errorOrigin: 'model_provider',
             errorType: '503',
             traceId: 'da34f2d846b1b1b770afe89e670770d5',
+            responseId: 'resp_mock-123',
+            providerCode: 'ERR_REMOTE',
           },
         ]);
         expect(JSON.stringify(errorLog)).not.toContain(rawValue);
-        expect(JSON.stringify(errorLog)).not.toContain('ERR_REMOTE');
       },
     );
 
-    it('preserves the legacy provider error when protection is inactive', async () => {
+    it('keeps the text of our own failure out of the JSON answer when protection is inactive', async () => {
       const api = require('@librechat/api');
       const rawValue = 'LEGACY-RESPONSES-PROVIDER-ERROR';
       api.createRun.mockRejectedValueOnce(
@@ -3126,7 +3131,7 @@ describe('createResponse controller', () => {
       expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
         res,
         500,
-        rawValue,
+        'An error occurred while processing the request. (Response id: resp_mock-123)',
         'server_error',
         'ERR_LEGACY_REMOTE',
         expect.anything(),
@@ -3136,21 +3141,24 @@ describe('createResponse controller', () => {
     it.each([
       ['a management-only prompt', { prompts: { pii: {} } }],
       ['an inert message', { messages: { pii: { starterPatterns: [] } } }],
-    ])('preserves the legacy provider error for %s policy', async (_policy, filters) => {
-      const api = require('@librechat/api');
-      const rawValue = 'LEGACY-RESPONSES-CONFIGURED-PROVIDER-ERROR';
-      req.config.filters = filters;
-      api.createRun.mockRejectedValueOnce(new Error(rawValue));
+    ])(
+      'keeps the text of our own failure out of the JSON answer for %s policy',
+      async (_policy, filters) => {
+        const api = require('@librechat/api');
+        const rawValue = 'LEGACY-RESPONSES-CONFIGURED-PROVIDER-ERROR';
+        req.config.filters = filters;
+        api.createRun.mockRejectedValueOnce(new Error(rawValue));
 
-      await createResponse(req, res);
+        await createResponse(req, res);
 
-      expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
-        res,
-        500,
-        rawValue,
-        'server_error',
-      );
-    });
+        expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
+          res,
+          500,
+          'An error occurred while processing the request. (Response id: resp_mock-123)',
+          'server_error',
+        );
+      },
+    );
 
     it('logs bounded metadata for tool callback failures', async () => {
       const api = require('@librechat/api');
@@ -3261,6 +3269,53 @@ describe('createResponse controller', () => {
         models.getConvo.mock.invocationCallOrder[0],
       );
       expect(api.initializeAgent).toHaveBeenCalled();
+    });
+
+    it('seeds the files of skills that earlier turns used, on every code route of the run', async () => {
+      const api = require('@librechat/api');
+      const models = require('~/models');
+      const codeExecutionContext = { executionProfile: 'default', codeSessionKey: 'code' };
+      const skillSessions = new Map([['code', { session_id: 'skills', files: [] }]]);
+      models.getMessages.mockResolvedValueOnce([
+        {
+          messageId: 'question',
+          isCreatedByUser: true,
+          parentMessageId: '00000000-0000-0000-0000-000000000000',
+          text: 'Hi',
+        },
+        { messageId: 'resp_abc', parentMessageId: 'question', text: 'Hello' },
+      ]);
+      models.getMessage.mockResolvedValueOnce({
+        messageId: 'resp_abc',
+        conversationId: 'thread',
+        isCreatedByUser: false,
+      });
+      models.getConvo.mockResolvedValueOnce({ conversationId: 'thread' });
+      api.initializeAgent.mockResolvedValueOnce({
+        ...(await api.initializeAgent()),
+        codeEnvAvailable: true,
+        codeExecutionContext,
+      });
+      api.primeInvokedSkillsForProfiles.mockResolvedValueOnce({ initialSessions: skillSessions });
+      api.validateResponseRequest.mockReturnValueOnce({
+        request: { model: 'agent-123', input: 'Hello', previous_response_id: 'resp_abc' },
+      });
+
+      await createResponse(req, res);
+
+      expect(api.primeInvokedSkillsForProfiles).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          req,
+          payload: [
+            expect.objectContaining({ messageId: 'question' }),
+            expect.objectContaining({ messageId: 'resp_abc' }),
+          ],
+          executionProfiles: [{ codeExecutionContext, codeSessionKeys: ['code'] }],
+        }),
+      );
+      expect(api.buildInitialToolSessions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ skillSessions }),
+      );
     });
 
     it('keeps Project-unavailable errors as Responses not-found responses', async () => {

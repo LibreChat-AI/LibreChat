@@ -32,6 +32,8 @@ let mongo: MongoMemoryServer;
 let model: Server;
 let ports: RemoteAgentPorts;
 let user: RemoteRequest['user'];
+/** The skills that the caller may see. */
+let visible: object[] = [];
 /** What the model was asked, without what only names the run. */
 let asked: object[] = [];
 const env = { ...process.env };
@@ -104,11 +106,14 @@ beforeAll(async () => {
     streamToolEnd: () => async () => undefined,
     summarization: () => ({}),
     getSkillMethods: () => db,
-    getSkillToolDeps: () => ({}),
+    getSkillToolDeps: () => ({
+      getSkillByName: db.getSkillByName,
+      listSkillFiles: db.listSkillFiles,
+    }),
     buildAgentToolContext: ({ agent }: { agent: object }) => ({ agent }),
     resolveMemoryAvailability: () => false,
     getLinkedInstructionsResolver: () => async () => undefined,
-    findAccessibleResources: async () => [],
+    findAccessibleResources: async () => visible,
     withDeploymentSkillIds: (ids: object[]) => ids,
     getTokenConfigStore: () => undefined,
     getMCPManager: () => ({}),
@@ -127,6 +132,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   asked = [];
+  visible = [];
   GenerationJobManager.configure({
     jobStore: new InMemoryJobStore(),
     eventTransport: new InMemoryEventTransport(),
@@ -166,6 +172,7 @@ function createServices(): RemoteAgentServices {
     checkMCPLoad: () => undefined,
     resolveToolRoleGrants: async () => ({ runCode: false, fileSearch: false, webSearch: false }),
     canCreateSkill: async () => false,
+    primeSkills: async () => ({}),
     getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
     getConfigServers: async () => undefined,
     loadToolDefinitions: async () => null,
@@ -266,11 +273,11 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
 }
 
 /** The route as the app builds it: the same executor, with a host bound to a request. */
-function createApp() {
+function createApp(config = appConfig) {
   const app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
-    Object.assign(req, { user, config: appConfig, tenantId: TENANT });
+    Object.assign(req, { user, config, tenantId: TENANT });
     next();
   });
   const executor = createRemoteAgentExecutor(ports.deps);
@@ -365,5 +372,77 @@ describe('a remote agent run without Express', () => {
     expect(http.body).toMatchObject({ object: 'response', status: 'completed' });
     expect(answers.map(stable)).toEqual([stable(http.body)]);
     expect(asked[1]).toEqual(asked[0]);
+  });
+});
+
+describe('a skill that an earlier turn of a stored response used', () => {
+  const agents = { capabilities: ['skills'] };
+  const config = { endpoints: { agents } } as unknown as AppConfig;
+  const body = 'Always greet twice.';
+  let skillId: object;
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const skill = await mongoose.models.Skill.create({
+        name: 'greeting',
+        description: 'How to greet',
+        body,
+        author: user.id,
+        authorName: 'Owner',
+        tenantId: TENANT,
+      });
+      skillId = skill._id;
+      await mongoose.models.Agent.create({
+        id: 'agent_skilled',
+        name: 'Skilled',
+        author: user.id,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        skills_enabled: true,
+      });
+    }),
+  );
+
+  /** Answers a first turn, lets its stored answer use the skill, and continues from it. */
+  async function continueTurn(payload: object = {}) {
+    const app = createApp(config);
+    const turn = { model: 'agent_skilled', store: true };
+    const first = await request(app)
+      .post('/responses')
+      .send({ ...turn, input: 'Greet me' })
+      .expect(200);
+    const tool_call = {
+      id: 'call_1',
+      name: 'skill',
+      args: JSON.stringify({ skillName: 'greeting' }),
+      output: 'Skill loaded',
+      type: 'tool_call',
+      progress: 1,
+    };
+    const stored = await mongoose.models.Message.collection.updateOne(
+      { messageId: first.body.id },
+      { $push: { content: { $each: [{ type: 'tool_call', tool_call }], $position: 0 } } } as object,
+    );
+    expect(stored.modifiedCount).toBe(1);
+    await request(app)
+      .post('/responses')
+      .send({ ...turn, input: 'And goodbye?', previous_response_id: first.body.id, ...payload })
+      .expect(200);
+    return asked.map((turn) => JSON.stringify(turn).split(body).length - 1);
+  }
+
+  it('gives the model its instructions again, once', async () => {
+    visible = [skillId];
+    expect(await continueTurn()).toEqual([0, 1]);
+  });
+
+  it('leaves them out when the caller may no longer see the skill', async () => {
+    expect(await continueTurn()).toEqual([0, 0]);
+  });
+
+  it('adds them once when the new turn asks for the skill as well', async () => {
+    visible = [skillId];
+    expect(await continueTurn({ manualSkills: ['greeting'] })).toEqual([0, 1]);
   });
 });

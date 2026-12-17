@@ -7,12 +7,10 @@ import {
 } from './channelFeedbackErasure';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
+import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { eraseResponseTickets } from './responseTicket';
 import { runAsSystem } from '~/config/tenantContext';
 import { durableWrite } from '~/utils/durability';
-
-/** A missed attempt means that another writer got through, which the next look then sees. */
-const CONTENTION_ATTEMPTS = 8;
 
 /** Response-bound conversation IDs are immutable: jobs and checkpoints retain that identity.
  * An empty source scope is closed before replacement so delayed admission cannot orphan data. */
@@ -66,8 +64,9 @@ export async function discoverResponseOwners(
  * Raises the scope's revision and, with a deadline, shortens the scope to it. `align` brings the
  * rows in line. It runs before the scope is shortened, so no stop in between leaves a row that
  * outlives its scope and that nothing looks for. The scope names the deadline before that, so
- * that the cleanup of a run whose row expires after such a stop still knows the reason. A row that is admitted meanwhile raises the
- * revision and causes another look; one that is admitted later finds the new deadline.
+ * that the cleanup of a run whose row expires after such a stop still knows the reason. A row
+ * that is admitted meanwhile raises the revision and causes another look; one that is admitted
+ * later finds the new deadline.
  * Null when no scope matches `open`.
  */
 export async function joinResponseScope(

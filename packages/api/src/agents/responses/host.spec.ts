@@ -40,6 +40,7 @@ import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { PreflightError } from '~/agents/authority/preflight';
+import { createRemoteRunFailure } from '../failures/remote';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { createAgentRunConcurrency } from '../limits/runs';
@@ -55,6 +56,13 @@ import { executeAgentRun } from '../remote/host';
 import { createRunSlots } from '../limits/slots';
 import { GenerationJobManager } from '~/stream';
 import { createResponseTurn } from './turn';
+
+const failure = createRemoteRunFailure({
+  logger: { error: jest.fn(), debug: jest.fn() },
+  source: '[Test]',
+  responseId: 'resp_1',
+  protectionEnabled: false,
+});
 
 let mongo: MongoMemoryReplSet;
 let jobStore: InMemoryJobStore;
@@ -215,6 +223,7 @@ async function fixture(
         payload: req.body,
       });
       const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
         getMessage: db.getMessage,
         jobs: GenerationJobManager,
       });

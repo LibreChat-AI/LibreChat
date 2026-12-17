@@ -378,39 +378,45 @@ describe.each(['standalone', 'replica set'])('Discord durable inbox on %s', (top
 
   it('delivers a saved direct response to a legacy gateway at the minute limit', async () => {
     const now = new Date();
-    const item = { ...make(now), applicationId: '6089' };
-    const limits = {
-      maxPendingPerActor: 1,
-      admissionsPerMinute: { application: 1, actor: 1, channel: 1 },
-    };
-    const store = createDiscordInboxStorage(db, routingKey, async () => limits);
-    const { encryptedPayload, ...body } = item;
-    const saved = 'v3:' + 'ee'.repeat(16) + ':dead';
-    await scope(async () => {
-      const first = await store.submit({ ...body, direct: true }, now);
-      if (!first.ok || !first.direct) throw new Error('Expected direct admission');
-      expect(
-        await store.finishDirect(item.applicationId, item.eventId, first.direct, saved),
-      ).toEqual({
-        state: 'direct',
-        reply: saved,
+    /** The limit counts per minute of the database clock, which must not turn during the test. */
+    const sample = jest.spyOn(clock, 'readServerTime').mockResolvedValue(now);
+    try {
+      const item = { ...make(now), applicationId: '6089' };
+      const limits = {
+        maxPendingPerActor: 1,
+        admissionsPerMinute: { application: 1, actor: 1, channel: 1 },
+      };
+      const store = createDiscordInboxStorage(db, routingKey, async () => limits);
+      const { encryptedPayload, ...body } = item;
+      const saved = 'v3:' + 'ee'.repeat(16) + ':dead';
+      await scope(async () => {
+        const first = await store.submit({ ...body, direct: true }, now);
+        if (!first.ok || !first.direct) throw new Error('Expected direct admission');
+        expect(
+          await store.finishDirect(item.applicationId, item.eventId, first.direct, saved),
+        ).toEqual({
+          state: 'direct',
+          reply: saved,
+        });
+        const retries = await Promise.all([
+          store.submit(item, now, true),
+          store.submit(item, now, true),
+        ]);
+        expect(retries).toContainEqual({ ok: true, duplicate: false });
+        expect(retries).toContainEqual({ ok: true, duplicate: true });
+        const effects = createDiscordEffectStorage(db);
+        const claim = await effects.claim(item.applicationId);
+        expect(claim).toMatchObject({ stage: 'reply', encryptedPayload, encryptedReply: saved });
+        expect(await effects.finish(claim!)).toBe(true);
+        expect(await effects.claim(item.applicationId)).toBeNull();
+        expect(await store.submit({ ...item, eventId: '24' }, now)).toEqual({
+          ok: false,
+          code: 'rate_limited',
+        });
       });
-      const retries = await Promise.all([
-        store.submit(item, now, true),
-        store.submit(item, now, true),
-      ]);
-      expect(retries).toContainEqual({ ok: true, duplicate: false });
-      expect(retries).toContainEqual({ ok: true, duplicate: true });
-      const effects = createDiscordEffectStorage(db);
-      const claim = await effects.claim(item.applicationId);
-      expect(claim).toMatchObject({ stage: 'reply', encryptedPayload, encryptedReply: saved });
-      expect(await effects.finish(claim!)).toBe(true);
-      expect(await effects.claim(item.applicationId)).toBeNull();
-      expect(await store.submit({ ...item, eventId: '24' }, now)).toEqual({
-        ok: false,
-        code: 'rate_limited',
-      });
-    });
+    } finally {
+      sample.mockRestore();
+    }
   });
 
   it.each([false, true])(

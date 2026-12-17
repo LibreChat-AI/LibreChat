@@ -21,14 +21,19 @@ test.describe('message actions', () => {
     expect((await sendMessageAndWaitForCompletion(page, prompt)).ok()).toBeTruthy();
     const thread = messagesView(page);
     const action = thread.getByRole('button', { name: 'More options' }).first();
-    const remove = page.getByRole('menuitem', { name: 'Delete message' });
+    const menu = page.getByRole('menu', { name: 'More options' });
+    const remove = menu.getByRole('menuitem', { name: 'Delete message' });
     await action.focus();
     await action.press('Enter');
+    /** The menu takes the focus once it is open. A key pressed on a row before that is lost. */
+    await expect(menu).toBeFocused();
     await remove.press('Enter');
     const dialog = page.getByRole('dialog', { name: 'Delete message' });
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(action).toBeFocused();
     await action.press('Enter');
+    /** From the second opening on, the menu puts the focus on its first row. */
+    await expect(menu.getByRole('menuitem', { name: 'Fork' })).toBeFocused();
     await remove.press('Enter');
     const deleted = page.waitForResponse(
       (response) =>

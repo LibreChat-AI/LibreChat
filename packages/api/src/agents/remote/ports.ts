@@ -21,13 +21,16 @@ import type {
   PreparedOpenAIRunPrompt,
 } from './prompt';
 import type {
+  PrimeInvokedSkillsForProfilesDeps,
+  primeInvokedSkillsForProfiles,
+} from '../skillFiles';
+import type {
   ResponseExecutionRuntime,
   createResponseExecutionRuntime,
 } from '../responses/runtime';
 import type { GeneratedFileQueueDeps, createGeneratedFileQueue } from '~/files/provision/callback';
 import type { RemoteDiscoveryDeps, RemoteDiscoveryParams, RemoteRunAgents } from './discovery';
 import type { AgentTokenContextLike, RecordUsageDeps, TokenConfigStore } from '../usage';
-import type { ChatCompletionResponse, OpenAIResponseContext } from '../openai/types';
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
 import type { createResponseAccountingSnapshot } from '../responses/accounting';
 import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
@@ -41,6 +44,7 @@ import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { BulkWriteDeps, PricingFns } from '../transactions';
 import type { DiscoverConnectedAgentsDeps } from '../discovery';
+import type { ChatCompletionResponse } from '../openai/types';
 import type { announceReply } from '~/conversations/announce';
 import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
@@ -220,6 +224,8 @@ export interface RemoteAgentServices
   readonly tenantId?: string;
   /** The personal API key the run was started with, if any. */
   readonly keyId?: string;
+  /** The proxy that model calls go through. */
+  readonly proxy?: string;
   readonly sdkModelHost?: Parameters<typeof createRun>[0]['sdkModelHost'];
   /** The files an agent that runs on a registered SDK worker may read, if its worker may. */
   openSdkFiles(agent: Pick<Agent, 'sdk_runtime'>): RemoteSdkFileTurn | undefined;
@@ -241,6 +247,13 @@ export interface RemoteAgentServices
   checkMCPLoad(): ReturnType<typeof checkMCPLoad>;
   resolveToolRoleGrants(): Promise<ToolRoleGrants>;
   canCreateSkill(): Promise<boolean>;
+  /** Loads the skills that earlier turns used, as far as the caller may still see them. */
+  primeSkills(
+    params: Pick<
+      PrimeInvokedSkillsForProfilesDeps,
+      'payload' | 'signal' | 'accessibleSkillIds' | 'executionProfiles'
+    >,
+  ): ReturnType<typeof primeInvokedSkillsForProfiles>;
   getEndpointModels: RemoteDiscoveryParams['getEndpointModels'];
   getConfigServers(): Promise<Record<string, ParsedServerConfig> | undefined>;
 
@@ -288,8 +301,9 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
   readonly connection: AgentExecutionConnection;
   end(): void;
   json(body: ChatCompletionResponse | undefined): void;
-  /** Answers a run that failed, inside its stream once that is open. */
-  executionError(error: unknown, context: OpenAIResponseContext): void;
+  /** Answers a run that failed. Once its stream is open, the answer is an error object in it
+   *  that carries `message`. */
+  executionError(error: unknown, message: string): void;
   /** The projection behind both wire modes and the stored copy. */
   createCompletion(
     options: Omit<Parameters<typeof createChatCompletionOutput>[0], 'req' | 'writer' | 'storage'>,
@@ -299,13 +313,16 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
 type ResponseTransport = ResponseStageInput['transport'];
 
 export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig['res']> {
-  /** Answers a run that failed, inside its stream once that is open. */
-  executionError(error: unknown): void;
+  /** Answers a run that failed with `message`. Once its stream is open, it only ends that. */
+  executionError(error: unknown, message: string): void;
   /** Ends what a background worker was to finish, when its run is refused before it starts. */
   retire(): Promise<void>;
   /** Also answers a background worker, before its run starts. */
   createRuntime(
-    options: Pick<Parameters<typeof createResponseExecutionRuntime>[2], 'generateResponseId'>,
+    options: Pick<
+      Parameters<typeof createResponseExecutionRuntime>[2],
+      'generateResponseId' | 'describeFailure'
+    >,
   ): ResponseExecutionRuntime;
   /** The tool end callback of a stream, which reports attachments as events of this protocol. */
   streamToolEnd(

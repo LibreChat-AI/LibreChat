@@ -27,6 +27,10 @@ import {
   mergeLeadingSystemMessages,
 } from '../openai/service';
 import { assertModelBoundContent as defaultAssertModelBoundContent } from '~/middleware/modelBoundContent';
+import {
+  injectSkillPrimes as defaultInjectSkillPrimes,
+  collectFreshSkillPrimeNames,
+} from '../skills';
 import { collectModelBoundAgentFiles as defaultCollectModelBoundAgentFiles } from '../hitl/inspection';
 import { reportLocatorTraversalFailure as defaultReportLocatorTraversalFailure } from '~/app/metrics';
 import { stripActivityLabelParts as defaultStripActivityLabelParts } from '../activityLabels/wiring';
@@ -35,7 +39,6 @@ import { stripUnresolvedToolCallParts as defaultStripUnresolvedToolCallParts } f
 import { stripUnusableSummaryParts as defaultStripUnusableSummaryParts } from '../compaction';
 import { buildInlineMemoryContext as defaultBuildInlineMemoryContext } from '../memory';
 import { applyContextToAgent as defaultApplyContextToAgent } from '../context';
-import { injectSkillPrimes as defaultInjectSkillPrimes } from '../skills';
 import { buildRunToolSet as defaultBuildRunToolSet } from '../tools';
 import { hasResponseReasoning } from '../responses/reasoning';
 import { replayChatToolHistory } from '../openai/toolHistory';
@@ -271,6 +274,8 @@ export interface PrepareResponseRunPromptParams {
   requestInput?: string | InputItem[];
   submitted: InternalMessage[];
   inputMessages: InternalMessage[];
+  /** The instructions of the skills that the previous messages call, by name. */
+  skills?: Map<string, string>;
   appConfig?: { filters?: FiltersConfig; messageFilter?: MessageFilterConfig };
   logger?: Pick<Logger, 'warn'>;
 }
@@ -307,6 +312,7 @@ export function prepareResponseRunPrompt(
     requestInput,
     submitted,
     inputMessages,
+    skills,
     appConfig,
     logger,
   }: PrepareResponseRunPromptParams,
@@ -336,18 +342,22 @@ export function prepareResponseRunPrompt(
     undefined,
     allMessages,
   );
+  const manualSkillPrimes = primaryConfig.manualSkillPrimes;
+  const alwaysApplySkillPrimes = primaryConfig.alwaysApplySkillPrimes;
   const formatted = formatResponseMessages(
     stripUnresolvedToolCallParts(stripUnusableSummaryParts(stripActivityLabelParts(allMessages))),
     toolSet,
     modelBoundAgents.some(shouldReplayReasoningContent),
     hasResponseReasoning(previousMessages, requestInput),
+    {
+      bodies: skills,
+      fresh: collectFreshSkillPrimeNames({ manualSkillPrimes, alwaysApplySkillPrimes }),
+    },
   );
   const formattedMessages = formatted.messages;
   const initialSummary = formatted.summary;
   let indexTokenCountMap = formatted.indexTokenCountMap;
 
-  const manualSkillPrimes = primaryConfig.manualSkillPrimes;
-  const alwaysApplySkillPrimes = primaryConfig.alwaysApplySkillPrimes;
   if (
     (manualSkillPrimes && manualSkillPrimes.length > 0) ||
     (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)

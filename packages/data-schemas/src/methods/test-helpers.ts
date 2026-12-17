@@ -17,6 +17,8 @@ const writes = [
   'updateOne',
   'updateMany',
   'findOneAndUpdate',
+  'findOneAndDelete',
+  'replaceOne',
   'deleteOne',
   'deleteMany',
 ] as const;

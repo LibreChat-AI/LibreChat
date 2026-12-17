@@ -82,6 +82,7 @@ function createPorts(helpers?: RemoteAgentHelpers) {
       getAgentApiKeyById: jest.fn(async () => null),
     },
     filterFilesByAgentAccess,
+    getSkillToolDeps: () => ({}),
   } as unknown as RemoteAgentWiring;
   return {
     seen,
@@ -164,6 +165,7 @@ describe('createRemoteAgentPorts', () => {
       discoverRemoteRunAgents: note,
       buildAgentScopedContext: note,
       buildInlineMemoryContext: note,
+      primeInvokedSkillsForProfiles: note,
     } as unknown as RemoteAgentHelpers;
     const http = createHttp();
     const { services } = createPorts(helpers).ports.chat(envelope, http);
@@ -173,10 +175,11 @@ describe('createRemoteAgentPorts', () => {
     void services.discover(any, any);
     void services.buildScopedContext(any);
     void services.buildMemory(any);
+    void services.primeSkills(any);
     given.push(services.files(any).req, services.turn);
     await services.applyContext(async (params) => note(params), any);
 
-    expect(given).toHaveLength(8);
+    expect(given).toHaveLength(9);
     for (const req of given) expect(req).toBe(http.req);
   });
 
