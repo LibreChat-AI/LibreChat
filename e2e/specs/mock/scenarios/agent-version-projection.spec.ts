@@ -53,7 +53,9 @@ test.describe('agent version projection', () => {
       await form.getByRole('button', { name: 'Select Agent' }).click();
       await form.getByRole('button', { name: 'Version', exact: true }).click();
 
-      await expect(page.getByRole('heading', { name: 'Version History' })).toBeVisible();
+      await expect(
+        page.getByRole('heading', { name: 'Version History', exact: true }),
+      ).toBeVisible();
       await expect(page.getByRole('list', { name: 'Version History' })).toBeVisible();
       await expect(page.getByText(/2 versions?/)).toBeVisible();
     } finally {
