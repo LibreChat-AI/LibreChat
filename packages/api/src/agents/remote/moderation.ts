@@ -32,18 +32,20 @@ const MEDIA_PARTS = new Set(['image_url', 'input_image', 'file', 'input_file', '
 
 const isObject = (value: unknown): value is object => value != null && typeof value === 'object';
 
-/** The text of one message, its parts joined, so that text split over parts is read as a whole. */
-function textOf({ content }: Submitted): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
+function textsOf({ content }: Submitted): string[] {
+  if (typeof content === 'string') return [content];
+  if (!Array.isArray(content)) return [];
   const texts: string[] = [];
   for (const part of content) {
     for (const text of [part?.text, part?.refusal]) {
       if (typeof text === 'string') texts.push(text);
     }
   }
-  return texts.join('\n');
+  return texts;
 }
+
+/** The text of one message, its parts joined, so that text split over parts is read as a whole. */
+const textOf = (item: Submitted): string => textsOf(item).join('\n');
 
 /** Whether a message brings something to read, be it only an image or a file. */
 function saysSomething(item: Submitted): boolean {
@@ -79,11 +81,17 @@ function readTurn({ body }: Request, isChat: boolean): Submitted[] {
   return lastUserTurn(input, isFromResponsesModel);
 }
 
-/** Whether the content filter keeps `text` from leaving. Asked of exactly what would be sent, since
- *  a run does not read every field this does. */
-function isBlocked(text: string, config: ServerRequest['config']): boolean {
+/** Whether the content filter keeps the text of `item` from leaving. Asked of exactly what would be
+ *  sent, since a run does not read every field this does. A rule can be for plain text or for
+ *  content parts alone, so the text is shown to it as both. */
+function isBlocked(item: Submitted, config: ServerRequest['config']): boolean {
+  const parts = textsOf(item).map((text) => ({ type: 'text', text }));
   const { finding, traversalError } = inspectContentWithTraversal(
-    () => extractMessageContent([{ role: 'user', content: text }]),
+    () =>
+      extractMessageContent([
+        { role: 'user', content: textOf(item) },
+        { role: 'user', content: parts },
+      ]),
     { filters: config?.filters, legacyPii: getMessageFilterPii(config), roles: ['user'] },
   );
   return finding != null || traversalError != null;
@@ -108,8 +116,8 @@ export function createRemoteModeration(
     if (!isModerationEnabled(env) || getBackgroundResponseWorkerRecord(req)) return next();
     const { config } = req as ServerRequest;
     const texts = readTurn(req, isChat)
-      .map(textOf)
-      .filter((text) => text.trim() && !isBlocked(text, config));
+      .filter((item) => textOf(item).trim() && !isBlocked(item, config))
+      .map(textOf);
     if (texts.length === 0) return next();
 
     let flagged: boolean;

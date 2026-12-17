@@ -207,6 +207,20 @@ describe('createRemoteModeration', () => {
     expect(isTextFlagged).toHaveBeenCalledWith(expect.objectContaining({ texts: ['Hi'] }));
   });
 
+  it.each(['text', 'content_part'])('keeps to a filter for the field %s alone', async (field) => {
+    const pii = {
+      fields: [field],
+      starterPatterns: [],
+      customPatterns: [{ id: 'badge', label: 'badge', regex: 'BADGE-\\d+' }],
+    };
+    const config = { filters: { messages: { pii } } } as Partial<AppConfig>;
+    for (const content of ['BADGE-123', [text('BADGE-123')]]) {
+      const { send, isTextFlagged } = route('responses', { config });
+      await send({ input: [user(content), user('Hi')] }).expect(200);
+      expect(isTextFlagged).toHaveBeenCalledWith(expect.objectContaining({ texts: ['Hi'] }));
+    }
+  });
+
   it('refuses with a 503 when the service gives no verdict, and says nothing of why', async () => {
     const log = jest.spyOn(logger, 'error').mockImplementation();
     const { send, run } = route('chat.completions', {
