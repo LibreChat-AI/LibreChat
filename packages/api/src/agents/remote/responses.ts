@@ -402,6 +402,8 @@ export async function runRemoteResponse(
   const artifactPromises: Promise<TAttachment | null>[] = [];
   let artifactWritesCovered = false;
   let sdkFiles: RemoteSdkFileTurn | undefined;
+  /** Set once the caller's stream is open. From then on a failure is told there. */
+  let failStream: Parameters<RemoteResponsesOutput['executionError']>[2];
   const waitForArtifacts = () =>
     waitForAgentExecutionWrites(artifactPromises).catch((error) => {
       logger.warn(`${LOG_PREFIX} Error processing artifacts:`, helpers.getSafeErrorMetadata(error));
@@ -435,7 +437,7 @@ export async function runRemoteResponse(
     handleExecutionError: (error, signal) =>
       handleResponseReasoningFailure(error, output.error, () => {
         failure.log(error, signal);
-        return output.executionError(error, failure.describe(error, failureAgents));
+        return output.executionError(error, failure.describe(error, failureAgents), failStream);
       }),
     balance: services.balance,
     execute: async (execution, scope) => {
@@ -856,9 +858,10 @@ export async function runRemoteResponse(
           handlers,
           finalizeStream,
           prepareStreamResponse,
-          failStream,
+          failStream: fail,
           emitClientToolDeferral,
         } = helpers.createResponsesEventHandlers(handlerConfig);
+        failStream = fail;
         const run = await runGraph(
           handlers,
           output.streamToolEnd({ tracker, artifactPromises, queueGeneratedFile }),
@@ -870,12 +873,7 @@ export async function runRemoteResponse(
           snapshotAccounting(),
         );
         reasonState.append(response, handlerConfig);
-        await stage(
-          run,
-          response,
-          tracker,
-          output.transport({ finalize: finalizeStream, fail: failStream }),
-        );
+        await stage(run, response, tracker, output.transport({ finalize: finalizeStream, fail }));
 
         // Register artifact writes before the host drains and publishes the terminal response.
         if (artifactPromises.length > 0) {

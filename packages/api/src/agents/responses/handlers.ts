@@ -9,6 +9,7 @@ import type {
   Response,
   ResponseAccounting,
   ResponseContext,
+  ResponseError,
   ResponseEvent,
   OutputItem,
   MessageItem,
@@ -779,22 +780,19 @@ export function emitReasoningItemDone(config: StreamHandlerConfig): void {
  * ============================================================================= */
 
 /**
- * Emit error event
+ * Emit response.failed event, the end of a stream whose run failed. The response keeps what the
+ * caller has already received; items that were still open are incomplete.
  */
-export function emitError(
-  config: StreamHandlerConfig,
-  error: { type: string; message: string; code?: string },
-): void {
-  const { res, tracker } = config;
-
+export function emitResponseFailed(config: StreamHandlerConfig, error: ResponseError): void {
+  const { res, context, tracker } = config;
+  tracker.status = 'failed';
+  const reasoning = tracker.currentReasoning?.content?.[tracker.currentReasoningContentIndex];
+  if (reasoning?.type === 'reasoning_text') reasoning.text = tracker.accumulatedReasoningText;
+  for (const item of tracker.items) if (item.status === 'in_progress') item.status = 'incomplete';
   writeEvent(res, {
-    type: 'error',
+    type: 'response.failed',
     sequence_number: tracker.nextSequence(),
-    error: {
-      type: error.type as 'server_error',
-      message: error.message,
-      code: error.code,
-    },
+    response: { ...buildResponse(context, tracker, 'failed'), error },
   });
 }
 
