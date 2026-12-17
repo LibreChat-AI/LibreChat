@@ -292,6 +292,25 @@ npm run e2e:golden:update
 are meant. A fix fails there; delete its line and refresh the recordings. To look at a failed run, `GOLDEN_KEEP=true` keeps the
 server's home with its log.
 
+### Time to first token
+
+`first.mts` compares how long a chat run takes to start on two builds: until the model receives its
+request, and until the browser receives the first text. It runs both servers side by side on one
+database and alternates between them in blocks of 10 runs, so a slower moment slows both alike:
+
+```bash
+node e2e/golden/first.mts --calibrate --before ../before-checkout
+```
+
+It is not a test and needs a quiet machine: 1,000 runs per side for three scenes (a plain agent; an
+agent with an MCP tool, a subagent and an attached file; a later turn of a long conversation), once
+as they are and once with 5 ms added to each query. `--calibrate` first compares this build with
+itself; when that differs by more than 1%, the result does not count. A change keeps the median
+within 2% or 1 ms, whichever is more, and `count.mts` shows no new database or Redis call.
+
+In CI it is the manual workflow "Golden first token". Pushing a branch named `first-token/...` also
+starts it against `dev`. The table is in the run's summary.
+
 ## Count budgets for a long thread
 
 `e2e/specs/mock/scenarios/thread-budgets.spec.ts` opens a generated 250-row agent conversation and

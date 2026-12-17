@@ -66,6 +66,8 @@ export interface Setup {
   queryMs?: number;
   /** Agents may use memories, and instructions with the word `BLOCKED` may not reach a model. */
   filtered?: boolean;
+  /** Another checkout whose build this server runs, such as the one before a change. */
+  root?: string;
 }
 
 /** The real server in a process of its own, with a memory MongoDB and an empty home. */
@@ -102,7 +104,10 @@ export class Server {
     this.origin = `http://127.0.0.1:${port}`;
     const runtime = path.join(this.home, 'runtime.json');
     const log = fs.openSync(this.log, 'w');
-    this.child = spawn(process.execPath, [path.join(import.meta.dirname, 'boot.cjs')], {
+    const boot = this.setup.root
+      ? path.join(path.resolve(this.setup.root), 'e2e', 'golden', 'boot.cjs')
+      : path.join(import.meta.dirname, 'boot.cjs');
+    this.child = spawn(process.execPath, [boot], {
       /* Away from the repository, where a developer's `.env` would be read. */
       cwd: this.home,
       stdio: ['ignore', log, log],
