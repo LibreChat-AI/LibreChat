@@ -1,4 +1,5 @@
 import {
+  PermissionBits,
   MAX_CHAT_PROJECT_DESCRIPTION_LENGTH,
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH,
 } from 'librechat-data-provider';
@@ -360,6 +361,9 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       );
       if (!project) {
         return res.status(404).json({ error: PROJECT_NOT_FOUND });
+      }
+      if ((access.permissions & PermissionBits.VIEW) === 0) {
+        return res.status(204).end();
       }
       return res.status(200).json(toAnswer(project, access.owner));
     } catch (error) {
