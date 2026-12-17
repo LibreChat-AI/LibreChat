@@ -24,6 +24,7 @@ const {
   buildEndpointOption,
   canAccessAgentFromBody,
 } = require('~/server/middleware');
+const { getAccessibleMCPServers } = require('~/server/services/MCP');
 const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
 const { initializeClient } = require('~/server/services/Endpoints/agents');
 const guardSubagentThreadTurn = require('~/server/middleware/validate/subagentThreadTurn');
@@ -82,6 +83,7 @@ router.use(guardSubagentThreadTurn);
 router.use(buildEndpointOption);
 router.use(
   createOpenIDTokenRefresh({
+    getAccessibleMCPServers,
     createOpenIDSessionTokenProvider,
     getAgent: getAgentWithVersionCount,
   }),
