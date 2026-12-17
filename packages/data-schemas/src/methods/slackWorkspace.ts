@@ -298,11 +298,14 @@ export function createSlackWorkspaceStorage(
       if (await isActive(appId)) return 'workspace_in_use';
       // No installation that starts or is checked from here on can complete.
       const fence = nanoid();
-      const fenced = await generations.updateOne(
-        { ...app, revision: expectedRevision },
-        { $set: { revision: fence }, $inc: { writes: 1 } },
-      );
-      if (!fenced.matchedCount) return 'conflict';
+      const fenced = await generations
+        .findOneAndUpdate(
+          { ...app, revision: expectedRevision },
+          { $set: { revision: fence }, $inc: { writes: 1 } },
+          { new: true },
+        )
+        .lean();
+      if (!fenced) return 'conflict';
       const inactive = { appId, tenantId: tenant() ?? null, status: 'disconnected' as const };
       const renew = () => {
         const revision = nanoid();
@@ -311,8 +314,9 @@ export function createSlackWorkspaceStorage(
       // One that was checked before either misses its row now, or is active already.
       await workspaces.updateMany(inactive, { $set: renew() });
       if (await isActive(appId)) return 'workspace_in_use';
+      // An installation that started since the fence counts as a write, and keeps the app.
       const removed = await generations.updateOne(
-        { ...app, revision: fence },
+        { ...app, revision: fence, writes: fenced.writes },
         {
           $set: { revision: nanoid() },
           $unset: { clientId: 1, name: 1, encryptedClientSecret: 1, encryptedSigningSecret: 1 },
@@ -428,7 +432,12 @@ export function createSlackWorkspaceStorage(
             };
             // A disconnect that comes later finds the new revision and starts over.
             const replaced = await workspaces.replaceOne(
-              { _id: active._id, revision: active.revision },
+              {
+                _id: active._id,
+                revision: active.revision,
+                // The deletion of an account takes it off this list without a new revision.
+                ...(userIds && { 'managers.userIds': userIds }),
+              },
               workspace,
             );
             if (!replaced.matchedCount) continue;

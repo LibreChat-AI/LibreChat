@@ -56,6 +56,12 @@ export function listedManagers({
 }
 
 /**
+ * How long a new permission entry lasts before its list is confirmed as the current one. Not a
+ * setting: it only has to outlast a few writes. An entry that expires too early is added again.
+ */
+const UNCONFIRMED_MS = 60_000;
+
+/**
  * Brings the permission entries in line with the list of the workspace and removes deleted
  * accounts from both. It starts over when the workspace changes meanwhile, so the last change
  * decides. The channel cleanup calls it for a server that stopped before it was done.
@@ -84,14 +90,20 @@ export async function settleBotManagers(
         ...entries,
         $nor: [{ ...activeGrant(), principalId: { $in: principals } }],
       });
-      const kept = await acl.find(entries).select('principalId').read('primary').lean();
+      const kept = await acl
+        .find(entries)
+        .sort({ _id: 1 })
+        .select('principalId expiredAt')
+        .read('primary')
+        .lean();
       const known = new Map(kept.map(({ _id, principalId }) => [String(principalId), _id]));
       // Two changes at the same time may have added the same person twice.
       const surplus = kept.filter(({ _id, principalId }) => known.get(String(principalId)) !== _id);
       if (surplus.length) await acl.deleteMany({ _id: { $in: surplus.map(({ _id }) => _id) } });
+      const unconfirmed = kept.filter(({ expiredAt }) => expiredAt).map(({ _id }) => _id);
       const missing = userIds.filter((id) => !known.has(id));
-      if (missing.length)
-        await acl.insertMany(
+      if (missing.length) {
+        const added = await acl.insertMany(
           missing.map((id) => ({
             tenantId,
             resourceType: ResourceType.SLACK_BOT,
@@ -102,8 +114,12 @@ export async function settleBotManagers(
             permBits: PermissionBits.VIEW | PermissionBits.EDIT,
             ...(actorId && { grantedBy: new Types.ObjectId(actorId) }),
             grantedAt: new Date(),
+            // Another server may have settled a newer list already and not look again.
+            expiredAt: new Date(Date.now() + UNCONFIRMED_MS),
           })),
         );
+        unconfirmed.push(...added.map(({ _id }) => _id));
+      }
       // An account closes before its entries are erased, so a late entry is found here.
       const closed = await Promise.all(
         userIds.map((userId) =>
@@ -112,6 +128,11 @@ export async function settleBotManagers(
       );
       const gone = userIds.filter((_, index) => closed[index]);
       if (gone.length) await eraseBotManagers(mongoose, { tenantId, userIds: gone });
+      if (unconfirmed.length) {
+        if (!(await workspaces.exists({ _id, revision }).read('primary'))) continue;
+        // A newer list comes after these entries, so settling it removes what it does not name.
+        await acl.updateMany({ _id: { $in: unconfirmed } }, { $unset: { expiredAt: 1 } });
+      }
     }
     const settled = await workspaces.updateOne({ _id, revision }, { $unset: { unchecked: 1 } });
     if (settled.matchedCount) return;

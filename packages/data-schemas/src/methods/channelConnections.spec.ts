@@ -14,7 +14,6 @@ import { createSlackRouteStorage } from './slackRoute';
 import { createChannelRunStorage } from './channelRun';
 import { createAgentChannelMethods } from './channel';
 import { closeResponseScopes } from './responseScope';
-import { closeChannelScope, hasChannelAuthority } from './channelScope';
 import { settleRoute } from './channelLate';
 import { createModels } from '~/models';
 

@@ -479,6 +479,28 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       }
     }));
 
+  it('removes no app for which an installation starts meanwhile', () =>
+    scoped(async () => {
+      const results: unknown[] = [];
+      for (let index = 1, ran = true; ran; index++) {
+        await prepare();
+        const revision = await configure();
+        const result = await interleave(
+          index,
+          async () => {
+            if (await store().app(appId)) await install('new');
+          },
+          () => store().removeApp(appId, revision),
+        );
+        ran = result.ran;
+        const removed = 'result' in result.outcome && result.outcome.result;
+        results.push(removed);
+        expect(await connected()).toBe(removed === 'removed' ? 0 : 1);
+        expect((await store().app(appId)) === null).toBe(removed === 'removed');
+      }
+      expect(new Set(results)).toEqual(new Set(['workspace_in_use', 'conflict', 'removed']));
+    }));
+
   describe('when the bot managers change', () => {
     const seed = async () => {
       await prepare();
@@ -542,6 +564,58 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
             expect((await workspace()).managers?.userIds).not.toContain(ben);
           }
         }
+      }));
+
+    it('brings no deleted account back when the credentials are renewed', () =>
+      scoped(async () => {
+        for (let index = 1, ran = true; ran; index++) {
+          await seed();
+          await setManagers([anna, ben]);
+          await start('renewed');
+          const callbackId = await claim('renewed');
+          const result = await interleave(
+            index,
+            () => eraseAccount(ben),
+            () => complete('renewed', callbackId),
+          );
+          ran = result.ran;
+          expect(result.outcome).toMatchObject({ result: { ok: true } });
+          if (ran) expect((await workspace()).managers?.userIds).toEqual([anna]);
+        }
+      }));
+
+    it('leaves no lasting entry of a change that another one overtook', () =>
+      scoped(async () => {
+        let unconfirmed = 0;
+        for (let index = 1, ran = true; ran; index++) {
+          for (let last = 1, stopped = true; stopped; last++) {
+            await seed();
+            const result = await interleave(
+              index,
+              async () => setManagers([anna], (await workspace()).revision),
+              () => setManagers([anna, ben]),
+              last,
+            );
+            ran = result.ran;
+            stopped = result.stopped;
+            if (!ran) break;
+            const { managers: list, unchecked } = await workspace();
+            const named = list?.userIds ?? [];
+            if (!unchecked) {
+              const extra = await rows('AclEntry')
+                .find({ principalId: { $nin: named.map((id) => new mongoose.Types.ObjectId(id)) } })
+                .toArray();
+              for (const { expiredAt } of extra) expect(expiredAt).toBeInstanceOf(Date);
+              unconfirmed += extra.length;
+            }
+            await maintain();
+            const lasting = await rows('AclEntry')
+              .find({ expiredAt: { $exists: false } })
+              .toArray();
+            expect(lasting.map(({ principalId }) => String(principalId)).sort()).toEqual(named);
+          }
+        }
+        expect(unconfirmed).toBeGreaterThan(0);
       }));
 
     it('leaves nobody in charge of a workspace that is disconnected meanwhile', () =>
