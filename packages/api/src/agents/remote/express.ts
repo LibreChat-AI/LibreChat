@@ -39,6 +39,7 @@ import { buildAgentScopedContext } from '../attachments';
 import { withRefusedMCP } from '../authority/readiness';
 import { createErrorResponse } from '../openai/service';
 import { checkMCPLoad, resolveMCPStrict } from './mcp';
+import { getPluginHookSource } from '../hooks/source';
 import { discoverRemoteRunAgents } from './discovery';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
 import { buildInlineMemoryContext } from '../memory';
@@ -325,6 +326,8 @@ function bindResponsesOutput(
     createRuntime: (options) =>
       createResponseExecutionRuntime(req, res, {
         ...options,
+        jobs: GenerationJobManager,
+        pluginHookSource: getPluginHookSource(),
         getMessage: wiring.db.getMessage,
         toolApprovalStorage: wiring.db,
         addConvoToolApprovalAllows: wiring.db.addConvoToolApprovalAllows,

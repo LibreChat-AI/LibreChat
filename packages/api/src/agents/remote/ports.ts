@@ -302,10 +302,7 @@ export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig[
   retire(): Promise<void>;
   /** Also answers a background worker, before its run starts. */
   createRuntime(
-    options: Omit<
-      Parameters<typeof createResponseExecutionRuntime>[2],
-      'getMessage' | 'toolApprovalStorage' | 'addConvoToolApprovalAllows'
-    >,
+    options: Pick<Parameters<typeof createResponseExecutionRuntime>[2], 'generateResponseId'>,
   ): ResponseExecutionRuntime;
   /** The tool end callback of a stream, which reports attachments as events of this protocol. */
   streamToolEnd(

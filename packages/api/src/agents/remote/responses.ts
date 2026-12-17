@@ -66,7 +66,6 @@ import { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
 import { buildAgentContextAttachmentsByAgentId } from '../attachments';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
 import { createTerminalRunErrorObserver } from '../failures/terminal';
-import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { createRemoteExecutionContext } from '../authority/context';
 import { formatResponseMessages } from '../responses/continuation';
 import { buildResponseInputChain } from '../responses/persistence';
@@ -83,7 +82,6 @@ import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
 import { prepareRemoteResponsePrompt } from './prompt';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { getPluginHookSource } from '../hooks/source';
 import { getTransactionsConfig } from '~/app/config';
 import { admitRemoteAgentRun } from './admission';
 import { applyContextToAgent } from '../context';
@@ -366,8 +364,6 @@ export async function runRemoteResponse(
 
   const responseRuntime = output.createRuntime({
     generateResponseId: helpers.generateResponseId,
-    jobs: GenerationJobManager,
-    pluginHookSource: getPluginHookSource(),
   });
   const { responseId, background } = responseRuntime;
   const executionContext = helpers.createRemoteExecutionContext({
