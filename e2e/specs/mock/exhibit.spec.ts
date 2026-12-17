@@ -552,15 +552,18 @@ test('the address of an artifact leads through the sign-in to the version it nam
     await expect(visitor).toHaveURL(`/a/${artifact.artifactId}?v=2`);
     await expect(main.getByRole('button', { name: 'Ask for a change' })).toHaveCount(0);
 
-    await page.goto(`/a/${artifact.artifactId}`);
+    await page.goto(`/a/${artifact.artifactId}?v=2`);
     const own = page.getByRole('main', { name: title });
     await own.getByRole('button', { name: 'Ask for a change' }).press('Enter');
-    await expect(page).toHaveURL(/\/c\/new/);
+    await expect(page).toHaveURL('/c/new');
     const composer = page.getByRole('textbox', { name: 'Message input' });
     await expect(composer).toHaveValue(
       `Change the artifact "${title}" (${artifact.artifactId}) as follows: `,
     );
     await expect(composer).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL(`/a/${artifact.artifactId}?v=2`);
+    await expect(own).toBeVisible();
   } finally {
     await context.close();
     await requestJson(page, { path, token, method: 'DELETE' }).catch(() => undefined);

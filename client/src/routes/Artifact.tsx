@@ -1,13 +1,10 @@
 import { useCallback } from 'react';
-import { useRecoilCallback } from 'recoil';
-import { Constants } from 'librechat-data-provider';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
+import useResetNewConvo from '~/hooks/useResetNewConvo';
 import { useAuthContext } from '~/hooks/AuthContext';
-import useNewConvo from '~/hooks/useNewConvo';
 import Page from '~/components/Exhibit/Page';
-import store from '~/store';
 
 /** Anything that is not the number of a version asks for the newest one. */
 const VERSION = /^[1-9]\d{0,8}$/;
@@ -19,22 +16,20 @@ export default function Artifact() {
   const { user } = useAuthContext();
   const isDrawer = useDrawerViewport();
   const navigate = useNavigate();
-  const { newConversation } = useNewConvo();
+  const resetNewConversation = useResetNewConvo();
   const asked = search.get('v') ?? '';
 
-  const handOver = useRecoilCallback(
-    ({ set }) =>
-      (text: string) =>
-        set(store.pendingComposerTextByConvoId(Constants.NEW_CONVO), text),
-    [],
-  );
   const ask = useCallback(
     (request: string) => {
-      handOver(request);
-      navigate(`/c/${Constants.NEW_CONVO}`);
-      newConversation();
+      /**
+       * As an agent is started from the marketplace: the chat route begins the conversation and
+       * puts the text into its composer without sending it. One navigation, so that going back
+       * leads here.
+       */
+      resetNewConversation();
+      navigate({ pathname: '/c/new', search: `?${new URLSearchParams({ prompt: request })}` });
     },
-    [handOver, navigate, newConversation],
+    [navigate, resetNewConversation],
   );
   const show = useCallback(
     /** Versions are looked through, so that going back leaves the page and not each of them. */

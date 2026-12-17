@@ -1,15 +1,11 @@
-import { RecoilRoot, useRecoilValue } from 'recoil';
+import { RecoilRoot } from 'recoil';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import type { PageProps } from '~/components/Exhibit/Page';
 import Artifact from '../Artifact';
-import store from '~/store';
 
-const mockNewConversation = jest.fn();
-jest.mock('~/hooks/useNewConvo', () => ({
-  __esModule: true,
-  default: () => ({ newConversation: mockNewConversation }),
-}));
+const mockReset = jest.fn();
+jest.mock('~/hooks/useResetNewConvo', () => ({ __esModule: true, default: () => mockReset }));
 jest.mock('~/hooks/AuthContext', () => ({
   useAuthContext: () => ({ user: { name: '', username: 'ana', email: 'ana@example.com' } }),
 }));
@@ -29,8 +25,13 @@ jest.mock('~/components/Exhibit/Page', () => ({
 
 function Place() {
   const { pathname, search } = useLocation();
-  const text = useRecoilValue(store.pendingComposerTextByConvoId('new'));
-  return <p>{`${pathname}${search} ${text ?? ''}`}</p>;
+  const navigate = useNavigate();
+  return (
+    <>
+      <p>{`${pathname}${search}`}</p>
+      <button type="button" aria-label="back" onClick={() => navigate(-1)} />
+    </>
+  );
 }
 const open = (address: string) =>
   render(
@@ -64,8 +65,10 @@ it('puts the version that is chosen into the address', () => {
 });
 
 it('begins a new chat with the request in its composer, and does not send it', () => {
-  open('/a/one');
+  open('/a/one?v=2');
   fireEvent.click(screen.getByRole('button', { name: 'ask' }));
-  expect(screen.getByText('/c/new Change it')).toBeInTheDocument();
-  expect(mockNewConversation).toHaveBeenCalledTimes(1);
+  expect(screen.getByText('/c/new?prompt=Change+it')).toBeInTheDocument();
+  expect(mockReset).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole('button', { name: 'back' }));
+  expect(screen.getByRole('status')).toHaveTextContent('one 2 ana');
 });
