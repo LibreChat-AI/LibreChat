@@ -380,8 +380,8 @@ export function createSlackWorkspaceStorage(
         return { ok: false, code: 'invalid_install' };
       if (!(await isChannelOwnerOpen(mongoose, { userId: flow.userId, tenantId })))
         return { ok: false, code: 'invalid_install' };
-      /** A disconnect ends the generation first and changes the workspace afterwards. So it has to
-       * be asked after the workspace was read, whose revision the final write then requires. */
+      // A disconnect ends the generation first and changes the workspace afterwards. Whoever finds
+      // the generation current and then writes on the revision it has read was therefore in time.
       const started = { ...appKey(input.appId), revision: flow.generation };
       const isCurrent = async () => (await generations.exists(started).read('primary')) != null;
       const { appId, teamId } = input;
@@ -428,7 +428,7 @@ export function createSlackWorkspaceStorage(
               ...(userIds && { managers: { revision, userIds } }),
               ...(active.unchecked && { unchecked: true }),
             };
-            if (!(await isCurrent())) return { ok: false, code: 'stale_install' };
+            // A disconnect that comes later finds the new revision and starts over.
             const replaced = await workspaces.replaceOne(
               { _id: active._id, revision: active.revision },
               workspace,

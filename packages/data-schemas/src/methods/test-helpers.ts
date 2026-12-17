@@ -123,6 +123,47 @@ export async function overtaken<T>(
   return { ran: count >= index, stopped: done >= last, outcome };
 }
 
+/**
+ * Runs the work up to its read or write number `index` and leaves it there until `resume`.
+ * `paused` is false when the work ended before.
+ */
+export async function pauseAt<T>(
+  mongoose: typeof import('mongoose'),
+  index: number,
+  work: () => Promise<T>,
+): Promise<{ paused: boolean; resume: () => Promise<T> }> {
+  let count = 0;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let reach = () => {};
+  const reached = new Promise<true>((resolve) => {
+    reach = () => resolve(true);
+  });
+  const restore = interceptWrites(
+    mongoose,
+    {
+      before: async () => {
+        if (++count !== index) return;
+        reach();
+        await gate;
+      },
+    },
+    [...writes, 'findOne'],
+  );
+  const running = work();
+  const paused = await Promise.race([reached, running.then(() => false)]);
+  restore();
+  return {
+    paused,
+    resume: () => {
+      release();
+      return running;
+    },
+  };
+}
+
 /** Starts a MongoDB of each kind. */
 export const topologies: Record<
   'standalone' | 'replica set',

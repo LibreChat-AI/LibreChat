@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { ResourceType, PermissionBits, PrincipalType } from 'librechat-data-provider';
 import type { SlackWorkspaceInstallResult } from './slackWorkspace';
 import type { SlackWorkspaceRecord } from '~/models/slackWorkspace';
-import { interceptWrites, overtaken, stopAfter, topologies } from './test-helpers';
+import { interceptWrites, overtaken, pauseAt, stopAfter, topologies } from './test-helpers';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createResponseScopeModel } from '~/models/responseScope';
@@ -133,7 +133,8 @@ const eraseAccount = async (userId: string) => {
 const maintain = () =>
   runAsSystem(async () => {
     const runs = createChannelRunStorage(mongoose);
-    while (await runs.eraseLateRows(1));
+    for (let round = 0; await runs.eraseLateRows(1); round++)
+      if (round > 20) throw new Error('The cleanup makes no progress');
   });
 const prepare = async () => {
   for (const name of [
@@ -209,7 +210,10 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
             stopped = await stopAfter(mongoose, last, () => complete('late', callbackId));
             await expectNoStrayToken();
             await maintain();
-            expect(await store().claimInstall('late', admin, new Date())).toBeNull();
+            expect(await complete('late', callbackId)).toEqual({
+              ok: false,
+              code: 'invalid_install',
+            });
             expect((await install('again')).ok).toBe(true);
             await expectNoStrayToken();
             expect(await workspace()).toMatchObject({
@@ -268,6 +272,39 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
               expect(removed).toBe('workspace_in_use');
               expect(app).not.toBeNull();
               expect(await connected()).toBe(1);
+            }
+          }
+        }));
+
+      it('is either too late for the removal of the app or keeps it', () =>
+        scoped(async () => {
+          for (let first = 1, paused = true; paused; first++) {
+            for (let second = 1, ran = true; ran; second++) {
+              await prepare();
+              const revision = await configure();
+              await beginnings[name]();
+              await start('late');
+              const callbackId = await claim('late');
+              const { revision: current } = (await store().app(appId)) ?? { revision };
+              const late = await pauseAt(mongoose, first, () => complete('late', callbackId));
+              paused = late.paused;
+              if (!paused) break;
+              const result = await interleave(second, late.resume, () =>
+                store().removeApp(appId, current),
+              );
+              ran = result.ran;
+              const installed = await late.resume();
+              const removed = 'result' in result.outcome && result.outcome.result;
+              await expectNoStrayToken();
+              if (removed === 'removed') {
+                expect(await connected()).toBe(0);
+                expect(await store().app(appId)).toBeNull();
+              } else {
+                expect(removed).toBe('workspace_in_use');
+                expect(await connected()).toBe(1);
+              }
+              if (name !== 'a connected workspace')
+                expect(installed.ok).toBe(removed !== 'removed');
             }
           }
         }));
@@ -332,6 +369,9 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
               : expect.objectContaining({ ok: true }),
           });
           await expectNoStrayToken();
+          expect(await rows('SlackWorkspace').countDocuments({ tenantId: 'org-a' })).toBe(
+            first ? 0 : 1,
+          );
         }
       }),
   );
@@ -519,6 +559,22 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           expect(await managers()).toEqual([]);
           expect(await entries()).toEqual([]);
         }
+      }));
+
+    it('keeps a change whose server stopped when the credentials are renewed', () =>
+      scoped(async () => {
+        for (let last = 1, changed = false; !changed; last++) {
+          await seed();
+          const { revision } = await workspace();
+          await stopAfter(mongoose, last, () => setManagers([ben]));
+          changed = (await workspace()).revision !== revision;
+        }
+        expect(await entries()).toEqual([anna]);
+        expect((await install('renewed')).ok).toBe(true);
+        expect(await managers()).toEqual([ben]);
+        await maintain();
+        expect(await managers()).toEqual([ben]);
+        expect(await entries()).toEqual([ben]);
       }));
 
     it('follows the permission entries after a change by an older server', () =>
