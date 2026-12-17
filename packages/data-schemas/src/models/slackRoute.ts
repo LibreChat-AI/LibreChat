@@ -46,6 +46,8 @@ export interface SlackThreadRouteRecord {
   userId: string;
   /** Stored, and not yet compared with the deletion of its account. */
   unchecked?: boolean;
+  /** No message in the thread has been accepted yet. */
+  pending?: boolean;
 }
 
 export function createSlackThreadRouteModel(
@@ -59,6 +61,7 @@ export function createSlackThreadRouteModel(
     channelId: { type: String, required: true },
     userId: { type: String, required: true },
     unchecked: Boolean,
+    pending: Boolean,
   });
   schema.index({ unchecked: 1 }, { sparse: true });
   schema.index(

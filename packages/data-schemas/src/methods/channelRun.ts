@@ -13,6 +13,7 @@ import type {
 } from 'librechat-data-provider';
 import type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 import type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
+import type { SlackThreadRouteRecord } from '~/models/slackRoute';
 import type { StoredResponseRecord } from '~/models/response';
 import {
   digest,
@@ -333,33 +334,86 @@ export function createChannelRunStorage(
       return write();
     }
   }
-  /** A thread stays with the channel that was first used in it. */
-  async function bindThread(input: ChannelRunEnrollment): Promise<void> {
-    if (!input.workspaceId) return;
-    const key = {
-      tenantId: input.tenantId === '_' ? null : input.tenantId,
-      workspaceId: input.workspaceId,
-      externalUserId: input.admission.actor.externalUserId,
-      externalThreadKey: input.admission.externalThreadKey,
-    };
+  const threadKey = ({ tenantId, workspaceId, admission }: ChannelRunEnrollment) => ({
+    tenantId: tenantId === '_' ? null : tenantId,
+    workspaceId,
+    externalUserId: admission.actor.externalUserId,
+    externalThreadKey: admission.externalThreadKey,
+  });
+  /**
+   * A thread stays with the channel that was first used in it. True while no message in it has been
+   * accepted; `confirmThread` then has to follow the acceptance.
+   */
+  async function bindThread(input: ChannelRunEnrollment): Promise<boolean> {
+    if (!input.workspaceId) return false;
+    const key = threadKey(input);
     const { channelId } = input;
     const { userId } = input.principal;
     const thread = await threads.findOne(key).read('primary').lean();
     if (thread && thread.channelId !== channelId)
       throw new ChannelRunConflict('thread_route_changed');
-    if (thread?.userId === userId) return;
+    if (thread?.userId === userId) return thread.pending === true;
     try {
-      await repeated(() =>
-        threads.updateOne(
-          { ...key, channelId },
-          { $set: { userId, unchecked: true } },
-          { upsert: true },
-        ),
+      const bound = await repeated(() =>
+        threads
+          .findOneAndUpdate(
+            { ...key, channelId },
+            { $set: { userId, unchecked: true }, $setOnInsert: { pending: true } },
+            { upsert: true, new: true },
+          )
+          .lean(),
       );
+      return bound?.pending === true;
     } catch (error) {
       if (isDuplicate(error)) throw new ChannelRunConflict('thread_route_changed');
       throw error;
     }
+  }
+  /** From here on the thread stays. If it was freed meanwhile it is bound again, which makes a
+   * new row that has to be compared with the deletions once more. */
+  async function confirmThread(
+    input: ChannelRunEnrollment,
+    assertAuthority: () => Promise<void>,
+  ): Promise<void> {
+    const { channelId } = input;
+    for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
+      const kept = await threads.updateOne(
+        { ...threadKey(input), channelId },
+        { $unset: { pending: 1 } },
+      );
+      if (kept.matchedCount) return;
+      const unconfirmed = await bindThread(input);
+      await assertAuthority();
+      if (!unconfirmed) return;
+    }
+    throw new Error('Channel thread is contended');
+  }
+  /**
+   * Frees a thread that no accepted message uses. A message that is just being accepted confirms
+   * the thread after its run is stored, and binds it again if it is gone.
+   */
+  async function freeThread(
+    thread: Omit<SlackThreadRouteRecord, 'userId' | 'tenantId'> & { tenantId?: string | null },
+  ): Promise<void> {
+    const { tenantId, workspaceId, externalUserId, externalThreadKey, channelId } = thread;
+    // An older server stores its run without confirming the thread.
+    const used = await runs()
+      .exists({
+        tenantId: tenantId || '_',
+        workspaceId,
+        'admission.actor.externalUserId': externalUserId,
+        'admission.externalThreadKey': externalThreadKey,
+      })
+      .read('primary');
+    if (used) return;
+    await threads.deleteOne({
+      tenantId: tenantId || { $in: [null, ''] },
+      workspaceId,
+      externalUserId,
+      externalThreadKey,
+      channelId,
+      pending: true,
+    });
   }
   async function responseBinding(
     run: ChannelRunRecord,
@@ -525,7 +579,7 @@ export function createChannelRunStorage(
       await assertAuthority();
       const prior = await replay();
       if (prior) return prior;
-      await bindThread(input);
+      const unconfirmed = await bindThread(input);
       const laneId = laneKey(input);
       // The number is taken before the run is stored. A message that comes in after this one was
       // confirmed therefore gets a higher number, and a stopped server only leaves a gap.
@@ -558,6 +612,7 @@ export function createChannelRunStorage(
           cancellationRequested: false,
         });
         await assertAuthority();
+        if (unconfirmed) await confirmThread(input, assertAuthority);
         return { run: record.toObject(), duplicate: false };
       } catch (error) {
         const refused = error instanceof ChannelRunConflict;
@@ -572,7 +627,12 @@ export function createChannelRunStorage(
             activeRunId: null,
             stopObservation: null,
           });
-        if (refused) throw error;
+        if (refused) {
+          const { workspaceId } = input;
+          if (unconfirmed && workspaceId)
+            await freeThread({ ...threadKey(input), workspaceId, channelId });
+          throw error;
+        }
         const winner = await replay();
         if (!winner) throw error;
         await assertAuthority();
@@ -1285,6 +1345,8 @@ export function createChannelRunStorage(
           await eraseOwnerRows(tenantId, userId);
           continue;
         }
+        for (const route of routes)
+          if (route.pending && ids.includes(route._id)) await freeThread(route);
         // Stored before any deletion, which will then find the row by itself.
         const checked = { $unset: { unchecked: 1 } };
         await lanes().updateMany({ _id: { $in: ids }, userId }, checked);

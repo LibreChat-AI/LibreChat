@@ -4,8 +4,8 @@ import type { ChannelRunEnrollment, ChannelRunStorage } from './channelRun';
 import type { ChannelRunRecord } from '~/models/channelRun';
 import { closeResponseScopes, initializeResponseScopes, responseScopeKeys } from './responseScope';
 import { closeChannelScope, initializeChannelScope, touchChannelAuthority } from './channelScope';
+import { ChannelRunConflict, activeStates, laneKey, stopScopeKey } from './channelProtocol';
 import { createChannelRunModel, createChannelLaneModel } from '~/models/channelRun';
-import { activeStates, laneKey, stopScopeKey } from './channelProtocol';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
@@ -175,6 +175,36 @@ async function beforeWrite<T>(
   });
   const result = await work().finally(restore);
   return { result, ran };
+}
+
+/** Runs `event` right before write `index` of the work, and stops the server `last` writes later. */
+async function overtakenBy<T>(
+  index: number,
+  last: number,
+  event: () => Promise<unknown>,
+  work: () => Promise<T>,
+) {
+  let count = 0;
+  let done = 0;
+  let phase: 'before' | 'during' | 'after' = 'before';
+  const halt = () => {
+    if (phase === 'after' && done >= last) throw new Error('Server stopped');
+  };
+  const restore = interceptWrites(mongoose, {
+    before: async () => {
+      halt();
+      if (phase !== 'before' || ++count !== index) return;
+      phase = 'during';
+      await event();
+      phase = 'after';
+    },
+    after: () => {
+      if (phase === 'after') done++;
+      halt();
+    },
+  });
+  const outcome = await work().finally(restore);
+  return { ran: count >= index, stopped: done >= last, outcome };
 }
 
 /** The account deletion as it runs in production: closed first, then swept. */
@@ -769,12 +799,24 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         for (let index = 1, ran = true; ran; index++) {
           await reset();
           const refused = jest.fn();
-          ({ ran } = await beforeWrite(index, end, () =>
+          let accepted = false;
+          const ending = async () => {
+            // Only the write that keeps the thread follows the decision about the run.
+            accepted = (await runs().countDocuments()) > 0;
+            await end();
+          };
+          ({ ran } = await beforeWrite(index, ending, () =>
             admit(event('one')).catch(({ code }) => refused(code)),
           ));
           if (!ran) break;
-          expect(refused).toHaveBeenCalledWith('invalid_transition');
-          expect(await runs().countDocuments()).toBe(0);
+          if (accepted) {
+            expect(refused).not.toHaveBeenCalled();
+            expect(await threads().countDocuments({ pending: true })).toBe(0);
+          } else {
+            expect(refused).toHaveBeenCalledWith('invalid_transition');
+            expect(await runs().countDocuments()).toBe(0);
+            expect(await threads().countDocuments()).toBe(0);
+          }
           await expect(admit(event('two'))).rejects.toMatchObject({ code: 'invalid_transition' });
           expect(index).toBeLessThan(10);
         }
@@ -891,6 +933,99 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           refused,
         );
         expect(await runs().countDocuments()).toBe(0);
+      }));
+  });
+
+  describe('a thread whose first message is refused', () => {
+    const pause = () =>
+      mongoose.models.AgentChannel.collection.updateOne(
+        { channelId },
+        { $set: { status: 'disabled' } },
+      );
+    const resume = () =>
+      mongoose.models.AgentChannel.collection.updateOne(
+        { channelId },
+        { $set: { status: 'active' } },
+      );
+    const attempt = (name: string) =>
+      admit(event(name)).then(
+        () => true,
+        (error: Error) => {
+          if (error instanceof ChannelRunConflict || error.message === 'Server stopped')
+            return false;
+          throw error;
+        },
+      );
+    /** A thread is bound exactly when a run uses it. */
+    const expectBound = async () => {
+      const used = (await runs().countDocuments()) > 0;
+      expect(await threads().countDocuments()).toBe(used ? 1 : 0);
+      return used;
+    };
+
+    it('is free again, also when the server stops behind any write', () =>
+      scoped(async () => {
+        const seen = new Set<boolean>();
+        for (let index = 1, ran = true; ran; index++) {
+          for (let last = 1, stopped = true; stopped; last++) {
+            await reset();
+            const result = await overtakenBy(index, last, pause, () => attempt('one'));
+            ran = result.ran;
+            stopped = result.stopped;
+            if (!ran) break;
+            if (stopped) await maintain();
+            seen.add(await expectBound());
+          }
+        }
+        expect(seen).toEqual(new Set([false, true]));
+      }));
+
+    it('stays bound for a second message that is accepted at the same time', () =>
+      scoped(async () => {
+        for (let index = 1, ran = true; ran; index++) {
+          await reset();
+          // The first message is refused after its run is stored, the second one comes in anywhere.
+          let paused = false;
+          const restore = interceptWrites(mongoose, {
+            before: async ({ name, collection }) => {
+              if (paused || name !== 'insertOne' || collection !== runs().collectionName) return;
+              paused = true;
+              await pause();
+            },
+          });
+          const second = async () => {
+            if (paused) await resume();
+            paused = true;
+            expect(await attempt('two')).toBe(true);
+          };
+          const { result, ran: hit } = await beforeWrite(index, second, () =>
+            attempt('one'),
+          ).finally(restore);
+          ran = hit;
+          if (!ran) {
+            expect(result).toBe(false);
+            break;
+          }
+          await maintain();
+          expect(await expectBound()).toBe(true);
+          expect(await threads().countDocuments({ pending: true })).toBe(0);
+        }
+      }));
+
+    it('is bound again by a message whose thread the cleanup has freed', () =>
+      scoped(async () => {
+        for (let index = 1, ran = true; ran; index++) {
+          await reset();
+          const result = await beforeWrite(
+            index,
+            () => runAsSystem(() => storage.eraseLateRows(100)),
+            () => attempt('one'),
+          );
+          ran = result.ran;
+          expect(result.result).toBe(true);
+          expect(await expectBound()).toBe(true);
+          expect(await threads().countDocuments({ pending: true })).toBe(0);
+        }
       }));
   });
 
