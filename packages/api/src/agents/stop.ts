@@ -599,6 +599,7 @@ async function persistStoppedTurn(
   }
   if (canWrite && jobData?.userMessage && jobData.responseMessageId) {
     const requestMessage = {
+      model: jobData.model,
       ...jobData.userMessage,
       conversationId: jobData.conversationId,
       sender: 'User',

@@ -716,7 +716,7 @@
         "isCreatedByUser": true,
         "isTemporary": false,
         "messageId": "<id:2>",
-        "model": null,
+        "model": "<agent native>",
         "parentMessageId": "00000000-0000-0000-0000-000000000000",
         "sender": "User",
         "text": "Use the tool",

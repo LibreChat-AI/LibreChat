@@ -99,6 +99,8 @@ const {
   saveTerminalUserMessage,
   persistPausedUserMessage,
   getTurnSaveMetadata,
+  withInputModel,
+  inputForStream,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
   stampPreliminaryPrivateTextMessage,
@@ -597,7 +599,7 @@ async function saveErrorTurn(
         req,
         reqCtx,
         {
-          ...userMessage,
+          ...withInputModel(userMessage, model),
           user: userId,
           sender: 'User',
           isCreatedByUser: true,
@@ -2636,7 +2638,7 @@ async function continueRequest({
             {
               created: true,
               message: {
-                ...userMessage,
+                ...inputForStream(userMessage),
                 // Carry files so trackUserMessage (the authoritative writer) persists them on
                 // job.metadata.userMessage for a HITL resume (see the updateMetadata above).
                 ...(Array.isArray(req.body?.files) &&
@@ -3023,7 +3025,7 @@ async function continueRequest({
                         req?.resolvedConversation?.expiredAt,
                       interfaceConfig: req?.config?.interfaceConfig,
                     },
-                    message,
+                    withInputModel(message, response.model),
                     getTurnSaveMetadata(
                       req,
                       'api/server/controllers/agents/request.js - user message before HITL pause',
@@ -3261,7 +3263,7 @@ async function continueRequest({
             req,
             !!editedContent,
             reqCtx,
-            userMessage,
+            withInputModel(userMessage, response.model),
             getTurnSaveMetadata(
               req,
               'api/server/controllers/agents/request.js - resumable user message',
@@ -3415,7 +3417,7 @@ async function continueRequest({
             final: true,
             conversation,
             title: conversation.title,
-            requestMessage: sanitizeMessageForTransmit(userMessage),
+            requestMessage: sanitizeMessageForTransmit(inputForStream(userMessage)),
             responseMessage: {
               ...response,
               ...(responseIsUnfinished && { unfinished: true }),

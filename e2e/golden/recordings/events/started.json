@@ -108,7 +108,7 @@
         "isCreatedByUser": true,
         "isTemporary": false,
         "messageId": "<id:4>",
-        "model": null,
+        "model": "<agent main>",
         "parentMessageId": "00000000-0000-0000-0000-000000000000",
         "sender": "User",
         "text": "Item 7 is ready",

@@ -1,5 +1,7 @@
 import {
   Constants,
+  ContentTypes,
+  isFailedToolOutput,
   backgroundResultMetadata,
   HITL_MESSAGE_FILTER_FIELDS,
   coveredByCompaction,
@@ -301,18 +303,31 @@ function isDuplicateKeyError(err: unknown): boolean {
   return (err as { code?: number }).code === 11000;
 }
 
-function getSteerUserSubmittedPaths(content: unknown): string[] {
-  if (!Array.isArray(content)) {
-    return [];
-  }
+function inspectContent(content: IMessage['content']) {
   const paths: string[] = [];
+  let failed = false;
+  if (!Array.isArray(content)) {
+    return { paths, failed };
+  }
   for (let index = 0; index < content.length; index++) {
-    const part = content[index] as { type?: unknown } | null | undefined;
+    const part = content[index] as {
+      type?: string;
+      tool_call?: { output?: unknown; runStepStatus?: string; inputValidationError?: boolean };
+    } | null;
     if (part?.type === 'steer') {
       paths.push(`/content/${index}`);
+    } else if (part?.type === ContentTypes.ERROR) {
+      failed = true;
+    } else if (part?.type === ContentTypes.TOOL_CALL && index === content.length - 1) {
+      // A tool failure followed by a recovery is not a failed turn.
+      const call = part.tool_call;
+      failed ||=
+        call?.runStepStatus === 'failed' ||
+        call?.inputValidationError === true ||
+        (typeof call?.output === 'string' && isFailedToolOutput(call.output));
     }
   }
-  return paths;
+  return { paths, failed };
 }
 
 /** Mongoose omits undefined $set values. Strip identity/version inputs before any sizing callback. */
@@ -1591,9 +1606,18 @@ export function createMessageMethods(
         logger.info(`---\`saveMessage\` context: ${metadata?.context}`);
         update.tokenCount = 0;
       }
+      const { paths, failed } = inspectContent(params.content);
+      // A replacement may recover from an earlier failure. Metadata patches leave the flag alone.
+      if (
+        params.isCreatedByUser === false &&
+        params.error == null &&
+        Array.isArray(params.content)
+      ) {
+        update.error = !params.unfinished && failed;
+      }
       const userSubmittedPaths = normalizeUserSubmittedPaths([
         ...(Array.isArray(params.userSubmittedPaths) ? params.userSubmittedPaths : []),
-        ...getSteerUserSubmittedPaths(params.content),
+        ...paths,
       ]);
       const userSubmittedMessageFieldPaths = normalizeUserSubmittedMessageFieldPaths(
         params.userSubmittedMessageFieldPaths,

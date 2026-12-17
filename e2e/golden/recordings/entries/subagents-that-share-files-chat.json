@@ -299,7 +299,7 @@
         "isCreatedByUser": true,
         "isTemporary": false,
         "messageId": "<id:2>",
-        "model": null,
+        "model": "<agent main>",
         "parentMessageId": "00000000-0000-0000-0000-000000000000",
         "sender": "User",
         "text": "Delegate",
