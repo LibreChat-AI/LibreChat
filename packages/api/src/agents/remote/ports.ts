@@ -16,17 +16,18 @@ import type {
 } from '../responses/runtime';
 import type { GeneratedFileQueueDeps, createGeneratedFileQueue } from '~/files/provision/callback';
 import type { RemoteDiscoveryDeps, RemoteDiscoveryParams, RemoteRunAgents } from './discovery';
+import type { AgentTokenContextLike, RecordUsageDeps, TokenConfigStore } from '../usage';
 import type { ChatCompletionResponse, OpenAIResponseContext } from '../openai/types';
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
 import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
 import type { ResolveChatProjectContextDeps } from '~/projects/context';
-import type { AgentTokenContextLike, TokenConfigStore } from '../usage';
 import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { BalanceReservation } from '~/middleware/checkBalance';
 import type { createChatCompletionOutput } from '../openai/output';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { ResponseStageInput } from '../responses/foreground';
+import type { BulkWriteDeps, PricingFns } from '../transactions';
 import type { DiscoverConnectedAgentsDeps } from '../discovery';
 import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
@@ -72,20 +73,22 @@ export interface RemoteToolDefinitionsParams
   jobCreatedAt?: number;
 }
 
+/** What an agent's preparation found out about its tools, needed again to run one of them. */
+type PreparedTools = Pick<
+  InitializedAgent,
+  | 'toolRegistry'
+  | 'tool_resources'
+  | 'actionsEnabled'
+  | 'userMCPAuthMap'
+  | 'intentToolNames'
+  | 'mcpAvailableTools'
+  | 'backgroundToolNames'
+  | 'requestScopedConnections'
+  | 'accessibleMcpServerNames'
+>;
+
 /** What a run asks the host's tool loader for when the model calls tools. */
-export interface RemoteToolExecutionParams
-  extends Pick<
-    InitializedAgent,
-    | 'toolRegistry'
-    | 'tool_resources'
-    | 'actionsEnabled'
-    | 'userMCPAuthMap'
-    | 'intentToolNames'
-    | 'mcpAvailableTools'
-    | 'backgroundToolNames'
-    | 'requestScopedConnections'
-    | 'accessibleMcpServerNames'
-  > {
+export interface RemoteToolExecutionParams extends PreparedTools {
   agent: Agent;
   agentResourceType: ResourceType.REMOTE_AGENT;
   toolNames: string[];
@@ -117,15 +120,24 @@ type SkillMethods = Required<
 type SkillId = NonNullable<InitializeAgentParams['accessibleSkillIds']>[number];
 
 /** What a run keeps of each of its agents for the model's tool calls and for pricing usage. */
-export type RemoteToolContext = AgentTokenContextLike & { agent: Agent };
+export interface RemoteToolContext
+  extends AgentTokenContextLike,
+    PreparedTools,
+    Pick<InitializedAgent, 'provisionState' | 'codeExecutionContext'> {
+  agent: Agent;
+}
 
-/** What admitting and preparing a run reads of the database, beside the initializer's own reads. */
+/** What a run uses of the database, beside the agent initializer's own reads. */
 export interface RemoteRunDb
   extends Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'>,
     Pick<OpenAIRunContextParams, 'getFormattedMemories'>,
     Pick<LoadSkillStatesParams, 'getUserById'>,
     Pick<CheckAccessParams, 'getRoleByName'>,
+    Pick<RecordUsageDeps, 'spendTokens' | 'spendStructuredTokens'>,
+    PricingFns,
     ProjectGrantDeps {
+  bulkInsertTransactions: BulkWriteDeps['insertMany'];
+  updateBalance: BulkWriteDeps['updateBalance'];
   readAdmittedConvoCodeEnvironmentDecision(
     userId: string,
     conversationId: string,
@@ -148,6 +160,8 @@ export interface RemoteAgentDeps
   /** The agent initializer's own reads, skills aside. */
   initializerDb: Omit<InitializeAgentDbMethods, keyof SkillMethods>;
   getSkillMethods(): SkillMethods;
+  /** What the skill tools use when the model calls one. */
+  getSkillToolDeps(): Partial<ToolExecuteOptions>;
   buildAgentToolContext(params: { agent: Agent; config: InitializedAgent }): RemoteToolContext;
   /** Whether the deployment, the caller's role and the caller's own setting allow memories. */
   resolveMemoryAvailability(params: {

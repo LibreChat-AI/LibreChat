@@ -1,10 +1,9 @@
 const { nanoid } = require('nanoid');
 const { logger } = require('@librechat/data-schemas');
-const { Callback, formatAgentMessages } = require('@librechat/agents');
-const { EModelEndpoint, ResourceType, PermissionBits } = require('librechat-data-provider');
+const { formatAgentMessages } = require('@librechat/agents');
+const { ResourceType, PermissionBits } = require('librechat-data-provider');
 const {
   writeSSE,
-  createRun,
   createRemoteExecutionContext,
   resolveChatConversationId,
   applyContextToAgent,
@@ -17,20 +16,14 @@ const {
   createMCPRuntimeRequestBody,
   sendFinalChunk,
   buildCompletionUsage,
-  createSafeUser,
   validateRequest,
   prepareRemoteChatPrompt,
-  getBalanceConfig,
   injectSkillPrimes,
   extractManualSkills,
   createErrorResponse,
   createFirstChunk,
   withRefusedMCP,
   withChatCompletionOutputAdmission,
-  recordCollectedUsage,
-  createSubagentUsageSink,
-  getTransactionsConfig,
-  resolveRecursionLimit,
   inspectContent,
   extractMessageContent,
   extractModelParameterContent,
@@ -58,14 +51,16 @@ const {
   getModelEndUsage,
   createGeneratedFileQueue,
   admitRemoteAgentRun,
+  createRemoteRun,
   setUpRemoteAgentRun,
+  createRemoteToolOptions,
+  createRemoteUsageSettlement,
 } = require('@librechat/api');
 const {
   contextualizeModelUsage,
   agentLogHandlerObj,
 } = require('~/server/controllers/agents/callbacks');
 const { findAccessibleResources } = require('~/server/services/PermissionService');
-const { getSkillToolDeps } = require('~/server/services/Endpoints/agents/skillDeps');
 const remoteAgentPorts = require('~/server/controllers/agents/remote');
 const { getMCPManager } = require('~/config');
 const db = require('~/models');
@@ -291,24 +286,7 @@ const executeOpenAIChatCompletion = async (envelope, { services, output }) => {
         parentMessageId: mcpParentMessageId,
       });
 
-      const agentsEConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
-      const ordinaryToolCancellationEnabled =
-        agentsEConfig?.backgroundTasks?.ordinaryToolCancellation === true;
-      const backgroundCompletionResultMaxChars =
-        agentsEConfig?.backgroundTasks?.completionResultMaxChars;
-
-      const {
-        primaryConfig,
-        memoryAvailable,
-        modelBoundAgents,
-        agentToolContexts,
-        handoffAgentConfigs,
-        runAgents,
-        userMCPAuthMap,
-        getRoutedToolContext,
-        getToolContext,
-        resolveEndpointTokenConfig,
-      } = await setUpRemoteAgentRun(
+      const setup = await setUpRemoteAgentRun(
         {
           agent,
           runtime,
@@ -327,6 +305,15 @@ const executeOpenAIChatCompletion = async (envelope, { services, output }) => {
         services,
         remoteAgentPorts.deps,
       );
+      const {
+        primaryConfig,
+        memoryAvailable,
+        modelBoundAgents,
+        agentToolContexts,
+        handoffAgentConfigs,
+        runAgents,
+        getRoutedToolContext,
+      } = setup;
       const manualSkillPrimes = primaryConfig.manualSkillPrimes;
       const alwaysApplySkillPrimes = primaryConfig.alwaysApplySkillPrimes;
       const modelBoundFiles = collectModelBoundAgentFiles(modelBoundAgents);
@@ -422,49 +409,23 @@ const executeOpenAIChatCompletion = async (envelope, { services, output }) => {
        agent's `tools` list includes `execute_code`) — a skills-only
        agent never gains sandbox access even if the admin enabled the
        capability globally. */
-      const toolExecuteOptions = {
-        runSignal: execution.signal,
-        foregroundRunId: responseId,
-        ordinaryToolCancellation: ordinaryToolCancellationEnabled,
-        backgroundCompletionResultMaxChars,
-        provisionFiles: services.provisionFiles({
-          agentToolContexts,
-          resolvePrimaryAgentId: () => primaryConfig.id,
-          resolveExecutionContext: getRoutedToolContext,
-        }),
-        loadTools: async (
-          toolNames,
-          agentId,
-          _configurable,
-          callerCapabilityProjection,
-          runSignal,
-          childExecution,
-        ) => {
-          const ctx = getToolContext(agentId, childExecution);
-          const result = await services.loadTools({
-            unattended: executionContext.unattended,
-            agentResourceType: ResourceType.REMOTE_AGENT,
-            conversationId,
-            requestBody: mcpRequestBody,
-            toolNames,
-            agent: ctx.agent ?? agent,
-            signal: runSignal,
-            toolRegistry: ctx.toolRegistry,
-            callerCapabilityProjection,
-            backgroundToolNames: ctx.backgroundToolNames,
-            intentToolNames: ctx.intentToolNames,
-            mcpAvailableTools: ctx.mcpAvailableTools,
-            requestScopedConnections: ctx.requestScopedConnections,
-            userMCPAuthMap: ctx.userMCPAuthMap,
-            tool_resources: ctx.tool_resources,
-            actionsEnabled: ctx.actionsEnabled,
-            accessibleMcpServerNames: ctx.accessibleMcpServerNames,
-          });
-          return services.enrichTools({ result, ctx });
-        },
-        toolEndCallback,
-        ...getSkillToolDeps(),
+      const step = {
+        runId: responseId,
+        agent,
+        setup,
+        execution,
+        principal,
+        executionContext,
+        conversationId,
+        requestBody: mcpRequestBody,
+        logPrefix: '[OpenAI API]',
       };
+      const toolExecuteOptions = createRemoteToolOptions(
+        step,
+        toolEndCallback,
+        services,
+        remoteAgentPorts.deps,
+      );
 
       const summarizationConfig = appConfig?.summarization;
 
@@ -555,98 +516,27 @@ const executeOpenAIChatCompletion = async (envelope, { services, output }) => {
       );
       const initialSessions = buildInitialToolSessions({ agents: runAgents });
 
-      const run = await createRun({
-        ...projection.runOptions,
-        sdkModelHost: services.sdkModelHost,
-        agents: runAgents,
-        messages: formattedMessages,
-        indexTokenCountMap,
-        initialSessions,
-        initialSummary,
-        runId: responseId,
-        summarizationConfig,
-        appConfig,
-        signal: execution.signal,
-        customHandlers: handlers,
-        modelCallbacks: createApiModelCallbacks({
-          appConfig,
-          terminalRunError,
-          onTraversalFailure: reportLocatorTraversalFailure,
-          resolvedFiles: modelBoundFiles,
-        }),
-        requestBody: mcpRequestBody,
-        user: { ...createSafeUser(services.user), id: userId },
-        traceContext: { endpoint: EModelEndpoint.agents },
-        tenantId: principal.tenantId,
-        granted: services.isGranted(),
-        isTemporary: services.isTemporary(),
-        /** Bills subagent child-run model calls (reported outside the
-         *  streamEvents loop) into the same collectedUsage array. */
-        subagentUsageSink: createSubagentUsageSink(collectedUsage),
-      });
-
-      if (!run) {
-        throw new Error('Failed to create agent run');
-      }
-
-      const config = {
-        runName: 'AgentRun',
-        configurable: {
-          thread_id: conversationId,
-          user_id: userId,
-          user: createSafeUser(services.user),
-          requestBody: mcpRequestBody,
-          ...(userMCPAuthMap != null && { userMCPAuthMap }),
-        },
-        recursionLimit: resolveRecursionLimit(agentsEConfig, agent),
-        signal: execution.signal,
-        streamMode: 'values',
-        version: 'v2',
-      };
-
-      await completeOpenAIToolCalls(projection, async () => {
-        await run.processStream({ messages: formattedMessages }, config, {
-          callbacks: {
-            [Callback.TOOL_ERROR]: (graph, error, toolId) => {
-              logger.error(`[OpenAI API] Tool Error "${toolId}"`, getSafeErrorMetadata(error));
-            },
-          },
-        });
-
-        // Record token usage against balance
-        const balanceConfig = getBalanceConfig(appConfig);
-        const transactionsConfig = getTransactionsConfig(appConfig);
-        execution.track(
-          recordCollectedUsage(
-            {
-              spendTokens: db.spendTokens,
-              spendStructuredTokens: db.spendStructuredTokens,
-              pricing: {
-                getMultiplier: db.getMultiplier,
-                getCacheMultiplier: db.getCacheMultiplier,
-              },
-              bulkWriteOps: {
-                insertMany: db.bulkInsertTransactions,
-                updateBalance: db.updateBalance,
-              },
-            },
-            {
-              user: userId,
-              conversationId,
-              collectedUsage,
-              context: 'message',
-              messageId: responseId,
-              balance: balanceConfig,
-              transactions: transactionsConfig,
-              model: primaryConfig.model || agent.model_parameters?.model,
-              endpointTokenConfig: primaryConfig.endpointTokenConfig,
-              resolveEndpointTokenConfig,
-            },
-          ).catch((err) => {
-            logger.error('[OpenAI API] Error recording usage:', getSafeErrorMetadata(err));
+      const run = await createRemoteRun(
+        {
+          ...step,
+          messages: formattedMessages,
+          indexTokenCountMap,
+          initialSummary,
+          initialSessions,
+          handlers,
+          modelCallbacks: createApiModelCallbacks({
+            appConfig,
+            terminalRunError,
+            onTraversalFailure: reportLocatorTraversalFailure,
+            resolvedFiles: modelBoundFiles,
           }),
-        );
-      });
+          collectedUsage,
+          options: projection.runOptions,
+          settleUsage: createRemoteUsageSettlement(step, services, remoteAgentPorts.deps),
+        },
+        services,
+      );
+      await completeOpenAIToolCalls(projection, run.execute);
 
       const usage = buildCompletionUsage(collectedUsage);
 
