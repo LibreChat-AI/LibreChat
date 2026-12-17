@@ -152,6 +152,7 @@ beforeAll(async () => {
   router.post('/:id/versions', on(handlers.publish));
   router.get('/:id/versions/:number', on(handlers.getVersion));
   router.patch('/:id/versions/:number', on(handlers.label));
+  router.post('/:id/versions/:number/report', on(handlers.report));
   router.get('/:id/versions/:number/files/*path', on(handlers.getFile));
   app = express();
   app.use(express.json({ limit: '3mb' }));
@@ -354,12 +355,21 @@ describe('lists', () => {
   });
 });
 
+const report = {
+  renderId: 'one',
+  status: 'errors',
+  errors: [{ message: 'PRIVATE words of a page' }],
+  failedRequests: [],
+  violations: [],
+};
+
 describe('access', () => {
   const routes: [string, Method, string, object?][] = [
     ['get', 'get', ''],
     ['versions', 'get', '/versions'],
     ['version', 'get', '/versions/1'],
     ['file', 'get', '/versions/1/files/index.html'],
+    ['report', 'post', '/versions/1/report', report],
     ['rename', 'patch', '', { expectedRevision: 1, title: 'Other' }],
     ['publish', 'post', '/versions', { baseVersion: 1, files: [text('b.css')] }],
     ['label', 'patch', '/versions/1', { label: 'Final' }],
@@ -368,7 +378,7 @@ describe('access', () => {
     ['delete', 'delete', ''],
   ];
   const all = (status: number) => Object.fromEntries(routes.map(([name]) => [name, status]));
-  const reads = { get: 200, versions: 200, version: 200, file: 200 };
+  const reads = { get: 200, versions: 200, version: 200, file: 200, report: 204 };
   const life = { archive: 200, unarchive: 200, delete: 204 };
 
   it.each<[string, AccessRoleIds | 'manager' | null, Record<string, number>]>([
@@ -461,6 +471,70 @@ describe('access', () => {
       expect(response.status).toBe(404);
       expect(response.body).toEqual(notFound);
     }
+  });
+});
+
+describe('reports', () => {
+  const stored = (artifactId: string, user: string, number = 1) =>
+    db.getArtifactReport({ artifactId, number, user, source: 'viewer' });
+
+  it('belong to the person who sent them, and last as long as the setting says', async () => {
+    settings = { reports: { retentionDays: 2, maxPerMinute: 30 } };
+    const [owner, reader] = [newUser(), newUser()];
+    const { artifact, url } = await create(owner);
+    await grant(reader, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    const sent = await call(reader, 'post', `${url}/versions/1/report`, { ...report, user: owner });
+    expect(sent.status).toBe(204);
+    expect(await stored(artifact.artifactId, owner)).toBeNull();
+    const row = await stored(artifact.artifactId, reader);
+    expect(row).toMatchObject(report);
+    const days = ((row?.expiresAt.getTime() ?? 0) - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(1.99);
+    expect(days).toBeLessThanOrEqual(2);
+  });
+
+  it('are taken only for a version that the person can open', async () => {
+    const [owner, stranger, manager] = [newUser(), newUser(), newUser()];
+    managers.add(manager);
+    const { artifact, url } = await create(owner, page(), 'acme');
+    const send = (user: string, number = 1, tenant = 'acme') =>
+      call(user, 'post', `${url}/versions/${number}/report`, report, tenant);
+    const answers = [await send(stranger), await send(manager), await send(owner, 1, 'other')];
+    expect(answers.map(({ status }) => status)).toEqual([404, 404, 404]);
+    expect((await send(owner, 2)).body).toEqual({ error: { code: 'version_not_found' } });
+    expect(await mongoose.models.ArtifactReport.countDocuments()).toBe(0);
+    expect((await send(owner)).status).toBe(204);
+    const row = { artifactId: artifact.artifactId, tenantId: 'acme', source: 'viewer', number: 1 };
+    const rows = await mongoose.models.ArtifactReport.find().lean();
+    expect(rows).toEqual([expect.objectContaining(row)]);
+    expect(String(rows[0].user)).toBe(owner);
+  });
+
+  it('are refused when they are too large or no report', async () => {
+    const owner = newUser();
+    const { url } = await create(owner);
+    const send = (sent: object) => call(owner, 'post', `${url}/versions/1/report`, sent);
+    const large = await send({ ...report, errors: [{ message: 'a'.repeat(17 * 1024) }] });
+    expect([large.status, large.body]).toEqual([413, { error: { code: 'report_too_large' } }]);
+    expect((await send({ html: '<b>' })).status).toBe(400);
+  });
+
+  it('leave nothing of their text in the log when they cannot be saved', async () => {
+    const owner = newUser();
+    const { url } = await create(owner);
+    const failure = new Error('PRIVATE words of a page');
+    jest.spyOn(mongoose.models.ArtifactReport, 'updateOne').mockRejectedValueOnce(failure);
+    const sent = await call(owner, 'post', `${url}/versions/1/report`, report);
+    expect([sent.status, sent.body]).toEqual([500, { error: { code: 'server_error' } }]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(errors.mock.calls)).not.toContain('PRIVATE');
+  });
+
+  it('work with a configuration that an earlier release left without their settings', async () => {
+    settings = { reports: undefined };
+    const owner = newUser();
+    const { url } = await create(owner);
+    expect((await call(owner, 'post', `${url}/versions/1/report`, report)).status).toBe(204);
   });
 });
 

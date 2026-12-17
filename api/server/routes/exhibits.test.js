@@ -40,6 +40,14 @@ const db = require('~/models');
 
 const page = { title: 'Report', kind: 'html', files: [{ path: 'index.html', content: 'Hi' }] };
 
+const report = {
+  renderId: 'one',
+  status: 'ok',
+  errors: [],
+  failedRequests: [],
+  violations: [],
+};
+
 describe('/api/artifacts', () => {
   let mongo;
   let app;
@@ -106,6 +114,7 @@ describe('/api/artifacts', () => {
       ['get', `${url}/versions/1`],
       ['get', `${url}/versions/1/view`],
       ['patch', `${url}/versions/1`, { label: 'Final' }],
+      ['post', `${url}/versions/1/report`, report],
       ['get', `${url}/versions/1/files/index.html`],
     ];
     for (const exhibits of [undefined, exhibitsConfigSchema.parse({})]) {
@@ -193,6 +202,22 @@ describe('/api/artifacts', () => {
     user = owner;
     await allow({ [Permissions.USE]: false, [Permissions.CREATE]: true });
     expect((await call('get', `${url}/1/view`)).status).toBe(403);
+  });
+
+  it('takes a number of reports in a minute that the settings decide, for each person', async () => {
+    mockExhibits = exhibitsConfigSchema.parse({ enabled: true, reports: { maxPerMinute: 2 } });
+    const send = async () => {
+      const { body } = await call('post', '', page);
+      const url = `/${body.artifact.artifactId}/versions/1/report`;
+      const sent = [await call('post', url, report), await call('post', url, report)];
+      return [...sent, await call('post', url, report)];
+    };
+    for (let person = 0; person < 2; person++) {
+      const answers = await send();
+      expect(answers.map(({ status }) => status)).toEqual([204, 204, 429]);
+      expect(answers[2].body).toEqual({ error: { code: 'too_many_reports' } });
+      user = new mongoose.Types.ObjectId().toString();
+    }
   });
 
   it('needs the role permission to use artifacts, and a second one only to create them', async () => {

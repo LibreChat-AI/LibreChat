@@ -2248,6 +2248,14 @@ export function labelArtifactVersion(
   return request.patch(endpoints.artifactVersion(id, number), { label });
 }
 
+export function reportArtifact(
+  id: string,
+  number: number,
+  report: ex.TArtifactReport,
+): Promise<void> {
+  return request.post(endpoints.artifactReport(id, number), report);
+}
+
 export function getArtifactFile(id: string, number: number, path: string): Promise<Blob> {
   return request.get(endpoints.artifactFile(id, number, path), { responseType: 'blob' });
 }

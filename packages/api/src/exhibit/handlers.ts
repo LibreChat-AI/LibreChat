@@ -18,6 +18,7 @@ import {
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { credentialsOf } from './origin/viewer';
+import { parseReport } from './report';
 
 /** Codes that are not simply a bad request. */
 const statuses: Partial<Record<TArtifactErrorCode, number>> = {
@@ -27,6 +28,7 @@ const statuses: Partial<Record<TArtifactErrorCode, number>> = {
   forbidden: 403,
   not_found: 404,
   version_not_found: 404,
+  report_too_large: 413,
   version_conflict: 409,
   revision_conflict: 409,
   view_unavailable: 503,
@@ -67,6 +69,8 @@ export interface ArtifactHandlers {
   /** Gives out the address that shows a version to the person who asks. */
   view: Handler;
   label: Handler;
+  /** Keeps what the panel found out when it displayed a version. */
+  report: Handler;
   getFile: Handler;
 }
 
@@ -247,6 +251,17 @@ export function createArtifactHandlers({
         return;
       }
       send(res, await service.label(caller, param(req, 'id'), number, input.value.label));
+    }),
+    report: handleNumber('Report', async (req, res, caller, number) => {
+      const input = parseReport(req.body);
+      const saved = input.ok
+        ? await service.report(caller, param(req, 'id'), number, input.value)
+        : input;
+      if (!saved.ok) {
+        sendFailure(res, saved.error);
+        return;
+      }
+      res.status(204).end();
     }),
     getFile: handleNumber('File', async (req, res, caller, number) => {
       const file = await service.getFile(caller, param(req, 'id'), number, param(req, 'path'));

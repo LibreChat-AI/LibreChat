@@ -429,6 +429,8 @@ it.each([
   '/librechat/api/channels/links/preview',
   '/api/agents/agent-123/channels/channel-123',
   '/api/artifacts/artifact-123/versions/2/view',
+  '/api/artifacts/artifact-123/versions/2/report',
+  '/chat/api/artifacts/artifact-123/versions/2/report/',
   '/app/api/auth/refresh',
   '/app/oauth/openid/callback',
   '/proxy/api/app/oauth/openid/callback',
