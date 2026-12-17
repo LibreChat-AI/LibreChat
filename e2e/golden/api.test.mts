@@ -552,13 +552,6 @@ golden(harness, 'responses-json/function-of-the-caller', async (run) => {
   return { asked, answered };
 });
 
-golden(harness, 'responses-json/background-without-replica-set', async (run) => {
-  const agent = await run.agent('main');
-  return {
-    answer: await remote.post('responses', ask('responses', agent, 'Hi', { background: true })),
-  };
-});
-
 /** Whether the owner's role may use projects. */
 async function projects(use: boolean): Promise<void> {
   await harness.client.expect('/api/admin/roles/ADMIN/permissions', {

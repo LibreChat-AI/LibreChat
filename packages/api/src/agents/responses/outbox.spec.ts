@@ -130,6 +130,19 @@ function fixture() {
   };
 }
 
+it('removes a run whose chat was deleted before its server could check, and starts no other twice', async () => {
+  await reserve('orphan', { userId: 'deleted-owner' });
+  await mongoose.models.ResponseScope.updateMany({}, { $set: { closed: true } });
+  await reserve('delivered', owner);
+  const f = fixture();
+  await f.outbox.recoverPending(5, { found: false });
+  await f.outbox.recoverPending(5, { found: false });
+  expect([...f.published.values()]).toEqual(['delivered']);
+  const rows = await mongoose.models.StoredResponse.find({}).lean();
+  expect(rows.map((row) => row.responseId)).toEqual(['delivered']);
+  expect(f.onError).not.toHaveBeenCalled();
+});
+
 it('uses bounded pages and canonical tenant contexts without a failed first intent starving later work', async () => {
   for (let i = 0; i < 5; i++)
     await reserve('record-' + i, i % 2 ? { userId: 'default-owner' } : owner);
