@@ -56,7 +56,7 @@ export class Harness {
     this.urls = { provider: await this.provider.start(), mcp: await this.mcp.start() };
     await this.server.start(this.urls);
     this.stored = new Store(this.server.mongo);
-    this.account = await this.register();
+    this.account = await this.register('golden');
   }
 
   async stop(): Promise<void> {
@@ -65,11 +65,12 @@ export class Harness {
     await Promise.all([this.provider.stop(), this.mcp.stop()]);
   }
 
-  private async register(): Promise<Owner> {
-    const email = 'golden@example.com';
+  /** Creates an account with an API key of its own. */
+  async register(username: string): Promise<Owner> {
+    const email = `${username}@example.com`;
     const password = 'golden-password';
     await this.client.expect('/api/auth/register', {
-      body: { name: 'Golden', username: 'golden', email, password, confirm_password: password },
+      body: { name: 'Golden', username, email, password, confirm_password: password },
     });
     const session = await this.client.expect('/api/auth/login', { body: { email, password } });
     const token = text(session, 'token');
