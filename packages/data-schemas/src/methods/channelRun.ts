@@ -194,7 +194,11 @@ export interface ChannelRunStorage {
   eraseLateRows(limit: number): Promise<boolean>;
 }
 
-/** A missed attempt means that another request changed the run, so the next one reads it again. */
+/**
+ * A missed attempt means that another request changed the run, so the next one reads it again.
+ * Not a setting: a run has few writers, the attempts follow each other at once, and a caller that
+ * still loses repeats its request later, as it does after any other storage failure.
+ */
 const CONTENTION_ATTEMPTS = 8;
 
 /** What the steps of a run decide on. The lease has fields of its own. */
@@ -1147,6 +1151,7 @@ export function createChannelRunStorage(
       await ensureIndexes();
       const laneId = laneKey(scope);
       const scopeId = stopScopeKey(scope);
+      const stopId = `stop:${scopeId}`;
       const eligible = (before: number) => ({
         tenantId,
         channelId,
@@ -1156,10 +1161,11 @@ export function createChannelRunStorage(
         receivedAt: { $lte: before },
       });
       // One document per thread and person holds the newest click, whichever lane it belongs to.
-      // Earlier versions kept it on the lane itself, so the newest of both counts.
+      // Earlier versions kept it on the lane itself, so the newest of both counts. They must not
+      // find this document: they would take it for another lane's and drop a repeated click.
       const newest = async () => {
         const rows = await lanes()
-          .find({ tenantId, channelId, 'stopObservation.scopeId': scopeId })
+          .find({ tenantId, channelId, 'stopObservation.scopeId': { $in: [stopId, scopeId] } })
           .read('primary')
           .lean();
         return rows
@@ -1180,7 +1186,7 @@ export function createChannelRunStorage(
           : null;
         // Persist even absence: a retried click must not acquire work admitted later.
         const stopObservation = {
-          scopeId,
+          scopeId: stopId,
           eventAt,
           before,
           laneId,
@@ -1190,7 +1196,7 @@ export function createChannelRunStorage(
           await lanes().updateOne(
             {
               tenantId,
-              laneId: `stop:${scopeId}`,
+              laneId: stopId,
               $or: [{ stopObservation: null }, { 'stopObservation.eventAt': { $lt: eventAt } }],
             },
             {

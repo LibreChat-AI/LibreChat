@@ -946,6 +946,42 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         expect(await press(eventAt)).toBeNull();
       }));
 
+    /** How a server without this change looks up the target of a click, and what it stores. */
+    const pressOnOlderServer = async (eventAt: number) => {
+      const [scopeId, laneId] = [stopScopeKey(scope()), laneKey(scope())];
+      const found = await lanes().findOne({ tenantId, 'stopObservation.scopeId': scopeId });
+      const known = found?.stopObservation;
+      if (
+        known &&
+        (known.eventAt > eventAt || (known.eventAt === eventAt && found.laneId !== laneId))
+      )
+        return null;
+      if (known?.eventAt === eventAt) return known.runId ?? null;
+      const lane = await lanes().findOne({ laneId });
+      const times = { claimCheckedAt: { $lte: eventAt }, receivedAt: { $lte: eventAt } };
+      const run = await runs().findOne({ runId: lane?.activeRunId, ...times });
+      const target = run && { runId: run.runId, epoch: run.leaseEpoch };
+      const stopObservation = { scopeId, eventAt, before: eventAt, ...target };
+      await lanes().updateOne({ laneId }, { $set: { stopObservation } });
+      return run?.runId ?? null;
+    };
+
+    it('lets a server without this change repeat a click that stopped halfway', () =>
+      scoped(async () => {
+        await admit(event('one'));
+        const run = (await claim())!;
+        clock += 10;
+        const eventAt = clock;
+        expect((await press(eventAt))?.run.runId).toBe(run.runId);
+        expect(await pressOnOlderServer(eventAt)).toBe(run.runId);
+        expect((await press(eventAt))?.run.runId).toBe(run.runId);
+        await admit(event('two'));
+        clock += 10;
+        expect(await pressOnOlderServer(clock)).toBe(run.runId);
+        expect(await press(eventAt)).toBeNull();
+        expect((await press(clock))?.run.runId).toBe(run.runId);
+      }));
+
     it('leaves nothing behind for an account that is deleted meanwhile', () =>
       scoped(async () => {
         for (const stops of [false, true]) {
