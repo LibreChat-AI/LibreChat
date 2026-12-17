@@ -31,6 +31,7 @@ import {
 } from '~/hooks';
 import { matchesMcpServer, mcpAllToken, mcpServerToken } from '../../items/selectors';
 import MCPServerStatusIcon from '~/components/MCP/MCPServerStatusIcon';
+import MCPServerContact from '~/components/MCP/MCPServerContact';
 import MCPConfigDialog from '~/components/MCP/MCPConfigDialog';
 import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
 import ApprovalOption from '../../../ApprovalOption';
@@ -486,6 +487,8 @@ export default function McpSection({ item }: Props) {
           {item.description}
         </p>
       )}
+
+      <MCPServerContact server={liveServer} className="text-sm" />
 
       <div className="flex flex-col">
         {(statusDisplay || showStatusAction) && (
