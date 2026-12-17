@@ -1,3 +1,6 @@
+jest.mock('~/server/services/Config', () => ({
+  getAppConfig: jest.fn().mockResolvedValue({ config: { marketplace: { enabled: true } } }),
+}));
 jest.mock('~/models', () => ({
   getRoleByName: jest.fn(),
   findSharedLinkById: jest.fn(),

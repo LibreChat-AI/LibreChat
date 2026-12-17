@@ -90,6 +90,7 @@ const defaultRolesSchema = z.object({
       }),
       [PermissionTypes.MARKETPLACE]: z.object({
         [Permissions.USE]: z.boolean().default(false),
+        [Permissions.PUBLISH]: z.boolean().default(false),
       }),
       [PermissionTypes.FILE_SEARCH]: fileSearchPermissionsSchema.extend({
         [Permissions.USE]: z.boolean().default(true),
@@ -203,6 +204,7 @@ export const roleDefaults = defaultRolesSchema.parse({
       },
       [PermissionTypes.MARKETPLACE]: {
         [Permissions.USE]: true,
+        [Permissions.PUBLISH]: true,
       },
       [PermissionTypes.FILE_SEARCH]: {
         [Permissions.USE]: true,
@@ -291,6 +293,7 @@ export const roleDefaults = defaultRolesSchema.parse({
       },
       [PermissionTypes.MARKETPLACE]: {
         [Permissions.USE]: false,
+        [Permissions.PUBLISH]: false,
       },
       [PermissionTypes.FILE_SEARCH]: {},
       [PermissionTypes.FILE_CITATIONS]: {},

@@ -31,13 +31,16 @@ import {
   slicePackedIds,
 } from '~/utils/authorOrder';
 import { evictAuthUserDocsForUsers, isAuthUserDocCacheEnabled } from '~/utils/eviction';
+import { createSkillLease, releaseSkillActivations, untrackInstalls } from './installs';
 import { withCodeEnvironmentReferences } from './codeEnvironment';
 import { OWNER_ACL_PERMISSION_BIT_SUPERSETS } from './aclEntry';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { releaseAgentFavorites } from '~/utils/favorites';
+import { isValidObjectIdString } from '~/utils/objectId';
 import { holdFiles, holdScope } from './fileHolds';
 import { createAgentModel } from '~/models/agent';
 import { filterExistingSkillIds } from './skill';
+import { createListingMethods } from './listing';
 import logger from '~/config/winston';
 
 const { mcp_delimiter } = Constants;
@@ -1236,6 +1239,8 @@ export interface GetAgent {
   (
     searchParameter: QueryFilter<IAgent>,
     projection: ProjectionType<IAgent>,
+    /** `primary` reads from the primary, for a lookup that decides a write. */
+    options?: { primary?: boolean },
   ): Promise<IAgent | null>;
 }
 
@@ -1275,6 +1280,8 @@ export function createAgentMethods(
 ): {
   findAgentIdentity: (agentId: string) => Promise<{ _id: string } | null>;
   getAgent: GetAgent;
+  /** The ids among `ids` of agents that exist, matched on `_id`, in one query. */
+  getExistingAgentIds: (ids: string[]) => Promise<string[]>;
   getAgentName: (
     id: string,
     tenantId?: string,
@@ -1400,6 +1407,7 @@ export function createAgentMethods(
   }) => Promise<string[]>;
 } {
   const { removeAllPermissions, getActions, getSoleOwnedResourceIds, isExternalSkillId } = deps;
+  const skillLease = createSkillLease(mongoose);
 
   function codeEnvironmentReferences(data: Record<string, unknown>): string[] {
     return [
@@ -1477,7 +1485,8 @@ export function createAgentMethods(
         agentData.skills_enabled = false;
       }
     }
-    const { author: _author, ...versionData } = agentData;
+    /** Identity and the takedown flag are not part of an agent's history. */
+    const { author: _author, _id: _docId, marketplace: _marketplace, ...versionData } = agentData;
     const timestamp = new Date();
     const initialAgentData = {
       ...agentData,
@@ -1533,10 +1542,22 @@ export function createAgentMethods(
   const getAgent: GetAgent = async (
     searchParameter: QueryFilter<IAgent>,
     projection: ProjectionType<IAgent> = { versions: 0 },
+    options?: { primary?: boolean },
   ): Promise<IAgent | null> => {
     const Agent = mongoose.models.Agent as Model<IAgent>;
-    return await Agent.findOne(searchParameter, projection).lean<IAgent>();
+    const query = Agent.findOne(searchParameter, projection);
+    return await (options?.primary ? query.read('primary') : query).lean<IAgent>();
   };
+
+  async function getExistingAgentIds(ids: string[]): Promise<string[]> {
+    const valid = ids.filter(isValidObjectIdString);
+    if (valid.length === 0) {
+      return [];
+    }
+    const Agent = mongoose.models.Agent as Model<IAgent>;
+    const found = await Agent.find({ _id: { $in: valid } }, { _id: 1 }).lean();
+    return found.map((agent) => agent._id.toString());
+  }
 
   /** Storage-neutral display name; user-facing callers supply a viewer to enforce VIEW ACLs. */
   async function getAgentName(
@@ -1776,7 +1797,15 @@ export function createAgentMethods(
     const currentRevision = (currentAgent as (IAgent & { updatedAt: Date }) | null)?.updatedAt;
     if (currentAgent) {
       const currentObject = currentAgent.toObject() as unknown as Record<string, unknown>;
-      const { __v, _id, id: __id, versions, author: _author, ...versionData } = currentObject;
+      const {
+        __v,
+        _id,
+        id: __id,
+        versions,
+        author: _author,
+        marketplace: _marketplace,
+        ...versionData
+      } = currentObject;
       const { $push, $pull, $addToSet, $unset, ...directUpdates } = updateData;
 
       /** Self-heal: drop allowlist ids whose skill no longer exists in the
@@ -2293,9 +2322,29 @@ export function createAgentMethods(
     const agent = await Agent.findOne(searchParameter);
     if (agent) {
       await removeActionCredentials([agent.id], agent.tenantId ?? null);
+      /** A marketplace copy lets go of the skills it keeps on before it goes, so a failure keeps it for the retry. */
+      let released: boolean | undefined;
+      try {
+        released = await releaseSkillActivations(skillLease, mongoose, agent.author, [
+          agent._id.toString(),
+        ]);
+      } finally {
+        if (released !== false) {
+          await evictAuthUserDocsForUsers(deps.getCache, [agent.author]);
+        }
+      }
+      /** Keep the agent and its permissions discoverable for retry until cleanup succeeds. */
+      try {
+        /** A listing keeps its versions when its source goes, but can no longer cut new ones. */
+        await createListingMethods(mongoose).detachListingSource({
+          type: ResourceType.AGENT,
+          id: agent._id,
+        });
+        await untrackInstalls(mongoose, ResourceType.AGENT, [agent._id]);
+      } catch {
+        throw new Error('Failed to remove marketplace references');
+      }
       await Agent.deleteOne({ _id: agent._id });
-    }
-    if (agent) {
       const deletedAgent = agent as unknown as { id: string; tenantId?: string };
       await Promise.all([
         removeAllPermissions({
@@ -2406,6 +2455,21 @@ export function createAgentMethods(
       for (const [tenant, ids] of idsByTenant) {
         await removeActionCredentials(ids, tenant);
       }
+      let released: boolean | undefined;
+      try {
+        released = await releaseSkillActivations(
+          skillLease,
+          mongoose,
+          userObjectId,
+          aclResourceIds.map((id) => id.toString()),
+        );
+      } finally {
+        if (released !== false) {
+          await evictAuthUserDocsForUsers(deps.getCache, [userId]);
+        }
+      }
+      await createListingMethods(mongoose).detachListingSources(ResourceType.AGENT, aclResourceIds);
+      await untrackInstalls(mongoose, ResourceType.AGENT, aclResourceIds);
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
       /** ACL entries are the retry discovery key for sole-owned agents, so they go last. */
       await AclEntry.deleteMany({
@@ -3322,6 +3386,8 @@ export function createAgentMethods(
     delete revertToVersion.versions;
     delete revertToVersion.author;
     delete revertToVersion.updatedBy;
+    /** A takedown flag is not part of an agent's history; a revert never clears it. */
+    delete revertToVersion.marketplace;
 
     /** Version snapshots can predate skill deletions; restoring one verbatim
      *  would resurrect dangling allowlist ids that scope the catalog to
@@ -3465,6 +3531,7 @@ export function createAgentMethods(
   return {
     findAgentIdentity,
     getAgent,
+    getExistingAgentIds,
     getAgentName,
     getAgentVersions,
     getAgentWithVersionCount,

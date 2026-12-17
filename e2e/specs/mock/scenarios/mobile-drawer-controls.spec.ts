@@ -170,9 +170,9 @@ test.describe('mobile drawer controls', () => {
     page,
   }) => {
     const drawer = await openDrawer(page);
-    const marketplace = drawer.getByRole('link', { name: 'Agent Marketplace' });
+    const marketplace = drawer.getByRole('link', { name: 'Marketplace', exact: true });
     await expect(marketplace).toBeVisible();
-    await expect(marketplace).toHaveText('Agent Marketplace');
+    await expect(marketplace).toHaveText('Marketplace');
 
     const nav = drawer.locator('#chat-history-nav');
     const before = await marketplace.boundingBox();

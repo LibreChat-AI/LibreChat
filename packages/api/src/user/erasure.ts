@@ -87,6 +87,9 @@ export interface UserErasureDeps extends ErasureMethods {
   mcpOAuth?: MCPOAuthErasureHooks;
   /** Runs once the user's sessions are revoked, before the rest of the cascade can fail. */
   onSessionsDeleted?: () => void;
+  eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
+  /** Marketplace install rows of the user, with their listings' install counts. */
+  deleteUserInstalls?: (userId: string) => Promise<unknown>;
 }
 
 /** The stored-file fields deletion reads, without the document members of the persisted model. */
@@ -157,6 +160,10 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteUserAgents: DeleteUserRecords;
   deleteLegacyAssistants: DeleteUserRecords;
   deleteHandoffs: DeleteUserRecords;
+  /** Marketplace listings the user owns are removed and their reports deleted; installs keep working. */
+  eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
+  /** Marketplace install rows of the user, with their listings' install counts. */
+  deleteUserInstalls?: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
   deleteUserSkills: DeleteUserRecords;
   deleteUserArtifacts: DeleteUserRecords;
@@ -209,6 +216,7 @@ export interface UserErasureParams {
   userId: string;
   tenantId?: string;
   checkpointer?: TCheckpointerConfig;
+  reportRecountAttempts?: number;
   /** Whether the caller’s stored-file adapter has vector cleanup configured. */
   ragEnabled?: boolean;
   fileConfig?: Pick<TFileConfig, 'retainedFileCleanup' | 'vectorOwnershipTrackingStart'>;
@@ -577,6 +585,8 @@ async function runErasure<File extends ErasureSnapshot>(
     deps.deleteHandoffs(userId),
   ]);
   await deps.deleteSharedLinks(userId);
+  await deps.eraseOwnerListings?.(userId, params.reportRecountAttempts);
+  await deps.deleteUserInstalls?.(userId);
   await deps.deleteUserAgents(userId);
   await ownership.deleteAllAgentApiKeys(userId);
   await deps.deleteUserPrompts(userId);

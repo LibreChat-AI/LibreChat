@@ -1556,5 +1556,6 @@ module.exports = {
   createOAuthStart,
   checkOAuthFlowStatus,
   getServerConnectionStatus,
+  hasDurableMCPAuthorization,
   createUnavailableToolStub,
 };

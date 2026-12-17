@@ -29,6 +29,7 @@ export function Tile({
   actions,
   actionsGutter = 'pe-24',
   to,
+  state,
   onClick,
 }: {
   icon: LucideIcon;
@@ -49,6 +50,8 @@ export function Tile({
   /** Padding that keeps the footer text clear of `actions`, sized to how many there are. */
   actionsGutter?: string;
   to?: string;
+  /** Router state carried with `to`, such as where the item was opened from. */
+  state?: unknown;
   onClick?: () => void;
 }) {
   const { src: imageSrc, showImage, imgRef, onLoad, onError } = useImageLoad(image);
@@ -160,7 +163,9 @@ export function Tile({
           side="top"
           render={
             <Button asChild variant="card" size="row" className="h-full w-full items-start">
-              <Link to={to}>{body}</Link>
+              <Link to={to} state={state}>
+                {body}
+              </Link>
             </Button>
           }
         />

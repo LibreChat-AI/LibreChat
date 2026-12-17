@@ -40,6 +40,7 @@ export default function GenericGrantAccessDialog({
   resourceDbId,
   resourceId,
   resourceType,
+  scopeType,
   onGrantAccess,
   disabled = false,
   buttonClassName,
@@ -54,6 +55,8 @@ export default function GenericGrantAccessDialog({
   resourceId?: string | null;
   resourceName?: string;
   resourceType: ResourceType;
+  /** Listings use the sharing scopes of their underlying kind. */
+  scopeType?: ResourceType;
   onGrantAccess?: (shares: TPrincipal[], isPublic: boolean, publicRole?: AccessRoleIds) => void;
   disabled?: boolean;
   buttonClassName?: string;
@@ -80,7 +83,7 @@ export default function GenericGrantAccessDialog({
   const isModalOpen = controlled ? open : uncontrolledOpen;
   const [menuContainer, setMenuContainer] = useState<HTMLElement | null>(null);
   const ownerErrorId = React.useId();
-  const scopes = useShareScopes(resourceType);
+  const scopes = useShareScopes(scopeType ?? resourceType);
   const canSharePublic = scopes.everyone || sharePublic === true;
   const canEditAgentInsights =
     resourceType === ResourceType.AGENT && user?.role === SystemRoles.ADMIN;
@@ -316,7 +319,7 @@ export default function GenericGrantAccessDialog({
       size="sm"
       variant="ghost"
       aria-label={localize('com_ui_share_var', {
-        0: config?.getShareMessage(resourceName),
+        0: config?.getShareMessage(resourceName, localize),
       })}
       type="button"
       disabled={disabled}
@@ -331,7 +334,7 @@ export default function GenericGrantAccessDialog({
       size="sm"
       variant="outline"
       aria-label={localize('com_ui_share_var', {
-        0: config?.getShareMessage(resourceName),
+        0: config?.getShareMessage(resourceName, localize),
       })}
       type="button"
       disabled={disabled}
@@ -357,7 +360,7 @@ export default function GenericGrantAccessDialog({
   }
 
   const shareTitle = localize('com_ui_share_var', {
-    0: config?.getShareMessage(resourceName),
+    0: config?.getShareMessage(resourceName, localize),
   });
 
   /** The signed-in user's grant stays in the draft but is not listed while it is the draft's only
@@ -499,7 +502,7 @@ export default function GenericGrantAccessDialog({
                   icon={isCopying ? CopyCheck : Link}
                   size="var(--theme-icon-size, 1rem)"
                 />
-                {isCopying ? config?.getCopyUrlMessage() : localize('com_ui_copy_link')}
+                {isCopying ? config?.getCopyUrlMessage(localize) : localize('com_ui_copy_link')}
               </Button>
             )}
           </div>

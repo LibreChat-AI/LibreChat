@@ -15,6 +15,7 @@ export * from './stop';
 export * from './queuedCompaction';
 export * from './contact';
 export * from './content';
+export * from './actionContent';
 export * from './context';
 export * from './contextUpdates';
 export * from './historyPrompt';

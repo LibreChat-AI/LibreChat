@@ -23,6 +23,11 @@ export interface SearchTokenField {
   /** The derived, indexed token array. */
   readonly tokens: string;
   readonly kind: SearchTokenKind;
+  /**
+   * The source holds several values (tags): the token array also stores one `wholeValueToken` per
+   * value, and an exact match is one whole value rather than the whole array.
+   */
+  readonly multi?: boolean;
 }
 
 export const USER_SEARCH_TOKEN_FIELDS: readonly SearchTokenField[] = [
@@ -35,6 +40,41 @@ export const GROUP_SEARCH_TOKEN_FIELDS: readonly SearchTokenField[] = [
   { source: 'name', tokens: 'nameTokens', kind: 'words' },
   { source: 'email', tokens: 'emailTokens', kind: 'email' },
 ];
+
+/**
+ * Marketplace listing search: words of the card name and of its tags. The listing methods stamp
+ * both on every card write through `listingSearchTokens`; the schema runs no token middleware.
+ */
+export const LISTING_SEARCH_TOKEN_FIELDS: readonly SearchTokenField[] = [
+  { source: 'card.name', tokens: 'nameTokens', kind: 'words' },
+  { source: 'card.tags', tokens: 'tagTokens', kind: 'words', multi: true },
+];
+
+/** The stored token arrays of a listing card. */
+export function listingSearchTokens(card: { name?: string; tags?: readonly string[] }): {
+  nameTokens: string[];
+  tagTokens: string[];
+} {
+  const tags = card.tags ?? [];
+  return {
+    nameTokens: computeSearchTokens('words', card.name),
+    tagTokens: [
+      ...computeSearchTokens('words', tags.join(' ')),
+      ...[...new Set(tags.map(wholeValueToken))]
+        .filter((token): token is string => token != null)
+        .slice(0, MAX_SEARCH_TOKENS),
+    ],
+  };
+}
+
+/**
+ * One value of a multi-value field as a single stored token: `#` and its distinct words, sorted.
+ * A query word never holds `#`, so no prefix seek reaches it; it is matched only by equality.
+ */
+export function wholeValueToken(value: string): string | null {
+  const sorted = [...new Set(words(normalizeSearchText(value.trim())))].sort();
+  return sorted.length ? `#${truncate(sorted.join(' '), MAX_SEARCH_VALUE_LENGTH)}` : null;
+}
 
 /** Longest stored or queried word token; longer words are truncated to this prefix. */
 export const MAX_SEARCH_TOKEN_LENGTH = 64;
@@ -330,7 +370,8 @@ export function buildSearchTokenFilter(
  * match is never cut.
  *
  * It stays index-bound: `$all` seeks one query word by equality and `$size`
- * pins the token array to the query's distinct words, plus the whole value that
+ * pins the token array to the query's distinct words (a multi-value field
+ * matches one stored `wholeValueToken` by equality instead), plus the whole value that
  * email and handle fields also store. A whole email address also matches the
  * stored address, since a domain part with a hyphen adds a token of its own; an
  * address typed as separate words with such a domain is ranked only from the
@@ -354,7 +395,11 @@ export function buildSearchExactFilter(
   const clauses: Record<string, unknown>[] = [];
   for (const field of fields) {
     clauses.push({ [field.tokens]: { $exists: false }, [field.source]: legacy });
-    clauses.push({ [field.tokens]: { $all: queryTokens, $size: queryTokens.length } });
+    clauses.push({
+      [field.tokens]: field.multi
+        ? wholeValueToken(trimmed)
+        : { $all: queryTokens, $size: queryTokens.length },
+    });
     if (field.kind === 'words') {
       continue;
     }

@@ -10,6 +10,7 @@ function createDeps(overrides: Partial<ErasureResolverDeps> = {}) {
     getAppConfig: jest.fn().mockResolvedValue({
       endpoints: { agents: { checkpointer: { ttl: 5 } } },
       fileConfig: { retainedFileCleanup: true },
+      config: { marketplace: { moderation: { reportRecountAttempts: 7 } } },
     }),
     isRagEnabled: jest.fn(() => true),
     processDeleteRequest: jest.fn().mockResolvedValue({ deletedFileIds: [], failedFileIds: [] }),
@@ -40,6 +41,7 @@ describe('createErasureResolver', () => {
       failClosed: true,
     });
     expect(result.checkpointer).toEqual({ ttl: 5 });
+    expect(result.reportRecountAttempts).toBe(7);
     expect(result.ragEnabled).toBe(true);
     expect(result.fileConfig).toEqual({ retainedFileCleanup: true });
     expect(result.deps.openCheckpointDeletion).toBe(deps.openCheckpointDeletion);
@@ -109,6 +111,8 @@ describe('createErasureResolver', () => {
     const { deps } = createDeps({
       db: {
         deleteUserAgents: jest.fn(record('agents')),
+        eraseOwnerListings: jest.fn(record('listings')),
+        deleteUserInstalls: jest.fn(record('installs')),
         deleteUserToolFavorites: jest.fn(record('favorites')),
         cancelUserToolFavoriteDeletion: jest.fn(record('cancelFavorites')),
         findMCPServerOAuthTokenUserIds: jest.fn(record('tokens')),
@@ -127,6 +131,8 @@ describe('createErasureResolver', () => {
 
     await tenantStorage.run({ tenantId: 'admin-tenant' }, async () => {
       await erasure.deleteUserAgents('user-1');
+      await erasure.eraseOwnerListings?.('user-1');
+      await erasure.deleteUserInstalls?.('user-1');
       await erasure.deleteUserToolFavorites('user-1', 'attempt');
       await erasure.cancelUserToolFavoriteDeletion?.('user-1', 'attempt');
       await erasure.findMCPServerOAuthTokenUserIds?.('srv');
@@ -141,7 +147,8 @@ describe('createErasureResolver', () => {
       await erasure.mcpOAuth?.disconnectUser?.('other', 'srv');
     });
 
-    expect(Object.keys(seen)).toHaveLength(12);
+    expect(seen).toMatchObject({ listings: 'tenant-1', installs: 'tenant-1' });
+    expect(Object.keys(seen)).toHaveLength(14);
     expect(Object.values(seen).every((tenant) => tenant === 'tenant-1')).toBe(true);
   });
 
