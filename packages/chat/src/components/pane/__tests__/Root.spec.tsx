@@ -1,7 +1,8 @@
 /**
  * @jest-environment jsdom
  */
-import { render, waitFor } from '@testing-library/react';
+import { StrictMode } from 'react';
+import { act, render, waitFor } from '@testing-library/react';
 import { collectThemeWarnings, validateThemeDefinition } from 'librechat-data-provider';
 import type { ThemeDefinition } from 'librechat-data-provider';
 import type { ChatRootProps } from '../Root';
@@ -51,6 +52,35 @@ const chat = (props: Partial<ChatRootProps>) => (
 );
 
 beforeEach(() => localStorage.clear());
+
+describe('what ChatRoot read', () => {
+  beforeEach(() => void jest.useFakeTimers());
+  afterEach(() => void jest.useRealTimers());
+  const open = async () => {
+    const { backend, getStartupConfig } = deployment('clickhouse');
+    const element = (mode: 'light' | 'dark') => <StrictMode>{chat({ backend, mode })}</StrictMode>;
+    const { rerender, unmount } = render(element('light'));
+    await waitFor(() => expect(root()).toHaveAttribute('data-theme', 'clickhouse'));
+    return { unmount, getStartupConfig, redraw: () => rerender(element('dark')) };
+  };
+
+  it('is let go when the chat unmounts, with no timer left behind', async () => {
+    const { unmount } = await open();
+    unmount();
+    /* Only what was due at once may still run. */
+    await act(async () => void jest.advanceTimersByTime(0));
+    expect(jest.getTimerCount()).toBe(0);
+  });
+
+  it('is kept while Strict Mode rehearses the mount', async () => {
+    const { getStartupConfig, redraw } = await open();
+    const reads = getStartupConfig.mock.calls.length;
+    redraw();
+    await act(async () => void jest.advanceTimersByTime(1000));
+    expect(getStartupConfig).toHaveBeenCalledTimes(reads);
+    expect(root()).toHaveAttribute('data-theme', 'clickhouse');
+  });
+});
 
 describe('the reference theme', () => {
   it('is a valid definition with no warnings in either mode', () => {

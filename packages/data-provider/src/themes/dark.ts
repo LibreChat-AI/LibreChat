@@ -186,7 +186,7 @@ export const darkTheme: IThemeRGB = {
   'rgb-syntax-comment': '144 144 144', // #909090
   'rgb-syntax-meta': '166 166 166', // #a6a6a6
   'rgb-syntax-builtin': '233 149 12', // #e9950c
-  'rgb-syntax-keyword': '46 149 211', // #2e95d3
+  'rgb-syntax-keyword': '49 151 212', // #3197d4
   'rgb-syntax-string': '0 166 125', // #00a67d
   'rgb-syntax-attr': '223 48 121', // #df3079
   'rgb-syntax-title': '242 44 61', // #f22c3d
