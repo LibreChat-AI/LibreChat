@@ -7805,14 +7805,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     () => dispatchBackgroundToolCall(tc),
                     'tool',
                   );
-                  if (backgroundResult.status === 'success') {
-                    const noticedBackground = withCodeProvisionNotice(tc, backgroundResult);
-                    if (noticedBackground !== backgroundResult) {
-                      const filteredBackground = filteredToolOutputResult(tc, backgroundReq, {
-                        content: noticedBackground.content,
-                      });
-                      return reportResult(filteredBackground ?? noticedBackground);
-                    }
+                  const noticedBackground = withCodeProvisionNotice(tc, backgroundResult);
+                  if (noticedBackground !== backgroundResult) {
+                    const filteredBackground = filteredToolOutputResult(tc, backgroundReq, {
+                      content: noticedBackground.content,
+                      errorMessage: noticedBackground.errorMessage,
+                    });
+                    return reportResult(filteredBackground ?? noticedBackground);
                   }
                   return reportResult(backgroundResult);
                 }

@@ -51,7 +51,7 @@ export const CODE_API_UPLOAD_CONCURRENCY_DEFAULT = 3;
 /** Default bounds for the in-memory Code API HTTP 413 rejection cache; overridden via
  *  `endpoints.agents.codeApiTooLargeCacheTtlMs` and `codeApiTooLargeCacheMaxEntries`. */
 export const CODE_API_TOO_LARGE_CACHE_MAX_DEFAULT = 1_024;
-export const CODE_API_TOO_LARGE_TTL_DEFAULT_MS = 15 * 60 * 1000;
+export const CODE_API_TOO_LARGE_TTL_DEFAULT_MS: number = 15 * 60 * 1000;
 
 export interface CodeApiTooLargeCacheOptions {
   ttlMs: number;
