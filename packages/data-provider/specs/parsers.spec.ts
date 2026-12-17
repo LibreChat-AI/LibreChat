@@ -1025,18 +1025,91 @@ describe('encodeEphemeralAgentId / parseEphemeralAgentId', () => {
     expect(parseEphemeralAgentId('agent_abc123')).toBeUndefined();
   });
 
-  /** Characterization of known format quirks (SiblingHeader and the persisted
-   *  sender both decode this format, so lock the behavior rather than change it):
-   *  the parser splits on the first `___` and keeps only the next segment, and
-   *  restores every `__` in the sender to `:`. */
-  test('truncates a sender containing a triple underscore (known quirk)', () => {
-    const id = encodeEphemeralAgentId({ endpoint: 'openAI', model: 'gpt-4o', sender: 'A___B' });
-    expect(parseEphemeralAgentId(id)?.sender).toBe('A');
+  test('round-trips senders containing underscores, colons, and escape-like sequences', () => {
+    const cases = [
+      'Research_Agent',
+      'my__bot',
+      'A___B',
+      'v2____3',
+      '_1',
+      '_leading',
+      'trailing_',
+      '_',
+      'a:_b',
+      'a_:b',
+      ':colon:',
+      'a::1',
+      '100%__50%5F%3A%25',
+    ];
+
+    for (const sender of cases) {
+      const id = encodeEphemeralAgentId({ endpoint: 'openAI', model: 'gpt-4o', sender });
+      expect(id).not.toContain(':');
+      expect(id).not.toContain('____');
+      expect(parseEphemeralAgentId(id)).toEqual({
+        endpoint: 'openAI',
+        model: 'gpt-4o',
+        sender,
+        index: undefined,
+      });
+
+      const indexedId = encodeEphemeralAgentId({
+        endpoint: 'openAI',
+        model: 'gpt-4o',
+        sender,
+        index: 1,
+      });
+      expect(indexedId).not.toContain(':');
+      expect(parseEphemeralAgentId(indexedId)).toEqual({
+        endpoint: 'openAI',
+        model: 'gpt-4o',
+        sender,
+        index: 1,
+      });
+    }
   });
 
-  test('decodes a literal double underscore in a sender to a colon (known quirk)', () => {
-    const id = encodeEphemeralAgentId({ endpoint: 'openAI', model: 'gpt-4o', sender: 'My__Bot' });
-    expect(parseEphemeralAgentId(id)?.sender).toBe('My:Bot');
+  test('round-trips endpoints and models containing underscores and colons', () => {
+    const id = encodeEphemeralAgentId({
+      endpoint: 'custom:eu_1_',
+      model: '_model__v2:latest_',
+      sender: 'My__Bot',
+      index: 2,
+    });
+    expect(id).not.toContain(':');
+    expect(parseEphemeralAgentId(id)).toEqual({
+      endpoint: 'custom:eu_1_',
+      model: '_model__v2:latest_',
+      sender: 'My__Bot',
+      index: 2,
+    });
+  });
+
+  test('remains compatible with already-stored legacy ephemeral IDs', () => {
+    expect(parseEphemeralAgentId('custom__claude-3__opus___Label__With__Colons')).toEqual({
+      endpoint: 'custom',
+      model: 'claude-3:opus',
+      sender: 'Label:With:Colons',
+      index: undefined,
+    });
+    expect(parseEphemeralAgentId('Claude__claude-sonnet-5___Research_Agent____1')).toEqual({
+      endpoint: 'Claude',
+      model: 'claude-sonnet-5',
+      sender: 'Research_Agent',
+      index: 1,
+    });
+    expect(parseEphemeralAgentId('openAI__gpt-4o___100% Fast')).toEqual({
+      endpoint: 'openAI',
+      model: 'gpt-4o',
+      sender: '100% Fast',
+      index: undefined,
+    });
+    expect(parseEphemeralAgentId('openAI__gpt-4o___v2____1b')).toEqual({
+      endpoint: 'openAI',
+      model: 'gpt-4o',
+      sender: 'v2::1b',
+      index: undefined,
+    });
   });
 });
 

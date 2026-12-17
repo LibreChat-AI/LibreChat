@@ -710,9 +710,48 @@ export const isConfiguredSender = ({
   return sender !== derived;
 };
 
+const EPHEMERAL_INDEX_PATTERN = /____(\d+)$/;
+
+/**
+ * Escapes delimiter-colliding sequences in an ephemeral agent ID segment:
+ * `%` and `:` (reserved in graph node names) plus leading/trailing underscores
+ * and runs of two or more underscores that would collide with `__`, `___`, or
+ * `____` separators. Ordinary segments (including single internal underscores)
+ * stay unchanged.
+ */
+function escapeEphemeralSegment(value: string): string {
+  return value
+    .replace(/[%:]/g, (ch) => (ch === '%' ? '%25' : '%3A'))
+    .replace(/_{2,}|^_|_$/g, (underscores) => '%5F'.repeat(underscores.length));
+}
+
+/**
+ * Single-pass decoder for an ephemeral agent ID segment. Decodes `%25`/`%3A`/`%5F`
+ * from escaped segments and restores legacy `__` colon encodings without re-scanning
+ * decoded characters.
+ */
+function unescapeEphemeralSegment(value: string): string {
+  return value.replace(/__|%(25|3A|5F)/g, (match) => {
+    switch (match) {
+      case '__':
+        return ':';
+      case '%25':
+        return '%';
+      case '%3A':
+        return ':';
+      case '%5F':
+        return '_';
+      default:
+        return match;
+    }
+  });
+}
+
 /**
  * Encodes an ephemeral agent ID from endpoint, model, optional sender, and optional index.
- * Uses __ to replace : (reserved in graph node names) and ___ to separate sender.
+ * Uses `__` between endpoint and model, `___` before sender, and `____` before index.
+ * Colons (reserved in graph node names), `%`, leading/trailing underscores, and runs of
+ * two or more underscores within segments are percent-escaped so round-tripping is lossless.
  *
  * Format: endpoint__model___sender or endpoint__model___sender____index (if index provided)
  *
@@ -735,11 +774,11 @@ export function encodeEphemeralAgentId({
   sender?: string;
   index?: number;
 }): string {
-  const base = `${endpoint}:${model}`.replace(/:/g, '__');
+  const base = `${escapeEphemeralSegment(endpoint)}__${escapeEphemeralSegment(model)}`;
   let result = base;
   if (sender) {
-    // Use ___ as separator before sender to distinguish from __ in model names
-    result = `${base}___${sender.replace(/:/g, '__')}`;
+    // Use ___ as separator before sender to distinguish from __ between endpoint and model
+    result = `${base}___${escapeEphemeralSegment(sender)}`;
   }
   if (index != null) {
     // Use ____ (4 underscores) as separator for index
@@ -751,11 +790,12 @@ export function encodeEphemeralAgentId({
 /**
  * Parses an ephemeral agent ID back into its components.
  * Returns undefined if the ID doesn't match the expected format.
+ * Compatible with both escaped IDs and legacy IDs that encoded `:` as `__`.
  *
  * Format: endpoint__model___sender or endpoint__model___sender____index
- * - ____ (4 underscores) separates optional index suffix
+ * - ____ (4 underscores) separates optional numeric index suffix
  * - ___ (triple underscore) separates model from optional sender
- * - __ (double underscore) replaces : in endpoint/model names
+ * - __ (double underscore) separates endpoint from model (and replaced : in legacy IDs)
  *
  * @example
  * parseEphemeralAgentId('openAI__gpt-4o___GPT-4o')
@@ -770,35 +810,31 @@ export function parseEphemeralAgentId(agentId: string): ParsedEphemeralAgentId |
     return undefined;
   }
 
-  // First check for index suffix (separated by ____)
+  // First check for numeric index suffix (separated by ____)
   let index: number | undefined;
   let workingId = agentId;
-  if (agentId.includes('____')) {
-    const lastIndexSep = agentId.lastIndexOf('____');
-    const indexStr = agentId.slice(lastIndexSep + 4);
-    const parsedIndex = parseInt(indexStr, 10);
-    if (!isNaN(parsedIndex)) {
-      index = parsedIndex;
-      workingId = agentId.slice(0, lastIndexSep);
-    }
+  const suffixMatch = EPHEMERAL_INDEX_PATTERN.exec(agentId);
+  if (suffixMatch) {
+    index = parseInt(suffixMatch[1], 10);
+    workingId = agentId.slice(0, suffixMatch.index);
   }
 
-  // Check for sender (separated by ___)
+  // Check for sender (separated by first ___)
   let sender: string | undefined;
   let mainPart = workingId;
-  if (workingId.includes('___')) {
-    const [before, after] = workingId.split('___');
-    mainPart = before;
-    // Restore colons in sender if any
-    sender = after?.replace(/__/g, ':');
+  const senderSepIndex = workingId.indexOf('___');
+  if (senderSepIndex !== -1) {
+    mainPart = workingId.slice(0, senderSepIndex);
+    sender = unescapeEphemeralSegment(workingId.slice(senderSepIndex + 3));
   }
 
-  const [endpoint, ...modelParts] = mainPart.split('__');
-  if (!endpoint || modelParts.length === 0) {
+  const [rawEndpoint, ...rawModelParts] = mainPart.split('__');
+  if (!rawEndpoint || rawModelParts.length === 0) {
     return undefined;
   }
-  // Restore colons in model name (model names can contain colons like claude-3:opus)
-  const model = modelParts.join(':');
+  const endpoint = unescapeEphemeralSegment(rawEndpoint);
+  // Restore colons in model name (legacy IDs encoded : as __; escaped IDs use %3A)
+  const model = rawModelParts.map(unescapeEphemeralSegment).join(':');
   return { endpoint, model, sender, index };
 }
 
