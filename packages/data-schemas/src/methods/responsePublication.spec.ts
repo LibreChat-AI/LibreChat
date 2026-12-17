@@ -802,6 +802,76 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       await expectPublished('stored chat');
     }));
 
+  it('leaves the same chat when a second finisher joins before any single write', () =>
+    scoped(async () => {
+      for (let count = 0, last = 1, joined = true; joined; last++) {
+        await seed('new chat');
+        count = 0;
+        joined = false;
+        const restore = interceptWrites(mongoose, {
+          before: async () => {
+            if (joined || ++count !== last) return;
+            joined = true;
+            await finish('new chat');
+          },
+        });
+        await finish('new chat');
+        restore();
+        await expectPublished('new chat');
+        // Only one that does everything before the first write of this one leaves its chat marked:
+        // this one then takes it for an older chat. That changes nothing but the marker.
+        if (last > 1) expect(await chats().findOne({})).not.toHaveProperty('fixedScheduleClaim');
+        for (const rows of [messages(), chats(), responses(), tickets()]) await rows.deleteMany({});
+      }
+    }));
+
+  it('lets a finisher complete when a hold refuses another one before any single write', () =>
+    scoped(async () => {
+      for (let count = 0, last = 1, joined = true; joined; last++) {
+        await seed('stored chat');
+        count = 0;
+        joined = false;
+        const restore = interceptWrites(mongoose, {
+          before: async () => {
+            if (joined || ++count !== last) return;
+            joined = true;
+            await chats().updateOne({}, { $set: { fixedScheduleHold: 'occurrence' } });
+            await finish('stored chat').catch((error: unknown) => {
+              expect(error).toBeInstanceOf(FixedScheduleConflict);
+            });
+            await chats().updateOne({}, { $unset: { fixedScheduleHold: 1 } });
+          },
+        });
+        await finish('stored chat');
+        restore();
+        // Whoever lost its ticket to the refused one starts over, as the recovery scan does.
+        await finish('stored chat');
+        await expectPublished('stored chat');
+        for (const rows of [messages(), chats(), responses(), tickets()]) await rows.deleteMany({});
+      }
+    }));
+
+  it('keeps the recovery record of a stopped server when a hold refuses who opened it', () =>
+    scoped(async () => {
+      await seed('stored chat');
+      const isClaim = ({ collection, args }: DatabaseWrite) =>
+        collection === 'conversations' && JSON.stringify(args[1]).includes('fixedScheduleClaim');
+      const claim = once(isClaim, async () => {
+        const final = once(isFinal, async () => {
+          throw new Error('Server stopped');
+        });
+        await expect(finish('stored chat')).rejects.toThrow('Server stopped');
+        final.restore();
+        await chats().updateOne({}, { $set: { fixedScheduleHold: 'occurrence' } });
+      });
+      await expect(finish('stored chat')).rejects.toThrow(FixedScheduleConflict);
+      claim.restore();
+      expect(await tickets().countDocuments({})).toBe(1);
+      await chats().updateOne({}, { $unset: { fixedScheduleHold: 1 } });
+      expect((await finish('stored chat')).ok).toBe(true);
+      await expectPublished('stored chat');
+    }));
+
   it('lists only results that were staged a while ago, through the status index', async () => {
     await scoped(() => seed('new chat'));
     const list = (before: Date, limit = 10) =>

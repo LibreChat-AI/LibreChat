@@ -76,7 +76,14 @@ export function withFixedScheduleWriter<T>(
 
 export type FixedScheduleClaim = (
   scope: Scope,
-  options?: { retention?: boolean; session?: ClientSession; stamp?: boolean },
+  options?: {
+    retention?: boolean;
+    session?: ClientSession;
+    stamp?: boolean;
+    /** The document that the caller creates itself if the conversation is new. Another attempt of
+     * the same caller may have stored it already; it counts as new all the same. */
+    created?: string;
+  },
 ) => Promise<void>;
 
 export interface FixedScheduleWrites {
@@ -193,7 +200,7 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
         .read('primary')
         .readConcern('majority')) != null,
     release,
-    claim: async (scope, { retention, session, stamp } = {}) => {
+    claim: async (scope, { retention, session, stamp, created } = {}) => {
       assertGenerationClaim({ ...scope, tenantId: getTenantId() });
       const occurrence = writer.getStore();
       const token =
@@ -203,7 +210,7 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
           ? occurrence.token
           : undefined;
       if (token != null && retention) throw new FixedScheduleConflict();
-      const filter = partition(scope);
+      const filter = { ...partition(scope), ...(created && { _id: { $ne: created } }) };
       if (token == null && session == null && !stamp) {
         /* Outside a transaction the claim is only a check, unless `stamp` asks for the write a
          * transaction makes: a held conversation refuses an ordinary writer. A bound chat
