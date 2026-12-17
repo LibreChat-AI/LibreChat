@@ -177,7 +177,7 @@ export function createUserMethods(
       skillStates?: Record<string, boolean>;
       createdAt?: Date;
       updatedAt?: Date;
-      idOnTheSource?: string;
+      idOnTheSource?: string | null;
       tenantId?: string;
       federatedTokens?: import('~/types').OIDCTokens;
       openidTokens?: import('~/types').OIDCTokens;
@@ -1154,7 +1154,7 @@ export function createUserMethods(
       skillStates?: Record<string, boolean>;
       createdAt?: Date;
       updatedAt?: Date;
-      idOnTheSource?: string;
+      idOnTheSource?: string | null;
       tenantId?: string;
       federatedTokens?: import('~/types').OIDCTokens;
       openidTokens?: import('~/types').OIDCTokens;

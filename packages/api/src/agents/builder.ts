@@ -149,7 +149,7 @@ export type AgentBuilderResult<T> =
 
 export interface AgentBuilderUser extends AgentAccessUser {
   tenantId?: string;
-  idOnTheSource?: string;
+  idOnTheSource?: string | null;
 }
 
 /**

@@ -9,6 +9,7 @@ const {
   checkAccess,
   reportLocatorTraversalFailure,
   GenerationJobManager,
+  withSourceIdentity,
   getSafeErrorMetadata,
 } = require('@librechat/api');
 const { createResponseStorage, logger } = require('@librechat/data-schemas');
@@ -26,7 +27,7 @@ const dependencies = {
   jobs: GenerationJobManager,
   getDeploymentConfig: getAppConfig,
   publicBaseURL: process.env.DOMAIN_CLIENT,
-  findUser: (userId) => db.findUser({ _id: userId }),
+  findUser: async (userId) => withSourceIdentity(await db.findUser({ _id: userId })),
   getKey: db.getAgentApiKeyById,
   authorizeBinding: (...args) =>
     require('./ChannelAuthority').authorizeChannelResponseKeySource(...args),
@@ -43,6 +44,7 @@ const dependencies = {
       userId: String(user._id),
       tenantId: user.tenantId,
       role: user.role,
+      idOnTheSource: user.idOnTheSource,
       failClosed: true,
     }),
   getAgentPermissions: (agentId, user) =>
@@ -50,6 +52,7 @@ const dependencies = {
       agentId,
       userId: user.id,
       role: user.role,
+      idOnTheSource: user.idOnTheSource,
       getAgent: db.getAgent,
       getEffectivePermissions,
     }).then((result) => result.permissions),
