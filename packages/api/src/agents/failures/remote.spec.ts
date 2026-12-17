@@ -6,7 +6,7 @@ import {
   AgentFileSharingError,
   TOOL_CALL_TRUNCATED_MESSAGE,
 } from '../errors';
-import { createRemoteRunFailure } from './remote';
+import { createRemoteRunFailure, getSafeErrorCode } from './remote';
 
 const ID = 'chatcmpl-1';
 const GENERAL = `An error occurred while processing the request. (Response id: ${ID})`;
@@ -30,6 +30,29 @@ function setup(options: Partial<Parameters<typeof createRemoteRunFailure>[0]> = 
 
 const refusal = (message: string, status = 400, code?: string) =>
   Object.assign(new Error(message), { status, code });
+
+describe('getSafeErrorCode', () => {
+  it.each(['context_length_exceeded', 'ECONNRESET', '1210', 'content-filter'])(
+    'keeps %s',
+    (code) => {
+      expect(getSafeErrorCode(code)).toBe(code);
+    },
+  );
+
+  it.each([
+    'https://gateway.internal/v1',
+    'gateway.internal',
+    '10.11.12.13',
+    'sk-abcdefghijklmnopqrstuvwxyz123456',
+    'the key is wrong',
+    'x'.repeat(65),
+    '',
+    400,
+    null,
+  ])('drops %s', (code) => {
+    expect(getSafeErrorCode(code)).toBeUndefined();
+  });
+});
 
 describe('createRemoteRunFailure', () => {
   describe('message for the caller', () => {

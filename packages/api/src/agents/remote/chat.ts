@@ -262,7 +262,7 @@ export async function runRemoteChat(
     logger,
     responseId,
     source: LOG_PREFIX,
-    proxy: process.env.PROXY,
+    proxy: services.proxy,
     protectionEnabled: hasModelBoundContentProtection(appConfig?.filters, legacyPii),
   });
 

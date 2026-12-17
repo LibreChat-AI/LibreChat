@@ -39,6 +39,7 @@ import { buildAgentScopedContext } from '../attachments';
 import { withRefusedMCP } from '../authority/readiness';
 import { createErrorResponse } from '../openai/service';
 import { checkMCPLoad, resolveMCPStrict } from './mcp';
+import { getSafeErrorCode } from '../failures/remote';
 import { getPluginHookSource } from '../hooks/source';
 import { discoverRemoteRunAgents } from './discovery';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
@@ -96,6 +97,8 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   filterFilesByAgentAccess(
     params: FileAccessParams & { resourceType: ResourceType },
   ): ReturnType<FileAccessFilter>;
+  /** The proxy that model calls go through. Its host is never told to a caller. */
+  proxy?: string;
   keyRuns: Pick<KeyRunRecorder, 'open'>;
   balance: Pick<AgentRunBalance, 'admit'>;
   prepareGrant: AgentKeyMCPGrantHost['prepare'];
@@ -186,6 +189,7 @@ function bindServices(
         getStrategyFunctions: wiring.getStrategyFunctions,
         audit: (event) => logger.warn('[agents:sdk-files]', event),
       }),
+    proxy: wiring.proxy,
     get conversationCreatedAt() {
       return req.conversationCreatedAt;
     },
@@ -254,7 +258,7 @@ function bindChatOutput(
      *  OpenAI's clients raise as an error of the request. */
     const answer: RemoteChatOutput['error'] = (status, message, type, code, cause) => {
       if (!res.headersSent) return error(status, message, type, code, cause);
-      const body = helpers.createErrorResponse(streamMessage, type, code ?? null);
+      const body = helpers.createErrorResponse(streamMessage, type, getSafeErrorCode(code) ?? null);
       helpers.writeSSE(res, JSON.stringify(withRefusedMCP(body, cause)));
       helpers.writeSSE(res, '[DONE]');
       res.end();

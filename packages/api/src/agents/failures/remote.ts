@@ -57,8 +57,12 @@ const ADDRESS_FIELDS = [
 ];
 const SETTINGS = ['configuration', 'clientOptions', 'clientConfig'];
 
-/** A provider's error code, when it is an identifier and not a sentence. */
-const PROVIDER_CODE = /^[\w.-]{1,64}$/;
+/** An error's code if it is an identifier and not an address, a secret or a sentence. A provider
+ *  writes its own, so one that a caller or the log is to see goes through here. */
+export function getSafeErrorCode(code: unknown): string | undefined {
+  if (typeof code !== 'string' || !/^[\w-]{1,64}$/.test(code)) return undefined;
+  return redactMessage(code) === code ? code : undefined;
+}
 
 function read(value: unknown, property: string): unknown {
   if (value == null || typeof value !== 'object') return undefined;
@@ -209,11 +213,11 @@ export function createRemoteRunFailure({
       if (isAgentRunCancellation(error, signal)) return;
       const upstream = observer.getUpstreamModelError(error);
       const status = getProviderStatus(upstream ?? error);
-      const code = read(upstream, 'code');
+      const providerCode = getSafeErrorCode(read(upstream, 'code'));
       observer.log(error, signal, {
         responseId,
         ...(status != null && { status }),
-        ...(typeof code === 'string' && PROVIDER_CODE.test(code) && { providerCode: code }),
+        ...(providerCode != null && { providerCode }),
       });
       if (protectionEnabled) return;
 

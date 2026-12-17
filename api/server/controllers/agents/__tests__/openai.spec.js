@@ -2301,11 +2301,14 @@ describe('OpenAIChatCompletionController', () => {
       expect(logged.join()).toContain('chatcmpl-mock-nanoid-123');
     });
 
-    it('streams the reason a provider refused the request for, with its code', async () => {
+    it.each([
+      ['with its code', 'context_length_exceeded', 'context_length_exceeded'],
+      ['without a code that holds an address', 'see https://gateway.internal/v1', null],
+    ])('streams the reason a provider refused the request for, %s', async (_case, given, code) => {
       const api = require('@librechat/api');
       const refusal = Object.assign(new Error('The prompt is too long'), {
         status: 400,
-        code: 'context_length_exceeded',
+        code: given,
       });
       api.createErrorResponse.mockImplementationOnce(
         jest.requireActual('@librechat/api').createErrorResponse,
@@ -2334,7 +2337,7 @@ describe('OpenAIChatCompletionController', () => {
         errorFrame({
           message: 'The prompt is too long (Response id: chatcmpl-mock-nanoid-123)',
           type: 'invalid_request_error',
-          code: 'context_length_exceeded',
+          code,
         }),
         '[DONE]',
       ]);

@@ -220,6 +220,8 @@ export interface RemoteAgentServices
   readonly tenantId?: string;
   /** The personal API key the run was started with, if any. */
   readonly keyId?: string;
+  /** The proxy that model calls go through. */
+  readonly proxy?: string;
   readonly sdkModelHost?: Parameters<typeof createRun>[0]['sdkModelHost'];
   /** The files an agent that runs on a registered SDK worker may read, if its worker may. */
   openSdkFiles(agent: Pick<Agent, 'sdk_runtime'>): RemoteSdkFileTurn | undefined;

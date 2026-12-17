@@ -39,6 +39,7 @@ const db = require('~/models');
 /** What runs of the remote agent API use of this app, bound to one request at a time. */
 module.exports = createRemoteAgentPorts({
   db,
+  proxy: process.env.PROXY,
   keyRuns,
   balance,
   prepareGrant: (input) => require('~/server/services/ApiKeys/grants').prepare(input),
