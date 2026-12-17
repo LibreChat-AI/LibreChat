@@ -332,6 +332,7 @@ describe('PendingToolApproval', () => {
           {
             ...request('call-1', {
               path: 'skills/notes/SKILL.md',
+              title: 'Switch to numbered steps',
               edits: [
                 { old_text: 'Use bullets.', new_text: 'Use numbered steps.' },
                 { old_text: '-- note', new_text: '' },
@@ -377,6 +378,7 @@ describe('PendingToolApproval', () => {
       expect(skill.getByText('+1')).toBeInTheDocument();
       expect(skill.getByText('-2')).toBeInTheDocument();
       expect(skill.getByText('1 additions, 2 deletions')).toBeInTheDocument();
+      expect(skill.getByText('Switch to numbered steps')).toBeInTheDocument();
       expect(skill.getByText('Use bullets.')).toBeInTheDocument();
       expect(skill.getByText('Use numbered steps.')).toBeInTheDocument();
       /* A removed line that begins like a file header is still a removed line. */

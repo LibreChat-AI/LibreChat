@@ -358,8 +358,8 @@ export function createSkillRevisionMethods(
         reason: 1,
         title: 1,
         held: 1,
-        preImage: { $cond: [legacy, '$preImage', '$$REMOVE'] },
-        proposed: { $cond: [legacy, '$proposed', '$$REMOVE'] },
+        preImage: { $cond: [legacy, '$preImage', null] },
+        proposed: { $cond: [legacy, '$proposed', null] },
       })
       .lean();
     return (rows as unknown as RevisionRow[]).map(toSuggestionSummary);
