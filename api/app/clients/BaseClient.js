@@ -38,6 +38,7 @@ const {
   saveTurnMessageAfterConversation,
   savePrivateTextMessage,
   getTurnSaveMetadata,
+  withInputModel,
   stampPrivateTextMessage,
   deferPrivateTextStart,
   requirePrivateTextPersistence,
@@ -511,7 +512,6 @@ class BaseClient {
       parentMessageId,
       conversationId,
       sender: 'User',
-      model: this.getResponseModel(),
       text,
       ...(createdAt != null && { createdAt }),
       isCreatedByUser: true,
@@ -1356,6 +1356,7 @@ class BaseClient {
       throw new Error('User mismatch.');
     }
 
+    const row = withInputModel(message, this.getResponseModel());
     const hasAddedConvo = options?.req?.body?.addedConvo != null;
     const req = options?.req;
     if (needsRetentionConversation(req)) {
@@ -1376,7 +1377,7 @@ class BaseClient {
           req,
           context,
           {
-            ...message,
+            ...row,
             endpoint: options.endpoint,
             unfinished: false,
             user,
