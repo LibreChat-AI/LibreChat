@@ -189,6 +189,14 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').createRemoteAgentPorts(wiring, require('@librechat/api')),
   admitRemoteAgentRun: (...args) =>
     jest.requireActual('@librechat/api').admitRemoteAgentRun(...args, require('@librechat/api')),
+  createRemoteRun: (...args) =>
+    jest.requireActual('@librechat/api').createRemoteRun(...args, require('@librechat/api')),
+  createRemoteToolOptions: (...args) =>
+    jest.requireActual('@librechat/api').createRemoteToolOptions(...args),
+  createRemoteUsageSettlement: (...args) =>
+    jest
+      .requireActual('@librechat/api')
+      .createRemoteUsageSettlement(...args, require('@librechat/api')),
   setUpRemoteAgentRun: (...args) =>
     jest.requireActual('@librechat/api').setUpRemoteAgentRun(...args, {
       ...require('@librechat/api'),

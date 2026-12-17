@@ -74,7 +74,10 @@ export interface RemoteRunAgents<TContext> {
   runAgents: InitializedAgent[];
   userMCPAuthMap: DiscoverConnectedAgentsResult['userMCPAuthMap'];
   getRoutedToolContext?: SubagentCodeRouting<TContext>['getToolContext'];
-  getToolContext(agentId: string, execution?: SubagentExecutionContext | null): TContext;
+  getToolContext(
+    agentId: string | undefined,
+    execution?: SubagentExecutionContext | null,
+  ): TContext;
 }
 
 interface RemoteDiscoveryServices {
@@ -208,9 +211,12 @@ export async function discoverRemoteRunAgents<TContext>(
   }
   primaryConfig.edges = handoffs?.edges ?? [];
   const handoffAgentConfigs = handoffs?.agentConfigs ?? new Map<string, InitializedAgent>();
-  const getToolContext = (agentId: string, execution?: SubagentExecutionContext | null) =>
+  const getToolContext = (
+    agentId: string | undefined,
+    execution?: SubagentExecutionContext | null,
+  ) =>
     routing?.getToolContext(agentId, execution) ??
-    agentToolContexts.get(agentId) ??
+    (agentId === undefined ? undefined : agentToolContexts.get(agentId)) ??
     agentToolContexts.get(primaryConfig.id) ??
     primaryToolContext;
   return {

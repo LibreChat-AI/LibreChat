@@ -1,0 +1,298 @@
+import { Callback } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
+import { EModelEndpoint, ResourceType } from 'librechat-data-provider';
+import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { UsageMetadata } from '@librechat/agents';
+import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
+import type { ResponseExecutionRuntime } from '../responses/runtime';
+import type { RemoteAgentDeps, RemoteAgentServices } from './ports';
+import type { RemoteRunSetup, RemoteSetupParams } from './setup';
+import type { AgentExecutionEnrollment } from './lifecycle';
+import type { AgentRunPrincipal } from '../envelope';
+import { createSubagentUsageSink, recordCollectedUsage } from '../usage';
+import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { resolveRecursionLimit } from '../config';
+import { createSafeUser } from '~/utils/env';
+import { createRun } from '../run';
+
+type RunParams = Parameters<typeof createRun>[0];
+
+/** A prepared run, as every step from its tools to its usage needs it. */
+export interface RemoteRunStep
+  extends Pick<
+    RemoteSetupParams,
+    'agent' | 'executionContext' | 'conversationId' | 'requestBody' | 'job'
+  > {
+  runId: string;
+  principal: AgentRunPrincipal;
+  execution: Pick<AgentExecutionEnrollment, 'signal' | 'track'>;
+  setup: RemoteRunSetup;
+  logPrefix: string;
+}
+
+/** How a run's tools load and run once the model calls them, for both protocols. */
+export function createRemoteToolOptions(
+  {
+    runId,
+    agent,
+    setup,
+    execution,
+    executionContext,
+    conversationId,
+    requestBody,
+    job,
+  }: RemoteRunStep,
+  toolEndCallback: ToolEndCallback,
+  services: RemoteAgentServices,
+  deps: Pick<RemoteAgentDeps, 'getSkillToolDeps'>,
+): ToolExecuteOptions {
+  const { primaryConfig, agentToolContexts, getToolContext, getRoutedToolContext } = setup;
+  const background = services.appConfig?.endpoints?.[EModelEndpoint.agents]?.backgroundTasks;
+  return {
+    runSignal: execution.signal,
+    foregroundRunId: runId,
+    ordinaryToolCancellation: background?.ordinaryToolCancellation === true,
+    backgroundCompletionResultMaxChars: background?.completionResultMaxChars,
+    provisionFiles: services.provisionFiles({
+      agentToolContexts,
+      resolvePrimaryAgentId: () => primaryConfig.id,
+      resolveExecutionContext: getRoutedToolContext,
+    }),
+    loadTools: async (
+      toolNames,
+      agentId,
+      _configurable,
+      callerCapabilityProjection,
+      runSignal,
+      childExecution,
+    ) => {
+      const ctx = getToolContext(agentId, childExecution);
+      const result = await services.loadTools({
+        ...job,
+        unattended: executionContext.unattended,
+        agentResourceType: ResourceType.REMOTE_AGENT,
+        conversationId,
+        requestBody,
+        toolNames,
+        agent: ctx.agent ?? agent,
+        signal: runSignal,
+        toolRegistry: ctx.toolRegistry,
+        callerCapabilityProjection,
+        backgroundToolNames: ctx.backgroundToolNames,
+        intentToolNames: ctx.intentToolNames,
+        mcpAvailableTools: ctx.mcpAvailableTools,
+        requestScopedConnections: ctx.requestScopedConnections,
+        userMCPAuthMap: ctx.userMCPAuthMap,
+        tool_resources: ctx.tool_resources,
+        actionsEnabled: ctx.actionsEnabled,
+        accessibleMcpServerNames: ctx.accessibleMcpServerNames,
+      });
+      return services.enrichTools({ result, ctx });
+    },
+    toolEndCallback,
+    ...deps.getSkillToolDeps(),
+  };
+}
+
+/** A run that paused for an approval counts as completed. */
+export type RemoteRunOutcome = 'completed' | 'failed' | 'stopped';
+
+/** Called once when a run ends. What is charged for which outcome is the entry point's decision. */
+export type SettleUsage = (
+  outcome: RemoteRunOutcome,
+  usage: UsageMetadata[],
+) => Promise<unknown> | undefined;
+
+interface UsageHelpers {
+  getBalanceConfig: typeof getBalanceConfig;
+  getSafeErrorMetadata: typeof getSafeErrorMetadata;
+  recordCollectedUsage: typeof recordCollectedUsage;
+  getTransactionsConfig: typeof getTransactionsConfig;
+}
+
+/** The remote agent API charges a completed run, and nothing for one that failed or was stopped. */
+export function createRemoteUsageSettlement(
+  { runId, agent, principal, conversationId, setup, logPrefix }: RemoteRunStep,
+  { appConfig }: Pick<RemoteAgentServices, 'appConfig'>,
+  { db }: Pick<RemoteAgentDeps, 'db'>,
+  helpers: UsageHelpers = {
+    getBalanceConfig,
+    getSafeErrorMetadata,
+    recordCollectedUsage,
+    getTransactionsConfig,
+  },
+): SettleUsage {
+  const { primaryConfig, resolveEndpointTokenConfig } = setup;
+  return (outcome, collectedUsage) => {
+    if (outcome !== 'completed') {
+      return undefined;
+    }
+    return helpers
+      .recordCollectedUsage(
+        {
+          spendTokens: db.spendTokens,
+          spendStructuredTokens: db.spendStructuredTokens,
+          pricing: {
+            getMultiplier: db.getMultiplier,
+            getCacheMultiplier: db.getCacheMultiplier,
+          },
+          bulkWriteOps: {
+            insertMany: db.bulkInsertTransactions,
+            updateBalance: db.updateBalance,
+          },
+        },
+        {
+          user: principal.userId,
+          conversationId,
+          collectedUsage,
+          context: 'message',
+          messageId: runId,
+          balance: helpers.getBalanceConfig(appConfig),
+          transactions: helpers.getTransactionsConfig(appConfig),
+          model: primaryConfig.model || agent.model_parameters?.model,
+          endpointTokenConfig: primaryConfig.endpointTokenConfig,
+          resolveEndpointTokenConfig,
+        },
+      )
+      .catch((error) => {
+        logger.error(`${logPrefix} Error recording usage:`, helpers.getSafeErrorMetadata(error));
+      });
+  };
+}
+
+export interface RemoteRunParams
+  extends RemoteRunStep,
+    Pick<
+      RunParams,
+      'initialSessions' | 'indexTokenCountMap' | 'initialSummary' | 'modelCallbacks'
+    > {
+  messages: BaseMessage[];
+  handlers: RunParams['customHandlers'];
+  collectedUsage: UsageMetadata[];
+  /** What only this protocol sets on the graph. */
+  options?: Partial<RunParams>;
+  processRun?: ResponseExecutionRuntime['processRun'];
+  settleUsage: SettleUsage;
+}
+
+export interface RemoteRun {
+  run: Awaited<ReturnType<typeof createRun>>;
+  /** Runs the model and its tools to the end, then settles what the run used. */
+  execute: () => Promise<void>;
+}
+
+interface RunHelpers {
+  createRun: typeof createRun;
+  createSafeUser: typeof createSafeUser;
+  getSafeErrorMetadata: typeof getSafeErrorMetadata;
+  resolveRecursionLimit: typeof resolveRecursionLimit;
+  createSubagentUsageSink: typeof createSubagentUsageSink;
+}
+
+/** The one place where the remote agent API builds the graph of a prepared run. */
+export async function createRemoteRun(
+  {
+    runId,
+    agent,
+    principal: { userId, tenantId },
+    execution,
+    conversationId,
+    requestBody,
+    setup: { runAgents, userMCPAuthMap },
+    messages,
+    indexTokenCountMap,
+    initialSummary,
+    initialSessions,
+    handlers,
+    modelCallbacks,
+    collectedUsage,
+    options,
+    processRun = (run, ...args) => run.processStream(...args),
+    settleUsage,
+    logPrefix,
+  }: RemoteRunParams,
+  services: RemoteAgentServices,
+  helpers: RunHelpers = {
+    createRun,
+    createSafeUser,
+    getSafeErrorMetadata,
+    resolveRecursionLimit,
+    createSubagentUsageSink,
+  },
+): Promise<RemoteRun> {
+  const { appConfig } = services;
+  const { signal } = execution;
+  const run = await helpers.createRun({
+    messages,
+    ...options,
+    sdkModelHost: services.sdkModelHost,
+    agents: runAgents,
+    indexTokenCountMap,
+    initialSessions,
+    initialSummary,
+    runId,
+    summarizationConfig: appConfig?.summarization,
+    appConfig,
+    signal,
+    customHandlers: handlers,
+    modelCallbacks,
+    requestBody,
+    user: { ...helpers.createSafeUser(services.user), id: userId },
+    traceContext: { endpoint: EModelEndpoint.agents },
+    tenantId,
+    granted: services.isGranted(),
+    isTemporary: services.isTemporary(),
+    /** Bills subagent child-run model calls (reported outside the
+     *  streamEvents loop) into the same collectedUsage array. */
+    subagentUsageSink: helpers.createSubagentUsageSink(collectedUsage),
+  });
+  if (!run) {
+    throw new Error('Failed to create agent run');
+  }
+
+  const config = {
+    runName: 'AgentRun',
+    configurable: {
+      thread_id: conversationId,
+      user_id: userId,
+      user: helpers.createSafeUser(services.user),
+      requestBody,
+      ...(userMCPAuthMap != null && { userMCPAuthMap }),
+    },
+    recursionLimit: helpers.resolveRecursionLimit(
+      appConfig?.endpoints?.[EModelEndpoint.agents],
+      agent,
+    ),
+    signal,
+    streamMode: 'values' as const,
+    version: 'v2' as const,
+  };
+  const execute = async (): Promise<void> => {
+    let outcome: RemoteRunOutcome = 'failed';
+    try {
+      await processRun(run, { messages }, config, {
+        callbacks: {
+          [Callback.TOOL_ERROR]: (_graph, error, toolId) => {
+            logger.error(
+              `${logPrefix} Tool Error "${toolId}"`,
+              helpers.getSafeErrorMetadata(error),
+            );
+          },
+        },
+      });
+      outcome = 'completed';
+    } catch (error) {
+      if (signal.aborted) {
+        outcome = 'stopped';
+      }
+      throw error;
+    } finally {
+      const settlement = settleUsage(outcome, collectedUsage);
+      if (settlement) {
+        execution.track(settlement);
+      }
+    }
+  };
+  return { run, execute };
+}

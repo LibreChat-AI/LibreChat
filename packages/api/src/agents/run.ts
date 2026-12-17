@@ -63,8 +63,8 @@ import type {
   TurnFileConsumers,
 } from 'librechat-data-provider';
 import type { ToolApprovalGrantStorage, RunGrantIdentity } from 'librechat-data-provider';
-import type { AppConfig, IAgentFadingTier, IUser } from '@librechat/data-schemas';
 import type { CallbackHandlerMethods } from '@langchain/core/callbacks/base';
+import type { AppConfig, IAgentFadingTier } from '@librechat/data-schemas';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { Callbacks } from '@langchain/core/callbacks/manager';
 import type { TerminalSteerHook, SteerPreemption } from '~/agents/steering/runtime';
@@ -859,7 +859,7 @@ function resolveBuiltInClientOverrides(
     agentProvider?: string;
   },
   appConfig: AppConfig,
-  user?: IUser,
+  user?: Partial<t.RequestUser>,
 ): SummarizationClientOverrides | undefined {
   const { model, parameters } = target;
   /**
@@ -1025,7 +1025,7 @@ function resolveOpenAISummarization(
   appConfig: AppConfig | undefined,
   parameters: SummarizationConfig['parameters'],
   headerContext: {
-    user?: IUser;
+    user?: Partial<t.RequestUser>;
     tenantId?: string;
     requestBody?: t.RequestBody;
     agent?: Partial<Agent>;
@@ -1164,7 +1164,7 @@ function resolveAzureSummarization(
   appConfig: AppConfig | undefined,
   parameters: SummarizationConfig['parameters'],
   headerContext: {
-    user?: IUser;
+    user?: Partial<t.RequestUser>;
     tenantId?: string;
     requestBody?: t.RequestBody;
     agent?: Partial<Agent>;
@@ -1349,7 +1349,7 @@ function resolveSummarizationProvider(
   rawProvider: string,
   appConfig: AppConfig | undefined,
   headerContext: {
-    user?: IUser;
+    user?: Partial<t.RequestUser>;
     tenantId?: string;
     requestBody?: t.RequestBody;
     agent?: Partial<Agent>;
@@ -1552,7 +1552,7 @@ function shapeSummarizationConfig(
   appConfig: AppConfig | undefined,
   agentEndpoint: string | undefined,
   headerContext: {
-    user?: IUser;
+    user?: Partial<t.RequestUser>;
     tenantId?: string;
     requestBody?: t.RequestBody;
     agent?: Partial<Agent>;
@@ -2812,7 +2812,7 @@ export async function createRun({
    * after it. Absent, the run keeps `codeApprovalMode` throughout (scheduled and triggered runs).
    */
   liveCodeApprovalMode?: LiveCodeApprovalModeSource;
-  user?: IUser;
+  user?: Partial<t.RequestUser>;
   tenantId?: string;
   /**
    * Defaults to true. Set false to suppress central Langfuse export for this

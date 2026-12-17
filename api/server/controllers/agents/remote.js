@@ -59,6 +59,7 @@ module.exports = createRemoteAgentPorts({
   resolveMemoryAvailability,
   getAccessibleMcpServerNames,
   getLinkedInstructionsResolver,
+  getSkillToolDeps,
   getSkillMethods: getSkillDbMethods,
   getTokenConfigStore: () => getLogStores(CacheKeys.TOKEN_CONFIG),
 });
