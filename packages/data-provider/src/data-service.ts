@@ -813,7 +813,7 @@ export function createPreset(payload: s.TPreset): Promise<s.TPreset> {
   return request.post(endpoints.presets(), payload);
 }
 
-export function updatePreset(payload: s.TPreset): Promise<s.TPreset> {
+export function updatePreset(payload: s.TPresetUpdate): Promise<s.TPreset> {
   return request.post(endpoints.presets(), payload);
 }
 
