@@ -3102,7 +3102,7 @@ describe('MistralOCR Service', () => {
       };
       expect(config.maxRedirects).toBe(0);
       expect(config.httpsAgent?.proxyUrl).toBe('http://proxy.example.com:8080');
-      expect(config.httpAgent).toBeUndefined();
+      expect(config.httpAgent).toBe(config.httpsAgent);
     });
   });
 });
