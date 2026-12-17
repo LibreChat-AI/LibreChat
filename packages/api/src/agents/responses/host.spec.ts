@@ -699,6 +699,8 @@ it('registers distinct initial/resume workers and dispatches saved intent throug
     AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
   );
   const { id, action, owner } = await ownerPause(f.credential.id);
+  // The first attempt to end it fails after its job is stopped; the queue tries again.
+  const stage = jest.spyOn(storage, 'stageTerminal').mockRejectedValueOnce(new Error('lost write'));
   const receipt = await f.client
     .post(`/api/agents/responses/${id}/review`)
     .send({ actionId: action.actionId, answer: 'staging' })
@@ -719,6 +721,8 @@ it('registers distinct initial/resume workers and dispatches saved intent throug
   const failed = await f.readUntil(id, 'failed');
   expect(failed.body).toMatchObject({ output: [], error: { code: 'response_authority_changed' } });
   expect(failed.body.required_action).toBeUndefined();
+  expect(stage.mock.calls.length).toBeGreaterThan(1);
+  stage.mockRestore();
   expect(f.inputs).toEqual([]);
   expect((await GenerationJobManager.getJob(id))?.status).not.toBe('requires_action');
 });
@@ -782,14 +786,46 @@ describe('a background response whose worker is refused before it starts', () =>
       attemptedAt: new Date(),
       status: 403,
     };
+    // A lost write is tried again, and stays a refusal.
+    const publish = jest.spyOn(storage, 'publish').mockRejectedValueOnce(new Error('lost write'));
+    await expect(dispatcher.settleBeforeDeadLetter!(envelope, refusal)).rejects.toThrow();
     await dispatcher.settleBeforeDeadLetter!(envelope, refusal);
+    publish.mockRestore();
     const ended = await scoped(() => storage.read(record, record.responseId));
     expect(ended?.status).toBe('failed');
     expect(JSON.parse(ended!.responseJSON!).error.code).toBe('response_authority_changed');
 
-    // The queue may ask again after a lost write; the first answer stands.
+    // Once it has ended, the first answer stands.
     await dispatcher.settleBeforeDeadLetter!(envelope, { ...refusal, code: 'other' });
     expect(await scoped(() => storage.read(record, record.responseId))).toEqual(ended);
+  });
+
+  it('leaves the response to a worker that enrolled while the queue gave it up', async () => {
+    const f = await fixture();
+    const record = await reserveUnstarted(f.credential.id);
+    const publish = storage.publish.bind(storage);
+    jest.spyOn(storage, 'publish').mockImplementationOnce(async (owner, id, revision, update) => {
+      await publish(owner, id, revision, {
+        status: 'in_progress',
+        generationCreatedAt: 1234,
+        responseJSON: record.responseJSON ?? '{}',
+      });
+      return publish(owner, id, revision, update);
+    });
+    await f.host.sourceDispatchers.get('responses')!.settleBeforeDeadLetter!(
+      createBackgroundResponseEnvelope(record),
+      {
+        code: 'response_acknowledgement_unavailable',
+        message: 'lost',
+        certainty: 'ambiguous',
+        retryable: true,
+        attemptedAt: new Date(),
+      },
+    );
+    const current = await scoped(() => storage.read(record, record.responseId));
+    expect(current).toMatchObject({ status: 'in_progress', generationCreatedAt: 1234 });
+    expect(current?.cancellationRequestedAt).toBeUndefined();
+    expect(f.errors).toEqual([]);
   });
 
   it('leaves a foreground request to its own answer', async () => {

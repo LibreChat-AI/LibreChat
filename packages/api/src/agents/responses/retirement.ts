@@ -166,11 +166,10 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
   return async (owner, responseId, confirmRestartOrphan, refusal) => {
     const status = refusal ? ('failed' as const) : ('cancelled' as const);
     const outcome = { status, ...(refusal ? { error: refusal } : {}) };
-    let record = await deps.storage.requestCancellation(
-      owner,
-      responseId,
-      (deps.now ?? Date.now)(),
-    );
+    // Only a Stop records its intent. A refusal tried again must not read its own as the owner's.
+    let record = refusal
+      ? await deps.storage.read(owner, responseId)
+      : await deps.storage.requestCancellation(owner, responseId, (deps.now ?? Date.now)());
     const retired = await finishRetired(owner, responseId);
     if (retired) return retired;
     if (!record) throw new Error('Response retirement identity unavailable');
@@ -202,6 +201,11 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       if (terminal(record)) {
         await recover(record);
         return 'stopped';
+      }
+      if (refusal) {
+        // A late worker enrolled after all: its run settles the response.
+        if (record.generationCreatedAt != null) return 'stopped';
+        throw new Error('Refused response changed while it was ended');
       }
     }
     const job = await deps.jobs.getJob(responseId);
@@ -286,7 +290,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
       if (current.generationCreatedAt !== epoch)
         throw new Error('Response retirement journal changed');
       if (terminal(current) || current.pendingTerminal || current.preparedTerminal) return;
-      if (current.cancellationRequestedAt == null)
+      if (!refusal && current.cancellationRequestedAt == null)
         throw new Error('Response cancellation intent is unavailable');
       if (current.review && (!proof.checkpointNamespace || !deps.cleanupCheckpoint)) return;
       const response = {
