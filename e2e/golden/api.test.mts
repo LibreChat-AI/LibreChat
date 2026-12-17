@@ -89,6 +89,22 @@ for (const entry of ENTRIES) {
     return { answer: await remote.run(entry, ask(route, agent, 'Use the tool')) };
   });
 
+  golden(harness, name('question'), async (run) => {
+    const agent = await run.agent('main', { tools: ['ask_user_question'] });
+    run.script(
+      'main',
+      { tools: [{ name: 'ask_user_question', args: { question: 'Which colour?' } }] },
+      { text: ['I could not ask'] },
+    );
+    return { answer: await remote.run(entry, ask(route, agent, 'Paint it')) };
+  });
+
+  golden(harness, name('picture'), async (run) => {
+    const agent = await run.agent('main', { tools: ['draw_mcp_plain'] });
+    run.script('main', { tools: [{ name: 'draw_mcp_plain', args: {} }] }, { text: ['Here it is'] });
+    return { answer: await remote.run(entry, ask(route, agent, 'Draw')) };
+  });
+
   golden(harness, name('error-before-first-token'), async (run) => {
     const agent = await run.agent('main');
     run.script('main', { refuse: { status: 400, message: 'The provider said no' } });
