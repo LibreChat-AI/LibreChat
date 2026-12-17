@@ -37,6 +37,8 @@ jest.mock(
       createLocalRegistration: jest.requireActual('@librechat/api').createLocalRegistration,
       checkEmailConfig: jest.fn(),
       isEmailDomainAllowed: jest.fn(),
+      screenEmail: jest.fn(async () => null),
+      screenEmailDomain: jest.fn(async () => null),
       getSafeErrorMetadata: jest.fn((error) => ({ type: error?.name ?? 'UnknownError' })),
       math: jest.fn((val, fallback) => (val ? Number(val) : fallback)),
       storeOpenIdSession: jest.fn(),
@@ -163,6 +165,8 @@ jest.mock('~/server/utils', () => ({ sendEmail: jest.fn() }));
 
 let checkEmailConfig;
 let isEmailDomainAllowed;
+let screenEmail;
+let screenEmailDomain;
 let resolveAppConfigForUser;
 let resolvePreAuthAppConfig;
 let setRefreshTokenCookie;
@@ -209,6 +213,8 @@ jest.isolateModules(() => {
   ({
     checkEmailConfig,
     isEmailDomainAllowed,
+    screenEmail,
+    screenEmailDomain,
     resolveAppConfigForUser,
     resolvePreAuthAppConfig,
     resetPasswordWithToken,
@@ -2138,5 +2144,103 @@ describe('registerUser - allowedDomains admin-panel override', () => {
     expect(result.message).toMatch(/cannot be used/i);
     // Domain check must happen before any DB user lookup.
     expect(findUser).not.toHaveBeenCalled();
+  });
+});
+
+describe('registerUser - email screening', () => {
+  const validUser = {
+    email: 'new-user@example.com',
+    password: 'a-secure-password',
+    name: 'New User',
+    username: 'new-user',
+  };
+  const baseRegistration = { blockedDomains: ['tempmail.com'] };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    getTenantId.mockReturnValue(undefined);
+    checkEmailConfig.mockReturnValue(false);
+    isEmailDomainAllowed.mockReturnValue(true);
+    screenEmail.mockResolvedValue(null);
+    screenEmailDomain.mockResolvedValue(null);
+    getAppConfig.mockResolvedValue({ registration: baseRegistration });
+    findUser.mockResolvedValue(null);
+    countUsersForBootstrap.mockResolvedValue(1);
+    createUser.mockResolvedValue({ _id: 'new-user', emailVerified: true });
+    updateUser.mockResolvedValue({ _id: 'new-user' });
+  });
+
+  it('screens the address against the pre-auth registration config', async () => {
+    const result = await registerUser(validUser);
+
+    expect(result.status).toBe(200);
+    expect(screenEmail).toHaveBeenCalledTimes(1);
+    expect(screenEmail).toHaveBeenCalledWith(validUser.email, baseRegistration);
+  });
+
+  it('refuses a blocked domain before any user lookup, creating nothing', async () => {
+    screenEmail.mockResolvedValue('blocked');
+
+    const result = await registerUser(validUser);
+
+    expect(result).toEqual({ status: 403, message: expect.stringMatching(/cannot be used/i) });
+    expect(findUser).not.toHaveBeenCalled();
+    expect(countUsersForBootstrap).not.toHaveBeenCalled();
+    expect(createUser).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['disposable', /permanent email address/i],
+    ['undeliverable', /cannot receive email/i],
+  ])('answers a %s address with its own message', async (rejection, message) => {
+    screenEmail.mockResolvedValue(rejection);
+
+    const result = await registerUser(validUser);
+
+    expect(result).toEqual({ status: 403, message: expect.stringMatching(message) });
+    expect(createUser).not.toHaveBeenCalled();
+  });
+
+  describe('the config of the role the account is created with', () => {
+    const userRegistration = { blockedDomains: ['corp-blocked.example'] };
+
+    beforeEach(() => {
+      resolveAppConfigForUser.mockImplementation(async () => ({ registration: userRegistration }));
+    });
+
+    afterEach(() => {
+      resolveAppConfigForUser.mockImplementation(async () => ({}));
+    });
+
+    it("runs the no-network checks against the USER role's config", async () => {
+      const result = await registerUser(validUser);
+
+      expect(result.status).toBe(200);
+      expect(screenEmailDomain).toHaveBeenCalledWith(validUser.email, userRegistration);
+      expect(screenEmail).toHaveBeenCalledTimes(1);
+    });
+
+    it('gives a registered email the same refusal, so it reveals no account', async () => {
+      screenEmailDomain.mockResolvedValue('blocked');
+      findUser.mockResolvedValue({ _id: 'existing-id', email: validUser.email });
+
+      const result = await registerUser(validUser);
+
+      expect(result).toEqual({ status: 403, message: expect.stringMatching(/cannot be used/i) });
+      expect(createUser).not.toHaveBeenCalled();
+      expect(logger.info).not.toHaveBeenCalledWith(expect.stringContaining('Email in use'));
+    });
+  });
+
+  it('finishes the mail server lookup before taking the bootstrap lock', async () => {
+    countUsersForBootstrap.mockResolvedValue(0);
+
+    const result = await registerUser(validUser);
+
+    expect(result.status).toBe(200);
+    expect(withUserBootstrapLock).toHaveBeenCalled();
+    expect(screenEmail.mock.invocationCallOrder[0]).toBeLessThan(
+      withUserBootstrapLock.mock.invocationCallOrder[0],
+    );
   });
 });

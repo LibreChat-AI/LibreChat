@@ -403,6 +403,92 @@ describe('socialLogin', () => {
     });
   });
 
+  describe('Registration email checks', () => {
+    const profileFor = (email, id = 'google-screened') => ({
+      id,
+      emails: [{ value: email, verified: true }],
+      photos: [{ value: 'https://example.com/avatar.png' }],
+      name: { givenName: 'New', familyName: 'User' },
+    });
+
+    beforeEach(() => {
+      getAppConfig.mockResolvedValue({ registration: { blockedDomains: ['blocked.example'] } });
+    });
+
+    it('refuses a new account on a blocked domain', async () => {
+      findUser.mockResolvedValue(null);
+      const callback = jest.fn();
+
+      await socialLogin('google', mockGetProfileDetails)(
+        null,
+        null,
+        null,
+        profileFor('new@mail.blocked.example'),
+        callback,
+      );
+
+      expect(callback).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Email domain not allowed' }),
+      );
+      expect(createSocialUser).not.toHaveBeenCalled();
+    });
+
+    it('still signs in an existing account on a newly blocked domain', async () => {
+      const existingUser = {
+        _id: 'existing-blocked',
+        email: 'member@blocked.example',
+        provider: 'google',
+        googleId: 'google-member',
+      };
+      findUser.mockResolvedValue(existingUser);
+      const callback = jest.fn();
+
+      await socialLogin('google', mockGetProfileDetails)(
+        null,
+        null,
+        null,
+        profileFor(existingUser.email, existingUser.googleId),
+        callback,
+      );
+
+      expect(handleExistingUser).toHaveBeenCalled();
+      expect(callback).toHaveBeenCalledWith(null, existingUser);
+    });
+
+    it('leaves sign-in-only flows unchanged for an unknown address', async () => {
+      findUser.mockResolvedValue(null);
+      const callback = jest.fn();
+
+      await socialLogin('google', mockGetProfileDetails, { existingUsersOnly: true })(
+        null,
+        null,
+        null,
+        profileFor('new@blocked.example'),
+        callback,
+      );
+
+      expect(callback).toHaveBeenCalledWith(null, false, { message: 'User does not exist' });
+      expect(createSocialUser).not.toHaveBeenCalled();
+    });
+
+    it('creates a new account on a domain that is not blocked', async () => {
+      findUser.mockResolvedValue(null);
+      createSocialUser.mockResolvedValue({ _id: 'created' });
+      const callback = jest.fn();
+
+      await socialLogin('google', mockGetProfileDetails)(
+        null,
+        null,
+        null,
+        profileFor('new@example.com'),
+        callback,
+      );
+
+      expect(createSocialUser).toHaveBeenCalled();
+      expect(callback).toHaveBeenCalledWith(null, { _id: 'created' });
+    });
+  });
+
   describe('Error handling', () => {
     it('should return error if user exists with different provider', async () => {
       const provider = 'google';

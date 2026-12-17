@@ -37,6 +37,8 @@ const {
   getOpenIDBearerAudiences,
   createLogoutUser,
   createLocalRegistration,
+  screenEmail,
+  screenEmailDomain,
 } = require('@librechat/api');
 const {
   findUser,
@@ -360,6 +362,8 @@ const registerUser = createLocalRegistration({
   getPreAuthConfig: () => resolvePreAuthAppConfig(getAppConfig),
   getRoleConfig: (role) => resolveAppConfigForUser(getAppConfig, { role }),
   isAllowedDomain: isEmailDomainAllowed,
+  screenEmail,
+  screenEmailDomain,
   find: (email) => findUser({ email }, 'email _id'),
   count: countUsersForBootstrap,
   lock: withUserBootstrapLock,

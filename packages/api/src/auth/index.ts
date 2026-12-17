@@ -44,3 +44,4 @@ export * from './rateLimits';
 export * from './sharepoint';
 export * from './bootstrap';
 export * from './registration';
+export * from './emailValidation';
