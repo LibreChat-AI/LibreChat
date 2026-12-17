@@ -1,0 +1,244 @@
+import type { Request, Response, NextFunction } from 'express';
+
+/** The admission source of a turn its owner queued while another one ran. */
+export const AGENT_QUEUED_TURN_SOURCE = 'agent-queued-turn';
+
+/**
+ * Who sent this request. Not who started the run: a person's answer to a scheduled run's
+ * question is `user`, with `ChatTurnOrigin.schedule` set.
+ *
+ * - `user`: a signed-in person, on a new turn or on a resume;
+ * - `schedule`: the trigger host, for one occurrence of a schedule;
+ * - `queued`: the trigger host, for a turn its owner queued earlier;
+ * - `event`: the trigger host, for anything else: an event, or a task that reports back.
+ *
+ * `AgentTurnOrigin` (`agents/plan.ts`) says what a turn is to the run's history, and
+ * `resolveAgentTurnExecutionPlan` there is the one place that derives it from this.
+ */
+export type ChatTurnKind = 'user' | 'schedule' | 'queued' | 'event';
+
+/** The occurrence a run belongs to, from its verified trigger or from its saved job. */
+export interface ChatTurnSchedule {
+  readonly scheduleId: string;
+  readonly scheduledFor: string;
+  /** The owner started the occurrence by hand, so it counts against their limits. */
+  readonly manual: boolean;
+  readonly configRevision?: number;
+  readonly workspaceDefaults?: true;
+  readonly retryConversationId?: string;
+  /** Every MCP server the occurrence's readiness check covered, skipped or not. */
+  readonly checkedServers?: readonly string[];
+  /** The servers the occurrence goes without. */
+  readonly skippedServers?: readonly string[];
+  /** The skipped servers that need their owner to sign in. */
+  readonly signInServers?: readonly string[];
+}
+
+/** The event actor a turn continues, once its binding and parent were read and checked. */
+export interface ChatTurnEventBinding {
+  readonly bindingId: string;
+  readonly parentConversationId: string;
+  readonly parentAgentId: string;
+  readonly tenantId?: string;
+}
+
+/**
+ * What the server established about a chat turn before the run: plain JSON, built only by
+ * `buildChatTurnOrigin` where the request comes in, and never changed in place.
+ */
+export interface ChatTurnOrigin {
+  readonly kind: ChatTurnKind;
+  readonly schedule?: ChatTurnSchedule;
+  readonly eventBinding?: ChatTurnEventBinding;
+  /**
+   * What the trigger host sent with the turn: the event, the completion marker, the queue
+   * admission. The host is verified, the content is not: an event's text and type come from
+   * outside systems, so this is untrusted data in a trusted record. Never set for `user`.
+   */
+  readonly delivery?: Readonly<Record<string, unknown>>;
+  /** The run takes no slot of its owner's concurrency limit, so it must not give one back. */
+  readonly concurrencyExempt?: true;
+}
+
+/** What each ingress step verified. Nothing here may be read from an unverified body. */
+export interface ChatTurnFacts {
+  /** The request carried a verified trigger token. Only this makes a turn other than `user`. */
+  triggered: boolean;
+  /** Read from the verified trigger, or from the saved job of the run a person resumes. */
+  schedule?: ChatTurnSchedule;
+  /** Read from the database. */
+  eventBinding?: ChatTurnEventBinding;
+  /** The request body. Ignored unless `triggered`. */
+  body?: unknown;
+}
+
+/** Body fields only the trigger host may send, and `ChatTurnOrigin.delivery` keeps. */
+const DELIVERY_FIELDS = [
+  'agentTrigger',
+  'agentEvent',
+  'agentEventDelivery',
+  'agentCompletion',
+  'agentContinuationAdmission',
+  'newConversationId',
+  'sessionRunBudget',
+  'sessionRecipient',
+  'fixedDispatchVersion',
+] as const;
+
+/**
+ * Body fields the server writes or only the trigger host may send. A chat envelope's payload
+ * has none of them: `ChatTurnOrigin` carries what a run needs of them.
+ */
+export const SERVER_BODY_FIELDS: ReadonlySet<string> = new Set([
+  ...DELIVERY_FIELDS,
+  'scheduleId',
+  'scheduledFor',
+  'scheduleConfigRevision',
+  'endpointOption',
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value != null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isQueued(body: unknown): boolean {
+  const admission = isRecord(body) ? body.agentContinuationAdmission : undefined;
+  return isRecord(admission) && admission.source === AGENT_QUEUED_TURN_SOURCE;
+}
+
+/** The one place a turn's kind is decided. The body is looked at only for a verified trigger. */
+function toKind(triggered: boolean, scheduled: boolean, body: unknown): ChatTurnKind {
+  if (!triggered) return 'user';
+  if (scheduled) return 'schedule';
+  return isQueued(body) ? 'queued' : 'event';
+}
+
+function toDelivery(body: unknown): ChatTurnOrigin['delivery'] {
+  if (!isRecord(body)) return undefined;
+  const delivery: Record<string, unknown> = {};
+  for (const field of DELIVERY_FIELDS) {
+    if (body[field] !== undefined) delivery[field] = body[field];
+  }
+  return Object.keys(delivery).length > 0 ? Object.freeze(delivery) : undefined;
+}
+
+/** Makes every `ChatTurnOrigin`, from facts the ingress step that calls it has verified. */
+export function buildChatTurnOrigin(facts: ChatTurnFacts): ChatTurnOrigin {
+  const { triggered, schedule, eventBinding, body } = facts;
+  const kind = toKind(triggered, schedule != null, body);
+  const delivery = triggered ? toDelivery(body) : undefined;
+  return Object.freeze({
+    kind,
+    ...(schedule && { schedule: Object.freeze({ ...schedule }) }),
+    ...(eventBinding && { eventBinding: Object.freeze({ ...eventBinding }) }),
+    ...(delivery && { delivery }),
+    ...(kind === 'schedule' && schedule?.manual !== true && { concurrencyExempt: true as const }),
+  });
+}
+
+/**
+ * Where a request keeps its origin. A symbol, so no JSON body can name it; registered, so that
+ * each entry of this package finds the same one. It survives `{ ...req }` and
+ * `Object.create(req)`, which is how code here copies a request.
+ */
+const ORIGIN: unique symbol = Symbol.for('librechat.chat.origin');
+
+/** The request fields that held these facts before `ChatTurnOrigin` did. */
+interface OriginCarrier {
+  readonly [ORIGIN]?: ChatTurnOrigin;
+  readonly _isAgentTrigger?: boolean;
+  readonly _isScheduledFire?: boolean;
+  readonly _isManualScheduledFire?: boolean;
+  readonly _scheduleConcurrencyExempt?: boolean;
+  readonly _agentEventBindingId?: string;
+  readonly _agentEventBindingParentConversationId?: string | null;
+  readonly _agentEventBindingParentAgentId?: string;
+  readonly _agentEventBindingTenantId?: string | null;
+  readonly body?: unknown;
+}
+
+/** Any request, or a copy or stand-in of one. */
+type Carrier = object | null | undefined;
+
+const NONE: OriginCarrier = Object.freeze({});
+
+function carrier(req: Carrier): OriginCarrier {
+  return req ?? NONE;
+}
+
+/** Puts a turn's origin on its request. For the ingress steps only. */
+export function captureChatTurnOrigin(req: object, facts: ChatTurnFacts): ChatTurnOrigin {
+  const origin = buildChatTurnOrigin(facts);
+  Object.assign(req, { [ORIGIN]: origin });
+  return origin;
+}
+
+/** The origin an ingress step put on the request. */
+export function readChatTurnOrigin(req: Carrier): ChatTurnOrigin | undefined {
+  return carrier(req)[ORIGIN];
+}
+
+/** Who sent the request, or undefined where no ingress step has looked yet. */
+export function readTurnKind(req: Carrier): ChatTurnKind | undefined {
+  const from = carrier(req);
+  if (from[ORIGIN]) return from[ORIGIN].kind;
+  if (typeof from._isAgentTrigger !== 'boolean') return undefined;
+  return toKind(from._isAgentTrigger, from._isScheduledFire === true, from.body);
+}
+
+/** Whether the server's own trigger host sent the request, proven by its signed token. */
+export function isTriggered(req: Carrier): boolean {
+  const from = carrier(req);
+  return from[ORIGIN] ? from[ORIGIN].kind !== 'user' : from._isAgentTrigger === true;
+}
+
+/**
+ * Whether the request's run belongs to a schedule: an occurrence, or a person's resume of one.
+ * Undefined where no ingress step has looked yet.
+ */
+export function readScheduled(req: Carrier): boolean | undefined {
+  const from = carrier(req);
+  return from[ORIGIN] ? from[ORIGIN].schedule != null : from._isScheduledFire;
+}
+
+/** Whether the owner started the request's occurrence by hand. */
+export function isManualFire(req: Carrier): boolean {
+  const from = carrier(req);
+  return from[ORIGIN]
+    ? from[ORIGIN].schedule?.manual === true
+    : from._isManualScheduledFire === true;
+}
+
+/** Whether the request's run took no slot of its owner's concurrency limit. */
+export function isConcurrencyExempt(req: Carrier): boolean {
+  const from = carrier(req);
+  return from[ORIGIN]
+    ? from[ORIGIN].concurrencyExempt === true
+    : from._scheduleConcurrencyExempt === true;
+}
+
+/** The event actor the request continues. Undefined for a turn of any other conversation. */
+export function readEventBinding(req: Carrier): Partial<ChatTurnEventBinding> | undefined {
+  const from = carrier(req);
+  if (from[ORIGIN]) return from[ORIGIN].eventBinding;
+  const bindingId = from._agentEventBindingId;
+  const parentConversationId = from._agentEventBindingParentConversationId ?? undefined;
+  const parentAgentId = from._agentEventBindingParentAgentId;
+  const tenantId = from._agentEventBindingTenantId ?? undefined;
+  if ((bindingId ?? parentConversationId ?? parentAgentId ?? tenantId) == null) return undefined;
+  return { bindingId, parentConversationId, parentAgentId, tenantId };
+}
+
+export const CLIENT_ORIGIN_REFUSED = 'INVALID_ORIGIN';
+
+/**
+ * Refuses a chat body that names an `origin`. Nobody sends one: the browser has no such field,
+ * and the trigger host is known by its token. Place it before anything the route saves.
+ */
+export function rejectClientOrigin(req: Request, res: Response, next: NextFunction): void {
+  if (isRecord(req.body) && 'origin' in req.body) {
+    res.status(400).json({ code: CLIENT_ORIGIN_REFUSED, error: 'origin is set by the server.' });
+    return;
+  }
+  next();
+}

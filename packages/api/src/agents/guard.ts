@@ -6,6 +6,7 @@ import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
 import { isReservedSubagentThreadId } from './subagentThreadIds';
 import { getRetiredConversationRefusal } from './conversation';
 import { isAgentEventRetentionActive } from './eventRetention';
+import { isTriggered } from '~/agents/chat/origin';
 
 export const CHILD_THREAD_READ_ONLY_ERROR =
   'This subagent thread is view-only. Continue it from its parent agent or create a separate chat.';
@@ -164,7 +165,7 @@ async function isBoundEventContinuation(
   request: ResolvedConversationRequest,
   target: SubagentThreadWriteTarget,
 ): Promise<IConversation | null> {
-  if (request._isAgentTrigger !== true || deps.getEventBinding == null) {
+  if (!isTriggered(request) || deps.getEventBinding == null) {
     return null;
   }
   const bindingId = request.get('x-lc-agent-event-binding');
@@ -180,7 +181,8 @@ async function isBoundEventContinuation(
   });
   if (
     binding?.conversationId !== target.conversationId ||
-    !isAgentEventRetentionActive(binding?.expiredAt)
+    (binding.tenantId ?? undefined) !== target.tenantId ||
+    !isAgentEventRetentionActive(binding.expiredAt)
   ) {
     return null;
   }
@@ -336,6 +338,7 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
         request.path === '/resume' &&
         resolvedConversation?.agentEventBinding != null &&
         lineage != null &&
+        (resolvedConversation.tenantId ?? undefined) === tenantId &&
         isAgentEventRetentionActive(resolvedConversation.expiredAt) &&
         humanResume != null &&
         (await humanResume({

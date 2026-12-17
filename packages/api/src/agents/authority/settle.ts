@@ -4,6 +4,7 @@ import type { SubjectAdapter, SubjectInput, Settle } from './subject';
 import type { SavedRun } from './context';
 import { createTriggerExecutionContext, restoreExecutionContext } from './context';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isTriggered } from '~/agents/chat/origin';
 
 type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0];
 
@@ -46,7 +47,7 @@ export function createRunSettler(
   adapters: ReadonlyArray<Pick<SubjectAdapter, 'claims' | 'settle'>>,
 ): (req: TriggerRequest, outcome: TurnOutcome) => Promise<boolean> {
   return async (req, outcome) => {
-    if (req?._isAgentTrigger !== true) return true;
+    if (!isTriggered(req)) return true;
     // The run started, so its trigger was read once already and reads the same now.
     const executionContext = createTriggerExecutionContext(req);
     if (!executionContext) return true;

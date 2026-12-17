@@ -2,6 +2,7 @@ import { Constants } from 'librechat-data-provider';
 import type { MessageMethods, IMessage } from '@librechat/data-schemas';
 import type { SerializableJobData } from '~/stream/interfaces/IJobStore';
 import type { GenerationJob } from '~/types/stream';
+import { isTriggered } from '~/agents/chat/origin';
 
 export const COMPLETION_MESSAGE_SELECT = '-_id messageId parentMessageId isCreatedByUser';
 
@@ -47,7 +48,7 @@ export function isForegroundAppend(req: {
 }): boolean {
   const body = req.body;
   return (
-    req._isAgentTrigger !== true &&
+    !isTriggered(req) &&
     typeof body.parentMessageId === 'string' &&
     body.parentMessageId !== Constants.NO_PARENT &&
     body.parentMessageId.length > 0 &&
