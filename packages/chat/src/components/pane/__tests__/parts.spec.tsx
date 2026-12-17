@@ -1,10 +1,11 @@
 /**
  * @jest-environment jsdom
  */
-import { Profiler, StrictMode } from 'react';
+import { Profiler, StrictMode, useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
+import type { Answer } from '../../../__fixtures__/server';
 import type { ChatController } from '../controller';
 import type { ChatPanelEvent } from '../events';
 import type { ChatTarget } from '../target';
@@ -56,9 +57,10 @@ const started = {
   },
 };
 
+let routes: Record<string, Answer | undefined>;
 let server: ReturnType<typeof serve>;
 beforeEach(() => {
-  server = serve({
+  routes = {
     'GET /api/config': { body: {} },
     'GET /api/convos': {
       body: {
@@ -79,7 +81,8 @@ beforeEach(() => {
     'GET /api/agents/chat/status/saved-chat': { body: { active: false } },
     'POST /api/agents/chat/agents': started,
     'POST /api/agents/chat/openAI': started,
-  });
+  };
+  server = serve(routes);
 });
 afterEach(() => server.close());
 
@@ -148,6 +151,45 @@ describe('the panel', () => {
     const stock = await draws((chat) => <ChatPanel {...connection} chat={chat} />);
     cleanup();
     expect(await draws(composed)).toEqual(stock);
+  });
+
+  it('mounts what a thread holds once when a chat opens, and keeps its rows', async () => {
+    const mounted = jest.fn();
+    const Probe = () => {
+      useEffect(() => void mounted(), []);
+      return null;
+    };
+    const chat = createChatController({ defaultTarget: spec });
+    render(
+      <ChatPanelRoot {...connection} chat={chat}>
+        <ChatPanelThread>
+          <Probe />
+          <ChatPanelMessages />
+          <ChatPanelComposer />
+        </ChatPanelThread>
+      </ChatPanelRoot>,
+    );
+    await ready(chat);
+    expect(mounted).toHaveBeenCalledTimes(1);
+    act(() => void chat.open('saved-chat'));
+    const drawn = await screen.findByText('North led.');
+    await ready(chat);
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve, 100))));
+    expect(mounted).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('North led.')).toBe(drawn);
+  });
+
+  it('shows a reply that ended before the panel asked what runs', async () => {
+    /* An older server answers the same whether nothing ran or a reply has just ended. */
+    const bodies = [[prompt]];
+    routes['GET /api/messages/saved-chat'] = {
+      get body() {
+        return bodies.shift() ?? [prompt, reply];
+      },
+    };
+    const chat = createChatController({ conversationId: 'saved-chat' });
+    render(<ChatPanel {...connection} chat={chat} />);
+    expect(await screen.findByText('North led.')).toBeInTheDocument();
   });
 
   it('opens a chat started in a thread that left and came back', async () => {

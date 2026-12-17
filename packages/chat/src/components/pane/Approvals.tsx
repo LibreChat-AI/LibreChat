@@ -5,20 +5,29 @@ import type { ApprovalResumeHost } from '../../react/approval';
 import type { Chat } from '../../core/chat';
 import { ApprovalResumeHostProvider, pendingApprovalActionFamily } from '../../react/approval';
 
-export function Approvals({ chat, children }: { chat: Chat; children: ReactNode }): ReactNode {
+/** Answers for a chat that is not there yet: nothing in it waits for an answer. */
+const nothing: ApprovalResumeHost = {
+  readFields: () => null,
+  submitToolApproval: (_request, { onError }) => onError(new Error('No approval is pending')),
+  submitAskAnswer: (_request, { onError }) => onError(new Error('No question is pending')),
+  readMessages: () => null,
+};
+
+export function Approvals({ chat, children }: { chat?: Chat; children: ReactNode }): ReactNode {
   const store = useStore();
-  const action = chat.pendingAction;
-  const id = action?.conversationId ?? chat.conversationId;
+  const action = chat?.pendingAction;
+  const id = action?.conversationId ?? chat?.conversationId;
   useEffect(() => {
-    if (!action) return;
+    if (!action || id === undefined) return;
     const pending = pendingApprovalActionFamily(id);
     store.set(pending, action);
     return () => {
       if (store.get(pending) === action) store.set(pending, null);
     };
   }, [action, id, store]);
-  const host = useMemo<ApprovalResumeHost>(
-    () => ({
+  const host = useMemo<ApprovalResumeHost>(() => {
+    if (!chat) return nothing;
+    return {
       readFields() {
         const pending = chat.pendingAction;
         return pending ? { conversationId: pending.conversationId ?? chat.conversationId } : null;
@@ -47,8 +56,7 @@ export function Approvals({ chat, children }: { chat: Chat; children: ReactNode 
         messages: chat.messages,
         setMessages: (messages) => void chat.setMessages(messages),
       }),
-    }),
-    [chat],
-  );
+    };
+  }, [chat]);
   return <ApprovalResumeHostProvider host={host}>{children}</ApprovalResumeHostProvider>;
 }
