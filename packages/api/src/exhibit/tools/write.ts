@@ -241,19 +241,25 @@ export const updateArtifact = (
       );
     }
 
-    const sources = new Map<string, string>();
-    const binary = new Set<string>();
-    for (const [path, content] of await read(edited)) {
-      if (isUtf8(content)) {
-        sources.set(path, content.toString('utf8'));
-      } else {
-        binary.add(path);
-      }
-    }
     const { fileSize } = limitsOf(caller);
     const startMs = settingsOf(caller).tools.checkStartMs;
-    const job = { files, edits, sources, binary, fileSize };
-    const draft = await check(checker, job, { startMs, signal });
+    const loadSources = async () => {
+      const sources = new Map<string, string>();
+      const binary = new Set<string>();
+      for (const [path, content] of await read(edited)) {
+        if (isUtf8(content)) {
+          sources.set(path, content.toString('utf8'));
+        } else {
+          binary.add(path);
+        }
+      }
+      return { sources, binary };
+    };
+    const draft = await check(
+      checker,
+      { files, edits, sources: new Map(), fileSize },
+      { startMs, signal, ...(edited.length && { loadSources }) },
+    );
     if (!draft.ok) {
       return formatFailure(draft.error, live);
     }

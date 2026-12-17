@@ -52,7 +52,8 @@ let calls = 0;
 const objects = new Map<string, Buffer>();
 const errors = jest.fn();
 const checks = jest.fn(
-  async (job: DraftJob, _options?: CheckOptions): Promise<CheckerResult> => prepareDraft(job),
+  async (job: DraftJob, options?: CheckOptions): Promise<CheckerResult> =>
+    prepareDraft({ ...job, ...(await options?.loadSources?.()) }),
 );
 
 async function grant(type: PrincipalType, principalId: string | null, id: string, role: string) {
@@ -395,16 +396,19 @@ describe('update_artifact', () => {
         version: 2,
         unchecked: [{ path: 'index.html', reason: 'no_verdict' }],
       });
-      checks.mockImplementation(async (job) => prepareDraft(job));
+      checks.mockImplementation(async (job, options) =>
+        prepareDraft({ ...job, ...(await options?.loadSources?.()) }),
+      );
     },
   );
 
   it('answers a conflict that only shows when publishing the same way', async () => {
     const { user, artifact_id } = await setup();
-    checks.mockImplementationOnce(async (job) => {
+    checks.mockImplementationOnce(async (job, options) => {
+      const source = await options?.loadSources?.();
       const files = [{ path: 'app.js', content: 'let a' }];
       await service.publish(as(user).caller, artifact_id, { baseVersion: 1, files });
-      return prepareDraft(job);
+      return prepareDraft({ ...job, ...source });
     });
     const change = { artifact_id, base_version: 1, edits: [edit('= 1', '= 2')] };
     expect(await update(as(user), change)).toMatchObject({

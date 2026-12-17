@@ -61,12 +61,15 @@ describe('createDraftChecker', () => {
     checker = createDraftChecker(fixture, { ...patient, maxConcurrent: 1, logger });
     const controller = new AbortController();
     const first = run(file('wait'), { signal: controller.signal });
-    await expect(run(file('go'), { startMs: 200 })).resolves.toEqual(refused('busy'));
+    const loadSources = jest.fn().mockResolvedValue({ sources: new Map() });
+    await expect(run(file('go'), { startMs: 200, loadSources })).resolves.toEqual(refused('busy'));
+    expect(loadSources).not.toHaveBeenCalled();
     expect(failures()).toEqual([{ reason: 'no_place', attempt: 1 }]);
-    const next = run(file('go'));
+    const next = run(file('go'), { loadSources });
     controller.abort();
     await expect(first).rejects.toThrow('cancelled');
     await expect(next).resolves.toEqual(passed);
+    expect(loadSources).toHaveBeenCalledTimes(1);
   });
 
   it('leaves the line when the run is cancelled', async () => {

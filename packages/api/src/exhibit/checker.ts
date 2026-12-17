@@ -60,6 +60,8 @@ export interface CheckOptions {
    */
   startMs?: number;
   signal?: AbortSignal;
+  /** Read stored edit sources only after a checker slot has been reserved. */
+  loadSources?: () => Promise<Pick<DraftJob, 'sources' | 'binary'>>;
 }
 
 export interface DraftChecker {
@@ -260,7 +262,7 @@ export function createDraftChecker(
     });
 
   return {
-    async run(job, { startMs = START_MS, signal } = {}) {
+    async run(job, { startMs = START_MS, signal, loadSources } = {}) {
       signal?.throwIfAborted();
       const askedAt = Date.now();
       const report = (reason: FailureReason, attempt: number, since: number, isFresh: boolean) =>
@@ -283,6 +285,10 @@ export function createDraftChecker(
         return { ok: false, error: { code: 'busy' } };
       }
       try {
+        throwIfCancelled(signal);
+        if (loadSources) {
+          job = { ...job, ...(await loadSources()) };
+        }
         for (let attempt = 1; attempt <= ATTEMPTS && !closed; attempt++) {
           throwIfCancelled(signal);
           const since = Date.now();
