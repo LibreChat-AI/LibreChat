@@ -138,7 +138,7 @@
               "created_at": "<time>",
               "error": {
                 "code": "server_error",
-                "message": "terminated",
+                "message": "The model provider closed the connection before the response finished. Try again. (Response id: <resp:1>)",
                 "type": "server_error"
               },
               "frequency_penalty": 0,

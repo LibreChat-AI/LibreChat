@@ -98,7 +98,7 @@
               "created_at": "<time>",
               "error": {
                 "code": "golden_refused",
-                "message": "400 The provider said no",
+                "message": "400 The provider said no (Response id: <resp:1>)",
                 "type": "invalid_request"
               },
               "frequency_penalty": 0,

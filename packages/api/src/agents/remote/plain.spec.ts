@@ -416,8 +416,9 @@ describe('a streamed Responses run that fails', () => {
     const events = await ask();
     const { error } = events[events.length - 1].response;
     const { type, message, code } = json.body.error;
-    expect(error).toEqual({ type, message, code });
     expect(message).toContain('The model said no');
+    const [failed, refused] = [events[0].response.id, message.match(/resp_\w+/)[0]];
+    expect(error).toEqual({ type, message: message.replace(refused, failed), code });
   });
 
   it('keeps what the caller has already received, as incomplete', async () => {

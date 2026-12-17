@@ -4,7 +4,6 @@ import type { RemoteAgentServices } from './ports';
 import { PreflightError, endMCPLoad, noteMCPLoadFailure } from '~/agents/authority/readiness';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { ContentFilterError } from '~/middleware/contentFilter';
-import { getUserFacingProviderError } from '../errors';
 import { getMCPRequestContext } from '~/mcp/request';
 import { createRemoteAgentPorts } from './express';
 import { getRequestMemories } from '../memory';
@@ -316,12 +315,13 @@ describe('createRemoteAgentPorts', () => {
       protocol: 'responses',
       payload: { model: 'agent-1', input: 'Hi' },
     };
+    const TOLD = 'The run failed';
     const answer = (error: unknown, config = {}) => {
       const http = createHttp();
       Object.assign(http.res, { headersSent: true });
       Object.assign(http.req, { config });
       const fail = jest.fn();
-      createPorts().ports.responses(responses, http).output.executionError(error, fail);
+      createPorts().ports.responses(responses, http).output.executionError(error, TOLD, fail);
       expect(http.res.json).not.toHaveBeenCalled();
       expect(fail).toHaveBeenCalledTimes(1);
       return fail.mock.calls[0][0];
@@ -345,17 +345,12 @@ describe('createRemoteAgentPorts', () => {
       });
     });
 
-    it('withholds what the provider said where content is protected', () => {
+    it('gives the message it is told, and no code of the provider where content is protected', () => {
       const error = Object.assign(new Error('Cannot read jane@example.test'), { code: 'private' });
       const told = answer(error, {
         messageFilter: { pii: { enabled: true, patterns: ['email'] } },
       });
-      expect(told).toEqual({
-        type: 'server_error',
-        message: getUserFacingProviderError(error, true),
-        code: undefined,
-      });
-      expect(JSON.stringify(told)).not.toContain('jane');
+      expect(told).toEqual({ type: 'server_error', message: TOLD, code: undefined });
     });
   });
 });
