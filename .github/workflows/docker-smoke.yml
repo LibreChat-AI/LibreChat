@@ -84,8 +84,6 @@ jobs:
           platforms: linux/amd64
           push: false
           target: node
-          cache-from: type=gha,scope=docker-smoke-node
-          cache-to: type=gha,mode=max,scope=docker-smoke-node
 
   api-runtime-smoke:
     name: API runtime smoke (production image boots)
@@ -109,8 +107,6 @@ jobs:
           push: false
           load: true
           tags: librechat-api-smoke:ci
-          cache-from: type=gha,scope=docker-smoke-api
-          cache-to: type=gha,mode=max,scope=docker-smoke-api
 
       # Loads the entire externalized require graph of the built @librechat/api
       # bundle inside the pruned production image. A missing or ESM-incompatible
