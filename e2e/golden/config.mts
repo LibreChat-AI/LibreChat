@@ -22,7 +22,7 @@ export const MODELS = {
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds, limited, filtered, delegated, exhibits }: Setup,
+  { approvalSeconds, limited, filtered, delegated, exhibits, shown }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -39,6 +39,8 @@ export function createConfig(
     ...(exhibits && {
       exhibits: { enabled: true, origin: { url: 'http://artifacts.localhost' } },
     }),
+    /* More artifacts in a minute than one person may save. */
+    ...(shown && { rateLimits: { fileUploads: { ipMax: 10_000, userMax: 10_000 } } }),
     ...(limited && { balance: { enabled: true, startBalance: 10_000_000 } }),
     ...(filtered && {
       memory: { personalize: true },
