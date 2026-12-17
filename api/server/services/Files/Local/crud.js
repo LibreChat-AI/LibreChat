@@ -7,7 +7,6 @@ const {
   toLocalUrlPath,
   resolveLocalFile,
   writeLocalFile,
-  readRemoteFileBuffer,
   saveLocalBuffer: saveBufferToLocalPath,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
@@ -53,7 +52,10 @@ async function saveLocalBuffer({ userId, buffer, fileName, basePath = 'images' }
  * @returns {Promise<{ bytes: number, type: string, dimensions: Record<string, number>} | null>}
  *          A promise that resolves to the file metadata if the file is successfully saved, or null if there is an error.
  */
-async function saveFileFromURL({ userId, URL, fileName, basePath = 'images' }) {
+async function saveFileFromURL(
+  { userId, URL, fileName, basePath = 'images' },
+  readRemoteFileBuffer,
+) {
   try {
     const buffer = await readRemoteFileBuffer(URL);
 

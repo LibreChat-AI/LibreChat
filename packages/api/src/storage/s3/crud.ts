@@ -35,17 +35,17 @@ import type { FileStorageDeletionObserver } from '~/files/dispatch';
 import type { StoredFileRef } from '~/storage/path';
 import type { ServerRequest } from '~/types';
 import {
+  createRemoteFileDownloader,
+  getRemoteFileFetchMaxBytes,
+  assertRemoteFileContentLength,
+  createRemoteFileByteLimitTransform,
+} from '~/storage/url';
+import {
   AVATAR_BASE_PATH,
   DEFAULT_BASE_PATH as defaultBasePath,
   INLINE_AVATAR_PATH_PREFIX,
   INLINE_IMAGE_PATH_PREFIX,
 } from '~/storage/constants';
-import {
-  fetchRemoteFile,
-  getRemoteFileFetchMaxBytes,
-  assertRemoteFileContentLength,
-  createRemoteFileByteLimitTransform,
-} from '~/storage/url';
 import {
   assertS3FileName,
   assertPathSegment,
@@ -563,20 +563,25 @@ async function saveReadableToS3({
   }
 }
 
-export async function saveURLToS3WithMetadata({
-  userId,
-  URL,
-  fileName,
-  basePath = defaultBasePath,
-  tenantId = null,
-  storageRegion = null,
-  includeRegionInPath = false,
-  useInlinePath,
-  urlBuilder,
-}: SaveURLParams & { urlBuilder?: UrlBuilder }): Promise<SaveURLResult> {
+const defaultRemoteFiles = createRemoteFileDownloader();
+
+export async function saveURLToS3WithMetadata(
+  {
+    userId,
+    URL,
+    fileName,
+    basePath = defaultBasePath,
+    tenantId = null,
+    storageRegion = null,
+    includeRegionInPath = false,
+    useInlinePath,
+    urlBuilder,
+  }: SaveURLParams & { urlBuilder?: UrlBuilder },
+  download = defaultRemoteFiles.fetchRemoteFile,
+): Promise<SaveURLResult> {
   try {
     const maxBytes = getRemoteFileFetchMaxBytes();
-    const response = await fetchRemoteFile(URL);
+    const response = await download(URL);
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error(`Failed to fetch URL: ${response.status} ${response.statusText}`);

@@ -1,7 +1,10 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import type { Duplex } from 'node:stream';
-import { fetchRemoteFile } from './url';
+import { createRemoteFileDownloader } from './url';
+import { getProxyUrlForUrl } from '~/utils/proxy';
+
+const { fetchRemoteFile } = createRemoteFileDownloader({ resolveProxy: getProxyUrlForUrl });
 
 const originalEnv = process.env;
 
