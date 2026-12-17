@@ -264,7 +264,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       });
     });
 
-    it("keeps the agent's title cut to the stored limit, and none for a row without", async () => {
+    it("keeps the agent's title cut to the stored limit, and derives a missing title from the change", async () => {
       const skillId = newSkillId();
       const titled = await suggest(skillId, {
         title: `Emoji only on section titles${'!'.repeat(100)}`,
@@ -275,7 +275,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
       const title = list.find((row) => row.id === titled.id)?.title;
       expect(title?.startsWith('Emoji only on section titles')).toBe(true);
       expect(title).toHaveLength(80);
-      expect(list.find((row) => row.id === plain.id)).not.toHaveProperty('title');
+      expect(list.find((row) => row.id === plain.id)).toHaveProperty('title', 'Better body');
     });
 
     it('refuses a suggestion beyond the cap and keeps the queued ones', async () => {

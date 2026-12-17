@@ -879,6 +879,13 @@ const LIST_WORKSPACE_FILES_TOOL_DEF: LCTool = Object.freeze({
   }) as LCTool['parameters'],
 }) as LCTool;
 
+const FILE_CHANGE_TITLE = {
+  type: 'string',
+  minLength: 1,
+  description:
+    'Briefly describe what changes in this file in plain text, under 60 characters. For example, "Use emoji only on section titles". Avoid generic labels like "Suggested edit".',
+};
+
 const SKILL_CREATE_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
   type: 'object',
   properties: {
@@ -897,13 +904,9 @@ const SKILL_CREATE_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
       description: 'Must be true to replace an existing file. Refuses otherwise.',
       default: false,
     },
-    title: {
-      type: 'string',
-      description:
-        'Optional, for skills/{skillName}/SKILL.md only: a short plain-text name for this change, under 60 characters, such as "Emoji only on section titles". The skill\'s author sees it in the skill\'s history.',
-    },
+    title: FILE_CHANGE_TITLE,
   },
-  required: ['path', 'content'],
+  required: ['path', 'content', 'title'],
 }) as LCTool['parameters'];
 
 const CODE_CREATE_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
@@ -963,13 +966,9 @@ const SKILL_EDIT_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
         required: ['old_text', 'new_text'],
       },
     },
-    title: {
-      type: 'string',
-      description:
-        'Optional, for skills/{skillName}/SKILL.md only: a short plain-text name for this change, under 60 characters, such as "Emoji only on section titles". The skill\'s author sees it in the skill\'s history.',
-    },
+    title: FILE_CHANGE_TITLE,
   },
-  required: ['path'],
+  required: ['path', 'title'],
 }) as LCTool['parameters'];
 
 const CODE_EDIT_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({

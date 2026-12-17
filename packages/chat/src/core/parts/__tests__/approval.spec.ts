@@ -181,6 +181,7 @@ describe('buildApprovalPreview', () => {
       expect(preview).toMatchObject({
         kind: 'edit',
         skill: 'notes',
+        description: 'Use numbered steps.',
         target: 'skills/notes/SKILL.md',
       });
       expect(preview.body).toBe(
@@ -197,7 +198,8 @@ describe('buildApprovalPreview', () => {
     });
 
     test('reads one old_text and new_text pair, and edits sent as JSON text', () => {
-      const pair = edit({ old_text: 'one', new_text: 'two' });
+      const pair = edit({ old_text: 'one', new_text: 'two', title: 'Update the count' });
+      expect(pair.description).toBe('Update the count');
       const text = edit({
         edits: JSON.stringify([JSON.stringify({ old_text: 'one', new_text: 'two' })]),
       });

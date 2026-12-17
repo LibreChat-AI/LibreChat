@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { skillEditTitle } from 'librechat-data-provider';
 import { DiffBand, ToolIcon } from '@librechat/chat/components';
 import { Check, ChevronRight, MessageSquare } from 'lucide-react';
 import {
@@ -181,10 +182,10 @@ function Suggestion({
                 <ToolIcon type="skill" />
               </span>
               <Stamp
-                title={suggestion.title}
+                title={skillEditTitle(suggestion.title)}
                 when={when}
                 at={suggestion.createdAt}
-                fallback={localize('com_ui_skill_suggestion_untitled')}
+                fallback={`${FILE} v${suggestion.fromVersion}`}
               />
               <ChevronRight
                 className={cn(

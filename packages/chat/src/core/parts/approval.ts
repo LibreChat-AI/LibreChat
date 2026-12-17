@@ -1,4 +1,9 @@
-import { SCHEDULE_APPROVAL_REASON, SUBSCRIPTION_APPROVAL_REASON } from 'librechat-data-provider';
+import {
+  skillEditTitle,
+  skillChangeTitle,
+  SCHEDULE_APPROVAL_REASON,
+  SUBSCRIPTION_APPROVAL_REASON,
+} from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 
 const MAX_PREVIEW_CHARS = 16 * 1024;
@@ -169,13 +174,14 @@ const hunk = (removed: string, added: string): string =>
 function changeDiff(
   kind: ApprovalPreview['kind'],
   args: Record<string, unknown>,
-): string | undefined {
+): { body: string; title?: string } | undefined {
+  let title = skillEditTitle(args.title);
   if (kind === 'create') {
     if (args.overwrite === true) {
       return undefined;
     }
     const content = stringField(args, 'content');
-    return content ? hunk('', content) : undefined;
+    return content ? { body: hunk('', content), title } : undefined;
   }
   const list = 'edits' in args ? jsonValue(args.edits) : [args];
   if (!Array.isArray(list)) {
@@ -203,10 +209,11 @@ function changeDiff(
       if (removed !== added && removed.replace(/\n$/, '') === added.replace(/\n$/, '')) {
         return undefined;
       }
+      title ??= skillChangeTitle(removed, added);
       hunks.push(hunk(removed, added));
     }
   }
-  return hunks.length > 0 ? hunks.join('\n') : undefined;
+  return hunks.length > 0 ? { body: hunks.join('\n'), title } : undefined;
 }
 
 /** Build a bounded, inert preview from the exact effective arguments in the interrupt. */
@@ -243,7 +250,7 @@ export function buildApprovalPreview(
   /** A write to a skill's files reads as a change to that skill, in the diff the tool call shows. */
   const diff = skillOf(target) != null && parsed != null ? changeDiff(kind, parsed) : undefined;
   if (diff != null) {
-    rawBody = diff;
+    rawBody = diff.body;
   }
 
   const totalBudget = Math.max(0, maxChars);
@@ -257,10 +264,11 @@ export function buildApprovalPreview(
     ? boundApprovalLabel(workspace, Math.min(MAX_TARGET_CHARS, remainingBudget))
     : undefined;
   remainingBudget = Math.max(0, remainingBudget - (boundedWorkspace?.label.length ?? 0));
+  const description = diff == null ? request.description : diff.title;
   const boundedDescription =
-    request.description == null
+    description == null
       ? undefined
-      : boundApprovalLabel(request.description, Math.min(MAX_DESCRIPTION_CHARS, remainingBudget));
+      : boundApprovalLabel(description, Math.min(MAX_DESCRIPTION_CHARS, remainingBudget));
   remainingBudget = Math.max(0, remainingBudget - (boundedDescription?.label.length ?? 0));
   const boundedTarget =
     target == null

@@ -121,7 +121,8 @@ export default function ApprovalCard({
   children,
 }: ApprovalCardProps): ReactElement {
   const { getDecision } = useApprovalContext();
-  const descriptionKey = approvalDescriptionKey(preview.description);
+  const descriptionKey =
+    preview.skill == null ? approvalDescriptionKey(preview.description) : undefined;
   const description = descriptionKey != null ? localize(descriptionKey) : preview.description;
   const titleId = `approval-${toolCallId}`;
   /** A batch that spent its preview budget leaves an empty body, which reads as no arguments. */
@@ -155,7 +156,7 @@ export default function ApprovalCard({
             )}
             {previewTitle(preview, localize)}
           </h3>
-          {!!description && preview.skill == null && (
+          {!!description && (
             <p className="text-text-secondary text-sm wrap-anywhere">
               <bdi>{description}</bdi>
             </p>

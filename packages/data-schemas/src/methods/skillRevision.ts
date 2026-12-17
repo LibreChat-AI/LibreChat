@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { skillEditTitle, skillChangeTitle } from 'librechat-data-provider';
 import type {
   SkillLearningMode,
   SkillRevisionActor,
@@ -217,10 +218,18 @@ function toSummary(row: RevisionRow): SkillRevisionSummary {
 }
 
 function toSuggestionSummary(row: RevisionRow): SkillSuggestionSummary {
+  const title = skillEditTitle(row.title);
+  const proposed = row.proposed;
   const summary: SkillSuggestionSummary = {
     id: row._id.toString(),
     skillId: row.skillId.toString(),
     fromVersion: row.fromVersion,
+    title:
+      title ??
+      (proposed &&
+        (skillChangeTitle(row.preImage.body, proposed.body) ??
+          skillChangeTitle(row.preImage.description, proposed.description))) ??
+      `SKILL.md v${row.fromVersion}`,
     createdAt: row.createdAt as Date,
   };
   if (row.userId) summary.userId = row.userId.toString();
@@ -228,7 +237,6 @@ function toSuggestionSummary(row: RevisionRow): SkillSuggestionSummary {
   if (row.messageId) summary.messageId = row.messageId;
   if (row.agentId) summary.agentId = row.agentId;
   if (row.reason) summary.reason = row.reason;
-  if (row.title) summary.title = row.title;
   if (row.held) summary.held = row.held;
   return summary;
 }
@@ -327,11 +335,31 @@ export function createSkillRevisionMethods(
     skillId: string;
   }): Promise<SkillSuggestionSummary[]> {
     if (!isValidObjectIdString(params.skillId)) return [];
+    // Only legacy rows need their content to name the change. Never include it in the summary.
+    const legacy = {
+      $in: [
+        { $toLower: { $trim: { input: { $ifNull: ['$title', ''] } } } },
+        ['', 'suggested edit'],
+      ],
+    };
     const rows = await model()
       .find({ skillId: new ObjectId(params.skillId), ...openSuggestion() })
       .sort({ createdAt: -1, _id: -1 })
       .limit(MAX_LIST_LIMIT)
-      .select('-preImage -proposed')
+      .select({
+        skillId: 1,
+        fromVersion: 1,
+        createdAt: 1,
+        userId: 1,
+        conversationId: 1,
+        messageId: 1,
+        agentId: 1,
+        reason: 1,
+        title: 1,
+        held: 1,
+        preImage: { $cond: [legacy, '$preImage', '$$REMOVE'] },
+        proposed: { $cond: [legacy, '$proposed', '$$REMOVE'] },
+      })
       .lean();
     return (rows as unknown as RevisionRow[]).map(toSuggestionSummary);
   }

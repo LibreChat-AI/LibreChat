@@ -3838,12 +3838,12 @@ describe('createToolExecuteHandler', () => {
         },
         { req: learningReq, activeSkillNames: new Set(['notes']) },
       );
-      const edit = (id: string, newText: string) =>
+      const edit = (id: string, newText: string, title?: string) =>
         invokeHandler(handler, [
           {
             id,
             name: 'edit_file',
-            args: { path: 'skills/notes/SKILL.md', old_text: '# Notes', new_text: newText },
+            args: { path: 'skills/notes/SKILL.md', old_text: '# Notes', new_text: newText, title },
           },
         ]);
 
@@ -3869,7 +3869,10 @@ describe('createToolExecuteHandler', () => {
       );
       expect(decision.decision).toBe('ask');
 
-      const [approved] = await edit('call_reviewed', '# Revised');
+      const [missing] = await edit('call_reviewed', '# Revised');
+      expect(missing.errorMessage).toContain('title');
+      expect(current.body).toBe(body);
+      const [approved] = await edit('call_reviewed', '# Revised', 'Rename the notes heading');
       expect(approved.status).toBe('success');
       expect(current.body).toContain('# Revised');
       expect(revisions).toEqual([
@@ -3970,7 +3973,12 @@ describe('createToolExecuteHandler', () => {
             {
               id,
               name: 'edit_file',
-              args: { path: 'skills/notes/SKILL.md', old_text: oldText, new_text: newText },
+              args: {
+                path: 'skills/notes/SKILL.md',
+                old_text: oldText,
+                new_text: newText,
+                title: 'Update list formatting',
+              },
             },
           ]);
 

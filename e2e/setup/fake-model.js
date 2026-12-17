@@ -347,7 +347,7 @@ function getLatestUserMessage(messages) {
 function getEditSkillTitle(text) {
   const line = text.split('\n').find((entry) => entry.startsWith(EDIT_SKILL_TITLE_MARKER));
   const title = line?.slice(EDIT_SKILL_TITLE_MARKER.length).trim();
-  return title ? { title } : {};
+  return { title: title || 'Update the opening sentence' };
 }
 
 function getRequestedSkillName(text, marker) {

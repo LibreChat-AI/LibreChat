@@ -14,7 +14,7 @@ import {
 
 /**
  * A suggestion an agent queued is named by the short title the model gave the edit, with its date
- * under it; one without a title is named by its date. Its link back to the conversation shows
+ * under it; each edit has its own title. Its link back to the conversation shows
  * without hovering the row.
  */
 test.describe.configure({ timeout: 120_000 });
@@ -59,7 +59,7 @@ async function suggestEdit(page: Page, name: string, title?: string) {
   });
 }
 
-test('a suggestion is named by the title its edit gave, or by its date without one @scenario:skill-suggestion-named-by-its-title', async ({
+test('a suggestion is named by the title its edit gave, with the date underneath @scenario:skill-suggestion-named-by-its-title', async ({
   page,
 }) => {
   const { id, name } = await seedSkill(page);
@@ -74,7 +74,7 @@ test('a suggestion is named by the title its edit gave, or by its date without o
     await expect(rows).toHaveCount(2);
 
     const titled = rows.filter({ hasText: TITLE });
-    const dated = rows.filter({ hasNotText: TITLE });
+    const dated = rows.filter({ hasText: 'Update the opening sentence' });
     await expect(titled).toHaveCount(1);
     /** The titled row keeps its date, under the title. */
     await expect(titled.locator('time')).toHaveText(/\d{4}/);
