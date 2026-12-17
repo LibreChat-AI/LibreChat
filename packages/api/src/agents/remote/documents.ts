@@ -17,7 +17,9 @@ import {
   encodeAndFormatDocuments,
   dedupeDocumentNames,
   DocumentValidationError,
+  formatToolResultDocument,
   supportsDocumentInput,
+  supportsToolResultDocument,
 } from '~/files/encode/document';
 import {
   FileInputError,
@@ -30,9 +32,9 @@ import {
   assertModelBoundContent,
 } from '~/middleware/modelBoundContent';
 import { AttachmentSizeError, isAttachmentObjectNotFoundError } from '~/files/encode/utils';
+import { assertAgentAttachmentLimits, isAgentAttachmentLimitError } from '../attachments';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { convertInputToMessages } from '../responses/service';
-import { assertAgentAttachmentLimits } from '../attachments';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
@@ -41,6 +43,8 @@ export interface FileInputHost {
   signal?: AbortSignal;
   getFileCipher?: ResponseFileCipherFactory;
   documentDigests?: Map<object, string>;
+  /** Receives the files of function results that this request leaves out. */
+  leftOut?: Set<object>;
   /** File parts decoded from authenticated response history for this execution. */
   replayedParts?: ReadonlySet<object>;
   principal: FileOwnerScope;
@@ -84,14 +88,46 @@ function inlineFile(input: Record<string, unknown>, inline: Map<DocumentInputFil
   return file;
 }
 
-/** Resolves only file parts supplied on this request. The original payload remains the input to
- * admission and persistence. A provider block can replace only its exact source part. */
-export async function resolveRemoteInputFiles(
+function activeRecipients({ recipients, primaryConfig }: FileInputHost): DocumentRecipient[] {
+  return recipients.filter((agent) => agent === primaryConfig || agent.provider != null);
+}
+
+function readsToolResultDocuments(host: FileInputHost): boolean {
+  return activeRecipients(host).every((agent) =>
+    supportsToolResultDocument(agent.provider, agent.model_parameters?.useResponsesApi),
+  );
+}
+
+async function readOwnedFiles(host: FileInputHost, ids: string[]): Promise<OwnedFileRecord[]> {
+  try {
+    return await host.getOwnedFiles(ids, host.principal);
+  } catch (error) {
+    logger.error('[Remote file input] Metadata lookup failed', getSafeErrorMetadata(error));
+    throw new FileInputError(
+      'Document storage could not be read.',
+      502,
+      'file_storage_unavailable',
+    );
+  }
+}
+
+type Admitted = {
+  block: DocumentBlock;
+  file: Pick<DocumentInputFile, 'file_id' | 'filename' | 'bytes' | 'type'>;
+  stored: boolean;
+  replayed: boolean;
+  detail?: 'auto' | 'low' | 'high';
+};
+
+/** Admits the files of these messages together, or none of them. `earlier` holds the files already
+ * admitted for this request, which share its limits, and `transfer` ends its downloads. */
+async function admitFiles(
   protocol: 'chat' | 'responses',
-  input: unknown,
-  host?: FileInputHost,
-): Promise<ReadonlyMap<object, DocumentBlock> | undefined> {
-  if (!Array.isArray(input)) return;
+  input: unknown[],
+  host: FileInputHost | undefined,
+  earlier: Admitted[] = [],
+  transfer?: AbortSignal,
+): Promise<Map<object, Admitted>> {
   const inline = new Map<DocumentInputFile, string>();
   const parts = new Map<object, DocumentInputFile | string>();
   const ids = new Set<string>();
@@ -100,7 +136,6 @@ export async function resolveRemoteInputFiles(
   for (const item of input) {
     const message = record(item);
     if (!message) continue;
-    // A file inside a function result is not resolved. It stays a filename placeholder.
     const { content } = message;
     if (!Array.isArray(content)) continue;
     for (const part of content) {
@@ -165,13 +200,11 @@ export async function resolveRemoteInputFiles(
       parts.set(block, fields.file_id);
     }
   }
-  if (!parts.size) return;
+  if (!parts.size) return new Map();
 
   if (!host) throw new FileInputError('This execution host does not support file inputs.');
-  const { req, principal, primaryConfig } = host;
-  const recipients = host.recipients.filter(
-    (agent) => agent === primaryConfig || agent.provider != null,
-  );
+  const { req, primaryConfig } = host;
+  const recipients = activeRecipients(host);
   const policies = recipients.map((agent) => {
     if (!supportsDocumentInput(agent.provider, agent.model_parameters?.useResponsesApi)) {
       throw new FileInputError('The configured provider does not support document input.');
@@ -185,22 +218,29 @@ export async function resolveRemoteInputFiles(
   // Reject a long list of references before it can turn into a database query.
   // Repeated references occupy separate positions in the request.
   const submitted = [...parts.values()];
-  const replayedParts = host.replayedParts;
-  const currentPositions = replayedParts?.size
-    ? [...parts.keys()].flatMap((part, index) => (replayedParts.has(part) ? [] : [index]))
-    : undefined;
+  const replayed = [...parts.keys()].map((part) => host.replayedParts?.has(part) === true);
+  const hasReplay = replayed.includes(true) || earlier.some((entry) => entry.replayed);
+  // Without its ID, a file that is sent several times counts each time.
+  const admitted = earlier.map(({ file: { bytes, type }, replayed }) => ({
+    size: { bytes, type },
+    replayed,
+  }));
   function checkAttachmentLimits(sizes: Array<{ bytes: number; type?: string }>) {
-    const current = currentPositions?.map((index) => sizes[index]);
+    const attachments = [...admitted.map(({ size }) => size), ...sizes];
+    const current = [
+      ...admitted.flatMap((entry) => (entry.replayed ? [] : [entry.size])),
+      ...sizes.filter((_, index) => !replayed[index]),
+    ];
     for (const policy of policies) {
-      if (current?.length) {
+      if (hasReplay && current.length) {
         assertAgentAttachmentLimits({ attachments: current, req, ...policy });
       }
       // All replayed bytes consume context, but only the current turn consumes its count allowance.
       assertAgentAttachmentLimits({
-        attachments: sizes,
+        attachments,
         req,
         ...policy,
-        enforceAttachmentCount: current == null,
+        enforceAttachmentCount: !hasReplay,
       });
     }
   }
@@ -210,19 +250,7 @@ export async function resolveRemoteInputFiles(
     }));
     checkAttachmentLimits(knownSizes);
   }
-  let stored: OwnedFileRecord[] = [];
-  if (ids.size) {
-    try {
-      stored = await host.getOwnedFiles([...ids], principal);
-    } catch (error) {
-      logger.error('[Remote file input] Metadata lookup failed', getSafeErrorMetadata(error));
-      throw new FileInputError(
-        'Document storage could not be read.',
-        502,
-        'file_storage_unavailable',
-      );
-    }
-  }
+  const stored = ids.size ? await readOwnedFiles(host, [...ids]) : [];
   const byId = new Map(stored.map((file) => [file.file_id, file]));
   const files = submitted.map((value) => {
     if (typeof value !== 'string') return value;
@@ -236,7 +264,9 @@ export async function resolveRemoteInputFiles(
   });
   // Count submitted occurrences before storage reads. A repeated ID still occupies two positions.
   const admittedBytes =
-    protocol === 'responses' ? files.reduce((sum, file) => sum + file.bytes, 0) : 0;
+    protocol === 'responses'
+      ? [...earlier.map(({ file }) => file), ...files].reduce((sum, file) => sum + file.bytes, 0)
+      : 0;
   if (admittedBytes > MAX_REMOTE_DOCUMENT_BYTES) {
     throw new FileInputError('Document inputs exceed the configured size limit.', 413);
   }
@@ -251,7 +281,8 @@ export async function resolveRemoteInputFiles(
       totalLimit = Math.min(totalLimit, limits.totalSizeLimit || Infinity);
     }
     let remaining = totalLimit - admittedBytes;
-    const transferSignal = configuredRequestBudget(req.config, 'fileFetchMs', host.signal).signal;
+    const transferSignal =
+      transfer ?? configuredRequestBudget(req.config, 'fileFetchMs', host.signal).signal;
     const downloads = new Map<string, Awaited<ReturnType<typeof readRemoteDocument>>>();
     for (const [file, url] of urls) {
       const received =
@@ -347,22 +378,128 @@ export async function resolveRemoteInputFiles(
     throw new FileInputError('File input cannot be delivered to the configured provider.');
   }
   const byFile = new Map(uniqueFiles.map((file, i) => [file, result.documents[i]]));
-  const ordered = { content: files.map((file) => byFile.get(file)!) };
-  dedupeDocumentNames([ordered], recipients);
-  const resolved = new Map<object, DocumentBlock>(
-    [...parts.keys()].map((part, i) => {
-      const block = ordered.content[i];
-      const detail = details.get(part);
-      if (detail === undefined) return [part, block];
-      if (block.type === 'input_file' && files[i].type === 'application/pdf') {
-        return [part, { ...block, detail }];
-      }
-      if (detail !== 'auto')
-        throw new FileInputError('This provider cannot apply the requested PDF detail.');
-      return [part, block];
-    }),
+  for (const [i, part] of [...parts.keys()].entries()) {
+    const detail = details.get(part);
+    const nativePdf =
+      byFile.get(files[i])?.type === 'input_file' && files[i].type === 'application/pdf';
+    if (detail != null && detail !== 'auto' && !nativePdf)
+      throw new FileInputError('This provider cannot apply the requested PDF detail.');
+  }
+  return new Map(
+    [...parts].map(([part, source], i): [object, Admitted] => [
+      part,
+      {
+        block: byFile.get(files[i])!,
+        file: files[i],
+        stored: typeof source === 'string',
+        replayed: replayed[i],
+        detail: details.get(part),
+      },
+    ]),
   );
-  if (ids.size) await host.selectSdkFiles?.([...ids]);
+}
+
+/** The files of the function results, in the order of the input. */
+function toolResultFiles(input: unknown[]): Record<string, unknown>[] {
+  return input.flatMap((item) => {
+    const result = record(item);
+    if (result?.type !== 'function_call_output' || !Array.isArray(result.output)) return [];
+    return result.output.flatMap((part) => {
+      const block = record(part);
+      return block?.type === 'input_file' ? [block] : [];
+    });
+  });
+}
+
+/** Why a function result's file is left out, for the model. A failure that is not about this file,
+ * such as a cancelled request, unreadable storage or a content policy, ends the run as elsewhere. */
+function leftOutReason(error: unknown, signal?: AbortSignal): string | undefined {
+  if (signal?.aborted) return;
+  if (isAgentAttachmentLimitError(error))
+    return 'The files exceed the configured attachment limit.';
+  if (error instanceof FileInputError && error.status < 500) return error.message;
+}
+
+/**
+ * Admits each file of a function result by itself, newest first, after the files of the messages
+ * and within the same limits. The function has already run, so a file that cannot be delivered
+ * becomes its name and the reason instead of failing the request.
+ */
+async function admitToolResultFiles(
+  parts: Record<string, unknown>[],
+  host: FileInputHost,
+  earlier: Admitted[],
+): Promise<{ admitted: Map<object, Admitted>; notes: Map<object, DocumentBlock> }> {
+  const admitted = new Map<object, Admitted>();
+  const notes = new Map<object, DocumentBlock>();
+  const ids = parts.flatMap(({ file_id }) =>
+    typeof file_id === 'string' && file_id.trim() ? [file_id] : [],
+  );
+  const owned = ids.length ? await readOwnedFiles(host, [...new Set(ids)]) : [];
+  const reader: FileInputHost = {
+    ...host,
+    getOwnedFiles: async (wanted) => owned.filter(({ file_id }) => wanted.includes(file_id)),
+  };
+  // One slow address must not give each of the others a full wait.
+  const transfer = parts.some(({ file_url }) => file_url !== undefined)
+    ? configuredRequestBudget(host.req.config, 'fileFetchMs', host.signal).signal
+    : undefined;
+  for (const part of [...parts].reverse()) {
+    try {
+      const input = [{ role: 'user', content: [part] }];
+      const before = [...earlier, ...admitted.values()];
+      const entries = await admitFiles('responses', input, reader, before, transfer);
+      for (const [source, { block, file, ...entry }] of entries) {
+        const shared = formatToolResultDocument(block, file.filename);
+        admitted.set(source, { ...entry, file, block: shared });
+      }
+    } catch (error) {
+      const reason = leftOutReason(error, host.signal);
+      if (reason == null) throw error;
+      const file = owned.find(({ file_id }) => file_id === part.file_id);
+      if (file) assertModelBoundContent({ filters: host.req.config?.filters, files: [file] });
+      const name = typeof part.filename === 'string' ? part.filename : file?.filename;
+      host.leftOut?.add(part);
+      notes.set(part, { type: 'text', text: `[File: ${name ?? 'unknown'}] Left out: ${reason}` });
+    }
+  }
+  return { admitted, notes };
+}
+
+/** Resolves only file parts supplied on this request. The original payload remains the input to
+ * admission and persistence. A provider block can replace only its exact source part. */
+export async function resolveRemoteInputFiles(
+  protocol: 'chat' | 'responses',
+  input: unknown,
+  host?: FileInputHost,
+): Promise<ReadonlyMap<object, DocumentBlock> | undefined> {
+  if (!Array.isArray(input)) return;
+  const messages = await admitFiles(protocol, input, host);
+  // A file in a function result stays a filename placeholder unless every agent can read it there.
+  const results = protocol === 'responses' ? toolResultFiles(input) : [];
+  const { admitted, notes } =
+    host && results.length && readsToolResultDocuments(host)
+      ? await admitToolResultFiles(results, host, [...messages.values()])
+      : { admitted: new Map<object, Admitted>(), notes: new Map<object, DocumentBlock>() };
+  const entries = [
+    ...messages,
+    ...results.flatMap((part): [object, Admitted][] => {
+      const entry = admitted.get(part);
+      return entry ? [[part, entry]] : [];
+    }),
+  ];
+  if (!host || !(entries.length || notes.size)) return;
+
+  const ordered = { content: entries.map(([, { block }]) => block) };
+  dedupeDocumentNames([ordered], activeRecipients(host));
+  const resolved = new Map(notes);
+  for (const [i, [part, { file, detail }]] of entries.entries()) {
+    const block = ordered.content[i];
+    const takesDetail = block.type === 'input_file' && file.type === 'application/pdf';
+    resolved.set(part, detail && takesDetail ? { ...block, detail } : block);
+  }
+  const ids = entries.flatMap(([, { file, stored }]) => (stored ? [file.file_id] : []));
+  if (ids.length) await host.selectSdkFiles?.([...new Set(ids)]);
   return resolved;
 }
 

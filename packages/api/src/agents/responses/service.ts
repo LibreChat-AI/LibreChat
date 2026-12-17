@@ -373,6 +373,7 @@ export type InternalContentPart = {
   type: string;
   text?: string;
   image_url?: string | { url?: string; detail?: string };
+  detail?: string;
 };
 
 /** A replayed tool exchange, in the content-part shape LibreChat persists. */
@@ -433,7 +434,7 @@ export function convertInputToMessages(
   }
 
   const messages: InternalMessage[] = [];
-  const outputsByCallId = collectFunctionCallOutputs(input);
+  const outputsByCallId = collectFunctionCallOutputs(input, files);
   /**
    * The assistant message collecting the current run of consecutive
    * `function_call` items. A parallel batch arrives as several calls in a row
@@ -601,9 +602,7 @@ export function extractResponseInputFileContent(
     }
     for (const part of parts as Array<Partial<InputContent> | null>) {
       if (part?.type === 'input_file') {
-        // Only a message's document URL is read; in a function result the file is its name.
-        const uri = isInputMessage(item) ? part.file_url : undefined;
-        fragments.push(...extractFileContent({ name: part.filename, uri }));
+        fragments.push(...extractFileContent({ name: part.filename, uri: part.file_url }));
         continue;
       }
       if (
@@ -618,18 +617,40 @@ export function extractResponseInputFileContent(
   return fragments;
 }
 
+/**
+ * A tool output with a native Responses file, in Responses parts throughout: the provider takes
+ * such a list only when every part uses its vocabulary. Any other output is returned unchanged.
+ */
+export function toToolOutput(parts: InternalContentPart[]): InternalContentPart[] {
+  if (!parts.some((part) => part.type === 'input_file')) {
+    return parts;
+  }
+  return parts.map((part) => {
+    if (part.type === 'text') {
+      return { type: 'input_text', text: part.text };
+    }
+    if (part.type !== 'image_url' || typeof part.image_url !== 'object') {
+      return part;
+    }
+    const { url, detail } = part.image_url;
+    return { type: 'input_image', image_url: url, detail: detail ?? 'auto' };
+  });
+}
+
 /** Indexes every `function_call_output` in the input by its `call_id`. */
 function collectFunctionCallOutputs(
   input: InputItem[],
+  files?: ReadonlyMap<object, DocumentBlock>,
 ): Map<string, InternalToolCallPart['tool_call']['output']> {
   const outputs = new Map<string, InternalToolCallPart['tool_call']['output']>();
   for (const item of input) {
     if (item.type === 'function_call_output') {
       const fcoItem = item as FunctionCallOutputItemParam;
-      outputs.set(
-        fcoItem.call_id,
-        typeof fcoItem.output === 'string' ? fcoItem.output : convertContentParts(fcoItem.output),
-      );
+      if (typeof fcoItem.output === 'string') {
+        outputs.set(fcoItem.call_id, fcoItem.output);
+        continue;
+      }
+      outputs.set(fcoItem.call_id, toToolOutput(convertContentParts(fcoItem.output, files)));
     }
   }
   return outputs;
