@@ -9,6 +9,7 @@ import type { InternalMessage, ResponseAggregator } from '../responses/service';
 import type { ModelBoundContentInput } from '~/middleware/modelBoundContent';
 import type { ForegroundHistoryMessage } from '../responses/foreground';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
+import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { ClientToolHandoff } from '../responses/clientTools';
 import type { ResponsesRunEnvelope } from '../envelope';
 import type { OpenAIRunContextParams } from './prompt';
@@ -396,6 +397,7 @@ export async function runRemoteResponse(
   });
   const artifactPromises: Promise<TAttachment | null>[] = [];
   let artifactWritesCovered = false;
+  let sdkFiles: RemoteSdkFileTurn | undefined;
   const waitForArtifacts = () =>
     waitForAgentExecutionWrites(artifactPromises).catch((error) => {
       logger.warn(`${LOG_PREFIX} Error processing artifacts:`, helpers.getSafeErrorMetadata(error));
@@ -413,6 +415,10 @@ export async function runRemoteResponse(
     }),
     connection: responseRuntime.connection,
     ...turn.hooks,
+    release: async () => {
+      await sdkFiles?.session.close();
+      await turn.hooks.release?.();
+    },
     /** Conversation delete-all uses the shared owner-admission fence. Remote
      * execution must observe it after durable enrollment and before provider work. */
     isPrincipalActive: deps.db.isSubagentOwnerAdmissible,
@@ -602,6 +608,7 @@ export async function runRemoteResponse(
       primaryConfig.toolDefinitions = clientTools.toolDefinitions;
       context.tools = clientTools.appliedTools;
 
+      sdkFiles = services.openSdkFiles(agent);
       const prompt = await prepareRemoteResponsePrompt(
         {
           primaryConfig,
@@ -627,6 +634,7 @@ export async function runRemoteResponse(
             getOwnedFiles: deps.db.getOwnedFiles,
             getStrategyFunctions: deps.getStrategyFunctions,
             getFileCipher: () => createPrivateTextCipher(deps.getKey() ?? ''),
+            selectSdkFiles: sdkFiles?.selectFiles,
           }),
           buildRunToolSet: helpers.buildRunToolSet,
           formatResponseMessages,
@@ -757,6 +765,7 @@ export async function runRemoteResponse(
               messages: responseRuntime.graphMessages(formattedMessages),
               clientToolNames: clientTools.clientToolNames,
             },
+            sdkFiles: sdkFiles?.session,
             processRun: responseRuntime.processRun,
             settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
           },

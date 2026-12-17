@@ -156,8 +156,7 @@ jest.mock('nanoid', () => ({
 }));
 
 jest.mock('@librechat/data-schemas', () => ({
-  getProtectedTelemetryScope:
-    jest.requireActual('@librechat/data-schemas').getProtectedTelemetryScope,
+  ...jest.requireActual('@librechat/data-schemas'),
   logger: {
     debug: jest.fn(),
     info: jest.fn(),

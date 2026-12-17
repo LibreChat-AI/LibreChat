@@ -1,4 +1,5 @@
 import { AIMessage } from '@librechat/agents/langchain/messages';
+import { tenantStorage, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
 import type {
   RemoteAgentDeps,
   RemoteAgentHost,
@@ -152,6 +153,55 @@ describe('createRemoteAgentExecutor', () => {
     },
   );
 
+  it.each<[string, object | undefined]>([
+    ['nothing entered before', undefined],
+    ['the scope of its own request', { userId: 'user-1', tenantId: 'tenant-1', keyId: 'key-1' }],
+  ])('runs both protocols in its caller’s scope, with %s', async (_name, entered) => {
+    const seen: unknown[] = [];
+    const { executor } = createExecutor({
+      executeAgentRun: (async () => {
+        seen.push(tenantStorage.getStore());
+      }) as never,
+    });
+    const run = async () => {
+      await executor.chat(createEnvelope(principal), createHost(caller).host);
+      const { envelope, host } = createResponsesRun(caller, false);
+      await executor.responses(envelope, host);
+    };
+
+    await (entered ? tenantStorage.run(entered, run) : run());
+
+    const scope = { requestId: 'request-1', ...entered, userId: 'user-1', tenantId: 'tenant-1' };
+    expect(seen).toEqual([scope, scope]);
+  });
+
+  it.each([
+    ['another tenant', { tenantId: 'tenant-2' }],
+    ['another user', { tenantId: 'tenant-1', userId: 'user-2' }],
+    ['the whole system', { tenantId: SYSTEM_TENANT_ID }],
+  ])('refuses to run inside the scope of %s', async (_name, entered) => {
+    const { executor, executeAgentRun } = createExecutor();
+
+    await expect(
+      tenantStorage.run(entered, () =>
+        executor.chat(createEnvelope(principal), createHost(caller).host),
+      ),
+    ).rejects.toThrow('must be executed in the scope of the caller');
+    expect(executeAgentRun).not.toHaveBeenCalled();
+  });
+
+  it.each([SYSTEM_TENANT_ID, '_'])('refuses the internal tenant %s', async (tenantId) => {
+    const { executor, executeAgentRun } = createExecutor();
+
+    await expect(
+      executor.chat(
+        createEnvelope({ ...principal, tenantId }),
+        createHost({ ...caller, tenantId }).host,
+      ),
+    ).rejects.toThrow('must be executed in the scope of the caller');
+    expect(executeAgentRun).not.toHaveBeenCalled();
+  });
+
   it('settles only once the run has settled, and rejects when its settlement failed', async () => {
     let settle = (_error: Error): void => undefined;
     const { executor } = createExecutor({
@@ -257,6 +307,19 @@ describe('createRemoteAgentExecutor', () => {
       expect(executeAgentRun).not.toHaveBeenCalled();
     });
 
+    it('ends its stored response when the scope it runs in is another caller’s', async () => {
+      const { executor, executeAgentRun } = createExecutor();
+      const { envelope, host, output } = createResponsesRun(caller, background);
+
+      await expect(
+        tenantStorage.run({ tenantId: 'tenant-2' }, () => executor.responses(envelope, host)),
+      ).rejects.toThrow('must be executed in the scope of the caller');
+
+      expect(output.retire).toHaveBeenCalledTimes(1);
+      expect(output.createRuntime).not.toHaveBeenCalled();
+      expect(executeAgentRun).not.toHaveBeenCalled();
+    });
+
     it('stays refused when its stored response cannot be ended', async () => {
       const { executor, executeAgentRun } = createExecutor();
       const { envelope, host, output } = createResponsesRun(
@@ -271,8 +334,9 @@ describe('createRemoteAgentExecutor', () => {
       expect(executeAgentRun).not.toHaveBeenCalled();
     });
 
-    it('is enrolled with the owner fence, its record and the runtime’s own release', async () => {
-      const { executor, executeAgentRun } = createExecutor();
+    it('is enrolled with the owner fence and its record, and releases its runtime', async () => {
+      const executeAgentRun = jest.fn(async ({ release }) => release?.());
+      const { executor } = createExecutor({ executeAgentRun: executeAgentRun as never });
       const { envelope, host, runtime, services } = createResponsesRun(caller, background);
 
       await executor.responses(envelope, host);
@@ -285,10 +349,10 @@ describe('createRemoteAgentExecutor', () => {
           captureTerminalOutcome: true,
           balance: services.balance,
           connection: runtime.connection,
-          release: runtime.hooks.release,
           isPrincipalActive: isSubagentOwnerAdmissible,
         }),
       );
+      expect(runtime.hooks.release).toHaveBeenCalledTimes(1);
       expect(services.openRecord).toHaveBeenCalledWith({
         runId: 'resp_1',
         agentId: 'agent-1',
@@ -320,7 +384,7 @@ describe('createRemoteAgentExecutor', () => {
     });
   });
 
-  it('gives the graph the options of its runtime and the history it continues', async () => {
+  it('gives the graph the options of its runtime, its SDK files and the history it continues', async () => {
     const edited = `sk-${'a1'.repeat(24)}`;
     const rows = [
       { messageId: 'question', parentMessageId: null, isCreatedByUser: true, text: 'Hi' },
@@ -358,10 +422,10 @@ describe('createRemoteAgentExecutor', () => {
           agentToolContexts: new Map(),
           handoffAgentConfigs: new Map(),
         }) as never,
-      executeAgentRun: async ({ execute }) =>
+      executeAgentRun: ({ execute, release }) =>
         execute({ signal: new AbortController().signal } as Parameters<typeof execute>[0], {
           admitBalance: async () => undefined,
-        } satisfies AgentRunScope),
+        } satisfies AgentRunScope).finally(release),
     });
     const { envelope, host, runtime } = createResponsesRun(
       caller,
@@ -371,6 +435,8 @@ describe('createRemoteAgentExecutor', () => {
     );
     const resumed = { processRun: jest.fn(), graphOptions: { sessionStartSource: 'resume' } };
     const seedAggregator = jest.fn();
+    const sdkFiles = { session: { bind: jest.fn(), close: jest.fn() }, selectFiles: jest.fn() };
+    const files = jest.fn((host: object) => host);
     Object.assign(runtime, {
       seedAggregator,
       processRun: resumed.processRun,
@@ -384,7 +450,8 @@ describe('createRemoteAgentExecutor', () => {
       getConfigServers: async () => undefined,
       buildMemory: async () => '',
       checkMCPLoad: () => undefined,
-      files: (files: object) => files,
+      openSdkFiles: () => sdkFiles,
+      files,
     });
     Object.assign(host.output, { toolEnd: jest.fn(), summarization: () => ({}) });
 
@@ -393,6 +460,11 @@ describe('createRemoteAgentExecutor', () => {
     expect(seedAggregator).toHaveBeenCalledWith(expect.objectContaining({ textChunks: [] }));
     const [params] = createRemoteRun.mock.calls[0];
     expect(params.processRun).toBe(resumed.processRun);
+    expect(params.sdkFiles).toBe(sdkFiles.session);
+    expect(files).toHaveBeenCalledWith(
+      expect.objectContaining({ selectSdkFiles: sdkFiles.selectFiles }),
+    );
+    expect(sdkFiles.session.close).toHaveBeenCalledTimes(1);
     expect(params.options).toMatchObject({ ...resumed.graphOptions, messages: [] });
     const inspect = (sourceMessageId: string) => {
       const message = new AIMessage({ content: edited, additional_kwargs: { sourceMessageId } });

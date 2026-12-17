@@ -49,6 +49,8 @@ export interface FileInputHost {
   recipients: DocumentRecipient[];
   getOwnedFiles: (fileIds: string[], owner: FileOwnerScope) => Promise<OwnedFileRecord[]>;
   getStrategyFunctions: (source: string) => StrategyFunctions;
+  /** Lends the stored files of the turn to the agent's SDK worker, once all of them are admitted. */
+  selectSdkFiles?: (ids: string[]) => Promise<void>;
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -347,7 +349,7 @@ export async function resolveRemoteInputFiles(
   const byFile = new Map(uniqueFiles.map((file, i) => [file, result.documents[i]]));
   const ordered = { content: files.map((file) => byFile.get(file)!) };
   dedupeDocumentNames([ordered], recipients);
-  return new Map(
+  const resolved = new Map<object, DocumentBlock>(
     [...parts.keys()].map((part, i) => {
       const block = ordered.content[i];
       const detail = details.get(part);
@@ -360,6 +362,8 @@ export async function resolveRemoteInputFiles(
       return [part, block];
     }),
   );
+  if (ids.size) await host.selectSdkFiles?.([...ids]);
+  return resolved;
 }
 
 /** Replace only model-bound content. Submitted messages retain their continuation metadata and

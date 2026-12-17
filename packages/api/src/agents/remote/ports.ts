@@ -38,6 +38,7 @@ import type { BalanceReservation } from '~/middleware/checkBalance';
 import type { createChatCompletionOutput } from '../openai/output';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
+import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { BulkWriteDeps, PricingFns } from '../transactions';
 import type { DiscoverConnectedAgentsDeps } from '../discovery';
 import type { announceReply } from '~/conversations/announce';
@@ -220,6 +221,8 @@ export interface RemoteAgentServices
   /** The personal API key the run was started with, if any. */
   readonly keyId?: string;
   readonly sdkModelHost?: Parameters<typeof createRun>[0]['sdkModelHost'];
+  /** The files an agent that runs on a registered SDK worker may read, if its worker may. */
+  openSdkFiles(agent: Pick<Agent, 'sdk_runtime'>): RemoteSdkFileTurn | undefined;
   /** Whether the conversation was looked up at all, which its value alone does not tell. */
   readonly hasResolvedConversation: boolean;
   /** What the conversation writes of this turn read: the caller, retention and project. */
