@@ -3,8 +3,16 @@ import type {
   RemoteAgentHost,
   RemoteChatOutput,
   RemoteAgentServices,
+  RemoteResponsesOutput,
 } from './ports';
-import type { AgentRunEnvelope, ChatCompletionRunEnvelope } from '../envelope';
+import type {
+  AgentRunEnvelope,
+  ResponsesRunEnvelope,
+  ChatCompletionRunEnvelope,
+} from '../envelope';
+import type { RemoteResponseHelpers } from './responses';
+import type { RemoteChatHelpers } from './chat';
+import { runRemoteResponse } from './responses';
 import { runRemoteChat } from './chat';
 
 /**
@@ -15,6 +23,11 @@ import { runRemoteChat } from './chat';
  */
 export interface RemoteAgentExecutor {
   chat(envelope: ChatCompletionRunEnvelope, host: RemoteAgentHost<RemoteChatOutput>): Promise<void>;
+  /** Also runs a background worker, whose caller was answered before. */
+  responses(
+    envelope: ResponsesRunEnvelope,
+    host: RemoteAgentHost<RemoteResponsesOutput>,
+  ): Promise<void>;
 }
 
 /** The envelope says who the run is for, and the host acts for its own caller: they must agree. */
@@ -33,12 +46,16 @@ function assertSameCaller(
 
 export function createRemoteAgentExecutor(
   deps: RemoteAgentDeps,
-  helpers?: Parameters<typeof runRemoteChat>[3],
+  helpers?: RemoteChatHelpers & RemoteResponseHelpers,
 ): RemoteAgentExecutor {
   return {
     async chat(envelope, host) {
       assertSameCaller(envelope, host.services);
       return runRemoteChat(envelope, host, deps, helpers);
+    },
+    async responses(envelope, host) {
+      assertSameCaller(envelope, host.services);
+      return runRemoteResponse(envelope, host, deps, helpers);
     },
   };
 }

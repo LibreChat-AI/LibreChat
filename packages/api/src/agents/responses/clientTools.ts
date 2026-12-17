@@ -72,7 +72,7 @@ const CLIENT_TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 const SINGLE_CALL_NOTICE = 'Call this tool on its own: it must be the only tool call of its turn.';
 
 /** A tool entry the caller will execute itself. */
-function isFunctionTool(tool: Tool | undefined | null): tool is FunctionTool {
+export function isFunctionTool(tool: Tool | undefined | null): tool is FunctionTool {
   return tool?.type === 'function';
 }
 

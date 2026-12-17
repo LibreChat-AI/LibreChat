@@ -6,6 +6,11 @@ import type {
 import type { Agent, ResourceType, TAttachment } from 'librechat-data-provider';
 import type { AppConfig, UserMethods } from '@librechat/data-schemas';
 import type {
+  ResponseStageInput,
+  loadForegroundResponseHistory,
+  ResponsePersistenceDependencies,
+} from '../responses/foreground';
+import type {
   InitializeAgentDbMethods,
   InitializeAgentParams,
   InitializedAgent,
@@ -24,6 +29,7 @@ import type { RemoteDiscoveryDeps, RemoteDiscoveryParams, RemoteRunAgents } from
 import type { AgentTokenContextLike, RecordUsageDeps, TokenConfigStore } from '../usage';
 import type { ChatCompletionResponse, OpenAIResponseContext } from '../openai/types';
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
+import type { createResponseAccountingSnapshot } from '../responses/accounting';
 import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
 import type { ResolveChatProjectContextDeps } from '~/projects/context';
 import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
@@ -32,9 +38,9 @@ import type { BalanceReservation } from '~/middleware/checkBalance';
 import type { createChatCompletionOutput } from '../openai/output';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
-import type { ResponseStageInput } from '../responses/foreground';
 import type { BulkWriteDeps, PricingFns } from '../transactions';
 import type { DiscoverConnectedAgentsDeps } from '../discovery';
+import type { announceReply } from '~/conversations/announce';
 import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { CheckAccessParams } from '~/middleware/access';
@@ -123,6 +129,9 @@ export type RemoteTurnFacts = Partial<
 type SkillMethods = Required<
   Pick<InitializeAgentDbMethods, 'listSkillsByAccess' | 'listAlwaysApplySkills' | 'getSkillByName'>
 >;
+type ResponsePricing = NonNullable<
+  Parameters<typeof createResponseAccountingSnapshot>[0]['billing']
+>;
 type SkillId = NonNullable<InitializeAgentParams['accessibleSkillIds']>[number];
 
 /** What a run keeps of each of its agents for the model's tool calls and for pricing usage. */
@@ -142,6 +151,10 @@ export interface RemoteRunDb
     Pick<UserMethods, 'isSubagentOwnerAdmissible'>,
     Pick<FileInputHost, 'getOwnedFiles'>,
     Pick<RecordUsageDeps, 'spendTokens' | 'spendStructuredTokens'>,
+    Pick<ResponsePersistenceDependencies, 'saveConvo' | 'saveMessage'>,
+    Pick<Parameters<typeof loadForegroundResponseHistory>[1], 'getMessages'>,
+    Pick<Parameters<typeof announceReply>[0], 'stampConvoLastResponse'>,
+    Pick<ResponsePricing, 'getValueKey'>,
     PricingFns,
     ProjectGrantDeps {
   bulkInsertTransactions: BulkWriteDeps['insertMany'];
@@ -182,6 +195,8 @@ export interface RemoteAgentDeps
   getLinkedInstructionsResolver(): NonNullable<InitializeAgentParams['resolveLinkedInstructions']>;
   getTokenConfigStore(): TokenConfigStore | undefined;
   getMCPManager(): OpenAIRunContextParams['mcpManager'];
+  /** The deployment's key for what a run stores encrypted. */
+  getKey(): string | undefined;
   agentLogHandler: EventHandler;
   /** Names the model, provider and agent a model call's usage belongs to. */
   contextualizeModelUsage(
@@ -285,10 +300,15 @@ export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig[
   executionError(error: unknown): void;
   /** Also answers a background worker, before its run starts. */
   createRuntime(
-    options: Parameters<typeof createResponseExecutionRuntime>[2],
+    options: Omit<
+      Parameters<typeof createResponseExecutionRuntime>[2],
+      'getMessage' | 'toolApprovalStorage' | 'addConvoToolApprovalAllows'
+    >,
   ): ResponseExecutionRuntime;
   /** The tool end callback of a stream, which reports attachments as events of this protocol. */
-  streamToolEnd(options: RemoteToolEndOptions & { tracker: ResponseTracker }): ToolEndCallback;
+  streamToolEnd(
+    options: RemoteToolEndOptions & { tracker: ResponseTracker },
+  ): ReturnType<RemoteChatOutput['toolEnd']>;
   /** Where the finished response goes: the open stream, or one JSON body. */
   transport(
     stream?: Pick<Extract<ResponseTransport, { type: 'stream' }>, 'finalize' | 'fail'>,

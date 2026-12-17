@@ -6,6 +6,7 @@ import { responseReasoningLimitsSchema } from 'librechat-data-provider';
 import { AIMessage, isAIMessage } from '@librechat/agents/langchain/messages';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ResponseReasoningLimits } from 'librechat-data-provider';
+import type { EventHandler, ModelEndData } from '@librechat/agents';
 import type { InputItem, ReasoningItem, Response, ResponseReasoningReceipt } from './types';
 import type { StreamHandlerConfig } from './handlers';
 import {
@@ -361,16 +362,7 @@ function signedContent(
     return content;
 }
 
-type ReasoningHandlers = {
-  on_chat_model_end: {
-    handle: (
-      event: string,
-      data: { output?: unknown } | undefined,
-      metadata?: unknown,
-      graph?: unknown,
-    ) => unknown;
-  };
-};
+type ReasoningHandlers = { on_chat_model_end: EventHandler };
 
 /** Only the server can mint a token. No provider identifier, signed text, credential or signature is exposed in public metadata. */
 export function createResponseReasoning(
@@ -453,7 +445,7 @@ export function createResponseReasoning(
       return {
         ...handlers,
         on_chat_model_end: {
-          handle: (event, data, metadata, graph) => {
+          handle: (event, data: ModelEndData, metadata, graph) => {
             this.capture(data?.output, metadata);
             return handlers.on_chat_model_end.handle(event, data, metadata, graph);
           },

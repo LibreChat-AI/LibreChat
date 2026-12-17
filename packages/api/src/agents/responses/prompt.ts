@@ -10,8 +10,8 @@ import { createResponseReasoning, ResponseReasoningError } from './reasoning';
 type Agent = PrepareResponseRunPromptParams['primaryConfig'] & { summarization?: unknown };
 
 /** Apply provider-private replay after canonical formatting and content protection. */
-export function prepareResponseReasoningPrompt(
-  prompt: PreparedResponseRunPrompt,
+export function prepareResponseReasoningPrompt<T extends PreparedResponseRunPrompt>(
+  prompt: T,
   input: {
     principal: { userId: string; tenantId?: string | null };
     primaryConfig: Agent;
@@ -30,8 +30,9 @@ export function prepareResponseReasoningPrompt(
     };
     summarizationConfig?: unknown;
   },
-): Omit<PreparedResponseRunPrompt, 'formattedMessages'> & {
+): Omit<T, 'formattedMessages' | 'indexTokenCountMap'> & {
   formattedMessages: BaseMessage[];
+  indexTokenCountMap: T['indexTokenCountMap'] | undefined;
   reasonState: ReturnType<typeof createResponseReasoning>;
 } {
   const { principal, primaryConfig, request, appConfig } = input;

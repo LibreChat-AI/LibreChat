@@ -1,11 +1,15 @@
+import { AIMessage } from '@librechat/agents/langchain/messages';
 import type {
   RemoteAgentDeps,
   RemoteAgentHost,
   RemoteChatOutput,
   RemoteAgentServices,
+  RemoteResponsesOutput,
 } from './ports';
-import type { ChatCompletionRunEnvelope } from '../envelope';
+import type { ChatCompletionRunEnvelope, ResponsesRunEnvelope } from '../envelope';
+import type { RemoteResponseHelpers } from './responses';
 import type { RemoteChatHelpers } from './chat';
+import type { RemoteRunParams } from './run';
 import type { AgentRunScope } from './host';
 import { createRemoteAgentExecutor } from './executor';
 import * as api from '~/index';
@@ -49,9 +53,54 @@ function createHost({ id, role, tenantId }: Caller, config: object = {}) {
   };
 }
 
-function createExecutor(overrides: Partial<RemoteChatHelpers> = {}) {
+/** A run of the Responses API with the answer the worker's host gives: its runtime and one error. */
+function createResponsesRun(
+  { id, role, tenantId }: Caller,
+  background: boolean,
+  payload: Partial<ResponsesRunEnvelope['payload']> = {},
+  config: object = {},
+) {
+  const { services } = createHost({ id, role, tenantId }, config);
+  const release = jest.fn();
+  const runtime = {
+    responseId: 'resp_1',
+    background,
+    hooks: { release },
+    connection: {},
+    resolveContinuation: jest.fn(async () => ({
+      conversationId: 'convo-1',
+      parentMessageId: 'parent-1',
+    })),
+  };
+  const output = {
+    error: jest.fn(),
+    executionError: jest.fn(),
+    createRuntime: jest.fn(() => runtime),
+  };
+  const envelope: ResponsesRunEnvelope = {
+    version: 1,
+    protocol: 'responses',
+    requestId: 'request-1',
+    receivedAt: 1,
+    principal,
+    payload: { model: 'agent-1', input: 'Hi', ...payload },
+  };
+  return {
+    runtime,
+    output,
+    services,
+    envelope,
+    host: {
+      services: services as unknown as RemoteAgentServices,
+      output: output as unknown as RemoteResponsesOutput,
+    } satisfies RemoteAgentHost<RemoteResponsesOutput>,
+  };
+}
+
+function createExecutor(overrides: Partial<RemoteChatHelpers & RemoteResponseHelpers> = {}) {
   const executeAgentRun = jest.fn(async () => undefined);
-  const helpers = { ...api, executeAgentRun, ...overrides } as unknown as RemoteChatHelpers;
+  const helpers = { ...api, executeAgentRun, ...overrides } as unknown as RemoteChatHelpers &
+    RemoteResponseHelpers;
   return { executeAgentRun, executor: createRemoteAgentExecutor(deps, helpers) };
 }
 
@@ -183,5 +232,161 @@ describe('createRemoteAgentExecutor', () => {
     );
     expect(setUpRemoteAgentRun).not.toHaveBeenCalled();
     expect(admitBalance).not.toHaveBeenCalled();
+  });
+
+  describe.each([
+    ['in the foreground', false],
+    ['as a background worker', true],
+  ])('a Responses run %s', (_name, background) => {
+    it.each<[string, Caller]>([
+      ['another user', { ...caller, id: 'user-2' }],
+      ['another role', { ...caller, role: 'ADMIN' }],
+      ['another tenant', { ...caller, tenantId: 'tenant-2' }],
+    ])('is refused for a host of %s before it does anything', async (_other, other) => {
+      const { executor, executeAgentRun } = createExecutor();
+      const { envelope, host, output, services } = createResponsesRun(other, background);
+
+      await expect(executor.responses(envelope, host)).rejects.toThrow(
+        'must be executed by a host',
+      );
+
+      expect(output.createRuntime).not.toHaveBeenCalled();
+      expect(services.openRecord).not.toHaveBeenCalled();
+      expect(executeAgentRun).not.toHaveBeenCalled();
+    });
+
+    it('is enrolled with the owner fence, its record and the runtime’s own release', async () => {
+      const { executor, executeAgentRun } = createExecutor();
+      const { envelope, host, runtime, services } = createResponsesRun(caller, background);
+
+      await executor.responses(envelope, host);
+
+      expect(executeAgentRun).toHaveBeenCalledWith(
+        expect.objectContaining({
+          envelope,
+          runId: 'resp_1',
+          conversationId: 'convo-1',
+          captureTerminalOutcome: true,
+          balance: services.balance,
+          connection: runtime.connection,
+          release: runtime.hooks.release,
+          isPrincipalActive: isSubagentOwnerAdmissible,
+        }),
+      );
+      expect(services.openRecord).toHaveBeenCalledWith({
+        runId: 'resp_1',
+        agentId: 'agent-1',
+        entry: 'responses',
+        background,
+      });
+    });
+
+    it('refuses filtered content before a runtime or a record exists', async () => {
+      const { executor, executeAgentRun } = createExecutor();
+      const { envelope, host, output, services } = createResponsesRun(
+        caller,
+        background,
+        { input: `sk-${'a1'.repeat(24)}` },
+        { filters: { messages: { pii: { starterPatterns: ['sk_prefix'] } } } },
+      );
+
+      await executor.responses(envelope, host);
+
+      expect(output.error).toHaveBeenCalledWith(
+        400,
+        expect.any(String),
+        'invalid_request',
+        'content_filter_block',
+      );
+      expect(output.createRuntime).not.toHaveBeenCalled();
+      expect(services.openRecord).not.toHaveBeenCalled();
+      expect(executeAgentRun).not.toHaveBeenCalled();
+    });
+  });
+
+  it('gives the graph the options of its runtime and the history it continues', async () => {
+    const edited = `sk-${'a1'.repeat(24)}`;
+    const rows = [
+      { messageId: 'question', parentMessageId: null, isCreatedByUser: true, text: 'Hi' },
+      {
+        messageId: 'answer',
+        parentMessageId: 'question',
+        isCreatedByUser: false,
+        content: [{ type: 'text', text: edited }],
+        userSubmittedPaths: ['/content/0/text'],
+      },
+    ];
+    Object.assign(deps, {
+      db: { isSubagentOwnerAdmissible, getMessages: async () => rows },
+      getKey: () => undefined,
+      getMCPManager: () => ({}),
+    });
+    const createRemoteRun = jest.fn<never, [RemoteRunParams]>(() => {
+      throw new Error('stopped before the model');
+    });
+    const primaryConfig = { id: 'agent-1', provider: 'openAI', model: 'gpt-4' };
+    const { executor } = createExecutor({
+      createRemoteRun,
+      assertModelBoundContent: () => undefined,
+      createToolExecuteHandler: () => ({ handle: jest.fn() }),
+      createRemoteToolOptions: jest.fn(),
+      createRemoteUsageSettlement: jest.fn(),
+      applyContextToAgent: async () => undefined,
+      admitRemoteAgentRun: async () =>
+        ({ ok: true, value: { agent: primaryConfig, codeEnvironmentDecision: {} } }) as never,
+      setUpRemoteAgentRun: async () =>
+        ({
+          primaryConfig,
+          runAgents: [primaryConfig],
+          modelBoundAgents: [primaryConfig],
+          agentToolContexts: new Map(),
+          handoffAgentConfigs: new Map(),
+        }) as never,
+      executeAgentRun: async ({ execute }) =>
+        execute({ signal: new AbortController().signal } as Parameters<typeof execute>[0], {
+          admitBalance: async () => undefined,
+        } satisfies AgentRunScope),
+    });
+    const { envelope, host, runtime } = createResponsesRun(
+      caller,
+      true,
+      { previous_response_id: 'answer' },
+      { filters: { messages: { pii: { starterPatterns: ['sk_prefix'] } } } },
+    );
+    const resumed = { processRun: jest.fn(), graphOptions: { sessionStartSource: 'resume' } };
+    const seedAggregator = jest.fn();
+    Object.assign(runtime, {
+      seedAggregator,
+      processRun: resumed.processRun,
+      graphOptions: async () => resumed.graphOptions,
+      graphMessages: () => [],
+      inputChain: (chain: object) => chain,
+      toolContext: () => ({ streamId: 'resp_1' }),
+    });
+    Object.assign(host.services, {
+      buildScopedContext: async () => new Map(),
+      getConfigServers: async () => undefined,
+      buildMemory: async () => '',
+      checkMCPLoad: () => undefined,
+      files: (files: object) => files,
+    });
+    Object.assign(host.output, { toolEnd: jest.fn(), summarization: () => ({}) });
+
+    await expect(executor.responses(envelope, host)).rejects.toThrow('stopped before the model');
+
+    expect(seedAggregator).toHaveBeenCalledWith(expect.objectContaining({ textChunks: [] }));
+    const [params] = createRemoteRun.mock.calls[0];
+    expect(params.processRun).toBe(resumed.processRun);
+    expect(params.options).toMatchObject({ ...resumed.graphOptions, messages: [] });
+    const inspect = (sourceMessageId: string) => {
+      const message = new AIMessage({ content: edited, additional_kwargs: { sourceMessageId } });
+      for (const callback of params.modelCallbacks ?? []) {
+        if ('handleChatModelStart' in callback) {
+          callback.handleChatModelStart(undefined, [[message]] as never, 'run-1');
+        }
+      }
+    };
+    expect(() => inspect('answer')).toThrow('Submitted content');
+    expect(() => inspect('a-message-of-this-run')).not.toThrow();
   });
 });

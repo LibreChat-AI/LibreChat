@@ -69,6 +69,12 @@ type FileAccessParams = Parameters<FileAccessFilter>[0];
 /** The app's own functions behind a run, which know neither the run nor its request. */
 type AppDeps = Omit<RemoteAgentDeps, 'db' | 'initializerDb' | 'getAgent' | 'getVersionedAgent'>;
 
+type ResponseRuntimeOptions = Parameters<typeof createResponseExecutionRuntime>[2];
+
+/** What a Responses run's continuation and tool approvals read and write. */
+type ResponseRuntimeStorage = NonNullable<ResponseRuntimeOptions['toolApprovalStorage']> &
+  Required<Pick<ResponseRuntimeOptions, 'getMessage' | 'addConvoToolApprovalAllows'>>;
+
 /** The app's own functions behind a run. Those bound to a run get the request it came from. */
 export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   db: {
@@ -81,7 +87,8 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
       keyof AppInitialization | 'filterFilesByAgentAccess' | 'hasEntityEmbeddings'
     > &
     MCPStrictDeps &
-    Parameters<typeof createChatCompletionOutput>[0]['storage'];
+    Parameters<typeof createChatCompletionOutput>[0]['storage'] &
+    ResponseRuntimeStorage;
   filterFilesByAgentAccess(
     params: FileAccessParams & { resourceType: ResourceType },
   ): ReturnType<FileAccessFilter>;
@@ -313,7 +320,13 @@ function bindResponsesOutput(
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
     streamToolEnd: (options) => wiring.streamToolEnd({ ...options, req, res }),
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
-    createRuntime: (options) => createResponseExecutionRuntime(req, res, options),
+    createRuntime: (options) =>
+      createResponseExecutionRuntime(req, res, {
+        ...options,
+        getMessage: wiring.db.getMessage,
+        toolApprovalStorage: wiring.db,
+        addConvoToolApprovalAllows: wiring.db.addConvoToolApprovalAllows,
+      }),
     transport: (stream) =>
       stream ? { type: 'stream', response: res, ...stream } : { type: 'json', response: res },
   };
@@ -327,6 +340,10 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
     getVersionedAgent: createMarketplaceAwareAgentLoader(db.getAgentWithVersionCount),
     db: {
       getConvo: db.getConvo,
+      getMessages: db.getMessages,
+      saveConvo: db.saveConvo,
+      saveMessage: db.saveMessage,
+      stampConvoLastResponse: db.stampConvoLastResponse,
       getUserById: db.getUserById,
       getRoleByName: db.getRoleByName,
       getOwnedFiles: db.getOwnedFiles,
@@ -335,6 +352,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
       getFormattedMemories: db.getFormattedMemories,
       spendTokens: db.spendTokens,
       spendStructuredTokens: db.spendStructuredTokens,
+      getValueKey: db.getValueKey,
       getMultiplier: db.getMultiplier,
       getCacheMultiplier: db.getCacheMultiplier,
       bulkInsertTransactions: db.bulkInsertTransactions,
@@ -371,6 +389,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
     resolveMemoryAvailability: wiring.resolveMemoryAvailability,
     getLinkedInstructionsResolver: wiring.getLinkedInstructionsResolver,
     getTokenConfigStore: wiring.getTokenConfigStore,
+    getKey: wiring.getKey,
     getMCPManager: wiring.getMCPManager,
     agentLogHandler: wiring.agentLogHandler,
     getStrategyFunctions: wiring.getStrategyFunctions,
