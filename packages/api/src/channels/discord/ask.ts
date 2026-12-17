@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import { readRunTrigger } from '~/agents/authority/trigger';
+import { isTriggered } from '~/agents/chat/origin';
 
 export interface DiscordTriggerRequest {
   _isAgentTrigger?: boolean;
@@ -12,11 +13,7 @@ export interface DiscordTriggerRequest {
 }
 export function isDiscordAsk(req: DiscordTriggerRequest): boolean {
   const event = req.body?.agentTrigger?.event;
-  return (
-    req._isAgentTrigger === true &&
-    event?.type === 'discord.ask' &&
-    event.source?.type === 'discord'
-  );
+  return isTriggered(req) && event?.type === 'discord.ask' && event.source?.type === 'discord';
 }
 function isDiscordAskTrigger(trigger?: RunTrigger): boolean {
   return (
@@ -46,7 +43,7 @@ export function applyDiscordAskMemoryPolicy(
   restored?: RunTrigger,
 ): void {
   const admitted = isDiscordAsk(req);
-  const completed = req._isAgentTrigger === true && hasInheritedDiscordAsk(req.body);
+  const completed = isTriggered(req) && hasInheritedDiscordAsk(req.body);
   const resumed = isDiscordAskTrigger(restored);
   if ((!admitted && !completed && !resumed) || !req.user) return;
   req.user = { ...req.user, personalization: { ...req.user.personalization, memories: false } };

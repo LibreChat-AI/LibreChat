@@ -12,6 +12,7 @@ const {
   GenerationJobManager,
   getSafeErrorMetadata,
   validateChatMessageIds,
+  rejectClientOrigin,
   admitAssistantRequest,
   createOpenIDTokenRefresh,
   createKeyRunResume,
@@ -62,6 +63,7 @@ const restoreResumeContext = createChatResumeContext({
     logger.warn('[agents/chat] Failed to restore resume context', getSafeErrorMetadata(error)),
 });
 
+router.use(rejectClientOrigin);
 router.use(admitAssistantRequest);
 router.use(validateChatMessageIds);
 router.use(restoreResumeContext);

@@ -124,6 +124,8 @@ jest.mock('@librechat/api', () => {
     '../../../../packages/api/src/files/orphan',
   );
   return {
+    readChatTurnState: jest.requireActual('../../../../packages/api/src/agents/chat/state')
+      .readChatTurnState,
     ...jest.requireActual('../../../../packages/api/src/files/storage'),
     ...jest.requireActual('../../../../packages/api/src/files/operations'),
     ...jest.requireActual('../../../../packages/api/src/files/finalize'),

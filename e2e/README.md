@@ -267,7 +267,9 @@ Each test file starts the real server (`e2e/setup/start-server.js`) with a memor
 talks to it over HTTP. The model provider and the MCP servers are small servers in the test
 process: a case writes the provider's answers with `run.script`, and nothing of ours is mocked.
 `redis.test.mts` needs Redis at `redis://127.0.0.1:6379/15`, or where `GOLDEN_REDIS_URI` says. It
-holds the chat cases to the recordings made in memory. The `standalone*.test.mts` files hold the
+holds the chat cases to the recordings made in memory, and `unattended.test.mts` needs it for the
+scheduled runs that wait for their owner. `forged.test.mts` repeats chat cases with the fields only
+the server may send, and holds them to the same recordings. The `standalone*.test.mts` files hold the
 background cases to the recordings made on a replica set.
 For every case the harness compares, with `recordings/<entry>/<case>.json`:
 

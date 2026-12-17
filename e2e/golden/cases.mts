@@ -3,14 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { golden as record } from './harness.mts';
 import type { Case, Harness, Options, Seen } from './harness.mts';
 import { arrived, received } from './remote.mts';
-import type { Started } from './chat.mts';
+import type { Forged, Started } from './chat.mts';
 import { Chat, ROOT } from './chat.mts';
 import { Gate } from './timeline.mts';
 import { at, text } from './json.mts';
 
 interface Pick {
   names: string[];
-  settle: Options['settle'];
+  settle?: Options['settle'];
+  forged?: Forged;
 }
 
 /**
@@ -18,7 +19,7 @@ interface Pick {
  * `pick` takes some of them, for a server that is set up in another way and must do the same.
  */
 export function chatCases(harness: Harness, pick?: Pick): void {
-  const chat = new Chat(harness);
+  const chat = new Chat(harness, harness.client, pick?.forged);
 
   function golden(
     name: string,
@@ -29,7 +30,7 @@ export function chatCases(harness: Harness, pick?: Pick): void {
     record(harness, `chat/${name}`, run, {
       done: () => chat.idle(),
       compareOnly: pick != null,
-      ...pick,
+      settle: pick?.settle,
       ...options,
     });
   }
@@ -181,7 +182,7 @@ export function chatCases(harness: Harness, pick?: Pick): void {
   /** Answers what a paused run asked, as the browser that shows it does. */
   async function decide(agent: string, started: Started, answer: object): Promise<Seen> {
     const paused = await chat.paused(started);
-    const resumed = await chat.post('/api/agents/chat/resume', {
+    const resumed = await chat.resume({
       endpoint: 'agents',
       agent_id: agent,
       conversationId: started.conversation,

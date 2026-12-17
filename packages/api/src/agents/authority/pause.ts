@@ -1,4 +1,5 @@
 import type { ScheduledPause } from '~/agents/hitl/admission';
+import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { resolveScheduledPause } from '~/agents/hitl/admission';
 import { createTriggerExecutionContext } from './context';
 import { findMCPRequestContext } from '~/mcp/request';
@@ -15,7 +16,7 @@ type TriggerRequest = Parameters<typeof createTriggerExecutionContext>[0] & {
  * owner's own request, so it is read from the grant the run was put under again.
  */
 function subscribed(req?: TriggerRequest): 'run' | 'report' | undefined {
-  if (req?._isAgentTrigger === true) {
+  if (req != null && isTriggered(req)) {
     const source = createTriggerExecutionContext(req)?.source;
     if (source?.type === 'trigger' && source.subject?.kind === 'subscription')
       return source.origin ? 'report' : 'run';
@@ -31,7 +32,7 @@ function subscribed(req?: TriggerRequest): 'run' | 'report' | undefined {
  * only once the store every replica reads holds it and its checkpoint is proven durable.
  */
 export function waitsUnattended(req?: TriggerRequest): boolean {
-  return req?._isScheduledFire === true || subscribed(req) === 'run';
+  return readScheduled(req) === true || subscribed(req) === 'run';
 }
 
 /**
@@ -42,7 +43,7 @@ export function waitsUnattended(req?: TriggerRequest): boolean {
 export function showsApprovalCard(req?: TriggerRequest): boolean {
   return (
     req != null &&
-    req._isAgentTrigger !== true &&
+    !isTriggered(req) &&
     !waitsUnattended(req) &&
     subscribed(req) == null &&
     grantExecution(findMCPRequestContext(req)) == null

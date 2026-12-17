@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isTriggered } from '../chat/origin';
 
 export const SESSION_START_SOURCE = 'agent-session-start';
 export const SESSION_START_EVENT = 'agent.session.start';
@@ -9,7 +10,7 @@ export function readSessionStartTitle(req?: {
   _isAgentTrigger?: boolean;
   body?: object;
 }): string | undefined {
-  if (req?._isAgentTrigger !== true) return;
+  if (req == null || !isTriggered(req)) return;
   const parsed = z
     .object({
       agentTrigger: z.object({

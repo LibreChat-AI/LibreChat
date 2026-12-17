@@ -1,0 +1,28 @@
+{
+  "caller": {
+    "resumed": {
+      "body": {
+        "code": "INVALID_ORIGIN",
+        "error": "origin is set by the server."
+      },
+      "status": 400,
+      "type": "application/json"
+    },
+    "started": {
+      "body": {
+        "code": "INVALID_ORIGIN",
+        "error": "origin is set by the server."
+      },
+      "status": 400,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [],
+    "messages": [],
+    "usage": []
+  }
+}

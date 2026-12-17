@@ -1,3 +1,4 @@
+import { captureChatTurnOrigin } from '~/agents/chat/origin';
 import { exemptTriggerFromUserLimiter } from './limits';
 
 type Request = Parameters<typeof exemptTriggerFromUserLimiter>[0];
@@ -32,6 +33,21 @@ describe('exemptTriggerFromUserLimiter', () => {
         _isManualScheduledFire: true,
       } as unknown as Request),
     ).toBe(false);
+  });
+
+  it("counts a person's resume of a scheduled run, which takes a slot of its own", () => {
+    const schedule = {
+      scheduleId: 'sch_1',
+      scheduledFor: '2026-01-01T00:00:00.000Z',
+      manual: false,
+    };
+    const fire = { user: { id: 'owner-1' } };
+    const resume = { user: { id: 'owner-1' } };
+    captureChatTurnOrigin(fire, { triggered: true, schedule });
+    captureChatTurnOrigin(resume, { triggered: false, schedule });
+
+    expect(exemptTriggerFromUserLimiter(fire)).toBe(true);
+    expect(exemptTriggerFromUserLimiter(resume)).toBe(false);
   });
 
   it("counts an API key's event and a request no trigger made", () => {
