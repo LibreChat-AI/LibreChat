@@ -1,7 +1,6 @@
 import { Transform } from 'stream';
-import { Agent, buildConnector } from 'undici';
+import { Agent, buildConnector, fetch } from 'undici';
 import type { TransformCallback } from 'stream';
-import type { Dispatcher } from 'undici';
 import { createSSRFSafeProxyAgent, createSSRFSafeUndiciConnect } from '~/auth/agent';
 import { getProxyUrlForUrl } from '~/utils/proxy';
 import { isSSRFTarget } from '~/auth/domain';
@@ -84,13 +83,13 @@ const remoteFileDispatcher = new Agent({
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const MAX_REMOTE_FILE_REDIRECTS = 20;
 
-export async function fetchRemoteFile(input: string): Promise<Response> {
+export async function fetchRemoteFile(input: string): Promise<Awaited<ReturnType<typeof fetch>>> {
   const signal = AbortSignal.timeout(getRemoteFileFetchTimeoutMs());
   let url = assertRemoteFileURL(input);
   for (let redirects = 0; redirects <= MAX_REMOTE_FILE_REDIRECTS; redirects++) {
     const proxyUrl = getProxyUrlForUrl(url);
     const proxy = proxyUrl ? createSSRFSafeProxyAgent(proxyUrl, undefined, {}, signal) : undefined;
-    const options: RequestInit & { dispatcher: Dispatcher } = {
+    const options: Parameters<typeof fetch>[1] = {
       dispatcher: proxy ?? remoteFileDispatcher,
       signal,
       redirect: 'manual',
@@ -118,6 +117,40 @@ export function assertRemoteFileContentLength(
   const contentLength = Number.parseInt(getHeader(headers, 'content-length') ?? '0', 10);
   if (contentLength > maxBytes) {
     throw new Error(`Remote file response too large: ${contentLength} bytes`);
+  }
+}
+
+export async function readRemoteFileBuffer(input: string): Promise<Buffer> {
+  const maxBytes = getRemoteFileFetchMaxBytes();
+  const response = await fetchRemoteFile(input);
+  try {
+    if (!response.ok) throw new Error(`Failed to fetch URL: ${response.status}`);
+    assertRemoteFileContentLength(response.headers, maxBytes);
+  } catch (error) {
+    await response.body?.cancel();
+    throw error;
+  }
+  if (!response.body) return Buffer.alloc(0);
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        throw new Error(`Remote file response too large: ${size} bytes`);
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks, size);
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
   }
 }
 

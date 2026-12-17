@@ -67,3 +67,17 @@ it('keeps proxy routing and rechecks the destination after a redirect', async ()
     await new Promise<void>((resolve) => proxy.close(() => resolve()));
   }
 });
+
+it('uses the guarded transport even if global fetch is wrapped', async () => {
+  const globalFetch = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
+  try {
+    await expect(
+      fetchRemoteFile('http://127.0.0.1/file?host=googleapis.com'),
+    ).rejects.toMatchObject({
+      cause: expect.objectContaining({ message: 'Remote file URL targets a blocked address' }),
+    });
+    expect(globalFetch).not.toHaveBeenCalled();
+  } finally {
+    globalFetch.mockRestore();
+  }
+});
