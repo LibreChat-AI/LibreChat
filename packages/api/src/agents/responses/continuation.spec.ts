@@ -210,7 +210,7 @@ it('retrieves the exact pending batch and replays ordered pairs without mutating
       CLIENT_MESSAGE_SELECT,
     );
     expect(historyRows).toHaveLength(1);
-    expect(historyRows[0]).not.toHaveProperty('metadata.responseReceipt.toolsJson');
+    expect(historyRows[0]).not.toHaveProperty('metadata.responseReceipt');
     const continued = await request(appFor()).post('/').send(payload()).expect(200);
     expect(continued.body.reference).toEqual({ conversationId, parentMessageId: responseId });
     expect(continued.body.foreignReferences).toEqual([null, null, null]);
@@ -232,6 +232,41 @@ it('retrieves the exact pending batch and replays ordered pairs without mutating
       .get('/' + responseId)
       .expect(200);
     expect(after.body).toEqual(before.body);
+  }));
+
+it('keeps the receipt out of the browser read, and available to the API', () =>
+  scoped(async () => {
+    const response = pending();
+    const sealed = 'lc_reason_1.sealed';
+    response.output.unshift({
+      type: 'reasoning',
+      id: 'rs_1',
+      status: 'completed',
+      summary: [],
+      encrypted_content: sealed,
+    });
+    await save(response, { text: 'visible' });
+
+    const [row] =
+      (await db.getMessages({ user: owner.userId, conversationId }, CLIENT_MESSAGE_SELECT)) ?? [];
+    expect(row.text).toBe('visible');
+    expect(JSON.stringify(row)).not.toContain(sealed);
+    expect(row).not.toHaveProperty('metadata.responseReceipt');
+
+    const read = await request(appFor())
+      .get('/' + responseId)
+      .expect(200);
+    expect(read.body.tools).toEqual(tools);
+    expect(read.body.usage).toEqual(response.usage);
+    expect(read.body.output).toEqual(response.output);
+
+    const history = await loadForegroundResponseHistory(
+      { conversationId, userId: owner.userId, previousResponseId: responseId },
+      db,
+    );
+    expect(history).toEqual([
+      expect.objectContaining({ responseReasoning: [{ id: 'rs_1', encrypted_content: sealed }] }),
+    ]);
   }));
 
 it.each(['missing', 'malformed'])('retrieves original output for a %s tool receipt', (kind) =>
