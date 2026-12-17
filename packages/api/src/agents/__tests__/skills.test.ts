@@ -57,6 +57,7 @@ import { HumanMessage, AIMessage } from '@librechat/agents/langchain/messages';
 import {
   scopeSkillIds,
   resolveSkillActive,
+  canAuthorSkillFiles,
   resolveAgentScopedSkillIds,
   resolveModelSpecSkillIds,
   injectSkillCatalog,
@@ -574,6 +575,52 @@ describe('resolveAgentScopedSkillIds', () => {
         }),
       ).toEqual([]);
     });
+  });
+});
+
+describe('canAuthorSkillFiles', () => {
+  it('honors an explicit skill_authoring_enabled: false opt-out while preserving legacy defaults', () => {
+    const editableId = new Types.ObjectId();
+
+    expect(
+      canAuthorSkillFiles({
+        agent: { id: 'agent_persisted', skills_enabled: true, skill_authoring_enabled: false },
+        scopedEditableSkillIds: [editableId],
+        skillCreateAllowed: true,
+        skillsCapabilityEnabled: true,
+        ephemeralSkillsToggle: false,
+      }),
+    ).toBe(false);
+
+    expect(
+      canAuthorSkillFiles({
+        agent: { id: 'ephemeral', skills_enabled: true, skill_authoring_enabled: false },
+        scopedEditableSkillIds: [editableId],
+        skillCreateAllowed: true,
+        skillsCapabilityEnabled: true,
+        ephemeralSkillsToggle: true,
+      }),
+    ).toBe(false);
+
+    expect(
+      canAuthorSkillFiles({
+        agent: { id: 'agent_persisted', skills_enabled: true },
+        scopedEditableSkillIds: [editableId],
+        skillCreateAllowed: false,
+        skillsCapabilityEnabled: true,
+        ephemeralSkillsToggle: false,
+      }),
+    ).toBe(true);
+
+    expect(
+      canAuthorSkillFiles({
+        agent: { id: 'agent_persisted', skills_enabled: false, skill_authoring_enabled: true },
+        scopedEditableSkillIds: [],
+        skillCreateAllowed: true,
+        skillsCapabilityEnabled: true,
+        ephemeralSkillsToggle: false,
+      }),
+    ).toBe(true);
   });
 });
 

@@ -401,6 +401,70 @@ export function resolveAgentScopedSkillIds(
   return scopeSkillIds(accessibleSkillIds, agent.skills);
 }
 
+export interface AgentSkillAuthoringParams {
+  /** Agent being initialized. Reads its id and skill enablement flags. */
+  agent: Pick<Agent, 'id' | 'skills_enabled' | 'skill_authoring_enabled'>;
+  /** Admin capability: `AgentCapabilities.skills` on the agents endpoint. */
+  skillsCapabilityEnabled: boolean;
+  /** Per-conversation skills badge toggle (`req.body.ephemeralAgent.skills`). */
+  ephemeralSkillsToggle: boolean;
+}
+
+export interface CanAuthorSkillFilesParams extends AgentSkillAuthoringParams {
+  /** Editable skill IDs inside this agent's resolved scope. */
+  scopedEditableSkillIds?: readonly unknown[];
+  /** Whether the user holds `SKILLS.USE` + `SKILLS.CREATE`. */
+  skillCreateAllowed?: boolean;
+}
+
+/**
+ * Resolves whether an agent may author (`create_file` / `edit_file`) skill files
+ * during a run.
+ *
+ * An explicit `skill_authoring_enabled: false` always opts out, even when
+ * `skills_enabled` is true. When `skill_authoring_enabled` is omitted on a
+ * persisted agent, `skills_enabled === true` preserves the existing default.
+ */
+export function isAgentSkillAuthoringEnabledForRun({
+  agent,
+  skillsCapabilityEnabled,
+  ephemeralSkillsToggle,
+}: AgentSkillAuthoringParams): boolean {
+  if (!skillsCapabilityEnabled) {
+    return false;
+  }
+  if (agent.skill_authoring_enabled === false) {
+    return false;
+  }
+  if (isEphemeralAgentId(agent.id)) {
+    if (agent.skills_enabled === false) {
+      return false;
+    }
+    if (agent.skills_enabled === true) {
+      return true;
+    }
+    return ephemeralSkillsToggle === true;
+  }
+  return agent.skills_enabled === true || agent.skill_authoring_enabled === true;
+}
+
+export function canAuthorSkillFiles({
+  agent,
+  scopedEditableSkillIds = [],
+  skillCreateAllowed,
+  skillsCapabilityEnabled,
+  ephemeralSkillsToggle,
+}: CanAuthorSkillFilesParams): boolean {
+  return (
+    isAgentSkillAuthoringEnabledForRun({
+      agent,
+      skillsCapabilityEnabled,
+      ephemeralSkillsToggle,
+    }) &&
+    (scopedEditableSkillIds.length > 0 || skillCreateAllowed === true)
+  );
+}
+
 export interface ResolveSkillActiveParams {
   /** Skill being evaluated. Only `_id` and `author` matter for resolution. */
   skill: {
