@@ -9,22 +9,6 @@ describe('ChatTurnState', () => {
     expect(readChatTurnState(req)).toEqual({ streamId: 'stream-1', task: 'task-1' });
   });
 
-  it('reads the request fields it replaces, and keeps them when it is first added to', () => {
-    const expiredAt = new Date(0);
-    const req = { _resumableStreamId: 'stream-1', _agentEventBindingRetention: { expiredAt } };
-
-    expect(readChatTurnState(req)).toMatchObject({
-      streamId: 'stream-1',
-      retention: { expiredAt },
-    });
-    updateChatTurnState(req, { task: 'task-1' });
-    expect(readChatTurnState(req)).toMatchObject({
-      task: 'task-1',
-      streamId: 'stream-1',
-      retention: { expiredAt },
-    });
-  });
-
   it.each<[string, (req: object) => object]>([
     ['a spread copy', (req) => ({ ...req })],
     ['a copy made from its prototype', (req) => Object.assign(Object.create(req), { body: {} })],

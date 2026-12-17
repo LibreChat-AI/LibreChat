@@ -1,5 +1,6 @@
 import type { SubjectAdapter } from './subject';
 import { classifyTurnFailure, createRunSettler, settleStoppedTurn } from './settle';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 type Adapter = Pick<SubjectAdapter, 'claims' | 'settle'>;
 
@@ -8,7 +9,7 @@ const OWNER = 'owner-1';
 function trigger(source: Record<string, unknown>) {
   return {
     user: { id: OWNER },
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: 'agent_1',
       clientRequestId: 'delivery-1',
@@ -62,7 +63,7 @@ describe('createRunSettler', () => {
 
   it('settles nothing for a request no trigger made', async () => {
     const mine = adapter('subscription');
-    const req = { ...subscription, _isAgentTrigger: false };
+    const req = { ...subscription, ...asTurn({ triggered: false }, subscription) };
     await expect(createRunSettler([mine])(req, { status: 'success' })).resolves.toBe(true);
     expect(mine.settle).not.toHaveBeenCalled();
   });
