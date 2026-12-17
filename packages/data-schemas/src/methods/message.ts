@@ -50,6 +50,7 @@ import { tenantStorage } from '~/config/tenantContext';
 import { fixedScheduleClaim } from './fixedSchedule';
 import { referencedFileIds } from './fileReferences';
 import { createAclEntryMethods } from './aclEntry';
+import { DURABLE_WRITE } from '~/utils/durability';
 import { historyLeaseKey } from '~/utils/lease';
 import logger from '~/config/winston';
 
@@ -365,6 +366,7 @@ function buildMessageSaveUpdate(
     stampModelOutputOnInsert: boolean;
     unsetContextMeta: boolean;
     unsetPrivateText?: boolean;
+    unsetExpiry?: boolean;
     retentionOnInsert?: { expiredAt: Date; isTemporary: false };
     createdAtOnInsert?: Date;
   },
@@ -381,8 +383,9 @@ function buildMessageSaveUpdate(
         ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
       },
     }),
-    ...((options.unsetContextMeta || options.unsetPrivateText) && {
+    ...((options.unsetContextMeta || options.unsetPrivateText || options.unsetExpiry) && {
       $unset: {
+        ...(options.unsetExpiry && { expiredAt: 1 }),
         ...(options.unsetContextMeta && { contextMeta: 1 }),
         ...(options.unsetPrivateText && {
           privateText: 1,
@@ -426,6 +429,8 @@ async function findOneAndMergeMessageProvenance(
     stampModelOutputOnInsert?: boolean;
     unsetContextMeta?: boolean;
     unsetPrivateText?: boolean;
+    unsetExpiry?: boolean;
+    durable?: boolean;
     retentionOnInsert?: { expiredAt: Date; isTemporary: false };
     createdAtOnInsert?: Date;
     prepareAppUpdate?: (
@@ -509,8 +514,9 @@ async function findOneAndMergeMessageProvenance(
                 ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
               },
             }),
-          ...((options.unsetContextMeta || options.unsetPrivateText) && {
+          ...((options.unsetContextMeta || options.unsetPrivateText || options.unsetExpiry) && {
             $unset: {
+              ...(options.unsetExpiry && { expiredAt: 1 }),
               ...(options.unsetContextMeta && { contextMeta: 1 }),
               ...(options.unsetPrivateText && {
                 privateText: 1,
@@ -528,6 +534,7 @@ async function findOneAndMergeMessageProvenance(
             : getSaveTimestamps(options.timestamps, options.createdAtOnInsert),
           overwriteImmutable: options.materializing,
           session: options.session,
+          ...(options.durable && { writeConcern: DURABLE_WRITE }),
         },
       );
       if (message != null) {
@@ -854,6 +861,8 @@ interface MessageSaveMetadata {
   responseFileReplay?: string;
   chatCompletionReceipt?: Record<string, unknown>;
   chatPublicationRow?: string;
+  /** A filled `chatPublicationRow` gets no `expiredAt` field unless retention sets one. */
+  omitEmptyExpiry?: boolean;
   artifactEdit?: { index: number; revision: number; version: number | null };
   context?: string;
   privateText?: PrivateTextWrite;
@@ -1246,6 +1255,8 @@ export interface MessageDependencies extends FixedScheduleWrites {
   readPlaygroundMessage?: PlaygroundHistory['readMessage'];
   /** Private data-schemas port: only canonical turn saves participate in this transaction. */
   saveSession?: ClientSession;
+  /** Acknowledge message writes only once they survive a failover. */
+  durable?: boolean;
   /** Read from deployment config, never from a message/request or a principal override. */
   getMCPAppMessageBudget?: () => Promise<number | undefined>;
 }
@@ -1317,6 +1328,7 @@ export function createMessageMethods(
       retentionOnInsert?: { expiredAt: Date; isTemporary: false };
       createdAtOnInsert?: Date;
       unsetPrivateText?: boolean;
+      unsetExpiry?: boolean;
       timestamps?: boolean;
       materializing?: boolean;
       onWrite?: (inserted: boolean, id: unknown) => void;
@@ -1352,6 +1364,7 @@ export function createMessageMethods(
             retentionOnInsert: options.retentionOnInsert,
             createdAtOnInsert: options.createdAtOnInsert,
             unsetPrivateText: options.unsetPrivateText,
+            unsetExpiry: options.unsetExpiry,
           }),
           {
             upsert: options.upsert,
@@ -1362,6 +1375,7 @@ export function createMessageMethods(
             overwriteImmutable: options.materializing,
             includeResultMetadata: true,
             session: deps.saveSession,
+            ...(deps.durable && { writeConcern: DURABLE_WRITE }),
           },
         );
         if (fast.value) {
@@ -1375,6 +1389,7 @@ export function createMessageMethods(
     return findOneAndMergeMessageProvenance(Message, identity, update, paths, fields, {
       ...options,
       session: deps.saveSession,
+      durable: deps.durable,
       privateMessagePaths: privateMessagePaths(),
       prepareAppUpdate: (current, sanitized) =>
         prepareAppUpdate(sanitized, current, options.unsetContextMeta, options.retentionOnInsert),
@@ -1669,8 +1684,12 @@ export function createMessageMethods(
       }
       if (metadata?.artifactEdit) identity.playgroundTurn = null;
       else identity.playgroundOrigin = { $ne: true };
+      const unsetExpiry =
+        metadata?.omitEmptyExpiry === true &&
+        !Object.prototype.hasOwnProperty.call(update, 'expiredAt') &&
+        retentionOnInsert == null;
       if (reservation?.fresh) {
-        update.expiredAt ??= retentionOnInsert?.expiredAt ?? null;
+        if (!unsetExpiry) update.expiredAt ??= retentionOnInsert?.expiredAt ?? null;
         if (retentionOnInsert) update.isTemporary = false;
         if (stampModelOutputOnInsert) update.isUserSubmitted = false;
         if (typeof snapshot === 'object') return null;
@@ -1748,7 +1767,7 @@ export function createMessageMethods(
             ...(fresh && {
               createdAt: createdAtOnInsert ?? new Date(),
               // The placeholder's own expiry must not outlive it into the stored message.
-              expiredAt: null,
+              ...(!unsetExpiry && { expiredAt: null }),
               ...(stampModelOutputOnInsert && { isUserSubmitted: false }),
               ...retentionOnInsert,
             }),
@@ -1759,6 +1778,7 @@ export function createMessageMethods(
           {
             upsert: target == null && !reservation && !snapshot && !artifact,
             materializing: fresh,
+            unsetExpiry: fresh && unsetExpiry,
             claimWrite,
             stampModelOutputOnInsert: !target && !reservation && stampModelOutputOnInsert,
             unsetContextMeta,
