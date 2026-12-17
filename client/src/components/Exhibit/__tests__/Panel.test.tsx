@@ -10,11 +10,15 @@ import type {
   TArtifactView,
   TArtifactAddress,
   TArtifactVersion,
+  TArtifactFindings,
   TArtifactErrorCode,
 } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
+import type { FrameProps } from '../Frame';
 import { followExhibitAtom, settleExhibitAtom } from '../state';
 import Panel from '../Panel';
+
+let mockTell: (findings: TArtifactFindings) => void = () => {};
 
 /** Only the requests are replaced; the module's exports cannot be spied on. */
 jest.mock('librechat-data-provider', () => {
@@ -22,6 +26,7 @@ jest.mock('librechat-data-provider', () => {
   const replaced = {
     getArtifact: jest.fn(),
     getArtifactFile: jest.fn(),
+    reportArtifact: jest.fn(),
     publishArtifact: jest.fn(),
     getArtifactAddress: jest.fn(),
     listArtifactVersions: jest.fn(),
@@ -31,7 +36,10 @@ jest.mock('librechat-data-provider', () => {
 /** The address is loaded by a frame, which `Viewer.test.tsx` covers. */
 jest.mock('../Frame', () => ({
   __esModule: true,
-  default: ({ url }: { url: string }) => <div data-testid="frame">{url}</div>,
+  default: ({ url, onFindings }: FrameProps) => {
+    mockTell = (findings) => onFindings(findings, 'display');
+    return <div data-testid="frame">{url}</div>;
+  },
 }));
 jest.mock('~/components/Sharing', () => ({
   GenericGrantAccessDialog: ({ resourceDbId }: { resourceDbId: string }) => (
@@ -62,7 +70,7 @@ const artifact = (): TArtifact => ({
 });
 const version = (number: number): TArtifactVersion => ({
   number,
-  files: [],
+  files: [{ path: 'index.html', size: 10, sha256: '' }],
   fileCount: 1,
   totalSize: 10,
   entry: 'index.html',
@@ -81,6 +89,7 @@ const view = jest.mocked(dataService.getArtifactAddress);
 const list = jest.mocked(dataService.listArtifactVersions);
 const publish = jest.mocked(dataService.publishArtifact);
 const get = jest.mocked(dataService.getArtifact);
+const report = jest.mocked(dataService.reportArtifact);
 const onClose = jest.fn();
 
 function Host({ first, drawn }: { first: number; drawn?: string }) {
@@ -132,6 +141,7 @@ beforeEach(() => {
       ? { data: [version(1)], nextBefore: null }
       : { data: [version(3), version(2)], nextBefore: 2 },
   );
+  report.mockResolvedValue();
   get.mockImplementation(async () => ({ artifact: artifact(), version: version(newest) }));
   publish.mockImplementation(async () => {
     newest += 1;
@@ -270,6 +280,84 @@ it('does not restore over a change that someone else made', async () => {
   expect(mockToast).toHaveBeenCalledWith({
     status: 'error',
     message: expect.stringContaining('Someone else'),
+  });
+});
+
+describe('what was found out', () => {
+  const clean: TArtifactFindings = {
+    status: 'ok',
+    errors: [],
+    failedRequests: [],
+    violations: [],
+  };
+  const summary = () => within(screen.getByRole('region')).queryByRole('status');
+
+  it('is shown as text, with the details on request, and kept for the agent', async () => {
+    open(3);
+    await frame(3);
+    act(() =>
+      mockTell({
+        status: 'errors',
+        errors: [{ message: '<b>x</b> [link](https://evil.example)', path: 'app.js', line: 7 }],
+        failedRequests: [
+          { url: 'data.json', reason: 'not_loaded' },
+          { url: 'index.html', reason: '500' },
+        ],
+        violations: [{ directive: 'connect-src', url: 'https://api.example/a' }],
+      }),
+    );
+    expect(summary()).toHaveTextContent('1 error, 2 missing files, 1 blocked request');
+    expect(screen.queryByRole('listitem')).toBeNull();
+    const details = screen.getByRole('button', { name: 'Details' });
+    expect(details).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(details);
+    expect(details).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getAllByRole('listitem').map(({ textContent }) => textContent)).toEqual([
+      '<b>x</b> [link](https://evil.example)app.js:7',
+      'data.jsonThis file is not part of the artifact',
+      'index.htmlThis file did not load (500)',
+      'https://api.example/aBlocked by connect-src',
+    ]);
+    expect(within(screen.getByRole('list')).queryByRole('link')).toBeNull();
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenCalledWith(
+      'one',
+      3,
+      expect.objectContaining({
+        status: 'errors',
+        renderId: 'display',
+        failedRequests: [
+          { url: 'data.json', reason: 'not_in_artifact' },
+          { url: 'index.html', reason: '500' },
+        ],
+      }),
+    );
+  });
+
+  it('takes up no place where nothing is wrong, and is kept all the same', async () => {
+    open(3);
+    await frame(3);
+    act(() => mockTell(clean));
+    expect(summary()).toBeNull();
+    await settle();
+    expect(report).toHaveBeenCalledWith('one', 3, { ...clean, renderId: 'display' });
+    act(() => mockTell({ ...clean, status: 'blank' }));
+    expect(summary()).toHaveTextContent('This artifact shows nothing');
+    expect(button('Details')).toBeNull();
+  });
+
+  it('is shown also when it could not be kept, and belongs to its version', async () => {
+    report.mockRejectedValue(failure(429, 'too_many_reports'));
+    open(2);
+    await frame(2);
+    act(() => mockTell({ ...clean, status: 'errors', errors: [{ message: 'Oh' }] }));
+    await settle();
+    expect(summary()).toHaveTextContent('1 error');
+    expect(report).toHaveBeenCalledTimes(1);
+    expect(mockToast).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Show the newest version' }));
+    await frame(3);
+    expect(summary()).toBeNull();
   });
 });
 

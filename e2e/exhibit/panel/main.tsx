@@ -68,13 +68,19 @@ function Panel({ item, name, onClose }: { item: Case; name: string; onClose: () 
       artifactId={item.id}
       address={address}
       onRenew={renew}
+      onFindings={() => {}}
       onClose={onClose}
     />
   );
 }
 
+/** Any other artifact of the server can be opened by its name as well. */
+const shelved = (name: string): (typeof opened)[string] =>
+  opened[name] ?? { label: name, id: name, version: 1 };
+const isShelved = (name: string) => name in opened || name.startsWith('shelved-');
+
 function Versioned({ name, onClose }: { name: string; onClose: () => void }) {
-  const { id, version: first, isChanging } = opened[name];
+  const { id, version: first, isChanging } = shelved(name);
   useEffect(() => {
     if (isChanging) {
       store.set(followExhibitAtom, { callId: name, args: '{}', artifactId: id }, false);
@@ -143,11 +149,11 @@ function App({ cases }: { cases: Case[] }) {
           {isDark ? 'Light' : 'Dark'}
         </button>
       </nav>
-      {name && (item || opened[name] || written[name]) && (
+      {name && (item || isShelved(name) || written[name]) && (
         <div className="border-border-light min-w-0 flex-1 border-s">
           {written[name] && <Written key={name} name={name} onClose={close} />}
-          {opened[name] && <Versioned key={name} name={name} onClose={close} />}
-          {item && !opened[name] && <Panel key={name} item={item} name={name} onClose={close} />}
+          {isShelved(name) && <Versioned key={name} name={name} onClose={close} />}
+          {item && !isShelved(name) && <Panel key={name} item={item} name={name} onClose={close} />}
         </div>
       )}
     </div>

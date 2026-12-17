@@ -15,9 +15,11 @@ import {
 } from '~/data-provider/Exhibits';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import useLocalize from '~/hooks/useLocalize';
+import useFindings from './useFindings';
 import { changingAtom } from './state';
 import Versions from './Versions';
 import Outdated from './Outdated';
+import Problems from './Problems';
 import Drawing from './Drawing';
 import Viewer from './Viewer';
 import Code from './Code';
@@ -83,6 +85,7 @@ export default function Panel({
     }
   }, [isPruned, findNewest, onShow, refetch]);
 
+  const { findings, take } = useFindings(artifactId, data?.version);
   const codeLabel = localize(isCode ? 'com_ui_preview' : 'com_ui_show_code');
   const CodeIcon = isCode ? Eye : CodeXml;
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
@@ -98,6 +101,8 @@ export default function Panel({
       onClose={onClose}
       quiet={quiet}
       onRenew={load}
+      onFindings={take}
+      footer={address.status === 'ready' && findings && <Problems findings={findings} />}
       cover={draft && <Drawing draft={draft} title={title} />}
       code={
         isCode &&

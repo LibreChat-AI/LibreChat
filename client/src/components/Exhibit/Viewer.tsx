@@ -1,4 +1,4 @@
-import type { TArtifactKind } from 'librechat-data-provider';
+import type { TArtifactFindings, TArtifactKind } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import Loading from './Loading';
 import Notice from './Notice';
@@ -23,6 +23,8 @@ export interface ViewerProps {
   address: ArtifactAddress;
   /** Asks for the address again and answers with it, or after `pruned` for another version. */
   onRenew: () => Promise<string | undefined>;
+  /** See `Frame`. */
+  onFindings: (findings: TArtifactFindings, renderId: string) => void;
   onClose: () => void;
   /** See `Shell`. */
   quiet?: boolean;
@@ -33,6 +35,8 @@ export interface ViewerProps {
   cover?: ReactNode;
   /** Shown over the artifact, which stays loaded below it with what was done in it. */
   code?: ReactNode;
+  /** Below the artifact. */
+  footer?: ReactNode;
 }
 
 /** The panel that shows one version of a standalone artifact, read-only. */
@@ -43,12 +47,14 @@ export default function Viewer({
   kind,
   address,
   onRenew,
+  onFindings,
   onClose,
   quiet,
   actions,
   notice,
   cover,
   code,
+  footer,
 }: ViewerProps) {
   return (
     <Shell title={title} kind={kind} onClose={onClose} quiet={quiet} actions={actions}>
@@ -62,6 +68,7 @@ export default function Viewer({
               url={address.url}
               expiresAt={address.expiresAt}
               onRenew={onRenew}
+              onFindings={onFindings}
               cover={cover}
             />
           </div>
@@ -76,6 +83,7 @@ export default function Viewer({
           )}
         </div>
       )}
+      {footer}
     </Shell>
   );
 }

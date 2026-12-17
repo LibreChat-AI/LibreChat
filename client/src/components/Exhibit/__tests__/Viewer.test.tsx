@@ -37,6 +37,7 @@ const ready = (name: string, lifetime = HOUR_MS): ArtifactAddress => ({
 
 const renewed = jest.fn();
 const closed = jest.fn();
+const found = jest.fn();
 
 function Host({
   first,
@@ -57,6 +58,7 @@ function Host({
       address={address}
       cover={cover}
       onClose={closed}
+      onFindings={found}
       onRenew={async () => {
         const next = then[renewed.mock.calls.length];
         renewed();
@@ -209,6 +211,41 @@ describe('Viewer', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('This artifact cannot be displayed');
   });
 
+  it('passes on what was found out, under one name for each display', async () => {
+    const clean = { status: 'ok', errors: [], failedRequests: [], violations: [] };
+    const errors = [{ message: 'a\u0000\nb', html: '<b>' }];
+    render(<Host first={ready('a')} />);
+    const port = greet();
+    say(port, 'exhibit/report', { ...clean, errors });
+    say(port, 'exhibit/report', clean);
+    say(port, 'exhibit/report', { status: 'ok' });
+    expect(found.mock.calls).toEqual([
+      [{ ...clean, status: 'errors', errors: [{ message: 'a b' }] }, expect.any(String)],
+      [clean, found.mock.calls[0][1]],
+    ]);
+    say(port, 'exhibit/failed');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await wait(0);
+    say(greet(), 'exhibit/report', clean);
+    expect(found).toHaveBeenCalledTimes(3);
+    expect(found.mock.calls[2][1]).not.toBe(found.mock.calls[0][1]);
+  });
+
+  it('tells a page that does not answer from one that was never reached', async () => {
+    const { unmount } = render(<Host first={ready('a')} />);
+    greet();
+    await wait(8_000);
+    expect(found).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'timeout' }),
+      expect.any(String),
+    );
+    unmount();
+    found.mockClear();
+    render(<Host first={ready('b')} />);
+    await wait(30_000);
+    expect(found).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['gone', 'This artifact is not available', 0],
     ['error', 'The artifact could not be opened', 1],
@@ -244,6 +281,7 @@ describe('the focus', () => {
       {isOpen && (
         <Viewer
           artifactId="one"
+          onFindings={found}
           version={1}
           title="Sales report"
           kind="document"

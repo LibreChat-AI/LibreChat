@@ -95,7 +95,7 @@ export async function startExhibitServer({
     const url = `${origin.value.of(artifactId)}/exhibit/${token}/view`;
     return { url, expiresAt: expiresAt.getTime() };
   };
-  const library = createLibrary(sign);
+  const library = createLibrary(sign, versions);
   const find = (id: string, number: number): Fixture | undefined =>
     library.find(id, number) ?? versions[id];
 

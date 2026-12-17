@@ -9,6 +9,11 @@ const MAX_ENTRIES = 20;
 const MAX_MESSAGE = 500;
 const MAX_ADDRESS = 200;
 const MAX_WORD = 60;
+/**
+ * Of everything together. Characters outside of Latin take up to three bytes, so the limits above do
+ * not keep a report below the 16 KB that the server takes.
+ */
+const MAX_BYTES = 12 * 1024;
 
 /** Control characters, line breaks, and marks that turn the direction of the text around. */
 const UNSEEN = /[\p{Cc}\u2028\u2029\u202a-\u202e\u2066-\u2069]+/gu;
@@ -53,6 +58,22 @@ const findingsSchema = z.object({
     .optional(),
 });
 
+const sizeOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+
+/** Leaves out the last entries of the longest list until the whole fits. The first say the most. */
+function fit<T extends Pick<TArtifactFindings, 'errors' | 'failedRequests' | 'violations'>>(
+  findings: T,
+): T {
+  const { errors, failedRequests, violations } = findings;
+  const lists: unknown[][] = [errors, failedRequests, violations];
+  let size = sizeOf(findings);
+  while (size > MAX_BYTES) {
+    const longest = lists.reduce((one, other) => (other.length > one.length ? other : one));
+    size -= sizeOf(longest.pop()) + 1;
+  }
+  return findings;
+}
+
 /**
  * Reads what a displayed artifact says about itself, or answers null when it is nothing of the
  * kind. The page can have written any of it, so everything is cut and cleaned here. Used by the
@@ -63,7 +84,7 @@ export function readArtifactFindings(input: unknown): TArtifactFindings | null {
   if (!parsed.success) {
     return null;
   }
-  const { status, ...found } = parsed.data;
+  const { status, ...found } = fit(parsed.data);
   const { errors, failedRequests, violations } = found;
   const hasProblems = errors.length + failedRequests.length + violations.length > 0;
   /** Never "ok" next to a problem. */

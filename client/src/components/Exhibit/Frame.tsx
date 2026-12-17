@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { v4 } from 'uuid';
+import type { TArtifactFindings } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { FrameLink, HostContext } from './bridge';
 import type { NoticeReason } from './Notice';
@@ -10,6 +12,14 @@ import Loading from './Loading';
 import Notice from './Notice';
 
 type Phase = 'loading' | 'shown' | Extract<NoticeReason, 'failed' | 'expired' | 'silent' | 'busy'>;
+
+/** Nothing came from a page that was reached, as when one of its scripts never ends. */
+const TIMEOUT: TArtifactFindings = {
+  status: 'timeout',
+  errors: [],
+  failedRequests: [],
+  violations: [],
+};
 
 /** After an answer, so that a script cannot keep a person in one dialog after another. */
 const ASK_AGAIN_MS = 1_000;
@@ -26,6 +36,11 @@ export interface FrameProps {
   expiresAt: number;
   /** Asks for a new address and answers with it. It may be the same one. */
   onRenew: () => Promise<string | undefined>;
+  /**
+   * What was found out about the artifact, at most a few times for one display. Each time the
+   * frame loads is a display with a name of its own.
+   */
+  onFindings: (findings: TArtifactFindings, renderId: string) => void;
   /** Shown until the artifact is there for the first time, in place of a spinner. */
   cover?: ReactNode;
 }
@@ -34,7 +49,7 @@ export interface FrameProps {
  * Shows one version of an artifact. Its content is a page that a model or another user wrote, so
  * it runs on an origin of its own and reaches LibreChat only through `connectFrame`.
  */
-export default function Frame({ title, url, expiresAt, onRenew, cover }: FrameProps) {
+export default function Frame({ title, url, expiresAt, onRenew, onFindings, cover }: FrameProps) {
   const localize = useLocalize();
   const frame = useRef<HTMLIFrameElement>(null);
   const end = useRef<HTMLSpanElement>(null);
@@ -42,7 +57,7 @@ export default function Frame({ title, url, expiresAt, onRenew, cover }: FramePr
   const renewed = useRef(false);
   const quietUntil = useRef(0);
   const wasShown = useRef(false);
-  const latest = useRef({ url, expiresAt, reload: async () => {} });
+  const latest = useRef({ url, expiresAt, onFindings, reload: async () => {} });
   const [attempt, setAttempt] = useState(0);
   const [asked, setAsked] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>('loading');
@@ -62,8 +77,8 @@ export default function Frame({ title, url, expiresAt, onRenew, cover }: FramePr
     }
   }, [onRenew]);
   useLayoutEffect(() => {
-    latest.current = { url, expiresAt, reload };
-  }, [url, expiresAt, reload]);
+    latest.current = { url, expiresAt, onFindings, reload };
+  }, [url, expiresAt, onFindings, reload]);
 
   /** Before the browser can deliver a message of the new frame. */
   useLayoutEffect(() => {
@@ -72,6 +87,7 @@ export default function Frame({ title, url, expiresAt, onRenew, cover }: FramePr
       return;
     }
     setPhase('loading');
+    const renderId = v4();
     const connected = connectFrame(element, url, readContext(), {
       onShown: () => {
         renewed.current = false;
@@ -79,10 +95,12 @@ export default function Frame({ title, url, expiresAt, onRenew, cover }: FramePr
         setPhase('shown');
       },
       onFailed: () => setPhase('failed'),
+      onFindings: (findings) => latest.current.onFindings(findings, renderId),
       onSilent: (isReachable) => {
         const isExpired = Date.now() > latest.current.expiresAt;
         if (isReachable && !isExpired) {
           setPhase('busy');
+          latest.current.onFindings(TIMEOUT, renderId);
           return;
         }
         /** Most often the address has expired, so a new one is tried once before saying so. */
