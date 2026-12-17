@@ -119,7 +119,7 @@ const LabelController: React.FC<LabelControllerProps> = ({ id, control, permissi
 const scopeRows = [
   { permission: Permissions.SHARE, labelKey: 'com_ui_share_specific_people' },
   { permission: Permissions.SHARE_GROUPS, labelKey: 'com_ui_share_groups_and_roles' },
-  { permission: Permissions.SHARE_PUBLIC, labelKey: 'com_ui_share_everyone_in_org' },
+  { permission: Permissions.SHARE_PUBLIC, labelKey: 'com_ui_share_all_users' },
 ] as const;
 
 type SharingSectionProps = {

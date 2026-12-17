@@ -63,6 +63,7 @@ import { hasPendingApprovalInPart } from '../core/pending';
 import { ResourceContext } from '../react/parts/resources';
 import { AGENT_STYLE_TOOLS } from '../core/parts/routing';
 import { HiddenAttachmentsContext } from './parts/media';
+import { withoutQuietGuide } from '../core/parts/guide';
 import { blocksLiveFold } from './parts/phase/activity';
 import PendingSkillCall from './parts/PendingSkillCall';
 import { SearchContext } from '../react/parts/search';
@@ -1315,8 +1316,13 @@ const ContentPartsBody = memo(function ContentPartsBody({
  * into groups and activity phases, in columns where agents ran side by side.
  */
 export const ContentParts: NamedExoticComponent<ContentPartsProps> = memo(function ContentParts(
-  props: ContentPartsProps,
+  given: ContentPartsProps,
 ) {
+  /** What the person sees. Editing works on the message as it is stored. */
+  const props = useMemo(() => {
+    const shown = given.edit ? given.content : withoutQuietGuide(given.content);
+    return shown === given.content ? given : { ...given, content: shown };
+  }, [given]);
   const slots = props.slots ?? NO_SLOTS;
   /** What a part drawing parts of its own uses when the host names no renderer: this one, with
    *  the same slots, so a subagent's row draws the way the message around it does. */

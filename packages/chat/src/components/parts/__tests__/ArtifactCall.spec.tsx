@@ -116,6 +116,25 @@ it.each([
   expect(panel.open).toHaveBeenCalledWith({ ...artifact, version: 2 });
 });
 
+describe('the guide a model reads before it writes', () => {
+  const guide = (output: string, status?: 'cancelled') =>
+    call({ id: 'guide', name: 'artifact_guide', args: {}, output, status });
+
+  it('has no row when it worked, so the artifact has the only one', () => {
+    draw([guide('# How to write artifacts'), call({ output: saved() })]);
+    expect(screen.queryByText(/Artifact Guide/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Ran 2 actions/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Created Report/ })).toBeInTheDocument();
+    expect(links()).toHaveLength(1);
+  });
+
+  it('keeps its row when it failed', () => {
+    draw([guide('Error processing tool artifact_guide: unavailable'), call({ output: saved() })]);
+    expect(screen.getByText(/Ran 2 actions/)).toBeInTheDocument();
+    expect(screen.getByText(/Artifact Guide/)).toBeInTheDocument();
+  });
+});
+
 it('keeps one row per artifact in view when the calls are folded', () => {
   draw([
     call({ id: 'one', output: saved(1) }),
