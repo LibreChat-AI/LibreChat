@@ -51,18 +51,11 @@ const {
   backgroundCompletionWakeupsEnabled,
   createLazyAgentHistoryResolver,
   resolveToolRoleGrants,
-  createChatRunFileBindings,
   createChatSdkFileSession,
   createArtifactChannel,
-  createAxiosInstance,
   getCodeApiAuthHeaders,
-  getCodeExecutionBaseUrl,
   getAuthorizedRunFileSnapshot,
   isRunFileSharingRequested,
-  encodeAndFormatDocuments,
-  encodeAndFormatAudios,
-  encodeAndFormatVideos,
-  extractFileContext,
   createScheduleUpstreamTokenProviderResolver,
   initializeWithScheduledMCPBearer,
   initializeWithAuthority,
@@ -96,7 +89,6 @@ const {
   AgentCapabilities,
   normalizeServerName,
   Tools,
-  VisionModes,
   MAX_SUBAGENT_GRAPH_NODES,
   MAX_SUBAGENT_RUN_CONFIGS,
   isEphemeralAgentId,
@@ -155,13 +147,10 @@ const db = require('~/models');
 const loadAgentCopy = createMarketplaceAwareAgentLoader((query) =>
   db.getAgentWithVersionCount(query),
 );
-const { getFileStorage } = require('~/server/services/Files/operations');
+const { createRunFileBindings } = require('~/server/services/Files/runFiles');
 const { getAppConfig } = require('~/server/services/Config');
 const resolveWatchTools = require('~/server/services/Events/watch');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-const { encodeAndFormat } = require('~/server/services/Files/images/encode');
-const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
-const { determineFileType } = require('~/server/utils');
 
 const SUBAGENT_GRAPH_LOAD_CONCURRENCY = 4;
 
@@ -2103,51 +2092,14 @@ const initializeClientWithProvider = async ({
         }
       : null;
 
-  runFileBindings = createChatRunFileBindings({
+  runFileBindings = createRunFileBindings({
     req,
     contexts: agentToolContexts,
     createdAt: jobCreatedAt,
     requestFiles,
-    audit: (event) => logger.info('[agents:run-files]', event),
     getInputs: () => primaryConfig.currentRequestAttachments,
-    loadFiles: (fileIds) => db.getRunFileCandidates(fileIds, req.user.tenantId),
-    filterFiles: filterFilesByAgentAccess,
-    listPublications: db.listRunArtifacts,
-    provisioning: {
-      fileStorage: getFileStorage(),
-      provisionToCodeEnv,
-      provisionToVectorDB,
-      updateFile: db.updateFile,
-      updateCodeEnvRef: db.updateFileCodeEnvRef,
-      addEmbeddedEntity: db.addFileEmbeddedEntity,
-      hasEntityEmbeddings,
-      adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
-    },
-    fileMethods: {
-      claimRunArtifactFile: db.claimRunArtifactFile,
-      publishRunArtifactFile: db.publishRunArtifactFile,
-      findRunArtifactFile: db.findRunArtifactFile,
-    },
-    processCodeOutput,
-    snapshotAdapter: {
-      request: createAxiosInstance(),
-      getAuthHeaders: getCodeApiAuthHeaders,
-      getBaseURL: getCodeExecutionBaseUrl,
-      determineFileType,
-    },
-    finalize: runPreviewFinalize,
-    getStrategyFunctions,
     artifactPromises,
     emitAttachment: createAttachmentEmitter({ res, streamId, jobCreatedAt }),
-    encoder: {
-      getAgent: (agentId) => agentToolContexts.get(agentId)?.fileEncodingAgent,
-      encodeImages: (request, files, params) =>
-        encodeAndFormat(request, files, params, VisionModes.agents),
-      encodeDocuments: encodeAndFormatDocuments,
-      encodeAudios: encodeAndFormatAudios,
-      encodeVideos: encodeAndFormatVideos,
-      extractText: extractFileContext,
-    },
   });
   toolExecuteOptions.runFiles = runFileBindings.session;
   toolExecuteOptions.provisionFiles = runFileBindings.wrapProvision(
