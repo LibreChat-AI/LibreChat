@@ -42,13 +42,13 @@ describe('what a reply being written has published', () => {
     store = createStore();
     store.set(activeRunFamily(0), 'run-1');
   });
-  const offer = (next: LibraryArtifact, mayOpen = true) =>
-    store.set(offerExhibitAtom, next, mayOpen);
+  const offer = (next: LibraryArtifact, mayOpen = true, newest?: number) =>
+    store.set(offerExhibitAtom, next, mayOpen, () => newest);
   const shown = () => store.get(exhibitAtom);
 
   it('opens by itself once in a run, and not again after it was closed', () => {
     offer(artifact);
-    expect(shown()).toEqual({ ...artifact, quiet: true });
+    expect(shown()).toMatchObject({ ...artifact, quiet: true });
     store.set(exhibitAtom, null);
     offer(artifact);
     offer(other);
@@ -66,7 +66,7 @@ describe('what a reply being written has published', () => {
 
     store.set(activeRunFamily(0), 'run-2');
     offer(other);
-    expect(shown()).toEqual({ ...other, quiet: true });
+    expect(shown()).toMatchObject({ ...other, quiet: true });
   });
 
   it('leaves one there that the reader has opened, also after it moved on to a new version', () => {
@@ -76,19 +76,38 @@ describe('what a reply being written has published', () => {
     expect(shown()).toMatchObject({ artifactId: artifact.artifactId, version: 2 });
 
     store.set(exhibitAtom, { ...artifact, version: 2, quiet: true });
-    store.set(showExhibitVersionAtom, 1);
+    store.set(showExhibitVersionAtom, 1, true);
     offer(other);
     expect(shown()).toMatchObject({ artifactId: artifact.artifactId, version: 1 });
   });
 
-  it('moves on from the version before, and leaves a reader of an older one there', () => {
-    store.set(exhibitAtom, artifact);
+  it('moves on to each new version, also if others have published in between', () => {
+    offer(artifact);
     offer({ ...artifact, version: 2 });
     expect(shown()).toMatchObject({ version: 2 });
+    offer({ ...artifact, version: 4 }, true, 3);
+    expect(shown()).toMatchObject({ version: 4, quiet: true });
+    offer(artifact);
+    expect(shown()).toMatchObject({ version: 4 });
+  });
+
+  it('leaves a reader at the older version they chose, until they go to the newest', () => {
+    store.set(exhibitAtom, { ...artifact, version: 3 });
+    store.set(showExhibitVersionAtom, 2, true);
+    offer({ ...artifact, version: 3 });
     offer({ ...artifact, version: 4 });
     expect(shown()).toMatchObject({ version: 2 });
-    offer(artifact);
+    store.set(showExhibitVersionAtom, 4, false);
+    offer({ ...artifact, version: 6 });
+    expect(shown()).toMatchObject({ version: 6 });
+  });
+
+  it('tells by what was the newest whether one opened from its row is an older one', () => {
+    store.set(openExhibitAtom, { ...artifact, version: 2 });
+    offer({ ...artifact, version: 4 }, true, 3);
     expect(shown()).toMatchObject({ version: 2 });
+    offer({ ...artifact, version: 4 }, true, 2);
+    expect(shown()).toMatchObject({ version: 4 });
   });
 
   it('does not open where it may not, for a later version, or without a run', () => {
@@ -148,7 +167,7 @@ describe('what a reply is still writing', () => {
     offer(artifact);
     expect(store.get(draftAtom)).toBeNull();
     expect(store.get(draftArgsAtom)).toBe('');
-    expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true });
+    expect(store.get(exhibitAtom)).toMatchObject({ ...artifact, quiet: true });
   });
 
   it('leaves its preview to the artifact that came from it, and to no other', () => {
@@ -156,8 +175,8 @@ describe('what a reply is still writing', () => {
     follow('one', { args });
     settle('one');
     offer(artifact);
-    expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true, drawn: args });
-    store.set(showExhibitVersionAtom, 2);
+    expect(store.get(exhibitAtom)).toMatchObject({ ...artifact, quiet: true, drawn: args });
+    store.set(showExhibitVersionAtom, 2, false);
     expect(store.get(exhibitAtom)?.drawn).toBeUndefined();
 
     store.set(openExhibitAtom, null);
@@ -308,7 +327,7 @@ describe('the row of an artifact in a reply', () => {
 
   it('opens the panel by itself while the reply is written', () => {
     draw(true, true);
-    expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true });
+    expect(store.get(exhibitAtom)).toMatchObject({ ...artifact, quiet: true });
   });
 
   it('lets an open panel ask for the artifact again once a reply has published', () => {
@@ -328,7 +347,7 @@ describe('the row of an artifact in a reply', () => {
     unmount();
 
     draw(true, true, 'older', true);
-    expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true });
+    expect(store.get(exhibitAtom)).toMatchObject({ ...artifact, quiet: true });
   });
 
   it('shows what a call has saved before it answered only in its own reply', () => {
