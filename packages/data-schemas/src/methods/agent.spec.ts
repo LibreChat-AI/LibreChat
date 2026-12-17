@@ -133,7 +133,14 @@ beforeAll(async () => {
   getAgentManagementListByAccess = methods.getAgentManagementListByAccess;
   generateActionMetadataHash = methods.generateActionMetadataHash;
 
-  await mongoose.connect(mongoUri);
+  /** Connecting builds the indexes of all registered models, over 500, which keeps a busy
+   * machine occupied past the hook timeouts. Only the models used here get theirs. */
+  await mongoose.connect(mongoUri, { autoIndex: false });
+  await Promise.all(
+    ['User', 'File', 'Agent', 'Skill', 'AclEntry', 'AccessRole', 'CodeEnvironment'].map((name) =>
+      mongoose.models[name].createIndexes(),
+    ),
+  );
 
   await AccessRole.create({
     accessRoleId: String(AccessRoleIds.AGENT_OWNER),

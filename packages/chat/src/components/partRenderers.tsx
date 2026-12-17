@@ -7,6 +7,7 @@ import {
   WORKSPACE_INTERRUPTED_NOTICE,
   WORKSPACE_QUARANTINED_NOTICE,
   isActionTool,
+  isArtifactLocked,
   imageGenTools,
   hasToolCallErrorPrefix,
   stripToolCallErrorPrefix,
@@ -35,6 +36,7 @@ import FileAuthoringCall from './parts/FileAuthoringCall';
 import { getCachedPreview } from '../core/previewCache';
 import { ToolPreparation } from './parts/preparation';
 import { AttachmentGroup } from './parts/Attachment';
+import LockedArtifact from './parts/LockedArtifact';
 import AskUserQuestionCall from './parts/ask/Call';
 import { getPartKeyIndex } from '../core/content';
 import { WebSearchCall } from './parts/WebSearch';
@@ -180,6 +182,25 @@ const renderArtifact =
       onExpand={onToolExpand}
     />
   );
+
+/** A shared chat holds calls of which only the row is left to draw. */
+const orLocked =
+  (render: ToolRenderer): ToolRenderer =>
+  (props) => {
+    const { name = '', output, progress, runStepStatus } = props.toolCall;
+    return isArtifactLocked(output) ? (
+      <LockedArtifact
+        name={name}
+        output={output ?? ''}
+        initialProgress={progress}
+        isSubmitting={props.isSubmitting}
+        runStepStatus={runStepStatus}
+        hideLink={props.hideAttachments}
+      />
+    ) : (
+      render(props)
+    );
+  };
 
 const renderRetrieval: ToolRenderer = ({ toolCall, attachments, isSubmitting, onToolExpand }) => (
   <RetrievalCall
@@ -358,14 +379,16 @@ const buildTools = (): Record<string, ToolRenderer> => ({
       onExpand={onToolExpand}
     />
   ),
-  create_artifact: renderArtifact('create_artifact'),
-  update_artifact: renderArtifact('update_artifact'),
-  read_artifact: (props) => (
+  create_artifact: orLocked(renderArtifact('create_artifact')),
+  update_artifact: orLocked(renderArtifact('update_artifact')),
+  list_artifacts: orLocked((props) => renderDefaultTool(props)),
+  inspect_artifact: orLocked((props) => renderDefaultTool(props)),
+  read_artifact: orLocked((props) => (
     <>
       {renderDefaultTool(props)}
       {!props.hideAttachments && <ReadLink output={props.toolCall.output ?? ''} />}
     </>
-  ),
+  )),
   create_file: renderFileAuthoring('create_file'),
   edit_file: renderFileAuthoring('edit_file'),
   [Tools.bash_tool]: ({

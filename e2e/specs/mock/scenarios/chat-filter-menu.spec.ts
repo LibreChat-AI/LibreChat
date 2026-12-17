@@ -157,17 +157,12 @@ test.describe('chat list properties menu', () => {
     await trigger(page).focus();
     await page.keyboard.press('Enter');
     await expect(menu(page)).toBeVisible();
-    await expect(page.getByTestId('chat-filter-show')).toBeVisible();
-    await expect(page.getByTestId('chat-filter-sort')).toBeVisible();
-
-    const filterRow = page.getByTestId('chat-filter-facets');
-    for (let i = 0; i < 6; i++) {
-      if (await filterRow.evaluate((node) => node === document.activeElement)) {
-        break;
-      }
+    /** The first row takes the focus once the menu is open. A key pressed before that is lost. */
+    await expect(page.getByTestId('chat-filter-show')).toBeFocused();
+    for (const row of ['chat-filter-sort', 'chat-filter-facets']) {
       await page.keyboard.press('ArrowDown');
+      await expect(page.getByTestId(row)).toBeFocused();
     }
-    await expect(filterRow).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await expect(
       page
