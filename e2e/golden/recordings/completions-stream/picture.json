@@ -21,23 +21,6 @@
         },
         {
           "data": {
-            "choices": [
-              {
-                "delta": {
-                  "content": "Here "
-                },
-                "finish_reason": null,
-                "index": 0
-              }
-            ],
-            "created": "<time>",
-            "id": "<completion:1>",
-            "model": "<agent main>",
-            "object": "chat.completion.chunk"
-          }
-        },
-        {
-          "data": {
             "bytes": 91,
             "context": "image_generation",
             "conversationId": "<id:1>",
@@ -66,7 +49,7 @@
             "choices": [
               {
                 "delta": {
-                  "content": "it is"
+                  "content": "Here it is"
                 },
                 "finish_reason": null,
                 "index": 0

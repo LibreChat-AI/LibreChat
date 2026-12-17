@@ -101,8 +101,20 @@ for (const entry of ENTRIES) {
 
   golden(harness, name('picture'), async (run) => {
     const agent = await run.agent('main', { tools: ['draw_mcp_plain'] });
-    run.script('main', { tools: [{ name: 'draw_mcp_plain', args: {} }] }, { text: ['Here it is'] });
-    return { answer: await remote.run(entry, ask(route, agent, 'Draw')) };
+    const question = ask(route, agent, 'Draw');
+    const saved = new Gate();
+    run.script('main', { tools: [{ name: 'draw_mcp_plain', args: {} }] });
+    run.script('main', { text: ['Here it is'], wait: saved });
+    if (mode === 'json') {
+      saved.open();
+      return { answer: await remote.run(entry, question) };
+    }
+    const stream = await remote.open(route, question);
+    /* The picture is saved beside the run, so the answer waits for it to keep one order. */
+    await arrived(stream, '/images/');
+    saved.open();
+    await stream.ended;
+    return { answer: received(stream) };
   });
 
   golden(harness, name('error-before-first-token'), async (run) => {
