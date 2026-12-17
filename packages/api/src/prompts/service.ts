@@ -113,6 +113,11 @@ export interface PromptService {
       readonly loadedRevision?: PromptRecord | null;
     }>,
   ): Promise<MakePromptProductionResult>;
+  /**
+   * Rejects a `groupId` that is not the revision's own group, and a revision that
+   * neither `loadedRevision` nor the store can supply. A `loadedRevision` deleted
+   * since the access check still finishes its own group's last-revision cleanup.
+   */
   deletePrompt(input: {
     readonly groupId: string;
     readonly promptId: string;
@@ -397,13 +402,20 @@ export function createPromptServiceFromAdapters(adapters: PromptServiceAdapters)
         return unsupported('deletePrompt');
       }
       const revision = await readPrompt(input.promptId, input.loadedRevision);
-      if (revision != null) {
-        const group = await readGroup(revision.groupId);
-        if (group != null && isExternal(group)) {
-          return readOnly(group.source);
-        }
+      if (revision == null) {
+        return invalidInput('Prompt not found');
       }
-      return { ok: true, value: await store.deletePrompt(input) };
+      if (revision.groupId !== input.groupId) {
+        return invalidInput('Prompt does not belong to the given group');
+      }
+      const group = await readGroup(revision.groupId);
+      if (group != null && isExternal(group)) {
+        return readOnly(group.source);
+      }
+      return {
+        ok: true,
+        value: await store.deletePrompt({ groupId: revision.groupId, promptId: revision._id }),
+      };
     },
 
     async deletePromptGroup({ groupId, loadedGroup, collectPromptIds }) {
