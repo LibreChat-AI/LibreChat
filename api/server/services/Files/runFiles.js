@@ -4,8 +4,6 @@ const {
   createAxiosInstance,
   extractFileContext,
   hasEntityEmbeddings,
-  provisionToCodeEnv,
-  provisionToVectorDB,
   getCodeApiAuthHeaders,
   encodeAndFormatAudios,
   encodeAndFormatVideos,
@@ -14,6 +12,7 @@ const {
   createChatRunFileBindings,
 } = require('@librechat/api');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
+const { provisionToCodeEnv, provisionToVectorDB } = require('~/server/services/Files/provision');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const { encodeAndFormat } = require('~/server/services/Files/images/encode');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
