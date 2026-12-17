@@ -35,7 +35,6 @@ const EDIT_SKILL_MARKER = 'E2E_EDIT_SKILL:';
 /** Followed by JSON, `{"name","args","repair"?}`, up to the end of the message: the call to make, and
  *  what to change if the result says that the artifact displays with errors. */
 const ARTIFACT_CALL_MARKER = 'E2E_ARTIFACT_CALL:';
-const ARTIFACT_WRITING_MS = 1_500;
 const ASSERT_SKILLS_MARKER = 'E2E_ASSERT_SKILLS:';
 const ASSERT_MANUAL_SKILL_MARKER = 'E2E_ASSERT_MANUAL_SKILL:';
 const INVOKE_SKILL_MARKER = 'E2E_INVOKE_SKILL:';
@@ -1721,8 +1720,26 @@ function fileAuthoringResponses(operation, toolNames) {
   };
 }
 
-/** Makes one call of the artifact tools, as the prompt spells it out, and then answers. */
-function artifactCallResponses(text, toolNames) {
+/**
+ * Waits until a browser follows the run. A model takes seconds to write an artifact, so this is so in
+ * a real chat, while a scripted call would be there first and the tool would find nobody watching.
+ */
+async function untilFollowed(id, signal) {
+  const { GenerationJobManager } = require('@librechat/api');
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    const job = await GenerationJobManager.getJob(id);
+    if (job && (await GenerationJobManager.hasActiveSubscriber(id, job.createdAt))) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error('No browser follows the run of this artifact call');
+}
+
+/** Makes one call of the artifact tools, as the prompt spells it out, and says what came of it. */
+function artifactCallResponses(text, toolNames, conversationId) {
   const { name, args, repair } = JSON.parse(
     text.slice(text.indexOf(ARTIFACT_CALL_MARKER) + ARTIFACT_CALL_MARKER.length),
   );
@@ -1736,24 +1753,26 @@ function artifactCallResponses(text, toolNames) {
     type: 'tool_call',
   });
   const first = call(name, args);
-  if (!repair) {
-    return { responses: ['', `E2E ${name} done`], toolCalls: [first] };
-  }
   let second;
   return {
     responses: [''],
-    resolveInvocation: async (messages) => {
+    resolveInvocation: async (messages, options) => {
       const heard = ({ id }) => {
         const message = findLastToolMessage(messages, id);
         return message && JSON.parse(getContentText(message.content));
       };
       const saved = heard(first);
       if (!saved) {
-        /** No model writes an artifact before the browser has begun to follow the run. */
-        await new Promise((resolve) => setTimeout(resolve, ARTIFACT_WRITING_MS));
+        await untilFollowed(conversationId, options?.signal);
         return { response: '', toolCalls: [first] };
       }
-      const { artifact_id, version, render } = saved;
+      const { artifact_id, version, render, error: refusal } = saved;
+      if (refusal) {
+        return { response: `E2E ${name} refused: ${refusal.code}, live ${saved.live_version}` };
+      }
+      if (!repair) {
+        return { response: `E2E ${name} done` };
+      }
       if (render?.status !== 'errors') {
         return { response: `E2E artifact displayed: ${render?.status} ${render?.reason ?? ''}` };
       }
@@ -4310,7 +4329,7 @@ function fixedChatRace(text) {
   };
 }
 
-function resolveResponses({ graph, messages, text, toolNames }) {
+function resolveResponses({ graph, messages, text, toolNames, conversationId }) {
   const race = fixedChatRace(text);
   if (race) return race;
   const session = sessionResponses(text);
@@ -4756,7 +4775,7 @@ function resolveResponses({ graph, messages, text, toolNames }) {
   }
 
   if (text.includes(ARTIFACT_CALL_MARKER)) {
-    return artifactCallResponses(text, toolNames);
+    return artifactCallResponses(text, toolNames, conversationId);
   }
 
   const backgroundDispatchName = getMarkerValue(text, BACKGROUND_DISPATCH_MARKER);
@@ -4858,6 +4877,7 @@ module.exports = function fakeModelHook(run, context) {
         messages: context?.messages,
         text,
         toolNames,
+        conversationId: context?.conversationId,
       });
   overrideModel({
     graph,

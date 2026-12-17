@@ -189,7 +189,10 @@ test('an agent is told when nobody sees what it saved, and the person can ask fo
         { files },
       ),
     );
-    await expect(messagesView(page).getByText('E2E artifact displayed: pending')).toBeVisible();
+    /** Declined by the browser, not given up after the wait. */
+    await expect(
+      messagesView(page).getByText('E2E artifact displayed: pending not_open', { exact: true }),
+    ).toBeVisible();
     await page.evaluate(() => Reflect.deleteProperty(document, 'visibilityState'));
 
     if ((await panel(page, title).count()) === 0) await row(page, 2, title).click();
@@ -232,6 +235,9 @@ test('a change that is based on an older version is refused, and nothing is lost
         files: [{ path: 'index.html', content: heading(text) }],
       });
     await sendMessageAndWaitForCompletion(page, change(1, 'Too late'));
+    await expect(
+      messagesView(page).getByText('E2E update_artifact refused: version_conflict, live 2'),
+    ).toBeVisible();
     const { artifact } = await requestJson<{ artifact: { currentVersion: number } }>(page, {
       token,
       path: `/api/artifacts/${artifactId}`,
