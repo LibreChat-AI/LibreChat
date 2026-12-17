@@ -8,6 +8,7 @@ import type { GenerationJob } from '~/types/stream';
 import type { Response } from './types';
 import { hasDurableAgentInterruptCheckpoint, resolveCheckpointerConfig } from '../checkpointer';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
+import { captureResponseProjectionState } from './projectionState';
 import { buildPendingBackgroundResponse } from './background';
 import { responseTenantId } from './scope';
 
@@ -110,6 +111,7 @@ export async function pauseResponseForReview(
         providerExecutionId,
         expiresAt,
         partialResponseJSON: JSON.stringify(input.partial),
+        projectionJSON: JSON.stringify(captureResponseProjectionState(input.partial)),
         ...(input.visibleOutputTokens == null
           ? {}
           : { visibleOutputTokens: input.visibleOutputTokens }),

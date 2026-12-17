@@ -67,7 +67,8 @@ export function byAttempt(rows: Document[]): Document[] {
 /**
  * What is wrong with the spend records, given what the provider charged for: each attempt that
  * reported usage has exactly one prompt and one completion record with its numbers, and no
- * record stands without an attempt.
+ * record stands without an attempt. The app charges an estimate for an attempt it abandoned, which
+ * reported nothing: one pair at most, whose numbers the recording keeps.
  */
 export function auditUsage(attempts: Attempt[], rows: Document[]): string[] {
   const problems: string[] = [];
@@ -81,6 +82,13 @@ export function auditUsage(attempts: Attempt[], rows: Document[]): string[] {
       const index = open.indexOf(expected);
       if (index < 0) problems.push(`missing: ${expected}`);
       else open.splice(index, 1);
+    }
+  }
+  for (const { model, outcome } of attempts) {
+    if (outcome !== 'abandoned') continue;
+    for (const half of ['prompt', 'completion']) {
+      const index = open.findIndex((row) => row.startsWith(`${model} ${half} `));
+      if (index >= 0) open.splice(index, 1);
     }
   }
   return [...problems, ...open.map((extra) => `without an attempt: ${extra}`)];

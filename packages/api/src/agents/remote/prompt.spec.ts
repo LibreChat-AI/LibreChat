@@ -258,6 +258,8 @@ describe('prepareResponseRunPrompt', () => {
     expect(formatResponseMessages).toHaveBeenCalledWith(
       [{ role: 'user', content: 'Hello' }],
       new Set(),
+      false,
+      false,
     );
     expect(seenAgentInstructions).toEqual(['You are a librarian.']);
     expect(primaryConfig.instructions).toBe('You are a librarian.\n\nAnswer in German.');

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { DndProvider } from 'react-dnd';
 import { createInstance } from 'i18next';
 import { createStore, Provider } from 'jotai';
@@ -46,6 +46,7 @@ export function ChatRoot({
     });
     return { i18n, store: createStore(), query: new QueryClient() };
   });
+  useRelease(resources.query);
   return (
     <div ref={setRoot} className="librechat bg-surface-primary h-full font-sans">
       {root && (
@@ -62,6 +63,22 @@ export function ChatRoot({
       )}
     </div>
   );
+}
+
+/** Lets go of what the chat read once it is gone. The cache would hold it for five more minutes, on a
+ *  timer for each query. It waits for the parts below to stop reading, and for Strict Mode, which
+ *  mounts the chat again at once. */
+function useRelease(query: QueryClient): void {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      queueMicrotask(() => {
+        if (!mounted.current) query.clear();
+      });
+    };
+  }, [query]);
 }
 
 function Scope({

@@ -1460,16 +1460,29 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
       findOneAndUpdateVersions.set(query, version);
     }
     if (privateExcludedPath != null) {
-      const projection = query.projection() as Record<string, number> | null;
-      const callerRequestedPrivatePath = Object.entries(projection ?? {}).some(
+      const projection = query.projection() as Record<string, unknown> | null;
+      const entries = Object.entries(projection ?? {});
+      const isInclusion = (value: unknown) => value === 1 || value === true;
+      const callerRequestedPrivatePath = entries.some(
         ([path, included]) =>
-          included === 1 &&
+          isInclusion(included) &&
           (path === privateExcludedPath ||
             path === `+${privateExcludedPath}` ||
             path.startsWith(`${privateExcludedPath}.`)),
       );
       if (!callerRequestedPrivatePath) {
-        query.select(`+${privateExcludedPath}`);
+        /** Appending `+path` to an `_id`-only projection makes Mongoose emit
+         * `{ _id: 1 }` plus `: 0` for every other `select: false` sibling —
+         * rejected by Amazon DocumentDB and returning full documents on
+         * MongoDB. A bare inclusion keeps the projection pure inclusion while
+         * `post('findOneAndUpdate')` still strips the injected path. */
+        const idOnly =
+          entries.length > 0 &&
+          entries.some(([path, value]) => path === '_id' && isInclusion(value)) &&
+          entries.every(
+            ([path, value]) => (path === '_id' || path.startsWith('+')) && isInclusion(value),
+          );
+        query.select(idOnly ? privateExcludedPath : `+${privateExcludedPath}`);
         queriesWithInjectedPrivatePath.add(query);
       }
     }

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { at } from './json.mts';
 
 /**
  * Where the entry points differ today for no good reason. Each line holds while the difference
@@ -22,12 +23,25 @@ const KNOWN: Difference[] = [
         return completions.includes('Error: ') && !responses.includes('response.failed');
       }),
   },
+  {
+    says: 'a stopped chat turn is charged an estimate, a run left by its API caller nothing',
+    holds: () =>
+      size(recording('chat/stop'), 'stored', 'usage') === 2 &&
+      ['completions', 'responses'].every(
+        (route) => size(recording(`${route}-stream/caller-leaves`), 'stored', 'usage') === 0,
+      ),
+  },
 ];
 
 function recording(name: string): unknown {
   return JSON.parse(
     fs.readFileSync(path.join(import.meta.dirname, 'recordings', `${name}.json`), 'utf8'),
   );
+}
+
+function size(value: unknown, ...keys: (string | number)[]): number {
+  const found = at(value, ...keys);
+  return Array.isArray(found) ? found.length : -1;
 }
 
 for (const { says, holds } of KNOWN) {

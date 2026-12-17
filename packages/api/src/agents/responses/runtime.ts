@@ -43,6 +43,7 @@ import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
 import { resolveAgentBuilderAllowAlwaysPolicy } from '../builder';
 import { assertCodeExecutionApprovalBinding } from '../execution';
 import { storedToolContinuationReference } from './continuation';
+import { readResponseProjectionState } from './projectionState';
 import { getBackgroundResponseWorkerAdmission } from './worker';
 import { getChatProjectContextKey } from '~/projects/context';
 import { buildPendingBackgroundResponse } from './background';
@@ -228,6 +229,8 @@ export function createResponseExecutionRuntime(
       !restored.store
     )
       throw new Error('Response resume output identity changed');
+    const projection = admission.record.review?.projectionJSON;
+    if (projection !== undefined) readResponseProjectionState(restored, JSON.parse(projection));
     prefix = restored;
     return prefix;
   }

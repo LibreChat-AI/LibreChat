@@ -469,6 +469,14 @@ jobs:
       - name: Provision MongoDB memory-server binary
         uses: ./.github/actions/mongodb-binary
 
+      - name: Provide redis-server and redis-cli
+        uses: ./.github/actions/redis-binaries
+
+      - name: Start Redis
+        run: |
+          redis-server --daemonize yes --port 6379 --save '' --appendonly no
+          timeout 30 bash -c 'until redis-cli -p 6379 ping; do sleep 0.5; done'
+
       - name: Compare agent runs with their recordings
         run: npm run e2e:golden
 

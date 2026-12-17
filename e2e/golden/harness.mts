@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import type { Json } from './json.mts';
 import type { Turn } from './provider.mts';
+import type { Setup } from './server.mts';
 import { auditUsage, byAttempt, Store } from './store.mts';
-import { MODELS, PROVIDER } from './config.mts';
-import { Normalizer } from './normalize.mts';
+import { MODELS, NATIVE, PROVIDER } from './config.mts';
+import { Normalizer, settleOrder } from './normalize.mts';
 import { Provider } from './provider.mts';
 import { Timeline } from './timeline.mts';
 import { Client } from './client.mts';
@@ -37,8 +38,8 @@ export class Harness {
   private account: Owner | undefined;
   private urls = { provider: '', mcp: '' };
 
-  constructor({ replicated = false }: { replicated?: boolean } = {}) {
-    this.server = new Server(replicated);
+  constructor(setup: Setup = {}) {
+    this.server = new Server(setup);
   }
 
   get store(): Store {
@@ -81,6 +82,7 @@ export class Harness {
     const names = new Normalizer();
     names.name(this.owner.id, 'user');
     names.literal(this.server.origin, 'server');
+    names.literal(encodeURIComponent(this.server.origin), 'server');
     names.literal(this.urls.provider, 'provider');
     names.literal(this.urls.mcp, 'mcp');
     return names;
@@ -112,7 +114,7 @@ export class Case {
       token: this.harness.owner.token,
       body: {
         name: `Golden ${label}`,
-        provider: PROVIDER,
+        provider: model === 'native' ? NATIVE : PROVIDER,
         model: MODELS[model],
         model_parameters: {},
         ...rest,
@@ -133,11 +135,15 @@ export class Case {
   }
 }
 
-interface Options {
+export interface Options {
   /** Extra condition for the run to count as over. */
   done?: () => Promise<boolean>;
   /** Provider requests come from agents that run side by side, so they are sorted by model. */
   parallel?: boolean;
+  /** Another file makes the recording; this one is only held to it. */
+  compareOnly?: boolean;
+  /** Applied to both sides, where this server's known differences would fail every case. */
+  settle?: (recorded: unknown) => unknown;
 }
 
 /**
@@ -168,7 +174,11 @@ export function golden(
 
     const transactions = await store.fresh('transactions');
     assert.deepEqual(provider.unscripted, [], 'the provider got a request no turn was written for');
-    assert.deepEqual(provider.left(), [], 'a scripted turn was never asked for');
+    assert.deepEqual(
+      provider.left(),
+      [],
+      `a scripted turn was never asked for; the caller saw ${JSON.stringify(seen).slice(0, 2000)}`,
+    );
     assert.deepEqual(
       auditUsage(provider.attempts, transactions),
       [],
@@ -178,36 +188,41 @@ export function golden(
     const attempts = options.parallel
       ? [...provider.attempts].sort((a, b) => (a.model < b.model ? -1 : 1))
       : provider.attempts;
-    compare(
-      name,
-      current.names.apply({
-        caller: seen,
-        provider: attempts,
-        mcp: mcp.toolCalls(),
-        stored: {
-          conversations: await store.fresh('conversations'),
-          messages: await store.fresh('messages'),
-          usage: byAttempt(transactions),
-          keyRuns: await store.fresh('agentkeyruns'),
-        },
-      }),
-    );
+    const recorded = current.names.apply({
+      caller: seen,
+      provider: attempts,
+      mcp: mcp.toolCalls(),
+      stored: {
+        conversations: await store.fresh('conversations'),
+        messages: await store.fresh('messages'),
+        usage: byAttempt(transactions),
+        keyRuns: await store.fresh('agentkeyruns'),
+      },
+    });
+    const write = UPDATE && !options.compareOnly;
+    const settle = options.settle ?? ((value) => value);
+    compare(name, options.parallel ? settleOrder(recorded) : recorded, { write, settle });
   });
 }
 
-function compare(name: string, actual: unknown): void {
+function compare(
+  name: string,
+  actual: unknown,
+  { write, settle }: { write: boolean; settle: (recorded: unknown) => unknown },
+): void {
   const file = path.join(RECORDINGS, `${name}.json`);
-  if (UPDATE) {
+  if (write) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, `${JSON.stringify(actual, null, 2)}\n`);
     return;
   }
   assert.ok(fs.existsSync(file), `No recording for ${name}; run npm run e2e:golden:update`);
-  assert.deepEqual(actual, JSON.parse(fs.readFileSync(file, 'utf8')), `${name} changed`);
+  const recorded = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual(settle(actual), settle(recorded), `${name} changed`);
 }
 
 /** Starts a harness for the file that calls it, and stops it after the last test. */
-export function setup(options: { replicated?: boolean } = {}): Harness {
+export function setup(options: Setup = {}): Harness {
   const harness = new Harness(options);
   before(() => harness.start(), { timeout: 240_000 });
   after(() => harness.stop(), { timeout: 60_000 });

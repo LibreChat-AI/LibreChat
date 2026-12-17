@@ -1,5 +1,9 @@
-/** The one model endpoint; its provider is scripted (`provider.mts`). */
+import type { Setup } from './server.mts';
+
+/** The model endpoint; its provider is scripted (`provider.mts`). */
 export const PROVIDER = 'Golden';
+/** The same provider behind Anthropic's protocol. */
+export const NATIVE = 'Golden Messages';
 
 /** Turns are scripted per model, so each role in a case has a model of its own. */
 export const MODELS = {
@@ -7,10 +11,14 @@ export const MODELS = {
   child: 'golden-child',
   other: 'golden-other',
   title: 'golden-title',
+  native: 'golden-native',
 } as const;
 
 /** The whole server configuration. Written as JSON, which is also YAML. */
-export function createConfig(urls: { provider: string; mcp: string }): Record<string, unknown> {
+export function createConfig(
+  urls: { provider: string; mcp: string },
+  { approvalSeconds }: Setup,
+): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
     type: 'streamable-http',
@@ -22,6 +30,7 @@ export function createConfig(urls: { provider: string; mcp: string }): Record<st
   return {
     version: '1.3.11',
     cache: true,
+    sessionHandoff: true,
     interface: {
       remoteAgents: { use: true, create: true },
       schedules: { use: true, minIntervalMinutes: 1 },
@@ -64,6 +73,7 @@ export function createConfig(urls: { provider: string; mcp: string }): Record<st
           'ask_user_question',
           'run_in_background',
         ],
+        ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
         remoteApi: { background: { enabled: true } },
         toolApproval: { enabled: true, mode: 'bypass', ask: ['mcp:plain:guarded'] },
       },
@@ -75,6 +85,15 @@ export function createConfig(urls: { provider: string; mcp: string }): Record<st
           models: { default: Object.values(MODELS), fetch: false },
           titleConvo: false,
           modelDisplayLabel: PROVIDER,
+        },
+        {
+          name: NATIVE,
+          provider: 'anthropic',
+          apiKey: 'golden-provider-key',
+          baseURL: new URL(urls.provider).origin,
+          models: { default: [MODELS.native], fetch: false },
+          titleConvo: false,
+          modelDisplayLabel: NATIVE,
         },
       ],
     },
