@@ -27,6 +27,7 @@ jest.mock('@librechat/api', () => ({
   createAgentTriggerIngressHandlers: mockCreateAgentTriggerIngressHandlers,
   createStoredChatReader: jest.requireActual('@librechat/api').createStoredChatReader,
   createMessageFilterPii: () => (_req, _res, next) => next(),
+  createRemoteModeration: () => (_req, _res, next) => next(),
 }));
 
 jest.mock('~/models', () => ({
