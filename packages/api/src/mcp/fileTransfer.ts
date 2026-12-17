@@ -718,10 +718,50 @@ export function formatMCPTransferOutcome(
   ];
 }
 
+export type MCPProvisionContext = ProvisionToolContext & {
+  codeExecutionContext?: ProvisionToolContext['codeExecutionContext'] &
+    Pick<CodeExecutionContext, 'environmentType' | 'codeWorkspace'>;
+};
+
+const reservedTransferBytesByContext = new WeakMap<ProvisionToolContext, Map<string, number>>();
+
+function getExistingProvisionBytes(context: ProvisionToolContext): number {
+  const seen = new Map<string, number>();
+  for (const file of context.tool_resources?.execute_code?.files ?? []) {
+    if (file?.file_id && typeof file.bytes === 'number' && file.bytes > 0) {
+      seen.set(file.file_id, file.bytes);
+    }
+  }
+  for (const file of context.provisionState?.codeEnvFiles ?? []) {
+    if (
+      file?.file_id &&
+      typeof file.bytes === 'number' &&
+      file.bytes > 0 &&
+      !seen.has(file.file_id)
+    ) {
+      seen.set(file.file_id, file.bytes);
+    }
+  }
+  const pending = reservedTransferBytesByContext.get(context);
+  if (pending) {
+    for (const [id, bytes] of pending) {
+      if (!seen.has(id) && bytes > 0) {
+        seen.set(id, bytes);
+      }
+    }
+  }
+  let total = 0;
+  for (const bytes of seen.values()) {
+    total += bytes;
+  }
+  return total;
+}
+
 export interface MCPFileTransferStorageDeps {
   req: ServerRequest;
   endpoint?: string;
   endpointType?: EModelEndpoint;
+  provisionContext?: MCPProvisionContext;
   getFileStrategy: (
     appConfig: ServerRequest['config'],
     options: { isImage?: boolean; context?: FileContext },
@@ -752,12 +792,15 @@ export function createMCPFileTransferSaver({
   req,
   endpoint,
   endpointType,
+  provisionContext,
   getFileStrategy,
   getStrategyFunctions,
   createFile,
   fileRecordExists,
   getRetentionExpiry,
 }: MCPFileTransferStorageDeps): MCPFileTransferSaver {
+  const localReservedBytes = new Map<string, number>();
+
   return async ({
     buffer,
     filename,
@@ -814,71 +857,105 @@ export function createMCPFileTransferSaver({
       );
     }
 
-    signal?.throwIfAborted();
-    const retentionExpiry = await getRetentionExpiry(req);
-    signal?.throwIfAborted();
     const file_id = randomUUID();
-    const flatName = flattenArtifactPath(filename, NAME_MAX - file_id.length - 2);
-    const storageFileName = `${file_id}__${flatName}`;
-    const tenantId = req.user?.tenantId;
+    let reservationBucket: Map<string, number> | undefined;
+    if (endpointFileConfig?.totalSizeLimit != null && endpointFileConfig.totalSizeLimit > 0) {
+      let consumedBytes = 0;
+      if (provisionContext) {
+        consumedBytes = getExistingProvisionBytes(provisionContext);
+        reservationBucket = reservedTransferBytesByContext.get(provisionContext);
+        if (!reservationBucket) {
+          reservationBucket = new Map<string, number>();
+          reservedTransferBytesByContext.set(provisionContext, reservationBucket);
+        }
+      } else {
+        for (const bytes of localReservedBytes.values()) {
+          consumedBytes += bytes;
+        }
+        reservationBucket = localReservedBytes;
+      }
+      if (consumedBytes + buffer.byteLength > endpointFileConfig.totalSizeLimit) {
+        throw new MCPFileTransferPolicyError(
+          `exceeds endpoint totalSizeLimit of ${endpointFileConfig.totalSizeLimit} bytes`,
+        );
+      }
+      reservationBucket.set(file_id, buffer.byteLength);
+    }
 
-    const filepath = await strategy.saveBuffer({
-      userId,
-      buffer,
-      fileName: storageFileName,
-      basePath: 'uploads',
-      tenantId,
-    });
+    try {
+      signal?.throwIfAborted();
+      const retentionExpiry = await getRetentionExpiry(req);
+      signal?.throwIfAborted();
+      const flatName = flattenArtifactPath(filename, NAME_MAX - file_id.length - 2);
+      const storageFileName = `${file_id}__${flatName}`;
+      const tenantId = req.user?.tenantId;
 
-    const storageMetadata = getStorageMetadata({ filepath, source });
-    const storedCleanup = {
-      req,
-      logger,
-      recordExists: fileRecordExists,
-      resolveDeleteFile: () => getStrategyFunctions(source).deleteFile,
-      stored: { file_id, filepath, source, ...storageMetadata },
-    };
+      const filepath = await strategy.saveBuffer({
+        userId,
+        buffer,
+        fileName: storageFileName,
+        basePath: 'uploads',
+        tenantId,
+      });
 
-    return await withStoredUploadCleanup(
-      { ...storedCleanup, trackWrite: true },
-      async (beginWrite) => {
-        signal?.throwIfAborted();
-        beginWrite();
-        const saved = await createFile(
-          {
-            user: userId,
-            ...(tenantId != null ? { tenantId } : {}),
-            file_id,
-            filepath,
-            ...storageMetadata,
-            filename,
-            originalName: filename,
-            bytes: buffer.byteLength,
-            type: mimeType,
-            source: source as FileSources,
-            context: FileContext.message_attachment,
-            llmDeliveryPath: 'none',
-            ...(conversationId ? { conversationId } : {}),
-            ...retentionExpiry,
-            metadata: {
-              destinationChosen: true,
-              codeDestination: true,
-              mcpFileTransfer: {
-                serverName,
-                toolName,
-                ...(uri ? { uri } : {}),
-                sha256,
+      const storageMetadata = getStorageMetadata({ filepath, source });
+      const storedCleanup = {
+        req,
+        logger,
+        recordExists: fileRecordExists,
+        resolveDeleteFile: () => getStrategyFunctions(source).deleteFile,
+        stored: { file_id, filepath, source, ...storageMetadata },
+      };
+
+      const persisted = await withStoredUploadCleanup(
+        { ...storedCleanup, trackWrite: true },
+        async (beginWrite) => {
+          signal?.throwIfAborted();
+          beginWrite();
+          const saved = await createFile(
+            {
+              user: userId,
+              ...(tenantId != null ? { tenantId } : {}),
+              file_id,
+              filepath,
+              ...storageMetadata,
+              filename,
+              originalName: filename,
+              bytes: buffer.byteLength,
+              type: mimeType,
+              source: source as FileSources,
+              context: FileContext.message_attachment,
+              llmDeliveryPath: 'none',
+              ...(conversationId ? { conversationId } : {}),
+              ...retentionExpiry,
+              metadata: {
+                destinationChosen: true,
+                codeDestination: true,
+                mcpFileTransfer: {
+                  serverName,
+                  toolName,
+                  ...(uri ? { uri } : {}),
+                  sha256,
+                },
               },
             },
-          },
-          true,
-        );
-        if (!saved) {
-          throw new Error('Failed to create persisted file record');
-        }
-        return normalizePersistedFile(saved as Record<string, unknown>);
-      },
-    );
+            true,
+          );
+          if (!saved) {
+            throw new Error('Failed to create persisted file record');
+          }
+          return normalizePersistedFile(saved as Record<string, unknown>);
+        },
+      );
+      if (reservationBucket && persisted.file_id && persisted.file_id !== file_id) {
+        reservationBucket.delete(file_id);
+        reservationBucket.set(persisted.file_id, buffer.byteLength);
+      }
+      return persisted;
+    } catch (error) {
+      reservationBucket?.delete(file_id);
+      throw error;
+    }
   };
 }
 
@@ -895,7 +972,7 @@ export interface MCPFileTransferLoadOptions {
   agentId?: string;
   runFileSharingActive?: boolean;
   codeExecutionContext?: Pick<CodeExecutionContext, 'environmentType' | 'codeWorkspace'> | null;
-  provisionContext?: ProvisionToolContext;
+  provisionContext?: MCPProvisionContext;
   provisionContexts?: Map<string, ProvisionToolContext> | Iterable<ProvisionToolContext>;
   sandboxDirectory?: string;
   endpoint?: string;
@@ -976,8 +1053,10 @@ export async function resolveMCPFileTransferContext({
 
   const resolvedRecordExists =
     fileRecordExists ?? (findFileById ? createRecordExists(findFileById) : async () => false);
+  const effectiveCodeExecutionContext =
+    provisionContext?.codeExecutionContext ?? codeExecutionContext;
   const resolvedSandboxDirectory =
-    sandboxDirectory ?? CODE_FILE_CONTEXT_ROOTS[getCodeFileLocation(codeExecutionContext)];
+    sandboxDirectory ?? CODE_FILE_CONTEXT_ROOTS[getCodeFileLocation(effectiveCodeExecutionContext)];
 
   return {
     fileTransferPolicy: fileTransferConfig!,
@@ -985,6 +1064,7 @@ export async function resolveMCPFileTransferContext({
       req,
       endpoint,
       endpointType,
+      provisionContext,
       getFileStrategy,
       getStrategyFunctions,
       createFile,

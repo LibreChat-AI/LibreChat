@@ -841,4 +841,124 @@ describe('MCP binary file transfer to code interpreter', () => {
       [first.sandboxFilename, second.sandboxFilename].sort(),
     );
   });
+
+  it('uses the initialized provisionContext codeExecutionContext over a managed batch fallback', async () => {
+    const resolved = await resolveMCPFileTransferContext({
+      req: makeReq(),
+      agentToolKeys: [Tools.execute_code],
+      codeExecutionContext: { environmentType: 'managed' },
+      provisionContext: {
+        codeExecutionContext: {
+          environmentType: 'attached',
+          codeWorkspace: { id: 'ws-init', name: 'workspace' } as never,
+        },
+      },
+      checkCapability: jest.fn(async () => true),
+      checkRunCodePermission: jest.fn(async () => true),
+      getFileStrategy: () => FileSources.local,
+      getStrategyFunctions: () => ({ saveBuffer: jest.fn() }),
+      createFile: jest.fn(),
+      fileRecordExists: jest.fn(async () => false),
+      getRetentionExpiry: jest.fn(async () => ({})),
+    });
+
+    expect(resolved?.sandboxDirectory).toBe('$LIBRECHAT_CODE_DATA_DIR');
+  });
+
+  it('enforces endpoint totalSizeLimit across existing attachments and consecutive MCP transfers', async () => {
+    const threeMb = Buffer.concat([BINARY_PDF, Buffer.alloc(3 * 1024 * 1024, 0x41)]);
+    const existingAttachment: TFile = {
+      file_id: 'existing-1',
+      filename: 'prior.pdf',
+      filepath: '/uploads/user-1/existing-1__prior.pdf',
+      user: 'user-1',
+      tenantId: 'tenant-1',
+      type: 'application/pdf',
+      bytes: 1.5 * 1024 * 1024,
+      source: FileSources.local,
+      context: FileContext.message_attachment,
+      embedded: false,
+      usage: 0,
+      object: 'file',
+      llmDeliveryPath: 'none',
+    };
+    const provisionContext: ProvisionToolContext = {
+      tool_resources: {
+        [EToolResources.execute_code]: { files: [existingAttachment] },
+      },
+    };
+    const req = makeReq({
+      config: {
+        fileStrategy: FileSources.local,
+        fileConfig: {
+          endpoints: {
+            agents: {
+              fileSizeLimit: 10,
+              totalSizeLimit: 5,
+            },
+          },
+        },
+        mcpSettings: {
+          fileTransfer: {
+            enabled: true,
+            maxFiles: 10,
+            maxFileBytes: 20 * 1024 * 1024,
+            maxTotalBytes: 50 * 1024 * 1024,
+          },
+        },
+      } as unknown as ServerRequest['config'],
+    });
+
+    const saveBuffer = jest.fn(async ({ fileName }) => `/uploads/user-1/${fileName}`);
+    const createFile = jest.fn(async (data) => ({
+      object: 'file',
+      embedded: false,
+      usage: 0,
+      ...data,
+    }));
+    const saveMCPFile = createMCPFileTransferSaver({
+      req,
+      endpoint: 'agents',
+      provisionContext,
+      getFileStrategy: () => FileSources.local,
+      getStrategyFunctions: () => ({ saveBuffer, deleteFile: jest.fn(async () => undefined) }),
+      createFile,
+      fileRecordExists: async () => true,
+      getRetentionExpiry: async () => ({}),
+    });
+
+    const outcomes = await transferMCPToolResources({
+      result: {
+        content: [
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file:///first.pdf',
+              mimeType: 'application/pdf',
+              blob: threeMb.toString('base64'),
+            },
+          },
+          {
+            type: 'resource',
+            resource: {
+              uri: 'file:///second.pdf',
+              mimeType: 'application/pdf',
+              blob: threeMb.toString('base64'),
+            },
+          },
+        ],
+      },
+      policy: resolveMCPFileTransferPolicy({ enabled: true }),
+      serverName: 'mail',
+      toolName: 'download',
+      saveFile: saveMCPFile,
+    });
+
+    expect(saveBuffer).toHaveBeenCalledTimes(1);
+    expect(outcomes.get(0)?.status).toBe('transferred');
+    expect(outcomes.get(1)).toMatchObject({
+      status: 'rejected',
+      reason: expect.stringContaining('exceeds endpoint totalSizeLimit'),
+    });
+  });
 });
