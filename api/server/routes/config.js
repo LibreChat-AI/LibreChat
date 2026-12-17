@@ -30,6 +30,7 @@ const {
   getClientLimits,
   resolvePullRequestCapabilities,
   eventsCapabilities,
+  exhibitCapabilities,
   resolveMarketplaceStartup,
   resolveAutomationsAvailability,
   resolvePreLoginAppConfig,
@@ -367,6 +368,7 @@ router.get('/', async function (req, res) {
       ...resolvePullRequestCapabilities(appConfig, process.env),
       /** Lets the client skip asking who may set agent events up when they are off. */
       ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
+      ...exhibitCapabilities(appConfig),
       ...(await marketplaceStartup),
       ...automations,
       ...resolveCompactionCapabilities(appConfig),

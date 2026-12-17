@@ -1,8 +1,11 @@
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import type {
+  TArtifact,
+  TArtifactView,
   TArtifactDetail,
   TArtifactReport,
+  TUpdateArtifact,
   TPublishArtifact,
   ArtifactVersionEvent,
 } from 'librechat-data-provider';
@@ -21,6 +24,44 @@ export const usePublishArtifactMutation = (id: string) => {
       },
     },
   );
+};
+
+/** Title and description. The answer is the artifact as it is now. */
+export const useUpdateArtifactMutation = (id: string) => {
+  const client = useQueryClient();
+  return useMutation<TArtifact, unknown, TUpdateArtifact>(
+    (payload) => dataService.updateArtifact(id, payload),
+    {
+      onSuccess: (artifact) =>
+        client.setQueryData<TArtifact | null>([QueryKeys.artifact, id], artifact),
+      /** After a failure too: a conflict or a refusal means that what is cached is out of date. */
+      onSettled: () => void client.invalidateQueries([QueryKeys.artifacts]),
+    },
+  );
+};
+
+export const useArchiveArtifactMutation = (id: string) => {
+  const client = useQueryClient();
+  return useMutation<TArtifact, unknown, boolean>(
+    (archived) => dataService.archiveArtifact(id, archived),
+    {
+      onSettled: () => {
+        void client.invalidateQueries([QueryKeys.artifact, id]);
+        void client.invalidateQueries([QueryKeys.artifacts]);
+      },
+    },
+  );
+};
+
+export const useDeleteArtifactMutation = (id: string) => {
+  const client = useQueryClient();
+  return useMutation<void, unknown, void>(() => dataService.deleteArtifact(id), {
+    onSuccess: () => {
+      client.setQueryData<TArtifact | null>([QueryKeys.artifact, id], null);
+      client.setQueryData<TArtifactView | null>([QueryKeys.artifact, id, 'managed'], null);
+    },
+    onSettled: () => void client.invalidateQueries([QueryKeys.artifacts]),
+  });
 };
 
 /** The last report about each version that is on its way. Outlives a panel that is closed. */

@@ -17,6 +17,7 @@ import {
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import useLocalize from '~/hooks/useLocalize';
 import useFindings from './useFindings';
+import Options from './library/Options';
 import { changingAtom } from './state';
 import { artifactUrl } from './links';
 import Versions from './Versions';
@@ -232,6 +233,7 @@ export default function Panel({
                 resourceType={ResourceType.ARTIFACT}
               />
             )}
+            {!onClose && <Options artifact={known} />}
           </>
         )
       }

@@ -1,8 +1,14 @@
 import type { TArtifactVersionRef } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import { useArtifactQuery } from '~/data-provider/Exhibits';
+import {
+  isArtifactGone,
+  useArtifactQuery,
+  useArtifactAddressQuery,
+  useManagedArtifactQuery,
+} from '~/data-provider/Exhibits';
 import useDocumentTitle from '~/hooks/useDocumentTitle';
 import useLocalize from '~/hooks/useLocalize';
+import Managed from './library/Managed';
 import Notice from './Notice';
 import Panel from './Panel';
 
@@ -26,7 +32,15 @@ export default function Page({ artifactId, version, userName, onShow, onAsk, lea
   const localize = useLocalize();
   const { data: known } = useArtifactQuery(artifactId);
   const title = localize('com_ui_exhibit');
-  useDocumentTitle(known?.title ?? title);
+  /** The request of the panel, not another one. */
+  const { error } = useArtifactAddressQuery(artifactId, version);
+  const isGone = known === null || isArtifactGone(error);
+  /** Only asked for then. Everyone but a manager hears the same again: there is no such artifact. */
+  const { data: managed } = useManagedArtifactQuery(artifactId, isGone);
+  useDocumentTitle(known?.title ?? managed?.artifact.title ?? title);
+  if (isGone && managed) {
+    return <Managed artifact={managed.artifact} owner={managed.owner} lead={lead} />;
+  }
   return (
     <Panel
       lead={lead}

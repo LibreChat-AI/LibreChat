@@ -24,6 +24,7 @@ import type {
   TArtifactDetail,
   TExhibitsConfig,
   TArtifactError,
+  TArtifactEntry,
   TArtifactList,
   TArtifactView,
   TArtifact,
@@ -90,6 +91,8 @@ export interface ArtifactServiceDeps {
     | 'listArtifacts'
     | 'purgeArtifact'
     | 'countArtifacts'
+    | 'getUserNames'
+    | 'findPublicResourceIds'
     | 'createArtifact'
     | 'updateArtifact'
     | 'publishArtifact'
@@ -205,6 +208,11 @@ export const settingsOf = ({ config }: ArtifactCaller): TExhibitsConfig =>
 export const displayWaitOf = (caller: ArtifactCaller): number =>
   settingsOf(caller).tools.displayWaitMs ?? exhibitsConfigSchema.parse({}).tools.displayWaitMs;
 
+/** What the startup configuration tells a signed-in client about the artifact library. */
+export const exhibitCapabilities = (config?: AppConfig): { exhibitsEnabled: boolean } => ({
+  exhibitsEnabled: config?.[EXHIBITS_CONFIG_KEY]?.enabled === true,
+});
+
 export function limitsOf(caller: ArtifactCaller): ArtifactLimits {
   const settings = settingsOf(caller);
   return {
@@ -269,7 +277,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
   }
 
   async function list({ user }: ArtifactCaller, input: ListInput): Promise<TArtifactList> {
-    const { scope, ...page } = input;
+    const { scope, withOwners, ...page } = input;
     const principals = await db.getUserPrincipals({
       userId: user.id,
       role: user.role,
@@ -286,15 +294,25 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       ...(scope === 'mine' && { author: user.id }),
       ...(scope === 'shared' && { excludeAuthor: user.id }),
     });
-    const permissions = await db.getEffectivePermissionsForResources(
-      principals,
-      ResourceType.ARTIFACT,
-      artifacts.map(({ _id }) => _id),
-    );
-    return {
-      data: artifacts.map((row) => toArtifact(row, permissions.get(row._id.toString()) ?? 0)),
-      nextCursor,
-    };
+    const ids = artifacts.map(({ _id }) => _id);
+    const [permissions, names, publicIds] = await Promise.all([
+      db.getEffectivePermissionsForResources(principals, ResourceType.ARTIFACT, ids),
+      withOwners ? db.getUserNames(artifacts.map(({ author }) => author.toString())) : null,
+      withOwners ? db.findPublicResourceIds(ResourceType.ARTIFACT, PermissionBits.VIEW, ids) : null,
+    ]);
+    const forEveryone = new Set(publicIds?.map(String));
+    const data = artifacts.map((row): TArtifactEntry => {
+      const id = row._id.toString();
+      const author = row.author.toString();
+      const isOwn = author === user.id;
+      const owner = isOwn ? undefined : names?.get(author);
+      return {
+        ...toArtifact(row, permissions.get(id) ?? 0),
+        ...(owner && { owner }),
+        ...(!isOwn && forEveryone.has(id) && { everyone: true }),
+      };
+    });
+    return { data, nextCursor };
   }
 
   const grantOwnership = (userId: string, resourceId: string) =>
@@ -382,7 +400,10 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     }
     const { permissions } = access;
     if ((permissions & PermissionBits.VIEW) === 0) {
-      return { ok: true, value: { artifact: toArtifact(artifact, permissions), version: null } };
+      const author = artifact.author.toString();
+      const owner = (await db.getUserNames([author])).get(author);
+      const value = { artifact: toArtifact(artifact, permissions), version: null };
+      return { ok: true, value: { ...value, ...(owner && { owner }) } };
     }
     /** A publish between the two reads can prune the version that was live in the first. */
     const snapshot = version ? { artifact, version } : await db.getArtifactSnapshot(id);
