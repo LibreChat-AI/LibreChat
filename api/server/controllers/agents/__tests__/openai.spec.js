@@ -1538,7 +1538,7 @@ describe('OpenAIChatCompletionController', () => {
 
     await OpenAIChatCompletionController(req, res);
 
-    expect(api.buildNonStreamingResponse.mock.calls.at(-1)[0]).toMatchObject({
+    expect(res.json.mock.calls.at(-1)[0]).toMatchObject({
       mcp: [{ ...outcome, agentId: child.id, skipped: true }],
     });
   });
@@ -1557,9 +1557,8 @@ describe('OpenAIChatCompletionController', () => {
       const mcp = [{ ...outcome, skipped: true }];
       if (stream) {
         expect(api.createFirstChunk).toHaveBeenCalledWith(expect.objectContaining({ mcp }));
-        expect(api.createOpenAIStreamTracker).toHaveBeenCalledWith(mcp);
       } else {
-        expect(api.buildNonStreamingResponse.mock.calls.at(-1)[0]).toMatchObject({ mcp });
+        expect(res.json.mock.calls.at(-1)[0]).toMatchObject({ mcp });
       }
       expect(api.createErrorResponse).not.toHaveBeenCalled();
     },
@@ -2343,6 +2342,41 @@ describe('OpenAIChatCompletionController', () => {
       );
       expect(api.initializeAgent).toHaveBeenCalled();
     });
+
+    it.each([
+      { store: true, status: 409 },
+      { store: false, status: undefined },
+    ])(
+      'answers $status when a run with store=$store continues the thread of a subagent',
+      async ({ store, status }) => {
+        const api = require('@librechat/api');
+        const models = require('~/models');
+        api.validateRequest.mockReturnValueOnce({
+          request: {
+            model: 'agent-123',
+            messages: [],
+            stream: false,
+            conversation_id: 'convo-abc',
+            store,
+          },
+        });
+        models.getConvo.mockResolvedValueOnce({
+          conversationId: 'convo-abc',
+          user: 'user-123',
+          subagentThread: { parentConversationId: 'convo-parent' },
+        });
+
+        await OpenAIChatCompletionController(req, res);
+
+        if (status) {
+          expect(res.status).toHaveBeenCalledWith(status);
+          expect(api.initializeAgent).not.toHaveBeenCalled();
+        } else {
+          expect(res.status).not.toHaveBeenCalled();
+          expect(api.initializeAgent).toHaveBeenCalled();
+        }
+      },
+    );
 
     it('keeps Project-unavailable errors as client not-found responses', async () => {
       const api = require('@librechat/api');

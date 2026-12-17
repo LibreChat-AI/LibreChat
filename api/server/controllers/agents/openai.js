@@ -423,6 +423,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
             userId: principal.userId,
             tenantId: principal.tenantId,
             conversationId: request.conversation_id,
+            rejectSubagentThread: request.store === true,
           },
           {
             getConvo: db.getConvo,

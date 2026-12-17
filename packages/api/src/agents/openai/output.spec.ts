@@ -1,11 +1,12 @@
 import type { Response } from 'express';
+import type { OpenAIResponseContext } from './types';
 import { createChatCompletionOutput, handleChatStorageError } from './output';
 import { ChatStorageError } from './stored';
 
-const context = { requestId: 'chatcmpl-result', created: 10, model: 'agent' };
+const base = { requestId: 'chatcmpl-result', created: 10, model: 'agent' };
 const usage = { prompt_tokens: 3, completion_tokens: 2, total_tokens: 5 };
 
-function session(streaming: boolean, store: boolean) {
+function session(streaming: boolean, store: boolean, context: OpenAIResponseContext = base) {
   const writer = {
     headersSent: streaming,
     write: jest.fn(() => true),
@@ -36,6 +37,11 @@ function session(streaming: boolean, store: boolean) {
   output.reasoning('summary');
   return { writer, res, storage, output };
 }
+
+it('hands the stream the MCP servers its first chunk already named', () => {
+  const mcp = [{ agentId: 'agent', server: 'warehouse', status: 'mcp_unavailable' as const }];
+  expect(session(true, false, { ...base, mcp }).output.tracker?.namedMCP).toBe(mcp);
+});
 
 it.each([false, true])(
   'preserves stateless output without a storage write (streaming %s)',
