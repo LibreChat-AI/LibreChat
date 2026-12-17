@@ -38,12 +38,7 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
       defaultPreset?: boolean;
       [key: string]: unknown;
     },
-  ) => Promise<
-    | IPreset
-    | {
-        message: string;
-      }
-  >;
+  ) => Promise<IPreset>;
   deletePresets: (
     user: string,
     filter?: Record<string, unknown>,
@@ -104,51 +99,41 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
       defaultPreset?: boolean;
       [key: string]: unknown;
     },
-  ): Promise<
-    | IPreset
-    | {
-        message: string;
-      }
-  > {
-    try {
-      const Preset = mongoose.models.Preset as Model<IPreset>;
-      const setter: Record<string, unknown> = { $set: {} };
-      const { user: _unusedUser, ...cleanPreset } = preset;
-      const update: Record<string, unknown> = { presetId, ...cleanPreset };
-      if (preset.tools && Array.isArray(preset.tools)) {
-        update.tools =
-          (preset.tools as Array<string | { pluginKey?: string }>)
-            .map((tool) => (typeof tool === 'object' && tool?.pluginKey ? tool.pluginKey : tool))
-            .filter((toolName) => typeof toolName === 'string') ?? [];
-      }
-      if (newPresetId) {
-        update.presetId = newPresetId;
-      }
-
-      if (defaultPreset) {
-        update.defaultPreset = defaultPreset;
-        update.order = 0;
-
-        /** One write demotes every other default, instead of a read then a by-id update. */
-        await Preset.updateMany(
-          { user, defaultPreset: true, ...(presetId != null && { presetId: { $ne: presetId } }) },
-          { $unset: { defaultPreset: '', order: '' } },
-        );
-      } else if (defaultPreset === false) {
-        update.defaultPreset = undefined;
-        update.order = undefined;
-        setter['$unset'] = { defaultPreset: '', order: '' };
-      }
-
-      setter.$set = update;
-      return await Preset.findOneAndUpdate({ presetId, user }, setter, {
-        new: true,
-        upsert: true,
-      });
-    } catch (error) {
-      logger.error('[savePreset] Error saving preset', error);
-      return { message: 'Error saving preset' };
+  ): Promise<IPreset> {
+    const Preset = mongoose.models.Preset as Model<IPreset>;
+    const setter: Record<string, unknown> = { $set: {} };
+    const { user: _unusedUser, ...cleanPreset } = preset;
+    const update: Record<string, unknown> = { presetId, ...cleanPreset };
+    if (preset.tools && Array.isArray(preset.tools)) {
+      update.tools =
+        (preset.tools as Array<string | { pluginKey?: string }>)
+          .map((tool) => (typeof tool === 'object' && tool?.pluginKey ? tool.pluginKey : tool))
+          .filter((toolName) => typeof toolName === 'string') ?? [];
     }
+    if (newPresetId) {
+      update.presetId = newPresetId;
+    }
+
+    if (defaultPreset) {
+      update.defaultPreset = defaultPreset;
+      update.order = 0;
+
+      /** One write demotes every other default, instead of a read then a by-id update. */
+      await Preset.updateMany(
+        { user, defaultPreset: true, ...(presetId != null && { presetId: { $ne: presetId } }) },
+        { $unset: { defaultPreset: '', order: '' } },
+      );
+    } else if (defaultPreset === false) {
+      update.defaultPreset = undefined;
+      update.order = undefined;
+      setter['$unset'] = { defaultPreset: '', order: '' };
+    }
+
+    setter.$set = update;
+    return Preset.findOneAndUpdate({ presetId, user }, setter, {
+      new: true,
+      upsert: true,
+    });
   }
 
   /**

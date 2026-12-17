@@ -37,6 +37,17 @@ async function defaultsFor(owner: string): Promise<string[]> {
   return docs.map((doc) => doc.presetId as string).sort();
 }
 
+it('rejects when MongoDB cannot persist the preset', async () => {
+  const Preset = mongoose.models.Preset;
+  await Preset.init();
+  await methods.savePreset(user, { presetId: 'original', title: 'Original' });
+  await methods.savePreset(user, { presetId: 'existing', title: 'Existing' });
+
+  await expect(
+    methods.savePreset(user, { presetId: 'original', newPresetId: 'existing' }),
+  ).rejects.toMatchObject({ code: 11000 });
+});
+
 describe('savePreset default handling', () => {
   it('demotes every other default of the same user, leaving other users untouched', async () => {
     await mongoose.models.Preset.create([
