@@ -80,6 +80,8 @@ import { isValidObjectIdString } from '~/utils/objectId';
 import { FixedScheduleConflict } from './fixedSchedule';
 import { decrementTagCounts } from './conversationTag';
 import { fixedScheduleClaim } from './fixedSchedule';
+import { chatPlaceholder } from './responseTicket';
+import { durableWrite } from '~/utils/durability';
 import logger from '~/config/winston';
 
 const CHAT_PUBLICATION_FIELDS = [
@@ -455,6 +457,16 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
       /** Casts plain string ids, so callers outside this package need not name the id type. */
       appendMessageIds?: Array<Types.ObjectId | string>;
       chatPublication?: ChatPublication;
+      /** Completes a background response. `fresh` fills the placeholder `target`; otherwise
+       *  `target` is the stored chat, written only while it is unchanged since `updatedAt`. */
+      responsePublication?: {
+        token: string;
+        target: string;
+        fresh: boolean;
+        updatedAt?: Date | null;
+        /** The chat counts membership changes, so a running history rebuild must notice this. */
+        tracked?: boolean;
+      };
       /** Advance the reply version and clear the catch-up after persisting an assistant reply. */
       stampReply?: boolean;
       /** Durable messageId paired atomically with a reply stamp. */
@@ -861,6 +873,8 @@ export interface ConversationMethodDeps
     FixedScheduleWrites {
   /** Private data-schemas transaction for canonical response turn saves. */
   saveSession?: ClientSession;
+  /** Acknowledge the conversation write only once it survives a failover. */
+  durable?: boolean;
   searchMessages?: MessageMethods['searchMessages'];
   deleteAgentQueuedTurns?: (
     user: string,
@@ -3012,6 +3026,7 @@ export function createConversationMethods(
             includeResultMetadata: true,
             projection,
             session: deps?.saveSession,
+            ...(deps?.durable && { writeConcern: durableWrite(mongoose) }),
             ...timestampOptions,
             ...(materializing && {
               overwriteImmutable: true,
@@ -3102,6 +3117,44 @@ export function createConversationMethods(
                 ...($set as object),
                 conversationId,
               },
+            },
+            false,
+            true,
+          ).then((result) => {
+            if (result.value)
+              result.lastErrorObject = { ...result.lastErrorObject, updatedExisting: false };
+            return result;
+          });
+        }
+        const turn = metadata?.responsePublication;
+        if (turn && !turn.fresh) {
+          if (turn.tracked)
+            operation.$inc = { ...(operation.$inc as object), chatMembershipRevision: 1 };
+          return write(
+            { ...filter, _id: turn.target, updatedAt: turn.updatedAt ?? null },
+            operation,
+            false,
+          );
+        }
+        if (turn) {
+          // What an upsert would have stored: insert-only fields, and no expiry of its own.
+          const { $setOnInsert, $set, $unset, ...rest } = operation;
+          const fields = {
+            createdAt: new Date(),
+            ...($setOnInsert as object),
+            ...($set as object),
+            conversationId,
+          };
+          return write(
+            {
+              _id: turn.target,
+              conversationId: chatPlaceholder(turn.token),
+              user: { $exists: false },
+            },
+            {
+              ...rest,
+              $set: fields,
+              $unset: { ...($unset as object), ...(!('expiredAt' in fields) && { expiredAt: '' }) },
             },
             false,
             true,
@@ -3425,6 +3478,9 @@ export function createConversationMethods(
     } catch (error) {
       if (deps?.saveSession || strictProject != null || error instanceof FixedScheduleConflict)
         throw error;
+      // The owner of a durable write retries it and reports the cause.
+      const duplicate = error instanceof mongoose.mongo.MongoServerError && error.code === 11000;
+      if (deps?.durable && !duplicate) throw error;
       logger.error('[saveConvo] Error saving conversation', error);
       if (metadata?.context) {
         logger.info(`[saveConvo] ${metadata.context}`);

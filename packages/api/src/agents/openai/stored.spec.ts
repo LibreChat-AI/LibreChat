@@ -111,7 +111,12 @@ it('shares one repair-index build across concurrent workers and retries a busy c
     .mockRejectedValueOnce(Object.assign(new Error('index build in progress'), { code: 40333 }));
   try {
     await Promise.all([methods.repairChatPublications(1), methods.repairChatPublications(1)]);
-    expect(createIndex.mock.calls).toEqual([[{ checkAfter: 1 }], [{ checkAfter: 1 }]]);
+    expect(createIndex.mock.calls).toEqual([
+      [{ checkAfter: 1 }],
+      [{ checkAfter: 1 }],
+      [{ recheckAt: 1 }],
+      [{ user: 1, conversationId: 1 }],
+    ]);
     const index = (await pending.indexes()).find((index) => index.name === 'checkAfter_1');
     expect(index?.key).toEqual({ checkAfter: 1 });
     expect(index?.unique).toBeUndefined();

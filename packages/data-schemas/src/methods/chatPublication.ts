@@ -1,6 +1,7 @@
 import type { Types } from 'mongoose';
 import { getTenantId, tenantStorage } from '~/config/tenantContext';
 import { GENERATION_PLACEHOLDER_TTL_MS } from './generationFence';
+import { repairResponsePublications } from './responseRepair';
 import { startStorageRepair } from '~/utils/storageRepair';
 import { buildIndexWithRetry } from '~/utils/retry';
 import logger from '~/config/winston';
@@ -198,6 +199,7 @@ export function createChatPublicationMethods(
       );
       if (claimed) await reconcile(claimed);
     }
+    await repairResponsePublications(mongoose, limit);
   }
   return {
     async reserveChatPublication(
