@@ -324,6 +324,12 @@ export async function publishResponseTurn(
   const scope = { user: record.userId, conversationId: record.conversationId };
   const { ticket, reused } = await openTicket(mongoose, input);
   try {
+    // A finisher removes its ticket only once the response is final. So if one was done before this
+    // ticket was opened, it shows here, before its chat is taken for an older one.
+    if (!reused && !(await input.isCurrent())) {
+      await retractTicket(mongoose, ticket);
+      return null;
+    }
     await input.claimFixedScheduleWrite?.(scope, {
       retention: isRetainedTurn(writes),
       stamp: true,
