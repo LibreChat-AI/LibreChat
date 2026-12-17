@@ -15,6 +15,65 @@ export const SKILL_DESCRIPTION_SHORT_THRESHOLD = 20;
 export const SKILL_DISPLAY_TITLE_MAX_LENGTH = 128;
 export const SKILL_BODY_MAX_LENGTH = 100_000;
 
+/** The longest title a revision keeps, the stored limit. */
+export const SKILL_EDIT_TITLE_MAX_LENGTH = 80;
+
+/**
+ * The agent's short name for a skill edit, read from its tool call. The model writes it, so it is
+ * untrusted text: anything but a string is dropped, line breaks, control and format characters
+ * (bidi overrides among them) become spaces, runs of whitespace collapse, and the result is cut
+ * to the stored limit without splitting a character. Nothing left means no title.
+ */
+export function skillEditTitle(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const flat = raw
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (/^suggested edit[.!]?$/i.test(flat)) {
+    return undefined;
+  }
+  if (flat.length <= SKILL_EDIT_TITLE_MAX_LENGTH) {
+    return flat || undefined;
+  }
+  let cut = '';
+  for (const char of flat) {
+    if (cut.length + char.length > SKILL_EDIT_TITLE_MAX_LENGTH - 1) {
+      break;
+    }
+    cut += char;
+  }
+  return `${cut.trimEnd()}\u2026`;
+}
+
+/** Use the first changed line for edits recorded before titles were required. */
+export function skillChangeTitle(before: string, after: string): string | undefined {
+  const previous = before.split('\n');
+  const next = after.split('\n');
+  let start = 0;
+  while (start < previous.length && previous[start] === next[start]) {
+    start++;
+  }
+  let end = previous.length;
+  let stop = next.length;
+  while (end > start && stop > start && previous[end - 1] === next[stop - 1]) {
+    end--;
+    stop--;
+  }
+  for (const [lines, limit] of [
+    [next, stop],
+    [previous, end],
+  ] as const) {
+    for (let i = start; i < limit; i++) {
+      const title = skillEditTitle(lines[i].replace(/^\s*#+\s+/, ''));
+      if (title && title !== '---') return title;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Kebab-case identifier pattern: must start with a lowercase letter or digit,
  * and contain only lowercase letters, digits, and hyphens. Mirrors the

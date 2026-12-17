@@ -3813,6 +3813,10 @@ async function writeSkillMd({
     return errorResult(tc, gate.error);
   }
   const reviewed = gate.reviewed ? gate : undefined;
+  const title = skillEditTitle((tc.args as { title?: unknown }).title);
+  if (reviewed && !title) {
+    return errorResult(tc, 'Provide a short title describing what changed in SKILL.md.');
+  }
   const revisions = options.skillRevisions;
   const userId = req?.user?.id;
   if (reviewed && (!revisions || !userId)) {
@@ -3925,7 +3929,7 @@ async function writeSkillMd({
           userId,
           mode: reviewed.mode,
           held: suggested,
-          title: skillEditTitle((tc.args as { title?: unknown }).title),
+          title,
           ...reviewed.origin,
         },
         revisions: reviewed.revisions,
@@ -4011,7 +4015,7 @@ async function writeSkillMd({
               actor: 'agent',
               userId,
               mode: reviewed.mode,
-              title: skillEditTitle((tc.args as { title?: unknown }).title),
+              title,
               verdict: reviewed.automatic ? 'automatic' : 'review',
               ...(reviewed.held != null && { held: reviewed.held }),
               ...reviewed.origin,

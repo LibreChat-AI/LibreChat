@@ -1494,6 +1494,9 @@ describe('registerFileAuthoringTools', () => {
     expect(toolRegistry.get('create_file')?.description).toContain('references/template.html');
     expect(toolRegistry.get('create_file')?.description).toContain('templates/{file}');
     expect(toolRegistry.get('edit_file')?.description).toContain('edit_file cannot rename skills');
+    for (const tool of result.toolDefinitions) {
+      expect(tool.parameters?.required).toContain('title');
+    }
     expect(toolRegistry.get('edit_file')?.description).toContain('Keep SKILL.md concise');
     expect(toolRegistry.get('edit_file')?.description).toContain('templates/');
     expect(filePathDescription(toolRegistry.get('create_file'))).toContain(

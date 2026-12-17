@@ -113,7 +113,7 @@ describe('Suggestions', () => {
     });
   });
 
-  it("names a suggestion by its edit's title, and one without a title as a suggested edit", async () => {
+  it("names a suggestion by its edit's title, or by its file and version on older servers", async () => {
     mockList.mockResolvedValue({
       suggestions: [
         { ...suggestion, _id: 's2', title: 'Emoji only on section titles' },
@@ -126,7 +126,7 @@ describe('Suggestions', () => {
     const [titled, untitled] = await screen.findAllByRole('listitem');
     expect(titled).toHaveTextContent(/^Emoji only on section titles/);
     expect(titled.querySelector('time')).toHaveAttribute('dateTime', suggestion.createdAt);
-    expect(untitled).toHaveTextContent(/^com_ui_skill_suggestion_untitled/);
+    expect(untitled).toHaveTextContent(/^SKILL\.md v4/);
     expect(untitled.querySelector('time')?.textContent).toMatch(/2026/);
   });
 
