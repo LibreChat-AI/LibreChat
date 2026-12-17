@@ -24,6 +24,7 @@ export * from './toolTiming';
 export * from './tracking';
 /* artifacts  */
 export * from './artifacts';
+export * from './exhibits';
 /* schema helpers  */
 export * from './parsers';
 /* custom/dynamic configurations  */

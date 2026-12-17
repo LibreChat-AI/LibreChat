@@ -320,6 +320,70 @@ for (const { kind, path, text, element } of [
   });
 }
 
+test('a shared chat names an artifact and gives away nothing of it', async ({ page, browser }) => {
+  test.setTimeout(120_000);
+  const title = 'Unshared report';
+  const secret = 'Only for the author';
+  await withAuthor(page, async (token) => {
+    const files = [{ path: 'index.html', content: heading(secret) }];
+    await sendMessageAndWaitForCompletion(
+      page,
+      callPrompt('create_artifact', { title, kind: 'html', files }),
+    );
+    const { artifactId } = await published(page, token, title);
+    await sendMessageAndWaitForCompletion(
+      page,
+      callPrompt('update_artifact', {
+        artifact_id: artifactId,
+        base_version: 1,
+        edits: [{ path: 'index.html', old_text: '<h1>', new_text: '<h1 class="title">' }],
+      }),
+    );
+    const conversationId = new URL(page.url()).pathname.split('/').pop();
+    const own = await requestJson(page, { path: `/api/messages/${conversationId}`, token });
+    expect(JSON.stringify(own)).toContain('</h1>');
+
+    const { shareId } = await requestJson<{ shareId: string }>(page, {
+      path: `/api/share/${conversationId}`,
+      token,
+      method: 'POST',
+      body: {},
+    });
+    /** The prompt of this test holds the files, as the words of a person would. They stay. */
+    const answers = (body: { messages: { isCreatedByUser: boolean }[] }) =>
+      JSON.stringify(body.messages.filter(({ isCreatedByUser }) => !isCreatedByUser));
+    const copy = await requestJson<Parameters<typeof answers>[0]>(page, {
+      path: `/api/share/${shareId}/fork`,
+      token,
+      method: 'POST',
+      body: {},
+    });
+    expect(answers(copy)).toContain(title);
+    expect(answers(copy)).not.toContain(secret);
+    expect(answers(copy)).not.toContain(artifactId);
+
+    const visitor = await browser.newContext({ storageState: undefined });
+    try {
+      const visit = await visitor.newPage();
+      const loaded = visit.waitForResponse((one) => one.url().endsWith(`/api/share/${shareId}`));
+      await visit.goto(new URL(`/share/${shareId}`, page.url()).href);
+      const seen = answers(await (await loaded).json());
+      expect(seen).toContain(title);
+      expect(seen).not.toContain(secret);
+      expect(seen).not.toContain(artifactId);
+      await expect(visit.getByText('Not shared with this chat.')).toHaveCount(2);
+      const { violations } = await new AxeBuilder({ page: visit }).include('main').analyze();
+      expect(violations.map(({ id }) => id)).toEqual([]);
+      await expect(visit.getByText(/^Version [12]$/)).toHaveCount(2);
+      /** The name of a call is drawn as a button, too, and a call without details is disabled. */
+      const opens = visit.getByRole('button', { name: new RegExp(title), disabled: false });
+      await expect(opens).toHaveCount(0);
+    } finally {
+      await visitor.close();
+    }
+  });
+});
+
 test('another person has an artifact only for as long as it is shared', async ({
   page,
   baseURL,

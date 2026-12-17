@@ -1,0 +1,62 @@
+import { Shapes } from 'lucide-react';
+import { useLocalize } from '@librechat/client';
+import type { PartMetadata } from 'librechat-data-provider';
+import type { ArtifactLineKey } from '../../core/parts/exhibit';
+import { artifactLine, isArtifactWriter, parseLocked } from '../../core/parts/exhibit';
+import { getToolDisplayLabel } from '../../core/parts/toolLabels';
+import useToolCallState from './useToolCallState';
+import { LockedLink } from './ArtifactLink';
+import { TOOL_ROW_CLASSES } from './rows';
+import ProgressText from './ProgressText';
+
+/**
+ * A call to an artifact tool, seen by someone who has the chat and not the artifact. It says what
+ * was done and has nothing to unfold, because its arguments and its result stayed on the server.
+ */
+export default function LockedArtifact({
+  name,
+  output,
+  isSubmitting,
+  runStepStatus,
+  initialProgress = 1,
+  hideLink = false,
+}: {
+  name: string;
+  output: string;
+  isSubmitting: boolean;
+  runStepStatus?: PartMetadata['runStepStatus'];
+  initialProgress?: number;
+  /** Set where the row of the artifact is drawn outside of a fold. */
+  hideLink?: boolean;
+}): React.JSX.Element {
+  const localize = useLocalize();
+  const artifact = parseLocked(output);
+  const line: { key: ArtifactLineKey; title?: string } | undefined =
+    artifact && isArtifactWriter(name) ? artifactLine(name, undefined, output) : undefined;
+  const { phase, rowRef } = useToolCallState({
+    initialProgress,
+    isSubmitting,
+    output,
+    hasInput: false,
+    keepRow: true,
+    runStepStatus,
+  });
+  const text = line
+    ? localize(line.key, { 0: line.title ?? localize('com_ui_exhibit_untitled') })
+    : getToolDisplayLabel(name, localize);
+  return (
+    <>
+      <div className={TOOL_ROW_CLASSES} ref={rowRef}>
+        <ProgressText
+          phase={phase}
+          inProgressText={text}
+          finishedText={phase === 'cancelled' ? localize('com_ui_cancelled') : text}
+          icon={<Shapes className="text-text-secondary size-4 shrink-0" aria-hidden="true" />}
+          hasInput={false}
+          isExpanded={false}
+        />
+      </div>
+      {artifact && !hideLink && <LockedLink {...artifact} />}
+    </>
+  );
+}

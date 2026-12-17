@@ -1,5 +1,17 @@
-import { ContentTypes } from 'librechat-data-provider';
-import type { PartMetadata, StoredContentPart, TArtifactKind } from 'librechat-data-provider';
+import {
+  ContentTypes,
+  READ_ARTIFACT,
+  CREATE_ARTIFACT,
+  UPDATE_ARTIFACT,
+  isArtifactLocked,
+  parseArtifactResult,
+} from 'librechat-data-provider';
+import type {
+  PartMetadata,
+  ArtifactResult,
+  TArtifactKind,
+  StoredContentPart,
+} from 'librechat-data-provider';
 import { parseJsonField, parseJsonFieldOccurrences } from './parseJsonField';
 
 /** An artifact of the library, at the version that a call published. */
@@ -20,6 +32,9 @@ export type PublishedArtifact = LibraryArtifact & {
   isRead?: boolean;
 };
 
+/** An artifact of a shared chat that was not shared with it. */
+export type LockedArtifact = Pick<ArtifactResult, 'version' | 'kind' | 'title'>;
+
 /** What a call does to one file: gives it whole, replaces text in it, or removes it. */
 export type ArtifactFileChange = {
   path: string;
@@ -30,43 +45,25 @@ export type ArtifactFileChange = {
 
 export type ArtifactChangeArgs = string | Record<string, unknown> | undefined;
 
-const WRITERS: ReadonlySet<string> = new Set(['create_artifact', 'update_artifact']);
+const WRITERS: ReadonlySet<string> = new Set([CREATE_ARTIFACT, UPDATE_ARTIFACT]);
 
 export const isArtifactWriter = (name: string | undefined): boolean =>
   name !== undefined && WRITERS.has(name);
 
-const READER = 'read_artifact';
-
-/** The start of a result, which is all that a shortened output is sure to hold. */
-const PUBLISHED =
-  /^\{"artifact_id":"([\w-]+)","version":(\d+),(?:"live_version":\d+,)?"kind":"(html|react|document|diagram)","title":"((?:[^"\\\n]|\\.)*)(?:","problems":(\d+))?/;
-
 const isKind = (value: string): value is TArtifactKind =>
   value === 'html' || value === 'react' || value === 'document' || value === 'diagram';
 
-function unquote(text: string): string {
-  try {
-    const value: unknown = JSON.parse(`"${text}"`);
-    return typeof value === 'string' ? value : text;
-  } catch {
-    return text;
-  }
-}
-
 /** The artifact that an output says it published or read, or nothing when there is none. */
 export function parsePublished(output: string | null | undefined): PublishedArtifact | undefined {
-  const [, artifactId, version, kind, title, problems] = output?.match(PUBLISHED) ?? [];
-  if (artifactId === undefined || !isKind(kind)) {
-    return undefined;
-  }
-  return {
-    artifactId,
-    version: Number(version),
-    kind,
-    title: unquote(title),
-    ...(problems !== undefined && { problems: Number(problems) }),
-  };
+  const result = parseArtifactResult(output);
+  return result?.artifactId === undefined
+    ? undefined
+    : { ...result, artifactId: result.artifactId };
 }
+
+/** What is left to see of an artifact that was not shared with the chat. */
+export const parseLocked = (output: string | null | undefined): LockedArtifact | undefined =>
+  isArtifactLocked(output) ? parseArtifactResult(output) : undefined;
 
 export type ArtifactLineKey =
   | 'com_ui_exhibit_created'
@@ -84,9 +81,9 @@ export function artifactLine(
   args: ArtifactChangeArgs,
   output: string | null | undefined,
 ): { key: ArtifactLineKey; title?: string } {
-  const published = parsePublished(output);
+  const published = parseArtifactResult(output);
   const title = published?.title || parseJsonField(args, 'title') || undefined;
-  if (name === 'create_artifact') {
+  if (name === CREATE_ARTIFACT) {
     return { key: published ? 'com_ui_exhibit_created' : 'com_ui_exhibit_creating', title };
   }
   return { key: published ? 'com_ui_exhibit_updated' : 'com_ui_exhibit_updating', title };
@@ -134,13 +131,14 @@ export function publishedBy(
 /** The call that a part holds, if it is one that publishes or reads an artifact. */
 function artifactCallOf(part: StoredContentPart | undefined) {
   const call = part?.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : undefined;
-  const isOne = call && 'name' in call && (isArtifactWriter(call.name) || call.name === READER);
+  const isOne =
+    call && 'name' in call && (isArtifactWriter(call.name) || call.name === READ_ARTIFACT);
   return isOne ? call : undefined;
 }
 
 function writerOf(part: StoredContentPart | undefined) {
   const call = artifactCallOf(part);
-  return call && call.name !== READER ? call : undefined;
+  return call && call.name !== READ_ARTIFACT ? call : undefined;
 }
 
 /** Whether these parts can have left an artifact to open. */
@@ -166,7 +164,7 @@ export function openableArtifacts(
     }
     const output = 'output' in call ? call.output : undefined;
     const artifact =
-      call.name === READER ? readBy(output) : publishedBy({ id: call.id, output }, saved);
+      call.name === READ_ARTIFACT ? readBy(output) : publishedBy({ id: call.id, output }, saved);
     const before = artifact && found.get(artifact.artifactId);
     /** A version that was written in this reply stays so when it is read after that. */
     const isNewer =
@@ -174,6 +172,28 @@ export function openableArtifacts(
       (artifact.isRead ? artifact.version > before.version : artifact.version >= before.version);
     if (artifact && isNewer) {
       found.set(artifact.artifactId, artifact);
+    }
+  }
+  return Array.from(found.values());
+}
+
+/**
+ * What these calls left of artifacts that were not shared with the chat, at their newest version.
+ * Their ids stay on the server, so two with the same title and kind are taken for one.
+ */
+export function lockedArtifacts(
+  parts: ReadonlyArray<StoredContentPart | undefined>,
+): LockedArtifact[] {
+  const found = new Map<string, LockedArtifact>();
+  for (const part of parts) {
+    const call = artifactCallOf(part);
+    const artifact = call && 'output' in call ? parseLocked(call.output) : undefined;
+    if (!artifact) {
+      continue;
+    }
+    const key = `${artifact.kind} ${artifact.title}`;
+    if (artifact.version >= (found.get(key)?.version ?? 0)) {
+      found.set(key, artifact);
     }
   }
   return Array.from(found.values());
@@ -205,7 +225,7 @@ export function writingOf(call: {
   }
   const args = typeof call.args === 'string' ? call.args : JSON.stringify(call.args);
   const head = args.slice(0, HEAD_LENGTH);
-  if (call.name === 'update_artifact') {
+  if (call.name === UPDATE_ARTIFACT) {
     return { callId: call.id, args, artifactId: parseJsonField(head, 'artifact_id') };
   }
   const kind = parseJsonField(head, 'kind');

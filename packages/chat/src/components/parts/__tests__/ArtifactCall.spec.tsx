@@ -2,8 +2,8 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { ContentTypes } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
+import { ContentTypes, lockArtifactResult } from 'librechat-data-provider';
 import type { StoredContentPart } from 'librechat-data-provider';
 import type { ExhibitPanel, MessagePartsHost } from '../../../react/host';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
@@ -256,6 +256,47 @@ it.each([
   draw([call({ name: 'update_artifact', output })]);
   expect(screen.getByText(`· ${reason}`)).toBeInTheDocument();
   expect(links()).toEqual([]);
+});
+
+describe('an artifact that was not shared with the chat', () => {
+  const locked = (name: string, output: string, id = name) =>
+    call({ id, name, args: '{}', output: lockArtifactResult(output) });
+  const notes = () => screen.queryAllByText('Not shared with this chat.');
+
+  /** The panel is there in a copy of the chat, and there is nothing that it could open. */
+  it.each([
+    ['on a share link', { useExhibitPanel: () => null }],
+    ['in a copy of the chat', withPanel()],
+  ])('is named and cannot be opened %s', (_case, host) => {
+    draw([locked('create_artifact', saved(2))], host, true);
+    expect(screen.getByText('Created Report')).toBeInTheDocument();
+    expect(screen.getByText('Version 2')).toBeInTheDocument();
+    expect(notes()).toHaveLength(1);
+    expect(links()).toEqual([]);
+    expect(panel.offer).not.toHaveBeenCalled();
+  });
+
+  it('has one row, at its newest version, when the calls are folded', () => {
+    draw([
+      locked('create_artifact', saved(1)),
+      locked('update_artifact', saved(2)),
+      locked('read_artifact', saved(1)),
+      locked('read_artifact', saved(1, 'artifact_b', 'Notes'), 'other'),
+    ]);
+    expect(notes()).toHaveLength(2);
+    expect(screen.getByText('Version 2')).toBeInTheDocument();
+  });
+
+  it.each([
+    ['list_artifacts', 'List Artifacts'],
+    ['inspect_artifact', 'Check Artifact'],
+    ['update_artifact', 'Update Artifact'],
+  ])('leaves the name of the tool when nothing else is known: %s', (name, label) => {
+    draw([locked(name, '{"saved":false}')]);
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(notes()).toEqual([]);
+    expect(document.body).not.toHaveTextContent(/shared/);
+  });
 });
 
 it.each([
