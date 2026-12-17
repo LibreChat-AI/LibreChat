@@ -358,6 +358,7 @@ jest.mock('@librechat/api', () => ({
   createTerminalRunErrorObserver: (...args) =>
     jest.requireActual('@librechat/api').createTerminalRunErrorObserver(...args),
   buildInitialToolSessions: jest.fn().mockReturnValue(mockInitialSessions),
+  primeInvokedSkillsForProfiles: jest.fn(async () => ({})),
   applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
   buildRunToolSet: jest.fn().mockReturnValue(new Set()),
   /** No fixture declares a caller-executed tool, so the handoff stays inert. */
@@ -3261,6 +3262,53 @@ describe('createResponse controller', () => {
         models.getConvo.mock.invocationCallOrder[0],
       );
       expect(api.initializeAgent).toHaveBeenCalled();
+    });
+
+    it('seeds the files of skills that earlier turns used, on every code route of the run', async () => {
+      const api = require('@librechat/api');
+      const models = require('~/models');
+      const codeExecutionContext = { executionProfile: 'default', codeSessionKey: 'code' };
+      const skillSessions = new Map([['code', { session_id: 'skills', files: [] }]]);
+      models.getMessages.mockResolvedValueOnce([
+        {
+          messageId: 'question',
+          isCreatedByUser: true,
+          parentMessageId: '00000000-0000-0000-0000-000000000000',
+          text: 'Hi',
+        },
+        { messageId: 'resp_abc', parentMessageId: 'question', text: 'Hello' },
+      ]);
+      models.getMessage.mockResolvedValueOnce({
+        messageId: 'resp_abc',
+        conversationId: 'thread',
+        isCreatedByUser: false,
+      });
+      models.getConvo.mockResolvedValueOnce({ conversationId: 'thread' });
+      api.initializeAgent.mockResolvedValueOnce({
+        ...(await api.initializeAgent()),
+        codeEnvAvailable: true,
+        codeExecutionContext,
+      });
+      api.primeInvokedSkillsForProfiles.mockResolvedValueOnce({ initialSessions: skillSessions });
+      api.validateResponseRequest.mockReturnValueOnce({
+        request: { model: 'agent-123', input: 'Hello', previous_response_id: 'resp_abc' },
+      });
+
+      await createResponse(req, res);
+
+      expect(api.primeInvokedSkillsForProfiles).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          req,
+          payload: [
+            expect.objectContaining({ messageId: 'question' }),
+            expect.objectContaining({ messageId: 'resp_abc' }),
+          ],
+          executionProfiles: [{ codeExecutionContext, codeSessionKeys: ['code'] }],
+        }),
+      );
+      expect(api.buildInitialToolSessions).toHaveBeenLastCalledWith(
+        expect.objectContaining({ skillSessions }),
+      );
     });
 
     it('keeps Project-unavailable errors as Responses not-found responses', async () => {

@@ -21,19 +21,12 @@
         },
         {
           "data": {
-            "choices": [
-              {
-                "delta": {
-                  "content": "\n\nError: An error occurred while processing the request"
-                },
-                "finish_reason": "stop",
-                "index": 0
-              }
-            ],
-            "created": "<time>",
-            "id": "<completion:1>",
-            "model": "<agent main>",
-            "object": "chat.completion.chunk"
+            "error": {
+              "code": "content_filter_block",
+              "message": "Submitted content contains a blocked word. Remove it and try again.",
+              "param": null,
+              "type": "invalid_request_error"
+            }
           }
         },
         {

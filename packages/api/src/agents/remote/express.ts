@@ -17,9 +17,9 @@ import type {
 import type { ChatCompletionRunEnvelope, ResponsesRunEnvelope } from '../envelope';
 import type { ResolveToolRoleGrantsParams } from '~/tools/rolePermissions';
 import type { GeneratedFileQueueDeps } from '~/files/provision/callback';
+import type { PrimeInvokedSkillsForProfilesDeps } from '../skillFiles';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { AgentKeyMCPGrantHost } from '~/apiKeys/grants';
-import type { OpenAIResponseContext } from '../openai/types';
 import type { ServerRequest } from '~/types/http';
 import type { AgentRunBalance } from '../balance';
 import type { KeyRunRecorder } from '../keyRuns';
@@ -33,14 +33,15 @@ import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
+import { primeInvokedSkillsForProfiles } from '../skillFiles';
 import { resolveRequestTenantId } from '~/middleware/tenant';
 import { createMarketplaceAwareAgentLoader } from '../load';
 import { isTemporaryTurn } from '~/conversations/retention';
-import { createChunk, writeSSE } from '../openai/handlers';
 import { buildAgentScopedContext } from '../attachments';
 import { withRefusedMCP } from '../authority/readiness';
 import { createErrorResponse } from '../openai/service';
 import { checkMCPLoad, resolveMCPStrict } from './mcp';
+import { getSafeErrorCode } from '../failures/remote';
 import { getPluginHookSource } from '../hooks/source';
 import { discoverRemoteRunAgents } from './discovery';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
@@ -49,6 +50,7 @@ import { isGranted } from '../authority/execution';
 import { hasEntityEmbeddings } from '~/files/rag';
 import { writeDone } from '../responses/handlers';
 import { setupStreamingResponse } from '../sse';
+import { writeSSE } from '../openai/handlers';
 
 /** A request that has passed the remote agent API's authentication. */
 export type RemoteRequest = ApiKeyAuthRequest &
@@ -79,6 +81,18 @@ type ResponseRuntimeOptions = Parameters<typeof createResponseExecutionRuntime>[
 type ResponseRuntimeStorage = NonNullable<ResponseRuntimeOptions['toolApprovalStorage']> &
   Required<Pick<ResponseRuntimeOptions, 'getMessage' | 'addConvoToolApprovalAllows'>>;
 
+/** How the skills of earlier turns and their files are read. */
+type SkillPrimeDeps = Pick<
+  PrimeInvokedSkillsForProfilesDeps,
+  | 'getSkillByName'
+  | 'listSkillFiles'
+  | 'getSessionInfo'
+  | 'checkIfActive'
+  | 'getStrategyFunctions'
+  | 'batchUploadCodeEnvFiles'
+  | 'updateSkillFileCodeEnvIds'
+>;
+
 /** The app's own functions behind a run. Those bound to a run get the request it came from. */
 export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   db: {
@@ -97,10 +111,13 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   filterFilesByAgentAccess(
     params: FileAccessParams & { resourceType: ResourceType },
   ): ReturnType<FileAccessFilter>;
+  /** The proxy that model calls go through. Its host is never told to a caller. */
+  proxy?: string;
   keyRuns: Pick<KeyRunRecorder, 'open'>;
   balance: Pick<AgentRunBalance, 'admit'>;
   prepareGrant: AgentKeyMCPGrantHost['prepare'];
   canCreateSkill(params: Pick<Http, 'req'>): Promise<boolean>;
+  getSkillToolDeps(): ReturnType<RemoteAgentDeps['getSkillToolDeps']> & SkillPrimeDeps;
   getEndpointModels(
     req: ServerRequest,
     ...args: Parameters<RemoteAgentServices['getEndpointModels']>
@@ -130,7 +147,6 @@ export interface RemoteAgentHelpers {
   isGranted: typeof isGranted;
   writeSSE: typeof writeSSE;
   writeDone: typeof writeDone;
-  createChunk: typeof createChunk;
   createErrorResponse: typeof createErrorResponse;
   isContentFilterError: typeof isContentFilterError;
   resolveToolRoleGrants: typeof resolveToolRoleGrants;
@@ -139,6 +155,7 @@ export interface RemoteAgentHelpers {
   discoverRemoteRunAgents: typeof discoverRemoteRunAgents;
   buildInlineMemoryContext: typeof buildInlineMemoryContext;
   sendResponsesErrorResponse: typeof sendResponsesErrorResponse;
+  primeInvokedSkillsForProfiles: typeof primeInvokedSkillsForProfiles;
 }
 
 export interface RemoteAgentPorts {
@@ -188,6 +205,7 @@ function bindServices(
         getStrategyFunctions: wiring.getStrategyFunctions,
         audit: (event) => logger.warn('[agents:sdk-files]', event),
       }),
+    proxy: wiring.proxy,
     get conversationCreatedAt() {
       return req.conversationCreatedAt;
     },
@@ -216,6 +234,8 @@ function bindServices(
     resolveToolRoleGrants: () =>
       helpers.resolveToolRoleGrants({ req, getRoleByName: db.getRoleByName }),
     canCreateSkill: () => wiring.canCreateSkill({ req }),
+    primeSkills: (params) =>
+      helpers.primeInvokedSkillsForProfiles({ ...wiring.getSkillToolDeps(), ...params, req }),
     getEndpointModels: (...args) => wiring.getEndpointModels(req, ...args),
     getConfigServers: () => wiring.getConfigServers(req),
 
@@ -248,27 +268,29 @@ function bindChatOutput(
       .status(status)
       .json(withRefusedMCP(helpers.createErrorResponse(message, type, code ?? null), cause));
   };
-  const providerError = (failure: unknown, context: OpenAIResponseContext): void => {
+  const providerError = (failure: unknown, streamMessage: string): void => {
     const { filters, messageFilter } = req.config ?? {};
     const protectionEnabled =
       hasModelBoundContentProtection(filters) || hasActivePiiPatterns(messageFilter?.pii);
-    const message = getUserFacingProviderError(failure, protectionEnabled);
-    if (res.headersSent) {
-      const content = `\n\nError: ${message}`;
-      helpers.writeSSE(res, helpers.createChunk(context, { content }, 'stop'));
+    /** A stream that has begun keeps its status, so the failure is an error object in it, which
+     *  OpenAI's clients raise as an error of the request. */
+    const answer: RemoteChatOutput['error'] = (status, message, type, code, cause) => {
+      if (!res.headersSent) return error(status, message, type, code, cause);
+      const body = helpers.createErrorResponse(streamMessage, type, getSafeErrorCode(code) ?? null);
+      helpers.writeSSE(res, JSON.stringify(withRefusedMCP(body, cause)));
       helpers.writeSSE(res, '[DONE]');
       res.end();
-      return;
-    }
+    };
     if (helpers.isContentFilterError(failure)) {
       const { body, statusCode } = failure;
-      return error(statusCode, body.message, 'invalid_request_error', body.error);
+      return answer(statusCode, body.message, 'invalid_request_error', body.error);
     }
     const metadata = getAgentErrorMetadata(failure, protectionEnabled);
     const status = metadata?.status ?? 500;
     const type =
       metadata?.type ?? (status >= 400 && status < 500 ? 'invalid_request_error' : 'server_error');
-    error(status, message, type, metadata?.code, failure);
+    const message = getUserFacingProviderError(failure, protectionEnabled);
+    answer(status, message, type, metadata?.code, failure);
   };
   return {
     writer: res,
@@ -292,8 +314,8 @@ function bindChatOutput(
       res.json(body);
     },
     error,
-    executionError: (failure, context) =>
-      handleChatStorageError(failure, res, () => providerError(failure, context)),
+    executionError: (failure, message) =>
+      handleChatStorageError(failure, res, () => providerError(failure, message)),
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
     createCompletion: (options) =>
@@ -427,7 +449,6 @@ export function createRemoteAgentPorts(
     isGranted,
     writeSSE,
     writeDone,
-    createChunk,
     createErrorResponse,
     isContentFilterError,
     resolveToolRoleGrants,
@@ -436,6 +457,7 @@ export function createRemoteAgentPorts(
     discoverRemoteRunAgents,
     buildInlineMemoryContext,
     sendResponsesErrorResponse,
+    primeInvokedSkillsForProfiles,
   },
 ): RemoteAgentPorts {
   /** Helpers that take the request still read its body, which is the validated payload from here. */

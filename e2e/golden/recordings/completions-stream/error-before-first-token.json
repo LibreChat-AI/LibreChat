@@ -21,19 +21,12 @@
         },
         {
           "data": {
-            "choices": [
-              {
-                "delta": {
-                  "content": "\n\nError: 400 The provider said no"
-                },
-                "finish_reason": "stop",
-                "index": 0
-              }
-            ],
-            "created": "<time>",
-            "id": "<completion:1>",
-            "model": "<agent main>",
-            "object": "chat.completion.chunk"
+            "error": {
+              "code": "golden_refused",
+              "message": "400 The provider said no (Response id: <completion:1>)",
+              "param": null,
+              "type": "invalid_request_error"
+            }
           }
         },
         {

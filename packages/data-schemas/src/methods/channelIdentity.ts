@@ -1,15 +1,8 @@
 import type { ChannelExternalIdentity } from 'librechat-data-provider';
-import type { ClientSession } from 'mongoose';
 import type { ChannelIdentityRecord } from '~/models/channelIdentity';
-import {
-  assertChannelTenant,
-  initializeChannelScope,
-  touchChannelAuthority,
-  lockChannelScope,
-} from './channelScope';
-import { startRequiredTransactionSession } from '~/utils/transactions';
+import { assertChannelTenant, hasChannelAuthority, isChannelScopeClosed } from './channelScope';
+import { assertChannelOwner, isChannelOwnerClosed } from './channelOwner';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
-import { prepareChannelOwnerAdmission } from './channelOwner';
 import { createChannelIndexGate } from './channelIndexes';
 import { slackIdentityFilter } from './channelProvider';
 export type { ChannelIdentityRecord } from '~/models/channelIdentity';
@@ -236,73 +229,65 @@ export function createChannelIdentityStorage(
         ...(!record.userId ? { userId: '' } : {}),
         ...(record.accountLabel == null ? { accountLabel: '' } : {}),
       };
-      const persist = async (session: ClientSession): Promise<boolean> => {
+      const { tenantId, linkId, userId, revision } = record;
+      const { channelId, agentId, channelRevision, teamId } = record.identity;
+      const account = userId
+        ? { userId, tenantId: tenantId === '_' ? undefined : tenantId }
+        : undefined;
+      if (account) assertChannelOwner(account);
+      /** Both deletions close their scope before they look for rows. */
+      const isDeleted = async (): Promise<boolean> => {
+        const closed = await Promise.all([
+          isChannelScopeClosed(mongoose, tenantId, channelId),
+          account ? isChannelOwnerClosed(mongoose, account) : false,
+        ]);
+        return closed.some(Boolean);
+      };
+      const persist = async (): Promise<boolean> => {
         if (expectedRevision === null) {
-          await model().create([{ tenantId: record.tenantId, linkId: record.linkId, ...fields }], {
-            session,
-          });
+          await model().create({ tenantId, linkId, ...fields, unchecked: true });
           return true;
         }
         const result = await model().updateOne(
           {
-            tenantId: record.tenantId,
-            linkId: record.linkId,
+            tenantId,
+            linkId,
             revision: expectedRevision,
             ...slackIdentityFilter,
             'identity.tenantId': record.identity.tenantId,
-            'identity.channelId': record.identity.channelId,
-            'identity.teamId': record.identity.teamId,
+            'identity.channelId': channelId,
+            'identity.teamId': teamId,
             'identity.externalUserId': record.identity.externalUserId,
-            'identity.agentId': record.identity.agentId,
+            'identity.agentId': agentId,
           },
-          { $set: fields, ...(Object.keys(absent).length ? { $unset: absent } : {}) },
-          { session, runValidators: true },
+          {
+            $set: { ...fields, unchecked: true },
+            ...(Object.keys(absent).length ? { $unset: absent } : {}),
+          },
+          { runValidators: true },
         );
         return result.modifiedCount === 1;
       };
+      const authority = { tenantId, channelId, agentId, channelRevision, teamId };
+      const [deleted, authorized] = await Promise.all([
+        isDeleted(),
+        hasChannelAuthority(mongoose, authority),
+      ]);
+      if (deleted || !authorized) return false;
       try {
-        // Every full save can create/replace private data, including revoked records.
-        await initializeChannelScope(mongoose, record.tenantId, record.identity.channelId);
-        const admit = record.userId
-          ? await prepareChannelOwnerAdmission(mongoose, {
-              userId: record.userId,
-              tenantId: record.tenantId === '_' ? undefined : record.tenantId,
-            })
-          : undefined;
-        const session = await startRequiredTransactionSession(mongoose);
-        try {
-          let saved = false;
-          await session.withTransaction(async () => {
-            if (admit && !(await admit(session))) {
-              saved = false;
-              return;
-            }
-            if (
-              !(await touchChannelAuthority(
-                mongoose,
-                {
-                  tenantId: record.tenantId,
-                  channelId: record.identity.channelId,
-                  agentId: record.identity.agentId,
-                  channelRevision: record.identity.channelRevision,
-                  teamId: record.identity.teamId,
-                },
-                session,
-              ))
-            ) {
-              saved = false;
-              return;
-            }
-            saved = await persist(session);
-          });
-          return saved;
-        } finally {
-          await session.endSession();
-        }
+        if (!(await persist())) return false;
       } catch (error) {
         if (error instanceof mongoose.mongo.MongoServerError && error.code === 11000) return false;
         throw error;
       }
+      // A channel that is only paused keeps the link: every use asks for its authority again.
+      const own = { tenantId, linkId, revision };
+      if (await isDeleted()) {
+        await model().deleteOne(own);
+        return false;
+      }
+      await model().updateOne(own, { $unset: { unchecked: 1 } });
+      return true;
     },
 
     async revokeChannelIdentity(owner, revision) {
@@ -320,25 +305,12 @@ export function createChannelIdentityStorage(
         linkId: owner.linkId,
         revision: owner.revision,
       };
-      const record = await model().findOne(filter).select('identity.channelId').lean();
-      if (!record) return false;
-      await initializeChannelScope(mongoose, owner.tenantId, record.identity.channelId);
-      const session = await startRequiredTransactionSession(mongoose);
-      try {
-        let matched = false;
-        await session.withTransaction(async () => {
-          await lockChannelScope(mongoose, owner.tenantId, record.identity.channelId, session);
-          const result = await model().updateOne(
-            filter,
-            { $set: { state: 'revoked', revision }, $unset: { slackReply: '' } },
-            { session, runValidators: true },
-          );
-          matched = result.matchedCount === 1;
-        });
-        return matched;
-      } finally {
-        await session.endSession();
-      }
+      const result = await model().updateOne(
+        filter,
+        { $set: { state: 'revoked', revision }, $unset: { slackReply: '' } },
+        { runValidators: true },
+      );
+      return result.matchedCount === 1;
     },
 
     async revokeChannelLinks(owner, rows, revision) {
@@ -349,57 +321,31 @@ export function createChannelIdentityStorage(
         )
       )
         throw new TypeError('Channel link revocation requires owner and revision');
-      const channels = new Map<string, Array<{ linkId: string; revision: string }>>();
-      for (const row of rows) {
-        const pairs = channels.get(row.channelId) ?? [];
-        pairs.push({ linkId: row.linkId, revision: row.revision });
-        channels.set(row.channelId, pairs);
-      }
-      let revoked = 0;
-      for (const [channelId, pairs] of channels) {
-        await initializeChannelScope(mongoose, owner.tenantId, channelId);
-        const session = await startRequiredTransactionSession(mongoose);
-        try {
-          let count = 0;
-          await session.withTransaction(async () => {
-            await lockChannelScope(mongoose, owner.tenantId, channelId, session);
-            const result = await model().updateMany(
-              {
-                ...slackIdentityFilter,
-                tenantId: owner.tenantId,
-                userId: owner.userId,
-                'identity.channelId': channelId,
-                $or: pairs,
-              },
-              { $set: { state: 'revoked', revision }, $unset: { slackReply: '' } },
-              { session, runValidators: true },
-            );
-            count = result.modifiedCount;
-          });
-          revoked += count;
-        } finally {
-          await session.endSession();
-        }
-      }
-      return revoked;
+      if (!rows.length) return 0;
+      const result = await model().updateMany(
+        {
+          ...slackIdentityFilter,
+          tenantId: owner.tenantId,
+          userId: owner.userId,
+          $or: rows.map((row) => ({
+            linkId: row.linkId,
+            revision: row.revision,
+            'identity.channelId': row.channelId,
+          })),
+        },
+        { $set: { state: 'revoked', revision }, $unset: { slackReply: '' } },
+        { runValidators: true },
+      );
+      return result.modifiedCount;
     },
 
     async revokeChannelIdentities(tenantId, channelId, revision) {
       assertChannelTenant(tenantId);
-      await initializeChannelScope(mongoose, tenantId, channelId);
-      const session = await startRequiredTransactionSession(mongoose);
-      try {
-        await session.withTransaction(async () => {
-          await lockChannelScope(mongoose, tenantId, channelId, session);
-          await model().updateMany(
-            { tenantId, 'identity.channelId': channelId, state: { $ne: 'revoked' } },
-            { $set: { state: 'revoked', revision }, $unset: { slackReply: '' } },
-            { session, runValidators: true },
-          );
-        });
-      } finally {
-        await session.endSession();
-      }
+      await model().updateMany(
+        { tenantId, 'identity.channelId': channelId, state: { $ne: 'revoked' } },
+        { $set: { state: 'revoked', revision }, $unset: { slackReply: '' } },
+        { runValidators: true },
+      );
     },
   };
 }

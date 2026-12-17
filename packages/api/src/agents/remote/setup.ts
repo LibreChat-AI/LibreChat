@@ -43,6 +43,8 @@ export interface RemoteSetupParams
 export interface RemoteRunSetup extends RemoteRunAgents<RemoteToolContext> {
   primaryConfig: InitializedAgent;
   memoryAvailable: boolean;
+  /** Every skill the caller may see, also outside the scope of this agent. */
+  accessibleSkillIds: NonNullable<InitializeAgentParams['accessibleSkillIds']>;
   /** Every agent whose own content reaches a model: the run's agents and their subagents. */
   modelBoundAgents: InitializedAgent[];
   resolveEndpointTokenConfig: Awaited<
@@ -360,6 +362,7 @@ export async function setUpRemoteAgentRun(
     ...discovered,
     primaryConfig,
     memoryAvailable,
+    accessibleSkillIds,
     modelBoundAgents: collectModelBoundAgents(discovered.runAgents),
     resolveEndpointTokenConfig,
   };

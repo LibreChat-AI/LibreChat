@@ -13,6 +13,7 @@ import type { ContentTraversalLimitError, TextContentFragment } from '~/protecti
 import type { RemoteAgentDeps, RemoteAgentHost, RemoteChatOutput } from './ports';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
+import type { RemoteFailureAgent } from '../failures/remote';
 import type { ChatCompletionRunEnvelope } from '../envelope';
 import type { OpenAIResponseContext } from '../openai/types';
 import type { MessageDeltaData } from '../openai/handlers';
@@ -46,7 +47,6 @@ import { createApiModelCallbacks, getMessageFilterPii } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { buildAgentContextAttachmentsByAgentId } from '../attachments';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
-import { createTerminalRunErrorObserver } from '../failures/terminal';
 import { createRemoteExecutionContext } from '../authority/context';
 import { stripActivityLabelParts } from '../activityLabels/wiring';
 import { extractManualSkills, injectSkillPrimes } from '../skills';
@@ -54,6 +54,7 @@ import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { buildInitialToolSessions } from '../codeFilesSession';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { resolveChatConversationId } from '../openai/output';
+import { createRemoteRunFailure } from '../failures/remote';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { waitForAgentExecutionWrites } from './lifecycle';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -256,11 +257,12 @@ export async function runRemoteChat(
 
   const legacyPii = getMessageFilterPii(appConfig);
   const responseId = `chatcmpl-${nanoid()}`;
-  const terminalRunError = createTerminalRunErrorObserver({
+  const failure = createRemoteRunFailure({
     maxProviderErrorChars: appConfig?.endpoints?.agents?.maxProviderErrorChars,
     logger,
-    responseMessageId: responseId,
+    responseId,
     source: LOG_PREFIX,
+    proxy: services.proxy,
     protectionEnabled: hasModelBoundContentProtection(appConfig?.filters, legacyPii),
   });
 
@@ -277,6 +279,7 @@ export async function runRemoteChat(
   const conversationId = resolveChatConversationId(request);
   const artifactPromises: Promise<TAttachment | null>[] = [];
   let artifactWritesCovered = false;
+  let failureAgents: readonly RemoteFailureAgent[] = [];
   let sdkFiles: RemoteSdkFileTurn | undefined;
   const waitForArtifacts = () =>
     waitForAgentExecutionWrites(artifactPromises).catch((error) => {
@@ -311,8 +314,8 @@ export async function runRemoteChat(
       );
     },
     handleExecutionError: (error, signal) => {
-      terminalRunError.log(error, signal);
-      return output.executionError(error, context);
+      failure.log(error, signal);
+      return output.executionError(error, failure.describe(error, failureAgents));
     },
     balance: services.balance,
     execute: async (execution, scope) => {
@@ -396,6 +399,7 @@ export async function runRemoteChat(
         runAgents,
         getRoutedToolContext,
       } = setup;
+      failureAgents = modelBoundAgents;
       const modelBoundFiles = collectModelBoundAgentFiles(modelBoundAgents);
       helpers.assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
@@ -578,7 +582,7 @@ export async function runRemoteChat(
           handlers,
           modelCallbacks: createApiModelCallbacks({
             appConfig: { filters: appConfig?.filters, messageFilter: { pii: legacyPii } },
-            terminalRunError,
+            terminalRunError: failure,
             onTraversalFailure: reportLocatorTraversalFailure,
             resolvedFiles: modelBoundFiles,
           }),

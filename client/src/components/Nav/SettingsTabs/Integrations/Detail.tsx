@@ -219,8 +219,8 @@ export default function Detail({
             <section className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className={headingClass}>
-                  {localize('com_ui_integrations_organization')}
-                  <InfoHoverCard text={localize('com_ui_integrations_organization_info')} />
+                  {localize('com_ui_integrations_all_users')}
+                  <InfoHoverCard text={localize('com_ui_integrations_all_users_info')} />
                 </h3>
                 {installable && (
                   <Button

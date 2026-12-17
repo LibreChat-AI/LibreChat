@@ -56,6 +56,7 @@ import {
   prepareResponseReasoningPrompt,
   handleResponseReasoningFailure,
 } from '../responses/prompt';
+import { buildInitialToolSessions, collectCodeExecutionProfileRoutes } from '../codeFilesSession';
 import { bindStoredClientResults, loadForegroundResponseHistory } from '../responses/foreground';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
@@ -73,7 +74,6 @@ import { buildResponseInputChain } from '../responses/persistence';
 import { stripActivityLabelParts } from '../activityLabels/wiring';
 import { injectSkillPrimes, extractManualSkills } from '../skills';
 import { collectModelBoundAgentFiles } from '../hitl/inspection';
-import { buildInitialToolSessions } from '../codeFilesSession';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { createMCPRuntimeRequestBody } from '~/mcp/request';
 import { stripUnusableSummaryParts } from '../compaction';
@@ -524,6 +524,7 @@ export async function runRemoteResponse(
       const {
         primaryConfig,
         memoryAvailable,
+        accessibleSkillIds,
         modelBoundAgents,
         agentToolContexts,
         handoffAgentConfigs,
@@ -531,12 +532,25 @@ export async function runRemoteResponse(
         getRoutedToolContext,
         resolveEndpointTokenConfig,
       } = setup;
-      const initialSessions = helpers.buildInitialToolSessions({ agents: runAgents });
       helpers.assertModelBoundContent({
         onTraversalFailure: reportLocatorTraversalFailure,
         filters: appConfig?.filters,
         legacyPii,
         agents: modelBoundAgents,
+      });
+      // Every skill the caller may see counts: the agent may have changed since an earlier turn.
+      const earlierSkills = await services.primeSkills({
+        payload: previousMessages,
+        signal: execution.signal,
+        accessibleSkillIds,
+        executionProfiles: collectCodeExecutionProfileRoutes(runAgents, {
+          userId: principal.userId,
+          conversationId,
+        }),
+      });
+      const initialSessions = helpers.buildInitialToolSessions({
+        agents: runAgents,
+        skillSessions: earlierSkills.initialSessions,
       });
 
       const agentScopedContext = await services.buildScopedContext({
@@ -616,6 +630,7 @@ export async function runRemoteResponse(
           modelBoundAgents,
           previousMessages,
           submitted,
+          skills: earlierSkills.skills,
           input: request.input,
           chain: inputChain.messages,
           store: request.store,
