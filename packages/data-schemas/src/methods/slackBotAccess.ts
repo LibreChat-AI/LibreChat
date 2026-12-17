@@ -74,6 +74,7 @@ export async function settleBotManagers(
 ): Promise<boolean> {
   const workspaces = createSlackWorkspaceModel(mongoose);
   const acl = createAclEntryModel(mongoose);
+  const own: Types.ObjectId[] = [];
   for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
     const current = await workspaces.findOne({ _id }).read('primary').lean();
     if (!current) return false;
@@ -88,21 +89,25 @@ export async function settleBotManagers(
         tenantId: tenantId ?? null,
       };
       const principals = userIds.map((id) => new Types.ObjectId(id));
-      await acl.deleteMany({
-        ...entries,
-        $nor: [{ ...activeGrant(), principalId: { $in: principals } }],
-      });
-      const kept = await acl
-        .find(entries)
-        .sort({ _id: 1 })
-        .select('principalId expiredAt')
-        .read('primary')
-        .lean();
-      const known = new Map(kept.map(({ _id, principalId }) => [String(principalId), _id]));
+      const [present, valid] = await Promise.all([
+        acl.find(entries).select('_id').read('primary').lean(),
+        acl
+          .find({ ...entries, ...activeGrant(), principalId: { $in: principals } })
+          .sort({ _id: 1 })
+          .select('principalId expiredAt')
+          .read('primary')
+          .lean(),
+      ]);
+      // An older server changes the revision and its entries in one transaction. While the revision
+      // is the same, the entries found are none of a newer change, and only these are removed.
+      if (!(await workspaces.exists({ _id, revision }).read('primary'))) continue;
       // Two changes at the same time may have added the same person twice.
-      const surplus = kept.filter(({ _id, principalId }) => known.get(String(principalId)) !== _id);
-      if (surplus.length) await acl.deleteMany({ _id: { $in: surplus.map(({ _id }) => _id) } });
-      const unconfirmed = kept.filter(({ expiredAt }) => expiredAt).map(({ _id }) => _id);
+      const known = new Map(valid.map((entry) => [String(entry.principalId), entry]));
+      const kept = [...known.values()];
+      const keptIds = new Set(kept.map((entry) => String(entry._id)));
+      const obsolete = present.map((entry) => entry._id).filter((id) => !keptIds.has(String(id)));
+      if (obsolete.length) await acl.deleteMany({ _id: { $in: obsolete } });
+      const unconfirmed = kept.filter(({ expiredAt }) => expiredAt).map((entry) => entry._id);
       const missing = userIds.filter((id) => !known.has(id));
       if (missing.length) {
         const added = await acl.insertMany(
@@ -120,7 +125,8 @@ export async function settleBotManagers(
             expiredAt: new Date(Date.now() + UNCONFIRMED_MS),
           })),
         );
-        unconfirmed.push(...added.map(({ _id }) => _id));
+        own.push(...added.map((entry) => entry._id));
+        unconfirmed.push(...own);
       }
       // An account closes before its entries are erased, so a late entry is found here.
       const closed = await Promise.all(
@@ -131,10 +137,18 @@ export async function settleBotManagers(
       const gone = userIds.filter((_, index) => closed[index]);
       if (gone.length) await eraseBotManagers(mongoose, { tenantId, userIds: gone });
       if (unconfirmed.length) {
-        if (!(await workspaces.exists({ _id, revision }).read('primary'))) continue;
-        // A newer list comes after these entries, so settling it removes what it does not name.
+        // A write, so that an older server's transaction either comes first and is noticed here, or
+        // finds these entries and replaces them. A newer list here is settled after them anyway.
+        const confirmed = await workspaces.updateOne(
+          { _id, revision },
+          { $inc: { authorityWrites: 1 } },
+        );
+        if (!confirmed.matchedCount) continue;
         await acl.updateMany({ _id: { $in: unconfirmed } }, { $unset: { expiredAt: 1 } });
       }
+    } else if (own.length) {
+      // An older server has decided meanwhile, and its entries are the only ones that count.
+      await acl.deleteMany({ _id: { $in: own } });
     }
     const settled = await workspaces.updateOne({ _id, revision }, { $unset: { unchecked: 1 } });
     if (settled.matchedCount) return userIds != null;

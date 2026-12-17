@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { ResourceType, PermissionBits, PrincipalType } from 'librechat-data-provider';
+import type { ClientSession } from 'mongoose';
 import type { SlackWorkspaceInstallResult } from './slackWorkspace';
 import type { SlackWorkspaceRecord } from '~/models/slackWorkspace';
 import { interceptWrites, overtaken, pauseAt, stopAfter, topologies } from './test-helpers';
@@ -92,6 +93,56 @@ const grant = async (userId: string) =>
     principalId: new mongoose.Types.ObjectId(userId),
     permBits: PermissionBits.VIEW | PermissionBits.EDIT,
   });
+/** What an older server does when it changes the managers, without its transaction. */
+const olderChange = async (userId: string, session?: ClientSession) => {
+  const { revision } = await workspace();
+  const found = await mongoose.models.SlackWorkspace.findOne({}).lean<{ _id: object }>();
+  const _id = found?._id;
+  const changed = await rows('SlackWorkspace').updateOne(
+    { _id, revision },
+    { $set: { revision: `older-${userId}` } },
+    { session },
+  );
+  expect(changed.matchedCount).toBe(1);
+  await rows('AclEntry').deleteMany({ resourceId: _id }, { session });
+  await rows('AclEntry').insertOne(
+    {
+      tenantId: 'org-a',
+      resourceType: ResourceType.SLACK_BOT,
+      resourceId: _id,
+      principalType: PrincipalType.USER,
+      principalId: new mongoose.Types.ObjectId(userId),
+      permBits: PermissionBits.VIEW | PermissionBits.EDIT,
+    },
+    { session },
+  );
+};
+/** Runs each event right behind the read or write of the work with its number. */
+const behind = async (events: Map<number, () => Promise<void>>, work: () => Promise<unknown>) => {
+  let count = 0;
+  let busy = false;
+  const restore = interceptWrites(
+    mongoose,
+    {
+      after: async () => {
+        if (busy) return;
+        busy = true;
+        await events
+          .get(++count)?.()
+          .finally(() => {
+            busy = false;
+          });
+        busy = false;
+      },
+    },
+    ['findOne', 'insertMany', 'updateOne', 'updateMany', 'findOneAndUpdate', 'deleteMany'],
+  );
+  await work().catch((error: Error) => {
+    if (error.message !== 'Server stopped') throw error;
+  });
+  restore();
+  return count;
+};
 /** No state of the database may ever hold a token of a workspace that is not connected. */
 const expectNoStrayToken = async () => {
   expect(
@@ -606,6 +657,82 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         }
         expect(await managers()).toEqual([ben]);
       }));
+
+    it('leaves the entries alone that an older server has written meanwhile', () =>
+      scoped(async () => {
+        for (let index = 1, count = index; index <= count; index++) {
+          await seed();
+          const { revision } = await workspace();
+          let older = false;
+          const change = async () => {
+            older = (await workspace()).revision !== revision;
+            if (older) await olderChange(ben);
+          };
+          count = await behind(new Map([[index, change]]), () => setManagers([admin], revision));
+          if (!older) continue;
+          expect(await entries()).toEqual([ben]);
+          expect(await rows('AclEntry').countDocuments({ expiredAt: { $exists: true } })).toBe(0);
+          expect(await managers()).toEqual([ben]);
+        }
+      }));
+
+    if (topology === 'replica set')
+      it.each(['goes on', 'stops'] as const)(
+        'leaves no entry beside those of an older server whose transaction was open, and %s',
+        (ending) =>
+          scoped(async () => {
+            let committed = 0;
+            let count = 2;
+            for (let first = 1; first < count; first++) {
+              for (let second = first + 1; second <= count; second++) {
+                await seed();
+                const { revision } = await workspace();
+                const session = await mongoose.startSession();
+                session.startTransaction({ readConcern: { level: 'snapshot' } });
+                let open = false;
+                const begin = async () => {
+                  open = (await workspace()).revision !== revision;
+                  if (open) await rows('SlackWorkspace').findOne({}, { session });
+                };
+                const commit = async () => {
+                  if (!open) return;
+                  try {
+                    await olderChange(ben, session);
+                    await session.commitTransaction();
+                    committed++;
+                  } catch (error) {
+                    // It would start over, and then finds everything this change has written.
+                    if (!(error instanceof mongoose.mongo.MongoServerError)) throw error;
+                    await session.abortTransaction();
+                    await olderChange(ben);
+                  }
+                };
+                const stop = async () => {
+                  if (ending === 'stops') throw new Error('Server stopped');
+                };
+                const done = await behind(
+                  new Map([
+                    [first, begin],
+                    [second, commit],
+                    [second + 1, stop],
+                  ]),
+                  () => setManagers([admin], revision),
+                );
+                count = Math.max(count, done);
+                await session.endSession();
+                // The change may have ended before the older server came to commit.
+                if ((await workspace()).revision !== `older-${ben}`) continue;
+                await maintain();
+                const lasting = await rows('AclEntry')
+                  .find({ expiredAt: { $exists: false } })
+                  .toArray();
+                expect(lasting.map(({ principalId }) => String(principalId))).toEqual([ben]);
+                if (ending === 'goes on') expect(await entries()).toEqual([ben]);
+              }
+            }
+            expect(committed).toBeGreaterThan(0);
+          }),
+      );
 
     it('leaves no lasting entry of a change that another one overtook', () =>
       scoped(async () => {

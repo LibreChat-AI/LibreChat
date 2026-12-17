@@ -7,8 +7,8 @@ import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
 import { isChannelOwnerClosed } from './channelOwner';
-import { restoreRoute } from './slackRouteScope';
 import { settleBotManagers } from './slackBotAccess';
+import { restoreRoute } from './slackRouteScope';
 
 const checked = { $unset: { unchecked: 1 } } as const;
 
