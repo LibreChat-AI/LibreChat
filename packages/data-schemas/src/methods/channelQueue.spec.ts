@@ -495,6 +495,34 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       expect(await drain()).toEqual(['fast', 'slow', 'third']);
     }));
 
+  it('never lets a stopped run and a late message with a lower number wait for each other', () =>
+    scoped(async () => {
+      let stopped = true;
+      for (let last = 1; stopped; last++) {
+        await reset();
+        let inserts = 0;
+        const restore = interceptWrites(mongoose, {
+          before: async ({ name, collection }) => {
+            if (name !== 'insertOne' || collection !== 'channelruns' || ++inserts !== 1) return;
+            await admit(event('fast'));
+            stopped = await stopAfter(last, async () => work((await claim())!));
+          },
+        });
+        await admit(event('slow')).finally(restore);
+        const fast = await runs().findOne({ 'admission.eventId': 'fast' });
+        const unfinished = fast?.execution != null && fast.state !== 'delivered';
+        const order = await drain();
+        // What has started goes on first, so that the late one continues from its answer.
+        if (unfinished) expect(order).toEqual(['fast', 'slow']);
+        const rows = await runs().find().sort({ sequence: 1 }).toArray();
+        expect(rows.map(({ admission, state }) => [admission.eventId, state])).toEqual([
+          ['slow', 'delivered'],
+          ['fast', 'delivered'],
+        ]);
+        expect(new Set(posts).size).toBe(posts.length);
+      }
+    }));
+
   it('finishes every message after a stop behind any write, and posts no reply twice', () =>
     scoped(async () => {
       let stopped = true;
@@ -532,6 +560,35 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       await lanes().updateOne({}, { $set: { activeRunId: run.runId } });
       await admit(event('second'));
       expect(await drain()).toEqual(['second']);
+    }));
+
+  it('gives the thread to one run when a lower number is stored during a claim', () =>
+    scoped(async () => {
+      for (let index = 1, ran = true; ran; index++) {
+        await reset();
+        const { run } = await admit(event('slow'));
+        await admit(event('fast'));
+        const slow = await runs().findOneAndDelete({ runId: run.runId });
+        const overlap = async () => {
+          await runs().insertOne(slow!);
+          const other = await claim('other');
+          if (other) await storage.prepareExecution(tenantId, fence(other), clock);
+        };
+        ({ ran } = await beforeWrite(index, overlap, () => claim()));
+        expect(await runs().countDocuments({ leaseExpiresAt: { $gt: clock } })).toBe(1);
+      }
+    }));
+
+  it('frees the thread at once when a claim loses to a run that has ended', () =>
+    scoped(async () => {
+      for (let index = 1, ran = true; ran; index++) {
+        await reset();
+        await admit(event('only'));
+        const finish = async () => work((await claim('other'))!);
+        let result: ChannelRunRecord | null = null;
+        ({ ran, result } = await beforeWrite(index, finish, () => claim()));
+        if (ran && !result) expect((await lanes().findOne({}))?.activeRunId ?? null).toBeNull();
+      }
     }));
 
   it('lets only one of two claims win while the run ends in between', () =>
@@ -639,6 +696,29 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         expect(first.status).toBe(repeated.status);
         expect(other.status).not.toBe(first.status);
         expect(externalMessageKey).toBe(first.status === 'fulfilled' ? 'a' : 'b');
+      }));
+
+    it('ends a run once when its commit is repeated during any write of the first one', () =>
+      scoped(async () => {
+        for (let index = 1, ran = true; ran; index++) {
+          await reset();
+          const run = await ready('message');
+          const held = fence(run);
+          await storage.beginDelivery(tenantId, held, 'message', clock);
+          const proof = { operationId: 'message', attempts: 1, externalMessageKey: 'sent' };
+          await storage.settleDelivery(tenantId, held, { ...proof, outcome: 'confirmed' }, clock);
+          const commit = () => storage.commitDelivery(tenantId, held, clock);
+          let repeated: ChannelRunRecord | null = null;
+          let result: ChannelRunRecord;
+          const repeat = async () => {
+            repeated = await commit();
+          };
+          ({ ran, result } = await beforeWrite(index, repeat, commit));
+          // The answer of this run is an error message, which was delivered.
+          expect(result).toMatchObject({ state: 'failed', deliveredAt: clock });
+          if (ran) expect(repeated).toMatchObject({ state: 'failed', deliveredAt: clock });
+          expect((await lanes().findOne({}))?.activeRunId ?? null).toBeNull();
+        }
       }));
 
     it('continues a run whose stored receipts look different from what this version writes', () =>
