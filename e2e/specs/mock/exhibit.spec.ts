@@ -291,9 +291,15 @@ for (const { kind, path, text, element } of [
       await expect(drawn).toContainText('Seed');
 
       const { artifactId: artifact_id } = await published(page, token, title);
+      await panel(page, title).getByRole('button', { name: 'Close artifact' }).click();
       await sendMessageAndWaitForCompletion(page, callPrompt('read_artifact', { artifact_id }));
       const answer = messagesView(page).getByText('E2E read_artifact done');
       await expect(answer).toContainText('Seed');
+      /** Reading opens nothing by itself, and leaves the person a row to open it from. */
+      await expect(row(page, 1, title)).toHaveCount(2);
+      await expect(panel(page, title)).toHaveCount(0);
+      await row(page, 1, title).last().click();
+      await expect(drawn).toContainText('Seed');
 
       const edits = [{ path, old_text: 'Seed', new_text: 'Bulb' }];
       await sendMessageAndWaitForCompletion(
