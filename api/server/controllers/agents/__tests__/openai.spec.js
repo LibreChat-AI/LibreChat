@@ -2123,6 +2123,14 @@ describe('OpenAIChatCompletionController', () => {
   });
 
   describe('safe error logging', () => {
+    /** What a stream held once its run had failed: the first chunk is written before. */
+    const writtenAfterStart = (api) => api.writeSSE.mock.calls.slice(1).map(([, data]) => data);
+    const errorFrame = ({
+      message = 'An error occurred while processing the request. (Response id: chatcmpl-mock-nanoid-123)',
+      type = 'server_error',
+      code = null,
+    } = {}) => JSON.stringify({ error: { message, type, param: null, code } });
+
     it('does not classify a client disconnect as an upstream model error', async () => {
       const api = require('@librechat/api');
       const { logger } = require('@librechat/data-schemas');
@@ -2180,6 +2188,8 @@ describe('OpenAIChatCompletionController', () => {
           errorOrigin: 'model_provider',
           errorType: '502',
           traceId: 'a64360db27015f7d7eadebf78a806ac1',
+          responseId: 'chatcmpl-mock-nanoid-123',
+          providerCode: 'ERR_REMOTE',
         },
       ]);
       expect(JSON.stringify(errorLog)).not.toContain(rawValue);
@@ -2204,6 +2214,9 @@ describe('OpenAIChatCompletionController', () => {
           stream: true,
         },
       });
+      api.createErrorResponse.mockImplementationOnce(
+        jest.requireActual('@librechat/api').createErrorResponse,
+      );
       req.config.filters = { messages: { pii: {} } };
       res.flushHeaders.mockImplementationOnce(() => {
         res.headersSent = true;
@@ -2218,13 +2231,9 @@ describe('OpenAIChatCompletionController', () => {
 
       await OpenAIChatCompletionController(req, res);
 
-      expect(api.createChunk).toHaveBeenCalledWith(
-        expect.any(Object),
-        { content: '\n\nError: An error occurred while processing the request' },
-        'stop',
-      );
-      expect(JSON.stringify(api.createChunk.mock.calls)).not.toContain(rawValue);
+      expect(writtenAfterStart(api)).toEqual([errorFrame(), '[DONE]']);
       expect(JSON.stringify(api.writeSSE.mock.calls)).not.toContain(rawValue);
+      expect(JSON.stringify(logger.debug.mock.calls)).not.toContain(rawValue);
       expect(logger.error).toHaveBeenCalledWith(
         '[OpenAI API] Upstream model error',
         expect.objectContaining({
@@ -2264,9 +2273,13 @@ describe('OpenAIChatCompletionController', () => {
       expect(api.createErrorResponse).toHaveBeenCalledWith(rawValue, 'server_error', null);
     });
 
-    it('preserves the legacy streamed provider error when protection is inactive', async () => {
+    it('keeps the text of our own failure out of the stream and puts it in the log', async () => {
       const api = require('@librechat/api');
-      const rawValue = 'LEGACY-OPENAI-STREAM-ERROR';
+      const { logger } = require('@librechat/data-schemas');
+      const rawValue = 'INTERNAL-STREAM-ERROR';
+      api.createErrorResponse.mockImplementationOnce(
+        jest.requireActual('@librechat/api').createErrorResponse,
+      );
       api.validateRequest.mockReturnValueOnce({
         request: {
           model: 'agent-123',
@@ -2281,11 +2294,50 @@ describe('OpenAIChatCompletionController', () => {
 
       await OpenAIChatCompletionController(req, res);
 
-      expect(api.createChunk).toHaveBeenCalledWith(
-        expect.any(Object),
-        { content: `\n\nError: ${rawValue}` },
-        'stop',
+      expect(writtenAfterStart(api)).toEqual([errorFrame(), '[DONE]']);
+      expect(res.end).toHaveBeenCalledTimes(1);
+      const logged = logger.error.mock.calls.map(([message]) => message);
+      expect(logged).toContainEqual(expect.stringContaining(rawValue));
+      expect(logged.join()).toContain('chatcmpl-mock-nanoid-123');
+    });
+
+    it('streams the reason a provider refused the request for, with its code', async () => {
+      const api = require('@librechat/api');
+      const refusal = Object.assign(new Error('The prompt is too long'), {
+        status: 400,
+        code: 'context_length_exceeded',
+      });
+      api.createErrorResponse.mockImplementationOnce(
+        jest.requireActual('@librechat/api').createErrorResponse,
       );
+      api.validateRequest.mockReturnValueOnce({
+        request: {
+          model: 'agent-123',
+          messages: [{ role: 'user', content: 'Hello' }],
+          stream: true,
+        },
+      });
+      res.flushHeaders.mockImplementationOnce(() => {
+        res.headersSent = true;
+      });
+      mockProcessStream.mockImplementationOnce(async () => {
+        api.createRun.mock.calls
+          .at(-1)[0]
+          .modelCallbacks.find(({ name }) => name === 'librechat-upstream-model-error-tracker')
+          .handleLLMError(refusal);
+        throw refusal;
+      });
+
+      await OpenAIChatCompletionController(req, res);
+
+      expect(writtenAfterStart(api)).toEqual([
+        errorFrame({
+          message: 'The prompt is too long (Response id: chatcmpl-mock-nanoid-123)',
+          type: 'invalid_request_error',
+          code: 'context_length_exceeded',
+        }),
+        '[DONE]',
+      ]);
     });
 
     it('logs bounded metadata for tool callback failures', async () => {

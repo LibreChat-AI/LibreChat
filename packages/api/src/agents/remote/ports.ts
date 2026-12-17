@@ -27,7 +27,6 @@ import type {
 import type { GeneratedFileQueueDeps, createGeneratedFileQueue } from '~/files/provision/callback';
 import type { RemoteDiscoveryDeps, RemoteDiscoveryParams, RemoteRunAgents } from './discovery';
 import type { AgentTokenContextLike, RecordUsageDeps, TokenConfigStore } from '../usage';
-import type { ChatCompletionResponse, OpenAIResponseContext } from '../openai/types';
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
 import type { createResponseAccountingSnapshot } from '../responses/accounting';
 import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
@@ -41,6 +40,7 @@ import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { BulkWriteDeps, PricingFns } from '../transactions';
 import type { DiscoverConnectedAgentsDeps } from '../discovery';
+import type { ChatCompletionResponse } from '../openai/types';
 import type { announceReply } from '~/conversations/announce';
 import type { buildAgentScopedContext } from '../attachments';
 import type { ToolRoleGrants } from '~/tools/rolePermissions';
@@ -288,8 +288,9 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
   readonly connection: AgentExecutionConnection;
   end(): void;
   json(body: ChatCompletionResponse | undefined): void;
-  /** Answers a run that failed, inside its stream once that is open. */
-  executionError(error: unknown, context: OpenAIResponseContext): void;
+  /** Answers a run that failed. Once its stream is open, the answer is an error object in it
+   *  that carries `message`. */
+  executionError(error: unknown, message: string): void;
   /** The projection behind both wire modes and the stored copy. */
   createCompletion(
     options: Omit<Parameters<typeof createChatCompletionOutput>[0], 'req' | 'writer' | 'storage'>,

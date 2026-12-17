@@ -19,7 +19,6 @@ import type { ResolveToolRoleGrantsParams } from '~/tools/rolePermissions';
 import type { GeneratedFileQueueDeps } from '~/files/provision/callback';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { AgentKeyMCPGrantHost } from '~/apiKeys/grants';
-import type { OpenAIResponseContext } from '../openai/types';
 import type { ServerRequest } from '~/types/http';
 import type { AgentRunBalance } from '../balance';
 import type { KeyRunRecorder } from '../keyRuns';
@@ -36,7 +35,6 @@ import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { resolveRequestTenantId } from '~/middleware/tenant';
 import { createMarketplaceAwareAgentLoader } from '../load';
 import { isTemporaryTurn } from '~/conversations/retention';
-import { createChunk, writeSSE } from '../openai/handlers';
 import { buildAgentScopedContext } from '../attachments';
 import { withRefusedMCP } from '../authority/readiness';
 import { createErrorResponse } from '../openai/service';
@@ -49,6 +47,7 @@ import { isGranted } from '../authority/execution';
 import { hasEntityEmbeddings } from '~/files/rag';
 import { writeDone } from '../responses/handlers';
 import { setupStreamingResponse } from '../sse';
+import { writeSSE } from '../openai/handlers';
 
 /** A request that has passed the remote agent API's authentication. */
 export type RemoteRequest = ApiKeyAuthRequest &
@@ -130,7 +129,6 @@ export interface RemoteAgentHelpers {
   isGranted: typeof isGranted;
   writeSSE: typeof writeSSE;
   writeDone: typeof writeDone;
-  createChunk: typeof createChunk;
   createErrorResponse: typeof createErrorResponse;
   isContentFilterError: typeof isContentFilterError;
   resolveToolRoleGrants: typeof resolveToolRoleGrants;
@@ -248,27 +246,29 @@ function bindChatOutput(
       .status(status)
       .json(withRefusedMCP(helpers.createErrorResponse(message, type, code ?? null), cause));
   };
-  const providerError = (failure: unknown, context: OpenAIResponseContext): void => {
+  const providerError = (failure: unknown, streamMessage: string): void => {
     const { filters, messageFilter } = req.config ?? {};
     const protectionEnabled =
       hasModelBoundContentProtection(filters) || hasActivePiiPatterns(messageFilter?.pii);
-    const message = getUserFacingProviderError(failure, protectionEnabled);
-    if (res.headersSent) {
-      const content = `\n\nError: ${message}`;
-      helpers.writeSSE(res, helpers.createChunk(context, { content }, 'stop'));
+    /** A stream that has begun keeps its status, so the failure is an error object in it, which
+     *  OpenAI's clients raise as an error of the request. */
+    const answer: RemoteChatOutput['error'] = (status, message, type, code, cause) => {
+      if (!res.headersSent) return error(status, message, type, code, cause);
+      const body = helpers.createErrorResponse(streamMessage, type, code ?? null);
+      helpers.writeSSE(res, JSON.stringify(withRefusedMCP(body, cause)));
       helpers.writeSSE(res, '[DONE]');
       res.end();
-      return;
-    }
+    };
     if (helpers.isContentFilterError(failure)) {
       const { body, statusCode } = failure;
-      return error(statusCode, body.message, 'invalid_request_error', body.error);
+      return answer(statusCode, body.message, 'invalid_request_error', body.error);
     }
     const metadata = getAgentErrorMetadata(failure, protectionEnabled);
     const status = metadata?.status ?? 500;
     const type =
       metadata?.type ?? (status >= 400 && status < 500 ? 'invalid_request_error' : 'server_error');
-    error(status, message, type, metadata?.code, failure);
+    const message = getUserFacingProviderError(failure, protectionEnabled);
+    answer(status, message, type, metadata?.code, failure);
   };
   return {
     writer: res,
@@ -292,8 +292,8 @@ function bindChatOutput(
       res.json(body);
     },
     error,
-    executionError: (failure, context) =>
-      handleChatStorageError(failure, res, () => providerError(failure, context)),
+    executionError: (failure, message) =>
+      handleChatStorageError(failure, res, () => providerError(failure, message)),
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
     createCompletion: (options) =>
@@ -427,7 +427,6 @@ export function createRemoteAgentPorts(
     isGranted,
     writeSSE,
     writeDone,
-    createChunk,
     createErrorResponse,
     isContentFilterError,
     resolveToolRoleGrants,
