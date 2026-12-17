@@ -17,6 +17,8 @@ export type TArtifact = {
   revision: number;
   /** Permission bits the caller holds. `0` for someone who only manages artifacts. */
   permissions: number;
+  /** The caller may archive and delete it because they manage artifacts, not by a grant. */
+  managed?: true;
   archivedAt?: string;
   createdAt: string;
   updatedAt: string;

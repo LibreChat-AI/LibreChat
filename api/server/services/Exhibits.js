@@ -33,6 +33,7 @@ const startArtifactSweep = createArtifactSweeper({
 const check = createArtifactAccess({ db, hasCapability });
 
 const artifactService = createArtifactService({
+  hasCapability,
   db,
   store,
   logger,

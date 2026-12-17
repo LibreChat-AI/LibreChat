@@ -13,6 +13,7 @@ import {
   useArtifactQuery,
   useNewestArtifactQuery,
   useArtifactAddressQuery,
+  useRefreshSharedArtifact,
 } from '~/data-provider/Exhibits';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import useLocalize from '~/hooks/useLocalize';
@@ -86,6 +87,7 @@ export default function Panel({
   const { data, error, refetch } = useArtifactAddressQuery(artifactId, version);
   /** Also keeps the title and the versions in place while another version loads. */
   const { data: known } = useArtifactQuery(artifactId);
+  const refresh = useRefreshSharedArtifact(artifactId);
   const isPruned = artifactError(error)?.code === 'version_not_found';
   const { error: newestError, refetch: findNewest } = useNewestArtifactQuery(artifactId, version);
   const hasEnded = data !== undefined && known === null;
@@ -231,6 +233,7 @@ export default function Panel({
                 resourceDbId={known._id}
                 resourceName={known.title}
                 resourceType={ResourceType.ARTIFACT}
+                onGrantAccess={refresh}
               />
             )}
             {!onClose && <Options artifact={known} />}

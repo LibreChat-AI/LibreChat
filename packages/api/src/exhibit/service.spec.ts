@@ -30,6 +30,7 @@ import type {
   ArtifactService,
   ArtifactServiceDeps,
 } from './service';
+import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactStorageStrategy } from './store';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { createArtifactHandlers } from './handlers';
@@ -104,19 +105,18 @@ beforeAll(async () => {
   grantPermission = jest.fn(({ principalId, resourceId, accessRoleId }) =>
     grant(principalId, resourceId, accessRoleId),
   );
+  const hasCapability: HasCapabilityFn = async ({ id }, capability) =>
+    capability === SystemCapabilities.MANAGE_ARTIFACTS && managers.has(id);
   service = createArtifactService({
     db,
+    hasCapability,
     grantPermission,
     logger: { error: errors },
     store: createArtifactStore({
       getFileStrategy: () => FileSources.local,
       getStrategyFunctions: () => disk,
     }),
-    check: createArtifactAccess({
-      db,
-      hasCapability: async ({ id }, capability) =>
-        capability === SystemCapabilities.MANAGE_ARTIFACTS && managers.has(id),
-    }),
+    check: createArtifactAccess({ db, hasCapability }),
   });
   const { requireEnabled, ...handlers } = createArtifactHandlers({
     logger: { error: errors },
@@ -520,7 +520,7 @@ describe('access', () => {
     const manager = newUser();
     managers.add(manager);
     expect((await call(manager, 'get', url)).body).toEqual({
-      artifact: { ...artifact, permissions: 0 },
+      artifact: { ...artifact, permissions: 0, managed: true },
       version: null,
     });
     await mongoose.models.User.create({
@@ -531,6 +531,29 @@ describe('access', () => {
     });
     expect((await call(manager, 'get', url)).body.owner).toBe('Ada');
     expect((await call(manager, 'get', '?scope=shared')).body.data).toEqual([]);
+  });
+
+  it('tells a manager who may also view an artifact that they can archive and delete it', async () => {
+    const owner = newUser();
+    const { artifact, url } = await create(owner);
+    const manager = newUser();
+    await grant(manager, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    const reader = newUser();
+    await grant(reader, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    managers.add(manager);
+    expect((await call(manager, 'get', url)).body.artifact.managed).toBe(true);
+    expect((await call(manager, 'get', '?scope=shared')).body.data[0].managed).toBe(true);
+    /** A grant that allows it already needs no mark, and a mere viewer gets none. */
+    for (const [who, query] of [
+      [owner, url],
+      [owner, '?scope=mine'],
+      [reader, url],
+      [reader, '?scope=shared'],
+    ] as const) {
+      const { body } = await call(who, 'get', query);
+      expect((body.artifact ?? body.data[0]).managed).toBeUndefined();
+    }
+    expect((await call(manager, 'delete', url)).status).toBeLessThan(300);
   });
 
   it('stops at an expired grant', async () => {

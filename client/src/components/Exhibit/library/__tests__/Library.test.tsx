@@ -22,8 +22,17 @@ jest.mock('librechat-data-provider', () => {
   return { ...actual, dataService: { ...actual.dataService, ...replaced } };
 });
 jest.mock('~/components/Sharing', () => ({
-  GenericGrantAccessDialog: ({ resourceDbId }: { resourceDbId: string }) => (
-    <div role="dialog">{`Share ${resourceDbId}`}</div>
+  GenericGrantAccessDialog: ({
+    resourceDbId,
+    onGrantAccess,
+  }: {
+    resourceDbId: string;
+    onGrantAccess?: () => void;
+  }) => (
+    <div role="dialog">
+      {`Share ${resourceDbId}`}
+      <button type="button" aria-label="Save sharing" onClick={onGrantAccess} />
+    </div>
   ),
 }));
 let mockCanShare: boolean;
@@ -216,6 +225,7 @@ it('offers only what the person may do', async () => {
   const data = [
     entry('Seen', { permissions: VIEW }),
     entry('Edited', { permissions: VIEW | EDIT }),
+    entry('Managed', { permissions: VIEW, managed: true }),
   ];
   listed.mockResolvedValue({ data, nextCursor: null });
   open('/workspace/artifacts?tab=shared');
@@ -227,6 +237,7 @@ it('offers only what the person may do', async () => {
   };
   expect(await names('Seen')).toEqual(['Copy link']);
   expect(await names('Edited')).toEqual(['Copy link', 'Edit details']);
+  expect(await names('Managed')).toEqual(['Copy link', 'Archive', 'Delete']);
 });
 
 it('does not offer sharing to a role that cannot share', async () => {
@@ -243,6 +254,10 @@ it('copies the link and opens the share dialog', async () => {
   expect(mockCopy).toHaveBeenCalledWith(expect.stringMatching(/^http.+\/a\/Garden$/));
   await choose('Garden', 'Share');
   expect(await screen.findByText('Share db-Garden')).toBeInTheDocument();
+  /** Who sees it, and what the person may do with it, come with the list. */
+  const loads = listed.mock.calls.length;
+  await userEvent.click(screen.getByRole('button', { name: 'Save sharing' }));
+  await waitFor(() => expect(listed.mock.calls.length).toBeGreaterThan(loads));
 });
 
 it('saves a new title for the revision it was read at', async () => {

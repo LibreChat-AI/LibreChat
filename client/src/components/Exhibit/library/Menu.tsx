@@ -45,6 +45,7 @@ export default function Menu({
   const copy = useCopyToClipboard({ text: artifactUrl(artifactId) });
   const isArchived = artifact.archivedAt != null;
   const can = (bit: PermissionBits): boolean => (permissions & bit) !== 0;
+  const mayRemove = managed || artifact.managed === true || can(PermissionBits.DELETE);
 
   /** The menu stays below its dialog, so that the focus has a place to return to. */
   const asks = (next: Dialog): Partial<MenuItemProps> => ({
@@ -97,14 +98,14 @@ export default function Menu({
       ...asks('edit'),
     },
     {
-      show: managed || can(PermissionBits.DELETE),
+      show: mayRemove,
       disabled: archiving.isLoading,
       label: localize(isArchived ? 'com_ui_unarchive' : 'com_ui_archive'),
       icon: isArchived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />,
       onClick: () => void archive(),
     },
     {
-      show: managed || can(PermissionBits.DELETE),
+      show: mayRemove,
       label: localize('com_ui_delete'),
       icon: <Trash2 className="text-text-destructive" aria-hidden="true" />,
       ...asks('delete'),

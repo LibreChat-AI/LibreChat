@@ -2,6 +2,7 @@ import { ResourceType } from 'librechat-data-provider';
 import type { TArtifact } from 'librechat-data-provider';
 import type { RefObject } from 'react';
 import type { Dialog } from './Menu';
+import { useRefreshSharedArtifact } from '~/data-provider/Exhibits';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import Details from './Details';
 import Remove from './Remove';
@@ -18,6 +19,7 @@ export default function Dialogs({
   onClose: () => void;
   triggerRef: RefObject<HTMLElement | null>;
 }) {
+  const refresh = useRefreshSharedArtifact(artifact.artifactId);
   if (dialog === 'edit') {
     return <Details artifact={artifact} onClose={onClose} triggerRef={triggerRef} />;
   }
@@ -32,6 +34,7 @@ export default function Dialogs({
       resourceName={artifact.title}
       resourceType={ResourceType.ARTIFACT}
       onOpenChange={(open) => !open && onClose()}
+      onGrantAccess={refresh}
     />
   );
 }

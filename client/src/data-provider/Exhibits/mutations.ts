@@ -11,6 +11,18 @@ import type {
 } from 'librechat-data-provider';
 import { triggerDownload } from '~/utils/downloadFile';
 
+/**
+ * After the sharing of an artifact changed: who may see it, and what the caller may do with it,
+ * live in the artifact's own answers, which the permission routes do not refresh.
+ */
+export const useRefreshSharedArtifact = (id: string): (() => void) => {
+  const client = useQueryClient();
+  return () => {
+    void client.invalidateQueries([QueryKeys.artifact, id]);
+    void client.invalidateQueries([QueryKeys.artifacts]);
+  };
+};
+
 export const usePublishArtifactMutation = (id: string) => {
   const client = useQueryClient();
   return useMutation<TArtifactDetail, unknown, TPublishArtifact>(
