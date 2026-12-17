@@ -365,6 +365,17 @@ describe('ChatPanel scroll control', () => {
     await waitFor(() => expect(control()).toBeNull());
   });
 
+  it('hands the focus to the composer when it goes with it', async () => {
+    await open();
+    scrollTo(200);
+    const button = await shown();
+    act(() => button.focus());
+    fireEvent.click(button);
+    settle();
+    await waitFor(() => expect(control()).toBeNull());
+    expect(screen.getByRole('textbox')).toHaveFocus();
+  });
+
   it('is drawn in the message column, above the composer and clear of the history', async () => {
     await open();
     scrollTo(600);

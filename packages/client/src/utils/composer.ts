@@ -21,6 +21,11 @@ export const composerSurfaceClasses = (): string =>
 export const composerPlacementTransition = (): string =>
   cn('transition-[max-width,margin-bottom] duration-300 motion-reduce:transition-none');
 
+/** Whether the reader's main pointer is a finger. Focusing a text field then opens the on-screen
+ *  keyboard, so only their own tap should. */
+export const hasCoarsePointer = (): boolean =>
+  typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches === true;
+
 /** Elevation states for the composer surface. `within` is the CSS-only
  *  equivalent of the managed focused/blurred pair for surfaces that do not
  *  track focus in state. */

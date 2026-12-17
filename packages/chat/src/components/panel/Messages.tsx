@@ -10,7 +10,7 @@ import {
   useLayoutEffect,
 } from 'react';
 import { useSetAtom } from 'jotai';
-import { useLocalize } from '@librechat/client';
+import { hasCoarsePointer, useLocalize } from '@librechat/client';
 import {
   Constants,
   ContentTypes,
@@ -49,6 +49,7 @@ import { MessageToolbar } from '../messages/HoverButtons';
 import useAttachments from '../messages/useAttachments';
 import { useMessagePartsHost } from '../../react/host';
 import { siblingIdxFamily } from '../../react/thread';
+import { causeIn, erred, landed } from '../pane/send';
 import { getPartKeyIndex } from '../../core/content';
 import ScrollButton from '../messages/ScrollButton';
 import { hasParallelLanes } from '../../core/lanes';
@@ -56,7 +57,6 @@ import { useChatInterface } from '../pane/config';
 import { LoadingSpinner } from '../pane/ChatPane';
 import { useListedAgent } from '../pane/Agents';
 import ContentRow from '../messages/ContentRow';
-import { erred, landed } from '../pane/send';
 import { toolNames } from '../pane/turns';
 import { ForkProvider } from './Fork';
 import { StoredFiles } from './Files';
@@ -228,7 +228,7 @@ function Actions({
                 /* The same answer comes as soon as it is known, and again when the turn is over. */
                 if (result === last) return;
                 last = result;
-                if (!landed(result)) back(!erred(result));
+                if (!landed(result)) back(!erred(result), causeIn(result));
               };
               void submit(text, parentMessageId, source, told).then(
                 (result) => landed(result) && refresh(),
@@ -315,7 +315,7 @@ function Column({
   extended: boolean;
 }): ReactElement {
   const localize = useLocalize();
-  const { owner, running } = useThread('ChatPanelMessages');
+  const { owner, running, focus } = useThread('ChatPanelMessages');
   const { messages, rows } = useWithin(RowsContext, 'ChatPanelMessages', 'ChatPanelThread');
   /* The column mounts once per conversation and opens on its end below, so the list's own landing
      is off: it moves every container around the marker, and the host page is one of them. */
@@ -338,6 +338,10 @@ function Column({
     holdEnd: true,
   });
   const scrollToEnd = useCallback(() => followBottom('smooth'), [followBottom]);
+  /** On a touch screen the composer would bring up the keyboard, over what the reader came to see. */
+  const passFocus = useCallback(() => {
+    if (!hasCoarsePointer()) focus();
+  }, [focus]);
   /** The one prompt open in the editor, as LibreChat's view keeps one at a time. */
   const [editing, setEditing] = useState<string | null>(null);
   /* Sending takes the reader to the end. An edit sent again and refused opens its editor while that
@@ -403,6 +407,7 @@ function Column({
         scrollHandler={scrollToEnd}
         onNearBottomChange={handleNearBottomChange}
         isGliding={isGliding}
+        onFocusLost={passFocus}
       />
     </div>
   );

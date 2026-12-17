@@ -15,7 +15,7 @@ export type { ThemeDefinition } from 'librechat-data-provider';
 export { ChatTranscript } from './components/pane/Transcript';
 export type { ChatTranscriptProps, ChatTranscriptState } from './components/pane/Transcript';
 export { ChatComposer } from './components/composer/ChatComposer';
-export type { ChatComposerProps } from './components/composer/ChatComposer';
+export type { ChatComposerProps, ChatSendOutcome } from './components/composer/ChatComposer';
 export { ChatPanel } from './components/pane/Panel';
 export type { ChatPanelProps } from './components/pane/Panel';
 export { createChatController } from './components/pane/controller';
@@ -27,6 +27,7 @@ export type {
 } from './components/pane/controller';
 export type { ChatSubmitOptions, ChatSubmitResult } from './components/pane/send';
 export type { ChatTarget } from './components/pane/target';
+export type { ChatFailureCause } from './core/errors/cause';
 export type {
   ChatAction,
   ChatDisclosure,

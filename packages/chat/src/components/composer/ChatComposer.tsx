@@ -2,15 +2,20 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { Composer, useLocalize } from '@librechat/client';
 import type { ComposerStopProps } from '@librechat/client';
 import type { ReactElement } from 'react';
+import type { ChatFailureCause } from '../../core/errors/cause';
 import type { ChatMentionSource } from '../../react/mentions';
 import type { ComposerDraft } from './draft';
 import { isSubmittableMessage } from '../../core/turns/draft';
 import { resolveComposerKeyDown } from '../../core/shortcuts';
+import { causeKeys } from '../../core/errors/cause';
 import { useMentionField } from './mentions/field';
 import { MentionList } from './mentions/List';
 import { createDraft } from './draft';
 
 const yieldedChords: ReadonlySet<string> = new Set();
+
+/** What came of a turn. With a `cause`, the reader is told that in place of a general failure. */
+export type ChatSendOutcome = { accepted: boolean; cause?: ChatFailureCause };
 
 export type ChatComposerProps = {
   /** Whether the selected target and conversation can accept a turn. */
@@ -20,8 +25,8 @@ export type ChatComposerProps = {
   mentions?: readonly ChatMentionSource[];
   /** Shown while the field is empty. The field keeps its own accessible name. */
   placeholder?: string;
-  /** Return true when the turn is accepted. A rejected turn keeps its draft. */
-  onSend: (text: string) => Promise<boolean>;
+  /** Return true, or `accepted: true`, when the turn is accepted. A rejected turn keeps its draft. */
+  onSend: (text: string) => Promise<boolean | ChatSendOutcome>;
   /** Stops the running turn; with nothing typed, the send control becomes Stop. */
   onStop?: () => void;
   /** Holds the unsent text, for one that outlives the field. Absent, it lives with the field. */
@@ -48,7 +53,7 @@ export function ChatComposer({
   const draft = held ?? own;
   const text = useSyncExternalStore(draft.subscribe, draft.getText, draft.getText);
   const [pending, setPending] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<Omit<ChatSendOutcome, 'accepted'>>();
   const active = useRef(false);
   const field = useRef<HTMLTextAreaElement>(null);
   const caret = useRef<number>();
@@ -85,22 +90,24 @@ export function ChatComposer({
     /* The field empties as the turn starts, so Stop can take Send's place while it runs; a
        rejected turn puts the draft back. */
     setPending(true);
-    setFailed(false);
-    let accepted = false;
+    setFailed(undefined);
+    let outcome: ChatSendOutcome = { accepted: false };
     try {
-      accepted = await onSend(sent.text);
+      const answer = await onSend(sent.text);
+      outcome = typeof answer === 'boolean' ? { accepted: answer } : answer;
     } catch {
       /* A host's own handler can throw before it returns its promise too. */
     }
+    const { accepted, cause } = outcome;
     sent.settle(accepted);
     setPending(false);
-    setFailed(!accepted);
+    setFailed(accepted ? undefined : { cause });
     active.current = false;
   }
 
   function write(next: string) {
     draft.setText(next);
-    setFailed(false);
+    setFailed(undefined);
   }
 
   /** Writes over a stretch of the text, as one step to undo where the browser can. */
@@ -168,7 +175,7 @@ export function ChatComposer({
       />
       {failed && (
         <p className="text-status-error px-3 pt-2 text-sm" role="alert">
-          {localize('com_ui_composer_send_failed')}
+          {localize(failed.cause ? causeKeys[failed.cause] : 'com_ui_composer_send_failed')}
         </p>
       )}
     </>

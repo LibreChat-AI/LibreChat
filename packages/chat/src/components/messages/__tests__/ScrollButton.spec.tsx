@@ -51,7 +51,8 @@ let jotaiStore = createStore();
 function renderButton({
   enabled = true,
   isGliding,
-}: { enabled?: boolean; isGliding?: () => boolean } = {}) {
+  onFocusLost,
+}: { enabled?: boolean; isGliding?: () => boolean; onFocusLost?: () => void } = {}) {
   const scrollable = document.createElement('div');
   const messagesEnd = document.createElement('div');
   scrollable.appendChild(messagesEnd);
@@ -66,6 +67,7 @@ function renderButton({
         scrollHandler={jest.fn()}
         onNearBottomChange={jest.fn()}
         isGliding={isGliding}
+        onFocusLost={onFocusLost}
         overlayHeight={0}
       />
     </Provider>,
@@ -174,6 +176,31 @@ describe('ScrollButton', () => {
     renderButton();
     scrollAway();
     expect(button()).toBeNull();
+  });
+
+  it('says when it goes with the focus, and only then', () => {
+    const onFocusLost = jest.fn();
+    renderButton({ onFocusLost });
+    const settle = () => act(() => void jest.advanceTimersByTime(ENTER_TRANSITION + 1));
+    const arrive = () =>
+      act(() => {
+        MockIntersectionObserver.last().trigger(true);
+        jest.advanceTimersByTime(VISIBILITY_DEBOUNCE + 1);
+      });
+    scrollAway();
+    settle();
+    arrive();
+    finishExit();
+    expect(onFocusLost).not.toHaveBeenCalled();
+
+    scrollAway();
+    settle();
+    act(() => button()?.focus());
+    expect(button()).toHaveFocus();
+    arrive();
+    expect(onFocusLost).toHaveBeenCalledTimes(1);
+    finishExit();
+    expect(onFocusLost).toHaveBeenCalledTimes(1);
   });
 
   it('stays hidden when the host preference turns it off', () => {

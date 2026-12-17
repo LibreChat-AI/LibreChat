@@ -1,3 +1,4 @@
+import type { ChatFailureCause } from '../../core/errors/cause';
 import type { ChatTarget } from './target';
 
 /** How a turn was started: a new message, a prompt edited and sent again, or a reply's own Regenerate
@@ -30,6 +31,8 @@ export type ChatTurnStart = {
   /** Why it was refused: `target_unavailable`, `stopped` when the reader stopped it before it ran, or
    *  LibreChat's own code for the error, if any. */
   code?: string;
+  /** On `refused`, when the reader has to sign in again or has reached a limit. */
+  cause?: ChatFailureCause;
 };
 
 /**
@@ -71,6 +74,8 @@ export type ChatTurnEnding = {
   tools?: readonly string[];
   /** Why it failed, when LibreChat has a code for that. `replaced` when a newer turn took its place. */
   code?: string;
+  /** On `failed`, when `code` says that the reader has reached a limit. */
+  cause?: ChatFailureCause;
 };
 
 /**
