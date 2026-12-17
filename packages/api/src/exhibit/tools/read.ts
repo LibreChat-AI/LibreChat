@@ -16,9 +16,12 @@ import { answer } from './run';
 
 const KB = 1024;
 const PAGE_SIZE = 20;
-/** A copy of a chat mentions artifacts that remember the chat they were made in. */
+/**
+ * An empty list is easily taken for an artifact that does not exist. The person may mean one from
+ * another chat, and a copy of a chat mentions artifacts that remember the chat they were made in.
+ */
 const NONE_HERE_HINT =
-  'No more were made in this chat. If this chat is a copy of another one, its artifacts belong to that one: look for them with scope mine or shared.';
+  'No more were made in this chat, but the artifact may belong to another one, for example if this chat is a copy. If you have its id, read it. Otherwise look for it with scope mine or shared.';
 /** An entry file up to this size comes with the details, which saves a second call. */
 const SMALL_ENTRY_BYTES = 32 * KB;
 

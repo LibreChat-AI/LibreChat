@@ -1,0 +1,45 @@
+import type { TArtifactVersionRef } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import { useArtifactQuery } from '~/data-provider/Exhibits';
+import useDocumentTitle from '~/hooks/useDocumentTitle';
+import useLocalize from '~/hooks/useLocalize';
+import Notice from './Notice';
+import Panel from './Panel';
+
+export interface PageProps {
+  artifactId: string;
+  version: TArtifactVersionRef;
+  /** Who is signed in. The most common reason for a link not to work is the wrong account. */
+  userName: string;
+  onShow: (version: number) => void;
+  /** Begins a chat with this text in the composer. The person reads it and sends it, or not. */
+  onAsk: (request: string) => void;
+  /** Before the title, such as the way to the sidebar. */
+  lead?: ReactNode;
+}
+
+/**
+ * An artifact on a page of its own, for people who are signed in. One text for every reason that
+ * there is nothing to see: telling them apart would say which artifacts exist.
+ */
+export default function Page({ artifactId, version, userName, onShow, onAsk, lead }: PageProps) {
+  const localize = useLocalize();
+  const { data: known } = useArtifactQuery(artifactId);
+  const title = localize('com_ui_exhibit');
+  useDocumentTitle(known?.title ?? title);
+  return (
+    <Panel
+      lead={lead}
+      title={title}
+      version={version}
+      artifactId={artifactId}
+      onShow={onShow}
+      /** A new chat has not heard of the artifact, so its agent is told which one is meant. */
+      onAsk={(request) => onAsk(`${request} (${artifactId})`)}
+      onRequest={(name) =>
+        onAsk(localize('com_ui_exhibit_change_request', { 0: name, 1: artifactId }))
+      }
+      absent={<Notice reason="gone" info={localize('com_ui_exhibit_absent', { 0: userName })} />}
+    />
+  );
+}

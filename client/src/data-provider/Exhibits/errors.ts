@@ -11,5 +11,7 @@ export function artifactError(error: unknown): TArtifactError['error'] | undefin
 /** Deleted or no longer shared with this person. The server does not always say which. */
 export function isArtifactGone(error: unknown): boolean {
   const code = artifactError(error)?.code;
-  return code === 'not_found' || code === 'forbidden';
+  /** A role that may not use artifacts is refused before the routes are reached, without a code. */
+  const isRefused = axios.isAxiosError(error) && error.response?.status === 403;
+  return isRefused || code === 'not_found' || code === 'forbidden';
 }
