@@ -1641,3 +1641,85 @@ describe('Responses event handlers MCP identity capture', () => {
     expect(aggregator.mcpServerNames.has('call_client')).toBe(false);
   });
 });
+
+describe('a stream whose run fails', () => {
+  const open = () => {
+    const frames: string[] = [];
+    const res = {
+      writableEnded: false,
+      write: (frame: string) => frames.push(frame) > 0,
+      end: () => {
+        res.writableEnded = true;
+      },
+    };
+    const tracker = createResponseTracker();
+    const { handlers, failStream, finalizeStream } = createResponsesEventHandlers({
+      res: res as unknown as ServerResponse,
+      context: { responseId: 'resp_1', model: 'agent', createdAt: 1 },
+      tracker,
+    });
+    const events = () =>
+      frames
+        .filter((frame) => frame.startsWith('data: {'))
+        .map((frame) => JSON.parse(frame.slice('data: '.length)));
+    return { res, frames, handlers, failStream, finalizeStream, events };
+  };
+  const failure = { message: 'Not now', code: 'busy' };
+
+  const think = ({ handlers }: ReturnType<typeof open>) =>
+    handlers.on_reasoning_delta.handle('on_reasoning_delta', {
+      delta: { content: [{ type: 'think', think: 'Hm' }] },
+    });
+  const call = ({ handlers }: ReturnType<typeof open>) => {
+    handlers.on_run_step.handle('on_run_step', {
+      id: 'step',
+      stepDetails: { type: 'tool_calls', tool_calls: [{ id: 'call_1', name: 'search' }] },
+    });
+    handlers.on_run_step_delta.handle('on_run_step_delta', {
+      id: 'step',
+      delta: { type: 'tool_calls', tool_calls: [{ id: 'call_1', args: '{"q":', index: 0 }] },
+    });
+  };
+
+  it.each([
+    ['reasoning', think, { type: 'reasoning', content: [{ text: 'Hm' }] }],
+    ['a tool call', call, { type: 'function_call', call_id: 'call_1', arguments: '{"q":' }],
+  ])('keeps %s that was still open, as incomplete', (_name, begin, item) => {
+    const stream = open();
+    begin(stream);
+    stream.failStream(failure);
+
+    const events = stream.events();
+    expect(events[events.length - 1]).toMatchObject({
+      type: 'response.failed',
+      response: {
+        id: 'resp_1',
+        status: 'failed',
+        error: { type: 'server_error', ...failure },
+        output: [{ ...item, status: 'incomplete' }],
+      },
+    });
+  });
+
+  it('names the type as the code where there is none', () => {
+    const { failStream, events } = open();
+    failStream({ type: 'invalid_request', message: 'No' });
+    expect(events()[0].response.error).toEqual({
+      type: 'invalid_request',
+      message: 'No',
+      code: 'invalid_request',
+    });
+  });
+
+  it.each(['failed', 'completed'] as const)('has one end when it has %s before', (before) => {
+    const { res, frames, failStream, finalizeStream } = open();
+    if (before === 'failed') failStream(failure);
+    else finalizeStream();
+    const written = frames.length;
+    // The end of the connection must not be what hides a second event.
+    res.writableEnded = false;
+    failStream(failure);
+    expect(frames).toHaveLength(written);
+    expect(res.writableEnded).toBe(true);
+  });
+});
