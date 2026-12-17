@@ -140,6 +140,7 @@ export function createExhibitLinkMethods(
         version,
         artifactId,
         expiresAt: expiresAt ?? undefined,
+        endChosenAt: new Date(),
         linkId: nanoid(LINK_ID_LENGTH),
         publishedBy: new Types.ObjectId(input.publishedBy),
       });
@@ -171,6 +172,7 @@ export function createExhibitLinkMethods(
           ...(replace && { linkId: nanoid(LINK_ID_LENGTH) }),
           ...(version !== undefined && { version }),
           ...(expiresAt && { expiresAt }),
+          ...(expiresAt !== undefined && { endChosenAt: new Date() }),
         },
         $unset: {
           ...(version === undefined && { version: 1 }),

@@ -197,6 +197,8 @@ export interface IArtifactLink {
   revision: number;
   /** When the link ends and the row is removed. Absent for no end. */
   expiresAt?: Date;
+  /** When that end, or none, was chosen. A limit on how long links last counts from here. */
+  endChosenAt: Date;
   tenantId?: string;
   createdAt: Date;
   updatedAt: Date;

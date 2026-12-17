@@ -215,6 +215,7 @@ export const artifactLinkSchema: Schema<IArtifactLink> = new Schema<IArtifactLin
     publishedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     revision: { type: Number, required: true, default: 1 },
     expiresAt: { type: Date },
+    endChosenAt: { type: Date, required: true },
     tenantId: { type: String },
   },
   { timestamps: true },

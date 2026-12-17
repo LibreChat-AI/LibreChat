@@ -438,6 +438,22 @@ describe('managing a public link', () => {
     expect(days(unwrap(await save(owner, id)).expiresAt)).toBe(7);
   });
 
+  it('does not last longer because its version or address is changed', async () => {
+    const { owner, id, link } = await share({ days: null });
+    publicLinks = { enabled: true, maxDays: 1 };
+    const { updatedAt } = (await db.getArtifactLink(id)) ?? {};
+    const end = new Date((updatedAt?.getTime() ?? 0) + DAY_MS);
+    const changed = unwrap(await save(owner, id, { seen: link, version: 2, replace: true }));
+    expect(Math.abs((changed.expiresAt?.getTime() ?? 0) - end.getTime())).toBeLessThan(5);
+
+    const past = { $set: { endChosenAt: new Date(Date.now() - 2 * DAY_MS) } };
+    await mongoose.models.ArtifactLink.updateOne({ artifactId: id }, past);
+    const again = unwrap(await save(owner, id, { seen: changed, version: 1 }));
+    expect(await openOn()(again.linkId)).toBeNull();
+    const renewed = unwrap(await save(owner, id, { seen: again, days: 1 }));
+    expect(await openOn()(renewed.linkId)).not.toBeNull();
+  });
+
   it('rests on the one of two people whose change came first, and tells the other', async () => {
     const { owner, id, resource, link } = await share();
     const colleague = await join('colleague');

@@ -48,15 +48,18 @@ const arePublicLinksOn = (config: AppConfig | undefined, env: NodeJS.ProcessEnv)
   settingsIn(config).enabled &&
   isSharedLinksEnabled(env);
 
-/** When a link ends. `maxDays` also counts for links from before it was set. */
+/**
+ * When a link ends. `maxDays` also counts for links from before it was set, and from when the end
+ * was chosen: a change that leaves the end alone must not make the link last longer.
+ */
 function endOf(
-  { expiresAt, updatedAt }: Pick<LeanArtifactLink, 'expiresAt' | 'updatedAt'>,
+  { expiresAt, endChosenAt }: Pick<LeanArtifactLink, 'expiresAt' | 'endChosenAt'>,
   { maxDays }: PublicLinkSettings,
 ): Date | undefined {
   if (maxDays === undefined) {
     return expiresAt;
   }
-  const latest = updatedAt.getTime() + maxDays * DAY_MS;
+  const latest = endChosenAt.getTime() + maxDays * DAY_MS;
   return new Date(Math.min(latest, expiresAt?.getTime() ?? latest));
 }
 
