@@ -333,25 +333,27 @@ function bindResponsesOutput(
     writer: res,
     beginStream: () => helpers.setupStreamingResponse(res),
     error,
-    executionError: (failure, message) => {
+    executionError: (failure, message, fail) => {
       const { filters, messageFilter } = req.config ?? {};
       const protectionEnabled =
         hasModelBoundContentProtection(filters) || hasActivePiiPatterns(messageFilter?.pii);
-      if (res.headersSent) {
+      if (res.headersSent && fail == null) {
         helpers.writeDone(res);
         res.end();
         return;
       }
       if (helpers.isContentFilterError(failure)) {
         const { body, statusCode } = failure;
+        if (fail) return fail({ type: 'invalid_request', message: body.message, code: body.error });
         return error(statusCode, body.message, 'invalid_request', body.error);
       }
       const metadata = getAgentErrorMetadata(failure, protectionEnabled);
       const status = metadata?.status ?? 500;
       const type =
         metadata?.type ?? (status >= 400 && status < 500 ? 'invalid_request' : 'server_error');
-      // A run refused for an MCP server it needs names each server's state beside the error.
       const code = getSafeErrorCode(metadata?.code);
+      if (fail) return fail({ type, message, code });
+      // A run refused for an MCP server it needs names each server's state beside the error.
       if (code === undefined) error(status, message, type);
       else error(status, message, type, code, failure);
     },

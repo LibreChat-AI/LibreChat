@@ -23,7 +23,15 @@ const user = {
   idOnTheSource: null,
 };
 const artifact = new mongoose.Types.ObjectId().toString();
-const operations: ArtifactOperation[] = ['metadata', 'content', 'edit', 'archive', 'delete'];
+const operations: ArtifactOperation[] = [
+  'metadata',
+  'content',
+  'edit',
+  'archive',
+  'delete',
+  'share',
+  'withdraw',
+];
 
 beforeAll(async () => {
   logger.silent = true;
@@ -71,6 +79,8 @@ const viewer = {
   edit: 'forbidden',
   archive: 'forbidden',
   delete: 'forbidden',
+  share: 'forbidden',
+  withdraw: 'forbidden',
 };
 const all = (result: string) => Object.fromEntries(operations.map((name) => [name, result]));
 
@@ -122,6 +132,8 @@ describe('createArtifactAccess', () => {
       edit: 'not_found',
       archive: 'ok',
       delete: 'ok',
+      share: 'not_found',
+      withdraw: 'ok',
     });
     expect(await check(user, artifact, 'metadata')).toEqual({ ok: true, permissions: 0 });
   });

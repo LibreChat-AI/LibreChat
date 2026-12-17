@@ -577,6 +577,30 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         }
       }));
 
+    it('changes the workspace before it confirms a new entry', () =>
+      scoped(async () => {
+        await seed();
+        const before = (await workspace()).authorityWrites;
+        const order: string[] = [];
+        const restore = interceptWrites(mongoose, {
+          after: ({ name, collection, args }) => {
+            const update = JSON.stringify(args[1]);
+            if (collection === rows('SlackWorkspace').collectionName && update.includes('$inc'))
+              order.push('workspace');
+            else if (collection === rows('AclEntry').collectionName && name === 'updateMany')
+              order.push('entries');
+          },
+        });
+        try {
+          expect(await setManagers([anna, ben])).toMatchObject({ ok: true });
+        } finally {
+          restore();
+        }
+        // An older server's transaction that writes the workspace meanwhile fails on this write.
+        expect(order).toEqual(['workspace', 'entries']);
+        expect((await workspace()).authorityWrites).toBe((before ?? 0) + 1);
+      }));
+
     it('lets the last of two changes decide, also for the permission entries', () =>
       scoped(async () => {
         for (let index = 1, ran = true; ran; index++) {

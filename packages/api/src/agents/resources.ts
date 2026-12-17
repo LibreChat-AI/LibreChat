@@ -19,7 +19,7 @@ import type { IMongoFile, AppConfig, IUser } from '@librechat/data-schemas';
 import type { QueryFilter, QueryOptions, ProjectionType } from 'mongoose';
 import type { CodeExecutionContext } from './execution';
 import type { CodeEnvScope } from '~/files/code/scope';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import {
   getCodeFileDestination,
   selectCodeFileGenerations,
@@ -61,7 +61,7 @@ export type TFileUpdate = {
  * @returns The codeEnvRef and a deferred DB update object
  */
 export type TProvisionToCodeEnv = (params: {
-  req: ServerRequest;
+  req: TurnCaller;
   file: TFile;
   entity_id?: string;
 }) => Promise<{ referenceSet: CodeEnvReferenceSet; fileUpdate: TFileUpdate }>;
@@ -71,7 +71,7 @@ export type TProvisionToCodeEnv = (params: {
  * @returns Object with embedded status and a deferred DB update object
  */
 export type TProvisionToVectorDB = (params: {
-  req: ServerRequest;
+  req: TurnCaller;
   file: TFile;
   entity_id?: string;
   existingStream?: unknown;
@@ -84,7 +84,7 @@ export type TProvisionToVectorDB = (params: {
  */
 export type TCheckSessionsAlive = (params: {
   files: TFile[];
-  req?: ServerRequest;
+  req?: TurnCaller;
   apiKey?: string;
   staleSafeWindowMs?: number;
   baseURL?: string;
@@ -465,7 +465,7 @@ const computeProvisionState = async ({
   legacySearchProbeTimeoutMs = DEFAULT_LEGACY_SEARCH_PROBE_TIMEOUT_MS,
   staleSafeWindowMs,
 }: {
-  req?: ServerRequest;
+  req?: TurnCaller;
   attachments: Array<TFile>;
   codeFileIds: ReadonlySet<string>;
   codeSnapshotMounts: ReadonlyMap<string, string>;
@@ -815,7 +815,7 @@ export const primeResources = async ({
   conversationImageFiles,
   screenConversationImageFiles,
 }: {
-  req?: ServerRequest;
+  req?: TurnCaller;
   principal?: Pick<IUser, 'id' | 'role'>;
   appConfig?: AppConfig;
   requestFileSet: Set<string>;

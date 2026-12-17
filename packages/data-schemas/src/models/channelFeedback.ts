@@ -10,6 +10,8 @@ import { applyTenantIsolation } from './plugins/tenantIsolation';
 
 export interface ChannelFeedbackRetention {
   expiredAt?: Date | null;
+  /** Stored, but not compared yet with a deletion that may have run at the same time. */
+  unchecked?: boolean;
 }
 
 export type ChannelReplyRecord = ChannelReplyMapping & ChannelFeedbackRetention;
@@ -34,7 +36,6 @@ export interface ChannelFeedbackLedger extends ChannelFeedbackRetention {
   mapping: ChannelReplyMapping;
   externalUserId: string;
   scoreId: string;
-  receiptEpoch?: number;
   scoreTimestamp?: Date;
   createdAt?: Date;
   votes: ChannelFeedbackVote[];
@@ -75,6 +76,8 @@ export function createChannelReplyModel(
   mongoose: typeof import('mongoose'),
 ): Model<ChannelReplyRecord> {
   const schema = mappingSchema();
+  schema.add({ unchecked: Boolean });
+  schema.index({ unchecked: 1 }, { sparse: true });
   schema.index({ tenantId: 1, channelId: 1, teamId: 1, externalMessageKey: 1 }, { unique: true });
   schema.index({ tenantId: 1, principalId: 1, conversationId: 1 });
   schema.index({ expiredAt: 1 }, { expireAfterSeconds: 0 });
@@ -110,10 +113,12 @@ export function createChannelFeedbackEventModel(
       receiptExpiresAt: Date,
       retryAtMs: { type: Number, default: 0 },
       expiredAt: Date,
+      unchecked: Boolean,
     },
     { timestamps: true },
   );
   schema.index({ tenantId: 1, channelId: 1, eventId: 1 }, { unique: true });
+  schema.index({ unchecked: 1 }, { sparse: true });
   schema.index({ tenantId: 1, processed: 1, updatedAt: 1, _id: 1 });
   schema.index({ receiptExpiresAt: 1 }, { expireAfterSeconds: 0 });
   schema.index({
@@ -153,9 +158,9 @@ export function createChannelFeedbackModel(
       mapping: { type: mappingSchema(), required: true },
       externalUserId: { type: String, required: true },
       scoreId: { type: String, required: true },
-      receiptEpoch: Number,
       scoreTimestamp: { type: Date, required: true, default: Date.now },
       expiredAt: Date,
+      unchecked: Boolean,
       votes: { type: [vote], default: [] },
       revision: { type: Number, required: true },
       rating: { type: String, enum: ['thumbsUp', 'thumbsDown', null], default: null },
@@ -167,6 +172,7 @@ export function createChannelFeedbackModel(
     { timestamps: true },
   );
   schema.index({ tenantId: 1, key: 1 }, { unique: true });
+  schema.index({ unchecked: 1 }, { sparse: true });
   schema.index({ tenantId: 1, exportStatus: 1, retryAtMs: 1 });
   schema.index({ tenantId: 1, 'mapping.principalId': 1, 'mapping.conversationId': 1 });
   schema.index({ tenantId: 1, 'mapping.channelId': 1 });

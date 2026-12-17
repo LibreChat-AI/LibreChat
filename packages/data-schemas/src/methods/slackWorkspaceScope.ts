@@ -1,4 +1,3 @@
-import type { ClientSession } from 'mongoose';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 
 interface WorkspaceScope {
@@ -24,18 +23,4 @@ export async function isSlackWorkspaceActive(
     .exists(activeWorkspace(scope))
     .read('primary');
   return active != null;
-}
-
-/** Join an admission/configuration write to the installation's disconnect fence. */
-export async function touchSlackWorkspace(
-  mongoose: typeof import('mongoose'),
-  scope: WorkspaceScope,
-  session: ClientSession,
-): Promise<boolean> {
-  const current = await createSlackWorkspaceModel(mongoose).updateOne(
-    activeWorkspace(scope),
-    { $inc: { authorityWrites: 1 } },
-    { session },
-  );
-  return current.matchedCount === 1;
 }
