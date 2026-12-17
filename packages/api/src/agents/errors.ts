@@ -29,7 +29,7 @@ export class AgentModelPolicyError extends Error {
  *  that only the web chat provides. */
 export class AgentFileSharingError extends Error {
   readonly status = 400;
-  readonly code = 'subagent_file_sharing_unsupported';
+  readonly code = 'file_sharing_unsupported';
 
   constructor() {
     super(

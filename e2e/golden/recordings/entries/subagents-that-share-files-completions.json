@@ -3,7 +3,7 @@
     "answer": {
       "body": {
         "error": {
-          "code": "subagent_file_sharing_unsupported",
+          "code": "file_sharing_unsupported",
           "message": "This agent shares files with its subagents, which this API does not support. Turn off file sharing for its subagents to use it here.",
           "param": null,
           "type": "invalid_request_error"
@@ -27,7 +27,7 @@
         "inputTokens": 0,
         "keyId": "<object:1>",
         "outputTokens": 0,
-        "reason": "subagent_file_sharing_unsupported",
+        "reason": "file_sharing_unsupported",
         "runId": "<completion:1>",
         "startedAt": "<time>",
         "state": "failed",

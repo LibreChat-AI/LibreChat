@@ -201,7 +201,7 @@ describe('LangChain provider error text', () => {
       expect(getUserFacingProviderError(error, true)).toBe(error.message);
       expect(getAgentErrorMetadata(error, true)).toEqual({
         status: 400,
-        code: 'subagent_file_sharing_unsupported',
+        code: 'file_sharing_unsupported',
       });
     });
     it.each(['model_not_allowed', 'ERR_REMOTE'])(
