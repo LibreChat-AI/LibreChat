@@ -15,12 +15,13 @@ const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
 const KEPT = ['PATH', 'HOME', 'TEMP', 'TMP', 'TMPDIR', 'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA'];
 
+export const REDIS_URI = process.env.GOLDEN_REDIS_URI ?? 'redis://127.0.0.1:6379/15';
 /** `E2E_REQUIRE_REDIS_STREAMS` stops a server that would fall back to memory. */
 const REDIS = {
   USE_REDIS: 'true',
   USE_REDIS_STREAMS: 'true',
   E2E_REQUIRE_REDIS_STREAMS: 'true',
-  REDIS_URI: process.env.GOLDEN_REDIS_URI ?? 'redis://127.0.0.1:6379/15',
+  REDIS_URI,
   REDIS_KEY_PREFIX: `golden-${randomBytes(6).toString('hex')}`,
 };
 
