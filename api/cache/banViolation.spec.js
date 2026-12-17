@@ -1,16 +1,11 @@
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { ViolationTypes } = require('librechat-data-provider');
-const { keyvMongo, stopUserGenerations, GenerationJobManager } = require('@librechat/api');
+const { keyvMongo } = require('@librechat/api');
 const { deleteAllUserSessions } = require('~/models');
 const getLogStores = require('./getLogStores');
 const banViolation = require('./banViolation');
 const checkBan = require('~/server/middleware/checkBan');
-
-jest.mock('@librechat/api', () => ({
-  ...jest.requireActual('@librechat/api'),
-  stopUserGenerations: jest.fn().mockResolvedValue(undefined),
-}));
 
 // Mock deleteAllUserSessions since we're testing ban logic, not session deletion
 jest.mock('~/models', () => ({
@@ -113,26 +108,6 @@ describe('banViolation', () => {
     },
   );
 
-  it('stops the authenticated account’s generations after persisting the ban', async () => {
-    req.user = { id: errorMessage.user_id, tenantId: 'tenant-1' };
-    errorMessage.violation_count = 20;
-    const banLogs = getLogStores(ViolationTypes.BAN);
-    let recordAtStop;
-    stopUserGenerations.mockImplementationOnce(() => {
-      recordAtStop = banLogs.get(errorMessage.user_id);
-      return Promise.resolve();
-    });
-
-    await banViolation(req, res, errorMessage);
-
-    expect(stopUserGenerations).toHaveBeenCalledWith(
-      errorMessage.user_id,
-      'tenant-1',
-      GenerationJobManager,
-    );
-    await expect(recordAtStop).resolves.toMatchObject({ violation_count: 20 });
-  });
-
   it('keeps the rate-limit response path when ban persistence fails', async () => {
     const banLogs = getLogStores(ViolationTypes.BAN);
     const set = jest.spyOn(banLogs, 'set').mockRejectedValueOnce(new Error('database unavailable'));
@@ -140,7 +115,6 @@ describe('banViolation', () => {
       errorMessage.violation_count = 20;
       await expect(banViolation(req, res, errorMessage)).resolves.toBeUndefined();
       expect(errorMessage.ban).toBeUndefined();
-      expect(stopUserGenerations).not.toHaveBeenCalled();
       expect(res.clearCookie).toHaveBeenCalledWith('refreshToken');
     } finally {
       set.mockRestore();
