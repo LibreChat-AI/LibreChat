@@ -93,7 +93,7 @@ test.describe('welcome screen heading and footer', () => {
       agentId = (await createAgent(page, name)).id;
       const main = await openAgentLanding(page, agentId);
 
-      await expect(main.getByText(name, { exact: true }).last()).toBeVisible();
+      await expect(main.getByRole('heading', { name, level: 2, exact: true })).toBeVisible();
       await expect(page.getByText(DISCLAIMER)).toBeVisible();
       await expect.poll(() => composerClearance(page)).toBeGreaterThan(16);
     } finally {
@@ -141,7 +141,7 @@ test.describe('welcome screen heading and footer', () => {
       });
       const main = await openAgentLanding(page, agentId);
 
-      await expect(main.getByText(welcome)).toBeVisible();
+      await expect(main.getByRole('heading', { name: welcome, level: 2 })).toBeVisible();
       await expect(page.getByText(DISCLAIMER)).toHaveCount(0);
       /** No footer beneath it, so the composer keeps only its shadow clearance. */
       await expect.poll(() => composerClearance(page)).toBe(16);
