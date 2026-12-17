@@ -255,6 +255,20 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           }
         }));
 
+      it('keeps the deadline of its message even when the writer stops', () =>
+        scoped(async () => {
+          const expiredAt = new Date(Date.now() + DAY);
+          for (let last = 1, stopped = true; stopped; last++) {
+            await prepare();
+            await rows('Message').updateOne({}, { $set: { expiredAt } });
+            stopped = await stopAfter(mongoose, last, write);
+            await maintain();
+            for (const row of await rows(name).find({}).toArray())
+              expect(row.expiredAt).toEqual(expiredAt);
+          }
+          expect(await stored()).toBe(1);
+        }));
+
       it('is stored once when it arrives several times at once', () =>
         scoped(async () => {
           const results = await Promise.all(Array.from({ length: 8 }, () => write()));
