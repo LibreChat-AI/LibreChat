@@ -42,10 +42,7 @@ export function isAutomaticCompletion(type?: string): boolean {
   return type === 'subagent.completion' || type === 'background-tool.completion';
 }
 
-export function isForegroundAppend(req: {
-  _isAgentTrigger?: boolean;
-  body: Record<string, unknown>;
-}): boolean {
+export function isForegroundAppend(req: { body: Record<string, unknown> }): boolean {
   const body = req.body;
   return (
     !isTriggered(req) &&

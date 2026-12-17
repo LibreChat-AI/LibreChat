@@ -1,6 +1,11 @@
 import { expect, test } from '@playwright/test';
 import type { AgentDetail } from '../agents.helpers';
-import { cleanupAgent, openAgentBuilder, uniqueAgentName } from '../agents.helpers';
+import {
+  cleanupAgent,
+  openAgentBuilder,
+  uniqueAgentName,
+  closeMobileDrawer,
+} from '../agents.helpers';
 import { MOCK_ENDPOINTS, NEW_CHAT_PATH, getAccessToken, requestJson } from '../helpers';
 
 type AgentVersion = {
@@ -51,9 +56,13 @@ test.describe('agent version projection', () => {
       await page.getByRole('option', { name: agentName, exact: true }).click();
       await expect(form.getByLabel('Agent name')).toHaveValue(agentName);
       await form.getByRole('button', { name: 'Select Agent' }).click();
+      await closeMobileDrawer(page);
+      await openAgentBuilder(page, { navigate: false });
       await form.getByRole('button', { name: 'Version', exact: true }).click();
 
-      await expect(page.getByRole('heading', { name: 'Version History' })).toBeVisible();
+      await expect(
+        page.getByRole('heading', { name: 'Version History', exact: true }),
+      ).toBeVisible();
       await expect(page.getByRole('list', { name: 'Version History' })).toBeVisible();
       await expect(page.getByText(/2 versions?/)).toBeVisible();
     } finally {

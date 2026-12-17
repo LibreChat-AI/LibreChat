@@ -6,10 +6,7 @@ export const SESSION_START_EVENT = 'agent.session.start';
 export const sessionStartTitle = z.string().trim().min(1).max(1_024);
 
 /** This metadata only comes from a signed internal fire dispatch. */
-export function readSessionStartTitle(req?: {
-  _isAgentTrigger?: boolean;
-  body?: object;
-}): string | undefined {
+export function readSessionStartTitle(req?: { body?: object }): string | undefined {
   if (req == null || !isTriggered(req)) return;
   const parsed = z
     .object({

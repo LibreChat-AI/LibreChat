@@ -1065,6 +1065,26 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         }
       }));
 
+    it('replaces an older click that is inserted while the newest one tries to insert', () =>
+      scoped(async () => {
+        await admit(event('one'));
+        await claim();
+        const at = clock;
+        clock += 10;
+        const restore = interceptWrites(mongoose, {
+          before: async ({ name, collection }) => {
+            if (name !== 'updateOne' || collection !== lanes().collectionName) return;
+            restore();
+            // The server looks for a row, finds none and inserts one. The older click comes between.
+            expect(await press(at + 1)).not.toBeNull();
+            await lanes().insertOne({ tenantId, laneId: `stop:${stopScopeKey(scope())}` });
+          },
+        });
+        expect(await press(at + 5)).not.toBeNull();
+        expect(await press(at + 4)).toBeNull();
+        expect(await lanes().countDocuments({ 'stopObservation.eventAt': at + 5 })).toBe(1);
+      }));
+
     it('respects a click that a server without this change stored on the lane', () =>
       scoped(async () => {
         await admit(event('one'));

@@ -111,7 +111,6 @@ export function acceptsSessionCeiling(pinned?: number, current?: number): boolea
 export function sessionRunBudgetPolicy(
   req:
     | {
-        _isAgentTrigger?: boolean;
         body?: object;
       }
     | undefined,

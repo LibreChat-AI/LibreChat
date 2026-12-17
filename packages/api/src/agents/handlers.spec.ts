@@ -33,6 +33,7 @@ import { captureAuthoredSkills, restoreAuthoredSkills } from './authored';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { WorkspaceToolHttpError } from '../code/workspace';
 import { createAttachedWorkspaceBashTool, stampCommandExecutor } from '../code/command';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createCodeApiUploadRegistry } from '~/utils';
 import { MODEL_ONLY_ARTIFACT_KEY } from './tools';
 import { SteerToolInterrupt } from './steering/tools';
@@ -232,7 +233,7 @@ it.each(['a key delivery', 'a chat'] as const)(
         ? undefined
         : createTriggerExecutionContext({
             user: { id: 'origin-owner' },
-            _isAgentTrigger: true,
+            ...asTurn({ triggered: true }),
             body: {
               agent_id: 'original-root',
               clientRequestId: 'trigger_abc',

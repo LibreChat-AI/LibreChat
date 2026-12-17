@@ -12,6 +12,7 @@ import {
 import { canAgentGraphPause, resolveScheduledPause } from '~/agents/hitl/admission';
 import { resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { resolveRunPause } from '~/agents/authority/pause';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createRun } from '~/agents/run';
 
 /**
@@ -399,7 +400,7 @@ describe("an event subscription's run on an attached machine", () => {
   /** The request the trigger host makes for a delivery a subscription matched. */
   const delivery = {
     user: { id: 'owner-1' },
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: 'agent_1',
       clientRequestId: 'delivery-1',
@@ -417,7 +418,7 @@ describe("an event subscription's run on an attached machine", () => {
   /** The turn that reports work the run sent to the background: it is on no run's record. */
   const report = {
     user: { id: 'owner-1' },
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: 'agent_1',
       conversationId: 'convo-1',

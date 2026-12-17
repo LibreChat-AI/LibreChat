@@ -13,9 +13,9 @@ import type { ConversationClaim } from './claim';
 import { canSettleScheduleInitialization, registerFixedOccurrenceJob } from './occurrence';
 import { isValidMessageId, MAX_RESPONSE_MESSAGE_ID_LENGTH } from '../utils/message';
 import { verifyFixedScheduleToken } from '../crypto/jwt';
-import { captureScheduleFireContext } from './trigger';
 import { isManualFire } from '../agents/chat/origin';
 import { isPrivateScheduleStream } from './private';
+import { captureTurnOrigin } from './trigger';
 
 type FixedDispatch = Parameters<ScheduleMethods['getFixedScheduleJob']>[0] & {
   anchor: string;
@@ -51,7 +51,7 @@ export function fixedDispatchAnchor(envelope: AgentTriggerEnvelope): string | un
 
 /** Verify before middleware can rewrite the signed submission. The controller only trusts this context. */
 export const authenticateFixedDispatch: RequestHandler = (incoming, res, next) => {
-  const req = incoming as ServerRequest & { _isAgentTrigger?: boolean };
+  const req = incoming as ServerRequest;
   const body = incoming.body as Record<string, unknown>;
   const user = req.user;
   const scope =
@@ -64,8 +64,7 @@ export const authenticateFixedDispatch: RequestHandler = (incoming, res, next) =
     res.status(404).json({ error: 'Not found' });
     return;
   }
-  req._isAgentTrigger = true;
-  const fire = captureScheduleFireContext(incoming);
+  const fire = captureTurnOrigin(incoming, true);
   if (
     !fire ||
     body.fixedDispatchVersion !== 1 ||
@@ -223,7 +222,7 @@ export function rejectLegacyFixedDispatch(input: {
 
 export async function checkFixedDispatchLive(
   ref: ReturnType<typeof readFixedDispatch>,
-  req: Parameters<typeof captureScheduleFireContext>[0],
+  req: Parameters<typeof captureTurnOrigin>[0],
   isLive: ScheduleExecutionMethods['isScheduleLive'],
 ): Promise<void> {
   if (!ref) return;
@@ -387,7 +386,7 @@ interface ScheduleDispatch {
 
 /** Controller adapter: ordinary chat keeps its public job and acknowledgement. */
 export function createScheduleDispatch(
-  req: Parameters<typeof captureScheduleFireContext>[0],
+  req: Parameters<typeof captureTurnOrigin>[0],
   registry: Registry,
   jobs: Parameters<typeof createFixedDispatchJob>[4] &
     Pick<GenerationJobManagerClass, 'updateMetadata'> &

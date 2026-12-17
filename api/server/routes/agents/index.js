@@ -24,7 +24,7 @@ const {
   isAgentTriggerRequest,
   exemptAgentTriggerFromIpLimiter,
   applyDiscordAskMemoryPolicy,
-  captureScheduleFireContext,
+  captureTurnOrigin,
   authenticateFixedDispatch,
   exemptTriggerFromUserLimiter,
   detectGenerationRetry,
@@ -159,9 +159,8 @@ router.use(requireJwtAuth);
 // Capture the short-lived trigger identity immediately after authentication. Downstream
 // middleware reads this stable decision instead of re-verifying an expired token.
 router.use((req, _res, next) => {
-  req._isAgentTrigger = isAgentTriggerRequest(req);
+  captureTurnOrigin(req, isAgentTriggerRequest(req));
   applyDiscordAskMemoryPolicy(req);
-  captureScheduleFireContext(req);
   next();
 });
 // A delivery an API key posted spends under that key and keeps a record of its run.

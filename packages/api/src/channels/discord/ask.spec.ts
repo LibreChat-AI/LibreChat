@@ -4,6 +4,7 @@ import {
   discordAskTurn,
   parseDiscordAskOptions,
 } from './ask';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 describe('fresh Discord agent conversations', () => {
   const key = Buffer.alloc(32, 1);
@@ -106,7 +107,7 @@ describe('Discord answer projection', () => {
 describe('Discord request-local memory policy', () => {
   it('requires a verified trigger and reapplies the opt-out on a trusted resumed job', () => {
     const req = {
-      _isAgentTrigger: false,
+      ...asTurn({ triggered: false }),
       user: { personalization: { memories: true } },
       body: { agentTrigger: { event: { type: 'discord.ask', source: { type: 'discord' } } } },
     };
@@ -122,7 +123,7 @@ describe('Discord request-local memory policy', () => {
     (visible) => {
       const user = { personalization: { memories: true } };
       const req = {
-        _isAgentTrigger: true,
+        ...asTurn({ triggered: true }),
         user,
         body: {
           public: visible,
@@ -144,7 +145,7 @@ describe('Discord request-local memory policy', () => {
         },
       };
       const untrusted = {
-        _isAgentTrigger: false,
+        ...asTurn({ triggered: false }),
         user: { personalization: { memories: true } },
         body: { [field]: { trigger: inherited } },
       };
@@ -153,7 +154,7 @@ describe('Discord request-local memory policy', () => {
 
       const user = { personalization: { memories: true } };
       const trusted = {
-        _isAgentTrigger: true,
+        ...asTurn({ triggered: true }),
         user,
         body: { [field]: { trigger: inherited } },
       };
@@ -162,7 +163,7 @@ describe('Discord request-local memory policy', () => {
       expect(user.personalization.memories).toBe(true);
 
       const unrelated = {
-        _isAgentTrigger: true,
+        ...asTurn({ triggered: true }),
         user: { personalization: { memories: true } },
         body: {
           [field]: {

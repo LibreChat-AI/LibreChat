@@ -20,8 +20,9 @@ import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { resolveRunConversation } from '~/agents/conversation';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { createScheduleMCPRuntimeHost } from './runtime';
-import { captureScheduleFireContext } from '../trigger';
 import { createScheduleMCPPreflight } from '../mcp';
+import { asTurn } from '~/agents/chat/turn.helper';
+import { captureTurnOrigin } from '../trigger';
 
 /** Initializes a request under the schedule subject alone, as the chat route does. */
 const underSchedule = <T>(
@@ -175,8 +176,7 @@ async function setup() {
   const context = createMCPRequestContext();
   const req = {
     user: fixture.user,
-    _isScheduledFire: true,
-    _isAgentTrigger: true,
+    ...asTurn({ scheduled: true, triggered: true }),
     body: {
       agent_id: 'root',
       agentTrigger: {
@@ -329,7 +329,7 @@ describe('rooted schedule initialization', () => {
         },
         dispatch,
       );
-      captureScheduleFireContext(req);
+      captureTurnOrigin(req, true);
     }
     jest.mocked(f.storage.readRunGrant).mockClear();
     await f.host.prepare({ req, context: f.context });
@@ -535,7 +535,7 @@ it('returns a structured unsupported-version denial and never probes the provide
 it("refuses a resumed run whose saved job was restored for someone other than the request's user", async () => {
   const f = await setup();
   const other = { id: 'intruder', tenantId: 'tenant' };
-  const req = { user: f.user, _isScheduledFire: true, body: {} };
+  const req = { user: f.user, ...asTurn({ scheduled: true }), body: {} };
   jest.mocked(f.storage.readRunGrant).mockClear();
   await expect(
     f.host.prepare({
@@ -559,13 +559,7 @@ it('puts back on a resumed run the servers its occurrence went without, read fro
     { server: 'warehouse', status: 'ready' },
   ]);
   const scheduledFor = '2026-09-09T12:00:00.000Z';
-  const req: {
-    user: typeof f.user;
-    _isScheduledFire: boolean;
-    body: Record<string, unknown>;
-    _scheduleSkippedServers?: string[];
-    _scheduleCheckedServers?: string[];
-  } = { user: f.user, _isScheduledFire: true, body: {} };
+  const req = { user: f.user, ...asTurn({ scheduled: true }), body: {} };
   await f.host.prepare({
     req,
     // The request's own context, as the chat route passes it: tools are narrowed through it.
@@ -579,8 +573,6 @@ it('puts back on a resumed run the servers its occurrence went without, read fro
     }),
   });
   expect(f.getScheduleRunMCP).toHaveBeenCalledWith('schedule', scheduledFor);
-  expect(req._scheduleSkippedServers).toEqual(['notes']);
-  expect(req._scheduleCheckedServers).toEqual(['notes', 'warehouse']);
   // The resumed run then loads nothing on that server.
   expect(narrowGrantedTools(req, 'root', ['search_mcp_notes', 'query_mcp_warehouse'])).toEqual([
     'query_mcp_warehouse',
@@ -607,7 +599,7 @@ describe('a server the grant allows and the occurrence went without', () => {
       metadata: { skip: ['warehouse'], servers: ['warehouse', 'notes'] },
     });
     // As the chat route does before the run host is asked.
-    captureScheduleFireContext(req);
+    captureTurnOrigin(req, true);
     await f.host.prepare({ req, context: getMCPRequestContext(req)! });
     expect(narrowGrantedTools(req, 'root', keys)).toEqual([]);
   });
@@ -618,7 +610,7 @@ describe('a server the grant allows and the occurrence went without', () => {
       { server: 'warehouse', status: 'mcp_reauth_required', skipped: true },
       { server: 'notes', status: 'ready' },
     ]);
-    const req = { user: f.user, _isScheduledFire: true, body: {} };
+    const req = { user: f.user, ...asTurn({ scheduled: true }), body: {} };
     await f.host.prepare({
       req,
       context: getMCPRequestContext(req)!,
@@ -635,11 +627,10 @@ describe('a server the grant allows and the occurrence went without', () => {
 });
 
 describe('a turn that reports on a task a scheduled run started', () => {
-  type Marked = { _scheduleSkippedServers?: string[]; _scheduleCheckedServers?: string[] };
   /** As the signed host delivers it: in the conversation the occurrence started. */
   const completionRequest = (f: Awaited<ReturnType<typeof setup>>, origin = true) => ({
     ...f.req,
-    _isScheduledFire: false,
+    ...asTurn({ scheduled: false }, f.req),
     body: {
       conversationId: 'occurrence-conversation',
       agent_id: 'root',
@@ -665,7 +656,7 @@ describe('a turn that reports on a task a scheduled run started', () => {
       f.row.mcpConsent = undefined;
     }
     f.getScheduleConversationOrigin.mockResolvedValue({ mcp: wentWithout('warehouse') });
-    const req: ReturnType<typeof completionRequest> & Marked = completionRequest(f);
+    const req = completionRequest(f);
     const keys = ['query_mcp_warehouse', 'post_mcp_ledger'];
     await f.host.prepare({ req, context: getMCPRequestContext(req)! });
     expect(f.getScheduleConversationOrigin).toHaveBeenCalledWith(
@@ -676,8 +667,6 @@ describe('a turn that reports on a task a scheduled run started', () => {
       }),
       'occurrence-conversation',
     );
-    expect(req._scheduleSkippedServers).toEqual(['warehouse']);
-    expect(req._scheduleCheckedServers).toEqual(['warehouse', 'ledger']);
     expect(narrowGrantedTools(req, 'root', keys)).not.toContain('query_mcp_warehouse');
   });
 
@@ -717,9 +706,8 @@ describe('a turn that reports on a task a scheduled run started', () => {
 
   it('loads what it would have without that record: the grant alone decides', async () => {
     const f = await setup();
-    const req: ReturnType<typeof completionRequest> & Marked = completionRequest(f);
-    await f.host.prepare({ req, context: f.context });
-    expect(req._scheduleSkippedServers).toBeUndefined();
+    const req = completionRequest(f);
+    await f.host.prepare({ req, context: getMCPRequestContext(req)! });
     expect(narrowGrantedTools(req, 'root', ['query_mcp_warehouse'])).toEqual([
       'query_mcp_warehouse',
     ]);
@@ -728,13 +716,13 @@ describe('a turn that reports on a task a scheduled run started', () => {
   it('reads the conversation from the saved job when the turn is resumed, not from the request', async () => {
     const f = await setup();
     f.getScheduleConversationOrigin.mockResolvedValue({ mcp: wentWithout('warehouse') });
-    const req: Marked & { user: typeof f.user; body: Record<string, unknown> } = {
+    const req = {
       user: f.user,
       body: { conversationId: 'another-conversation' },
     };
     await f.host.prepare({
       req,
-      context: f.context,
+      context: getMCPRequestContext(req)!,
       restoredJob: { scheduleMCPCompletion: f.identity, conversationId: 'occurrence-conversation' },
     });
     expect(f.getScheduleConversationOrigin).toHaveBeenCalledTimes(1);
@@ -742,7 +730,7 @@ describe('a turn that reports on a task a scheduled run started', () => {
       expect.objectContaining({ scheduleId: f.identity.scheduleId }),
       'occurrence-conversation',
     );
-    expect(req._scheduleSkippedServers).toEqual(['warehouse']);
+    expect(narrowGrantedTools(req, 'root', ['query_mcp_warehouse'])).toEqual([]);
   });
 
   it('is prepared as it always was when its context also names the schedule and where the task began', async () => {
@@ -808,7 +796,7 @@ describe('a turn that reports on a task a scheduled run started', () => {
 
 it('rebuilds the protected root on resume and refuses revoked consent even after approval', async () => {
   const f = await setup();
-  const req = { user: f.user, _isScheduledFire: true, body: {} };
+  const req = { user: f.user, ...asTurn({ scheduled: true }), body: {} };
   await f.host.prepare({
     req,
     context: f.context,
@@ -836,7 +824,7 @@ it('never grants enrolled legacy resumes lacking trusted root metadata', async (
   const f = await setup();
   await expect(
     f.host.prepare({
-      req: { user: f.user, _isScheduledFire: true, body: { agent_id: 'root' } },
+      req: { user: f.user, ...asTurn({ scheduled: true }), body: { agent_id: 'root' } },
       context: f.context,
       restoredJob: { scheduleId: 'schedule' },
     }),
@@ -845,7 +833,7 @@ it('never grants enrolled legacy resumes lacking trusted root metadata', async (
   f.snapshot.enrollment = null;
   await expect(
     f.host.prepare({
-      req: { user: f.user, _isScheduledFire: true, body: {} },
+      req: { user: f.user, ...asTurn({ scheduled: true }), body: {} },
       context: f.context,
       restoredJob: { scheduleId: 'schedule' },
     }),
@@ -856,7 +844,7 @@ it('never grants enrolled legacy resumes lacking trusted root metadata', async (
 it('ignores spoofed body fields on ordinary chat and refuses cross-tenant triggers', async () => {
   const f = await setup();
   await f.host.prepare({
-    req: { ...f.req, _isScheduledFire: false, _isAgentTrigger: false },
+    req: { ...f.req, ...asTurn({ scheduled: false, triggered: false }, f.req) },
     context: f.context,
   });
   expect(scheduleExecution(f.context)).toBeUndefined();
@@ -877,7 +865,10 @@ it('does not construct the host for ordinary chats', async () => {
   const getHost = jest.fn(() => f.host);
   const initialize = jest.fn().mockResolvedValue(undefined);
   await underSchedule(
-    { req: { ...f.req, _isScheduledFire: false, _isAgentTrigger: false }, context: f.context },
+    {
+      req: { ...f.req, ...asTurn({ scheduled: false, triggered: false }, f.req) },
+      context: f.context,
+    },
     getHost,
     initialize,
   );
@@ -985,18 +976,18 @@ it.each([false, true])(
     ).rejects.toMatchObject({
       outcomes: [expect.objectContaining({ reason: 'binding_mismatch' })],
     });
-    const trigger = structuredClone(f.req);
     const manualReq = {
-      ...trigger,
+      ...f.req,
       body: {
-        ...trigger.body,
-        agentTrigger: { ...trigger.body.agentTrigger, metadata: { manual: true } },
+        ...f.req.body,
+        agentTrigger: { ...f.req.body.agentTrigger, metadata: { manual: true } },
       },
     };
+    captureTurnOrigin(manualReq, true);
     await f.host.prepare(
       restored
         ? {
-            req: { user: f.user, _isScheduledFire: true, body: { manual: false } },
+            req: { user: f.user, ...asTurn({ scheduled: true }), body: { manual: false } },
             context: f.context,
             executionContext: restoreExecutionContext(
               { user: f.user },
@@ -1030,7 +1021,7 @@ it('does not elevate automatic paused runs from body or mutable request flags', 
   f.snapshot.enabled = false;
   const req = {
     ...f.req,
-    _isManualScheduledFire: true,
+    ...asTurn({ manual: true }, f.req),
     body: { ...f.req.body, manual: true, scheduleManual: true },
   };
   await f.host.prepare({ req, context: f.context });
@@ -1102,7 +1093,7 @@ it.each(['schedule', 'consent', 'completion'] as const)(
       phase === 'completion'
         ? {
             ...f.req,
-            _isScheduledFire: false,
+            ...asTurn({ scheduled: false }, f.req),
             body: {
               conversationId: 'completion',
               agent_id: 'root',
@@ -1147,7 +1138,7 @@ it('sanitizes consent attachment failures on authenticated completion approval r
   await expect(
     underSchedule(
       {
-        req: { ...f.req, _isAgentTrigger: false, _isScheduledFire: false },
+        req: { ...f.req, ...asTurn({ triggered: false, scheduled: false }, f.req) },
         context: f.context,
         restoredJob: { scheduleMCPCompletion: f.identity },
       },
@@ -1172,7 +1163,7 @@ it('sanitizes host construction and lineage-retention failures without masking p
   f.row.mcpConsent = undefined;
   const req = {
     ...f.req,
-    _isScheduledFire: false,
+    ...asTurn({ scheduled: false }, f.req),
     body: {
       conversationId: 'completion',
       agent_id: 'child',
@@ -1948,7 +1939,7 @@ describe('a tool the owner approves call by call', () => {
     expect(scheduleExecution(fresh)?.mayAsk).toBe(true);
     await expect(f.use(fresh, 'call-1')).rejects.toMatchObject(refused);
 
-    const req = { user: f.user, _isScheduledFire: true, body: {} };
+    const req = { user: f.user, ...asTurn({ scheduled: true }), body: {} };
     const resumed = createMCPRequestContext();
     await f.host.prepare({
       req,
@@ -1974,7 +1965,7 @@ describe('a tool the owner approves call by call', () => {
         .prepare({
           req: {
             user: f.user,
-            _isAgentTrigger: !resumed,
+            ...asTurn({ triggered: !resumed }),
             body: {
               conversationId: 'completion',
               agent_id: 'root',

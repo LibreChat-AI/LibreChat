@@ -325,7 +325,7 @@ export function createChannelRunStorage(
       userId,
     });
   }
-  /** Two first messages of one thread can both try to insert its row; the second one finds it. */
+  /** Two requests can both try to insert a row that does not exist yet; the second one finds it. */
   async function repeated<T>(write: () => Promise<T>): Promise<T> {
     try {
       return await write();
@@ -1249,20 +1249,22 @@ export function createChannelRunStorage(
           ...(run ? { runId: run.runId, epoch: run.leaseEpoch } : {}),
         };
         try {
-          await lanes().updateOne(
-            {
-              tenantId,
-              laneId: stopId,
-              $or: [{ stopObservation: null }, { 'stopObservation.eventAt': { $lt: eventAt } }],
-            },
-            {
-              $set: { stopObservation, userId: owner.userId, unchecked: true },
-              $setOnInsert: { channelId, nextSequence: 0 },
-            },
-            { upsert: true },
+          await repeated(() =>
+            lanes().updateOne(
+              {
+                tenantId,
+                laneId: stopId,
+                $or: [{ stopObservation: null }, { 'stopObservation.eventAt': { $lt: eventAt } }],
+              },
+              {
+                $set: { stopObservation, userId: owner.userId, unchecked: true },
+                $setOnInsert: { channelId, nextSequence: 0 },
+              },
+              { upsert: true },
+            ),
           );
         } catch (error) {
-          // Another request stored this click, or a newer one, first.
+          // The row exists and still does not match: it holds this click, or a newer one.
           if (!isDuplicate(error)) throw error;
         }
         observation = await newest();

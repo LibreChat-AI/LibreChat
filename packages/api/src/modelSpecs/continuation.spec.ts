@@ -1,6 +1,7 @@
 import { EModelEndpoint } from 'librechat-data-provider';
 import type { TModelSpec } from 'librechat-data-provider';
 import { restoreAgentTriggerModelSpec } from './continuation';
+import { asTurn, setTurn } from '~/agents/chat/turn.helper';
 
 const spec: TModelSpec = {
   name: 'saved-agent',
@@ -10,7 +11,7 @@ const spec: TModelSpec = {
 
 function request() {
   return {
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     user: { id: 'user-1', tenantId: 'tenant-1' },
     config: { modelSpecs: { enforce: true, list: [spec] } },
     body: {
@@ -65,7 +66,7 @@ describe('trusted continuation model specs', () => {
     'does not trust a forged trigger body or transport marker',
     (make) => {
       const req = make();
-      req._isAgentTrigger = false;
+      setTurn(req, { triggered: false });
       req.body._isAgentTrigger = true;
       req.body['x-lc-agent-trigger'] = '1';
       restoreAgentTriggerModelSpec(req);
@@ -138,7 +139,7 @@ describe('trusted continuation model specs', () => {
     (failure) => {
       const req = scheduleRequest();
       req.body.agentTrigger = { version: 1, event: { source: { type: 'webhook' } } };
-      if (failure === 'unsigned') req._isAgentTrigger = false;
+      if (failure === 'unsigned') setTurn(req, { triggered: false });
       if (failure === 'ambiguous') req.config.modelSpecs.list.push({ ...spec, name: 'other' });
       if (failure === 'invalid') req.body.spec = 'invalid';
       if (failure === 'retargeted') req.body.agent_id = 'other-agent';
@@ -152,7 +153,7 @@ describe('trusted continuation model specs', () => {
     const { spec: _spec, ...conversation } = req.resolvedConversation;
     return {
       ...req,
-      _agentEventBindingId: 'binding-1',
+      ...asTurn({ eventBinding: { bindingId: 'binding-1' } }, req),
       resolvedConversation: { ...conversation, agentEventBinding: { bindingId: 'binding-1' } },
     };
   }
@@ -177,12 +178,12 @@ describe('trusted continuation model specs', () => {
     'does not widen fallback for an %s binding request',
     (failure) => {
       const req = bindingRequest();
-      if (failure === 'unverified') req._agentEventBindingId = 'different';
-      if (failure === 'unsigned') req._isAgentTrigger = false;
+      if (failure === 'unverified') setTurn(req, { eventBinding: { bindingId: 'different' } });
+      if (failure === 'unsigned') setTurn(req, { triggered: false });
       if (failure === 'ambiguous') req.config.modelSpecs.list.push({ ...spec, name: 'other' });
       if (failure === 'explicit') req.body.spec = 'invalid';
       if (failure === 'ordinary') {
-        req._agentEventBindingId = '';
+        setTurn(req, { eventBinding: { bindingId: '' } });
         req.body._agentEventBindingId = 'binding-1';
       }
       restoreAgentTriggerModelSpec(req);

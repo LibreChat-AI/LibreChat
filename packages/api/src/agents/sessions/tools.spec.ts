@@ -1,6 +1,7 @@
 import { configSchema } from 'librechat-data-provider';
 import { tenantStorage } from '@librechat/data-schemas';
 import type { SessionReadMethods, SessionReadStorage } from '@librechat/data-schemas';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createSessionReadTools } from './tools';
 
 const id = '507f1f77bcf86cd799439011';
@@ -85,7 +86,12 @@ it('defaults off and does no storage work at registration', async () => {
       createSessionReadTools({ ...request, tenantId: 'other' }, agentId, key, storage),
     ).toBeUndefined();
     expect(
-      createSessionReadTools({ ...request, _isScheduledFire: true }, agentId, key, storage),
+      createSessionReadTools(
+        { ...request, ...asTurn({ scheduled: true }, request) },
+        agentId,
+        key,
+        storage,
+      ),
     ).toBeUndefined();
     expect(storage.createSessionReader).not.toHaveBeenCalled();
     expect(
