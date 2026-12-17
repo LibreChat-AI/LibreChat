@@ -156,7 +156,7 @@ export async function discoverRemoteRunAgents<TContext>(
       computeAccessibleSkillIds: (child) => scope(child, accessibleSkillIds),
       computeSkillAuthoringAvailable: (child) =>
         authorSkills({ agent: child, scopedEditableSkillIds: scope(child, editableSkillIds) }),
-      backgroundToolsAvailable: capabilities.includes(AgentCapabilities.run_in_background),
+      backgroundToolsAvailable: false,
       toolIntentsAvailable: capabilities.includes(AgentCapabilities.tool_intents),
       statefulSessionsAvailable: capabilities.includes(AgentCapabilities.stateful_code_sessions),
       allowedStatefulCodeEnvironments: endpoint?.statefulCodeSessions?.allowedEnvironments,
