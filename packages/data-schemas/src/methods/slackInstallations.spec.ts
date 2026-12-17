@@ -584,6 +584,29 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         }
       }));
 
+    it('does not report a change as done that an older server has dropped', () =>
+      scoped(async () => {
+        for (let index = 1, ran = true; ran; index++) {
+          await seed();
+          const { revision } = await workspace();
+          const result = await interleave(
+            index,
+            // An older server renews the credentials and knows neither the list nor the mark.
+            () =>
+              rows('SlackWorkspace').updateOne(
+                {},
+                { $set: { revision: 'renewed' }, $unset: { managers: 1, unchecked: 1 } },
+              ),
+            () => setManagers([ben], revision),
+          );
+          ran = result.ran;
+          expect(result.outcome).toEqual({
+            result: ran ? { ok: false, code: 'workspace_changed' } : expect.anything(),
+          });
+        }
+        expect(await managers()).toEqual([ben]);
+      }));
+
     it('leaves no lasting entry of a change that another one overtook', () =>
       scoped(async () => {
         let unconfirmed = 0;

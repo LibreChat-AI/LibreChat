@@ -64,21 +64,23 @@ const UNCONFIRMED_MS = 60_000;
 /**
  * Brings the permission entries in line with the list of the workspace and removes deleted
  * accounts from both. It starts over when the workspace changes meanwhile, so the last change
- * decides. The channel cleanup calls it for a server that stopped before it was done.
+ * decides. The channel cleanup calls it for a server that stopped before it was done. False when
+ * the workspace names no managers, because an older server has replaced it.
  */
 export async function settleBotManagers(
   mongoose: typeof import('mongoose'),
   _id: Types.ObjectId,
   actorId?: string,
-): Promise<void> {
+): Promise<boolean> {
   const workspaces = createSlackWorkspaceModel(mongoose);
   const acl = createAclEntryModel(mongoose);
   for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
     const current = await workspaces.findOne({ _id }).read('primary').lean();
-    // After a missed attempt the entries need another look, even if someone else was done before.
-    if (!current || (attempt === 0 && !current.unchecked)) return;
+    if (!current) return false;
     const { revision, tenantId } = current;
     const userIds = listedManagers(current);
+    // After a missed attempt the entries need another look, even if someone else was done before.
+    if (attempt === 0 && !current.unchecked) return userIds != null;
     if (userIds) {
       const entries = {
         resourceType: ResourceType.SLACK_BOT,
@@ -135,7 +137,7 @@ export async function settleBotManagers(
       }
     }
     const settled = await workspaces.updateOne({ _id, revision }, { $unset: { unchecked: 1 } });
-    if (settled.matchedCount) return;
+    if (settled.matchedCount) return userIds != null;
   }
   throw new Error('Slack workspace is contended');
 }
@@ -322,8 +324,8 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         )
         .lean();
       if (!changed) return { ok: false, code: 'workspace_changed' };
-      await settleBotManagers(mongoose, changed._id, input.actorId);
-      return { ok: true, revision };
+      const listed = await settleBotManagers(mongoose, changed._id, input.actorId);
+      return listed ? { ok: true, revision } : { ok: false, code: 'workspace_changed' };
     },
   };
 }
