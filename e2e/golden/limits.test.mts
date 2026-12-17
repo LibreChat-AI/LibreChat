@@ -1,5 +1,5 @@
 import { golden as record, setup } from './harness.mts';
-import { ask, ENTRIES, received, Remote, ROUTES } from './remote.mts';
+import { arrived, ask, ENTRIES, received, Remote, ROUTES } from './remote.mts';
 import type { Case, Seen } from './harness.mts';
 import type { Route } from './remote.mts';
 import type { Reply } from './client.mts';
@@ -99,6 +99,8 @@ for (const route of ROUTES) {
     const key = await remote.key();
     const stream = await remote.open(route, ask(route, agent, 'Hi'), key);
     await harness.timeline.reached('provider', 'golden-main held');
+    /* The app has read what its caller has, and charges for that much. */
+    await arrived(stream, 'Half an ans');
     stream.leave();
     await stream.ended;
     return { next: await next(route, ask(route, agent, 'And now?'), key) };
