@@ -11,6 +11,8 @@ export interface GetRemoteAgentPermissionsDeps {
   getEffectivePermissions: (params: {
     userId: string;
     role?: string;
+    /** `null` when the user is known to have none; left out, it is read again. */
+    idOnTheSource?: string | null;
     resourceType: ResourceType;
     resourceId: string | Types.ObjectId;
   }) => Promise<number>;
@@ -22,10 +24,12 @@ export async function getRemoteAgentPermissions(
   userId: string,
   role: string | undefined,
   resourceId: string | Types.ObjectId,
+  idOnTheSource?: string | null,
 ): Promise<number> {
   const agentPerms = await deps.getEffectivePermissions({
     userId,
     role,
+    idOnTheSource,
     resourceType: ResourceType.AGENT,
     resourceId,
   });
@@ -37,6 +41,7 @@ export async function getRemoteAgentPermissions(
   return deps.getEffectivePermissions({
     userId,
     role,
+    idOnTheSource,
     resourceType: ResourceType.REMOTE_AGENT,
     resourceId,
   });
@@ -45,18 +50,14 @@ export async function getRemoteAgentPermissions(
 export async function checkRemoteAgentAccess(params: {
   userId: string;
   role?: string;
+  idOnTheSource?: string | null;
   agentId: string;
   getAgent: (query: {
     id: string;
   }) => Promise<{ _id: Types.ObjectId; [key: string]: unknown } | null>;
-  getEffectivePermissions: (params: {
-    userId: string;
-    role?: string;
-    resourceType: ResourceType;
-    resourceId: string | Types.ObjectId;
-  }) => Promise<number>;
+  getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
 }): Promise<RemoteAgentAccessResult> {
-  const { userId, role, agentId, getAgent, getEffectivePermissions } = params;
+  const { userId, role, idOnTheSource, agentId, getAgent, getEffectivePermissions } = params;
 
   const agent = await getAgent({ id: agentId });
 
@@ -69,6 +70,7 @@ export async function checkRemoteAgentAccess(params: {
     userId,
     role,
     agent._id,
+    idOnTheSource,
   );
 
   const hasAccess = hasPermissions(permissions, PermissionBits.VIEW);

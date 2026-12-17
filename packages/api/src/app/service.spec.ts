@@ -21,6 +21,7 @@ import {
   DEFAULT_OVERRIDE_CACHE_TTL,
   BASE_OVERRIDE_SENTINEL,
   _resetOverrideStrictCache,
+  withSourceIdentity,
   getAppConfigOptionsFromUser,
 } from './service';
 import { loadCustomEndpointsConfig } from '~/endpoints/custom/config';
@@ -2371,6 +2372,21 @@ describe('createAppConfigService', () => {
         DEFAULT_OVERRIDE_CACHE_TTL,
       );
     });
+  });
+});
+
+describe('withSourceIdentity', () => {
+  it('says that a loaded user has no external id, without changing the cached user', () => {
+    const cached: { id: string; idOnTheSource?: string | null } = { id: 'uid1' };
+    const user = withSourceIdentity(cached);
+    expect(user).toEqual({ id: 'uid1', idOnTheSource: null });
+    expect(cached).toEqual({ id: 'uid1' });
+    expect(getAppConfigOptionsFromUser(user)).toMatchObject({ idOnTheSource: null });
+  });
+
+  it('keeps an external id, and a user who was not found', () => {
+    expect(withSourceIdentity({ idOnTheSource: 'source' })).toEqual({ idOnTheSource: 'source' });
+    expect(withSourceIdentity(null)).toBeNull();
   });
 });
 

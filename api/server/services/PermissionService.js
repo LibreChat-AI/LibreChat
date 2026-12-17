@@ -156,15 +156,22 @@ const checkPermission = async ({ userId, role, resourceType, resourceId, require
  * @param {Object} params - Parameters for getting effective permissions
  * @param {string|mongoose.Types.ObjectId} params.userId - The ID of the user
  * @param {string} [params.role] - Optional user role (if not provided, will query from DB)
+ * @param {string|null} [params.idOnTheSource] - The user's external id, `null` if known to have none (if not provided, will query from DB)
  * @param {string} params.resourceType - Type of resource (e.g., 'agent')
  * @param {string|mongoose.Types.ObjectId} params.resourceId - The ID of the resource
  * @returns {Promise<number>} Effective permission bitmask
  */
-const getEffectivePermissions = async ({ userId, role, resourceType, resourceId }) => {
+const getEffectivePermissions = async ({
+  userId,
+  role,
+  idOnTheSource,
+  resourceType,
+  resourceId,
+}) => {
   try {
     validateResourceType(resourceType);
 
-    const principals = await db.getUserPrincipals({ userId, role });
+    const principals = await db.getUserPrincipals({ userId, role, idOnTheSource });
 
     if (principals.length === 0) {
       return 0;

@@ -625,6 +625,16 @@ export function getAppConfigOptionsFromUser(
 }
 
 /**
+ * A fully loaded user whose external id is settled: `null` says it has none, where an absent field
+ * makes every group lookup read the user again. Returns a copy, because loaded users are cached.
+ */
+export function withSourceIdentity<T extends { idOnTheSource?: string | null }>(
+  user: T | null,
+): T | null {
+  return user && { ...user, idOnTheSource: user.idOnTheSource ?? null };
+}
+
+/**
  * A route that decides policy from the resolved configuration must not be handed the base
  * configuration when principal or override resolution fails, because the base can be broader
  * than the scope that should have decided. The caller supplies the reader, so the selection

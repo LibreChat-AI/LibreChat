@@ -200,6 +200,23 @@ describe('remote Agent API key authentication', () => {
     expect(next).toHaveBeenCalledWith();
   });
 
+  it.each([
+    ['none', {}, null],
+    ['one', { idOnTheSource: 'directory-id' }, 'directory-id'],
+  ])('settles the external id of an owner who has %s', async (_name, stored, expected) => {
+    const userId = new Types.ObjectId();
+    const middleware = createRequireApiKeyAuth({
+      validateAgentApiKey: jest.fn().mockResolvedValue({ userId, keyId: new Types.ObjectId() }),
+      findUser: jest.fn().mockResolvedValue({ _id: userId, ...stored }),
+      isPrincipalActive: jest.fn().mockResolvedValue(true),
+    });
+    const req = createRequest();
+
+    await middleware(req, createResponse().res, jest.fn());
+
+    expect(req.user?.idOnTheSource).toBe(expected);
+  });
+
   it("carries the key's MCP strictness onto the request", async () => {
     const userId = new Types.ObjectId();
     const middleware = createRequireApiKeyAuth({
