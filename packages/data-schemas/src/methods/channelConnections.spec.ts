@@ -381,25 +381,31 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
             encryptedBotToken: 'late ciphertext',
             encryptedSigningSecret: 'late ciphertext',
           });
-        for (let index = 1, ran = true; ran; index++) {
-          await reset();
-          await methods().createAgentChannel({ ...own(), status: 'disabled' });
-          // Runs of other people keep the deleted channel until they are over.
-          await rows('ChannelRun').insertOne({ tenantId, channelId: 'own', state: 'executing' });
-          const result = await overtaken(
-            index,
-            Infinity,
-            () => eraseAccount(users.creator),
-            activate,
-          );
-          ran = result.ran;
-          if (!ran) await eraseAccount(users.creator);
-          const channel = await rows('AgentChannel').findOne({});
-          expect(channel).toMatchObject({ status: 'deleting' });
-          expect(channel).not.toHaveProperty('encryptedBotToken');
-          expect(channel).not.toHaveProperty('encryptedSigningSecret');
-          await rows('ChannelRun').deleteMany({});
-        }
+        const { encryptedBotToken: _token, encryptedSigningSecret: _secret, ...bare } = own();
+        const inactive = [
+          { ...own(), status: 'disabled' as const },
+          { ...bare, status: 'pending_install' as const },
+        ];
+        for (let index = 1, ran = true; ran; index++)
+          for (const channel of inactive) {
+            await reset();
+            await methods().createAgentChannel(channel);
+            // Runs of other people keep the deleted channel until they are over.
+            await rows('ChannelRun').insertOne({ tenantId, channelId: 'own', state: 'executing' });
+            const result = await overtaken(
+              index,
+              Infinity,
+              () => eraseAccount(users.creator),
+              activate,
+            );
+            ran = result.ran;
+            if (!ran) await eraseAccount(users.creator);
+            const deleted = await rows('AgentChannel').findOne({});
+            expect(deleted).toMatchObject({ status: 'deleting' });
+            expect(deleted).not.toHaveProperty('encryptedBotToken');
+            expect(deleted).not.toHaveProperty('encryptedSigningSecret');
+            await rows('ChannelRun').deleteMany({});
+          }
       }));
   });
 
@@ -467,6 +473,8 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       bot_access_required: () => rows('AclEntry').deleteMany({}),
       workspace_unavailable: () =>
         rows('SlackWorkspace').updateOne({}, { $set: { status: 'disconnected' } }),
+      principal_unavailable: () =>
+        closeResponseScopes(mongoose, { userId: users.manager, tenantId }),
     };
 
     it.each(['free', 'occupied'] as const)(
@@ -500,7 +508,8 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       'takes the assignment back with %s, whichever write that comes before',
       (code) =>
         scoped(async () => {
-          for (const target of ['free', 'occupied'])
+          for (const target of ['free', 'occupied']) {
+            const assigned: boolean[] = [];
             for (let index = 1, ran = true; ran; index++) {
               await prepare();
               const expectedRevision = target === 'occupied' ? await occupy() : undefined;
@@ -510,39 +519,57 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
               );
               ran = result.ran;
               const settled = await snapshot();
-              // Before the last write everything was checked already: the assignment came first.
               const { outcome } = result;
-              if ('result' in outcome && outcome.result.ok) {
+              const ok = 'result' in outcome && outcome.result.ok;
+              assigned.push(ok);
+              if (ok) {
                 expect(settled.routes).toMatchObject([{ channelId: 'second' }]);
                 continue;
               }
               expect(outcome).toEqual({ result: { ok: false, code } });
               expect(settled).toEqual(earlier);
             }
+            // Activation, route, and the last write, before which everything was checked already.
+            expect(assigned).toEqual([false, false, true, true]);
+          }
         }),
     );
 
     it('does not bring back the route of a channel that was deleted meanwhile', () =>
       scoped(async () => {
-        for (let index = 1, ran = true; ran; index++)
-          for (let last = 1, stopped = true; stopped; last++) {
-            await prepare();
-            const expectedRevision = await occupy();
-            const result = await overtaken(
-              index,
-              last,
-              async () => {
+        for (let last = 0, stopped = true; stopped; last++) {
+          await prepare();
+          const expectedRevision = await occupy();
+          let writes = -1;
+          const halt = () => {
+            if (writes >= last) throw new Error('Server stopped');
+          };
+          const restore = interceptWrites(mongoose, {
+            before: halt,
+            after: async ({ name, collection }) => {
+              if (writes >= 0) writes++;
+              else if (name === 'replaceOne' && collection === 'slackroutes') {
+                // Right behind the new route, and before it is checked.
                 await endings.bot_access_required();
                 await eraseChannel('first');
-              },
-              () => assign('second', { expectedRevision, activate: true }),
-            );
-            ran = result.ran;
-            stopped = result.stopped;
-            if (!ran) break;
-            await maintain();
-            expect(await rows('SlackRoute').countDocuments({ channelId: 'first' })).toBe(0);
+                writes = 0;
+              }
+              halt();
+            },
+          });
+          const result = await assign('second', { expectedRevision, activate: true }).catch(
+            () => undefined,
+          );
+          restore();
+          stopped = writes >= last;
+          const returned = () => rows('SlackRoute').countDocuments({ channelId: 'first' });
+          if (!stopped) {
+            expect(result).toEqual({ ok: false, code: 'bot_access_required' });
+            expect(await returned()).toBe(0);
           }
+          await maintain();
+          expect(await returned()).toBe(0);
+        }
       }));
 
     it('can be repeated after a stop behind any single write', () =>
