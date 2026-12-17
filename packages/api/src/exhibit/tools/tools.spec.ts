@@ -783,6 +783,7 @@ describe('an agent that has the marker', () => {
             title: 'Sales',
             artifactId: artifact_id,
             tool_call_id: 'call_1',
+            message_id: 'message',
             ask: expect.any(String),
           },
         },

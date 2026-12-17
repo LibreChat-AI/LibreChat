@@ -17,10 +17,16 @@ export default function useDisplayAnswer(): (event: ArtifactVersionEvent) => voi
   const { mutate: decline } = useDeclineArtifactMutation();
   return useCallback(
     (event) => {
-      const { artifactId, version, kind, title, tool_call_id: callId } = event;
+      const { artifactId, version, kind, title } = event;
+      const { tool_call_id: callId, message_id: messageId } = event;
       const artifact = { artifactId, version, kind, title };
+      if (callId && messageId) {
+        store.set(savedAtom, (saved) => ({
+          ...saved,
+          [messageId]: { ...saved[messageId], [callId]: artifact },
+        }));
+      }
       if (callId) {
-        store.set(savedAtom, (saved) => ({ ...saved, [callId]: artifact }));
         /** What was previewed while the call wrote it makes way for what it has saved. */
         settle(callId);
       }

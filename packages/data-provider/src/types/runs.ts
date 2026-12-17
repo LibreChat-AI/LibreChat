@@ -100,6 +100,8 @@ export type ArtifactVersionEvent = {
   /** Names this one question, for the client that declines. */
   ask: string;
   tool_call_id?: string;
+  /** The reply that the call is part of, as some providers repeat the ids of calls. */
+  message_id?: string;
 };
 
 /** Token-tracking event names streamed to the client (separate from StepEvents dispatch). */

@@ -118,8 +118,13 @@ export function publishedBy(
   call: { id?: string; output?: string | null },
   saved: SavedArtifacts = {},
 ): PublishedArtifact | undefined {
+  const published = parsePublished(call.output);
+  const refusal = parseRefusal(call.output);
+  if (published || (refusal !== undefined && refusal !== UNKNOWN_OUTCOME)) {
+    return published;
+  }
   const early = call.id ? saved[call.id] : undefined;
-  return parsePublished(call.output) ?? (early && { ...early, isPending: !call.output });
+  return early && { ...early, isPending: !call.output };
 }
 
 /** What these calls published, each artifact once, at its newest version. */

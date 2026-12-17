@@ -146,7 +146,8 @@ function useAppExhibitPanel(): ExhibitPanel | null {
   const hasSlot = useContext(ExhibitSlotContext);
   const exhibit = useAtomValue(exhibitAtom);
   const isCovered = useAtomValue(draftAtom) !== null;
-  const saved = useAtomValue(savedAtom);
+  const { messageId } = useMessageContext();
+  const saved = useAtomValue(savedAtom)[messageId];
   const open = useSetAtom(openExhibitAtom);
   const write = useSetAtom(followExhibitAtom);
   const settle = useSetAtom(settleExhibitAtom);

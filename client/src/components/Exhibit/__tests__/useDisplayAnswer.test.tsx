@@ -22,6 +22,7 @@ const event: ArtifactVersionEvent = {
   title: 'Report',
   ask: 'question',
   tool_call_id: 'call',
+  message_id: 'reply',
 };
 const { artifactId, version, kind, title } = event;
 const artifact = { artifactId, version, kind, title };
@@ -56,7 +57,7 @@ async function answer(sent = event) {
 it('opens a new artifact while the call still waits, and leaves the answer to the panel', async () => {
   await answer();
   expect(store.get(exhibitAtom)).toMatchObject(artifact);
-  expect(store.get(savedAtom)).toEqual({ call: artifact });
+  expect(store.get(savedAtom)).toEqual({ reply: { call: artifact } });
   expect(decline).not.toHaveBeenCalled();
 });
 

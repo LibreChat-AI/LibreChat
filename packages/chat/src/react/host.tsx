@@ -265,7 +265,7 @@ export type ErrorActionsProps = {
 export type ExhibitPanel = {
   /** What is on display, if anything: one version of one artifact. */
   current: Pick<LibraryArtifact, 'artifactId' | 'version'> | null;
-  /** What calls of this page's runs have saved before they answered, by the id of the call. */
+  /** What calls of the reply around have saved before they answered, by the id of the call. */
   saved?: SavedArtifacts;
   /** Shows an artifact because the reader asked for it. */
   open: (artifact: LibraryArtifact) => void;

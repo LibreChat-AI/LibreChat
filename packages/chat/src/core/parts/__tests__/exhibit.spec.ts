@@ -83,6 +83,9 @@ describe('publishedArtifacts', () => {
     expect(found()).toEqual([{ ...early, isPending: true }]);
     expect(found('The run was stopped')).toEqual([{ ...early, isPending: false }]);
     expect(found(result('artifact_a', 2))).toEqual([{ ...early, title: 'Report' }]);
+    expect(found('{"error":{"code":"unavailable"}}')).toHaveLength(1);
+    const refused = found('{"saved":false,"error":{"code":"edits_failed"}}');
+    expect(refused).toEqual([expect.objectContaining({ artifactId: 'artifact_a', version: 1 })]);
   });
 
   it('believes only the tools that publish', () => {

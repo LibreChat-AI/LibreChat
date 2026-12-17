@@ -47,6 +47,7 @@ function awaitChange(
           title,
           version: number,
           tool_call_id: call.origin.toolCallId,
+          message_id: call.origin.messageId,
         },
         find: (ask) => service.findReport(caller, artifactId, number, ask),
       });

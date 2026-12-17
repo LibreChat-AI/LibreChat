@@ -132,10 +132,10 @@ export async function awaitDisplay({
       return undefined;
     });
 
-  const started = Date.now();
-  const longest = started + wait;
+  const longest = Date.now() + wait;
+  const until = channel ? (channel.until ??= longest) : longest;
   if (isKnown) {
-    const known = await within(look(), longest, signal);
+    const known = await within(look(), until, signal);
     if (known?.report) {
       return known.report;
     }
@@ -143,7 +143,6 @@ export async function awaitDisplay({
   if (!channel) {
     return 'no_viewer';
   }
-  const until = (channel.until ??= longest);
   if (until <= Date.now()) {
     return 'no_answer';
   }

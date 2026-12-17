@@ -36,8 +36,11 @@ const lastDraftAtom = atom('');
 const changesAtom = atom<Readonly<Record<string, string>>>({});
 export const changingAtom = atom((get) => new Set(Object.values(get(changesAtom))));
 
-/** What calls have saved before they answered, so that it can be opened also if they never do. */
-export const savedAtom = atom<SavedArtifacts>({});
+/**
+ * What calls have saved before they answered, so that it can be opened also if they never do. By
+ * the id of the reply, as some providers repeat the ids of calls.
+ */
+export const savedAtom = atom<Readonly<Record<string, SavedArtifacts>>>({});
 
 /** What the reader asks for takes the place of a preview, and closing the panel ends both. */
 export const openExhibitAtom = atom(null, (_get, set, artifact: LibraryArtifact | null) => {

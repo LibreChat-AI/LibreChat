@@ -182,6 +182,14 @@ describe('awaitDisplay', () => {
     expect(await settle(ask(undefined, { isKnown: true }))).toEqual({ found: report, ms: 0 });
     expect(await settle(ask(undefined, { isKnown: true }))).toEqual({ found: 'no_viewer', ms: 0 });
   });
+
+  it('counts that first look towards the time of the batch', async () => {
+    const channel = open();
+    const first = settle(ask(channel));
+    expect((await first).ms).toBeLessThanOrEqual(3_000);
+    find.mockImplementation(() => new Promise(() => {}));
+    expect(await settle(ask(channel, { isKnown: true }))).toEqual({ found: 'no_answer', ms: 0 });
+  });
 });
 
 it('has no channel without a stream and its generation', () => {
