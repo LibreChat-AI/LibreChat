@@ -274,7 +274,9 @@ export async function retireAgentChannel(
     .lean();
   // An assignment that this deletion overtakes must not cost the previous channel its route.
   for (const route of unchecked) await restoreRoute(mongoose, route);
-  await routes.deleteMany(own);
+  // One that stores its route only now finds the scope closed and takes it back itself, and after a
+  // stop the cleanup does. Until then messages follow the route it replaces.
+  await routes.deleteMany({ ...own, 'replaced.channelId': { $in: [null, channelId] } });
   await createChannelIdentityModel(mongoose).deleteMany({
     tenantId: tenantId || '_',
     'identity.channelId': channelId,

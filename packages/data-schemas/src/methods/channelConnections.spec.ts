@@ -658,6 +658,65 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         }
       }));
 
+    it.each([
+      ['another channel', 'second', 'first'],
+      ['the deleted channel itself', 'first', undefined],
+    ] as const)(
+      'takes a route back that is stored in the middle of a deletion and replaces one of %s',
+      (_name, deleted, left) =>
+        scoped(async () => {
+          for (let last = 0, stopped = true; stopped; last++) {
+            await prepare();
+            const expectedRevision = await occupy();
+            const owner = deleted === 'second' ? users.manager : users.creator;
+            let erased: Promise<unknown> | undefined;
+            let release = () => {};
+            let store = () => {};
+            const swept = new Promise<void>((resolve) => (release = resolve));
+            const stored = new Promise<void>((resolve) => (store = resolve));
+            let writes = -1;
+            const halt = () => {
+              if (writes >= last) throw new Error('Server stopped');
+            };
+            const restore = interceptWrites(mongoose, {
+              before: async ({ name, collection }) => {
+                halt();
+                if (collection !== 'slackroutes' || writes >= 0) return;
+                if (name === 'replaceOne') {
+                  erased = methods().deleteAgentChannel(deleted, owner);
+                  await swept;
+                } else if (name === 'deleteMany') {
+                  // The deletion has read the unchecked routes. The new one is stored only now.
+                  release();
+                  await stored;
+                }
+              },
+              after: async ({ name, collection }) => {
+                if (writes >= 0) writes++;
+                else if (name === 'replaceOne' && collection === 'slackroutes') {
+                  store();
+                  await erased;
+                  writes = 0;
+                }
+                halt();
+              },
+            });
+            const activate = deleted === 'second';
+            const result = await assign(deleted, { expectedRevision, activate }).catch(
+              () => undefined,
+            );
+            restore();
+            expect(writes).toBeGreaterThanOrEqual(0);
+            stopped = writes >= last;
+            if (!stopped) expect(result).toEqual({ ok: false, code: 'channel_unavailable' });
+            expect(await followed()).toBe(left);
+            await maintain();
+            expect(await followed()).toBe(left);
+            expect(await rows('SlackRoute').countDocuments({})).toBe(left ? 1 : 0);
+          }
+        }),
+    );
+
     it('gives the target back when the server stops and the new channel is then deleted', () =>
       scoped(async () => {
         await prepare();
