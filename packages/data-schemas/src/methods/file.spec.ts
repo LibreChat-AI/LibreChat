@@ -3576,6 +3576,63 @@ describe('File Methods', () => {
     });
   });
 
+  describe('getOwnedFiles', () => {
+    const owner = new mongoose.Types.ObjectId().toString();
+    async function save(user: string, tenantId?: string) {
+      const file_id = uuidv4();
+      await runAsSystem(() =>
+        fileMethods.createFile({
+          file_id,
+          user: new mongoose.Types.ObjectId(user),
+          ...(tenantId && { tenantId }),
+          filename: 'note.txt',
+          filepath: '/uploads/note.txt',
+          source: 'local',
+          type: 'text/plain',
+          bytes: 5,
+        }),
+      );
+      return file_id;
+    }
+    const ids = (files: { file_id: string }[]) => files.map((file) => file.file_id);
+
+    it('returns only files of this user and tenant, and says nothing about the others', async () => {
+      const mine = await save(owner, 'tenant-a');
+      const asked = [
+        mine,
+        await save(owner, 'tenant-b'),
+        await save(owner),
+        await save(new mongoose.Types.ObjectId().toString(), 'tenant-a'),
+        'missing',
+      ];
+      const files = await runAsSystem(() =>
+        fileMethods.getOwnedFiles(asked, { userId: owner, tenantId: 'tenant-a' }),
+      );
+      expect(ids(files)).toEqual([mine]);
+      expect(files[0]).toMatchObject({ filename: 'note.txt', source: 'local', bytes: 5 });
+    });
+
+    it.each([undefined, null])(
+      'returns only files without a tenant to an owner without one (%s)',
+      async (tenantId) => {
+        const mine = await save(owner);
+        const asked = [mine, await save(owner, 'tenant-a')];
+        const files = await runAsSystem(() =>
+          fileMethods.getOwnedFiles(asked, { userId: owner, tenantId }),
+        );
+        expect(ids(files)).toEqual([mine]);
+      },
+    );
+
+    it('throws when the query fails, so an outage is not read as a missing file', async () => {
+      const find = jest.spyOn(File, 'find').mockImplementationOnce(() => {
+        throw new Error('down');
+      });
+      await expect(fileMethods.getOwnedFiles(['any'], { userId: owner })).rejects.toThrow('down');
+      find.mockRestore();
+    });
+  });
+
   describe('getUserCodeFiles', () => {
     it('returns only authenticated owner code-env uploads', async () => {
       const ownerId = new mongoose.Types.ObjectId();

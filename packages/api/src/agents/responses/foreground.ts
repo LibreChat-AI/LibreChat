@@ -200,7 +200,8 @@ export async function loadForegroundResponseHistory(
     );
     if (input.previousResponseId?.startsWith('resp_') && messages.length === 0)
       throw new ResponsePersistenceError();
-    // Fetch private bytes only for the selected ancestry. Most conversations need no extra query.
+    // A source can hold a whole document, and the branch is known only after the first read. So
+    // the private bytes come in a second one, for that branch, and only when it has files.
     const replayIds = messages
       .filter((m) => m.isUserSubmitted && m.metadata?.responseHasFileReplay === true)
       .map((m) => m.messageId);

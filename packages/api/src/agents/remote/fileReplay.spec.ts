@@ -42,7 +42,7 @@ const url = {
   file_url: 'https://files.example/a',
   filename: 'remote.txt',
 };
-const getFiles = jest.fn();
+const getOwnedFiles = jest.fn();
 const stream = jest.fn();
 const host: FileInputHost = {
   getFileCipher: () => createPrivateTextCipher('ab'.repeat(32)),
@@ -50,13 +50,13 @@ const host: FileInputHost = {
   principal: owner,
   primaryConfig: provider,
   recipients: [provider],
-  getFiles,
+  getOwnedFiles,
   getStrategyFunctions: () => ({ getDownloadStream: stream }),
 };
 const network = jest.mocked(fetch);
 beforeEach(() => {
   jest.clearAllMocks();
-  getFiles.mockResolvedValue([uploaded]);
+  getOwnedFiles.mockResolvedValue([uploaded]);
   stream.mockImplementation(async () => Readable.from(['works']));
   network.mockImplementation(
     async () => new Response('remote', { headers: { 'content-type': 'text/plain' } }),
@@ -120,10 +120,50 @@ it('stores only a sealed source on its canonical row and restores ordered inline
   const follow = await run('again', history, host, false);
   expect(follow.previousMessages[0].content).toEqual(turn.submitted[0].content);
   expect(follow.previousMessages[0]).not.toHaveProperty('responseFileReplay');
-  expect(getFiles).toHaveBeenCalledTimes(2);
+  expect(getOwnedFiles).toHaveBeenCalledTimes(2);
   expect(stream).toHaveBeenCalledTimes(2);
   expect(network).toHaveBeenCalledTimes(2);
   expect(follow.messages[0]).not.toHaveProperty('responseFileReplay');
+});
+it('reads the private sources of the continued branch only', async () => {
+  const input = (name: string, parentMessageId: string) => ({
+    messageId: `msg_${name}`,
+    parentMessageId,
+    isCreatedByUser: true,
+    isUserSubmitted: true,
+    content: [{ type: 'text', text: '[File: a.txt]' }],
+    metadata: { responseHasFileReplay: true },
+  });
+  const answer = (name: string) => ({
+    messageId: `resp_${name}`,
+    parentMessageId: `msg_${name}`,
+    isCreatedByUser: false,
+    content: [{ type: 'text', text: 'read' }],
+  });
+  const rows = [
+    input('root', '00000000-0000-0000-0000-000000000000'),
+    answer('root'),
+    ...['left', 'right'].flatMap((name) => [input(name, 'resp_root'), answer(name)]),
+  ];
+  const getMessages = jest
+    .fn()
+    .mockResolvedValueOnce(rows)
+    .mockImplementationOnce(async ({ messageId }: { messageId: { $in: string[] } }) =>
+      messageId.$in.map((id) => ({ messageId: id, responseFileReplay: `sealed ${id}` })),
+    );
+  const history = await loadForegroundResponseHistory(
+    { conversationId: 'conversation', userId: 'owner', previousResponseId: 'resp_left' },
+    { getMessages },
+  );
+  expect(getMessages).toHaveBeenCalledTimes(2);
+  expect(getMessages.mock.calls[0]).toEqual([{ conversationId: 'conversation', user: 'owner' }]);
+  expect(getMessages.mock.calls[1][0].messageId).toEqual({ $in: ['msg_root', 'msg_left'] });
+  expect(history.map((row) => row.messageId)).toEqual([
+    'msg_root',
+    'resp_root',
+    'msg_left',
+    'resp_left',
+  ]);
 });
 it('applies the count allowance to current occurrences and byte limits to the full context', async () => {
   const { history, turn } = await saved([{ role: 'user', content: [fileId] }]);
@@ -135,15 +175,15 @@ it('applies the count allowance to current occurrences and byte limits to the fu
   expect(next.previousMessages[0].content).toEqual(turn.submitted[0].content);
   expect(next.submitted[0].content).toEqual(turn.submitted[0].content);
 
-  getFiles.mockClear();
+  getOwnedFiles.mockClear();
   stream.mockClear();
   await expect(
     run([{ role: 'user', content: [{ ...fileId }, { ...fileId }] }], history, limited),
   ).rejects.toMatchObject({ limitType: 'count', observed: 2 });
-  expect(getFiles).not.toHaveBeenCalled();
+  expect(getOwnedFiles).not.toHaveBeenCalled();
   expect(stream).not.toHaveBeenCalled();
 
-  getFiles.mockResolvedValue([{ ...uploaded, bytes: 600_000 }]);
+  getOwnedFiles.mockResolvedValue([{ ...uploaded, bytes: 600_000 }]);
   await expect(
     run([{ role: 'user', content: [{ ...fileId }] }], history, limited),
   ).rejects.toMatchObject({
@@ -189,18 +229,20 @@ it.each(['owner', 'tenant', 'message', 'ciphertext'])(
     if (change === 'tenant') user.tenantId = 'other';
     if (change === 'message') altered[0].messageId = 'other';
     if (change === 'ciphertext') altered[0].responseFileReplay = 'v1:invalid';
-    getFiles.mockClear();
+    getOwnedFiles.mockClear();
     await expect(run('again', altered, { ...host, principal: user })).rejects.toMatchObject({
       status: 409,
     });
-    expect(getFiles).not.toHaveBeenCalled();
+    expect(getOwnedFiles).not.toHaveBeenCalled();
   },
 );
 it.each(['deleted', 'expired'])(
   'refuses %s file references before opening storage',
   async (how) => {
     const { history } = await saved([{ role: 'user', content: [fileId] }]);
-    getFiles.mockResolvedValue(how === 'deleted' ? [] : [{ ...uploaded, expiredAt: new Date(1) }]);
+    getOwnedFiles.mockResolvedValue(
+      how === 'deleted' ? [] : [{ ...uploaded, expiredAt: new Date(1) }],
+    );
     stream.mockClear();
     await expect(run('again', history)).rejects.toMatchObject({ status: 404 });
     expect(stream).not.toHaveBeenCalled();

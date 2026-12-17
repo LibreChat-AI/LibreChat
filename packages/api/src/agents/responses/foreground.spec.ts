@@ -1020,7 +1020,7 @@ it('preserves an authorized document on the retained owner row and rechecks tras
       principal: owner,
       primaryConfig: config,
       recipients: [config],
-      getFiles: db.getFiles,
+      getOwnedFiles: db.getOwnedFiles,
       getStrategyFunctions: () => ({ getDownloadStream: read }),
     };
     const input: InputItem[] = [

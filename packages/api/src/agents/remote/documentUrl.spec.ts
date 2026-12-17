@@ -29,7 +29,7 @@ const host = {
   principal: { userId: 'owner' },
   primaryConfig: agent,
   recipients: [agent],
-  getFiles: jest.fn(),
+  getOwnedFiles: jest.fn(),
   getStrategyFunctions: jest.fn(),
 };
 const transport = jest.mocked(fetch);
@@ -70,7 +70,7 @@ it('delivers an allowlisted document as bytes without forwarding a signed URL or
       headers: { 'Accept-Encoding': 'identity' },
     }),
   );
-  expect(host.getFiles).not.toHaveBeenCalled();
+  expect(host.getOwnedFiles).not.toHaveBeenCalled();
 });
 
 it.each([

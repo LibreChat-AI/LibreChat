@@ -18,7 +18,7 @@ function host(provider = Providers.OPENAI, config?: ServerRequest['config']) {
     principal: { userId: 'owner', tenantId: 'tenant' },
     primaryConfig,
     recipients: [primaryConfig],
-    getFiles: jest.fn(),
+    getOwnedFiles: jest.fn(),
     getStrategyFunctions: jest.fn(),
   } satisfies FileInputHost;
 }
@@ -76,7 +76,7 @@ describe('remote document inputs', () => {
         type: 'text',
         text: '[File: notes.txt]',
       });
-      expect(deps.getFiles).not.toHaveBeenCalled();
+      expect(deps.getOwnedFiles).not.toHaveBeenCalled();
       expect(deps.getStrategyFunctions).not.toHaveBeenCalled();
     },
   );
@@ -107,7 +107,7 @@ describe('remote document inputs', () => {
         { type: 'text', text: '[File: unknown]' },
       ]);
       expect(await resolveRemoteInputFiles('responses', input.slice(1), deps)).toBeUndefined();
-      expect(deps.getFiles).not.toHaveBeenCalled();
+      expect(deps.getOwnedFiles).not.toHaveBeenCalled();
       expect(deps.getStrategyFunctions).not.toHaveBeenCalled();
     },
   );
@@ -152,7 +152,7 @@ describe('remote document inputs', () => {
 
   it('batches references by owner and tenant, reads each unique stored file once, and preserves repeated positions', async () => {
     const deps = host(Providers.GOOGLE);
-    deps.getFiles.mockResolvedValue([
+    deps.getOwnedFiles.mockResolvedValue([
       {
         file_id: 'f',
         source: 'local',
@@ -168,11 +168,7 @@ describe('remote document inputs', () => {
     const right = { ...left };
     const input = [{ role: 'user', content: [left, right] }];
     const files = await resolveRemoteInputFiles('chat', input, deps);
-    expect(deps.getFiles).toHaveBeenCalledWith({
-      file_id: { $in: ['f'] },
-      user: 'owner',
-      $and: [{ tenantId: 'tenant' }],
-    });
+    expect(deps.getOwnedFiles).toHaveBeenCalledWith(['f'], { userId: 'owner', tenantId: 'tenant' });
     expect(getDownloadStream).toHaveBeenCalledTimes(1);
     expect(files?.get(left)).toEqual({ type: 'media', mimeType: 'text/plain', data: 'd29ya3M=' });
     expect(files?.get(right)).toEqual(files?.get(left));
@@ -196,7 +192,7 @@ describe('remote document inputs', () => {
         filepath: id,
         bytes,
       });
-      deps.getFiles.mockResolvedValue([
+      deps.getOwnedFiles.mockResolvedValue([
         file('a', variant === 'mixed inline and ID' ? 50 * MiB : 26 * MiB),
         file('b', 26 * MiB),
       ]);
@@ -215,7 +211,7 @@ describe('remote document inputs', () => {
 
   it('bounds the storage stream by the size admitted for the request', async () => {
     const deps = host(Providers.GOOGLE);
-    deps.getFiles.mockResolvedValue([
+    deps.getOwnedFiles.mockResolvedValue([
       {
         file_id: 'small',
         filename: 'notes.txt',
@@ -236,7 +232,7 @@ describe('remote document inputs', () => {
 
   it('sanitizes unexpected storage errors before they can reach the client or its logs', async () => {
     const deps = host(Providers.GOOGLE);
-    deps.getFiles.mockResolvedValue([
+    deps.getOwnedFiles.mockResolvedValue([
       {
         file_id: 'f',
         filename: 'f.txt',
@@ -293,7 +289,7 @@ describe('remote document inputs', () => {
 
   it('fails a mixed accessible/inaccessible batch before opening storage', async () => {
     const deps = host();
-    deps.getFiles.mockResolvedValue([{ file_id: 'a', bytes: 5 }]);
+    deps.getOwnedFiles.mockResolvedValue([{ file_id: 'a', bytes: 5 }]);
     const input = [
       { role: 'user', content: ['a', 'b'].map((file_id) => ({ type: 'input_file', file_id })) },
     ];
@@ -322,7 +318,7 @@ describe('remote document inputs', () => {
           deps,
         ),
       ).rejects.toMatchObject({ status: 400 });
-      expect(deps.getFiles).not.toHaveBeenCalled();
+      expect(deps.getOwnedFiles).not.toHaveBeenCalled();
     },
   );
 
@@ -347,14 +343,14 @@ describe('remote document inputs', () => {
     const deps = host(Providers.OPENAI, {
       fileConfig: { endpoints: { openAI: { fileLimit: 1 } } },
     } as unknown as ServerRequest['config']);
-    deps.getFiles.mockResolvedValue([{ file_id: 'owned', type: 'text/plain', bytes: 20 }]);
+    deps.getOwnedFiles.mockResolvedValue([{ file_id: 'owned', type: 'text/plain', bytes: 20 }]);
     const input = [
       { role: 'user', content: [1, 2].map(() => ({ type: 'input_file', file_id: 'owned' })) },
     ];
     await expect(resolveRemoteInputFiles('responses', input, deps)).rejects.toMatchObject({
       status: 413,
     });
-    expect(deps.getFiles).not.toHaveBeenCalled();
+    expect(deps.getOwnedFiles).not.toHaveBeenCalled();
     expect(deps.getStrategyFunctions).not.toHaveBeenCalled();
   });
 
@@ -375,7 +371,7 @@ it.each(['chat', 'responses'] as const)(
         status: 503,
         details: 'private-storage-location',
       });
-      deps.getFiles.mockRejectedValue(error);
+      deps.getOwnedFiles.mockRejectedValue(error);
       const part =
         protocol === 'chat'
           ? { type: 'file', file: { file_id: 'f' } }
@@ -403,7 +399,7 @@ it('cancels a pending uploaded document read with the execution signal', async (
   const abort = new AbortController();
   const { promise: started, resolve: opened } = Promise.withResolvers<AbortSignal>();
   const deps = host(Providers.GOOGLE);
-  deps.getFiles.mockResolvedValue([
+  deps.getOwnedFiles.mockResolvedValue([
     {
       file_id: 'f',
       source: 'local',

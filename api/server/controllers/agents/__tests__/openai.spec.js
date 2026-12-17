@@ -559,6 +559,7 @@ jest.mock('~/models', () => ({
   getAgent: jest.fn().mockResolvedValue({ id: 'agent-123', name: 'Test Agent' }),
   getProjectFiles: jest.fn(),
   getFiles: jest.fn(),
+  getOwnedFiles: jest.fn(),
   getMessages: jest.fn(),
   recordFilesUsage: jest.fn(),
   getUserKeyValues: jest.fn(),
@@ -2436,12 +2437,10 @@ describe('OpenAIChatCompletionController', () => {
           edges: [],
           toolRegistry: {},
         });
-        db.getFiles.mockResolvedValueOnce([]);
+        db.getOwnedFiles.mockResolvedValueOnce([]);
         await OpenAIChatCompletionController(req, res);
-        expect(db.getFiles).toHaveBeenCalledWith({
-          user: 'user-123',
-          file_id: { $in: ['missing'] },
-          $and: [{ tenantId: null }],
+        expect(db.getOwnedFiles).toHaveBeenCalledWith(['missing'], {
+          userId: 'user-123',
         });
         expect(res.status).toHaveBeenCalledWith(404);
         expect(api.createErrorResponse).toHaveBeenCalledWith(

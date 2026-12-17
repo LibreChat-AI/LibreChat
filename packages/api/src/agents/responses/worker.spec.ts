@@ -161,7 +161,7 @@ it('recovers the exact sealed file envelope from a v3 terminal receipt through w
       principal: admitted,
       primaryConfig: recipient,
       recipients: [recipient],
-      getFiles: methods.getFiles,
+      getOwnedFiles: methods.getOwnedFiles,
       getStrategyFunctions: jest.fn(),
     };
     const submitted = convertInputToMessages(req.body.input);
@@ -439,7 +439,7 @@ it.each(['owned', 'other user', 'other tenant', 'trashed'])(
           principal: owner,
           primaryConfig: config,
           recipients: [config],
-          getFiles: methods.getFiles,
+          getOwnedFiles: methods.getOwnedFiles,
           getStrategyFunctions: () => ({ getDownloadStream }),
         });
         res.json({ prompt, submitted });

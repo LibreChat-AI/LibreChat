@@ -6,7 +6,7 @@ import {
   getEndpointFileConfig,
   mergeFileConfig,
 } from 'librechat-data-provider';
-import type { FileMethods } from '@librechat/data-schemas';
+import type { FileOwnerScope, OwnedFileRecord } from '@librechat/data-schemas';
 import type { Providers } from '@librechat/agents';
 import type { DocumentInputFile, DocumentRecipient } from '~/files/encode/document';
 import type { DocumentBlock, ServerRequest, StrategyFunctions } from '~/types';
@@ -43,10 +43,10 @@ export interface FileInputHost {
   documentDigests?: Map<object, string>;
   /** File parts decoded from authenticated response history for this execution. */
   replayedParts?: ReadonlySet<object>;
-  principal: { userId: string; tenantId?: string | null };
+  principal: FileOwnerScope;
   primaryConfig: DocumentRecipient;
   recipients: DocumentRecipient[];
-  getFiles: FileMethods['getFiles'];
+  getOwnedFiles: (fileIds: string[], owner: FileOwnerScope) => Promise<OwnedFileRecord[]>;
   getStrategyFunctions: (source: string) => StrategyFunctions;
 }
 
@@ -207,14 +207,10 @@ export async function resolveRemoteInputFiles(
     }));
     checkAttachmentLimits(knownSizes);
   }
-  let stored: Awaited<ReturnType<FileMethods['getFiles']>> = [];
+  let stored: OwnedFileRecord[] = [];
   if (ids.size) {
     try {
-      stored = await host.getFiles({
-        file_id: { $in: [...ids] },
-        user: principal.userId,
-        $and: [{ tenantId: principal.tenantId ?? null }],
-      });
+      stored = await host.getOwnedFiles([...ids], principal);
     } catch (error) {
       logger.error('[Remote file input] Metadata lookup failed', getSafeErrorMetadata(error));
       throw new FileInputError(
@@ -224,7 +220,7 @@ export async function resolveRemoteInputFiles(
       );
     }
   }
-  const byId = new Map((stored ?? []).map((file) => [file.file_id, file]));
+  const byId = new Map(stored.map((file) => [file.file_id, file]));
   const files = submitted.map((value) => {
     if (typeof value !== 'string') return value;
     const file = byId.get(value);

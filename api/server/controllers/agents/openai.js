@@ -793,7 +793,7 @@ const executeOpenAIChatCompletion = async (envelope, { req, res }) => {
               principal,
               primaryConfig,
               recipients: runAgents,
-              getFiles: db.getFiles,
+              getOwnedFiles: db.getOwnedFiles,
               getStrategyFunctions,
             },
             buildRunToolSet,

@@ -699,6 +699,7 @@ jest.mock('~/models', () => ({
   getAgent: jest.fn().mockResolvedValue({ id: 'agent-123', name: 'Test Agent' }),
   getProjectFiles: jest.fn(),
   getFiles: jest.fn(),
+  getOwnedFiles: jest.fn(),
   getMessages: jest.fn().mockResolvedValue([]),
   getMessage: jest.fn().mockResolvedValue(null),
   saveMessage: jest.fn().mockImplementation(async (_context, message) => ({ ...message })),
@@ -3245,7 +3246,7 @@ describe('createResponse controller', () => {
         await createResponse({ ...req, body: { model: 'agent-123', ...body } }, res);
       }
       try {
-        db.getFiles.mockResolvedValueOnce([metadata]);
+        db.getOwnedFiles.mockResolvedValueOnce([metadata]);
         getStrategyFunctions.mockReturnValueOnce({ getDownloadStream: open });
         await submit({
           store: true,
@@ -3271,7 +3272,7 @@ describe('createResponse controller', () => {
             ]);
         }
         loadHistory();
-        db.getFiles.mockResolvedValueOnce([metadata]);
+        db.getOwnedFiles.mockResolvedValueOnce([metadata]);
         getStrategyFunctions.mockReturnValueOnce({ getDownloadStream: open });
         await submit(continuation);
         expect(api.createRun.mock.calls.at(-1)[0].messages).toEqual(
@@ -3289,7 +3290,7 @@ describe('createResponse controller', () => {
         expect(open).toHaveBeenCalledTimes(2);
         const calls = api.createRun.mock.calls.length;
         loadHistory();
-        db.getFiles.mockResolvedValueOnce([]);
+        db.getOwnedFiles.mockResolvedValueOnce([]);
         await submit({ ...continuation, stream: true });
         expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
           res,
@@ -3325,12 +3326,10 @@ describe('createResponse controller', () => {
           edges: [],
           toolRegistry: {},
         });
-        db.getFiles.mockResolvedValueOnce([]);
+        db.getOwnedFiles.mockResolvedValueOnce([]);
         await createResponse(req, res);
-        expect(db.getFiles).toHaveBeenCalledWith({
-          user: 'user-123',
-          file_id: { $in: ['missing'] },
-          $and: [{ tenantId: null }],
+        expect(db.getOwnedFiles).toHaveBeenCalledWith(['missing'], {
+          userId: 'user-123',
         });
         expect(api.sendResponsesErrorResponse).toHaveBeenCalledWith(
           res,

@@ -260,7 +260,7 @@ describe('documents in a history that agents on different providers read', () =>
       principal: { userId: 'owner' },
       primaryConfig: claude,
       recipients: [claude],
-      getFiles: jest.fn(),
+      getOwnedFiles: jest.fn(),
       getStrategyFunctions: jest.fn(),
     };
     for (const protocol of ['chat', 'responses'] as const) {
@@ -275,7 +275,7 @@ describe('documents in a history that agents on different providers read', () =>
         }),
       );
     }
-    expect(host.getFiles).not.toHaveBeenCalled();
+    expect(host.getOwnedFiles).not.toHaveBeenCalled();
     expect(host.getStrategyFunctions).not.toHaveBeenCalled();
   });
 

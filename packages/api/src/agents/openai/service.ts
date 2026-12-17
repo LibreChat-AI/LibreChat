@@ -100,7 +100,7 @@ import { setupStreamingResponse } from '../sse';
  */
 export interface ChatCompletionDependencies {
   /** Trusted host bindings for resolving caller-owned stored or request-scoped file inputs. */
-  fileInputs?: Pick<FileInputHost, 'getFiles' | 'getStrategyFunctions'>;
+  fileInputs?: Pick<FileInputHost, 'getOwnedFiles' | 'getStrategyFunctions'>;
   sdkModelHost?: SdkModelHost;
   readonly onTraversalFailure?: LocatorTraversalReporter;
   /** Get agent by ID */

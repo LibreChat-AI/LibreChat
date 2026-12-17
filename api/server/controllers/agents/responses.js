@@ -984,7 +984,7 @@ const executeResponse = async (envelope, { req, res }) => {
             principal,
             primaryConfig,
             recipients: runAgents,
-            getFiles: db.getFiles,
+            getOwnedFiles: db.getOwnedFiles,
             getStrategyFunctions,
             getFileCipher: () => createPrivateTextCipher(process.env.CREDS_KEY),
           },

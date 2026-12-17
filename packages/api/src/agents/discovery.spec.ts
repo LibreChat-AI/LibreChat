@@ -1657,7 +1657,7 @@ describe('resolveSubagentGraphs', () => {
           principal: { userId: 'u1' },
           primaryConfig: root,
           recipients: [root],
-          getFiles: jest.fn(),
+          getOwnedFiles: jest.fn(),
           getStrategyFunctions: jest.fn(),
         });
       if (allowed) {
