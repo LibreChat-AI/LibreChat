@@ -138,7 +138,7 @@ beforeEach(() => {
   newest = 3;
   view.mockImplementation(async (_id, number) => ({
     artifact: artifact(),
-    version: version(number),
+    version: version(number === 'live' ? newest : number),
     url: `https://view.example/${number}`,
     expiresAt: '2026-12-01T11:00:00.000Z',
   }));

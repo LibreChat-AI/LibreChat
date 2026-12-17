@@ -1,4 +1,8 @@
-import type { TArtifactListParams, TArtifactVersionListParams } from './types/exhibits';
+import type {
+  TArtifactVersionListParams,
+  TArtifactVersionRef,
+  TArtifactListParams,
+} from './types/exhibits';
 import type { StartupConfigContext } from './config';
 import type { DeadLetterParams } from './types/dead';
 import type * as l from './marketplaceRead';
@@ -739,8 +743,10 @@ export const artifact = (id: string) => `${artifacts()}/${encodeURIComponent(id)
 export const artifactArchive = (id: string) => `${artifact(id)}/archive`;
 export const artifactVersions = (id: string, params: TArtifactVersionListParams = {}) =>
   `${artifact(id)}/versions${buildQuery({ ...params })}`;
-export const artifactVersion = (id: string, number: number) => `${artifactVersions(id)}/${number}`;
-export const artifactView = (id: string, number: number) => `${artifactVersion(id, number)}/view`;
+export const artifactVersion = (id: string, version: TArtifactVersionRef) =>
+  `${artifactVersions(id)}/${version}`;
+export const artifactView = (id: string, version: TArtifactVersionRef) =>
+  `${artifactVersion(id, version)}/view`;
 export const artifactReport = (id: string, number: number) =>
   `${artifactVersion(id, number)}/report`;
 export const artifactFile = (id: string, number: number, path: string) =>

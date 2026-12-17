@@ -76,6 +76,9 @@ export type TArtifactDetail = { artifact: TArtifact; version: TArtifactVersion }
 /** `version` is null for a caller who may see the artifact but not its content. */
 export type TArtifactView = { artifact: TArtifact; version: TArtifactVersion | null };
 
+/** A version by its number, or whichever is the newest when the server is asked. */
+export type TArtifactVersionRef = number | 'live';
+
 /** Where a version can be seen. Whoever has `url` can read that version until it expires. */
 export type TArtifactAddress = TArtifactDetail & { url: string; expiresAt: string };
 

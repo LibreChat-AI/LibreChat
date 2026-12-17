@@ -1,0 +1,71 @@
+import { RecoilRoot, useRecoilValue } from 'recoil';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import type { PageProps } from '~/components/Exhibit/Page';
+import Artifact from '../Artifact';
+import store from '~/store';
+
+const mockNewConversation = jest.fn();
+jest.mock('~/hooks/useNewConvo', () => ({
+  __esModule: true,
+  default: () => ({ newConversation: mockNewConversation }),
+}));
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({ user: { name: '', username: 'ana', email: 'ana@example.com' } }),
+}));
+jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: () => false }));
+jest.mock('~/components/Workspace/Toggle', () => ({ __esModule: true, default: () => null }));
+/** What it shows is covered by its own test. */
+jest.mock('~/components/Exhibit/Page', () => ({
+  __esModule: true,
+  default: ({ artifactId, version, userName, onShow, onAsk }: PageProps) => (
+    <>
+      <output>{`${artifactId} ${version} ${userName}`}</output>
+      <button type="button" aria-label="show" onClick={() => onShow(2)} />
+      <button type="button" aria-label="ask" onClick={() => onAsk('Change it')} />
+    </>
+  ),
+}));
+
+function Place() {
+  const { pathname, search } = useLocation();
+  const text = useRecoilValue(store.pendingComposerTextByConvoId('new'));
+  return <p>{`${pathname}${search} ${text ?? ''}`}</p>;
+}
+const open = (address: string) =>
+  render(
+    <RecoilRoot>
+      <MemoryRouter initialEntries={[address]}>
+        <Place />
+        <Routes>
+          <Route path="a/:artifactId" element={<Artifact />} />
+          <Route path="c/:conversationId" element={null} />
+        </Routes>
+      </MemoryRouter>
+    </RecoilRoot>,
+  );
+
+it.each([
+  ['/a/one', 'live'],
+  ['/a/one?v=3', '3'],
+  ['/a/one?v=0', 'live'],
+  ['/a/one?v=latest', 'live'],
+  ['/a/one?v=3/../../x', 'live'],
+])('reads the version from %s', (address, version) => {
+  open(address);
+  expect(screen.getByRole('status')).toHaveTextContent(`one ${version} ana`);
+});
+
+it('puts the version that is chosen into the address', () => {
+  open('/a/one');
+  fireEvent.click(screen.getByRole('button', { name: 'show' }));
+  expect(screen.getByRole('status')).toHaveTextContent('one 2 ana');
+  expect(screen.getByText('/a/one?v=2')).toBeInTheDocument();
+});
+
+it('begins a new chat with the request in its composer, and does not send it', () => {
+  open('/a/one');
+  fireEvent.click(screen.getByRole('button', { name: 'ask' }));
+  expect(screen.getByText('/c/new Change it')).toBeInTheDocument();
+  expect(mockNewConversation).toHaveBeenCalledTimes(1);
+});
