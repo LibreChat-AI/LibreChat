@@ -13,6 +13,7 @@ import {
 } from 'react-router-dom';
 import {
   Constants,
+  EModelEndpoint,
   isAgentsEndpoint,
   isEphemeralAgentId,
   isForcedTemporaryRetention,
@@ -50,6 +51,7 @@ import {
   useProjectsAccess,
 } from '~/hooks';
 import { getCachedVisibleAgentMap, isUnavailableAgentError } from '~/hooks/Agents/specs';
+import { rememberedModel } from '~/utils/buildDefaultConvo';
 import { applyDraftApproval } from '~/utils/draftApproval';
 import { hasRetiredSavedSpec } from '~/utils/convos';
 import { ToolCallsMapProvider } from '~/Providers';
@@ -346,6 +348,14 @@ export default function ChatRoute() {
       }
       if (specPreset) {
         return specPreset;
+      }
+      if (
+        storedSelection?.endpoint &&
+        storedSelection.model &&
+        !storedSelection.spec &&
+        endpointsQuery.data?.[storedSelection.endpoint]?.type === EModelEndpoint.custom
+      ) {
+        return { ...storedSelection, model: undefined, [rememberedModel]: storedSelection.model };
       }
       return storedSelection;
     };
