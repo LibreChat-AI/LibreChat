@@ -2,7 +2,7 @@ const { Keyv } = require('keyv');
 const uap = require('ua-parser-js');
 const { logger } = require('@librechat/data-schemas');
 const { ErrorTypes, ViolationTypes } = require('librechat-data-provider');
-const { isEnabled, keyvMongo, removePorts, getBanIp, checkRequestBans } = require('@librechat/api');
+const { isEnabled, keyvMongo, getBanIp, checkRequestBans } = require('@librechat/api');
 const { getLogStores } = require('~/cache');
 const { isOAuthNavigation, redirectOAuthFailure } = require('./oauthNavigation');
 const denyRequest = require('./denyRequest');
@@ -79,7 +79,6 @@ const checkBan = async (req, res, next = () => {}) => {
       return next();
     }
 
-    req.ip = removePorts(req);
     const banned = await checkRequestBans({
       ip: getBanIp(req),
       userId: req.user?.id ?? req.user?._id,
