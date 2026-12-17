@@ -1,7 +1,7 @@
 import {
+  slackBotScopes,
+  slackBotEvents,
   DEFAULT_CHANNEL_GATEWAY_POLICY,
-  SLACK_CHANNEL_BOT_SCOPES,
-  SLACK_CHANNEL_BOT_EVENTS,
 } from 'librechat-data-provider';
 import type { SlackChannelManifest } from 'librechat-data-provider';
 export type { SlackChannelManifest } from 'librechat-data-provider';
@@ -35,7 +35,10 @@ export function buildSlackChannelManifest(input: {
   channelId: string;
   transport?: 'socket_mode' | 'webhook';
   gatewayUrl?: string;
+  /** The gateway's setting: Slack's agent view and its scope and stop event come only with it. */
+  nativeSessions?: boolean;
 }): SlackChannelManifest {
+  const sessions = input.nativeSessions ?? DEFAULT_CHANNEL_GATEWAY_POLICY.nativeSessions;
   const socket = (input.transport ?? DEFAULT_CHANNEL_GATEWAY_POLICY.transport) === 'socket_mode';
   let gateway: string | undefined;
   if (!socket) {
@@ -52,18 +55,18 @@ export function buildSlackChannelManifest(input: {
     display_information: { name },
     features: {
       bot_user: { display_name: botDisplayName(title) },
-      agent_view: { agent_description: description },
+      ...(sessions ? { agent_view: { agent_description: description } } : {}),
       app_home: { messages_tab_enabled: true, messages_tab_read_only_enabled: false },
     },
     oauth_config: {
       scopes: {
-        bot: [...SLACK_CHANNEL_BOT_SCOPES],
+        bot: slackBotScopes(sessions),
       },
     },
     settings: {
       socket_mode_enabled: socket,
       event_subscriptions: {
-        bot_events: [...SLACK_CHANNEL_BOT_EVENTS],
+        bot_events: slackBotEvents(sessions),
         ...(!socket ? { request_url: `${gateway}/slack/events/${binding}` } : {}),
       },
       interactivity: {

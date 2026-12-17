@@ -343,6 +343,7 @@ export function createChannelHandlers(deps: ChannelDependencies): {
         channelId: channel.channelId,
         transport: config?.transport,
         gatewayUrl: config?.gatewayUrl,
+        nativeSessions: config?.nativeSessions,
       }),
     );
   });
