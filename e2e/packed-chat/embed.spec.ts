@@ -383,6 +383,54 @@ test("an agent in the picker carries the host's line about it", async ({ page })
   await expect(page.getByTestId('chat-agent-picker')).toHaveText(/^Sales analyst$/);
 });
 
+/** Ways a page can lay out the element the panel is in, 420 pixels wide, and what it leaves. */
+const layouts = [
+  {
+    name: 'a column that does not stretch',
+    css: 'display: flex; flex-direction: column; align-items: flex-start',
+    left: 420,
+  },
+  {
+    name: 'a centered column',
+    css: 'display: flex; flex-direction: column; align-items: center',
+    left: 420,
+  },
+  { name: 'a row', css: 'display: flex; align-items: flex-start', left: 420 },
+  { name: 'a row with a rail', css: 'display: flex', rail: 120, left: 300 },
+  { name: 'a grid that does not stretch', css: 'display: grid; justify-items: start', left: 420 },
+  { name: 'a block', css: 'display: block', left: 420 },
+];
+for (const { name, css, rail, left } of layouts) {
+  test(`the panel fills the width it is left in ${name}`, async ({ page }) => {
+    const frame = page.getByRole('complementary', { name: 'Docked chat' });
+    const panel = frame.locator('[data-chat-panel]');
+    const field = panel.getByRole('textbox', { name: 'Saisie du message' });
+    await expect(field).toBeAttached();
+    await frame.evaluate(
+      (host, { css, rail }) => {
+        host.style.cssText += css;
+        if (!rail) return;
+        const aside = document.createElement('div');
+        aside.style.cssText = `flex: none; width: ${rail}px`;
+        host.prepend(aside);
+      },
+      { css, rail },
+    );
+    await expect.poll(async () => (await panel.boundingBox())?.width).toBe(left);
+    await expect(field).toBeInViewport();
+    expect((await field.boundingBox())?.width).toBeGreaterThan(left / 2);
+  });
+}
+
+test("a part keeps its width in a column of the host's own", async ({ page }) => {
+  const panel = page.locator('[data-chat-panel]');
+  await expect(panel).toBeVisible();
+  await panel.evaluate((main) => {
+    main.parentElement!.style.alignItems = 'flex-start';
+  });
+  await expect.poll(async () => (await panel.boundingBox())?.width).toBe(420);
+});
+
 test("the host's hint is shown whole in a narrow panel and leaves the field's name alone", async ({
   page,
 }) => {

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `ChatPanel` and `ChatRoot` take the whole width of the element they render in. In a flex or grid container that does not stretch its items, such as a column with `align-items: flex-start`, the chat was as narrow as its history, and 0 pixels wide without one. `ChatPanelMain` does the same in a column of the host's own.
+
 ## 0.1.0-next.19
 
 - A follow-up the reader sent while the first reply of a new chat was running is shown when it becomes the next turn. The chat could stay on Stop without drawing it, though the reply was finished and saved on the server.
