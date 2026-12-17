@@ -7,6 +7,7 @@ import type { ResponseTicket } from './responseTicket';
 import {
   recheckTime,
   removeTicket,
+  retractTicket,
   chatPlaceholder,
   responseTickets,
   isFreshlyStaged,
@@ -321,8 +322,17 @@ export async function publishResponseTurn(
 ): Promise<PublishedTurn | null> {
   const { writes, record } = input;
   const scope = { user: record.userId, conversationId: record.conversationId };
-  await input.claimFixedScheduleWrite?.(scope, { retention: isRetainedTurn(writes), stamp: true });
   const { ticket, reused } = await openTicket(mongoose, input);
+  try {
+    await input.claimFixedScheduleWrite?.(scope, {
+      retention: isRetainedTurn(writes),
+      stamp: true,
+      created: ticket.target,
+    });
+  } catch (error) {
+    if (!reused) await retractTicket(mongoose, ticket);
+    throw error;
+  }
   const withdraw = async () => {
     if ((await settleTicket(mongoose, ticket)) === 'waiting') {
       // The recovery record is gone while the response still waits, so start over later.

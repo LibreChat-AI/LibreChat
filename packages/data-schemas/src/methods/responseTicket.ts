@@ -74,6 +74,15 @@ export async function removeTicket(
   await responseTickets(mongoose).deleteOne({ _id, target });
 }
 
+/** Takes back a ticket before anything is written under it. A publisher that shares it and is
+ * past its admission check keeps it; one that is not finds it gone there and stops. */
+export async function retractTicket(
+  mongoose: typeof import('mongoose'),
+  { _id, target }: ResponseTicket,
+): Promise<void> {
+  await responseTickets(mongoose).deleteOne({ _id, target, stagedAt: { $exists: false } });
+}
+
 function inOwnerScope<T>(ticket: ResponseTicket, work: () => Promise<T>): Promise<T> {
   return tenantStorage.run({ userId: ticket.user, tenantId: ticket.tenantId ?? undefined }, work);
 }
