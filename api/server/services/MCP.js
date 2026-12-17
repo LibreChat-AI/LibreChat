@@ -296,8 +296,12 @@ async function getAccessibleMCPServers(userId, role) {
 }
 
 function resolveMcpConfigSnapshot(userId, user) {
+  const registry = getMCPServersRegistry();
   return resolveMCPConfigSnapshot(userId, user, {
-    registry: getMCPServersRegistry(),
+    registry: {
+      ensureConfigServers: (config) => registry.ensureConfigServers(config),
+      getAllServerConfigs: (...args) => registry.getAllServerConfigs(...args),
+    },
     load: () => getAppConfigForUser(userId, user),
     logger,
   });

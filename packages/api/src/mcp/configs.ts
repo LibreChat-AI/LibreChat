@@ -6,7 +6,12 @@ type Config = Pick<AppConfig, 'interfaceConfig' | 'mcpConfig'>;
 type User = Pick<MCPServerLookupOptions, 'idOnTheSource'> & { role?: string };
 
 interface ConfigDeps {
-  registry: Pick<MCPServersRegistry, 'ensureConfigServers' | 'getAllServerConfigs'>;
+  registry: {
+    ensureConfigServers: (
+      config: NonNullable<Config['mcpConfig']>,
+    ) => Promise<Record<string, ParsedServerConfig>>;
+    getAllServerConfigs: MCPServersRegistry['getAllServerConfigs'];
+  };
   load: () => Promise<Config | undefined>;
   logger: Pick<Console, 'warn'>;
 }
