@@ -182,7 +182,15 @@ export default function usePresets(index = 0) {
   };
 
   const onFileSelected = (jsonData: Record<string, unknown>) => {
-    const jsonPreset = { ...cleanupPreset({ preset: jsonData }), presetId: null };
+    const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
+    const endpoint = typeof jsonData.endpoint === 'string' ? jsonData.endpoint : undefined;
+    const jsonPreset = {
+      ...cleanupPreset({
+        preset: jsonData,
+        defaultParamsEndpoint: getDefaultParamsEndpoint(endpointsConfig, endpoint),
+      }),
+      presetId: null,
+    };
     importPreset(jsonPreset);
   };
 
@@ -352,8 +360,12 @@ export default function usePresets(index = 0) {
     if (!exportFromJSON) {
       return;
     }
+    const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
     exportFromJSON({
-      data: cleanupPreset({ preset }),
+      data: cleanupPreset({
+        preset,
+        defaultParamsEndpoint: getDefaultParamsEndpoint(endpointsConfig, preset.endpoint),
+      }),
       fileName,
       exportType: exportFromJSON.types.json,
     });
