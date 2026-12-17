@@ -50,9 +50,12 @@ const NOTICES: Record<
 /** Why there is no artifact to see, and the way on if there is one. */
 export default function Notice({
   reason,
+  info,
   onRetry,
 }: {
   reason: NoticeReason;
+  /** In place of the usual explanation. */
+  info?: string;
   onRetry?: () => void;
 }) {
   const localize = useLocalize();
@@ -64,7 +67,7 @@ export default function Notice({
       /** The frame has already tried once by itself, and a script that never ends would again. */
       autoRetry={false}
       title={localize(title)}
-      detail={localize(detail)}
+      detail={info ?? localize(detail)}
       tone={neutral ? 'neutral' : 'error'}
       labels={{
         retry: localize(reason === 'pruned' ? 'com_ui_exhibit_newest' : 'com_ui_retry'),

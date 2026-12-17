@@ -1,5 +1,6 @@
 import { Schema } from 'mongoose';
 import type {
+  IArtifactLink,
   ArtifactOrigin,
   IArtifactVersion,
   IArtifactReport,
@@ -71,6 +72,7 @@ export const artifactVersionSchema: Schema<IArtifactVersion> = new Schema<IArtif
     fileCount: { type: Number, required: true },
     totalSize: { type: Number, required: true },
     label: { type: String, maxlength: ARTIFACT_LABEL_MAX_LENGTH },
+    linkedAt: { type: Date },
     published: { type: Boolean, required: true, default: false },
     createdBy: {
       user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
@@ -204,3 +206,24 @@ artifactReportSchema.index(
 /** Deleting an account. */
 artifactReportSchema.index({ user: 1 });
 artifactReportSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+export const artifactLinkSchema: Schema<IArtifactLink> = new Schema<IArtifactLink>(
+  {
+    linkId: { type: String, required: true },
+    artifactId: { type: String, required: true },
+    version: { type: Number },
+    publishedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    revision: { type: Number, required: true, default: 1 },
+    expiresAt: { type: Date },
+    endChosenAt: { type: Date, required: true },
+    tenantId: { type: String },
+  },
+  { timestamps: true },
+);
+
+/** Across all tenants: whoever opens a link has nothing but this id. */
+artifactLinkSchema.index({ linkId: 1 }, { unique: true });
+artifactLinkSchema.index({ artifactId: 1, tenantId: 1 }, { unique: true });
+/** Deleting an account. */
+artifactLinkSchema.index({ publishedBy: 1 });
+artifactLinkSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });

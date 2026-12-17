@@ -18,28 +18,8 @@ interface Difference {
 
 const ENTRIES = ['completions-json', 'completions-stream', 'responses-json', 'responses-stream'];
 const ROUTES = ['completions', 'responses'];
-const ERRORS = ['error-before-first-token', 'error-after-first-token'];
 
 const KNOWN: Difference[] = [
-  {
-    id: 'D3',
-    says: 'a streamed /responses run that fails ends without an event that says so',
-    holds: () =>
-      ERRORS.every((name) => !contains(`responses-stream/${name}`, 'caller', 'response.failed')),
-  },
-  {
-    id: 'D10',
-    says: 'an API run offers tools in the background whose late result nobody gets',
-    holds: () =>
-      size(recording('entries/tool-that-outlives-the-run-chat'), 'provider') === 3 &&
-      ROUTES.every((route) => {
-        const name = `entries/tool-that-outlives-the-run-${route}`;
-        return (
-          contains(name, 'provider', 'check_background_task') &&
-          size(recording(name), 'provider') === 2
-        );
-      }),
-  },
   {
     id: 'D12',
     says: 'an agent whose subagents share files is refused on the API routes',

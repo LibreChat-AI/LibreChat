@@ -18,6 +18,7 @@ import type { FileStorageUploadObserver } from '../operations';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { CodeEnvIdentity } from '~/files/code/identity';
 import type { CodeApiRateLimitBudget } from '~/utils';
+import type { TurnCaller } from '~/agents/scope';
 import type { ServerRequest } from '~/types';
 import {
   logAxiosError,
@@ -183,7 +184,7 @@ export interface ProvisionService {
   checkSessionsAlive: (params: {
     files: TFile[];
     apiKey?: string;
-    req?: ServerRequest;
+    req?: TurnCaller;
     staleSafeWindowMs?: number;
     /** Deployment this turn runs on. Refs are deployment-local, so a ref is probed
      *  against the Code API that issued it, not against the default one. */
@@ -274,7 +275,7 @@ export function createProvisionService({
     bridgeWorkerId,
   }: {
     apiKey?: string;
-    req?: ServerRequest;
+    req?: TurnCaller;
     routeKey?: string;
     executionProfile?: CodeExecutionContext['executionProfile'];
     bridgeWorkerId?: string;
@@ -792,7 +793,7 @@ export function createProvisionService({
   }: {
     files: TFile[];
     apiKey?: string;
-    req?: ServerRequest;
+    req?: TurnCaller;
     staleSafeWindowMs?: number;
     baseURL?: string;
     routeKey?: string;

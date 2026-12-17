@@ -154,7 +154,8 @@ export interface ArtifactService {
     id: string,
     input: VersionListInput,
   ) => Outcome<TArtifactVersionList>;
-  getVersion: (caller: ArtifactCaller, id: string, number: number) => Outcome<TArtifactDetail>;
+  /** One version, or without a number the live one. */
+  getVersion: (caller: ArtifactCaller, id: string, number?: number) => Outcome<TArtifactDetail>;
   label: (
     caller: ArtifactCaller,
     id: string,
@@ -481,7 +482,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
   async function getVersion(
     { user }: ArtifactCaller,
     id: string,
-    number: number,
+    number?: number,
   ): Outcome<TArtifactDetail> {
     const artifact = await db.getArtifact(id);
     if (!artifact) {
@@ -489,14 +490,22 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     }
     const [access, version] = await Promise.all([
       check(user, artifact._id.toString(), 'content'),
-      db.getArtifactVersion(artifact, number),
+      db.getArtifactVersion(artifact, number ?? artifact.currentVersion),
     ]);
     if (!access.ok) {
       return access;
     }
-    return version
-      ? { ok: true, value: toDetail({ artifact, version }, access.permissions) }
-      : fail('version_not_found');
+    if (version) {
+      return { ok: true, value: toDetail({ artifact, version }, access.permissions) };
+    }
+    if (number !== undefined) {
+      return fail('version_not_found');
+    }
+    /** A publish between the two reads can prune the version that was live in the first. */
+    const snapshot = await db.getArtifactSnapshot(id);
+    return snapshot
+      ? { ok: true, value: toDetail(snapshot, access.permissions) }
+      : fail('not_found');
   }
 
   async function label(

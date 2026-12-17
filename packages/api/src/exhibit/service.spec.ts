@@ -120,7 +120,10 @@ beforeAll(async () => {
   });
   const { requireEnabled, ...handlers } = createArtifactHandlers({
     logger: { error: errors },
-    links: () => null,
+    links: ({ artifactId, version }) => ({
+      url: `https://view.example/${artifactId}/${version}`,
+      expiresAt: new Date('2027-01-01'),
+    }),
     service,
   });
 
@@ -151,6 +154,7 @@ beforeAll(async () => {
   router.get('/:id/versions', on(handlers.listVersions));
   router.post('/:id/versions', on(handlers.publish));
   router.get('/:id/versions/:number', on(handlers.getVersion));
+  router.get('/:id/versions/:number/view', on(handlers.view));
   router.patch('/:id/versions/:number', on(handlers.label));
   router.post('/:id/versions/:number/report', on(handlers.report));
   router.get('/:id/versions/:number/files/*path', on(handlers.getFile));
@@ -355,6 +359,44 @@ describe('lists', () => {
   });
 });
 
+describe('the address of the newest version', () => {
+  const view = (user: string, url: string, number: string | number = 'live') =>
+    call(user, 'get', `${url}/versions/${number}/view`);
+
+  it('follows what is published, and names the version that it shows', async () => {
+    const user = newUser();
+    const { artifact, url } = await create(user);
+    const address = `https://view.example/${artifact.artifactId}`;
+    expect((await view(user, url)).body).toMatchObject({
+      artifact: { title: 'Report', currentVersion: 1 },
+      version: { number: 1 },
+      url: `${address}/1`,
+    });
+    await call(user, 'post', `${url}/versions`, { baseVersion: 1, files: [text('b.css')] });
+    const second = await view(user, url);
+    expect(second.body).toMatchObject({ version: { number: 2 }, url: `${address}/2` });
+    expect(second.headers['cache-control']).toBe('no-store');
+    expect((await view(user, url, 1)).body.url).toBe(`${address}/1`);
+  });
+
+  it('is there when the version was replaced between two reads', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    jest.spyOn(db, 'getArtifactVersion').mockResolvedValueOnce(null);
+    expect((await view(user, url)).body.version.number).toBe(1);
+  });
+
+  it('is only asked for by that name', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    for (const number of ['newest', '0', '-1', 'LIVE']) {
+      expect((await view(user, url, number)).body).toEqual(notFound);
+    }
+    expect((await view(user, url, 2)).body).toEqual({ error: { code: 'version_not_found' } });
+    expect((await call(user, 'get', `${url}/versions/live`)).body).toEqual(notFound);
+  });
+});
+
 const report = {
   renderId: 'one',
   status: 'errors',
@@ -369,6 +411,8 @@ describe('access', () => {
     ['versions', 'get', '/versions'],
     ['version', 'get', '/versions/1'],
     ['file', 'get', '/versions/1/files/index.html'],
+    ['view', 'get', '/versions/1/view'],
+    ['newest', 'get', '/versions/live/view'],
     ['report', 'post', '/versions/1/report', report],
     ['rename', 'patch', '', { expectedRevision: 1, title: 'Other' }],
     ['publish', 'post', '/versions', { baseVersion: 1, files: [text('b.css')] }],
@@ -378,7 +422,8 @@ describe('access', () => {
     ['delete', 'delete', ''],
   ];
   const all = (status: number) => Object.fromEntries(routes.map(([name]) => [name, status]));
-  const reads = { get: 200, versions: 200, version: 200, file: 200, report: 204 };
+  const looks = { view: 200, newest: 200 };
+  const reads = { get: 200, versions: 200, version: 200, file: 200, report: 204, ...looks };
   const life = { archive: 200, unarchive: 200, delete: 204 };
 
   it.each<[string, AccessRoleIds | 'manager' | null, Record<string, number>]>([

@@ -202,7 +202,7 @@ export {
   emitReasoningContentPartDone,
   emitReasoningItemDone,
   // Error events
-  emitError,
+  emitResponseFailed,
   // LibreChat extension events
   emitAttachment,
   writeAttachmentEvent,

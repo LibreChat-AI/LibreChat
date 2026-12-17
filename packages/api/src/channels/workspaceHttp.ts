@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { configureSlackAppSchema } from 'librechat-data-provider';
-import { getTenantId, tenantStorage, TransactionUnavailableError } from '@librechat/data-schemas';
+import { getTenantId, tenantStorage } from '@librechat/data-schemas';
 import type { SlackWorkspaceStorage } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { SlackWorkspaceService, SlackWorkspacePrincipal } from './workspaces';
@@ -75,12 +75,7 @@ export function createSlackWorkspaceHandlers(deps: {
         await action(req, res, principal);
       } catch (error) {
         deps.logError(getSafeErrorMetadata(error));
-        res.status(503).json({
-          ok: false,
-          error: {
-            code: error instanceof TransactionUnavailableError ? error.code : 'unavailable',
-          },
-        });
+        res.status(503).json({ ok: false, error: { code: 'unavailable' } });
       }
     };
 
@@ -366,11 +361,7 @@ export function createSlackWorkspaceHandlers(deps: {
         res.redirect(landing('/oauth/success', { serverName: 'Slack', flow: flowId }));
       } catch (error) {
         deps.logError(getSafeErrorMetadata(error));
-        fail(
-          error instanceof TransactionUnavailableError
-            ? 'slack_transactions_unavailable'
-            : undefined,
-        );
+        fail();
       }
     }) as RequestHandler,
   };

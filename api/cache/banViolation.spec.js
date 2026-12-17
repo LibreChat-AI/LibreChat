@@ -1,4 +1,6 @@
+const express = require('express');
 const mongoose = require('mongoose');
+const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { ViolationTypes } = require('librechat-data-provider');
 const { keyvMongo } = require('@librechat/api');
@@ -108,6 +110,26 @@ describe('banViolation', () => {
       expect(req.ip).toBe(ip);
     },
   );
+
+  it('stores the ban for a violation found after the response was sent', async () => {
+    errorMessage.violation_count = 20;
+    let settled;
+    const app = express();
+    app.post('/chat', (_req, outgoing) => {
+      outgoing.json({ status: 'started' });
+      settled = banViolation(req, outgoing, errorMessage);
+      settled.catch(() => undefined);
+    });
+
+    expect((await request(app).post('/chat')).body).toEqual({ status: 'started' });
+    await expect(settled).resolves.toBeUndefined();
+
+    expect(await getLogStores(ViolationTypes.BAN).get(errorMessage.user_id)).toEqual(
+      expect.objectContaining({ violation_count: 20 }),
+    );
+    expect(deleteAllUserSessions).toHaveBeenCalledWith({ userId: errorMessage.user_id });
+    expect(errorMessage.ban).toBe(true);
+  });
 
   it('keeps the rate-limit response path when ban persistence fails', async () => {
     const banLogs = getLogStores(ViolationTypes.BAN);

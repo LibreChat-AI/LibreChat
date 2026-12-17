@@ -1,4 +1,8 @@
-import type { TArtifactFindings, TArtifactKind } from 'librechat-data-provider';
+import type {
+  TArtifactFindings,
+  TArtifactKind,
+  TArtifactVersionRef,
+} from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import Loading from './Loading';
 import Notice from './Notice';
@@ -17,17 +21,20 @@ export type ArtifactAddress =
 
 export interface ViewerProps {
   artifactId: string;
-  version: number;
+  version: TArtifactVersionRef;
   title: string;
-  kind: TArtifactKind;
+  kind?: TArtifactKind;
   address: ArtifactAddress;
   /** Asks for the address again and answers with it, or after `pruned` for another version. */
   onRenew: () => Promise<string | undefined>;
   /** See `Frame`. */
   onFindings: (findings: TArtifactFindings, renderId: string) => void;
-  onClose: () => void;
+  /** See `Shell`. */
+  onClose?: () => void;
   /** See `Shell`. */
   quiet?: boolean;
+  /** See `Shell`. */
+  lead?: ReactNode;
   actions?: ReactNode;
   /** Between the header and the artifact. */
   notice?: ReactNode;
@@ -37,6 +44,8 @@ export interface ViewerProps {
   code?: ReactNode;
   /** Below the artifact. */
   footer?: ReactNode;
+  /** In place of what is usually said when there is no artifact for this person. */
+  absent?: ReactNode;
 }
 
 /** The panel that shows one version of a standalone artifact, read-only. */
@@ -50,14 +59,16 @@ export default function Viewer({
   onFindings,
   onClose,
   quiet,
+  lead,
   actions,
   notice,
   cover,
   code,
   footer,
+  absent,
 }: ViewerProps) {
   return (
-    <Shell title={title} kind={kind} onClose={onClose} quiet={quiet} actions={actions}>
+    <Shell title={title} kind={kind} onClose={onClose} quiet={quiet} lead={lead} actions={actions}>
       {notice}
       {address.status === 'ready' ? (
         <div className="relative flex min-h-0 flex-1 flex-col">
@@ -77,7 +88,7 @@ export default function Viewer({
       ) : (
         <div className="flex min-h-0 flex-1 flex-col">
           {address.status === 'loading' && <Loading cover={cover} />}
-          {address.status === 'gone' && <Notice reason="gone" />}
+          {address.status === 'gone' && (absent ?? <Notice reason="gone" />)}
           {(address.status === 'error' || address.status === 'pruned') && (
             <Notice reason={address.status} onRetry={() => void onRenew().catch(() => undefined)} />
           )}

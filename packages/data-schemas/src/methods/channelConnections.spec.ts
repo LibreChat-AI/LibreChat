@@ -172,6 +172,9 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       'SlackRoute',
       'AgentApiKey',
       'SlackWorkspace',
+      'ChannelReply',
+      'ChannelFeedbackEvent',
+      'ChannelFeedback',
     ];
     for (const name of names)
       await rows(name)

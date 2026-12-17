@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { nanoid } from 'nanoid';
 import { timingSafeEqual } from 'node:crypto';
-import { runAsSystem, tenantStorage, TransactionUnavailableError } from '@librechat/data-schemas';
+import { runAsSystem, tenantStorage } from '@librechat/data-schemas';
 import {
   channelConfigSchema,
   channelGatewayWirePolicySchema,
@@ -153,10 +153,6 @@ export function createChannelHandlers(deps: ChannelDependencies): {
   service: ChannelServiceGuard;
 } {
   function operationFailed(error: unknown, res: Response): void {
-    if (error instanceof TransactionUnavailableError) {
-      res.status(503).json({ error: error.code });
-      return;
-    }
     deps.logError(getSafeErrorMetadata(error));
     res.status(503).json({ error: 'channel_operation_failed' });
   }

@@ -8,6 +8,7 @@ export interface SlackWorkspaceRecord extends SlackWorkspace {
   encryptedBotToken?: string;
   installOrder: number;
   removedAt?: Date;
+  /** Raised to change the document, so that an older server's transaction on it conflicts. */
   authorityWrites?: number;
   /**
    * Who manages the bot, valid for one revision of the workspace. Without a valid list the

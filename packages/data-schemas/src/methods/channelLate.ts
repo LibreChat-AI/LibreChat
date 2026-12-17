@@ -1,11 +1,18 @@
+import type { ChannelReplyMapping } from 'librechat-data-provider';
 import type { createIndexesWithRetry } from '~/utils/retry';
 import type { SlackRouteRecord } from '~/models/slackRoute';
+import {
+  createChannelReplyModel,
+  createChannelFeedbackEventModel,
+  createChannelFeedbackModel,
+} from '~/models/channelFeedback';
 import { isChannelScopeClosed, retireAgentChannel } from './channelScope';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
+import { readLateFeedback } from './channelFeedbackScope';
 import { isChannelOwnerClosed } from './channelOwner';
 import { settleBotManagers } from './slackBotAccess';
 import { restoreRoute } from './slackRouteScope';
@@ -13,7 +20,7 @@ import { restoreRoute } from './slackRouteScope';
 const checked = { $unset: { unchecked: 1 } } as const;
 
 /** The collections that the functions below scan for marked rows, which needs their indexes. */
-export const lateConnectionModels = (
+export const lateModels = (
   mongoose: typeof import('mongoose'),
 ): Parameters<typeof createIndexesWithRetry>[0][] => [
   createAgentChannelModel(mongoose),
@@ -21,6 +28,9 @@ export const lateConnectionModels = (
   createSlackRouteModel(mongoose),
   createAgentApiKeyModel(mongoose),
   createSlackWorkspaceModel(mongoose),
+  createChannelReplyModel(mongoose),
+  createChannelFeedbackEventModel(mongoose),
+  createChannelFeedbackModel(mongoose),
 ];
 
 /**
@@ -95,4 +105,52 @@ export async function eraseLateConnections(
   }
   for (const { _id } of managed) await settleBotManagers(mongoose, _id);
   return [created, linked, routed, issued, managed].some((rows) => rows.length === limit);
+}
+
+/** The same for feedback, which also takes over a deadline that it missed. */
+export async function eraseLateFeedback(
+  mongoose: typeof import('mongoose'),
+  limit: number,
+): Promise<boolean> {
+  const replies = createChannelReplyModel(mongoose);
+  const events = createChannelFeedbackEventModel(mongoose);
+  const ledgers = createChannelFeedbackModel(mongoose);
+  const late = { unchecked: true };
+  const [stored, received, rated] = await Promise.all([
+    replies.find(late).limit(limit).read('primary').lean(),
+    events.find(late).limit(limit).read('primary').lean(),
+    ledgers.find(late).limit(limit).read('primary').lean(),
+  ]);
+  const settle = async (
+    mapping: ChannelReplyMapping,
+    erase: () => Promise<unknown>,
+    keep: (expiredAt: Date | null) => Promise<unknown>,
+  ) => {
+    const { erased, expiredAt } = await readLateFeedback(mongoose, mapping);
+    if (erased) await erase();
+    else await keep(expiredAt);
+  };
+  const kept = (expiredAt: Date | null) => ({
+    ...checked,
+    ...(expiredAt && { $min: { expiredAt } }),
+  });
+  for (const { _id, ...mapping } of stored)
+    await settle(
+      mapping,
+      () => replies.deleteOne({ _id }),
+      (expiredAt) => replies.updateOne({ _id }, kept(expiredAt)),
+    );
+  for (const { _id, mapping } of received)
+    await settle(
+      mapping,
+      () => events.deleteOne({ _id }),
+      (expiredAt) => events.updateOne({ _id }, kept(expiredAt), { timestamps: false }),
+    );
+  for (const { _id, mapping } of rated)
+    await settle(
+      mapping,
+      () => ledgers.deleteOne({ _id }),
+      (expiredAt) => ledgers.updateOne({ _id }, kept(expiredAt), { timestamps: false }),
+    );
+  return [stored, received, rated].some((rows) => rows.length === limit);
 }

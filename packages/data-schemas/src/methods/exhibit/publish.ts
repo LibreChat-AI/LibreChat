@@ -32,6 +32,7 @@ import {
 import { asTombstone, countLabelled, isVersionPublished } from './read';
 import { getSafeErrorFields } from '~/utils/errors';
 import { PURGE_DELAY_MS } from './collect';
+import { releaseLinked } from './link';
 import logger from '~/config/winston';
 
 /*
@@ -283,7 +284,8 @@ export function createExhibitPublishMethods(
   /**
    * Removes rows below `number` that never became live, then unlabelled versions older
    * than the newest `keep`. `currentVersion` only increases, so an unpublished row below
-   * a number that has been live belongs to a writer that can no longer win.
+   * a number that has been live belongs to a writer that can no longer win. The version that
+   * a public link names is kept as if it had a label.
    *
    * Passes of consecutive publishes can overlap. Each only deletes versions that have
    * `keep` newer ones, so no order of events removes more than the latest pass would.
@@ -303,10 +305,12 @@ export function createExhibitPublishMethods(
       await dropVersions(dead);
     }
     if (newestExcess) {
+      await releaseLinked(mongoose, artifactId);
       await dropVersions({
         artifactId,
         published: true,
         label: { $exists: false },
+        linkedAt: { $exists: false },
         number: { $lte: newestExcess.number },
       });
     }
