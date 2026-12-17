@@ -42,7 +42,8 @@ export interface PanelProps {
   /** Shown until the artifact has answered. */
   title: string;
   kind: TArtifactKind;
-  onShow: (version: number) => void;
+  /** `held`: the version is an older one, where the person wants to stay. */
+  onShow: (version: number, held: boolean) => void;
   onClose: () => void;
   /** Puts a request to the agent into the composer. The person reads it and sends it, or not. */
   onAsk?: (request: string) => void;
@@ -84,7 +85,7 @@ export default function Panel({
     }
     const found = await findNewest();
     if (found.isSuccess) {
-      onShow(found.data.artifact.currentVersion);
+      onShow(found.data.artifact.currentVersion, false);
     }
   }, [isPruned, findNewest, onShow, refetch]);
 
@@ -94,6 +95,8 @@ export default function Panel({
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
   const draft = useMemo(() => (drawn ? parseDraft(drawn) : null), [drawn]);
   const newest = known?.currentVersion ?? version;
+  /** The list of versions may have been loaded since, and know of a newer one. */
+  const show = (next: number, listed = next) => onShow(next, next < Math.max(newest, listed));
   /**
    * Only names the artifact. What the page says about its errors stays out of the person's own
    * words: the agent reads it with its tool, where it is marked as coming from the page.
@@ -155,7 +158,7 @@ export default function Panel({
                 </Button>
               }
             />
-            <Versions artifactId={artifactId} version={version} onShow={onShow} />
+            <Versions artifactId={artifactId} version={version} onShow={show} />
             {can(PermissionBits.SHARE) && (
               <GenericGrantAccessDialog
                 compact
@@ -175,7 +178,7 @@ export default function Panel({
             version={version}
             newest={newest}
             canRestore={can(PermissionBits.EDIT)}
-            onShow={onShow}
+            onShow={show}
           />
         )
       }

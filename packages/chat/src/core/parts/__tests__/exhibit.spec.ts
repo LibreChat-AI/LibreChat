@@ -6,7 +6,7 @@ import {
   parsePublished,
   parseFileChanges,
   writingArtifacts,
-  publishedArtifacts,
+  openableArtifacts,
 } from '../exhibit';
 
 const result = (artifactId: string, version: number, title = 'Report') =>
@@ -58,9 +58,9 @@ it('reads the code of a refusal', () => {
   expect(parseRefusal(result('artifact_a', 1))).toBeUndefined();
 });
 
-describe('publishedArtifacts', () => {
+describe('openableArtifacts', () => {
   it('lists each artifact once, at its newest version', () => {
-    const found = publishedArtifacts([
+    const found = openableArtifacts([
       call('create_artifact', result('artifact_a', 1)),
       undefined,
       call('update_artifact', result('artifact_a', 2, 'Renamed')),
@@ -79,7 +79,7 @@ describe('publishedArtifacts', () => {
     const saved = { 'update_artifact-call': early };
     const before = call('create_artifact', result('artifact_a', 1));
     const found = (output?: string) =>
-      publishedArtifacts([before, call('update_artifact', output)], saved);
+      openableArtifacts([before, call('update_artifact', output)], saved);
     expect(found()).toEqual([{ ...early, isPending: true }]);
     expect(found('The run was stopped')).toEqual([{ ...early, isPending: false }]);
     expect(found(result('artifact_a', 2))).toEqual([{ ...early, title: 'Report' }]);
@@ -88,10 +88,26 @@ describe('publishedArtifacts', () => {
     expect(refused).toEqual([expect.objectContaining({ artifactId: 'artifact_a', version: 1 })]);
   });
 
-  it('believes only the tools that publish', () => {
+  it('has what was read as well, below what was published at the same version', () => {
+    const read = (version: number) =>
+      call(
+        'read_artifact',
+        result('artifact_a', version).replace(',"kind"', ',"live_version":9$&'),
+      );
+    const found = (...parts: StoredContentPart[]) =>
+      openableArtifacts(parts).map(({ version, isRead }) => [version, isRead]);
+    const update = call('update_artifact', result('artifact_a', 4));
+    expect(found(read(3))).toEqual([[3, true]]);
+    expect(found(read(3), update)).toEqual([[4, undefined]]);
+    expect(found(update, read(4))).toEqual([[4, undefined]]);
+    expect(found(update, read(1))).toEqual([[4, undefined]]);
+    expect(found(update, read(5))).toEqual([[5, true]]);
+  });
+
+  it('believes only the artifact tools', () => {
     expect(
-      publishedArtifacts([
-        call('read_artifact', result('artifact_a', 1)),
+      openableArtifacts([
+        call('list_artifacts', result('artifact_a', 1)),
         call('create_artifact_mcp_server', result('artifact_b', 1)),
       ]),
     ).toEqual([]);

@@ -3,6 +3,7 @@ import { useRecoilCallback } from 'recoil';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
+import type { TArtifactAddress } from 'librechat-data-provider';
 import type { LibraryArtifact } from '@librechat/chat/react';
 import type { RecoilValue } from 'recoil';
 import { artifactsUndocked } from '~/components/Artifacts/state';
@@ -38,9 +39,13 @@ export default function useOffer(): (artifact: LibraryArtifact) => void {
   const isFree = useIsPanelFree();
   return useCallback(
     (artifact) => {
-      take(artifact, isFree());
+      const { artifactId } = artifact;
+      const newestAt = (version: number) =>
+        client.getQueryData<TArtifactAddress>([QueryKeys.artifactView, artifactId, version])
+          ?.artifact.currentVersion;
+      take(artifact, isFree(), newestAt);
       /** For a panel that stays at the version the reader has chosen. */
-      void client.invalidateQueries([QueryKeys.artifact, artifact.artifactId]);
+      void client.invalidateQueries([QueryKeys.artifact, artifactId]);
     },
     [take, client, isFree],
   );

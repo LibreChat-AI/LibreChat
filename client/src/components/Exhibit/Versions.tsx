@@ -14,7 +14,8 @@ export default function Versions({
 }: {
   artifactId: string;
   version: number;
-  onShow: (version: number) => void;
+  /** `newest` is the newest version in the list. */
+  onShow: (version: number, newest?: number) => void;
 }) {
   const localize = useLocalize();
   const menuId = useId();
@@ -22,6 +23,7 @@ export default function Versions({
   const { data, isError, isFetching, hasNextPage, refetch, fetchNextPage } =
     useArtifactVersionsQuery(artifactId, isOpen);
 
+  const newest = data?.pages[0]?.data[0]?.number;
   const items: MenuItemProps[] = (data?.pages ?? []).flatMap((page) =>
     page.data.map(({ number, label, createdAt }) => ({
       id: `${menuId}-${number}`,
@@ -36,7 +38,7 @@ export default function Versions({
       ]
         .filter(Boolean)
         .join(' · '),
-      onClick: () => onShow(number),
+      onClick: () => onShow(number, newest),
     })),
   );
   /** One last row for what is not listed yet: it loads, failed, or is there to be asked for. */
