@@ -4,6 +4,7 @@ import type { TurnUsage, UsageMethods } from './usage';
 import type { RequestUser } from '~/types/http';
 import {
   payer,
+  turnUsage,
   usageDeps,
   detachedUsageDeps,
   detachedUsageParams,
@@ -57,6 +58,27 @@ describe('payer', () => {
   it('charges the caller when the turn names no user', () => {
     expect(payer(turn({ user: null }))).toBe('request-user');
     expect(payer(turn({ user: undefined }))).toBe('request-user');
+  });
+});
+
+describe('turnUsage', () => {
+  const options = {
+    req: { user: requestUser },
+    agent: { model_parameters: { model: 'agent-model' } },
+    endpointTokenConfig: { 'agent-model': { prompt: 1, completion: 2 } },
+  };
+
+  it("names the client's model, or the agent's when the client has none", () => {
+    const client = { options, user: null, conversationId: 'conversation', model: 'run-model' };
+    expect(turnUsage(client)).toEqual({
+      caller: options.req,
+      user: null,
+      conversationId: 'conversation',
+      messageId: undefined,
+      model: 'run-model',
+      rates: { endpointTokenConfig: options.endpointTokenConfig },
+    });
+    expect(turnUsage({ ...client, model: null }).model).toBe('agent-model');
   });
 });
 

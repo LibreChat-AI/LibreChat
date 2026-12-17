@@ -53,6 +53,38 @@ export interface TurnUsage {
   rates: TurnRates;
 }
 
+/** What a chat client holds that its usage is charged with. */
+export interface UsageClient {
+  options: TurnRates & {
+    req: TurnUsage['caller'];
+    agent?: { model_parameters?: { model?: string } } | null;
+  };
+  user?: string | null;
+  conversationId: string;
+  responseMessageId?: string;
+  model?: string | null;
+}
+
+/**
+ * The turn as a charge names it, read where the charge is made, so a recorder made earlier keeps
+ * the values of its own moment. The model falls back to the agent's.
+ */
+export function turnUsage(client: UsageClient): TurnUsage {
+  const { options } = client;
+  return {
+    caller: options.req,
+    user: client.user,
+    conversationId: client.conversationId,
+    messageId: client.responseMessageId,
+    model: client.model ?? options.agent?.model_parameters?.model,
+    rates: {
+      endpointTokenConfig: options.endpointTokenConfig,
+      endpointTokenConfigByAgentId: options.endpointTokenConfigByAgentId,
+      resolveEndpointTokenConfig: options.resolveEndpointTokenConfig,
+    },
+  };
+}
+
 /** The user a turn's usage is charged to. */
 export function payer({ user, caller }: Pick<TurnUsage, 'user' | 'caller'>): string {
   return user ?? caller.user.id;

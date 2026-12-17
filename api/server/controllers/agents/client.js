@@ -35,6 +35,7 @@ const {
   detachedUsageParams,
   recordTurnFallbackUsage,
   createSubagentUsageEmitter,
+  turnUsage,
   resolveRunUsageContext,
   grantExecution,
   scheduleExecution,
@@ -3685,27 +3686,6 @@ class AgentClient extends BaseClient {
   }
 
   /**
-   * Who and what this turn's usage is charged to (`TurnUsage` in `@librechat/api`). Read where a
-   * charge is made, so a recorder made earlier keeps the values of its own moment.
-   * @returns {import('@librechat/api').TurnUsage}
-   */
-  usageTurn() {
-    const options = this.options;
-    return {
-      caller: options?.req,
-      user: this.user,
-      conversationId: this.conversationId,
-      messageId: this.responseMessageId,
-      model: this.model ?? options?.agent?.model_parameters?.model,
-      rates: {
-        endpointTokenConfig: options?.endpointTokenConfig,
-        endpointTokenConfigByAgentId: options?.endpointTokenConfigByAgentId,
-        resolveEndpointTokenConfig: options?.resolveEndpointTokenConfig,
-      },
-    };
-  }
-
-  /**
    * Charges collected usage; see `CollectedCharge` in `@librechat/api` for the parameters.
    * @param {import('@librechat/api').CollectedCharge & {
    *   collectedUsage?: UsageMetadata[];
@@ -3726,7 +3706,7 @@ class AgentClient extends BaseClient {
     updateStreamUsage = true,
     ...charge
   }) {
-    const params = collectedUsageParams(this.usageTurn(), { ...charge, collectedUsage });
+    const params = collectedUsageParams(turnUsage(this), { ...charge, collectedUsage });
     const result = await recordCollectedUsage(usageDeps(db), params);
     if (result && updateStreamUsage) {
       this.usage = result;
@@ -3757,10 +3737,7 @@ class AgentClient extends BaseClient {
       sink: this.usageEmitSink,
       pending: this.pendingSubagentEmits,
       seq: this.subagentUsageSeq,
-      rates: {
-        endpointTokenConfig: this.options.endpointTokenConfig,
-        endpointTokenConfigByAgentId: this.options.endpointTokenConfigByAgentId,
-      },
+      rates: this.options,
       jobs: GenerationJobManager,
       send: sendEvent,
       methods: db,
@@ -3778,7 +3755,7 @@ class AgentClient extends BaseClient {
   buildDetachedSubagentUsageRecorder(balance, transactions) {
     return createDetachedSubagentUsageRecorder(
       detachedUsageDeps(db),
-      detachedUsageParams(this.usageTurn(), balance, transactions),
+      detachedUsageParams(turnUsage(this), balance, transactions),
     );
   }
 
@@ -6185,7 +6162,7 @@ class AgentClient extends BaseClient {
     completionTokens,
     context,
   }) {
-    await recordTurnFallbackUsage(db, this.usageTurn(), {
+    await recordTurnFallbackUsage(db, turnUsage(this), {
       model,
       usage,
       balance,
