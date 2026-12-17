@@ -8,6 +8,7 @@ import type { StoredContentPart } from 'librechat-data-provider';
 import type { ExhibitPanel, MessagePartsHost } from '../../../react/host';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
 import { MessagePartsHostProvider } from '../../../react/host';
+import { getToolMeta } from '../../../core/parts/outcome';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import { ContentParts } from '../../ContentParts';
 
@@ -292,10 +293,20 @@ describe('an artifact that was not shared with the chat', () => {
     ['inspect_artifact', 'Check Artifact'],
     ['update_artifact', 'Update Artifact'],
   ])('leaves the name of the tool when nothing else is known: %s', (name, label) => {
-    draw([locked(name, '{"saved":false}')]);
+    draw([locked(name, '{"artifacts":[]}')]);
     expect(screen.getByText(label)).toBeInTheDocument();
     expect(notes()).toEqual([]);
     expect(document.body).not.toHaveTextContent(/shared/);
+  });
+
+  it.each([
+    ['{"saved":false,"error":{"code":"edits_failed"}}', 'not saved'],
+    ['{"error":{"code":"unavailable"}}', 'failed, but the change may have been saved'],
+  ])('still says that a change failed: %s', (output, verdict) => {
+    const failed = locked('update_artifact', output);
+    draw([failed]);
+    expect(screen.getByText(new RegExp(verdict))).toBeInTheDocument();
+    expect(getToolMeta(failed)).toMatchObject({ failed: true });
   });
 });
 

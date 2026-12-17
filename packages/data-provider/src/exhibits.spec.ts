@@ -1,4 +1,9 @@
-import { isArtifactLocked, lockArtifactResult, parseArtifactResult } from './exhibits';
+import {
+  isArtifactLocked,
+  lockArtifactResult,
+  parseLockedOutcome,
+  parseArtifactResult,
+} from './exhibits';
 
 const note = expect.stringContaining('This call worked when it ran');
 
@@ -33,13 +38,26 @@ describe('lockArtifactResult', () => {
 
   it('says nothing about a result that it does not know', () => {
     const list = JSON.stringify({ artifacts: [JSON.parse(saved())] });
-    const refused = JSON.stringify({
-      saved: false,
-      error: { code: 'edits_failed', file: 'SECRET' },
-    });
-    for (const output of [list, refused, 'Error: SECRET', '', undefined, { secret: 'SECRET' }]) {
+    const inspected = '{"artifact_id":"artifact_SECRET","version":2,"shared_with":"SECRET"}';
+    for (const output of [list, inspected]) {
       expect(JSON.parse(lockArtifactResult(output))).toEqual({ shared: false, note });
     }
+  });
+
+  it.each([
+    ['failed', { saved: false, live_version: 2, error: { code: 'edits_failed', file: 'SECRET' } }],
+    ['failed', { error: { code: 'not_found', message: 'SECRET' } }],
+    ['unknown', { error: { code: 'unavailable', message: 'SECRET' } }],
+    ['unknown', 'Error: SECRET'],
+    ['stopped', ''],
+    ['stopped', undefined],
+  ])('says how a call ended (%s), and not why: %j', (outcome, output) => {
+    const locked = lockArtifactResult(typeof output === 'object' ? JSON.stringify(output) : output);
+    expect(parseLockedOutcome(locked)).toBe(outcome);
+    expect(locked).not.toContain('SECRET');
+    expect(locked).not.toContain('This call worked');
+    expect(Object.keys(JSON.parse(locked))).toEqual(['shared', 'outcome', 'note']);
+    expect(lockArtifactResult(locked)).toBe(locked);
   });
 
   it('is not mistaken for what a tool answers to its owner', () => {

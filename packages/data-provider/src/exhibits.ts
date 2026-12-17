@@ -33,9 +33,20 @@ export type ArtifactResult = {
 /** Begins the result of a call whose artifact was not shared with the chat it is seen in. */
 const LOCKED = '{"shared":false';
 
-/** For the agent in a copy of the chat, which would take its own call for one that did nothing. */
-const LOCKED_NOTE =
-  'This call worked when it ran, in the original chat, and earlier replies about it are true. This chat is a copy, and what the call sent and returned was removed from it, because sharing a chat does not share its artifacts. The person may have no access to this artifact. Do not say that nothing was saved.';
+/** How a locked call ended, if not as intended. `stopped` is one that gave no answer at all. */
+export type ArtifactOutcome = 'failed' | 'unknown' | 'stopped';
+
+/** For the agent in a copy of the chat, which would otherwise guess what its own call did. */
+const OUTCOME_NOTES: Readonly<Record<ArtifactOutcome | 'done', string>> = {
+  done: 'This call worked when it ran, in the original chat, and earlier replies about it are true. Do not say that nothing was saved.',
+  failed: 'This call failed when it ran, in the original chat, and changed nothing.',
+  unknown:
+    'This call ended with an error when it ran, in the original chat. Whether it changed anything is not known.',
+  stopped:
+    'This call was stopped before it answered, in the original chat. Whether it changed anything is not known.',
+};
+const COPY_NOTE =
+  'This chat is a copy, and what the call sent and returned was removed from it, because sharing a chat does not share its artifacts. The person may have no access to this artifact.';
 
 /** The start of a result, which is all that a shortened output is sure to hold. */
 const RESULT =
@@ -68,18 +79,50 @@ export function parseArtifactResult(output: string | null | undefined): Artifact
   };
 }
 
+/** What every tool begins with that did what it was meant to. */
+const DONE = /^\{"artifact(?:_id|s)":/;
+const REFUSED = /^\{"saved":false,/;
+/** Every error of a tool but the one that says that the server failed, perhaps after saving. */
+const FAILED = /^\{"error":\{"code":"(?!unavailable")/;
+const LOCKED_OUTCOME = /^\{"shared":false,"outcome":"(failed|unknown|stopped)"/;
+
+const isOutcome = (value: string | undefined): value is ArtifactOutcome =>
+  value === 'failed' || value === 'unknown' || value === 'stopped';
+
+/** How the call of a locked result ended, or nothing when it did what it was meant to. */
+export function parseLockedOutcome(output: string | null | undefined): ArtifactOutcome | undefined {
+  const outcome = output?.match(LOCKED_OUTCOME)?.[1];
+  return isOutcome(outcome) ? outcome : undefined;
+}
+
+function outcomeOf(output: unknown): ArtifactOutcome | undefined {
+  if (typeof output !== 'string' || output === '') {
+    return 'stopped';
+  }
+  if (isArtifactLocked(output)) {
+    return parseLockedOutcome(output);
+  }
+  if (REFUSED.test(output) || FAILED.test(output)) {
+    return 'failed';
+  }
+  return DONE.test(output) ? undefined : 'unknown';
+}
+
 export const isArtifactLocked = (output: string | null | undefined): boolean =>
   output?.startsWith(LOCKED) === true;
 
 /**
  * The result as someone may see it who has the chat and not the artifact. It is written anew from
- * the three things they may know and a fixed note, so whatever else a result holds, now or later, stays out of it.
+ * the three things they may know, one of a few words for how the call ended, and a fixed note. So
+ * whatever else a result holds, now or later, stays out of it.
  */
 export function lockArtifactResult(output: unknown): string {
   const found = typeof output === 'string' ? parseArtifactResult(output) : undefined;
+  const outcome = outcomeOf(output);
   return JSON.stringify({
     shared: false,
+    ...(outcome && { outcome }),
     ...(found && { version: found.version, kind: found.kind, title: found.title }),
-    note: LOCKED_NOTE,
+    note: `${OUTCOME_NOTES[outcome ?? 'done']} ${COPY_NOTE}`,
   });
 }

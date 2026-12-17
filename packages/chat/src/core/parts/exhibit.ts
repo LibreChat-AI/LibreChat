@@ -4,6 +4,7 @@ import {
   CREATE_ARTIFACT,
   UPDATE_ARTIFACT,
   isArtifactLocked,
+  parseLockedOutcome,
   parseArtifactResult,
 } from 'librechat-data-provider';
 import type {
@@ -99,14 +100,18 @@ export const UNKNOWN_OUTCOME = 'unavailable';
 
 /**
  * Why a writer did not report a saved version. The writers answer with an ordinary result then,
- * not with a failed call.
+ * not with a failed call. Empty when all that is known is that it was not saved.
  */
 export function parseRefusal(output: string | null | undefined): string | undefined {
   if (!output) {
     return undefined;
   }
-  if (UNKNOWN.test(output)) {
+  const outcome = parseLockedOutcome(output);
+  if (UNKNOWN.test(output) || outcome === 'unknown') {
     return UNKNOWN_OUTCOME;
+  }
+  if (outcome === 'failed') {
+    return '';
   }
   return REFUSED.test(output) ? (output.match(REFUSED_CODE)?.[1] ?? '') : undefined;
 }

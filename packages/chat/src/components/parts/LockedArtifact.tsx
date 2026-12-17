@@ -1,5 +1,6 @@
 import { Shapes } from 'lucide-react';
 import { useLocalize } from '@librechat/client';
+import { parseLockedOutcome } from 'librechat-data-provider';
 import type { PartMetadata } from 'librechat-data-provider';
 import type { ArtifactLineKey } from '../../core/parts/exhibit';
 import { artifactLine, isArtifactWriter, parseLocked } from '../../core/parts/exhibit';
@@ -33,12 +34,15 @@ export default function LockedArtifact({
   const artifact = parseLocked(output);
   const line: { key: ArtifactLineKey; title?: string } | undefined =
     artifact && isArtifactWriter(name) ? artifactLine(name, undefined, output) : undefined;
+  const outcome = parseLockedOutcome(output);
+  const isFailed = outcome === 'failed' || outcome === 'unknown';
   const { phase, rowRef } = useToolCallState({
     initialProgress,
     isSubmitting,
     output,
     hasInput: false,
     keepRow: true,
+    extraError: isFailed,
     runStepStatus,
   });
   const text = line
@@ -50,6 +54,15 @@ export default function LockedArtifact({
         <ProgressText
           phase={phase}
           inProgressText={text}
+          verdict={
+            isFailed && isArtifactWriter(name)
+              ? localize(
+                  outcome === 'unknown'
+                    ? 'com_ui_exhibit_outcome_unknown'
+                    : 'com_ui_exhibit_refused',
+                )
+              : undefined
+          }
           finishedText={phase === 'cancelled' ? localize('com_ui_cancelled') : text}
           icon={<Shapes className="text-text-secondary size-4 shrink-0" aria-hidden="true" />}
           hasInput={false}
