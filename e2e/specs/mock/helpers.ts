@@ -338,6 +338,21 @@ export async function sendMessageAndWaitForCompletion(
   return response;
 }
 
+/**
+ * Cleanup: stops the turn the page still shows as running, and returns whether there was one. The
+ * turn can end by itself between the check and the click, which then has no button to find; only
+ * that failure is ignored.
+ */
+export async function stopIfRunning(page: Page): Promise<boolean> {
+  const stop = page.getByRole('button', { name: 'Stop generating' });
+  if (!(await stop.isVisible().catch(() => false))) return false;
+  await stop.click({ timeout: 5_000 }).catch(async (error: Error) => {
+    if (await stop.isVisible()) throw error;
+  });
+  await expect(stop).toBeHidden({ timeout: 10_000 });
+  return true;
+}
+
 export async function getAccessToken(page: Page): Promise<string> {
   const result = await page.evaluate(async () => {
     const response = await fetch('/api/auth/refresh', {
