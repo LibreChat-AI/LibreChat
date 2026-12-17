@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.0-next.19
+
+- A queued follow-up that has already been answered no longer stays below its reply as the next turn until the next poll, up to 30 seconds later. That happened when the reader came back after the server had let go of the finished run. The server's record of how that run ended now clears it.
+- `ApprovalPick` takes an optional `generationCreatedAt`, the run the reader was looking at when they picked an approval mode. With it, the mode of a newer run replaces the pick. Without it, a pick stands as before.
+
 ## 0.1.0-next.18
 
 - The ClickHouse card's table no longer traps the keyboard. It is one stop for Tab, which goes on to the next control and, with Shift, back to the one before. The arrow keys still move between cells, and a dialog around the card keeps the focus in it.
