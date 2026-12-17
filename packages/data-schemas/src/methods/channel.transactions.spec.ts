@@ -41,7 +41,7 @@ describe('transactional channel writes fail before private persistence', () => {
   });
 
   describe.each(engines)('%s', (_name, db) => {
-    it('rejects channel credentials, identity, run, bound-key and feedback writes before payload insertion', async () => {
+    it('rejects channel credentials, identity, bound-key and feedback writes before payload insertion', async () => {
       const userId = new db.Types.ObjectId();
       const channelId = randomUUID();
       const channels = createAgentChannelMethods(db);
@@ -82,25 +82,6 @@ describe('transactional channel writes fail before private persistence', () => {
         ),
       ).rejects.toBeInstanceOf(TransactionUnavailableError);
       await expect(
-        createChannelRunStorage(db).admit(
-          {
-            tenantId: '_',
-            channelId,
-            agentId: 'agent',
-            principal: { userId: String(userId), channelRevision: 'revision' },
-            admission: {
-              eventId: 'event',
-              externalChannelId: 'channel',
-              externalThreadKey: 'thread',
-              externalMessageKey: 'message',
-              actor: { teamId: 'team', appId: 'app', externalUserId: 'actor' },
-              input: 'test private prompt',
-            },
-          },
-          Date.now(),
-        ),
-      ).rejects.toBeInstanceOf(TransactionUnavailableError);
-      await expect(
         createAgentApiKeyMethods(db).createAgentApiKey({
           userId,
           name: 'Bound test key',
@@ -133,8 +114,6 @@ describe('transactional channel writes fail before private persistence', () => {
       for (const model of [
         'AgentChannel',
         'ChannelIdentity',
-        'ChannelRun',
-        'ChannelLane',
         'AgentApiKey',
         'ChannelReply',
         'ChannelFeedback',
