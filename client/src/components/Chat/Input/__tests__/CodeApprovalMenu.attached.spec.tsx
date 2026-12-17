@@ -4,8 +4,12 @@ import { useResumeOnLoad } from '@librechat/chat/react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { activeGenerationCreatedAtByConvoId } from '@librechat/chat/react';
 import { EModelEndpoint, LocalStorageKeys, dataService, request } from 'librechat-data-provider';
+import {
+  activeGenerationCreatedAtByConvoId,
+  attachRunApprovalAtom,
+  runApprovalFamily,
+} from '@librechat/chat/react';
 import type { CodeApprovalMode, TConversation, TMessage } from 'librechat-data-provider';
 import type { StreamStatusResponse } from '@librechat/chat';
 import type { ContextType } from 'react';
@@ -260,6 +264,31 @@ describe('CodeApprovalMenu on a run this view attached to', () => {
     await pick(FULL);
     expect(dataService.setCodeApprovalMode).toHaveBeenCalledWith(ID, { mode: 'fullAccess' });
     expect(await decide('approve')).toMatchObject({ resumeCodeApprovalMode: 'fullAccess' });
+  });
+
+  test('keeps a failed Ask save when a later attach still reports Full access', async () => {
+    const client = new QueryClient();
+    jest.mocked(request.get).mockResolvedValue(pausedRun('fullAccess'));
+    const store = show('fullAccess', client);
+    await waitFor(() => expect(store.get(activeGenerationCreatedAtByConvoId(ID))).toBe(STARTED_AT));
+    jest
+      .mocked(dataService.setCodeApprovalMode)
+      .mockRejectedValueOnce({ response: { status: 404 } });
+
+    await userEvent.click(picker());
+    await userEvent.click(await screen.findByText(ASK));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    act(() =>
+      store.set(attachRunApprovalAtom, {
+        conversationId: ID,
+        createdAt: STARTED_AT,
+        mode: 'fullAccess',
+        askedAt: Date.now() + 1,
+      }),
+    );
+
+    expect(store.get(runApprovalFamily(ID))).toEqual({ pick: { conversationId: ID, mode: 'ask' } });
+    expect(await decide('reject')).toMatchObject({ resumeCodeApprovalMode: 'ask' });
   });
 
   test('a pick made while the status is being read is not replaced by it', async () => {

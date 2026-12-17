@@ -82,7 +82,7 @@ export default function CodeApprovalMenu({
       if ((error as { response?: { status?: number } })?.response?.status === 404) return;
       showToast({ message: localize('com_ui_code_approval_mode_save_error'), status: 'error' });
     },
-    onSettled: (_data, _error, pick) => jotai.set(settleApprovalPickAtom, pick),
+    onSuccess: (_data, pick) => jotai.set(settleApprovalPickAtom, pick),
   });
   const menuStore = Ariakit.useMenuStore({ focusLoop: true, placement: 'top-start' });
   const isOpen = menuStore.useState('open');
