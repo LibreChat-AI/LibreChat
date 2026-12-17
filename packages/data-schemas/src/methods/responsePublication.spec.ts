@@ -818,9 +818,8 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         await finish('new chat');
         restore();
         await expectPublished('new chat');
-        // Only one that does everything before the first write of this one leaves its chat marked:
-        // this one then takes it for an older chat. That changes nothing but the marker.
-        if (last > 1) expect(await chats().findOne({})).not.toHaveProperty('fixedScheduleClaim');
+        expect(await chats().findOne({})).not.toHaveProperty('fixedScheduleClaim');
+        expect(await tickets().countDocuments({})).toBe(0);
         for (const rows of [messages(), chats(), responses(), tickets()]) await rows.deleteMany({});
       }
     }));
