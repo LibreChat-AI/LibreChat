@@ -90,10 +90,7 @@ type Deps = {
 type Request = Pick<
   ServerRequest,
   'user' | 'config' | 'body' | 'resolvedConversation' | 'authStrategy'
-> & {
-  _isAgentTrigger?: boolean;
-  _isScheduledFire?: boolean;
-};
+>;
 
 function sendTool(
   execute: (input: z.infer<typeof schema>, call: string, signal?: AbortSignal) => Promise<string>,

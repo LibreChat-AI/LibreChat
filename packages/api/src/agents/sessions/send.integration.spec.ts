@@ -27,6 +27,7 @@ import { createAgentQueuedTurnLifecycle } from '../queuedTurns';
 import { __resetShutdownStateForTests } from '~/app/shutdown';
 import { SEND_MESSAGE, START_SESSION } from './contract';
 import { buildHITLRunWiring } from '../hitl/runtime';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createSessionSend } from './send';
 
 const approvalPayload = z.object({
@@ -122,7 +123,7 @@ integration('session messages across two Redis replicas', () => {
       deliveryOptions: { concurrency: 1, tickMs: 20 },
       fetch: async (_url, options) => {
         const body = JSON.parse(String(options?.body));
-        const title = readSessionStartTitle({ _isAgentTrigger: true, body });
+        const title = readSessionStartTitle({ ...asTurn({ triggered: true }), body });
         if (title) {
           const id = String(body.newConversationId);
           started.push({ id, title, text: body.text });

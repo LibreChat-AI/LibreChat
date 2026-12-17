@@ -9,6 +9,9 @@ import {
 } from './guard';
 import { createSubagentThreadId } from './subagentThreadIds';
 import { SubagentThreadTaskStore } from './subagentThreads';
+import { readChatTurnState } from '~/agents/chat/state';
+import { readEventBinding } from '~/agents/chat/origin';
+import { setTurn } from '~/agents/chat/turn.helper';
 
 function childConversation(): IConversation {
   return {
@@ -61,8 +64,7 @@ function createApp(
   app.use(express.json());
   app.use((req, _res, next) => {
     req.user = { id: 'user-1', tenantId: 'tenant-1' };
-    (req as typeof req & { _isAgentTrigger?: boolean })._isAgentTrigger =
-      req.get('x-test-trigger') === '1';
+    setTurn(req, { triggered: req.get('x-test-trigger') === '1' });
     if (preResolved) {
       (req as typeof req & { resolvedConversation?: IConversation | null }).resolvedConversation =
         preResolved.conversation;
@@ -80,15 +82,9 @@ function createApp(
       ok: true,
       resolvedConversationId: (req as typeof req & { resolvedConversation?: IConversation | null })
         .resolvedConversation?.conversationId,
-      parentConversationId: (
-        req as typeof req & { _agentEventBindingParentConversationId?: string }
-      )._agentEventBindingParentConversationId,
-      bindingId: (req as typeof req & { _agentEventBindingId?: string })._agentEventBindingId,
-      retention: (
-        req as typeof req & {
-          _agentEventBindingRetention?: { isTemporary?: boolean; expiredAt?: Date };
-        }
-      )._agentEventBindingRetention,
+      parentConversationId: readEventBinding(req)?.parentConversationId,
+      bindingId: readEventBinding(req)?.bindingId,
+      retention: readChatTurnState(req).retention,
     });
   };
   app.post('/chat', guard, handler);

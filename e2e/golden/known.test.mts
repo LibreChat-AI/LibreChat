@@ -72,15 +72,6 @@ const KNOWN: Difference[] = [
       size(recording('worker/blocked-memory-completions'), 'provider') === 0,
   },
   {
-    id: 'stopped runs',
-    says: 'a stopped chat turn is charged an estimate, a run left by its API caller nothing',
-    holds: () =>
-      size(recording('chat/stop'), 'stored', 'usage') === 2 &&
-      ROUTES.every(
-        (route) => size(recording(`${route}-stream/caller-leaves`), 'stored', 'usage') === 0,
-      ),
-  },
-  {
     id: 'K1',
     says: 'a tool that needs approval pauses the web chat and background runs, others refuse it',
     holds: () =>

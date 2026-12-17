@@ -7,6 +7,8 @@ import {
   readTurnKind,
   readScheduled,
   readEventBinding,
+  readChatTurnOrigin,
+  extendChatTurnOrigin,
   rejectClientOrigin,
   SERVER_BODY_FIELDS,
   buildChatTurnOrigin,
@@ -116,55 +118,47 @@ describe('reading an origin from a request', () => {
     binding: readEventBinding(req),
   });
 
-  it.each<[string, ChatTurnFacts, object]>([
-    ['a person', { triggered: false }, { _isAgentTrigger: false, _isScheduledFire: false }],
+  const none = {
+    kind: undefined,
+    triggered: false,
+    scheduled: false,
+    manual: false,
+    exempt: false,
+    binding: undefined,
+  };
+
+  type Said = Partial<ReturnType<typeof read>>;
+  it.each<[string, ChatTurnFacts, Said]>([
+    ['a person', { triggered: false }, { kind: 'user' }],
     [
       'an automatic occurrence',
       { triggered: true, schedule },
-      { _isAgentTrigger: true, _isScheduledFire: true, _scheduleConcurrencyExempt: true },
+      { kind: 'schedule', triggered: true, scheduled: true, exempt: true },
     ],
     [
       'an occurrence its owner started',
       { triggered: true, schedule: { ...schedule, manual: true } },
-      { _isAgentTrigger: true, _isScheduledFire: true, _isManualScheduledFire: true },
+      { kind: 'schedule', triggered: true, scheduled: true, manual: true },
     ],
-    [
-      "a person's resume of a scheduled run",
-      { triggered: false, schedule },
-      { _isAgentTrigger: false, _isScheduledFire: true },
-    ],
+    ["a person's resume of a scheduled run", { triggered: false, schedule }, { scheduled: true }],
     [
       'a queued turn',
       { triggered: true, body: { agentContinuationAdmission: queued } },
-      { _isAgentTrigger: true, body: { agentContinuationAdmission: queued } },
+      { kind: 'queued', triggered: true },
     ],
     [
       'a bound event',
       { triggered: true, eventBinding },
-      {
-        _isAgentTrigger: true,
-        _agentEventBindingId: eventBinding.bindingId,
-        _agentEventBindingParentConversationId: eventBinding.parentConversationId,
-        _agentEventBindingParentAgentId: eventBinding.parentAgentId,
-        _agentEventBindingTenantId: eventBinding.tenantId,
-      },
+      { kind: 'event', triggered: true, binding: eventBinding },
     ],
-  ])('says the same of %s as the fields it replaces', (_label, facts, fields) => {
+  ])('says who sent %s, and what it belongs to', (_label, facts, said) => {
     const req = {};
     captureChatTurnOrigin(req, facts);
 
-    expect(read(req)).toEqual(read(fields));
+    expect(read(req)).toEqual({ ...none, kind: 'user', ...said });
   });
 
   it('says nothing of a request no ingress step has looked at', () => {
-    const none = {
-      kind: undefined,
-      triggered: false,
-      scheduled: false,
-      manual: false,
-      exempt: false,
-      binding: undefined,
-    };
     expect(read({ body: forged })).toEqual(none);
     expect(read(undefined)).toEqual(none);
     expect(readScheduled({ body: forged })).toBeUndefined();
@@ -183,11 +177,37 @@ describe('reading an origin from a request', () => {
     }
   });
 
-  it('cannot be set by a JSON body', () => {
+  it('cannot be set by a JSON body, nor by the fields a request once had', () => {
     const body = JSON.parse('{"librechat.chat.origin":{"kind":"schedule"},"_isAgentTrigger":true}');
 
-    expect(read({ body, _isAgentTrigger: false }).triggered).toBe(false);
+    expect(read({ body, ...body, _isScheduledFire: true })).toEqual(none);
     expect(Object.getOwnPropertySymbols(body)).toEqual([]);
+  });
+
+  it('adds what a later step read, and keeps who sent the request', () => {
+    const person = {};
+    captureChatTurnOrigin(person, { triggered: false, body: forged });
+    const before = readChatTurnOrigin(person);
+    extendChatTurnOrigin(person, { schedule });
+    expect(read(person)).toEqual({ ...none, kind: 'user', scheduled: true });
+    expect(before).toEqual({ kind: 'user' });
+
+    const event = {};
+    captureChatTurnOrigin(event, { triggered: true, body: { agentEventDelivery } });
+    extendChatTurnOrigin(event, { eventBinding });
+    expect(readChatTurnOrigin(event)).toEqual({
+      kind: 'event',
+      eventBinding,
+      delivery: { agentEventDelivery },
+    });
+    expect(Object.isFrozen(readChatTurnOrigin(event))).toBe(true);
+  });
+
+  it('never makes a turn anything but a person’s where no ingress step has looked', () => {
+    const req = { body: forged };
+    extendChatTurnOrigin(req, { schedule, eventBinding });
+
+    expect(readChatTurnOrigin(req)).toEqual({ kind: 'user', schedule, eventBinding });
   });
 });
 

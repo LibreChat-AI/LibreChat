@@ -8,6 +8,7 @@ import {
 } from './turn';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { CHAT_PROJECT_CONTEXT_UNAVAILABLE } from './context';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const pattern = { id: 'secret', label: 'secret code', regex: 'SECRET-[0-9]+' };
 const filters = {
@@ -182,8 +183,7 @@ describe('resolveInitializationProjectContext', () => {
     const req = {
       user: { id: 'user-a', tenantId: 'tenant-user' },
       body: { chatProjectId: 'project-a' },
-      _agentEventBindingParentConversationId: 'parent',
-      _agentEventBindingTenantId: 'tenant-binding',
+      ...asTurn({ eventBinding: { parentConversationId: 'parent', tenantId: 'tenant-binding' } }),
     };
     const context = await resolveInitializationProjectContext(
       { req, endpointOption: {}, conversationPromise: Promise.resolve(null) },

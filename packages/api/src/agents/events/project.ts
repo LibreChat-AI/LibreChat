@@ -6,6 +6,7 @@ import type { EventProjectBinding, GenerationJobMetadata } from '~/types/stream'
 import type { ProjectGrantDeps, ProjectsAccessDeps } from '~/projects/access';
 import type { TurnConversationRequest } from '~/conversations/save';
 import type { HandoffAdmission } from '~/conversations/handoff';
+import type { EventProjectFence } from '~/agents/chat/state';
 import {
   resolveChatProjectContext,
   isSameChatProjectTenant,
@@ -13,10 +14,10 @@ import {
 } from '~/projects/context';
 import { canUseProjects, projectReaderFor, projectsAccessFor } from '~/projects/access';
 import { shouldPersistCodeWorkspaceInitializationError } from '~/code/errors';
+import { readChatTurnState, updateChatTurnState } from '~/agents/chat/state';
 import { getUnrequestedCodeApprovalMode } from '~/agents/hitl/byom';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { assertChatProjectInstructions } from '~/projects/turn';
-import { readChatTurnState } from '~/agents/chat/state';
 import { isTriggered } from '~/agents/chat/origin';
 
 export type EventProjectDeps = Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'> &
@@ -31,15 +32,10 @@ export interface EventProjectRequest
     AgentProjectContextRequest,
     'resolvedConversation' | 'chatProjectContext' | 'chatProjectContextEnabled'
   > {
-  _isAgentTrigger?: boolean;
   body?: TurnConversationRequest['body'] & Record<string, unknown>;
   config?: Pick<AppConfig, 'projects' | 'filters' | 'interfaceConfig'>;
-  /** Server-authorized membership required if this turn inserts its conversation. */
-  _eventChatProject?: TurnConversationRequest['_eventChatProject'];
-  _codeEnvironmentDecision?: object;
 }
 
-type ProjectFence = NonNullable<TurnConversationRequest['_eventChatProject']>;
 export type EventProjectJob = Pick<
   GenerationJobMetadata,
   'trigger' | 'eventProject' | 'userId' | 'tenantId' | 'agent_id' | 'conversationId'
@@ -51,7 +47,7 @@ function bindEventProject(
   binding: EventProjectBinding,
   identity: SubscriptionIdentity,
   deps: Verification,
-): ProjectFence {
+): EventProjectFence {
   const { id, revision } = binding;
   return {
     ...binding,
@@ -115,7 +111,7 @@ export function getInitializedAgentJobMetadata(
 export function restoreEventProject(
   job: EventProjectJob,
   deps: Verification,
-): ProjectFence | undefined {
+): EventProjectFence | undefined {
   const { eventProject, agent_id: agentId, trigger } = job;
   if (
     eventProject == null ||
@@ -213,7 +209,9 @@ export async function admitEventProject(
     return 'binding_mismatch';
 
   const fence = (id: string | null, deps: EventProjectDeps) => {
-    req._eventChatProject = bindEventProject({ id, conversationId, revision }, identity, deps);
+    updateChatTurnState(req, {
+      project: bindEventProject({ id, conversationId, revision }, identity, deps),
+    });
   };
   if (current && chatProjectId == null) {
     if (deps != null) fence(null, deps);

@@ -205,7 +205,7 @@ message stores, `trigger` (`tMessageTriggerSchema` in `librechat-data-provider`)
 ```text
 chat route
   createTriggerExecutionContext(req)   the run, verified
-  toMessageTrigger(context)            req._messageTrigger
+  toMessageTrigger(context)            ChatTurnState.trigger (agents/chat/state.ts)
   stampMessageTrigger(req, message)    on every first message built for the turn
     BaseClient.createUserMessage       the saved first message, the created event and the final event
     the preliminary message            the job's first metadata and the turn saved when the run fails early

@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process';
 import { createMethods } from '@librechat/data-schemas';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createSessionSpend, sessionRunBudgetPolicy } from './budget';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const url = 'https://api.openai.com/v1/chat/completions';
 const input = {
@@ -28,7 +29,7 @@ it('retains the reservation after a worker crashes and refuses an over-budget re
     const uri = mongo.getUri();
     await successor.connect(uri);
     const request = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: { sessionRunBudget: { id: randomUUID(), ceiling: 19_300 } },
     };
     const scope = { user: 'owner', tenant: 'tenant', stream: randomUUID(), existing: true };
@@ -39,9 +40,15 @@ it('retains the reservation after a worker crashes and refuses an over-budget re
         `
           const mongoose = require('mongoose');
           const { createMethods } = require('@librechat/data-schemas');
-          const { createSessionSpend, sessionRunBudgetPolicy } = require('./dist/index.cjs');
+          const {
+            captureTurnOrigin,
+            createSessionSpend,
+            sessionRunBudgetPolicy,
+          } = require('./dist/index.cjs');
           const [uri, raw] = process.argv.slice(1);
           const { request, scope, url, input } = JSON.parse(raw);
+          // The origin of a request never travels in JSON, so each process marks its own.
+          captureTurnOrigin(request, true);
           async function run() {
             await mongoose.connect(uri);
             const policy = sessionRunBudgetPolicy(request, undefined, { ...scope, createdAt: 1 });

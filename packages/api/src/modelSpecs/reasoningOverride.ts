@@ -334,7 +334,6 @@ async function loadBranchReasoningOverride(
 export async function applyRequestReasoningOverride<T extends EndpointOption>(
   req: BranchReasoningRequest & {
     reasoningOverrideBase?: ReasoningOverrideBase;
-    _isAgentTrigger?: boolean;
     body: BranchReasoningRequest['body'] & {
       endpointOption: T;
       reasoningOverride?: unknown;

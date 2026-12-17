@@ -14,6 +14,7 @@ import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
 import { getSourceKey } from '~/agents/authority/context';
 import { isMCPInitializationError } from '~/mcp/errors';
 import { findMCPRequestContext } from '~/mcp/request';
+import { isTriggered } from '~/agents/chat/origin';
 import { getRunKeyId } from '~/agents/keyRuns';
 
 /** A remote run's request: the key it authenticated with, if any, and that key's own choice. */
@@ -61,8 +62,7 @@ export async function resolveEventMCPStrict(
   deps: MCPStrictDeps,
   context?: ExecutionContext,
 ): Promise<boolean> {
-  const keyId =
-    getSourceKey(context) ?? (req._isAgentTrigger === true ? getRunKeyId(req) : undefined);
+  const keyId = getSourceKey(context) ?? (isTriggered(req) ? getRunKeyId(req) : undefined);
   if (keyId == null) {
     strictRuns.delete(req);
     return false;

@@ -61,6 +61,7 @@ import { SubagentActivityStream } from './subagentActivity';
 import { executeWorkspaceTool } from '~/code/workspace';
 import { runCheckBackgroundTask } from './background';
 import { SUBAGENT_ACTIVITY_LIMITS } from './activity';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { InMemoryEventTransport } from '~/stream';
 import { createSubagentUsageSink } from './usage';
 
@@ -1646,7 +1647,7 @@ describe('SubagentThreadTaskStore', () => {
     const store = new SubagentThreadTaskStore(methods, { onTaskPrepared: prepared });
     const runContext = createTriggerExecutionContext({
       user: { id: userId },
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: 'root-agent',
         clientRequestId: 'trigger_abc',
