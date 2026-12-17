@@ -97,8 +97,8 @@ export async function resolveRemoteInputFiles(
   for (const item of input) {
     const message = record(item);
     if (!message) continue;
-    const isOutput = protocol === 'responses' && message.type === 'function_call_output';
-    const content = isOutput ? message.output : message.content;
+    // A file inside a function result is not resolved. It stays a filename placeholder.
+    const { content } = message;
     if (!Array.isArray(content)) continue;
     for (const part of content) {
       const block = record(part);
@@ -106,7 +106,7 @@ export async function resolveRemoteInputFiles(
         throw new FileInputError('Unsupported file content part for this API.');
       }
       if (block?.type !== (protocol === 'chat' ? 'file' : 'input_file')) continue;
-      if (!isOutput && message.role !== 'user') {
+      if (message.role !== 'user') {
         throw new FileInputError('File inputs require a user message.');
       }
       const fields = protocol === 'chat' ? record(block.file) : block;

@@ -22,7 +22,7 @@ export const MAX_REMOTE_DOCUMENT_BYTES = 50 * 1024 * 1024;
 export function hasNonPersistableDocumentUrl(input: unknown): boolean {
   if (!Array.isArray(input)) return false;
   return input.some((item) => {
-    const content = item?.type === 'function_call_output' ? item.output : item?.content;
+    const content = item?.content;
     return (
       Array.isArray(content) &&
       content.some((part) => {

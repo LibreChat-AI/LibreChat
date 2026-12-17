@@ -433,7 +433,7 @@ export function convertInputToMessages(
   }
 
   const messages: InternalMessage[] = [];
-  const outputsByCallId = collectFunctionCallOutputs(input, files);
+  const outputsByCallId = collectFunctionCallOutputs(input);
   /**
    * The assistant message collecting the current run of consecutive
    * `function_call` items. A parallel batch arrives as several calls in a row
@@ -601,7 +601,9 @@ export function extractResponseInputFileContent(
     }
     for (const part of parts as Array<Partial<InputContent> | null>) {
       if (part?.type === 'input_file') {
-        fragments.push(...extractFileContent({ name: part.filename, uri: part.file_url }));
+        // Only a message's document URL is read; in a function result the file is its name.
+        const uri = isInputMessage(item) ? part.file_url : undefined;
+        fragments.push(...extractFileContent({ name: part.filename, uri }));
         continue;
       }
       if (
@@ -619,23 +621,15 @@ export function extractResponseInputFileContent(
 /** Indexes every `function_call_output` in the input by its `call_id`. */
 function collectFunctionCallOutputs(
   input: InputItem[],
-  files?: ReadonlyMap<object, DocumentBlock>,
 ): Map<string, InternalToolCallPart['tool_call']['output']> {
   const outputs = new Map<string, InternalToolCallPart['tool_call']['output']>();
   for (const item of input) {
     if (item.type === 'function_call_output') {
       const fcoItem = item as FunctionCallOutputItemParam;
-      if (typeof fcoItem.output === 'string') {
-        outputs.set(fcoItem.call_id, fcoItem.output);
-        continue;
-      }
-      // LangChain preserves a native Responses tool output only when every part uses the
-      // Responses input vocabulary. Other providers still need the common message parts.
-      const nativeFiles = fcoItem.output.some((part) => files?.get(part)?.type === 'input_file');
-      const content = nativeFiles
-        ? fcoItem.output.map((part) => files?.get(part) ?? part)
-        : convertContentParts(fcoItem.output, files);
-      outputs.set(fcoItem.call_id, content);
+      outputs.set(
+        fcoItem.call_id,
+        typeof fcoItem.output === 'string' ? fcoItem.output : convertContentParts(fcoItem.output),
+      );
     }
   }
   return outputs;

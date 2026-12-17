@@ -1,10 +1,6 @@
-import type {
-  InternalContentPart,
-  InternalMessage,
-  InternalToolCallPart,
-} from '../responses/service';
 import type { InputFileContent, InputItem } from '../responses/types';
 import type { ResponseFileCipherFactory } from './fileCipher';
+import type { InternalMessage } from '../responses/service';
 import type { FileInputHost } from './documents';
 import type { DocumentBlock } from '~/types';
 import { assertInspectableFileInput } from '~/middleware/modelBoundContent';
@@ -13,7 +9,7 @@ import { requireResponseFileCipher } from './fileCipher';
 import { resolveRemoteInputFiles } from './documents';
 import { FileInputError } from './documentUrl';
 
-type Position = { part: number; output?: number; file: InputFileContent; digest?: string };
+type Position = { part: number; file: InputFileContent; digest?: string };
 type Row = InternalMessage & { messageId: string; responseFileReplay?: string };
 type Principal = FileInputHost['principal'];
 
@@ -37,11 +33,8 @@ function filePositions(
   const markers = new Map<object, DocumentBlock>();
   const sources = new Map<object, InputFileContent>();
   for (const item of input) {
-    let content;
-    if (item.type === 'function_call_output') content = item.output;
-    else if ('content' in item) content = item.content;
-    if (!Array.isArray(content)) continue;
-    for (const file of content) {
+    if (!('content' in item) || !Array.isArray(item.content)) continue;
+    for (const file of item.content) {
       if (file.type !== 'input_file') continue;
       const marker: DocumentBlock = { type: 'text', text: '' };
       markers.set(file, marker);
@@ -51,7 +44,7 @@ function filePositions(
   if (!markers.size) return;
   return convertInputToMessages(input, 2, markers).map((message) => {
     const positions: Position[] = [];
-    const remember = (block: object, part: number, output?: number) => {
+    const remember = (block: object, part: number) => {
       const submitted = sources.get(block);
       if (!submitted) return;
       const { file_id, file_data, file_url, filename, detail } = submitted;
@@ -65,14 +58,9 @@ function filePositions(
       };
       const digest = digests.get(submitted);
       if (file_url && !digest) throw new FileInputError('Remote document verification failed.');
-      positions.push({ part, output, file, digest });
+      positions.push({ part, file, digest });
     };
-    if (Array.isArray(message.content))
-      message.content.forEach((block, part) => {
-        remember(block, part);
-        if ('tool_call' in block && Array.isArray(block.tool_call.output))
-          block.tool_call.output.forEach((out, index) => remember(out, part, index));
-      });
+    if (Array.isArray(message.content)) message.content.forEach(remember);
     return positions;
   });
 }
@@ -98,19 +86,7 @@ function readPositions(
         entry.part < 0
       )
         throw Error();
-      const block = row.content[entry.part];
-      if (!block) throw Error();
-      let placeholder = block;
-      if (entry.output !== undefined) {
-        if (
-          !('tool_call' in block) ||
-          !Array.isArray(block.tool_call.output) ||
-          !Number.isSafeInteger(entry.output) ||
-          entry.output < 0
-        )
-          throw Error();
-        placeholder = block.tool_call.output[entry.output];
-      }
+      const placeholder = row.content[entry.part];
       if (
         placeholder?.type !== 'text' ||
         placeholder.text !== `[File: ${entry.file.filename ?? 'unknown'}]`
@@ -131,7 +107,6 @@ function restoredContent(
 ) {
   if (!entries.length || !Array.isArray(row.content)) return row.content;
   const content = [...row.content];
-  const changedOutputs = new Map<number, InternalContentPart[]>();
   for (const entry of entries) {
     const replacement = resolved?.get(entry.file);
     if (
@@ -139,39 +114,7 @@ function restoredContent(
       (entry.file.file_url && (!entry.digest || digests.get(entry.file) !== entry.digest))
     )
       throw new FileInputError('Stored document has changed or is unavailable.', 409);
-    if (entry.output === undefined) {
-      content[entry.part] = replacement;
-      continue;
-    }
-    const block = content[entry.part] as InternalToolCallPart;
-    const output = changedOutputs.get(entry.part) ?? [
-      ...(block.tool_call.output as InternalContentPart[]),
-    ];
-    output[entry.output] = replacement;
-    changedOutputs.set(entry.part, output);
-  }
-  for (const [part, output] of changedOutputs) {
-    const block = content[part] as InternalToolCallPart;
-    // OpenAI requires every part of a native tool result to use the Responses vocabulary.
-    const projected = output.some((p) => p.type === 'input_file')
-      ? output.map((p) => {
-          if (p.type === 'text') return { type: 'input_text', text: p.text };
-          if (
-            p.type === 'image_url' &&
-            p.image_url &&
-            typeof p.image_url === 'object' &&
-            'url' in p.image_url
-          ) {
-            return {
-              type: 'input_image',
-              image_url: p.image_url.url,
-              detail: 'detail' in p.image_url ? p.image_url.detail : undefined,
-            };
-          }
-          return p;
-        })
-      : output;
-    content[part] = { ...block, tool_call: { ...block.tool_call, output: projected } };
+    content[entry.part] = replacement;
   }
   return content;
 }

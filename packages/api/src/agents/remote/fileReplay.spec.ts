@@ -163,8 +163,9 @@ it('replays multiple prior files under a lower current count ceiling', async () 
   const next = await run('again', history, { ...host, req });
   expect(next.previousMessages[0].content).toEqual(turn.submitted[0].content);
 });
-it('restores documents in caller tool outputs at their original positions', async () => {
-  const { turn, history } = await saved([
+it('stores and replays a file inside a function result as its filename only', async () => {
+  const { rows, history } = await saved([
+    { role: 'user', content: [fileId] },
     { type: 'function_call', call_id: 'call', name: 'read', arguments: '{}' },
     {
       type: 'function_call_output',
@@ -172,9 +173,11 @@ it('restores documents in caller tool outputs at their original positions', asyn
       output: [text, inline, { type: 'input_text', text: 'after' }],
     },
   ]);
-  expect((await run('again', history)).previousMessages[0].content).toEqual(
-    turn.submitted[0].content,
-  );
+  expect(JSON.stringify(rows)).not.toContain('aGVsbG8=');
+  expect(rows[1].responseFileReplay).toBeUndefined();
+  const replayed = (await run('again', history)).previousMessages;
+  expect(JSON.stringify(replayed[1].content)).toContain('[File: inline.txt]');
+  expect(JSON.stringify(replayed)).not.toMatch(/aGVsbG8=|hello/);
 });
 it.each(['owner', 'tenant', 'message', 'ciphertext'])(
   'rejects a transplanted or tampered sealed source: %s',
