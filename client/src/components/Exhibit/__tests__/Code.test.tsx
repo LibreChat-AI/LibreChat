@@ -19,6 +19,15 @@ jest.mock('librechat-data-provider', () => {
   };
   return { ...actual, dataService: { ...actual.dataService, ...replaced } };
 });
+const mockSave = jest.fn();
+jest.mock('~/utils/downloadFile', () => ({
+  triggerDownload: (target: string, name: string) => mockSave(target, name),
+}));
+const mockToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
 const mockMounted = jest.fn();
 jest.mock('../Frame', () => {
   const { useEffect } = jest.requireActual('react');
@@ -177,6 +186,46 @@ it('does not ask for a file that is too large to show', async () => {
   await open(version(2, { 'index.html': SHOWN_SIZE + 1 }));
   expect(await screen.findByText(/too large/)).toBeInTheDocument();
   expect(read).not.toHaveBeenCalled();
+});
+
+describe('a file that is not shown', () => {
+  const large = version(2, { 'index.html': 9, 'data/big.html': SHOWN_SIZE + 1 });
+  const choose = async () => {
+    await userEvent.click(screen.getByRole('button', { name: /choose another/ }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'data/big.html' }));
+    return screen.findByRole('button', { name: 'Download data/big.html' });
+  };
+  const create = jest.fn((_file: Blob) => 'blob:file');
+
+  beforeEach(() => {
+    Object.defineProperty(URL, 'createObjectURL', { configurable: true, value: create });
+  });
+
+  it('can be saved, and is never a page of LibreChat', async () => {
+    read.mockResolvedValue(new Blob(['<script>'], { type: 'text/html' }));
+    await open(large);
+    await userEvent.click(await choose());
+    await waitFor(() => expect(mockSave).toHaveBeenCalledWith('blob:file', 'big.html'));
+    expect(read).toHaveBeenLastCalledWith('one', 2, 'data/big.html');
+    expect(create.mock.calls[0][0]).toMatchObject({ type: 'application/octet-stream', size: 8 });
+  });
+
+  it('says when it could not be saved, and asks whether the artifact is still there', async () => {
+    get.mockResolvedValue({ artifact, version: null });
+    read.mockResolvedValueOnce(bytes('text')).mockRejectedValue(new Error('offline'));
+    await open(large);
+    const save = await choose();
+    await userEvent.click(save);
+    await waitFor(() =>
+      expect(mockToast).toHaveBeenCalledWith({
+        status: 'error',
+        message: 'The file could not be loaded',
+      }),
+    );
+    expect(get).toHaveBeenCalledWith('one');
+    expect(save).toBeEnabled();
+    expect(mockSave).not.toHaveBeenCalled();
+  });
 });
 
 it('shows a long file without colors, and an empty one', async () => {

@@ -2502,6 +2502,7 @@
   "com_ui_exhibit_file_binary": "This file is not text, so it cannot be shown here.",
   "com_ui_exhibit_file_choose": "File {{0}}, choose another",
   "com_ui_exhibit_file_content": "Content of {{0}}",
+  "com_ui_exhibit_file_download": "Download {{0}}",
   "com_ui_exhibit_file_error": "The file could not be loaded",
   "com_ui_exhibit_file_large": "This file is too large to be shown here.",
   "com_ui_exhibit_file_not_loaded": "This file did not load",
