@@ -195,6 +195,11 @@ const long: Scene = async (harness) => {
 };
 
 const SCENE_BY_NAME: Record<string, Scene> = { plain, setup, long };
+const unknown = SCENES.filter((name) => !(name in SCENE_BY_NAME));
+if (unknown.length) {
+  console.error(`Unknown scenes: ${unknown.join(', ')}. Use plain, setup or long.`);
+  process.exit(2);
+}
 
 /** Starts the run on one server, follows it as a browser does, and times both points. */
 async function measure(harness: Harness, side: Side, body: Json): Promise<Sample> {
@@ -306,32 +311,35 @@ async function measureScenes(delayMs: number, root: string, names: string[]): Pr
   await harness.start();
   try {
     const other = await harness.beside({ queryMs: delayMs, root });
-    const sides: Side[] = [
-      { name: 'before', client: other.client },
-      { name: 'after', client: harness.client },
-    ];
-    const rows: Row[] = [];
-    for (const name of names) {
-      const { next, check } = await SCENE_BY_NAME[name](harness);
-      /** A few runs on each side first, which load what the first run of a server loads. */
-      for (const side of sides)
-        for (let warm = 0; warm < 5; warm++) {
-          await measure(harness, side, await next());
-          check?.(harness.provider.attempts[harness.provider.attempts.length - 1]);
-        }
-      const samples: Record<Side['name'], Sample[]> = { before: [], after: [] };
-      for (let done = 0; done < RUNS; done += BLOCK) {
-        for (const side of sides) {
-          for (let run = 0; run < Math.min(BLOCK, RUNS - done); run++) {
-            samples[side.name].push(await measure(harness, side, await next()));
+    try {
+      const sides: Side[] = [
+        { name: 'before', client: other.client },
+        { name: 'after', client: harness.client },
+      ];
+      const rows: Row[] = [];
+      for (const name of names) {
+        const { next, check } = await SCENE_BY_NAME[name](harness);
+        /** A few runs on each side first, which load what the first run of a server loads. */
+        for (const side of sides)
+          for (let warm = 0; warm < 5; warm++) {
+            await measure(harness, side, await next());
+            check?.(harness.provider.attempts[harness.provider.attempts.length - 1]);
+          }
+        const samples: Record<Side['name'], Sample[]> = { before: [], after: [] };
+        for (let done = 0; done < RUNS; done += BLOCK) {
+          for (const side of sides) {
+            for (let run = 0; run < Math.min(BLOCK, RUNS - done); run++) {
+              samples[side.name].push(await measure(harness, side, await next()));
+            }
           }
         }
+        rows.push(...compare(name, delayMs, samples));
+        console.log(`${name}, ${delayMs} ms per query: done`);
       }
-      rows.push(...compare(name, delayMs, samples));
-      console.log(`${name}, ${delayMs} ms per query: done`);
+      return rows;
+    } finally {
+      await other.server.stop();
     }
-    await other.server.stop();
-    return rows;
   } finally {
     await harness.stop();
   }
