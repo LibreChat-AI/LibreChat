@@ -134,6 +134,175 @@ describe('remote document inputs', () => {
     expect(deps.getStrategyFunctions).not.toHaveBeenCalled();
   });
 
+  describe('files in function results', () => {
+    const inline = (filename: string, content: Buffer, type = 'text/plain') => ({
+      type: 'input_file' as const,
+      filename,
+      file_data: `data:${type};base64,${content.toString('base64')}`,
+    });
+    const result = (call_id: string, ...output: object[]) => ({
+      type: 'function_call_output',
+      call_id,
+      output,
+    });
+    const limited = (limits: object, model = 'claude-sonnet-4-20250514') => {
+      const deps = host(Providers.ANTHROPIC);
+      const primaryConfig = { ...deps.primaryConfig, model_parameters: { model } };
+      const config = { fileConfig: { endpoints: { anthropic: limits } } };
+      const req = { config } as unknown as ServerRequest;
+      return { ...deps, req, primaryConfig, recipients: [primaryConfig] };
+    };
+    const leftOut = (name: string, reason: string) => ({
+      type: 'text',
+      text: `[File: ${name}] Left out: ${reason}`,
+    });
+    const overLimit = 'The files exceed the configured attachment limit.';
+
+    it.each([
+      ['Azure', { provider: Providers.AZURE, endpoint: 'azureOpenAI' }],
+      ['a custom endpoint', { provider: Providers.OPENAI, endpoint: 'My Gateway' }],
+    ])('follows the API that %s uses', async (_name, agent) => {
+      const input = [result('c', inline('a.txt', Buffer.from('a')))];
+      const resolve = (useResponsesApi: boolean) => {
+        const primaryConfig = { ...agent, model_parameters: { model: 'gpt-4.1', useResponsesApi } };
+        const deps = { ...host(agent.provider), primaryConfig, recipients: [primaryConfig] };
+        return resolveRemoteInputFiles('responses', input, deps);
+      };
+      expect([...(await resolve(true))!.values()]).toEqual(input[0].output);
+      expect(await resolve(false)).toBeUndefined();
+    });
+
+    it('shares the size limit with attachments and keeps the newest results', async () => {
+      const file = (name: string) => inline(name, Buffer.from('x'.repeat(400_000)));
+      const [sent, old, middle, recent] = ['sent', 'old', 'middle', 'recent'].map(file);
+      const input = [
+        { role: 'user', content: [sent] },
+        result('1', old, middle),
+        result('2', recent),
+      ];
+      const files = await resolveRemoteInputFiles(
+        'responses',
+        input,
+        limited({ totalSizeLimit: 1 }),
+      );
+      expect(files?.get(sent)).toMatchObject({ type: 'document' });
+      expect(files?.get(recent)).toMatchObject({ type: 'document' });
+      expect(files?.get(middle)).toEqual(leftOut('middle', overLimit));
+      expect(files?.get(old)).toEqual(leftOut('old', overLimit));
+    });
+
+    it.each([
+      [
+        'one file',
+        { fileSizeLimit: 1 },
+        inline('big.txt', Buffer.from('x'.repeat(1_100_000))),
+        'File input exceeds the size limit or its type is disallowed for the configured endpoint.',
+      ],
+      ['the file count', { fileLimit: 1 }, inline('second.txt', Buffer.from('x')), overLimit],
+      [
+        'the pages of a PDF',
+        {},
+        inline('long.pdf', createValidPdf(101), 'application/pdf'),
+        'The document content or size is invalid for the configured provider.',
+      ],
+    ])('names a file over the limit for %s', async (_limit, limits, over, reason) => {
+      const sent = inline('sent.txt', Buffer.from('x'));
+      const input = [{ role: 'user', content: [sent] }, result('1', over)];
+      const files = await resolveRemoteInputFiles('responses', input, limited(limits));
+      expect(files?.get(sent)).toMatchObject({ type: 'document' });
+      expect(files?.get(over)).toEqual(leftOut(over.filename, reason));
+    });
+
+    it('names files it may not read, and lends only delivered ones to the worker', async () => {
+      const owned = { type: 'input_file', file_id: 'stored' };
+      const foreign = { type: 'input_file', file_id: 'foreign', filename: 'theirs.txt' };
+      const broken = { type: 'input_file', filename: 'broken.txt', file_data: 'oops' };
+      const remote = { type: 'input_file', file_url: 'https://files.example/a' };
+      const selectSdkFiles = jest.fn();
+      const deps = {
+        ...host(Providers.ANTHROPIC),
+        getOwnedFiles: jest.fn().mockResolvedValue([
+          {
+            file_id: 'stored',
+            filename: 'mine.txt',
+            type: 'text/plain',
+            bytes: 5,
+            source: 'local',
+            filepath: 'mine.txt',
+          },
+        ]),
+        getStrategyFunctions: jest.fn(() => ({
+          getDownloadStream: jest.fn(async () => Readable.from(['works'])),
+        })),
+        selectSdkFiles,
+      };
+      const input = [result('1', owned, foreign, broken, remote)];
+      const files = await resolveRemoteInputFiles('responses', input, deps);
+      expect(files?.get(owned)).toMatchObject({ type: 'document' });
+      expect(files?.get(foreign)).toEqual(leftOut('theirs.txt', 'File not found.'));
+      expect(files?.get(broken)).toEqual(
+        leftOut('broken.txt', 'file_data must be a nonempty base64 data URL with a MIME type.'),
+      );
+      expect(files?.get(remote)).toEqual(
+        leftOut('unknown', 'This document origin is not enabled.'),
+      );
+      expect(deps.getOwnedFiles).toHaveBeenCalledTimes(1);
+      expect(selectSdkFiles.mock.calls).toEqual([[['stored']]]);
+    });
+
+    it('names a stored file that is over the limit', async () => {
+      const stored = { file_id: 'stored', filename: 'mine.txt', type: 'text/plain' };
+      const part = { type: 'input_file', file_id: 'stored' };
+      const files = await resolveRemoteInputFiles('responses', [result('1', part)], {
+        ...limited({ totalSizeLimit: 1 }),
+        getOwnedFiles: jest.fn().mockResolvedValue([{ ...stored, bytes: 2_000_000 }]),
+      });
+      expect(files?.get(part)).toEqual(leftOut('mine.txt', overLimit));
+    });
+
+    it('ends the run when storage cannot be read or the request is cancelled', async () => {
+      const stored = {
+        file_id: 'stored',
+        filename: 'mine.txt',
+        type: 'text/plain',
+        bytes: 5,
+        source: 'local',
+        filepath: 'mine.txt',
+      };
+      const input = [result('1', { type: 'input_file', file_id: 'stored' })];
+      const resolve = (deps: Partial<FileInputHost>) =>
+        resolveRemoteInputFiles('responses', input, {
+          ...host(Providers.ANTHROPIC),
+          getOwnedFiles: jest.fn().mockResolvedValue([stored]),
+          getStrategyFunctions: () => ({
+            getDownloadStream: jest.fn().mockRejectedValue(new Error('down')),
+          }),
+          ...deps,
+        });
+      const getOwnedFiles = jest.fn().mockRejectedValue(new Error('down'));
+      await expect(resolve({ getOwnedFiles })).rejects.toMatchObject({ status: 502 });
+      await expect(resolve({})).rejects.toMatchObject({ status: 502 });
+      await expect(resolve({ signal: AbortSignal.abort() })).rejects.toThrow('cancelled');
+    });
+
+    it('applies the content policy of attachments', async () => {
+      const file = inline('a.txt', Buffer.from('a'));
+      const req = {
+        config: { filters: { files: { pii: { uninspectable: 'block' } } } },
+      } as unknown as ServerRequest;
+      const deps = { ...host(Providers.ANTHROPIC), req };
+      const refusal = (input: object[]) =>
+        resolveRemoteInputFiles('responses', input, deps).then(
+          () => 'delivered',
+          (error) => error,
+        );
+      const attached = await refusal([{ role: 'user', content: [file] }]);
+      const returned = await refusal([result('1', file)]);
+      expect(attached).toBeInstanceOf(Error);
+      expect(returned).toEqual(attached);
+    });
+  });
+
   it.each([Providers.OPENAI, Providers.ANTHROPIC, Providers.GOOGLE, Providers.BEDROCK])(
     'rejects malformed PDF data for %s',
     async (provider) => {

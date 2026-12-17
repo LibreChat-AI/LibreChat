@@ -184,12 +184,12 @@ it.each([
   },
 );
 
-it('allows query-bearing URLs only on explicitly unstored foreground requests, including function outputs', () => {
+it('allows query-bearing URLs only on explicitly unstored foreground requests, or in a function result', () => {
   expect(
     hasNonPersistableDocumentUrl([
       { type: 'function_call_output', output: [{ type: 'input_file', file_url: url }] },
     ]),
-  ).toBe(true);
+  ).toBe(false);
   const request = { model: 'agent', input: input(url) };
   expect(validateResponseRequest({ ...request, background: true, store: true })).toMatchObject({
     valid: false,

@@ -7,11 +7,11 @@ import type { InputFileContent, InputItem } from '../responses/types';
 import type { ResponseFileCipherFactory } from './fileCipher';
 import type { FileInputHost } from './documents';
 import type { DocumentBlock } from '~/types';
+import { FileInputError, hasNonPersistableDocumentUrl } from './documentUrl';
 import { assertInspectableFileInput } from '~/middleware/modelBoundContent';
 import { convertInputToMessages, toToolOutput } from '../responses/service';
 import { requireResponseFileCipher } from './fileCipher';
 import { resolveRemoteInputFiles } from './documents';
-import { FileInputError } from './documentUrl';
 
 /** `output` is the place inside the tool output that the part carries. */
 type Position = { part: number; output?: number; file: InputFileContent; digest?: string };
@@ -42,6 +42,7 @@ function filePositions(
   input: string | InputItem[],
   resolved: ReadonlyMap<object, DocumentBlock>,
   digests: ReadonlyMap<object, string>,
+  leftOut: ReadonlySet<object>,
 ): Position[][] | undefined {
   if (!Array.isArray(input)) return;
   const markers = new Map<object, DocumentBlock>();
@@ -63,7 +64,9 @@ function filePositions(
     const positions: Position[] = [];
     const remember = (block: object, part: number, output?: number) => {
       const submitted = sources.get(block);
-      if (!submitted) return;
+      if (!submitted || leftOut.has(submitted)) return;
+      // A signed URL in a function result is read for this turn only. Later turns get the filename.
+      if (output !== undefined && hasNonPersistableDocumentUrl([{ content: [submitted] }])) return;
       const { file_id, file_data, file_url, filename, detail } = submitted;
       const file: InputFileContent = {
         type: 'input_file',
@@ -126,7 +129,8 @@ function restoredContent(
   row: Row,
   entries: Position[],
   resolved: ReadonlyMap<object, DocumentBlock> | undefined,
-  digests: Map<object, string>,
+  digests: ReadonlyMap<object, string>,
+  leftOut: ReadonlySet<object>,
 ) {
   if (!entries.length || !Array.isArray(row.content)) return row.content;
   const content = [...row.content];
@@ -134,7 +138,8 @@ function restoredContent(
     const replacement = resolved?.get(file);
     // An agent that cannot read a file in a tool result gets its stored placeholder.
     if (!replacement && output !== undefined) continue;
-    if (!replacement || (file.file_url && (!digest || digests.get(file) !== digest)))
+    const verified = !file.file_url || leftOut.has(file) || digests.get(file) === digest;
+    if (!replacement || !verified || (file.file_url && !digest))
       throw new FileInputError('Stored document has changed or is unavailable.', 409);
     if (output === undefined) {
       content[part] = replacement;
@@ -178,6 +183,7 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
   const priorFiles = prior.map(({ file }) => file);
   if (priorFiles.length) assertInspectableFileInput(host.req.config?.filters, priorFiles);
   const digests = new Map<object, string>();
+  const leftOut = new Set<object>();
   const combined: string | InputItem[] = priorFiles.length
     ? [
         { role: 'user', content: filesOf(prior, false) },
@@ -188,6 +194,7 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
   const resolved = await resolveRemoteInputFiles('responses', combined, {
     ...host,
     documentDigests: digests,
+    leftOut,
     replayedParts: priorFiles.length ? new Set(priorFiles) : undefined,
   });
   const current = resolved
@@ -196,7 +203,8 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
         content: m.content,
       }))
     : submitted;
-  const positions = params.store && resolved ? filePositions(input, resolved, digests) : undefined;
+  const positions =
+    params.store && resolved ? filePositions(input, resolved, digests, leftOut) : undefined;
   const codec = positions?.some((parts) => parts.length)
     ? requireResponseFileCipher(host.getFileCipher)
     : undefined;
@@ -205,7 +213,7 @@ export async function prepareStoredResponseFileTurn<T extends Row, H extends Row
     previousMessages: priorFiles.length
       ? history.map((row, i) => {
           const { responseFileReplay: _private, ...rest } = row;
-          return { ...rest, content: restoredContent(row, replay[i], resolved, digests) };
+          return { ...rest, content: restoredContent(row, replay[i], resolved, digests, leftOut) };
         })
       : history,
     messages:

@@ -103,9 +103,9 @@ async function saved(input: string | InputItem[], nextHost = host) {
     { getMessages },
   );
   const sealed = rows.flatMap((row) => (row.responseFileReplay ? [row.messageId] : []));
-  expect(getMessages).toHaveBeenCalledWith(
-    { conversationId: 'conversation', user: 'owner', messageId: { $in: sealed } },
-    'messageId expiredAt +responseFileReplay',
+  const query = { conversationId: 'conversation', user: 'owner', messageId: { $in: sealed } };
+  expect(getMessages.mock.calls.slice(1)).toEqual(
+    sealed.length ? [[query, 'messageId expiredAt +responseFileReplay']] : [],
   );
   return { turn, rows, history };
 }
@@ -281,6 +281,54 @@ it('stores a turn whose function result holds a file that no agent read', async 
   expect(rows[0].responseFileReplay).toEqual(expect.any(String));
   expect(rows[1].responseFileReplay).toBeUndefined();
   expect((await run('again', history)).previousMessages[1].content).toEqual(rows[1].content);
+});
+it('reads a signed URL in a function result for its own turn and never stores it', async () => {
+  const signed = { ...url, file_url: 'https://files.example/a?sig=private' };
+  const { turn, rows, history } = await saved([
+    { type: 'function_call', call_id: 'call', name: 'read', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'call', output: [signed] },
+  ]);
+  expect(JSON.stringify(turn.submitted[0].content)).toContain('"data":"remote"');
+  expect(rows[0].responseFileReplay).toBeUndefined();
+  expect(JSON.stringify(rows)).not.toContain('sig=private');
+  expect((await run('again', history)).previousMessages[0].content).toEqual(rows[0].content);
+});
+it('does not store a function-result file that it left out', async () => {
+  const broken = { type: 'input_file' as const, filename: 'b.txt', file_data: 'oops' };
+  network.mockImplementation(async () => new Response('', { status: 404 }));
+  const { turn, rows } = await saved([
+    { type: 'function_call', call_id: 'call', name: 'read', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'call', output: [broken, url] },
+  ]);
+  expect(JSON.stringify(turn.submitted[0].content)).toContain('[File: b.txt] Left out: ');
+  expect(JSON.stringify(turn.submitted[0].content)).toContain(
+    'Left out: Document download failed.',
+  );
+  expect(rows[0].responseFileReplay).toBeUndefined();
+  expect(JSON.stringify(rows[0].content)).not.toContain('Left out');
+});
+it('leaves a stored function-result file out when it is gone, and refuses one that changed', async () => {
+  const { history } = await saved([
+    { type: 'function_call', call_id: 'call', name: 'read', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'call', output: [fileId, url] },
+  ]);
+  getOwnedFiles.mockResolvedValue([]);
+  network.mockImplementation(async () => new Response('', { status: 404 }));
+  const gone = await run('again', history);
+  expect(gone.previousMessages[0].content).toEqual([
+    expect.objectContaining({
+      tool_call: expect.objectContaining({
+        output: [
+          { type: 'text', text: '[File: unknown] Left out: File not found.' },
+          { type: 'text', text: '[File: remote.txt] Left out: Document download failed.' },
+        ],
+      }),
+    }),
+  ]);
+  network.mockImplementation(
+    async () => new Response('changed', { headers: { 'content-type': 'text/plain' } }),
+  );
+  await expect(run('again', history)).rejects.toMatchObject({ status: 409 });
 });
 it.each(['owner', 'tenant', 'message', 'ciphertext'])(
   'rejects a transplanted or tampered sealed source: %s',
