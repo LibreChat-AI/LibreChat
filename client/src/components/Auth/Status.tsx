@@ -9,6 +9,16 @@ import { cn } from '~/utils';
  *  layout drops the logo and heading it would otherwise draw above it. */
 export const AuthHeadContext = createContext<((hidden: boolean) => void) | null>(null);
 
+/** Drops the layout's logo and heading for as long as the calling screen is mounted, for a screen
+ *  that opens with a head of its own. */
+export function useHideAuthHead() {
+  const hideHead = useContext(AuthHeadContext);
+  useLayoutEffect(() => {
+    hideHead?.(true);
+    return () => hideHead?.(false);
+  }, [hideHead]);
+}
+
 /** The round mark a status screen opens with, in place of the logo. */
 export function StatusMark({
   icon: Icon,
@@ -122,11 +132,7 @@ export default function AuthStatus({
   titleRef?: Ref<HTMLHeadingElement>;
   children?: ReactNode;
 }) {
-  const hideHead = useContext(AuthHeadContext);
-  useLayoutEffect(() => {
-    hideHead?.(true);
-    return () => hideHead?.(false);
-  }, [hideHead]);
+  useHideAuthHead();
 
   return (
     <div className="flex w-full flex-col items-center gap-8">

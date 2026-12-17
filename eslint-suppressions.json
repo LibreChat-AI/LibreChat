@@ -32,11 +32,6 @@
       "count": 2
     }
   },
-  "client/src/components/Auth/TwoFactorScreen.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/Chat/BackgroundTasks/Button.tsx": {
     "design/disabled-recipe": {
       "count": 1
