@@ -161,6 +161,21 @@ function resumeUserMessage(job: SerializableJobData): SerializableJobData['userM
   return { messageId: message.messageId, conversationId: message.conversationId, text: '' };
 }
 
+function buildFallbackCreatedEvent(
+  streamId: string,
+  userMessage: NonNullable<SerializableJobData['userMessage']>,
+): t.CreatedEvent {
+  return {
+    created: true,
+    message: {
+      ...userMessage,
+      sender: 'User',
+      isCreatedByUser: true,
+    },
+    streamId,
+  };
+}
+
 /** Current agents SDK releases serialize tool failures into one of these
  * host-authored prefixes but do not yet carry ToolMessage.status on the wire.
  * Stamp the result on the exact call while the completion envelope still has
@@ -6287,6 +6302,37 @@ class GenerationJobManagerClass {
     }
 
     if (initialReplayUnavailable) {
+      if (options?.onInitialReplay) {
+        // Check after SUBSCRIBE so a prompt or chunk published during attachment cannot be missed.
+        // This replica has no local replay; recover inline from durable state on this connection
+        // instead of dropping the initial SSE request and forcing a client reconnect.
+        subscription.unsubscribe();
+        if (options.signal?.aborted || this.shuttingDown) {
+          recordGenerationStreamSubscription(this.storeLabel, subscriptionType, 'error');
+          return null;
+        }
+        const replay = await this.subscribeWithResumeInternal(
+          streamId,
+          onChunk,
+          onDone,
+          onError,
+          {
+            signal: options.signal,
+            expectedCreatedAt: options.expectedCreatedAt ?? runtime.createdAt,
+          },
+          { includeCreated: true },
+        );
+        if (options.signal?.aborted || this.shuttingDown) {
+          replay.subscription?.unsubscribe();
+          return null;
+        }
+        try {
+          return options.onInitialReplay(replay);
+        } catch (err) {
+          replay.subscription?.unsubscribe();
+          throw err;
+        }
+      }
       // Check after SUBSCRIBE so a prompt published during attachment cannot be missed.
       // This replica has no local replay; resume reconstructs the durable prefix before live data.
       queueError(TERMINAL_PUBLICATION_RECONNECT_ERROR);
@@ -6416,15 +6462,7 @@ class GenerationJobManagerClass {
           logger.debug(
             `[GenerationJobManager] Cross-replica subscribe: emitting created event from metadata for ${streamId}`,
           );
-          const fallbackCreatedEvent: t.ServerSentEvent = {
-            created: true,
-            message: {
-              ...jobData.userMessage,
-              sender: 'User',
-              isCreatedByUser: true,
-            },
-            streamId,
-          };
+          const fallbackCreatedEvent = buildFallbackCreatedEvent(streamId, jobData.userMessage);
           for (const replayHandler of runtime.earlyReplayHandlers) {
             replayHandler(fallbackCreatedEvent);
           }
@@ -6865,15 +6903,7 @@ class GenerationJobManagerClass {
             jobData?.createdEventEmitted === true &&
             jobData.userMessage
           ) {
-            const fallbackCreatedEvent: t.ServerSentEvent = {
-              created: true,
-              message: {
-                ...jobData.userMessage,
-                sender: 'User',
-                isCreatedByUser: true,
-              },
-              streamId,
-            };
+            const fallbackCreatedEvent = buildFallbackCreatedEvent(streamId, jobData.userMessage);
             for (const replayHandler of runtime.earlyReplayHandlers) {
               replayHandler(fallbackCreatedEvent);
             }
@@ -7008,6 +7038,17 @@ class GenerationJobManagerClass {
     onDone?: t.DoneHandler,
     onError?: t.ErrorHandler,
     options?: Pick<t.SubscribeOptions, 'signal' | 'expectedCreatedAt'>,
+  ): Promise<t.SubscribeWithResumeResult> {
+    return this.subscribeWithResumeInternal(streamId, onChunk, onDone, onError, options);
+  }
+
+  private async subscribeWithResumeInternal(
+    streamId: string,
+    onChunk: t.ChunkHandler,
+    onDone?: t.DoneHandler,
+    onError?: t.ErrorHandler,
+    options?: Pick<t.SubscribeOptions, 'signal' | 'expectedCreatedAt'>,
+    internal?: { includeCreated?: boolean },
   ): Promise<t.SubscribeWithResumeResult> {
     if (options?.signal?.aborted) {
       recordGenerationStreamSubscription(this.storeLabel, 'resume', 'error');
@@ -7368,7 +7409,11 @@ class GenerationJobManagerClass {
         resumeState ? 'found' : 'missing',
       );
 
+      let suppressLiveCreated = false;
       const forwardLiveChunk = (event: t.ServerSentEvent): void => {
+        if (suppressLiveCreated && 'created' in event) {
+          return;
+        }
         if (capturedEventSet.has(event) || snapshotCoveredEventSet.has(event)) {
           return;
         }
@@ -7445,6 +7490,15 @@ class GenerationJobManagerClass {
            fenced read so a missed publication still hydrates skills in the sync. */
         resumeState.userMessage = resumeUserMessage(liveJob);
       }
+      const createdEvent =
+        internal?.includeCreated === true &&
+        liveJob.createdEventEmitted === true &&
+        liveJob.userMessage != null
+          ? buildFallbackCreatedEvent(streamId, liveJob.userMessage)
+          : undefined;
+      if (createdEvent != null) {
+        suppressLiveCreated = true;
+      }
       const liveOverflow = liveJob.earlyBufferOverflow;
       if (liveOverflow != null) {
         runtime.earlyBufferOverflow = liveOverflow;
@@ -7461,7 +7515,14 @@ class GenerationJobManagerClass {
            * that window: retire the paused attachment and rebuild its snapshot
            * through the durable-only recovery path now reflected in `runtime`. */
           cancelResumeSubscription();
-          return this.subscribeWithResume(streamId, onChunk, onDone, onError, options);
+          return this.subscribeWithResumeInternal(
+            streamId,
+            onChunk,
+            onDone,
+            onError,
+            options,
+            internal,
+          );
         }
       }
 
@@ -7730,7 +7791,12 @@ class GenerationJobManagerClass {
           snapshotCoveredEventSet.clear();
         },
       };
-      return { subscription: resumeSubscription, resumeState, pendingEvents };
+      return {
+        subscription: resumeSubscription,
+        resumeState,
+        pendingEvents,
+        ...(createdEvent && { createdEvent }),
+      };
     } catch (err) {
       removeCaptureHandler();
       subscription?.unsubscribe();

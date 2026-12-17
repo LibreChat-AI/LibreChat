@@ -718,6 +718,66 @@ describe('SSE stream tenant isolation', () => {
       const res = await request(app).get('/agents/chat/stream/stream-123');
       expect(res.status).toBe(403);
     });
+
+    it('closes cleanly with HTTP 200 instead of destroying the socket on reconnect signal', async () => {
+      const { TERMINAL_PUBLICATION_RECONNECT_ERROR } = jest.requireActual('@librechat/api');
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        metadata: { userId: 'user-123' },
+        status: 'running',
+        createdAt: 1000,
+      });
+      mockGenerationJobManager.subscribe.mockImplementation(
+        (_streamId, _writeEvent, _onDone, onError) => {
+          onError(TERMINAL_PUBLICATION_RECONNECT_ERROR);
+          return { unsubscribe: jest.fn() };
+        },
+      );
+
+      const res = await request(app).get('/agents/chat/stream/stream-123');
+
+      expect(res.status).toBe(200);
+      expect(res.text).toBe(':\n\n');
+      expect(res.text).not.toContain('event: error');
+    });
+
+    it('writes created, sync, and live events on initial stream when inline replay runs', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        metadata: { userId: 'user-123' },
+        status: 'running',
+        createdAt: 1000,
+      });
+      mockGenerationJobManager.subscribe.mockImplementation(
+        async (_streamId, writeEvent, onDone, _onError, options) => {
+          return options.onInitialReplay({
+            subscription: {
+              activate: () => {
+                writeEvent({ event: 'on_message_delta', data: { text: 'world' } });
+                onDone({ final: true });
+              },
+              unsubscribe: jest.fn(),
+            },
+            createdEvent: {
+              created: true,
+              streamId: 'stream-123',
+              message: { messageId: 'u-1', sender: 'User', isCreatedByUser: true },
+            },
+            resumeState: {
+              runSteps: [],
+              aggregatedContent: [{ type: 'text', text: 'Hello ' }],
+            },
+            pendingEvents: [],
+          });
+        },
+      );
+
+      const res = await request(app).get('/agents/chat/stream/stream-123');
+
+      expect(res.status).toBe(200);
+      expect(res.text.indexOf('"created":true')).toBeGreaterThan(-1);
+      expect(res.text.indexOf('"sync":true')).toBeGreaterThan(res.text.indexOf('"created":true'));
+      expect(res.text.indexOf('"text":"world"')).toBeGreaterThan(res.text.indexOf('"sync":true'));
+      expect(res.text).toContain('"final":true');
+    });
   });
 
   describe('GET /chat/status/:conversationId', () => {
