@@ -56,6 +56,16 @@ export class Timeline {
     });
   }
 
+  /** Whether the source takes the step within a few seconds. */
+  async saw(source: Source, name: string): Promise<boolean> {
+    try {
+      await this.reached(source, name, 1, 5_000);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   print(): string {
     return this.steps.map((step) => `${step.source}:${step.name}`).join(' → ') || '(nothing)';
   }

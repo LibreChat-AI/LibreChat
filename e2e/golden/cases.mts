@@ -314,13 +314,12 @@ export function chatCases(harness: Harness, pick?: Pick): void {
     const starting = chat.start(chat.turn(agent, 'Hi'));
     await harness.timeline.reached('mcp', 'bound initialize');
     /* The tools cannot load before the hold opens, so an answer that waits for them is missing. */
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    const answered = harness.timeline.count('client', 'start answered');
+    const answered = await harness.timeline.saw('client', 'start answered');
     hold.open();
     const started = await starting;
     const stream = await chat.follow(started);
     await stream.ended;
-    assert.equal(answered, 1, 'a turn is accepted before its tools are loaded');
+    assert.ok(answered, 'a turn is accepted before its tools are loaded');
     return { started: started.reply };
   });
 

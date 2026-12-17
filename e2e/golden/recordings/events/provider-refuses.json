@@ -1,0 +1,160 @@
+{
+  "caller": {
+    "accepted": {
+      "body": {
+        "availableAt": "<time>",
+        "id": "<id:1>",
+        "replayed": false,
+        "status": "pending"
+      },
+      "status": 202,
+      "type": "application/json"
+    },
+    "delivery": {
+      "body": {
+        "attempts": 1,
+        "availableAt": "<time>",
+        "createdAt": "<time>",
+        "id": "<id:1>",
+        "result": {
+          "conversationId": "<id:2>",
+          "generationCreatedAt": "<time>",
+          "mode": "fire",
+          "responseMessageId": "<id:3>",
+          "status": "started",
+          "streamId": "<id:2>"
+        },
+        "run": {
+          "endedAt": "<time>",
+          "reason": "run_failed",
+          "startedAt": "<time>",
+          "status": "failed"
+        },
+        "settledAt": "<time>",
+        "status": "succeeded"
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Item 7 is ready",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "refused",
+      "stream": true,
+      "tools": []
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<id:3>",
+        "lastSeenAt": "<time>",
+        "maxContextTokens": 30400,
+        "messages": ["<object:1>", "<object:2>"],
+        "resendFiles": true,
+        "tags": [],
+        "title": "New Chat",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "events",
+        "expiresAt": "<time>",
+        "inputTokens": 0,
+        "keyId": "<object:3>",
+        "outputTokens": 0,
+        "reason": "run_failed",
+        "runId": "<id:1>",
+        "startedAt": "<time>",
+        "state": "failed",
+        "user": "<user>"
+      }
+    ],
+    "messages": [
+      {
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:4>",
+        "model": null,
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Item 7 is ready",
+        "tokenCount": "<estimate>",
+        "trigger": {
+          "event": {
+            "occurredAt": "<time>",
+            "type": "golden.ready"
+          },
+          "subject": {
+            "id": "<object:3>",
+            "kind": "key"
+          }
+        },
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "attachments": [],
+        "content": [
+          {
+            "error": "The model provider could not complete this request.\n{\"type\":\"upstream_model_error\",\"status\":400,\"message\":\"400 The provider said no\"}",
+            "type": "error"
+          }
+        ],
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": false,
+        "messageId": "<id:3>",
+        "model": "<agent main>",
+        "parentMessageId": "<id:4>",
+        "sender": "Golden main",
+        "text": "",
+        "tokenCount": 4,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": []
+  }
+}
