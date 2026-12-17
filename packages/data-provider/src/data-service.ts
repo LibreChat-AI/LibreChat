@@ -2257,7 +2257,7 @@ export function labelArtifactVersion(
 export function reportArtifact(
   id: string,
   number: number,
-  report: ex.TArtifactReport,
+  report: ex.TArtifactReport | ex.TArtifactDecline,
 ): Promise<void> {
   return request.post(endpoints.artifactReport(id, number), report);
 }

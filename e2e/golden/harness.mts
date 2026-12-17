@@ -59,6 +59,13 @@ export class Harness {
     this.account = await this.register('golden');
   }
 
+  /** Starts another server of the same installation, as behind a load balancer. */
+  async beside(setup: Setup): Promise<{ server: Server; client: Client }> {
+    const server = new Server(setup);
+    await server.start(this.urls, this.server);
+    return { server, client: new Client(() => server.origin, this.timeline) };
+  }
+
   async stop(): Promise<void> {
     await this.stored?.stop();
     await this.server.stop();

@@ -8,17 +8,15 @@ import type { CheckOptions, CheckerResult } from '../checker';
 import type { UncheckedFile } from '../syntax';
 import type { ToolError } from './format';
 import type { DraftJob } from '../draft';
-import { describeFiles, formatFailure, listFiles } from './format';
-import { limitsOf, settingsOf } from '../service';
+import { countProblems, describeDisplay, describeFiles, formatFailure, listFiles } from './format';
+import { displayWaitOf, limitsOf, settingsOf } from '../service';
+import { awaitDisplay } from './display';
 import { answer } from './run';
 
 const KB = 1024;
 
-/** Until the viewer reports back, nothing is known about how a version looks. */
-const NOT_DISPLAYED = {
-  status: 'pending',
-  note: 'This version has not been displayed since this change. Do not say that it works.',
-};
+/** Of each kind of problem. Often one mistake causes all of them. */
+const MAX_PROBLEMS = 5;
 
 interface Written {
   change: ArtifactChange;
@@ -28,20 +26,54 @@ interface Written {
   update?: { previous_version: number; changed?: string[]; removed?: string[] };
 }
 
-function formatWritten({ change, audience, unchecked = [], update }: Written): string {
+/** Waits a moment for the person's client to display what has just been saved. */
+function awaitChange(
+  { service, logger }: ArtifactToolDeps,
+  { caller, call, signal, channel }: ArtifactToolRun,
+  { artifact: { artifactId, kind, title }, version: { number }, replayed }: ArtifactChange,
+): ReturnType<typeof awaitDisplay> | undefined {
+  const wait = displayWaitOf(caller);
+  return wait === 0
+    ? undefined
+    : awaitDisplay({
+        wait,
+        logger,
+        signal,
+        channel,
+        isKnown: replayed === true,
+        artifact: {
+          artifactId,
+          kind,
+          title,
+          version: number,
+          tool_call_id: call.origin.toolCallId,
+        },
+        find: (ask) => service.findReport(caller, artifactId, number, ask),
+      });
+}
+
+async function formatWritten(
+  deps: ArtifactToolDeps,
+  run: ArtifactToolRun,
+  { change, audience, unchecked = [], update }: Written,
+): Promise<string> {
   const { artifact, version, replayed } = change;
+  const found = await awaitChange(deps, run, change);
+  const problems = countProblems(found);
   return JSON.stringify({
     artifact_id: artifact.artifactId,
     version: version.number,
     kind: artifact.kind,
     title: artifact.title,
+    /** Near the start, which is what the chat gets of a long result. It marks the card. */
+    ...(problems !== undefined && { problems }),
     entry: version.entry,
     ...listFiles(describeFiles(version)),
     ...update,
     shared_with: audience,
     ...(replayed && { replayed }),
     ...(unchecked.length > 0 && { unchecked }),
-    render: NOT_DISPLAYED,
+    render: describeDisplay(found, version.number, MAX_PROBLEMS),
   });
 }
 
@@ -128,11 +160,13 @@ const FORBIDDEN: ToolError = {
 };
 
 export const createArtifact = (
-  { service, checker, logger }: ArtifactToolDeps,
-  { caller, call, signal }: ArtifactToolRun,
+  deps: ArtifactToolDeps,
+  run: ArtifactToolRun,
   { title, kind, description, entry, files }: CreateArtifactArgs,
-): Promise<string> =>
-  answer({ logger, signal }, true, async () => {
+): Promise<string> => {
+  const { service, checker, logger } = deps;
+  const { caller, call, signal } = run;
+  return answer({ logger, signal }, true, async () => {
     const refusal =
       findRepeated(files.map(({ path }) => path)) ??
       measure(
@@ -158,15 +192,22 @@ export const createArtifact = (
     const opened =
       change.replayed && (await service.open(caller, change.artifact.artifactId, 'content'));
     const audience = opened && opened.ok ? opened.value.audience : 'owner';
-    return formatWritten({ change, audience, unchecked: draft.unchecked });
+    return formatWritten(deps, run, { change, audience, unchecked: draft.unchecked });
   });
+};
 
 export const updateArtifact = (
-  { service, checker, logger }: ArtifactToolDeps,
-  { caller, call: { key, origin }, signal }: ArtifactToolRun,
+  deps: ArtifactToolDeps,
+  run: ArtifactToolRun,
   args: UpdateArtifactArgs,
-): Promise<string> =>
-  answer({ logger, signal }, true, async (known) => {
+): Promise<string> => {
+  const { service, checker, logger } = deps;
+  const {
+    caller,
+    call: { key, origin },
+    signal,
+  } = run;
+  return answer({ logger, signal }, true, async (known) => {
     const { artifact_id: id, base_version: baseVersion, title, entry, reason } = args;
     const { edits = [], files = [], remove = [] } = args;
     const edited = [...new Set(edits.map(({ path }) => path))];
@@ -217,7 +258,7 @@ export const updateArtifact = (
        */
       const repeated = await service.publish(caller, id, { baseVersion, files: [] }, call);
       return repeated.ok
-        ? formatWritten({
+        ? formatWritten(deps, run, {
             change: repeated.value,
             audience,
             update: { previous_version: baseVersion },
@@ -272,7 +313,7 @@ export const updateArtifact = (
     if (!published.ok) {
       return refuse(published.error);
     }
-    return formatWritten({
+    return formatWritten(deps, run, {
       change: published.value,
       audience,
       unchecked: draft.unchecked,
@@ -283,3 +324,4 @@ export const updateArtifact = (
       },
     });
   });
+};

@@ -1,12 +1,12 @@
-import { memo, useEffect } from 'react';
+import { memo, useEffect, useMemo } from 'react';
 import { cn, Button, useLocalize } from '@librechat/client';
-import { AppWindow, FileText, Workflow } from 'lucide-react';
+import { AppWindow, FileText, TriangleAlert, Workflow } from 'lucide-react';
 import type { StoredContentPart, TArtifactKind } from 'librechat-data-provider';
 import type { ComponentType, NamedExoticComponent } from 'react';
-import type { ArtifactWriting, LibraryArtifact } from '../../core/parts/exhibit';
+import type { ArtifactWriting, PublishedArtifact } from '../../core/parts/exhibit';
 import type { ExhibitPanel } from '../../react/host';
+import { publishedArtifacts, publishedBy, writingArtifacts } from '../../core/parts/exhibit';
 import { ARTIFACT_ROW_NAV_SPACING, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
-import { publishedArtifacts, writingArtifacts } from '../../core/parts/exhibit';
 import { useMessagePartsHost } from '../../react/host';
 
 type Kind = {
@@ -27,7 +27,7 @@ const KINDS: Readonly<Record<TArtifactKind, Kind>> = {
 
 const useNoPanel = (): ExhibitPanel | null => null;
 
-type ArtifactLinkProps = LibraryArtifact & {
+type ArtifactLinkProps = PublishedArtifact & {
   /** Whether the reply it was published in is still being written. */
   isSubmitting: boolean;
 };
@@ -38,6 +38,8 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
   version,
   kind,
   title,
+  problems,
+  isPending,
   isSubmitting,
 }: ArtifactLinkProps) {
   const localize = useLocalize();
@@ -70,6 +72,17 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
       <span className="shrink-0 text-xs font-normal">
         {localize('com_ui_exhibit_version', { 0: String(version) })}
       </span>
+      {isPending && isSubmitting && (
+        <span className="text-text-tertiary min-w-0 truncate text-xs font-normal">
+          {localize('com_ui_exhibit_checking')}
+        </span>
+      )}
+      {problems !== undefined && (
+        <span className="text-text-warning flex shrink-0 items-center gap-1 text-xs font-normal">
+          <TriangleAlert className="size-3.5" aria-hidden="true" />
+          {localize('com_ui_exhibit_problems', { count: problems })}
+        </span>
+      )}
     </>
   );
   /** Not a button, and taller than one: the note below says where the artifact can be opened. */
@@ -117,6 +130,25 @@ export const ArtifactLink: NamedExoticComponent<ArtifactLinkProps> = memo(functi
   );
 });
 
+/** The row of a call that stands by itself, if it has published something. */
+export function CallLink({
+  callId,
+  output,
+  isSubmitting,
+}: {
+  callId?: string;
+  output: string;
+  isSubmitting: boolean;
+}): React.JSX.Element | null {
+  const { useExhibitPanel = useNoPanel } = useMessagePartsHost();
+  const saved = useExhibitPanel()?.saved;
+  const published = useMemo(
+    () => publishedBy({ id: callId, output }, saved),
+    [callId, output, saved],
+  );
+  return published ? <ArtifactLink {...published} isSubmitting={isSubmitting} /> : null;
+}
+
 /** Keeps the panel informed of a call that is still writing. Draws nothing: the call's row does. */
 export function ArtifactFollower({ callId, args, kind, artifactId }: ArtifactWriting): null {
   const { useExhibitPanel = useNoPanel } = useMessagePartsHost();
@@ -136,7 +168,10 @@ export function ArtifactLinks({
   parts: ReadonlyArray<StoredContentPart | undefined>;
   isSubmitting: boolean;
 }): React.JSX.Element[] {
-  const links = publishedArtifacts(parts).map((artifact) => (
+  const { useExhibitPanel = useNoPanel } = useMessagePartsHost();
+  const saved = useExhibitPanel()?.saved;
+  const published = useMemo(() => publishedArtifacts(parts, saved), [parts, saved]);
+  const links = published.map((artifact) => (
     <ArtifactLink key={artifact.artifactId} {...artifact} isSubmitting={isSubmitting} />
   ));
   if (!isSubmitting) {

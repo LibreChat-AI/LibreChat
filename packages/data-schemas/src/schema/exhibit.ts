@@ -143,9 +143,13 @@ export const artifactReportSchema: Schema<IArtifactReport> = new Schema<IArtifac
     artifactId: { type: String, required: true },
     number: { type: Number, required: true },
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-    source: { type: String, enum: ['viewer'], required: true },
+    source: { type: String, enum: ['viewer', 'declined'], required: true },
     renderId: { type: String, required: true },
-    status: { type: String, enum: ['ok', 'blank', 'errors', 'timeout'], required: true },
+    status: {
+      type: String,
+      enum: ['ok', 'blank', 'errors', 'timeout', 'declined'],
+      required: true,
+    },
     errors: {
       type: [
         new Schema<ArtifactReport['errors'][number]>(

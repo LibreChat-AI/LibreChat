@@ -53,6 +53,7 @@ const {
   resolveToolRoleGrants,
   createChatRunFileBindings,
   createChatSdkFileSession,
+  createArtifactChannel,
   createAxiosInstance,
   getCodeApiAuthHeaders,
   getCodeExecutionBaseUrl,
@@ -569,6 +570,11 @@ const initializeClientWithProvider = async ({
         actionsEnabled: ctx.actionsEnabled,
         accessibleMcpServerNames: ctx.accessibleMcpServerNames,
         jobCreatedAt,
+        artifactChannel: createArtifactChannel({
+          streamId,
+          jobCreatedAt,
+          streams: GenerationJobManager,
+        }),
         ...(runContext?.unattended === true && { unattended: true }),
       });
 

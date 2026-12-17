@@ -1,9 +1,8 @@
 import { useCallback, useContext, useMemo } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { useToastContext } from '@librechat/client';
-import { useQueryClient } from '@tanstack/react-query';
+import { dataService } from 'librechat-data-provider';
 import { AnimatedText } from '@librechat/chat/components';
-import { QueryKeys, dataService } from 'librechat-data-provider';
 import { setDefaultMessagePartsHost, pendingSteersByConvoId } from '@librechat/chat/react';
 import { useRecoilCallback, useRecoilValue, useResetRecoilState, useSetRecoilState } from 'recoil';
 import {
@@ -11,13 +10,7 @@ import {
   liveAppliedSteerIdsAtom,
   escalatingSteerFamily,
 } from '@librechat/chat/react';
-import type {
-  ArtifactWriting,
-  ExhibitPanel,
-  LibraryArtifact,
-  ToolCallChrome,
-} from '@librechat/chat/react';
-import type { RecoilValue } from 'recoil';
+import type { ArtifactWriting, ExhibitPanel, ToolCallChrome } from '@librechat/chat/react';
 import type { TOptions } from 'i18next';
 import type {
   MessagePartArtifactPanel,
@@ -46,9 +39,9 @@ import {
 } from '~/Providers';
 import {
   draftAtom,
+  savedAtom,
   exhibitAtom,
   openExhibitAtom,
-  offerExhibitAtom,
   followExhibitAtom,
   settleExhibitAtom,
   ExhibitSlotContext,
@@ -58,18 +51,17 @@ import {
   useAppAgentBuilderAccess,
 } from '~/components/Messages/Content/Error/host';
 import { getToolCallAttachments } from '~/components/Chat/Messages/Content/toolCallAttachment';
-import { artifactsUndocked, useAppToolArtifactClaim } from '~/components/Artifacts/state';
+import useOffer, { useIsPanelFree } from '~/components/Exhibit/useOffer';
 import { useToolCallPartQuery } from '~/data-provider/Messages/queries';
+import { useAppToolArtifactClaim } from '~/components/Artifacts/state';
 import useSmoothStreaming from '~/hooks/Messages/useSmoothStreaming';
 import { ptcTraceByToolCallId, ptcTraceKey } from '~/hooks/SSE/ptc';
 import useTranscriptAgent from '~/hooks/Agents/useTranscriptAgent';
 import { sandboxStartingByToolCallId } from '~/hooks/SSE/sandbox';
 import { useFileDownload } from '~/data-provider/Files/queries';
-import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import { useMCPIconMap, useMCPServerNames } from '~/hooks/MCP';
 import useLoadedSkill from '~/hooks/Skills/useLoadedSkill';
 import useBalanceDisplay from '~/hooks/useBalanceDisplay';
-import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { chatDirectionAtom } from '~/store/chatDirection';
 import { showThinkingAtom } from '~/store/showThinking';
 import { reportBoundaryError } from '~/lib/rum/logs';
@@ -154,44 +146,21 @@ function useAppExhibitPanel(): ExhibitPanel | null {
   const hasSlot = useContext(ExhibitSlotContext);
   const exhibit = useAtomValue(exhibitAtom);
   const isCovered = useAtomValue(draftAtom) !== null;
+  const saved = useAtomValue(savedAtom);
   const open = useSetAtom(openExhibitAtom);
-  const take = useSetAtom(offerExhibitAtom);
   const write = useSetAtom(followExhibitAtom);
   const settle = useSetAtom(settleExhibitAtom);
-  const client = useQueryClient();
-  /** There the panel covers the chat, so it opens only when asked for. */
-  const isSheet = useScaledMaxWidth(ARTIFACTS_SHEET_MAX_WIDTH);
   const close = useCallback(() => open(null), [open]);
-  const isUndocked = useAtomValue(artifactsUndocked);
-  /** A snapshot read: the rows need not follow the artifacts of other messages. */
-  const isFree = useRecoilCallback(
-    ({ snapshot }) =>
-      () => {
-        const read = <T,>(state: RecoilValue<T>) => snapshot.getLoadable(state).valueMaybe();
-        const isTaken =
-          !isUndocked &&
-          read(store.artifactsVisibility) === true &&
-          read(store.currentArtifactId) != null;
-        return !isSheet && !isTaken;
-      },
-    [isSheet, isUndocked],
-  );
+  const isFree = useIsPanelFree();
+  const offer = useOffer();
   const follow = useCallback(
     (writing: ArtifactWriting) => write(writing, isFree()),
     [write, isFree],
   );
-  const offer = useCallback(
-    (artifact: LibraryArtifact) => {
-      take(artifact, isFree());
-      /** For a panel that stays at the version the reader has chosen. */
-      void client.invalidateQueries([QueryKeys.artifact, artifact.artifactId]);
-    },
-    [take, client, isFree],
-  );
   const current = isCovered ? null : exhibit;
   return useMemo(
-    () => (hasSlot ? { current, open, close, offer, follow, settle } : null),
-    [hasSlot, current, open, close, offer, follow, settle],
+    () => (hasSlot ? { current, saved, open, close, offer, follow, settle } : null),
+    [hasSlot, current, saved, open, close, offer, follow, settle],
   );
 }
 

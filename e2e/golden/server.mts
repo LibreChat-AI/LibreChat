@@ -25,6 +25,15 @@ const REDIS = {
   REDIS_KEY_PREFIX: `golden-${randomBytes(6).toString('hex')}`,
 };
 
+const secret = (bytes: number) => randomBytes(bytes).toString('hex');
+/** The same for every server of this process, since two of them can be one installation. */
+const SECRETS = {
+  CREDS_KEY: secret(32),
+  CREDS_IV: secret(16),
+  JWT_SECRET: secret(32),
+  JWT_REFRESH_SECRET: secret(32),
+};
+
 async function freePort(): Promise<number> {
   const server = net.createServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -49,6 +58,8 @@ export interface Setup {
   limited?: boolean;
   /** An API key's run may use only the MCP servers its owner approved for the key. */
   delegated?: boolean;
+  /** The artifact library is on. */
+  exhibits?: boolean;
   /** Agents may use memories, and instructions with the word `BLOCKED` may not reach a model. */
   filtered?: boolean;
 }
@@ -69,7 +80,8 @@ export class Server {
     this.setup = setup;
   }
 
-  async start(urls: { provider: string; mcp: string }): Promise<void> {
+  /** With `first`, it is another server of the same installation: same database, same secrets. */
+  async start(urls: { provider: string; mcp: string }, first?: Server): Promise<void> {
     this.home = fs.mkdtempSync(path.join(os.tmpdir(), 'golden-'));
     const dist = path.join(this.home, 'dist');
     fs.mkdirSync(dist);
@@ -80,15 +92,7 @@ export class Server {
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(createConfig(urls, this.setup), null, 2));
 
-    this.database = this.setup.replicated
-      ? await MongoMemoryReplSet.create({
-          replSet: { count: 1, ip: '127.0.0.1' },
-          instanceOpts: [{ launchTimeout: MONGO_MS }],
-        })
-      : await MongoMemoryServer.create({
-          instance: { ip: '127.0.0.1', launchTimeout: MONGO_MS },
-        });
-    this.mongo = this.database.getUri('golden');
+    this.mongo = first ? first.mongo : await this.createDatabase();
 
     const port = await freePort();
     this.origin = `http://127.0.0.1:${port}`;
@@ -135,6 +139,18 @@ export class Server {
     this.tick = `http://127.0.0.1:${at(written, 'scheduleTickPort')}/tick`;
   }
 
+  private async createDatabase(): Promise<string> {
+    this.database = this.setup.replicated
+      ? await MongoMemoryReplSet.create({
+          replSet: { count: 1, ip: '127.0.0.1' },
+          instanceOpts: [{ launchTimeout: MONGO_MS }],
+        })
+      : await MongoMemoryServer.create({
+          instance: { ip: '127.0.0.1', launchTimeout: MONGO_MS },
+        });
+    return this.database.getUri('golden');
+  }
+
   /** Everything the server printed. */
   get log(): string {
     return path.join(this.home, 'server.log');
@@ -175,13 +191,9 @@ function environment(): NodeJS.ProcessEnv {
   for (const [key, value] of Object.entries(process.env)) {
     if (KEPT.includes(key.toUpperCase()) || key.startsWith('MONGOMS_')) kept[key] = value;
   }
-  const secret = (bytes: number) => randomBytes(bytes).toString('hex');
   return {
     ...kept,
-    CREDS_KEY: secret(32),
-    CREDS_IV: secret(16),
-    JWT_SECRET: secret(32),
-    JWT_REFRESH_SECRET: secret(32),
+    ...SECRETS,
     SESSION_EXPIRY: '3600000',
     REFRESH_TOKEN_EXPIRY: '3600000',
     ALLOW_EMAIL_LOGIN: 'true',

@@ -16,7 +16,7 @@ import type { Dispatch, ElementType, ReactNode, RefObject, SetStateAction } from
 import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query';
 import type { TShowToast } from '@librechat/client';
 import type { PluggableList } from 'unified';
-import type { ArtifactWriting, LibraryArtifact } from '../core/parts/exhibit';
+import type { ArtifactWriting, LibraryArtifact, SavedArtifacts } from '../core/parts/exhibit';
 import type { ErrorEnvironment, ErrorSource } from '../core/errors';
 import type { CurrencyConfig } from '../core/usage/format';
 import type { ApprovalResumeHost } from './approval';
@@ -265,6 +265,8 @@ export type ErrorActionsProps = {
 export type ExhibitPanel = {
   /** What is on display, if anything: one version of one artifact. */
   current: Pick<LibraryArtifact, 'artifactId' | 'version'> | null;
+  /** What calls of this page's runs have saved before they answered, by the id of the call. */
+  saved?: SavedArtifacts;
   /** Shows an artifact because the reader asked for it. */
   open: (artifact: LibraryArtifact) => void;
   close: () => void;

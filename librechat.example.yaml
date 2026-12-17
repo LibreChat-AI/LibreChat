@@ -2260,6 +2260,7 @@ endpoints:
 #     inlineLimit: 128       # Text in KB the model may write in one call
 #     readLimit: 64          # Text in KB of a file returned at a time
 #     checkStartMs: 15000    # Time a change may wait until its check begins (this file only)
+#     displayWaitMs: 3000    # Time the agent waits to learn how the panel displays a change, 0 to 10000. 0 turns it off
 #   reports:                 # What the panel found out when it displayed an artifact (errors, missing
 #                            # files), for the agent of the person who looked
 #     retentionDays: 30      # Days until a report is removed

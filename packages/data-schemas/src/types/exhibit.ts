@@ -135,11 +135,16 @@ export interface IArtifactBlob {
 
 /**
  * What was found out when a version was displayed. `blank` drew nothing, `timeout` never answered.
+ * `declined` is only in a row of the source of that name.
  */
-export type ArtifactReportStatus = 'ok' | 'blank' | 'errors' | 'timeout';
+export type ArtifactReportStatus = 'ok' | 'blank' | 'errors' | 'timeout' | 'declined';
 
-/** Who displayed it. A row of its own for each, so that one does not replace the other. */
-export type ArtifactReportSource = 'viewer';
+/**
+ * Where it comes from. A row of its own for each, so that one does not replace the other.
+ * `declined` is a client that a run asked and that does not display the version. Its `renderId` is
+ * the id of the question, so that an old no is not taken for an answer to a new one.
+ */
+export type ArtifactReportSource = 'viewer' | 'declined';
 
 /** Written by the page itself, so every text in it is as untrusted as the artifact. */
 export interface ArtifactReport {
@@ -179,6 +184,12 @@ export interface ArtifactReportKey {
   number: number;
   user: string | Types.ObjectId;
   source: ArtifactReportSource;
+}
+
+/** What a run that has asked for a report finds. */
+export interface ArtifactAnswer {
+  report: LeanArtifactReport | null;
+  declined: boolean;
 }
 
 export type SaveArtifactReportInput = ArtifactReportKey &

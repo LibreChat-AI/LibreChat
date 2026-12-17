@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Harness } from './harness.mts';
-import type { Reply, Stream } from './client.mts';
+import type { Client, Reply, Stream } from './client.mts';
 import type { Json } from './json.mts';
 import { at, text } from './json.mts';
 import { received } from './remote.mts';
@@ -22,8 +22,12 @@ export interface Started {
 export class Chat {
   private harness: Harness;
 
-  constructor(harness: Harness) {
+  private reader: Client;
+
+  /** `reader` is the server a browser follows its runs on, when that is another one. */
+  constructor(harness: Harness, reader: Client = harness.client) {
     this.harness = harness;
+    this.reader = reader;
   }
 
   /** The body of a new message; `extra` turns it into a later one, an edit or a regeneration. */
@@ -64,7 +68,7 @@ export class Chat {
       ...(again && { resume: 'true' }),
     });
     const path = `/api/agents/chat/stream/${conversation}?${query}`;
-    const stream = await this.harness.client.stream(path, {
+    const stream = await this.reader.stream(path, {
       token: this.harness.owner.token,
       headers: PROTOCOL,
       step: again ? 'second stream' : 'stream',

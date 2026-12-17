@@ -10,6 +10,14 @@ export type LibraryArtifact = {
   title: string;
 };
 
+/** What a writer's output says. */
+export type PublishedArtifact = LibraryArtifact & {
+  /** How many problems were found when the version was displayed to the person. */
+  problems?: number;
+  /** It is saved, and its call has not answered: it waits to learn how the version displays. */
+  isPending?: boolean;
+};
+
 /** What a call does to one file: gives it whole, replaces text in it, or removes it. */
 export type ArtifactFileChange = {
   path: string;
@@ -27,7 +35,7 @@ export const isArtifactWriter = (name: string | undefined): boolean =>
 
 /** The start of a result, which is all that a shortened output is sure to hold. */
 const PUBLISHED =
-  /^\{"artifact_id":"([\w-]+)","version":(\d+),"kind":"(html|react|document|diagram)","title":"((?:[^"\\\n]|\\.)*)/;
+  /^\{"artifact_id":"([\w-]+)","version":(\d+),"kind":"(html|react|document|diagram)","title":"((?:[^"\\\n]|\\.)*)(?:","problems":(\d+))?/;
 
 const isKind = (value: string): value is TArtifactKind =>
   value === 'html' || value === 'react' || value === 'document' || value === 'diagram';
@@ -42,11 +50,18 @@ function unquote(text: string): string {
 }
 
 /** The artifact a writer's output says it published, or nothing when it saved none. */
-export function parsePublished(output: string | null | undefined): LibraryArtifact | undefined {
-  const [, artifactId, version, kind, title] = output?.match(PUBLISHED) ?? [];
-  return artifactId !== undefined && isKind(kind)
-    ? { artifactId, version: Number(version), kind, title: unquote(title) }
-    : undefined;
+export function parsePublished(output: string | null | undefined): PublishedArtifact | undefined {
+  const [, artifactId, version, kind, title, problems] = output?.match(PUBLISHED) ?? [];
+  if (artifactId === undefined || !isKind(kind)) {
+    return undefined;
+  }
+  return {
+    artifactId,
+    version: Number(version),
+    kind,
+    title: unquote(title),
+    ...(problems !== undefined && { problems: Number(problems) }),
+  };
 }
 
 export type ArtifactLineKey =
@@ -95,20 +110,34 @@ export function parseRefusal(output: string | null | undefined): string | undefi
   return REFUSED.test(output) ? (output.match(REFUSED_CODE)?.[1] ?? '') : undefined;
 }
 
+/** What calls have saved before they answered, by the id of the call. */
+export type SavedArtifacts = Readonly<Record<string, LibraryArtifact>>;
+
+/** What one writer published: what its answer says, or what it had saved when there is none. */
+export function publishedBy(
+  call: { id?: string; output?: string | null },
+  saved: SavedArtifacts = {},
+): PublishedArtifact | undefined {
+  const early = call.id ? saved[call.id] : undefined;
+  return parsePublished(call.output) ?? (early && { ...early, isPending: !call.output });
+}
+
 /** What these calls published, each artifact once, at its newest version. */
 export function publishedArtifacts(
   parts: ReadonlyArray<StoredContentPart | undefined>,
-): LibraryArtifact[] {
-  const found = new Map<string, LibraryArtifact>();
+  saved: SavedArtifacts = {},
+): PublishedArtifact[] {
+  const found = new Map<string, PublishedArtifact>();
   for (const part of parts) {
     if (part?.type !== ContentTypes.TOOL_CALL) {
       continue;
     }
     const call = part[ContentTypes.TOOL_CALL];
-    if (!call || !('name' in call) || !isArtifactWriter(call.name) || !('output' in call)) {
+    if (!call || !('name' in call) || !isArtifactWriter(call.name)) {
       continue;
     }
-    const artifact = parsePublished(call.output);
+    const output = 'output' in call ? call.output : undefined;
+    const artifact = publishedBy({ id: call.id, output }, saved);
     if (artifact && artifact.version >= (found.get(artifact.artifactId)?.version ?? 0)) {
       found.set(artifact.artifactId, artifact);
     }

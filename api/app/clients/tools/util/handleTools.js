@@ -365,7 +365,13 @@ const loadTools = async ({
     const { req, toolRegistry } = options;
     const markerTool =
       resolveAgentBuilderTool({ tool, req, agentId: agent?.id, toolRegistry }) ??
-      resolveArtifactTool({ tool, req, agent, toolRegistry });
+      resolveArtifactTool({
+        tool,
+        req,
+        agent,
+        toolRegistry,
+        channel: options.artifactChannel,
+      });
     if (markerTool) {
       requestedTools[tool] = markerTool;
       continue;

@@ -22,7 +22,7 @@ export const MODELS = {
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds, limited, filtered, delegated }: Setup,
+  { approvalSeconds, limited, filtered, delegated, exhibits }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -36,6 +36,9 @@ export function createConfig(
     version: '1.3.11',
     cache: true,
     sessionHandoff: true,
+    ...(exhibits && {
+      exhibits: { enabled: true, origin: { url: 'http://artifacts.localhost' } },
+    }),
     ...(limited && { balance: { enabled: true, startBalance: 10_000_000 } }),
     ...(filtered && {
       memory: { personalize: true },
@@ -100,7 +103,8 @@ export function createConfig(
           background: { enabled: true },
           ...(delegated && { integrations: { mode: 'delegated' } }),
         },
-        toolApproval: { enabled: true, mode: 'bypass', ask: ['mcp:plain:guarded'] },
+        /* With approvals on, the results of a batch are passed on together. */
+        toolApproval: { enabled: !exhibits, mode: 'bypass', ask: ['mcp:plain:guarded'] },
       },
       custom: [
         {

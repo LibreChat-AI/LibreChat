@@ -8,15 +8,14 @@ import {
   writingOf,
   artifactLine,
   parseRefusal,
-  parsePublished,
   UNKNOWN_OUTCOME,
   parseFileChanges,
 } from '../../core/parts/exhibit';
 import DiffView, { buildEditPreviewDiff, diffPreviewText } from './DiffView';
 import { toolPanelSpacingClassName } from '../../react/parts/disclosure';
 import useFollowScroll from '../../react/parts/useFollowScroll';
-import { ArtifactFollower, ArtifactLink } from './ArtifactLink';
 import { useToolCallIntent } from '../../react/parts/intent';
+import { ArtifactFollower, CallLink } from './ArtifactLink';
 import CodeWindowHeader from './CodeWindowHeader';
 import useToolCallState from './useToolCallState';
 import useLazyHighlight from './useLazyHighlight';
@@ -117,7 +116,6 @@ export default function ArtifactCall({
   const localize = useLocalize();
   const intent = useToolCallIntent(args);
   const line = useMemo(() => artifactLine(toolName, args, output), [toolName, args, output]);
-  const published = useMemo(() => parsePublished(output), [output]);
   const refusal = parseRefusal(output);
   const text =
     intent ?? localize(line.key, { 0: line.title ?? localize('com_ui_exhibit_untitled') });
@@ -212,7 +210,7 @@ export default function ArtifactCall({
           )}
         </div>
       </div>
-      {!hideLink && published && <ArtifactLink {...published} isSubmitting={isSubmitting} />}
+      {!hideLink && <CallLink callId={callId} output={output} isSubmitting={isSubmitting} />}
       {writing && <ArtifactFollower {...writing} />}
     </>
   );

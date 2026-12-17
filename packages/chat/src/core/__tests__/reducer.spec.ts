@@ -211,6 +211,20 @@ describe('reduceStep', () => {
     expect(writes).toHaveLength(0);
   });
 
+  it('passes on that an artifact has a new version, and ignores events it does not know', () => {
+    const state = createStreamState();
+    const { ctx, writes } = createContext();
+    const data = { artifactId: 'one', version: 2, kind: 'html' as const, title: 'A', ask: 'ask' };
+    expect(reduceStep(state, { event: StepEvents.ON_ARTIFACT_VERSION, data }, ctx)).toEqual([
+      { type: 'artifact-version', event: data },
+    ]);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const newer: StepEvent = JSON.parse('{"event":"on_something_newer","data":{}}');
+    expect(reduceStep(state, newer, ctx)).toEqual([]);
+    expect(writes).toHaveLength(0);
+    warn.mockRestore();
+  });
+
   it.each(['path', 'file_path'])(
     'settles the sandbox signal and reports a skill authored with %s',
     (field) => {
