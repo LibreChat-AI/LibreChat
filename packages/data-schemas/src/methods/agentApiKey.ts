@@ -1,4 +1,3 @@
-import type { ClientSession } from 'mongoose';
 import type { Types } from 'mongoose';
 import type {
   AgentApiKeyCreateResult,
@@ -7,9 +6,8 @@ import type {
   IAgentApiKey,
   AgentApiKeyBinding,
 } from '~/types';
-import { startRequiredTransactionSession } from '~/utils/transactions';
+import { isChannelOwnerClosed, openChannelOwner } from './channelOwner';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
-import { prepareChannelOwnerAdmission } from './channelOwner';
 import { createChannelIndexGate } from './channelIndexes';
 import { hashToken, getRandomValues } from '~/crypto';
 import logger from '~/config/winston';
@@ -81,29 +79,20 @@ export function createAgentApiKeyMethods(mongoose: typeof import('mongoose')): {
         ...(data.binding ? { binding: data.binding } : {}),
         ...(data.binding && tenantId ? { tenantId } : {}),
       };
-      const persist = async (session?: ClientSession): Promise<IAgentApiKey> => {
-        const [created] = await AgentApiKey.create([record], session ? { session } : {});
-        return created;
-      };
       let apiKeyDoc: IAgentApiKey;
       if (data.binding) {
         await ensureBoundKeyIndexes();
-        const admit = await prepareChannelOwnerAdmission(mongoose, {
-          userId: String(data.userId),
-          tenantId,
-        });
-        const session = await startRequiredTransactionSession(mongoose);
-        try {
-          const created = await session.withTransaction(async () => {
-            if (!(await admit(session))) throw new Error('Bound-key owner unavailable');
-            return persist(session);
-          });
-          if (!created) throw new Error('Bound-key write did not commit');
-          apiKeyDoc = created;
-        } finally {
-          await session.endSession();
+        const owner = { userId: String(data.userId), tenantId };
+        if (!(await openChannelOwner(mongoose, owner)))
+          throw new Error('Bound-key owner unavailable');
+        apiKeyDoc = await AgentApiKey.create({ ...record, unchecked: true });
+        // Deletion closes the account before it looks for keys. Nobody has seen this one yet.
+        if (await isChannelOwnerClosed(mongoose, owner)) {
+          await AgentApiKey.deleteOne({ _id: apiKeyDoc._id });
+          throw new Error('Bound-key owner unavailable');
         }
-      } else apiKeyDoc = await persist();
+        await AgentApiKey.updateOne({ _id: apiKeyDoc._id }, { $unset: { unchecked: 1 } });
+      } else apiKeyDoc = await AgentApiKey.create(record);
 
       return {
         id: String(apiKeyDoc._id),

@@ -32,7 +32,7 @@ export default function OAuthError() {
         return localize('com_ui_slack_workspaces_changed');
       case 'slack_stale_install':
       case 'slack_invalid_install':
-        return localize('com_ui_slack_workspaces_restart');
+        return localize('com_ui_slack_workspaces_start_again');
       case 'missing_code':
         return localize('com_ui_oauth_error_missing_code');
       case 'missing_state':

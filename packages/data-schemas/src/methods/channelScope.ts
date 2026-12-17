@@ -3,13 +3,13 @@ import type { ClientSession } from 'mongoose';
 import type { AgentChannelRecord } from '~/models/channel';
 import { isSlackWorkspaceActive, touchSlackWorkspace } from './slackWorkspaceScope';
 import { isChannelOwnerOpen, touchChannelOwnerAdmission } from './channelOwner';
-import { startRequiredTransactionSession } from '~/utils/transactions';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
 import { createChannelScopeModel } from '~/models/channelScope';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
 import { slackIdentityFilter } from './channelProvider';
+import { restoreRoute } from './slackRouteScope';
 
 export function assertChannelTenant(tenantId: string | undefined): void {
   const current = getTenantId();
@@ -72,21 +72,6 @@ export async function isChannelScopeClosed(
     .exists({ _id: key(tenantId, channelId), closed: true })
     .read('primary');
   return closed != null;
-}
-
-export async function lockChannelScope(
-  mongoose: typeof import('mongoose'),
-  tenantId: string | undefined,
-  channelId: string,
-  session: ClientSession,
-): Promise<void> {
-  assertChannelTenant(tenantId);
-  const locked = await createChannelScopeModel(mongoose).updateOne(
-    { _id: key(tenantId, channelId) },
-    { $inc: { revision: 1 } },
-    { session },
-  );
-  if (locked.matchedCount !== 1) throw new Error('Channel serialization fence unavailable');
 }
 
 interface ChannelAuthority {
@@ -237,16 +222,10 @@ export async function closeChannelScope(
   mongoose: typeof import('mongoose'),
   tenantId: string | undefined,
   channelId: string,
-  session?: ClientSession,
 ): Promise<void> {
   assertChannelTenant(tenantId);
   const model = createChannelScopeModel(mongoose);
   const filter = { _id: key(tenantId, channelId) };
-  if (session) {
-    const closed = await model.updateOne(filter, { $set: { closed: true } }, { session });
-    if (closed.matchedCount !== 1) throw new Error('Channel closure fence unavailable');
-    return;
-  }
   try {
     await model.updateOne(
       filter,
@@ -259,7 +238,11 @@ export async function closeChannelScope(
   }
 }
 
-/** Status, credential redaction and closure commit together; dependent erasure is retryable. */
+/**
+ * The first write ends the channel: without an active parent nothing has authority. Its scope is
+ * closed before its rows are deleted, so a writer that stores a row later finds it closed. Every
+ * step can be repeated, and the cleanup does so for a channel that stays `deleting`.
+ */
 export async function retireAgentChannel(
   mongoose: typeof import('mongoose'),
   connection: { tenantId?: string; channelId: string; createdBy: string },
@@ -267,53 +250,36 @@ export async function retireAgentChannel(
 ): Promise<AgentChannelRecord | null> {
   const { tenantId, channelId, createdBy } = connection;
   assertChannelTenant(tenantId);
-  if (
-    !(await createAgentChannelModel(mongoose)
-      .exists({
-        channelId,
-        createdBy,
-        tenantId: tenantId || { $in: [null, ''] },
-      })
-      .read('primary'))
-  )
-    return null;
-  await initializeChannelScope(mongoose, tenantId, channelId);
-  const session = await startRequiredTransactionSession(mongoose);
-  try {
-    const deleting = await session.withTransaction(async () => {
-      const record = await createAgentChannelModel(mongoose)
-        .findOneAndUpdate(
-          { channelId, createdBy, tenantId: tenantId || { $in: [null, ''] } },
-          {
-            $set: { status: 'deleting' },
-            ...(redactCredentials
-              ? {
-                  $unset: {
-                    encryptedBotToken: '',
-                    encryptedSigningSecret: '',
-                  },
-                }
-              : {}),
-          },
-          { new: true, session },
-        )
-        .select('+encryptedBotToken +encryptedSigningSecret')
-        .lean();
-      if (!record) return null;
-      await closeChannelScope(mongoose, tenantId, channelId, session);
-      await createSlackRouteModel(mongoose).deleteMany(
-        { tenantId: tenantId || { $in: [null, ''] }, channelId },
-        { session },
-      );
-      return record;
-    });
-    if (!deleting) return null;
-    await createChannelIdentityModel(mongoose).deleteMany({
-      tenantId: tenantId || '_',
-      'identity.channelId': channelId,
-    });
-    return deleting;
-  } finally {
-    await session.endSession();
-  }
+  const partition = tenantId || { $in: [null, ''] };
+  const deleting = await createAgentChannelModel(mongoose)
+    .findOneAndUpdate(
+      { channelId, createdBy, tenantId: partition },
+      {
+        $set: { status: 'deleting' },
+        ...(redactCredentials && {
+          $unset: { encryptedBotToken: '', encryptedSigningSecret: '' },
+        }),
+      },
+      { new: true },
+    )
+    .select('+encryptedBotToken +encryptedSigningSecret')
+    .lean();
+  if (!deleting) return null;
+  await closeChannelScope(mongoose, tenantId, channelId);
+  const routes = createSlackRouteModel(mongoose);
+  const own = { tenantId: partition, channelId };
+  const unchecked = await routes
+    .find({ ...own, unchecked: true })
+    .read('primary')
+    .lean();
+  // An assignment that this deletion overtakes must not cost the previous channel its route.
+  for (const route of unchecked) await restoreRoute(mongoose, route);
+  // One that stores its route only now finds the scope closed and takes it back itself, and after a
+  // stop the cleanup does. Until then messages follow the route it replaces.
+  await routes.deleteMany({ ...own, 'replaced.channelId': { $in: [null, channelId] } });
+  await createChannelIdentityModel(mongoose).deleteMany({
+    tenantId: tenantId || '_',
+    'identity.channelId': channelId,
+  });
+  return deleting;
 }

@@ -242,7 +242,7 @@ const MODEL_STREAM_ERROR_TYPES: Record<ModelStreamFailure, ErrorTypes> = {
 };
 
 /** Safe fallback for an older client that cannot localize these new error types yet. */
-const MODEL_STREAM_FALLBACK: Record<ModelStreamFailure, string> = {
+export const MODEL_STREAM_FALLBACK: Record<ModelStreamFailure, string> = {
   closed: 'The model provider closed the connection before the response finished. Try again.',
   stalled: 'The model provider stopped sending the response, and the request timed out. Try again.',
 };

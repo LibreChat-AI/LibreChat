@@ -38,19 +38,12 @@
         },
         {
           "data": {
-            "choices": [
-              {
-                "delta": {
-                  "content": "\n\nError: terminated"
-                },
-                "finish_reason": "stop",
-                "index": 0
-              }
-            ],
-            "created": "<time>",
-            "id": "<completion:1>",
-            "model": "<agent main>",
-            "object": "chat.completion.chunk"
+            "error": {
+              "code": null,
+              "message": "The model provider closed the connection before the response finished. Try again. (Response id: <completion:1>)",
+              "param": null,
+              "type": "server_error"
+            }
           }
         },
         {
