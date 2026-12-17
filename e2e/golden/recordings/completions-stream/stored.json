@@ -324,6 +324,7 @@
         "conversationId": "<id:2>",
         "createdAt": "<time>",
         "endpoint": "agents",
+        "error": false,
         "expiredAt": null,
         "isCreatedByUser": false,
         "isUserSubmitted": false,
