@@ -290,7 +290,7 @@ describe('artifact directive grammar', () => {
 
     const [artifactNode] = await screen.findAllByTestId('art');
     expect(artifactNode.getAttribute('data-id')).toBe('counter');
-    expect(artifactNode.getAttribute('data-content')).toBe(`${body}\n`);
+    expect(artifactNode.getAttribute('data-content')).toBe(body);
   });
 
   it('preserves 4-space indented unfenced HTML and unfenced markdown containing inner fences', async () => {
@@ -313,8 +313,8 @@ describe('artifact directive grammar', () => {
 
     const nodes = await screen.findAllByTestId('art');
     expect(nodes.map((node) => node.getAttribute('data-content'))).toEqual([
-      `${indentedHtml}\n`,
-      `${unfencedMarkdown}\n`,
+      indentedHtml,
+      unfencedMarkdown,
       '',
     ]);
   });
@@ -339,8 +339,8 @@ describe('artifact directive grammar', () => {
 
     const nodes = await screen.findAllByTestId('art');
     expect(nodes.map((node) => node.getAttribute('data-content'))).toEqual([
-      'const a = 1;\n\n> inner quote\nconst b = 2;\n',
-      'first line\n\nsecond line\n',
+      'const a = 1;\n\n> inner quote\nconst b = 2;',
+      'first line\n\nsecond line',
     ]);
   });
 });

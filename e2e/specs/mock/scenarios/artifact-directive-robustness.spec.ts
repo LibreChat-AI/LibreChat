@@ -123,7 +123,7 @@ test('unfenced artifact content preserves blank lines, emphasis characters, head
     const downloadPath = await download.path();
     expect(downloadPath).not.toBeNull();
     const downloaded = await readFile(downloadPath!, 'utf8');
-    expect(downloaded).toBe(`${UNFENCED_BODY}\n`);
+    expect(downloaded).toBe(UNFENCED_BODY);
   } finally {
     await deleteMessagesByConversation([conversationId]);
     await deleteConversations([conversationId]);

@@ -61,9 +61,11 @@ const trackClosers: Extension = {
 type Completion = 'open' | 'closing' | 'closed';
 
 /**
- * Strip the closing `:::` line (including any 0-3 space indentation before it) from the
- * container-relative body serialized by micromark, mirroring `getSearchRange` in
- * `packages/api/src/artifacts/update.ts` while staying clean inside nested blockquotes/lists.
+ * Strip the closing `:::` line (including its preceding line break and any 0-3 space indentation)
+ * from the container-relative body serialized by micromark. Omitting that separator newline matches
+ * how `replaceArtifactContent` in `packages/api/src/artifacts/update.ts` keeps the `\n:::` boundary
+ * intact without duplicating blank lines across saves, while staying clean inside nested
+ * blockquotes/lists.
  */
 function rawArtifactBody(rawContent: string, closeText: string): string {
   const withoutFence = rawContent.endsWith(closeText)
@@ -71,7 +73,7 @@ function rawArtifactBody(rawContent: string, closeText: string): string {
     : rawContent;
   const normalized = withoutFence.replace(/\r\n?/g, '\n');
   const lastNewline = normalized.lastIndexOf('\n');
-  return lastNewline === -1 ? '' : normalized.slice(0, lastNewline + 1);
+  return lastNewline === -1 ? '' : normalized.slice(0, lastNewline);
 }
 
 export const artifactPlugin: Plugin<[], Root> = function () {
