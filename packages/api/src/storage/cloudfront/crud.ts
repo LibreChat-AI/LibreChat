@@ -219,14 +219,18 @@ export async function saveURLToCloudFront(
 /** Save file from URL to S3 and return CloudFront URL with fetched metadata. */
 export async function saveURLToCloudFrontWithMetadata(
   params: SaveURLParams & { sign?: boolean },
+  download?: Parameters<typeof saveURLToS3WithMetadata>[1],
 ): Promise<SaveURLResult> {
   const { sign = false, ...rest } = params;
   const regionOptions = getRegionPathOptions(rest);
-  return saveURLToS3WithMetadata({
-    ...rest,
-    ...regionOptions,
-    urlBuilder: (p) => getCloudFrontURL({ ...p, ...regionOptions, sign }),
-  });
+  return saveURLToS3WithMetadata(
+    {
+      ...rest,
+      ...regionOptions,
+      urlBuilder: (p) => getCloudFrontURL({ ...p, ...regionOptions, sign }),
+    },
+    download,
+  );
 }
 
 /** Upload file to S3 and return CloudFront URL. */
