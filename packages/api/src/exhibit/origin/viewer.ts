@@ -8,7 +8,7 @@ import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
 import type { TokenRetirementSignals } from '~/auth/twoFactor';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { CheckArtifactAccess } from '../access';
-import type { ViewGrant } from './token';
+import type { PersonGrant } from './token';
 import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { resolveStrictAppConfig } from '~/app/service';
 import { checkAccess } from '~/middleware/access';
@@ -40,7 +40,7 @@ export interface ViewerDeps {
 
 export interface ViewerAccess {
   /** The person an address was made for, if a session from that time would still be accepted. */
-  load: (grant: ViewGrant) => Promise<IUser | null>;
+  load: (grant: PersonGrant) => Promise<IUser | null>;
   /** The same conditions as for `GET /api/artifacts/:id`. A lookup that fails throws. */
   mayRead: (viewer: IUser, id: string) => Promise<boolean>;
 }

@@ -69,6 +69,8 @@ export interface PublicArtifact {
   artifactId: string;
   title: string;
   kind: TArtifactKind;
+  /** The state of the link this was read from. Grows with each change. */
+  revision: number;
   /** The version the link shows now. */
   version: number;
   /** Whether the link follows the live version, or names this one. */
@@ -92,8 +94,14 @@ export interface PublicAccessDeps {
   env: NodeJS.ProcessEnv;
 }
 
-/** Null for every reason there is, so that nobody learns whether an address was ever valid. */
-export type OpenPublicLink = (linkId: string) => Promise<PublicArtifact | null>;
+/**
+ * Null for every reason there is, so that nobody learns whether an address was ever valid.
+ *
+ * `revision` is a state of the link that the caller knows to exist, from a signed address. An
+ * answer from before it is looked up again: otherwise this server would refuse, for as long as it
+ * remembers, the version that another one has just shown.
+ */
+export type OpenPublicLink = (linkId: string, revision?: number) => Promise<PublicArtifact | null>;
 
 /** Whether the role lets its members make artifacts public. */
 async function mayMakePublic(
@@ -159,7 +167,7 @@ export function createPublicAccess({
 
   /** Runs in the tenant of the link. */
   async function resolve(
-    { artifactId, version, publishedBy, ...link }: LeanArtifactLink,
+    { artifactId, version, revision, publishedBy, ...link }: LeanArtifactLink,
     tenantId?: string,
   ): Promise<PublicArtifact | null> {
     const [publisher, artifact] = await Promise.all([
@@ -184,6 +192,7 @@ export function createPublicAccess({
       artifactId,
       title: artifact.title,
       kind: artifact.kind,
+      revision,
       version: number,
       newest: version === undefined,
       expiresAt: endOf(link, settingsIn(config)),
@@ -215,12 +224,12 @@ export function createPublicAccess({
     return found;
   }
 
-  return async (linkId) => {
+  return async function open(linkId, revision = 0): Promise<PublicArtifact | null> {
     if (!LINK_ID.test(linkId) || !isSharedLinksEnabled(env)) {
       return null;
     }
     const known = answers.get(linkId);
-    if (known) {
+    if (known && known.revision >= revision) {
       return isOver(known) ? null : known;
     }
     if (refusals.get(linkId)) {
@@ -228,7 +237,8 @@ export function createPublicAccess({
     }
     const shared = running.get(linkId);
     if (shared) {
-      return shared;
+      const found = await shared;
+      return !found || found.revision >= revision ? found : open(linkId, revision);
     }
     const lookup = lookUp(linkId).finally(() => running.delete(linkId));
     running.set(linkId, lookup);

@@ -24,7 +24,7 @@ import type { AllMethods, AppConfig, ArtifactSnapshot } from '@librechat/data-sc
 import type { Express } from 'express';
 import type { ArtifactStorageStrategy } from '../store';
 import type { OriginMountDeps } from './mount';
-import type { ViewGrant } from './token';
+import type { PersonGrant } from './token';
 import { checkStoredAccountBan } from '~/auth/ban';
 import { createArtifactAccess } from '../access';
 import { createArtifactStore } from '../store';
@@ -116,6 +116,7 @@ async function start(
     getAppConfig: async () => config,
     isBanned: (id) =>
       checkStoredAccountBan(id, () => ({ get: async (key) => bans.get(key) }), true),
+    openPublicLink: async () => null,
     env,
     store,
     logger: { error: errors },
@@ -184,7 +185,7 @@ const get = (
   app: Express,
   { artifact }: ArtifactSnapshot,
   file: string,
-  grant: Partial<ViewGrant> = {},
+  grant: Partial<PersonGrant> = {},
 ): request.Test => {
   const signed = tokens?.sign({
     userId: artifact.author.toString(),

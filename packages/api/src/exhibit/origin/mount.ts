@@ -8,9 +8,10 @@ import type {
   ServedArtifactFile,
 } from '@librechat/data-schemas';
 import type { Application } from 'express';
+import type { PersonGrant, LinkGrant, ViewGrant } from './token';
+import type { OpenPublicLink, PublicArtifact } from '../public';
 import type { ArtifactStore } from '../store';
 import type { ViewerDeps } from './viewer';
-import type { ViewGrant } from './token';
 import type { OriginEnv } from './link';
 import { createClosedOrigin, createOriginHandler } from './handler';
 import { configuredOrigin, configuredTokens } from './link';
@@ -31,10 +32,21 @@ const RECENT = { maxAge: 30_000, maxCount: 500 };
 export interface OriginMountDeps extends Omit<ViewerDeps, 'db'> {
   db: ViewerDeps['db'] & Pick<ExhibitMethods, 'getServedArtifact' | 'getServedContent'>;
   store: Pick<ArtifactStore, 'read'>;
+  /** Remembers its answer itself, so nothing here may keep what it said. */
+  openPublicLink: OpenPublicLink;
   loadConfig: () => Promise<AppConfig | undefined>;
   env: OriginEnv;
   logger: { error: (...args: unknown[]) => void };
 }
+
+/**
+ * Whether a link still shows the version of an address. A pinned link shows only that one. One
+ * that follows the live version also leaves the pages open that it opened before a change.
+ */
+const isShown = (link: PublicArtifact, grant: LinkGrant): boolean =>
+  link.artifactId === grant.artifactId &&
+  link.tenantId === grant.tenantId &&
+  (link.version === grant.version || (link.newest && grant.newest));
 
 /** The address of a view names the tenant, because whoever opens it has no session. */
 const within = <T>({ tenantId }: ViewGrant, run: () => Promise<T>): Promise<T> =>
@@ -51,9 +63,22 @@ export function createArtifactMount(
 ): (app: Application, config?: AppConfig) => Promise<void> {
   const { db, store, env, logger } = deps;
   const viewers = createViewerAccess(deps);
+  /** Two, so that visitors of public links push out nothing that signed-in people need. */
   const recent = createRecent<ServedArtifact>(RECENT);
+  const shown = createRecent<ServedArtifact>(RECENT);
 
-  async function loadVersion(grant: ViewGrant): Promise<ServedArtifact | null> {
+  /** The link is asked every time. Only the version is kept, and a version never changes. */
+  async function loadShown(grant: LinkGrant): Promise<ServedArtifact | null> {
+    const link = await deps.openPublicLink(grant.linkId, grant.revision);
+    if (!link || !isShown(link, grant)) {
+      return null;
+    }
+    const { tenantId, artifactId, version } = grant;
+    const key = JSON.stringify([tenantId, artifactId, version]);
+    return shown(key, () => within(grant, () => db.getServedArtifact(grant)));
+  }
+
+  async function loadRead(grant: PersonGrant): Promise<ServedArtifact | null> {
     const [viewer, version] = await Promise.all([viewers.load(grant), db.getServedArtifact(grant)]);
     return viewer && version && (await viewers.mayRead(viewer, version.id)) ? version : null;
   }
@@ -102,9 +127,12 @@ export function createArtifactMount(
           origin: origin.value,
           scripts: { view, shim },
           loadVersion: (grant) => {
+            if ('linkId' in grant) {
+              return loadShown(grant);
+            }
             const { tenantId, userId, credentials, artifactId, version } = grant;
             const key = JSON.stringify([tenantId, userId, credentials, artifactId, version]);
-            return recent(key, () => within(grant, () => loadVersion(grant)));
+            return recent(key, () => within(grant, () => loadRead(grant)));
           },
           loadContent: (grant, file) => within(grant, () => loadContent(grant, file)),
           onError: (error) =>
