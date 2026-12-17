@@ -230,7 +230,9 @@ export async function createRemoteRun(
   const { signal } = execution;
   const model = primaryConfig.model_parameters?.model || primaryConfig.model || '';
   /** Passed on every run: the SDK makes its own only when counts come with the messages, and
-   *  without a counter it neither shortens nor summarizes a history that is too long. */
+   *  without a counter it neither shortens nor summarizes a history that is too long. The
+   *  calibration and fading state of earlier turns (`contextMeta`), which the web chat carries over,
+   *  is left out on purpose: it changes few prompts and would have to be stored with each response. */
   const tokenCounter = await helpers.createCachedTokenCounter(
     encodingForModel(model),
     appConfig?.endpoints?.[EModelEndpoint.agents]?.tokenCountCache,
