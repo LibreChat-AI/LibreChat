@@ -217,6 +217,44 @@ for (const entry of ENTRIES) {
 }
 
 for (const route of ROUTES) {
+  golden(harness, `${route}-json/caller-leaves`, async (run) => {
+    const agent = await run.agent('main');
+    run.script('main', { text: ['Half an ans'], hold: new Gate() });
+    const asked = remote.begin(route, ask(route, agent, 'Hi'));
+    await harness.timeline.reached('provider', 'golden-main held');
+    asked.leave();
+    return { answer: await asked.ended };
+  });
+
+  for (const allowed of [true, false]) {
+    golden(harness, `${route}-json/project${allowed ? '' : '-not-allowed'}`, async (run) => {
+      const { token } = harness.owner;
+      const agent = await run.agent('main');
+      run.script('main', { text: ['Blue'] }, { text: ['Red'] });
+      const first = await remote.post('responses', ask('responses', agent, 'Hi', { store: true }));
+      const parent = text(first.body, 'id');
+      const stored = await harness.store.db.collection('messages').findOne({ messageId: parent });
+      const conversation = text(stored, 'conversationId');
+      const project = await harness.client.expect('/api/projects', {
+        token,
+        body: { name: 'Golden', instructions: 'Answer in rhyme.' },
+      });
+      await harness.client.expect(`/api/projects/conversations/${conversation}`, {
+        method: 'PUT',
+        token,
+        body: { projectId: text(project, '_id') },
+      });
+      const place =
+        route === 'completions'
+          ? { conversation_id: conversation, parent_message_id: parent }
+          : { previous_response_id: parent };
+      await projects(allowed);
+      const answer = await remote.post(route, ask(route, agent, 'And now?', place));
+      await projects(true);
+      return { answer };
+    });
+  }
+
   golden(harness, `${route}-stream/caller-leaves`, async (run) => {
     const agent = await run.agent('main');
     run.script('main', { text: ['Half an ans'], hold: new Gate() });
@@ -467,3 +505,12 @@ golden(harness, 'responses-json/background-without-replica-set', async (run) => 
     answer: await remote.post('responses', ask('responses', agent, 'Hi', { background: true })),
   };
 });
+
+/** Whether the owner's role may use projects. */
+async function projects(use: boolean): Promise<void> {
+  await harness.client.expect('/api/admin/roles/ADMIN/permissions', {
+    method: 'PATCH',
+    token: harness.owner.token,
+    body: { permissions: { PROJECTS: { USE: use } } },
+  });
+}

@@ -12,7 +12,8 @@ export class Store {
   private seen = new Map<Watched, Set<string>>();
 
   constructor(uri: string) {
-    this.client = new MongoClient(uri);
+    /* Named, so `count.mts` can leave out what the harness itself reads. */
+    this.client = new MongoClient(uri, { appName: 'golden' });
   }
 
   get db(): Db {

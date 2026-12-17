@@ -2,6 +2,7 @@ import type { Harness } from './harness.mts';
 import type { Reply, Stream } from './client.mts';
 import type { Json } from './json.mts';
 import { joinText } from './normalize.mts';
+import { at, text } from './json.mts';
 
 export type Route = 'completions' | 'responses';
 export type Mode = 'json' | 'stream';
@@ -76,13 +77,45 @@ export class Remote {
     return this.harness.client.send(PATHS[route], { token: key, body });
   }
 
-  get(path: string): Promise<Reply> {
-    return this.harness.client.send(`/api/agents/v1${path}`, { token: this.harness.owner.key });
+  get(path: string, key = this.harness.owner.key): Promise<Reply> {
+    return this.harness.client.send(`/api/agents/v1${path}`, { token: key });
   }
 
-  open(route: Route, body: Json): Promise<Stream> {
+  /** Reads a background response until it looks as `ready` says. */
+  async poll(id: string, ready: (body: unknown) => boolean = over, key?: string): Promise<Reply> {
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const read = await this.get(`/responses/${id}`, key);
+      if (ready(read.body)) return read;
+      if (Date.now() > deadline) throw new Error(`Still waiting: ${JSON.stringify(read)}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  /** Another key of the same owner. */
+  async key(extra: Json = {}): Promise<string> {
+    const { token } = this.harness.owner;
+    const body = { name: 'golden extra', ...extra };
+    return text(await this.harness.client.expect('/api/api-keys', { token, body }), 'key');
+  }
+
+  /** Asks for one JSON answer, and can walk away before it comes. */
+  begin(route: Route, body: Json): { ended: Promise<unknown>; leave: () => void } {
+    const controller = new AbortController();
+    const options = { token: this.harness.owner.key, body };
+    const ended = this.harness.client
+      .request(PATHS[route], options, controller.signal)
+      .then(({ status }) => ({ status }))
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) throw error;
+        return 'left without an answer';
+      });
+    return { ended, leave: () => controller.abort() };
+  }
+
+  open(route: Route, body: Json, key = this.harness.owner.key): Promise<Stream> {
     return this.harness.client.stream(PATHS[route], {
-      token: this.harness.owner.key,
+      token: key,
       body: { ...body, stream: true },
       step: 'answer',
     });
@@ -95,6 +128,11 @@ export class Remote {
     await stream.ended;
     return received(stream);
   }
+}
+
+/** Whether a background response has ended. */
+export function over(body: unknown): boolean {
+  return !['queued', 'in_progress'].includes(String(at(body, 'status')));
 }
 
 /** What a stream gave its caller. */

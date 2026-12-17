@@ -5,6 +5,9 @@ export const PROVIDER = 'Golden';
 /** The same provider behind Anthropic's protocol. */
 export const NATIVE = 'Golden Messages';
 
+/** A word that the content filter keeps from the model, where a setup has one. */
+export const BLOCKED = 'BLOCKED';
+
 /** Turns are scripted per model, so each role in a case has a model of its own. */
 export const MODELS = {
   main: 'golden-main',
@@ -19,7 +22,7 @@ export const MODELS = {
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds, limited }: Setup,
+  { approvalSeconds, limited, filtered }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -34,6 +37,17 @@ export function createConfig(
     cache: true,
     sessionHandoff: true,
     ...(limited && { balance: { enabled: true, startBalance: 10_000_000 } }),
+    ...(filtered && {
+      memory: { personalize: true },
+      filters: {
+        agentInstructions: {
+          pii: {
+            starterPatterns: [],
+            customPatterns: [{ id: 'golden', label: 'blocked word', regex: BLOCKED }],
+          },
+        },
+      },
+    }),
     interface: {
       remoteAgents: { use: true, create: true },
       schedules: { use: true, minIntervalMinutes: 1 },
@@ -78,6 +92,7 @@ export function createConfig(
           'ask_user_question',
           'run_in_background',
           'skills',
+          ...(filtered ? ['memory'] : []),
         ],
         fileSharing: { enabled: true },
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),

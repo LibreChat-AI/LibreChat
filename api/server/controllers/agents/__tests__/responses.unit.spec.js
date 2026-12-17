@@ -1516,6 +1516,116 @@ describe('createResponse controller', () => {
     expect(api.createRun).not.toHaveBeenCalled();
   });
 
+  /* The shared executor must keep this route's own order: where a run is refused decides what has
+   * been read and whether the caller already holds an open stream. */
+  describe('order of the steps before the model call', () => {
+    let steps;
+    const step =
+      (name, value) =>
+      async (...args) => {
+        steps.push(name);
+        return typeof value === 'function' ? value(...args) : value;
+      };
+
+    beforeEach(() => {
+      const api = require('@librechat/api');
+      steps = [];
+      api.validateResponseRequest.mockReturnValueOnce({
+        request: { model: 'agent-123', input: 'Hello', stream: true },
+      });
+      api.initializeAgent.mockResolvedValueOnce({
+        id: 'agent-123',
+        model: 'claude-3',
+        model_parameters: {},
+        toolRegistry: {},
+        edges: [],
+        memoryToolsRegistered: true,
+      });
+      mockBuildAgentScopedContext.mockImplementationOnce(step('files', new Map()));
+      mockBuildInlineMemoryContext.mockImplementationOnce(
+        jest.requireActual('@librechat/api').buildInlineMemoryContext,
+      );
+      require('~/models').getFormattedMemories.mockImplementationOnce(
+        step('memories', { withKeys: 'likes blue', withoutKeys: 'likes blue' }),
+      );
+      require('~/server/services/Agents/balance').admit.mockImplementationOnce(step('balance'));
+      api.setupStreamingResponse.mockImplementationOnce(() => steps.push('stream'));
+      api.createRun.mockImplementationOnce(
+        step('model', { processStream: jest.fn().mockResolvedValue(undefined) }),
+      );
+    });
+
+    /** One-time steps a refused run never reached must not answer the next test. */
+    afterEach(() => {
+      const api = require('@librechat/api');
+      const admit = require('~/server/services/Agents/balance').admit;
+      const { getFormattedMemories } = require('~/models');
+      for (const [mock, value] of [
+        [mockBuildAgentScopedContext, new Map()],
+        [mockBuildInlineMemoryContext, ''],
+        [mockApplyContextToAgent, undefined],
+        [getFormattedMemories, { withKeys: '', withoutKeys: '' }],
+        [api.createRun, { processStream: jest.fn().mockResolvedValue(undefined) }],
+        [admit, undefined],
+      ]) {
+        mock.mockReset().mockResolvedValue(value);
+      }
+      api.setupStreamingResponse.mockReset();
+    });
+
+    it('reads files and memories before it checks the balance and opens the stream', async () => {
+      mockApplyContextToAgent.mockImplementationOnce(step('instructions'));
+
+      await createResponse(req, res);
+
+      expect(steps).toEqual(['files', 'memories', 'instructions', 'balance', 'stream', 'model']);
+    });
+
+    it('has read files and memories when the balance refuses the run', async () => {
+      const { AgentRunBalanceError } = jest.requireActual('@librechat/api');
+      const refuse = () => {
+        throw new AgentRunBalanceError();
+      };
+      require('~/server/services/Agents/balance')
+        .admit.mockReset()
+        .mockImplementationOnce(step('balance', refuse));
+
+      await createResponse(req, res);
+
+      expect(steps).toEqual(['files', 'memories', 'balance']);
+      expect(require('@librechat/api').sendResponsesErrorResponse.mock.calls[0][1]).toBe(429);
+    });
+
+    it('runs without memories when they cannot be read', async () => {
+      const fail = () => {
+        throw new Error('memories unavailable');
+      };
+      require('~/models')
+        .getFormattedMemories.mockReset()
+        .mockImplementationOnce(step('memories', fail));
+
+      await createResponse(req, res);
+
+      expect(steps).toEqual(['files', 'memories', 'balance', 'stream', 'model']);
+      expect(mockApplyContextToAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ sharedRunContext: '' }),
+      );
+      expect(require('@librechat/api').sendResponsesErrorResponse).not.toHaveBeenCalled();
+    });
+
+    it('answers a context that cannot be built with an error status', async () => {
+      const fail = () => {
+        throw new Error('instructions unavailable');
+      };
+      mockApplyContextToAgent.mockImplementationOnce(step('instructions', fail));
+
+      await createResponse(req, res);
+
+      expect(steps).toEqual(['files', 'memories', 'instructions']);
+      expect(require('@librechat/api').sendResponsesErrorResponse.mock.calls[0][1]).toBe(500);
+    });
+  });
+
   it('holds the balance reservation until the run settles, then releases it', async () => {
     const balance = require('~/server/services/Agents/balance');
     const release = jest.fn(async () => undefined);

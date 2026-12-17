@@ -1,6 +1,9 @@
 import { golden as record, setup } from './harness.mts';
 import { ask, ENTRIES, received, Remote, ROUTES } from './remote.mts';
 import type { Case, Seen } from './harness.mts';
+import type { Route } from './remote.mts';
+import type { Reply } from './client.mts';
+import type { Json } from './json.mts';
 import { FORBIDDEN } from './provider.mts';
 import { Gate } from './timeline.mts';
 import { text } from './json.mts';
@@ -91,6 +94,26 @@ for (const route of ROUTES) {
     return { second, third: await remote.post(route, ask(route, agent, 'And now?')) };
   });
 
+  golden(`${route}-caller-leaves`, async (run) => {
+    const agent = await run.agent('main');
+    run.script('main', { text: ['Half an ans'], hold: new Gate() }, { text: ['Free again'] });
+    const key = await remote.key();
+    const stream = await remote.open(route, ask(route, agent, 'Hi'), key);
+    await harness.timeline.reached('provider', 'golden-main held');
+    stream.leave();
+    await stream.ended;
+    return { next: await next(route, ask(route, agent, 'And now?'), key) };
+  });
+
+  golden(`${route}-provider-fails`, async (run) => {
+    const agent = await run.agent('main');
+    run.script('main', { refuse: { status: 400, message: 'The provider said no' } });
+    run.script('main', { text: ['Free again'] });
+    const key = await remote.key();
+    const failed = await remote.post(route, ask(route, agent, 'Hi'), key);
+    return { failed, next: await next(route, ask(route, agent, 'And now?'), key) };
+  });
+
   golden(`${route}-server-gone`, async (run) => {
     const agent = await run.agent('main', { tools: ['echo_mcp_gone', 'echo_mcp_plain'] });
     run.script('main', { text: ['Done without it'] });
@@ -99,12 +122,12 @@ for (const route of ROUTES) {
 
   golden(`${route}-server-gone-strict`, async (run) => {
     const agent = await run.agent('main', { tools: ['echo_mcp_gone', 'echo_mcp_plain'] });
-    const strict = await key({ mcpStrict: true });
+    const strict = await remote.key({ mcpStrict: true });
     return { answer: await remote.post(route, ask(route, agent, 'Use the tool'), strict) };
   });
 
   golden(`${route}-too-many`, async () => {
-    const busy = await key();
+    const busy = await remote.key();
     /* An agent that does not exist starts no run, and still counts. */
     const body = ask(route, 'agent_none', 'Hi');
     for (let count = 0; count < 20; count++) {
@@ -115,8 +138,11 @@ for (const route of ROUTES) {
   });
 }
 
-async function key(extra = {}): Promise<string> {
-  const { token } = harness.owner;
-  const body = { name: 'golden extra', ...extra };
-  return text(await harness.client.expect('/api/api-keys', { token, body }), 'key');
+/** Starts another run. The one before gives its place back a moment after its caller is gone. */
+async function next(route: Route, body: Json, key: string): Promise<Reply> {
+  for (let tries = 1; ; tries++) {
+    const reply = await remote.post(route, body, key);
+    if (reply.status !== 429 || tries === 10) return reply;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
 }
