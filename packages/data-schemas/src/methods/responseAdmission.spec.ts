@@ -333,14 +333,20 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       }),
   );
 
-  it.each(['a repeated request', 'the chat'] as const)(
-    'can always clean up a run whose response expired after a stop, when %s shortens it',
-    (who) =>
+  it.each([
+    ['a repeated request', 'no deadline'],
+    ['a repeated request', 'a later deadline'],
+    ['the chat', 'no deadline'],
+    ['the chat', 'a later deadline'],
+  ] as const)(
+    'can always clean up a run whose response expired after a stop, when %s shortens %s',
+    (who, before) =>
       scoped(async () => {
+        const later = before === 'a later deadline' ? new Date(Date.now() + DAY) : undefined;
         const past = new Date(Date.now() - 1000);
         for (let last = 1, stopped = true; stopped; last++) {
           await reset();
-          await reserve();
+          await reserve({ expiredAt: later });
           const retained = await storage.readCleanupIdentity(owner, 'resp_one');
           if (!retained) throw new Error('Expected a stored response');
           stopped = await stopAfter(last, () =>
@@ -352,7 +358,7 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           if (expired.deletedCount) {
             expect(identity).toMatchObject({ retirement: 'expired', expiredAt: past });
           } else {
-            expect(identity).toMatchObject({ retirement: undefined, expiredAt: undefined });
+            expect(identity).toMatchObject({ retirement: undefined, expiredAt: later });
             expect((await storage.read(owner, 'resp_one'))?.responseId).toBe('resp_one');
           }
         }

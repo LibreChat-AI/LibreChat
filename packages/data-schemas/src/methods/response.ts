@@ -956,8 +956,10 @@ export function createResponseStorage(
         .lean();
       const ownerAnchor = anchors.find((anchor) => anchor._id === ownerKey);
       const conversationAnchor = anchors.find((anchor) => anchor._id === conversationKey);
-      const scopeDeadline =
-        conversationAnchor?.expiredAt ?? (record ? undefined : conversationAnchor?.deadline);
+      // A noted deadline counts once the row is gone, even if the scope still has a later one.
+      const noted = record ? undefined : conversationAnchor?.deadline;
+      const admitted = conversationAnchor?.expiredAt;
+      const scopeDeadline = noted && (!admitted || noted < admitted) ? noted : admitted;
       const expiredAt =
         scopeDeadline && (!source.expiredAt || scopeDeadline < source.expiredAt)
           ? scopeDeadline
