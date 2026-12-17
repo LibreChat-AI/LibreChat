@@ -1,14 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.20
 
 - `ChatPanel` and `ChatRoot` take the whole width of the element they render in. In a flex or grid container that does not stretch its items, such as a column with `align-items: flex-start`, the chat was as narrow as its history, and 0 pixels wide without one. `ChatPanelMain` does the same in a column of the host's own.
+- A reply that stops because a tool call was cut off at the model's output limit says so to the reader, and its `turn` event ends with the reason `output_limit`. It needs a LibreChat server that reports this.
 
 ## 0.1.0-next.19
 
 - A follow-up the reader sent while the first reply of a new chat was running is shown when it becomes the next turn. The chat could stay on Stop without drawing it, though the reply was finished and saved on the server.
 - A queued follow-up that has already been answered no longer stays below its reply as the next turn until the next poll, up to 30 seconds later. That happened when the reader came back after the server had let go of the finished run. The server's record of how that run ended now clears it.
 - `ApprovalPick` takes an optional `generationCreatedAt`, the run the reader was looking at when they picked an approval mode. With it, the mode of a newer run replaces the pick. Without it, a pick stands as before.
+- An artifact whose attributes are separated by commas (`:::artifact{identifier="a", type="b"}`) stays one block of Markdown while a reply is written. It used to be split as plain text. For a host that reads artifacts itself, the root entry has `artifactDirective` (micromark) and `remarkArtifactDirective` (remark), which accept such a header next to the stock directive plugin.
 
 ## 0.1.0-next.18
 
