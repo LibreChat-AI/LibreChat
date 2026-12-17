@@ -130,9 +130,32 @@ describe('createRemoteRun', () => {
         collectedUsage: [],
         settleUsage,
         processRun: async () => {
+          const emit = (event: string, data: object) =>
+            handlers?.[event].handle(event, data as never);
+          const call = { id: 'call', name: 'search', args: '{"query":"all the words"}' };
+          emit('on_run_step', {
+            id: 'tool',
+            index: 0,
+            stepDetails: { type: 'tool_calls', tool_calls: [call] },
+          });
+          emit('on_run_step_completed', {
+            result: {
+              id: 'tool',
+              index: 0,
+              type: 'tool_call',
+              tool_call: { ...call, output: 'Nothing found' },
+            },
+          });
+          emit('on_run_step', {
+            id: 'text',
+            index: 1,
+            stepDetails: { type: 'message_creation', message_creation: { message_id: 'm' } },
+          });
           for (const text of ['Half an ', 'answer']) {
-            const delta = { id: 'step', delta: { content: [{ type: 'text', text }] } };
-            handlers?.on_message_delta.handle('on_message_delta', delta as never);
+            emit('on_message_delta', {
+              id: 'text',
+              delta: { content: [{ type: 'text', text }] },
+            });
           }
           controller.abort();
           throw new Error('aborted');
@@ -157,7 +180,20 @@ describe('createRemoteRun', () => {
     expect(settleUsage.mock.calls[0][2]?.()).toEqual({
       promptTokens: 7,
       completionTokens: countFormattedMessageTokens(
-        { role: 'assistant', content: 'Half an answer' },
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_call',
+              tool_call: {
+                name: 'search',
+                args: '{"query":"all the words"}',
+                output: 'Nothing found',
+              },
+            },
+            { type: 'text', text: 'Half an answer' },
+          ],
+        },
         'o200k_base',
       ),
     });

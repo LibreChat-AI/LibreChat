@@ -968,9 +968,19 @@ describe('OpenAIChatCompletionController', () => {
         expect(eagerToolExecution).toBe(
           req.body.include?.includes('server_tool_results') ? false : undefined,
         );
-        expect(handlers.on_run_step).toBeUndefined();
-        expect(handlers.on_run_step_delta).toBeUndefined();
-        expect(handlers.on_run_step_completed).toBeUndefined();
+        const call = { id: 'internal', name: 'get_time', args: '{"city":"Madrid"}' };
+        await handlers.on_run_step.handle('on_run_step', {
+          id: 'step-1',
+          index: 0,
+          stepDetails: { type: 'tool_calls', tool_calls: [{ ...call, args: '' }] },
+        });
+        await handlers.on_run_step_delta.handle('on_run_step_delta', {
+          id: 'step-1',
+          delta: { type: 'tool_calls', tool_calls: [{ index: 0, args: call.args }] },
+        });
+        await handlers.on_run_step_completed.handle('on_run_step_completed', {
+          result: { id: 'step-1', index: 0, type: 'tool_call', tool_call: call },
+        });
         await handlers.on_model_response.handle('on_model_response', {
           type: 'model_response',
           id: 'accepted-internal',

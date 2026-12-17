@@ -3717,8 +3717,12 @@ describe('createResponse controller', () => {
         const handlers = stream
           ? api.createResponsesEventHandlers.mock.results.at(-1).value.handlers
           : api.createAggregatorEventHandlers.mock.results.at(-1).value;
-        expect(customHandlers.on_run_step_completed).toBe(handlers.on_run_step_completed);
-        expect(customHandlers.on_run_step_completed.handle).toEqual(expect.any(Function));
+        const completed = { result: { id: 'step-1', type: 'tool_call', tool_call: {} } };
+        await customHandlers.on_run_step_completed.handle('on_run_step_completed', completed);
+        expect(handlers.on_run_step_completed.handle).toHaveBeenCalledWith(
+          'on_run_step_completed',
+          completed,
+        );
         expect(api.createOwnedToolEndHandler).toHaveBeenCalled();
       },
     );

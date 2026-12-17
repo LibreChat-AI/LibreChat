@@ -1,8 +1,18 @@
 import { logger } from '@librechat/data-schemas';
-import { Callback, encodingForModel } from '@librechat/agents';
-import { ContentTypes, EModelEndpoint, ResourceType } from 'librechat-data-provider';
+import { EModelEndpoint, ResourceType } from 'librechat-data-provider';
+import {
+  Callback,
+  GraphEvents,
+  encodingForModel,
+  createContentAggregator,
+} from '@librechat/agents';
+import type {
+  RunStep,
+  ToolEndEvent,
+  MessageDeltaEvent,
+  RunStepDeltaEvent,
+} from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
-import type { MessageDeltaEvent } from '@librechat/agents';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
 import type { RemoteAgentDeps, RemoteAgentServices } from './ports';
@@ -222,21 +232,30 @@ interface RunHelpers {
   createCachedTokenCounter: typeof createCachedTokenCounter;
 }
 
-/** Keeps the text a run answers with beside the handler that sends it. */
+type AnswerEvent = RunStep | RunStepDeltaEvent | MessageDeltaEvent | { result: ToolEndEvent };
+
+/** The events that write an answer's text and tool calls. */
+const ANSWER_EVENTS = [
+  GraphEvents.ON_RUN_STEP,
+  GraphEvents.ON_RUN_STEP_DELTA,
+  GraphEvents.ON_RUN_STEP_COMPLETED,
+  GraphEvents.ON_MESSAGE_DELTA,
+];
+
+/** Keeps what a run answers beside the handlers that send it, with the web chat's aggregator, so
+ *  that both count the same. */
 function collectAnswer(handlers: RunParams['customHandlers']) {
-  const texts: string[] = [];
-  const write = handlers?.on_message_delta;
-  if (!write) return { texts, handlers };
-  const collect: typeof write = {
-    handle: (event, data: MessageDeltaEvent | undefined, ...rest) => {
-      const content = data?.delta?.content;
-      for (const part of Array.isArray(content) ? content : []) {
-        if (part.type === ContentTypes.TEXT && part.text) texts.push(part.text);
-      }
-      return write.handle(event, data, ...rest);
-    },
-  };
-  return { texts, handlers: { ...handlers, on_message_delta: collect } };
+  const { contentParts, aggregateContent } = createContentAggregator();
+  const collecting: RunParams['customHandlers'] = { ...handlers };
+  for (const event of ANSWER_EVENTS) {
+    collecting[event] = {
+      handle: (name, data: AnswerEvent | undefined, ...rest) => {
+        if (data) aggregateContent({ event, data });
+        return handlers?.[event]?.handle(name, data, ...rest);
+      },
+    };
+  }
+  return { contentParts, handlers: collecting };
 }
 
 /** The one place where the remote agent API builds the graph of a prepared run. */
@@ -335,7 +354,7 @@ export async function createRemoteRun(
   const estimate: EstimateUsage = () => ({
     promptTokens: messages.reduce((total, message) => total + tokenCounter(message), 0),
     completionTokens: countFormattedMessageTokens(
-      { role: 'assistant', content: answer.texts.join('') },
+      { role: 'assistant', content: answer.contentParts },
       encoding,
     ),
   });
