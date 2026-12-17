@@ -86,7 +86,7 @@ async function open() {
 describe('History', () => {
   beforeEach(() => {
     mockList.mockReset();
-    mockGet.mockReset();
+    mockGet.mockReset().mockResolvedValue(null);
     mockRestore.mockReset();
     mockDelete.mockReset();
     mockToast.mockReset();
@@ -127,8 +127,9 @@ describe('History', () => {
     mockList.mockResolvedValue({ revisions: [newest, older] });
     mockRestore.mockResolvedValue({ ...skill, version: 5 });
     mount();
-    const [first, second] = await open();
-    expect(within(second).queryByRole('button', { name: 'com_ui_skill_revision_undo' })).toBeNull();
+    const [first] = await open();
+    expect(screen.queryByRole('button', { name: /revision_(undo|restore|delete)/ })).toBeNull();
+    await userEvent.click(within(first).getByRole('button', { name: /actor_agent/ }));
     await userEvent.click(
       within(first).getByRole('button', { name: 'com_ui_skill_revision_undo' }),
     );
@@ -148,7 +149,9 @@ describe('History', () => {
   it('offers no Undo once the skill has moved past the newest edit', async () => {
     mockList.mockResolvedValue({ revisions: [newest] });
     mount({ ...skill, version: 5 });
-    await open();
+    const [row] = await open();
+    await userEvent.click(within(row).getByRole('button', { name: /actor_agent/ }));
+    expect(screen.getByRole('button', { name: /revision_restore_label/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_skill_revision_undo' })).toBeNull();
   });
 
@@ -159,6 +162,7 @@ describe('History', () => {
     });
     mount();
     const [, second] = await open();
+    await userEvent.click(within(second).getByRole('button', { name: /actor_restore/ }));
     await userEvent.click(
       within(second).getByRole('button', { name: /com_ui_skill_revision_restore_label/ }),
     );
@@ -182,6 +186,7 @@ describe('History', () => {
     mockDelete.mockResolvedValue(undefined);
     mount();
     const [, second] = await open();
+    await userEvent.click(within(second).getByRole('button', { name: /actor_restore/ }));
     await userEvent.click(
       within(second).getByRole('button', { name: /com_ui_skill_revision_delete_label/ }),
     );
