@@ -11,7 +11,7 @@ import { getTransactionSupport } from '~/utils/transactions';
 import { eraseResponseTickets } from './responseTicket';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { runAsSystem } from '~/config/tenantContext';
-import { DURABLE_WRITE } from '~/utils/durability';
+import { durableWrite } from '~/utils/durability';
 
 /** Response-bound conversation IDs are immutable: jobs and checkpoints retain that identity.
  * An empty source scope is closed before replacement so delayed admission cannot orphan data. */
@@ -308,7 +308,7 @@ export async function closeResponseScopes(
     // eslint-disable-next-line no-restricted-syntax -- payload-free anchors use the validated tenant/owner scope hash and cannot be recreated by this mutation.
     const closed = await model.bulkWrite(operations, {
       ordered: false,
-      writeConcern: DURABLE_WRITE,
+      writeConcern: durableWrite(mongoose),
     });
     if (closed.matchedCount !== batch.length)
       throw new Error('Response scope closure was not acknowledged');

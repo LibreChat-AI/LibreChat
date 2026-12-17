@@ -8,7 +8,6 @@ import {
 } from './responseScope';
 import { tenantStorage } from '~/config/tenantContext';
 import { createResponseStorage } from './response';
-import { DURABLE_WRITE } from '~/utils/durability';
 import { createModels } from '~/models';
 
 describe('Response transaction owners with secondaryPreferred defaults', () => {
@@ -19,10 +18,14 @@ describe('Response transaction owners with secondaryPreferred defaults', () => {
   let mongo: MongoMemoryReplSet;
   let secondary: mongoose.mongo.MongoClient;
 
-  async function withReplicationPaused<T>(work: () => Promise<T>): Promise<T> {
-    await db.connection
+  /** Waits until the secondary has every earlier write. */
+  const replicated = () =>
+    db.connection
       .db!.collection('replication_barrier')
       .insertOne({}, { writeConcern: { w: 'majority' } });
+
+  async function withReplicationPaused<T>(work: () => Promise<T>): Promise<T> {
+    await replicated();
     const admin = secondary.db('admin');
     const configured = await admin.command({
       configureFailPoint: 'stopReplProducer',
@@ -37,6 +40,7 @@ describe('Response transaction owners with secondaryPreferred defaults', () => {
       return await work();
     } finally {
       await admin.command({ configureFailPoint: 'stopReplProducer', mode: 'off' });
+      await replicated();
     }
   }
 
@@ -51,7 +55,7 @@ describe('Response transaction owners with secondaryPreferred defaults', () => {
     await db.connect(mongo.getUri(), {
       readPreference: 'secondaryPreferred',
       autoIndex: false,
-      writeConcern: { w: 1 },
+      writeConcern: { w: 1, wtimeoutMS: 500 },
     });
     createModels(db);
     await Promise.all(
@@ -170,7 +174,6 @@ describe('Response transaction owners with secondaryPreferred defaults', () => {
           ],
         });
       await withReplicationPaused(async () => {
-        const limit = jest.replaceProperty(DURABLE_WRITE, 'wtimeoutMS', 500);
         // Each attempt finds the write that stopped the one before, so it gets one step further:
         // the message, the chat, and the confirmation of a chat that is already there.
         for (const chats of [0, 1, 1]) {
@@ -179,7 +182,6 @@ describe('Response transaction owners with secondaryPreferred defaults', () => {
             await db.model('Conversation').countDocuments({ conversationId }).read('primary'),
           ).toBe(chats);
         }
-        limit.restore();
         expect((await storage.read(owner, responseId))?.status).toBe('materializing');
       });
       expect((await finish()).ok).toBe(true);
@@ -204,9 +206,7 @@ describe('Response transaction owners with secondaryPreferred defaults', () => {
       });
       await withReplicationPaused(async () => {
         // The primary closes at once. Success is only reported when a majority has the closure.
-        const limit = jest.replaceProperty(DURABLE_WRITE, 'wtimeoutMS', 500);
         await expect(closeResponseScopes(db, owner, ['closed-conversation'])).rejects.toThrow();
-        limit.restore();
         expect(
           await secondary
             .db(db.connection.name)

@@ -50,7 +50,7 @@ import { tenantStorage } from '~/config/tenantContext';
 import { fixedScheduleClaim } from './fixedSchedule';
 import { referencedFileIds } from './fileReferences';
 import { createAclEntryMethods } from './aclEntry';
-import { DURABLE_WRITE } from '~/utils/durability';
+import { durableWrite } from '~/utils/durability';
 import { historyLeaseKey } from '~/utils/lease';
 import logger from '~/config/winston';
 
@@ -430,7 +430,7 @@ async function findOneAndMergeMessageProvenance(
     unsetContextMeta?: boolean;
     unsetPrivateText?: boolean;
     unsetExpiry?: boolean;
-    durable?: boolean;
+    durable?: ReturnType<typeof durableWrite>;
     retentionOnInsert?: { expiredAt: Date; isTemporary: false };
     createdAtOnInsert?: Date;
     prepareAppUpdate?: (
@@ -534,7 +534,7 @@ async function findOneAndMergeMessageProvenance(
             : getSaveTimestamps(options.timestamps, options.createdAtOnInsert),
           overwriteImmutable: options.materializing,
           session: options.session,
-          ...(options.durable && { writeConcern: DURABLE_WRITE }),
+          ...(options.durable && { writeConcern: options.durable }),
         },
       );
       if (message != null) {
@@ -1375,7 +1375,7 @@ export function createMessageMethods(
             overwriteImmutable: options.materializing,
             includeResultMetadata: true,
             session: deps.saveSession,
-            ...(deps.durable && { writeConcern: DURABLE_WRITE }),
+            ...(deps.durable && { writeConcern: durableWrite(mongoose) }),
           },
         );
         if (fast.value) {
@@ -1389,7 +1389,7 @@ export function createMessageMethods(
     return findOneAndMergeMessageProvenance(Message, identity, update, paths, fields, {
       ...options,
       session: deps.saveSession,
-      durable: deps.durable,
+      durable: deps.durable ? durableWrite(mongoose) : undefined,
       privateMessagePaths: privateMessagePaths(),
       prepareAppUpdate: (current, sanitized) =>
         prepareAppUpdate(sanitized, current, options.unsetContextMeta, options.retentionOnInsert),

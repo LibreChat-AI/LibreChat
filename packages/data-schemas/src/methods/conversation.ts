@@ -81,7 +81,7 @@ import { FixedScheduleConflict } from './fixedSchedule';
 import { decrementTagCounts } from './conversationTag';
 import { fixedScheduleClaim } from './fixedSchedule';
 import { chatPlaceholder } from './responseTicket';
-import { DURABLE_WRITE } from '~/utils/durability';
+import { durableWrite } from '~/utils/durability';
 import logger from '~/config/winston';
 
 const CHAT_PUBLICATION_FIELDS = [
@@ -3026,7 +3026,7 @@ export function createConversationMethods(
             includeResultMetadata: true,
             projection,
             session: deps?.saveSession,
-            ...(deps?.durable && { writeConcern: DURABLE_WRITE }),
+            ...(deps?.durable && { writeConcern: durableWrite(mongoose) }),
             ...timestampOptions,
             ...(materializing && {
               overwriteImmutable: true,

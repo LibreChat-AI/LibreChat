@@ -18,7 +18,7 @@ import {
 import { createTurnWriters, isRetainedTurn } from './responseTurn';
 import { settleTicket, shortenTurn } from './responseRepair';
 import { deletionJournal } from './deletionJournal';
-import { DURABLE_WRITE } from '~/utils/durability';
+import { durableWrite } from '~/utils/durability';
 import logger from '~/config/winston';
 
 /** A missed attempt means that another writer got through, so it is worth reading again. */
@@ -282,7 +282,7 @@ async function commit(
       .updateOne(
         { _id: new mongoose.Types.ObjectId(String(parent._id)) },
         { $set: { conversationId: ticket.conversationId } },
-        { writeConcern: DURABLE_WRITE },
+        { writeConcern: durableWrite(mongoose) },
       );
     return true;
   }

@@ -216,15 +216,17 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
           if (held) throw new FixedScheduleConflict();
         });
       }
-      const matched = await withoutMeiliIndexing(
-        model().findOneAndUpdate(
-          token == null
-            ? { ...filter, ...noFixedScheduleHold }
-            : { ...filter, ...eligible, fixedScheduleHold: token },
-          { $set: { fixedScheduleClaim: randomUUID() } },
-          { timestamps: false, projection: { _id: 1 }, session },
-        ),
-      ).lean();
+      const write = () =>
+        withoutMeiliIndexing(
+          model().findOneAndUpdate(
+            token == null
+              ? { ...filter, ...noFixedScheduleHold }
+              : { ...filter, ...eligible, fixedScheduleHold: token },
+            { $set: { fixedScheduleClaim: randomUUID() } },
+            { timestamps: false, projection: { _id: 1 }, session },
+          ),
+        ).lean();
+      const matched = await write();
       // New conversations still have no parent. A fixed writer must never recreate one.
       if (
         matched ||
@@ -236,6 +238,8 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
       ) {
         return;
       }
+      // Without a transaction, the conversation may have been created between the two steps.
+      if (stamp && token == null && session == null && (await write())) return;
       throw new FixedScheduleConflict();
     },
   };

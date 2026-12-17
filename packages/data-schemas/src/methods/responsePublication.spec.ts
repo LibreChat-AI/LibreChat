@@ -20,7 +20,7 @@ import { createStoredResponseModel } from '~/models/response';
 import { createConversationMethods } from './conversation';
 import { deletionJournal } from './deletionJournal';
 import { createResponseStorage } from './response';
-import { DURABLE_WRITE } from '~/utils/durability';
+import { durableWrite } from '~/utils/durability';
 import { createMessageMethods } from './message';
 import { interceptWrites } from './test-helpers';
 import { createUserMethods } from './user';
@@ -218,11 +218,14 @@ async function finishInTransaction(shape: Shape): Promise<boolean> {
       { session: saveSession },
     );
     if (!current) return false;
+    const { claim: claimFixedScheduleWrite } = createFixedScheduleHold(mongoose);
     const { saveMessage, getMessages, deleteMessages } = createMessageMethods(mongoose, {
       saveSession,
+      claimFixedScheduleWrite,
     });
     const { saveConvo } = createConversationMethods(mongoose, {
       saveSession,
+      claimFixedScheduleWrite,
       getMessages,
       deleteMessages,
     });
@@ -277,7 +280,8 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       mongoose.models.Conversation.createIndexes(),
       createStoredResponseModel(mongoose).createIndexes(),
     ]);
-    storage = createResponseStorage(mongoose);
+    const { claim } = createFixedScheduleHold(mongoose);
+    storage = createResponseStorage(mongoose, { claimFixedScheduleWrite: claim });
   });
   afterAll(async () => {
     await mongoose.disconnect();
@@ -562,7 +566,11 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       const seen = new Set<string>();
       const restore = interceptWrites(mongoose, {
         before: ({ name, collection, args }) => {
-          if (JSON.stringify(args).includes(`"writeConcern":${JSON.stringify(DURABLE_WRITE)}`))
+          if (
+            JSON.stringify(args).includes(
+              `"writeConcern":${JSON.stringify(durableWrite(mongoose))}`,
+            )
+          )
             seen.add(`${collection}.${name}`);
         },
       });
@@ -678,6 +686,28 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       expect(await chats().countDocuments({})).toBe(0);
     }));
 
+  it('continues when another finisher creates the chat while it looks for a schedule', () =>
+    scoped(async () => {
+      await seed('new chat');
+      let created = false;
+      const restore = interceptWrites(mongoose, {
+        after: async ({ name, collection }) => {
+          if (created || name !== 'findOneAndUpdate' || collection !== 'conversations') return;
+          created = true;
+          const final = once(isFinal, async () => {
+            throw new Error('Server stopped');
+          });
+          await finish('new chat').catch(() => undefined);
+          final.restore();
+          expect(await chats().countDocuments({ conversationId })).toBe(1);
+        },
+      });
+      expect((await finish('new chat')).ok).toBe(true);
+      restore();
+      expect(created).toBe(true);
+      await expectPublished('new chat');
+    }));
+
   it.each(['new chat', 'stored chat'] as const)(
     'does not write a chat again that a stopped finisher already wrote, %s',
     (shape) =>
@@ -762,14 +792,12 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
   it('refuses a chat that a fixed schedule holds, and stamps its claim otherwise', () =>
     scoped(async () => {
       await seed('stored chat');
-      const { claim } = createFixedScheduleHold(mongoose);
-      const guarded = createResponseStorage(mongoose, { claimFixedScheduleWrite: claim });
       await chats().updateOne({}, { $set: { fixedScheduleHold: 'occurrence' } });
-      await expect(finish('stored chat', guarded)).rejects.toThrow(FixedScheduleConflict);
+      await expect(finish('stored chat')).rejects.toThrow(FixedScheduleConflict);
       expect(await messages().countDocuments({})).toBe(1);
       expect(await tickets().countDocuments({})).toBe(0);
       await chats().updateOne({}, { $unset: { fixedScheduleHold: 1 } });
-      expect((await finish('stored chat', guarded)).ok).toBe(true);
+      expect((await finish('stored chat')).ok).toBe(true);
       expect((await chats().findOne({}))?.fixedScheduleClaim).toEqual(expect.any(String));
       await expectPublished('stored chat');
     }));
@@ -830,7 +858,8 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           ];
           return rows.map((row) => {
             const parts = Object.entries(row).map(([key, value]) => {
-              if (value instanceof Date || key === '_id') return [key, typeof value];
+              if (value instanceof Date || ['_id', 'fixedScheduleClaim'].includes(key))
+                return [key, typeof value];
               return [key, key === 'messages' ? value.length : value];
             });
             return Object.fromEntries(parts);
