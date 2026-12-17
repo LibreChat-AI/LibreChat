@@ -60,7 +60,7 @@ export default function Logo({ className, alt, titleFallback = false }: LogoProp
       key={id}
       src={state.src ?? undefined}
       alt={label}
-      className={cn('object-contain', mode, className)}
+      className={cn('object-contain scheme-light dark:scheme-dark', mode, className)}
       onError={state.onError}
     />
   );

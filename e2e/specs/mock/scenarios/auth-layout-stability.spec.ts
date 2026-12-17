@@ -37,6 +37,15 @@ async function serveDelayedConfig(
 }
 
 test.describe('auth layout, validation, and floating-label stability', () => {
+  test('the logo exposes the app theme to embedded SVGs when the browser prefers the opposite @scenario:auth-logo-color-scheme', async ({
+    page,
+  }) => {
+    const mode = test.info().project.use.colorScheme === 'dark' ? 'light' : 'dark';
+    await page.addInitScript((theme) => localStorage.setItem('color-theme', theme), mode);
+    await page.goto('/login');
+    await expect(page.locator('img[src="assets/logo.svg"]')).toHaveCSS('color-scheme', mode);
+  });
+
   test('auth routes hold logo, heading, 2FA setup action, and registration inputs steady across cold config and background refetch @scenario:auth-cold-load-and-refetch-stability', async ({
     page,
   }) => {
