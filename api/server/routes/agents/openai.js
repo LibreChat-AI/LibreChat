@@ -25,6 +25,7 @@ const {
   createAgentEventBindingHandlers,
   createAgentTriggerIngressHandlers,
   createMessageFilterPii,
+  createRemoteModeration,
   admitChatCompletionOutputProtection,
   createStoredChatReader,
 } = require('@librechat/api');
@@ -138,6 +139,7 @@ router.post(
   ...agentRunLimiters,
   admitChatCompletionOutputProtection,
   checkAgentPermission,
+  createRemoteModeration('chat.completions', process.env),
   agentRunConcurrency.admit,
   agentRunConcurrency.run(OpenAIChatCompletionController),
 );

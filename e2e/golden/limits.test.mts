@@ -42,7 +42,6 @@ for (const { route, mode } of ENTRIES) {
 for (const route of ROUTES) {
   golden(`${route}-forbidden`, async (run) => {
     const agent = await run.agent('main');
-    run.script('main', { text: ['It was not moderated'] });
     return { answer: await remote.post(route, ask(route, agent, `A ${FORBIDDEN} word`)) };
   });
 }

@@ -34,13 +34,6 @@ const KNOWN: Difference[] = [
       ERRORS.every((name) => contains(`completions-stream/${name}`, 'caller', 'nError: ')),
   },
   {
-    id: 'D7',
-    says: 'text that moderation refuses in the web chat reaches the model on the API routes',
-    holds: () =>
-      size(recording('limits/chat-forbidden'), 'provider') === 0 &&
-      ROUTES.every((route) => size(recording(`limits/${route}-forbidden`), 'provider') === 1),
-  },
-  {
     id: 'D10',
     says: 'an API run offers tools in the background whose late result nobody gets',
     holds: () =>

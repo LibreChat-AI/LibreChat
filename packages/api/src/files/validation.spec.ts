@@ -1,6 +1,8 @@
-import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
+import { Providers, StandardGraph } from '@librechat/agents';
+import { HumanMessage } from '@librechat/agents/langchain/messages';
 import { mbToBytes, pdfPageCountSchema } from 'librechat-data-provider';
+import type { ServerRequest } from '~/types';
 import {
   validatePdf,
   validateVideo,
@@ -9,6 +11,8 @@ import {
   getBedrockDocumentLimit,
   getAnthropicPdfPageLimit,
 } from './validation';
+import { countFormattedMessageTokens, createCachedTokenCounter } from '~/agents/client';
+import { encodeAndFormatDocuments } from './encode/document';
 import * as parser from './pdf-process';
 
 /** Builds a valid PDF with `pages` real pages and optional incremental-update page rewrites. */
@@ -129,6 +133,53 @@ describe('PDF Validation with fileConfig.endpoints.*.fileSizeLimit', () => {
 
   describe('validatePdf - Anthropic provider', () => {
     const provider = Providers.ANTHROPIC;
+
+    it.each([false, true])(
+      'budgets a large one-page PDF by page count (shared: %s)',
+      async (shared) => {
+        const pdf = createValidPdf(1, 0, 'x'.repeat(1_000_000));
+        const file = {
+          filename: 'scan.pdf',
+          filepath: 'scan.pdf',
+          file_id: 'scan',
+          source: 'local',
+          type: 'application/pdf',
+          bytes: pdf.length,
+        };
+        const { documents } = await encodeAndFormatDocuments(
+          {} as ServerRequest,
+          [file],
+          {
+            provider,
+            recipients: shared ? [{ provider: Providers.GOOGLE }] : [],
+            inlineContent: new Map([[file, pdf.toString('base64')]]),
+          },
+          jest.fn(),
+        );
+        const counter = await createCachedTokenCounter('claude');
+        const message = new HumanMessage({ content: documents.map((block) => ({ ...block })) });
+        const tokens = countFormattedMessageTokens({ role: 'user', content: documents }, 'claude');
+        expect(tokens).toBeGreaterThanOrEqual(2200);
+        expect(tokens).toBeLessThan(2300);
+        expect(counter(message) - counter(new HumanMessage({ content: [] }))).toBe(2310);
+
+        const graph = new StandardGraph({
+          runId: 'pdf-budget',
+          agents: [
+            { agentId: 'primary', provider, maxContextTokens: 8000, summarizationEnabled: false },
+          ],
+          tokenCounter: counter,
+          indexTokenCountMap: { 0: tokens },
+        });
+        graph.overrideTestModel(['Read the scan.']);
+        await graph
+          .createAgentNode('primary')
+          .invoke(
+            { messages: [message] },
+            { configurable: { thread_id: graph.runId }, recursionLimit: 12 },
+          );
+      },
+    );
 
     it('should accept PDF within provider limit when no config provided', async () => {
       const pdfBuffer = createMockPdfBuffer(20);
