@@ -97,12 +97,18 @@ const deletions = {
   'the channel': () => channels().deleteAgentChannel(mapping.channelId, creator),
 };
 const writers = {
-  'a reply': { name: 'ChannelReply', write: () => storage().putChannelReply(mapping) },
+  'a reply': {
+    name: 'ChannelReply',
+    write: (): Promise<unknown> => storage().putChannelReply(mapping),
+  },
   'a vote': {
     name: 'ChannelFeedbackEvent',
-    write: () => storage().admitChannelFeedbackEvent(event()),
+    write: (): Promise<unknown> => storage().admitChannelFeedbackEvent(event()),
   },
-  'a rating': { name: 'ChannelFeedback', write: () => storage().ensureChannelFeedback(ledger()) },
+  'a rating': {
+    name: 'ChannelFeedback',
+    write: (): Promise<unknown> => storage().ensureChannelFeedback(ledger()),
+  },
 };
 const stored = async () => {
   const counts = await Promise.all(
@@ -394,10 +400,12 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         const current = (await storage().getChannelFeedback(tenantId, 'ledger'))!;
         const now = Date.now();
         const late = {
-          save: () => storage().saveChannelFeedback(ledger(2, two), 1),
-          mark: () => storage().markChannelFeedbackEvent(one),
-          claim: () => storage().claimChannelFeedbackExport(current, 'lease', now, now + 1000),
-          finish: () => storage().finishChannelFeedbackExport(current, 'lease', true, now, now),
+          save: (): Promise<unknown> => storage().saveChannelFeedback(ledger(2, two), 1),
+          mark: (): Promise<unknown> => storage().markChannelFeedbackEvent(one),
+          claim: (): Promise<unknown> =>
+            storage().claimChannelFeedbackExport(current, 'lease', now, now + 1000),
+          finish: (): Promise<unknown> =>
+            storage().finishChannelFeedbackExport(current, 'lease', true, now, now),
         };
         for (const work of Object.values(late)) {
           for (let index = 1, ran = true; ran; index++) {
