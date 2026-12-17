@@ -142,12 +142,15 @@ async function upload(
 /** A later turn in a conversation of many turns, copied for each run so that none grows. */
 const long: Scene = async (harness) => {
   const chat = new Chat(harness);
-  const agent = await new Case(harness).agent('main');
+  /** No summary may replace the history: that would add a model call to each run. */
+  const agent = await new Case(harness).agent('main', {
+    model_parameters: { maxContextTokens: 1_000_000 },
+  });
   let parent: string | undefined;
   let conversation: string | null = null;
   for (let turn = 0; turn < HISTORY; turn++) {
     harness.provider.script(MODELS.main, {
-      text: [`Answer ${turn}. ${'More words. '.repeat(40)}`],
+      text: [`Answer ${turn}. ${'More words. '.repeat(10)}`],
     });
     const extra = parent ? { conversationId: conversation, parentMessageId: parent } : {};
     const { started } = await chat.run(chat.turn(agent, `Question ${turn}`, extra));
@@ -188,7 +191,8 @@ const long: Scene = async (harness) => {
   return {
     next,
     check: (attempt) => {
-      if (attempt.messages.length < HISTORY * 2)
+      const sent = JSON.stringify(attempt.messages);
+      if (attempt.messages.length < HISTORY * 2 || sent.includes('Conversation Summary'))
         throw new Error(`The model got ${attempt.messages.length} messages, not the history`);
     },
   };
