@@ -120,17 +120,19 @@ const conversation = {
   title: 'Mobile UI redesign',
 } as TConversation;
 
+const conversationRow = (isGenerating: boolean, row: TConversation) => (
+  <DndProvider backend={HTML5Backend}>
+    <Conversation
+      conversation={row}
+      isGenerating={isGenerating}
+      retainView={jest.fn()}
+      toggleNav={mockToggleNav}
+    />
+  </DndProvider>
+);
+
 const renderRow = (isGenerating = false, row = conversation) =>
-  render(
-    <DndProvider backend={HTML5Backend}>
-      <Conversation
-        conversation={row}
-        isGenerating={isGenerating}
-        retainView={jest.fn()}
-        toggleNav={mockToggleNav}
-      />
-    </DndProvider>,
-  );
+  render(conversationRow(isGenerating, row));
 
 describe('Conversation row on touch', () => {
   beforeEach(() => {
@@ -301,6 +303,15 @@ describe('Conversation title ownership rollout', () => {
     fireEvent.contextMenu(screen.getByTestId('convo-item'));
     expect(screen.getByRole('button', { name: 'Rename' })).toBeDisabled();
   });
+  it('localizes a placeholder until the user claims the same title', () => {
+    const row = { ...conversation, title: 'New Chat' };
+    const { rerender } = renderRow(true, row);
+    expect(screen.getByText('com_ui_new_chat')).toBeInTheDocument();
+
+    rerender(conversationRow(true, { ...row, titleSetByUser: true }));
+    expect(screen.getByText('New Chat')).toBeInTheDocument();
+  });
+
   it('also fences an unowned placeholder after a final-timing stream ends', () => {
     mockOwnershipEnabled = false;
     renderRow(false, { ...conversation, title: 'New Chat' });
