@@ -7,8 +7,8 @@ import { isSlackWorkspaceActive } from './slackWorkspaceScope';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
 import { slackIdentityFilter } from './channelProvider';
-import { restoreRoute } from './slackRouteScope';
 import { isChannelOwnerOpen } from './channelOwner';
+import { restoreRoute } from './slackRouteScope';
 
 export function assertChannelTenant(tenantId: string | undefined): void {
   const current = getTenantId();
