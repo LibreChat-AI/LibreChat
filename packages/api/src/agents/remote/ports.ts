@@ -40,6 +40,7 @@ import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { BalanceReservation } from '~/middleware/checkBalance';
 import type { createChatCompletionOutput } from '../openai/output';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
+import type { ResponseStreamFailure } from '../responses/service';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { BulkWriteDeps, PricingFns } from '../transactions';
@@ -313,8 +314,12 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
 type ResponseTransport = ResponseStageInput['transport'];
 
 export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig['res']> {
-  /** Answers a run that failed with `message`. Once its stream is open, it only ends that. */
-  executionError(error: unknown, message: string): void;
+  /** Answers a run that failed with `message`, through `fail` once its stream is open. */
+  executionError(
+    error: unknown,
+    message: string,
+    fail?: (failure: ResponseStreamFailure) => void,
+  ): void;
   /** Ends what a background worker was to finish, when its run is refused before it starts. */
   retire(): Promise<void>;
   /** Also answers a background worker, before its run starts. */
