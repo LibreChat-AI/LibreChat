@@ -16,7 +16,7 @@ import { text } from './json.mts';
 import { Mcp } from './mcp.mts';
 
 const RECORDINGS = path.join(import.meta.dirname, 'recordings');
-const UPDATE = process.env.GOLDEN_UPDATE === 'true';
+export const UPDATE = process.env.GOLDEN_UPDATE === 'true';
 
 export type Model = keyof typeof MODELS;
 
