@@ -89,7 +89,7 @@ export async function overtaken<T>(
   last: number,
   event: () => Promise<unknown>,
   work: () => Promise<T>,
-  { reads = false } = {},
+  { reads = false }: { reads?: boolean } = {},
 ): Promise<{
   ran: boolean;
   stopped: boolean;
