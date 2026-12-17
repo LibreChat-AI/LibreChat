@@ -3,6 +3,8 @@ import http from 'node:http';
 import https from 'node:https';
 import { isIP } from 'node:net';
 import { Pool, ProxyAgent } from 'undici';
+import { checkServerIdentity } from 'node:tls';
+import { HttpsProxyAgent } from 'https-proxy-agent';
 import type { AxiosRequestConfig } from 'axios';
 import type { LookupFunction } from 'node:net';
 import type { Dispatcher } from 'undici';
@@ -271,6 +273,35 @@ export function createSSRFSafeProxyAgent(
         }
       })(origin, { ...options, headersTimeout: getTunnelHeadersTimeout(timeouts.headersTimeout) }),
   });
+}
+
+/** Node HTTP agent for streaming clients which use the configured HTTP(S) proxy. */
+export function createSSRFSafeNodeProxyAgent(
+  proxy: string,
+  allowedAddresses?: string[] | null,
+): HttpsProxyAgent<string> {
+  return new (class extends HttpsProxyAgent<string> {
+    override async connect(...[request, options]: Parameters<HttpsProxyAgent<string>['connect']>) {
+      const hostname = options.host?.replace(/^\[|\]$/g, '');
+      if (!hostname) throw new Error('Missing proxy tunnel destination');
+      const lookup = buildSSRFSafeLookup(allowedAddresses, options.port);
+      const addresses = await new Promise<LookupResult>((resolve, reject) => {
+        lookup(hostname, { all: true }, (error, result) => {
+          if (error) reject(error);
+          else resolve(result);
+        });
+      });
+      const target = Array.isArray(addresses) ? addresses[0]?.address : addresses;
+      if (!target || request.destroyed) throw new Error('The proxy tunnel was not started');
+      if (!options.secureEndpoint) return super.connect(request, { ...options, host: target });
+      return super.connect(request, {
+        ...options,
+        host: target,
+        servername: isIP(hostname) ? undefined : hostname,
+        checkServerIdentity: (_target, cert) => checkServerIdentity(hostname, cert),
+      });
+    }
+  })(proxy);
 }
 
 /**
