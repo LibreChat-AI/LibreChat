@@ -3,6 +3,7 @@ import type { FrameLocator, Locator, Page } from '@playwright/test';
 import type { ExhibitServer } from './server.mts';
 import type { Fixture } from './versions.mts';
 import { startExhibitServer } from './server.mts';
+import { traceDisplay } from './trace.mts';
 import { fixtures } from './versions.mts';
 
 const LINK = 'https://example.com/a?secret=1';
@@ -120,6 +121,7 @@ test('covers the artifact until there is something to see', async ({ page: tab }
     await held;
     await route.continue();
   });
+  const { steps, note } = await traceDisplay(tab, /report\.md$/);
   await tab.goto(`${server.url}/panel/?state=document`, { waitUntil: 'domcontentloaded' });
   await expect(tab.locator('section iframe')).toHaveAttribute('inert', '');
   await tab.waitForTimeout(1_500);
@@ -133,8 +135,18 @@ test('covers the artifact until there is something to see', async ({ page: tab }
   await expect(artifact(other).locator('p')).toHaveText('text');
   await other.close();
 
+  note('the test lets the file through');
   release();
-  await expect(tab.getByText('Loading artifact')).toHaveCount(0);
+  try {
+    await expect(tab.getByText('Loading artifact')).toHaveCount(0);
+  } catch (error) {
+    note('the test fails');
+    /** Tells a display that is late from one that never comes. */
+    await tab.waitForTimeout(10_000);
+    note('the test ends');
+    console.log(steps.join('\n'));
+    throw error;
+  }
   await expect(artifact(tab).locator('h1')).toBeVisible();
 });
 
