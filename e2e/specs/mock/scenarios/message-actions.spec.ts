@@ -32,7 +32,8 @@ test.describe('message actions', () => {
     await dialog.getByRole('button', { name: 'Cancel' }).click();
     await expect(action).toBeFocused();
     await action.press('Enter');
-    await expect(menu).toBeFocused();
+    /** From the second opening on, the menu puts the focus on its first row. */
+    await expect(menu.getByRole('menuitem', { name: 'Fork' })).toBeFocused();
     await remove.press('Enter');
     const deleted = page.waitForResponse(
       (response) =>
