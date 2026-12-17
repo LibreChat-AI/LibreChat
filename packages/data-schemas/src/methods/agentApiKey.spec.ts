@@ -216,14 +216,17 @@ it('refuses an in-flight bound key when its account is erased', async () => {
     binding: { kind: 'grant', id: 'one' },
   });
   await waitForPause(started, creating);
-  const refused = await expect(creating).rejects.toThrow('owner unavailable');
+  const outcome = creating.then(
+    () => 'created',
+    (error: Error) => error.message,
+  );
   try {
     await createUserMethods(mongoose).deleteUserById(ownerId);
   } finally {
     release();
     paused.mockRestore();
   }
-  await refused;
+  expect(await outcome).toContain('owner unavailable');
   expect(await mongoose.models.AgentApiKey.exists({ userId: user._id })).toBeNull();
   await expect(
     methods.createAgentApiKey({

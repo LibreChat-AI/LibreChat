@@ -178,14 +178,17 @@ it('refuses a credential creation that account deletion overtakes', () =>
       encryptedSigningSecret: 'private-signing-secret',
     });
     await waitForPause(started, creation);
-    const refused = await expect(creation).rejects.toThrow('owner unavailable');
+    const outcome = creation.then(
+      () => 'created',
+      (error: Error) => error.message,
+    );
     try {
       await createUserMethods(mongoose).deleteUserById(userId);
     } finally {
       release();
       paused.mockRestore();
     }
-    await refused;
+    expect(await outcome).toContain('owner unavailable');
     expect(await methods.getAgentChannel('channel')).toBeNull();
     await expect(
       methods.createAgentChannel({

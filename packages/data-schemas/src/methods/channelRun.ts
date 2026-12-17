@@ -29,12 +29,12 @@ import {
   ChannelRunConflict,
 } from './channelProtocol';
 import { hasChannelAuthority, initializeChannelScope, isChannelScopeClosed } from './channelScope';
+import { eraseLateConnections, lateConnectionModels } from './channelLate';
 import { assertChannelOwner, isChannelOwnerClosed } from './channelOwner';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createChannelIndexGate } from './channelIndexes';
 import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { responseOwnerFilter } from './responseScope';
-import { eraseLateConnections } from './channelLate';
 import { getTenantId } from '~/config/tenantContext';
 
 export type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
@@ -250,6 +250,7 @@ export function createChannelRunStorage(
   const lanes = () => mongoose.model<ChannelLaneRecord>('ChannelLane');
   const threads = createSlackThreadRouteModel(mongoose);
   const ensureIndexes = createChannelIndexGate(() => [runs(), lanes(), threads]);
+  const ensureLateIndexes = createChannelIndexGate(() => lateConnectionModels(mongoose));
   const terminalUnset = { leaseOwner: 1, 'execution.encryptedApiKey': 1 } as const;
   const predicate = (tenantId: string, fence: ChannelRunFence, now: number) => ({
     tenantId,
@@ -1289,6 +1290,7 @@ export function createChannelRunStorage(
         await lanes().updateMany({ _id: { $in: ids }, userId }, checked);
         await threads.updateMany({ _id: { $in: ids }, userId }, checked);
       }
+      await ensureLateIndexes();
       const more = await eraseLateConnections(mongoose, limit);
       return more || late.length === limit || routes.length === limit;
     },

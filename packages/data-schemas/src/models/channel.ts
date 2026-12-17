@@ -6,7 +6,8 @@ import { applyTenantIsolation } from './plugins/tenantIsolation';
 export interface AgentChannelRecord extends AgentChannel {
   encryptedBotToken?: string;
   encryptedSigningSecret?: string;
-  /** Stored, and not yet compared with the deletion of its creator or the channel. */
+  /** Stored, and not yet compared with the deletion of its creator or the channel. Also set by an
+   * activation that can still be undone. */
   unchecked?: boolean;
 }
 

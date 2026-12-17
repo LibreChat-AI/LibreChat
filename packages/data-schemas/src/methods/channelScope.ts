@@ -9,6 +9,7 @@ import { createChannelScopeModel } from '~/models/channelScope';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
 import { slackIdentityFilter } from './channelProvider';
+import { restoreRoute } from './slackRouteScope';
 
 export function assertChannelTenant(tenantId: string | undefined): void {
   const current = getTenantId();
@@ -265,7 +266,15 @@ export async function retireAgentChannel(
     .lean();
   if (!deleting) return null;
   await closeChannelScope(mongoose, tenantId, channelId);
-  await createSlackRouteModel(mongoose).deleteMany({ tenantId: partition, channelId });
+  const routes = createSlackRouteModel(mongoose);
+  const own = { tenantId: partition, channelId };
+  const unchecked = await routes
+    .find({ ...own, unchecked: true })
+    .read('primary')
+    .lean();
+  // An assignment that this deletion overtakes must not cost the previous channel its route.
+  for (const route of unchecked) await restoreRoute(mongoose, route);
+  await routes.deleteMany(own);
   await createChannelIdentityModel(mongoose).deleteMany({
     tenantId: tenantId || '_',
     'identity.channelId': channelId,

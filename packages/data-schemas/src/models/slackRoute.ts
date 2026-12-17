@@ -11,6 +11,8 @@ export interface SlackRouteRecord {
   revision: string;
   /** Stored, and not yet compared with the deletion of its channel. */
   unchecked?: boolean;
+  /** The route that messages follow while this one is unchecked. */
+  replaced?: Pick<SlackRouteRecord, 'channelId' | 'revision'>;
 }
 
 export function createSlackRouteModel(
@@ -24,6 +26,7 @@ export function createSlackRouteModel(
       channelId: { type: String, required: true },
       revision: { type: String, required: true },
       unchecked: Boolean,
+      replaced: { type: new Schema({ channelId: String, revision: String }, { _id: false }) },
     },
     { timestamps: true },
   );

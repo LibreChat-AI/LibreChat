@@ -11,6 +11,7 @@ import { createAgentChannelModel } from '~/models/channel';
 import { createChannelIndexGate } from './channelIndexes';
 import { createSlackBotAccess } from './slackBotAccess';
 import { isChannelScopeClosed } from './channelScope';
+import { liveRoute } from './slackRouteScope';
 import { settleRoute } from './channelLate';
 
 type RouteRefusal =
@@ -104,8 +105,8 @@ export function createSlackRouteStorage(
     },
     read,
     async resolve(workspaceId, externalChannelId) {
-      return routes
-        .findOne({
+      const candidates = await routes
+        .find({
           tenantId: tenant() ?? null,
           workspaceId,
           externalChannelId: { $in: [externalChannelId, null] },
@@ -113,6 +114,11 @@ export function createSlackRouteStorage(
         .sort({ externalChannelId: -1 })
         .read('primary')
         .lean();
+      for (const candidate of candidates) {
+        const route = liveRoute(candidate);
+        if (route) return route;
+      }
+      return null;
     },
     async assign(input) {
       await ensureIndexes();
@@ -155,21 +161,29 @@ export function createSlackRouteStorage(
         const { appId, teamId, botUserId } = workspace;
         const changed = await channels.updateOne(
           { ...parent, revision: channelRevision, status: channel.status },
-          { $set: { status: 'active', revision: activated, slack: { appId, teamId, botUserId } } },
+          {
+            $set: {
+              status: 'active',
+              revision: activated,
+              slack: { appId, teamId, botUserId },
+              unchecked: true,
+            },
+          },
         );
         if (!changed.matchedCount) return { ok: false, code: 'channel_unavailable' };
       }
       const refuse = async (code: RouteRefusal): Promise<RouteResult> => {
+        // Without the mark, another assignment relies on the activation.
         if (input.activate)
           await channels.updateOne(
-            { ...parent, revision: activated, status: 'active' },
+            { ...parent, revision: activated, status: 'active', unchecked: true },
             {
               $set: {
                 status: channel.status,
                 revision: channelRevision,
                 ...(channel.slack && { slack: channel.slack }),
               },
-              ...(!channel.slack && { $unset: { slack: 1 } }),
+              $unset: { unchecked: 1, ...(!channel.slack && { slack: 1 }) },
             },
           );
         return { ok: false, code };
@@ -182,7 +196,12 @@ export function createSlackRouteStorage(
         channelId,
         revision: nanoid(),
       };
-      const stored = { ...route, unchecked: true };
+      const live = previous && liveRoute(previous);
+      const tentative = {
+        unchecked: true,
+        ...(live && { replaced: { channelId: live.channelId, revision: live.revision } }),
+      };
+      const stored = { ...route, ...tentative };
       if (previous) {
         const replaced = await routes.replaceOne(
           { ...target, revision: previous.revision },
@@ -199,22 +218,35 @@ export function createSlackRouteStorage(
         }
       }
       // What was true before the route was stored may have ended since.
-      const [deleted, departed, installed, managed] = await Promise.all([
+      const keepChannel = async () => {
+        if (input.activate) return true;
+        const active = { ...parent, status: 'active' as const };
+        return (await channels.updateOne(active, { $unset: { unchecked: 1 } })).matchedCount === 1;
+      };
+      const [kept, deleted, departed, installed, managed] = await Promise.all([
+        keepChannel(),
         isChannelScopeClosed(mongoose, tenantId, channelId),
         isChannelOwnerClosed(mongoose, { userId, tenantId }),
         isSlackWorkspaceActive(mongoose, { workspaceId, tenantId }),
         isManager(),
       ]);
       const own = { ...target, revision: route.revision };
-      if (!deleted && !departed && installed && managed) {
-        await routes.updateOne(own, { $unset: { unchecked: 1 } });
+      if (kept && !deleted && !departed && installed && managed) {
+        const checked = await routes.updateOne(own, { $unset: { unchecked: 1, replaced: 1 } });
+        if (!checked.matchedCount) return refuse('route_changed');
+        if (input.activate)
+          await channels.updateOne(
+            { ...parent, revision: activated },
+            { $unset: { unchecked: 1 } },
+          );
         return { ok: true, route };
       }
       if (previous) {
-        await routes.replaceOne(own, { ...previous, unchecked: true });
-        await settleRoute(mongoose, previous);
+        const restored = { ...previous, ...tentative };
+        await routes.replaceOne(own, restored);
+        await settleRoute(mongoose, restored);
       } else await routes.deleteOne(own);
-      if (deleted) return refuse('channel_unavailable');
+      if (deleted || !kept) return refuse('channel_unavailable');
       if (departed) return refuse('principal_unavailable');
       return refuse(installed ? 'bot_access_required' : 'workspace_unavailable');
     },

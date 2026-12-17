@@ -14,6 +14,7 @@ import { createChannelRunStorage } from './channelRun';
 import { createAgentChannelMethods } from './channel';
 import { closeResponseScopes } from './responseScope';
 import { hasChannelAuthority } from './channelScope';
+import { closeChannelScope } from './channelScope';
 import { interceptWrites } from './test-helpers';
 import { createModels } from '~/models';
 
@@ -232,6 +233,16 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
   afterAll(async () => {
     await mongoose.disconnect();
     await stop();
+  });
+
+  it('builds the indexes of the marked rows before the cleanup looks for them', async () => {
+    const names = ['AgentChannel', 'ChannelIdentity', 'SlackRoute', 'AgentApiKey'];
+    for (const name of names)
+      await rows(name)
+        .dropIndex('unchecked_1')
+        .catch(() => undefined);
+    await runAsSystem(() => createChannelRunStorage(mongoose).eraseLateRows(1));
+    for (const name of names) expect(await rows(name).indexExists('unchecked_1')).toBe(true);
   });
 
   it('really is the topology the suite names', async () => {
@@ -529,8 +540,8 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
               expect(outcome).toEqual({ result: { ok: false, code } });
               expect(settled).toEqual(earlier);
             }
-            // Activation, route, and the last write, before which everything was checked already.
-            expect(assigned).toEqual([false, false, true, true]);
+            // Activation and route. Everything is checked before the marks of both are removed.
+            expect(assigned).toEqual([false, false, true, true, true]);
           }
         }),
     );
@@ -570,6 +581,120 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
           await maintain();
           expect(await returned()).toBe(0);
         }
+      }));
+
+    const followed = async () => (await routes().resolve(workspaceId, 'C1'))?.channelId;
+
+    it.each(['free', 'occupied'] as const)(
+      'never sends messages to a refused assignment of a %s target',
+      (target) =>
+        scoped(async () => {
+          await prepare();
+          const expectedRevision = target === 'occupied' ? await occupy() : undefined;
+          const before = target === 'occupied' ? 'first' : undefined;
+          const seen: Array<string | undefined> = [];
+          let ended = false;
+          const restore = interceptWrites(mongoose, {
+            after: async ({ collection }) => {
+              if (collection !== 'slackroutes') return;
+              if (!ended) await endings.bot_access_required();
+              ended = true;
+              seen.push(await followed());
+            },
+          });
+          const result = await assign('second', { expectedRevision, activate: true });
+          restore();
+          expect(result).toEqual({ ok: false, code: 'bot_access_required' });
+          expect(seen.length).toBeGreaterThan(1);
+          expect(new Set([...seen, await followed()])).toEqual(new Set([before]));
+        }),
+    );
+
+    it('gives the target back when the new channel is deleted before the route is checked', () =>
+      scoped(async () => {
+        for (let last = 1, stopped = true; stopped; last++) {
+          await prepare();
+          const expectedRevision = await occupy();
+          let writes = -1;
+          const restore = interceptWrites(mongoose, {
+            before: () => {
+              if (writes >= last) throw new Error('Server stopped');
+            },
+            after: async ({ name, collection }) => {
+              if (writes >= 0) writes++;
+              else if (name === 'replaceOne' && collection === 'slackroutes') {
+                await methods().deleteAgentChannel('second', users.manager);
+                writes = 0;
+              }
+            },
+          });
+          const result = await assign('second', { expectedRevision, activate: true }).catch(
+            () => undefined,
+          );
+          restore();
+          stopped = writes >= last;
+          if (!stopped) expect(result).toEqual({ ok: false, code: 'channel_unavailable' });
+          expect(await followed()).toBe('first');
+          await maintain();
+          expect(await followed()).toBe('first');
+        }
+      }));
+
+    it('gives the target back when the server stops and the new channel is then deleted', () =>
+      scoped(async () => {
+        await prepare();
+        const expectedRevision = await occupy();
+        await stopAfter(2, () => assign('second', { expectedRevision, activate: true }));
+        expect(await followed()).toBe('first');
+        await closeChannelScope(mongoose, tenantId, 'second');
+        await maintain();
+        expect(await followed()).toBe('first');
+      }));
+
+    it('leaves a channel active that another assignment came to rely on', () =>
+      scoped(async () => {
+        // The other assignment starts behind each write of the one that activates the channel.
+        for (let index = 1, ran = true; ran; index++) {
+          await prepare();
+          let count = 0;
+          let other: Awaited<ReturnType<typeof assign>> | undefined;
+          const restore = interceptWrites(mongoose, {
+            after: async () => {
+              if (++count !== index) return;
+              const channel = await methods().getAgentChannel('second');
+              if (channel?.status === 'active')
+                other = await assign('second', { channelRevision: channel.revision });
+            },
+          });
+          const first = await assign('second', { activate: true });
+          restore();
+          ran = count >= index;
+          expect([first.ok, other?.ok].filter(Boolean)).toHaveLength(1);
+          expect(await followed()).toBe('second');
+          expect((await methods().getAgentChannel('second'))?.status).toBe('active');
+        }
+      }));
+
+    it('refuses to rely on an activation that is undone first', () =>
+      scoped(async () => {
+        await prepare();
+        const { matchedCount } = await rows('AgentChannel').updateOne(
+          { channelId: 'second' },
+          { $set: { status: 'active', revision: 'tentative', unchecked: true } },
+        );
+        expect(matchedCount).toBe(1);
+        const { outcome } = await overtaken(
+          2,
+          Infinity,
+          () =>
+            rows('AgentChannel').updateOne(
+              { channelId: 'second', unchecked: true },
+              { $set: { status: 'pending_install', revision: 'v1' }, $unset: { unchecked: 1 } },
+            ),
+          () => assign('second', { channelRevision: 'tentative' }),
+        );
+        expect(outcome).toEqual({ result: { ok: false, code: 'channel_unavailable' } });
+        expect(await followed()).toBeUndefined();
       }));
 
     it('can be repeated after a stop behind any single write', () =>

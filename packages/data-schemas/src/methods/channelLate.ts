@@ -1,3 +1,4 @@
+import type { createIndexesWithRetry } from '~/utils/retry';
 import type { SlackRouteRecord } from '~/models/slackRoute';
 import { isChannelScopeClosed, retireAgentChannel } from './channelScope';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
@@ -5,10 +6,21 @@ import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
 import { isChannelOwnerClosed } from './channelOwner';
+import { restoreRoute } from './slackRouteScope';
 
 const checked = { $unset: { unchecked: 1 } } as const;
 
-/** Keeps a route that was just stored, unless its channel was deleted before. */
+/** The collections that the functions below scan for marked rows, which needs their indexes. */
+export const lateConnectionModels = (
+  mongoose: typeof import('mongoose'),
+): Parameters<typeof createIndexesWithRetry>[0][] => [
+  createAgentChannelModel(mongoose),
+  createChannelIdentityModel(mongoose),
+  createSlackRouteModel(mongoose),
+  createAgentApiKeyModel(mongoose),
+];
+
+/** Keeps a route that was just stored. If its channel was deleted before, the previous one returns. */
 export async function settleRoute(
   mongoose: typeof import('mongoose'),
   route: SlackRouteRecord,
@@ -16,8 +28,13 @@ export async function settleRoute(
   const { workspaceId, externalChannelId, channelId, revision, tenantId } = route;
   const routes = createSlackRouteModel(mongoose);
   const own = { workspaceId, externalChannelId: externalChannelId ?? null, revision };
-  if (await isChannelScopeClosed(mongoose, tenantId, channelId)) await routes.deleteOne(own);
-  else await routes.updateOne(own, checked);
+  if (!(await isChannelScopeClosed(mongoose, tenantId, channelId))) {
+    await routes.updateOne(own, { $unset: { unchecked: 1, replaced: 1 } });
+    return;
+  }
+  const previous = await restoreRoute(mongoose, route);
+  if (previous) await settleRoute(mongoose, previous);
+  else await routes.deleteOne(own);
 }
 
 /**
