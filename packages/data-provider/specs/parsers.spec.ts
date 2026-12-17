@@ -1040,6 +1040,7 @@ describe('encodeEphemeralAgentId / parseEphemeralAgentId', () => {
       ':colon:',
       'a::1',
       '100%__50%5F%3A%25',
+      'Literal %3A',
     ];
 
     for (const sender of cases) {
@@ -1069,23 +1070,35 @@ describe('encodeEphemeralAgentId / parseEphemeralAgentId', () => {
     }
   });
 
-  test('round-trips endpoints and models containing underscores and colons', () => {
+  test('round-trips endpoints and models containing underscores, colons, and version prefix', () => {
     const id = encodeEphemeralAgentId({
-      endpoint: 'custom:eu_1_',
+      endpoint: '__v2__custom:eu_1_',
       model: '_model__v2:latest_',
-      sender: 'My__Bot',
+      sender: 'My__Bot %3A %5F %25',
       index: 2,
     });
     expect(id).not.toContain(':');
     expect(parseEphemeralAgentId(id)).toEqual({
-      endpoint: 'custom:eu_1_',
+      endpoint: '__v2__custom:eu_1_',
       model: '_model__v2:latest_',
-      sender: 'My__Bot',
+      sender: 'My__Bot %3A %5F %25',
       index: 2,
+    });
+
+    const colonModelWithPercentSender = encodeEphemeralAgentId({
+      endpoint: 'ollama',
+      model: 'llama3:latest',
+      sender: 'Literal %3A',
+    });
+    expect(parseEphemeralAgentId(colonModelWithPercentSender)).toEqual({
+      endpoint: 'ollama',
+      model: 'llama3:latest',
+      sender: 'Literal %3A',
+      index: undefined,
     });
   });
 
-  test('remains compatible with already-stored legacy ephemeral IDs', () => {
+  test('remains compatible with already-stored legacy ephemeral IDs including literal percent escapes', () => {
     expect(parseEphemeralAgentId('custom__claude-3__opus___Label__With__Colons')).toEqual({
       endpoint: 'custom',
       model: 'claude-3:opus',
@@ -1098,10 +1111,22 @@ describe('encodeEphemeralAgentId / parseEphemeralAgentId', () => {
       sender: 'Research_Agent',
       index: 1,
     });
-    expect(parseEphemeralAgentId('openAI__gpt-4o___100% Fast')).toEqual({
+    expect(parseEphemeralAgentId('openAI__gpt-4o___Literal %3A')).toEqual({
       endpoint: 'openAI',
       model: 'gpt-4o',
-      sender: '100% Fast',
+      sender: 'Literal %3A',
+      index: undefined,
+    });
+    expect(parseEphemeralAgentId('custom%5Fep__model%3Av1___100%25 %5F %3A')).toEqual({
+      endpoint: 'custom%5Fep',
+      model: 'model%3Av1',
+      sender: '100%25 %5F %3A',
+      index: undefined,
+    });
+    expect(parseEphemeralAgentId('~v2~custom__gpt-4o')).toEqual({
+      endpoint: '~v2~custom',
+      model: 'gpt-4o',
+      sender: undefined,
       index: undefined,
     });
     expect(parseEphemeralAgentId('openAI__gpt-4o___v2____1b')).toEqual({
@@ -1110,6 +1135,9 @@ describe('encodeEphemeralAgentId / parseEphemeralAgentId', () => {
       sender: 'v2::1b',
       index: undefined,
     });
+    expect(parseEphemeralAgentId('__v2__openAI__extra__segment')).toBeUndefined();
+    expect(parseEphemeralAgentId('__v2__')).toBeUndefined();
+    expect(parseEphemeralAgentId('__v2__openAI')).toBeUndefined();
   });
 });
 

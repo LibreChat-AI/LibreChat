@@ -711,13 +711,16 @@ export const isConfiguredSender = ({
 };
 
 const EPHEMERAL_INDEX_PATTERN = /____(\d+)$/;
+// Leading `__` is rejected by legacy `parseEphemeralAgentId` (empty endpoint),
+// so `__v2__` is strictly disjoint from all valid already-stored legacy IDs.
+const ESCAPED_EPHEMERAL_PREFIX = '__v2__';
+const NEEDS_EPHEMERAL_ESCAPE = /:|__|^_|_$/;
 
 /**
- * Escapes delimiter-colliding sequences in an ephemeral agent ID segment:
+ * Escapes delimiter-colliding sequences in a v2 ephemeral agent ID segment:
  * `%` and `:` (reserved in graph node names) plus leading/trailing underscores
  * and runs of two or more underscores that would collide with `__`, `___`, or
- * `____` separators. Ordinary segments (including single internal underscores)
- * stay unchanged.
+ * `____` separators.
  */
 function escapeEphemeralSegment(value: string): string {
   return value
@@ -726,15 +729,13 @@ function escapeEphemeralSegment(value: string): string {
 }
 
 /**
- * Single-pass decoder for an ephemeral agent ID segment. Decodes `%25`/`%3A`/`%5F`
- * from escaped segments and restores legacy `__` colon encodings without re-scanning
- * decoded characters.
+ * Single-pass decoder for a v2 escaped ephemeral agent ID segment.
+ * Only called for IDs carrying `ESCAPED_EPHEMERAL_PREFIX`, so legacy IDs keep
+ * literal `%25`, `%3A`, and `%5F` sequences intact.
  */
 function unescapeEphemeralSegment(value: string): string {
-  return value.replace(/__|%(25|3A|5F)/g, (match) => {
+  return value.replace(/%(25|3A|5F)/g, (match) => {
     switch (match) {
-      case '__':
-        return ':';
       case '%25':
         return '%';
       case '%3A':
@@ -750,10 +751,11 @@ function unescapeEphemeralSegment(value: string): string {
 /**
  * Encodes an ephemeral agent ID from endpoint, model, optional sender, and optional index.
  * Uses `__` between endpoint and model, `___` before sender, and `____` before index.
- * Colons (reserved in graph node names), `%`, leading/trailing underscores, and runs of
- * two or more underscores within segments are percent-escaped so round-tripping is lossless.
+ * When any segment contains `:` (reserved in graph node names), leading/trailing underscores,
+ * or runs of two or more underscores, the ID is prefixed with `__v2__` and segments are
+ * percent-escaped so round-tripping is lossless while ordinary IDs keep their legacy form.
  *
- * Format: endpoint__model___sender or endpoint__model___sender____index (if index provided)
+ * Format: [__v2__]endpoint__model[___sender][____index]
  *
  * @example
  * encodeEphemeralAgentId({ endpoint: 'openAI', model: 'gpt-4o', sender: 'GPT-4o' })
@@ -774,11 +776,20 @@ export function encodeEphemeralAgentId({
   sender?: string;
   index?: number;
 }): string {
-  const base = `${escapeEphemeralSegment(endpoint)}__${escapeEphemeralSegment(model)}`;
+  const needsEscape =
+    NEEDS_EPHEMERAL_ESCAPE.test(endpoint) ||
+    NEEDS_EPHEMERAL_ESCAPE.test(model) ||
+    (sender != null && sender !== '' && NEEDS_EPHEMERAL_ESCAPE.test(sender));
+
+  const encodedEndpoint = needsEscape ? escapeEphemeralSegment(endpoint) : endpoint;
+  const encodedModel = needsEscape ? escapeEphemeralSegment(model) : model;
+  const prefix = needsEscape ? ESCAPED_EPHEMERAL_PREFIX : '';
+  const base = `${prefix}${encodedEndpoint}__${encodedModel}`;
   let result = base;
   if (sender) {
     // Use ___ as separator before sender to distinguish from __ between endpoint and model
-    result = `${base}___${escapeEphemeralSegment(sender)}`;
+    const encodedSender = needsEscape ? escapeEphemeralSegment(sender) : sender;
+    result = `${base}___${encodedSender}`;
   }
   if (index != null) {
     // Use ____ (4 underscores) as separator for index
@@ -790,9 +801,9 @@ export function encodeEphemeralAgentId({
 /**
  * Parses an ephemeral agent ID back into its components.
  * Returns undefined if the ID doesn't match the expected format.
- * Compatible with both escaped IDs and legacy IDs that encoded `:` as `__`.
+ * Compatible with both `__v2__` escaped IDs and legacy IDs that encoded `:` as `__`.
  *
- * Format: endpoint__model___sender or endpoint__model___sender____index
+ * Format: [__v2__]endpoint__model[___sender][____index]
  * - ____ (4 underscores) separates optional numeric index suffix
  * - ___ (triple underscore) separates model from optional sender
  * - __ (double underscore) separates endpoint from model (and replaced : in legacy IDs)
@@ -806,17 +817,19 @@ export function encodeEphemeralAgentId({
  * // => { endpoint: 'openAI', model: 'gpt-4o', sender: 'GPT-4o', index: 1 }
  */
 export function parseEphemeralAgentId(agentId: string): ParsedEphemeralAgentId | undefined {
-  if (!agentId.includes('__')) {
+  const isEscaped = agentId.startsWith(ESCAPED_EPHEMERAL_PREFIX);
+  let workingId = isEscaped ? agentId.slice(ESCAPED_EPHEMERAL_PREFIX.length) : agentId;
+
+  if (!workingId.includes('__')) {
     return undefined;
   }
 
   // First check for numeric index suffix (separated by ____)
   let index: number | undefined;
-  let workingId = agentId;
-  const suffixMatch = EPHEMERAL_INDEX_PATTERN.exec(agentId);
+  const suffixMatch = EPHEMERAL_INDEX_PATTERN.exec(workingId);
   if (suffixMatch) {
     index = parseInt(suffixMatch[1], 10);
-    workingId = agentId.slice(0, suffixMatch.index);
+    workingId = workingId.slice(0, suffixMatch.index);
   }
 
   // Check for sender (separated by first ___)
@@ -825,17 +838,30 @@ export function parseEphemeralAgentId(agentId: string): ParsedEphemeralAgentId |
   const senderSepIndex = workingId.indexOf('___');
   if (senderSepIndex !== -1) {
     mainPart = workingId.slice(0, senderSepIndex);
-    sender = unescapeEphemeralSegment(workingId.slice(senderSepIndex + 3));
+    const rawSender = workingId.slice(senderSepIndex + 3);
+    sender = isEscaped ? unescapeEphemeralSegment(rawSender) : rawSender.replace(/__/g, ':');
   }
 
   const [rawEndpoint, ...rawModelParts] = mainPart.split('__');
   if (!rawEndpoint || rawModelParts.length === 0) {
     return undefined;
   }
-  const endpoint = unescapeEphemeralSegment(rawEndpoint);
-  // Restore colons in model name (legacy IDs encoded : as __; escaped IDs use %3A)
-  const model = rawModelParts.map(unescapeEphemeralSegment).join(':');
-  return { endpoint, model, sender, index };
+
+  if (isEscaped) {
+    if (rawModelParts.length !== 1) {
+      return undefined;
+    }
+    return {
+      endpoint: unescapeEphemeralSegment(rawEndpoint),
+      model: unescapeEphemeralSegment(rawModelParts[0]),
+      sender,
+      index,
+    };
+  }
+
+  // Restore colons in model name for legacy IDs (model names can contain colons like claude-3:opus)
+  const model = rawModelParts.join(':');
+  return { endpoint: rawEndpoint, model, sender, index };
 }
 
 /**
