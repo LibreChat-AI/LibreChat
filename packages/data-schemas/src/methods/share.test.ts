@@ -1626,6 +1626,116 @@ describe('Share Methods', () => {
       expect(JSON.stringify(stored?.content)).toContain(skillId);
     });
 
+    describe('artifacts', () => {
+      const SECRET = 'SECRET';
+      const call = (name: string, output: unknown, args: unknown = { title: SECRET }) => ({
+        type: 'tool_call',
+        added_later: SECRET,
+        tool_call: {
+          id: `call_${name}`,
+          type: 'tool_call',
+          name,
+          args: typeof args === 'string' ? args : JSON.stringify(args),
+          output: typeof output === 'string' ? output : JSON.stringify(output),
+          progress: 1,
+          runStepStatus: 'completed',
+          approval: { actionId: SECRET, description: SECRET },
+          added_later: SECRET,
+        },
+      });
+      const result = {
+        artifact_id: `artifact_${SECRET}`,
+        version: 2,
+        kind: 'html',
+        title: 'Sales',
+        shared_with: 'only_you',
+        files: [{ path: 'index.html', content: SECRET }],
+      };
+      const write = { title: SECRET, files: [{ path: 'index.html', content: SECRET }] };
+      const calls = [
+        call('create_artifact', result, write),
+        call('update_artifact', result, write),
+        call('read_artifact', { ...result, live_version: 2 }),
+        call('list_artifacts', { artifacts: [result] }),
+        call('inspect_artifact', result),
+        call('update_artifact', { saved: false, error: { code: 'edits_failed', near: SECRET } }),
+        /** As it is stored when the reply was stopped while the file was being written. */
+        call('create_artifact', '', `{"title":"${SECRET}","files":[{"content":"${SECRET}`),
+      ];
+      const params = {
+        newConvoId: 'convo_anon',
+        newMessageId: 'msg_anon',
+        shareId: 'share_ref',
+        snapshotIds: new Set<string>(),
+        includeFiles: true,
+      };
+
+      test('are locked in the shared view and in a copy that is continued from it', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        const shareId = `share_${nanoid()}`;
+        const subagent = {
+          type: 'tool_call',
+          tool_call: {
+            id: 'call_subagent',
+            name: 'subagent',
+            args: '{}',
+            output: 'done',
+            progress: 1,
+            subagent_content: [...calls, { type: 'text', text: 'ok' }],
+          },
+        };
+        const message = await Message.create({
+          messageId: `msg_${nanoid()}`,
+          conversationId,
+          user: userId,
+          text: '',
+          isCreatedByUser: false,
+          content: [...calls, subagent],
+        });
+        /** Written directly, as a link from before this rule would be. */
+        await SharedLink.create({ shareId, conversationId, user: userId, messages: [message._id] });
+
+        const shared = await shareMethods.getSharedMessages(shareId);
+        const fork = await shareMethods.getSharedForkSnapshot(shareId);
+        for (const view of [shared, fork?.share]) {
+          expect(view?.messages[0]?.content).toHaveLength(calls.length + 1);
+          expect(JSON.stringify(view)).not.toContain(SECRET);
+          expect(JSON.stringify(view).match(/Sales/g)).toHaveLength(8);
+        }
+        const stored = await Message.findById(message._id).lean();
+        expect(JSON.stringify(stored?.content)).toContain(SECRET);
+      });
+
+      test('keep only the fields that are listed', () => {
+        const [locked] = anonymizeSharedContent([calls[0]], params) ?? [];
+        expect(locked).toEqual({
+          type: 'tool_call',
+          tool_call: {
+            id: 'call_create_artifact',
+            type: 'tool_call',
+            name: 'create_artifact',
+            args: '{}',
+            output: expect.stringMatching(
+              /^\{"shared":false,"version":2,"kind":"html","title":"Sales","note":"[^"]+"\}$/,
+            ),
+            progress: 1,
+            runStepStatus: 'completed',
+          },
+        });
+      });
+
+      test('leave other calls as they are', () => {
+        const content = [
+          call('create_file', { path: 'index.html' }),
+          call('artifact_guide', 'How to write a page'),
+          call('create_artifact_mcp_server', result),
+          { type: 'text', text: ':::artifact{title="Sales"}\n<h1>Hi</h1>\n:::' },
+        ];
+        expect(anonymizeSharedContent(content, params)).toBe(content);
+      });
+    });
+
     test('leaves safe non-steer content untouched (same array reference)', () => {
       const plainContent = [
         { type: 'text', text: 'no steers here' },

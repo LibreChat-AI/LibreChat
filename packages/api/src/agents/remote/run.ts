@@ -1,6 +1,17 @@
 import { logger } from '@librechat/data-schemas';
-import { Callback, encodingForModel } from '@librechat/agents';
 import { EModelEndpoint, ResourceType } from 'librechat-data-provider';
+import {
+  Callback,
+  GraphEvents,
+  encodingForModel,
+  createContentAggregator,
+} from '@librechat/agents';
+import type {
+  RunStep,
+  ToolEndEvent,
+  MessageDeltaEvent,
+  RunStepDeltaEvent,
+} from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
@@ -9,10 +20,16 @@ import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { AgentExecutionEnrollment } from './lifecycle';
 import type { AgentRunPrincipal } from '../envelope';
-import { createSubagentUsageSink, recordCollectedUsage } from '../usage';
+import {
+  recordCollectedUsage,
+  resolveRunUsageContext,
+  hasRecordedPrimaryUsage,
+  createSubagentUsageSink,
+  recordFallbackTokenUsage,
+} from '../usage';
+import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { createCachedTokenCounter } from '../client';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
 import { createRun } from '../run';
@@ -99,20 +116,28 @@ export function createRemoteToolOptions(
 /** A run that paused for an approval counts as completed. */
 export type RemoteRunOutcome = 'completed' | 'failed' | 'stopped';
 
-/** Called once when a run ends. What is charged for which outcome is the entry point's decision. */
+/** The size of a stopped run's prompt and answer, for a provider that reported nothing. */
+export type EstimateUsage = () => { promptTokens: number; completionTokens: number };
+
+/** Called once when a run ends, however it ends. */
 export type SettleUsage = (
   outcome: RemoteRunOutcome,
   usage: UsageMetadata[],
-) => Promise<unknown> | undefined;
+  estimate?: EstimateUsage,
+) => Promise<unknown>;
 
 interface UsageHelpers {
   getBalanceConfig: typeof getBalanceConfig;
   getSafeErrorMetadata: typeof getSafeErrorMetadata;
   recordCollectedUsage: typeof recordCollectedUsage;
   getTransactionsConfig: typeof getTransactionsConfig;
+  recordFallbackTokenUsage: typeof recordFallbackTokenUsage;
 }
 
-/** The remote agent API charges a completed run, and nothing for one that failed or was stopped. */
+/**
+ * Charges a run as the web chat charges a turn: what the provider reported, however the run ended,
+ * and an estimate only for a stopped run whose provider reported nothing.
+ */
 export function createRemoteUsageSettlement(
   { runId, agent, principal, conversationId, setup, logPrefix }: RemoteRunStep,
   { appConfig }: Pick<RemoteAgentServices, 'appConfig'>,
@@ -122,15 +147,23 @@ export function createRemoteUsageSettlement(
     getSafeErrorMetadata,
     recordCollectedUsage,
     getTransactionsConfig,
+    recordFallbackTokenUsage,
   },
 ): SettleUsage {
   const { primaryConfig, resolveEndpointTokenConfig } = setup;
-  return (outcome, collectedUsage) => {
-    if (outcome !== 'completed') {
-      return undefined;
-    }
-    return helpers
-      .recordCollectedUsage(
+  return async (outcome, collectedUsage, estimate) => {
+    const aborted = outcome === 'stopped';
+    const charge = {
+      user: principal.userId,
+      conversationId,
+      messageId: runId,
+      balance: helpers.getBalanceConfig(appConfig),
+      transactions: helpers.getTransactionsConfig(appConfig),
+      model: primaryConfig.model || agent.model_parameters?.model,
+      endpointTokenConfig: primaryConfig.endpointTokenConfig,
+    };
+    try {
+      const usage = await helpers.recordCollectedUsage(
         {
           spendTokens: db.spendTokens,
           spendStructuredTokens: db.spendStructuredTokens,
@@ -144,21 +177,27 @@ export function createRemoteUsageSettlement(
           },
         },
         {
-          user: principal.userId,
-          conversationId,
+          ...charge,
           collectedUsage,
-          context: 'message',
-          messageId: runId,
-          balance: helpers.getBalanceConfig(appConfig),
-          transactions: helpers.getTransactionsConfig(appConfig),
-          model: primaryConfig.model || agent.model_parameters?.model,
-          endpointTokenConfig: primaryConfig.endpointTokenConfig,
           resolveEndpointTokenConfig,
+          context: resolveRunUsageContext(aborted),
         },
-      )
-      .catch((error) => {
-        logger.error(`${logPrefix} Error recording usage:`, helpers.getSafeErrorMetadata(error));
-      });
+      );
+      if (!aborted || !estimate || hasRecordedPrimaryUsage(collectedUsage)) return;
+      await helpers.recordFallbackTokenUsage(
+        { spendTokens: db.spendTokens },
+        {
+          usage,
+          aborted,
+          collectedUsage,
+          ...estimate(),
+          maxContextTokens: primaryConfig.maxContextTokens,
+          txMetadata: charge,
+        },
+      );
+    } catch (error) {
+      logger.error(`${logPrefix} Error recording usage:`, helpers.getSafeErrorMetadata(error));
+    }
   };
 }
 
@@ -191,6 +230,32 @@ interface RunHelpers {
   resolveRecursionLimit: typeof resolveRecursionLimit;
   createSubagentUsageSink: typeof createSubagentUsageSink;
   createCachedTokenCounter: typeof createCachedTokenCounter;
+}
+
+type AnswerEvent = RunStep | RunStepDeltaEvent | MessageDeltaEvent | { result: ToolEndEvent };
+
+/** The events that write an answer's text and tool calls. */
+const ANSWER_EVENTS = [
+  GraphEvents.ON_RUN_STEP,
+  GraphEvents.ON_RUN_STEP_DELTA,
+  GraphEvents.ON_RUN_STEP_COMPLETED,
+  GraphEvents.ON_MESSAGE_DELTA,
+];
+
+/** Keeps what a run answers beside the handlers that send it, with the web chat's aggregator, so
+ *  that both count the same. */
+function collectAnswer(handlers: RunParams['customHandlers']) {
+  const { contentParts, aggregateContent } = createContentAggregator();
+  const collecting: RunParams['customHandlers'] = { ...handlers };
+  for (const event of ANSWER_EVENTS) {
+    collecting[event] = {
+      handle: (name, data: AnswerEvent | undefined, ...rest) => {
+        if (data) aggregateContent({ event, data });
+        return handlers?.[event]?.handle(name, data, ...rest);
+      },
+    };
+  }
+  return { contentParts, handlers: collecting };
 }
 
 /** The one place where the remote agent API builds the graph of a prepared run. */
@@ -229,14 +294,16 @@ export async function createRemoteRun(
   const { appConfig } = services;
   const { signal } = execution;
   const model = primaryConfig.model_parameters?.model || primaryConfig.model || '';
+  const encoding = encodingForModel(model);
   /** Passed on every run: the SDK makes its own only when counts come with the messages, and
    *  without a counter it neither shortens nor summarizes a history that is too long. The
    *  calibration and fading state of earlier turns (`contextMeta`), which the web chat carries over,
    *  is left out on purpose: it changes few prompts and would have to be stored with each response. */
   const tokenCounter = await helpers.createCachedTokenCounter(
-    encodingForModel(model),
+    encoding,
     appConfig?.endpoints?.[EModelEndpoint.agents]?.tokenCountCache,
   );
+  const answer = collectAnswer(handlers);
   const run = await helpers.createRun({
     messages,
     ...options,
@@ -251,7 +318,7 @@ export async function createRemoteRun(
     summarizationConfig: appConfig?.summarization,
     appConfig,
     signal,
-    customHandlers: handlers,
+    customHandlers: answer.handlers,
     modelCallbacks,
     requestBody,
     user: { ...helpers.createSafeUser(services.user), id: userId },
@@ -284,7 +351,17 @@ export async function createRemoteRun(
     streamMode: 'values' as const,
     version: 'v2' as const,
   };
+  const estimate: EstimateUsage = () => ({
+    promptTokens: messages.reduce((total, message) => total + tokenCounter(message), 0),
+    completionTokens: countFormattedMessageTokens(
+      { role: 'assistant', content: answer.contentParts },
+      encoding,
+    ),
+  });
   const execute = async (): Promise<void> => {
+    /** A run stopped before it starts has sent the provider nothing, and a resumed one, whose
+     *  messages come from its checkpoint, was charged for its prompt when it paused. */
+    const estimable = !signal.aborted && (options?.messages ?? messages).length > 0;
     let outcome: RemoteRunOutcome = 'failed';
     try {
       await processRun(run, { messages }, config, {
@@ -304,10 +381,7 @@ export async function createRemoteRun(
       }
       throw error;
     } finally {
-      const settlement = settleUsage(outcome, collectedUsage);
-      if (settlement) {
-        execution.track(settlement);
-      }
+      execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
     }
   };
   return { run, execute };

@@ -16,6 +16,9 @@ import { answer } from './run';
 
 const KB = 1024;
 const PAGE_SIZE = 20;
+/** A copy of a chat mentions artifacts that remember the chat they were made in. */
+const NONE_HERE_HINT =
+  'No more were made in this chat. If this chat is a copy of another one, its artifacts belong to that one: look for them with scope mine or shared.';
 /** An entry file up to this size comes with the details, which saves a second call. */
 const SMALL_ENTRY_BYTES = 32 * KB;
 
@@ -103,5 +106,6 @@ export const listArtifacts = (
         ...(artifact.author === caller.user.id && { mine: true }),
       })),
       next_cursor: page.nextCursor,
+      ...(inConversation && page.data.length === 0 && { hint: NONE_HERE_HINT }),
     });
   });
