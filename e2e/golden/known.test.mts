@@ -54,13 +54,6 @@ const KNOWN: Difference[] = [
       }),
   },
   {
-    id: 'D11',
-    says: 'a stored /responses run does not load the skills of earlier turns again',
-    holds: () =>
-      contains('entries/skill-in-an-earlier-turn-chat', 'provider', 'Always greet twice') &&
-      !secondTurn('entries/skill-in-an-earlier-turn-responses').includes('Always greet twice'),
-  },
-  {
     id: 'D12',
     says: 'an agent whose subagents share files is refused on the API routes',
     holds: () =>
@@ -147,11 +140,6 @@ function size(value: unknown, ...keys: (string | number)[]): number {
 
 function contains(name: string, part: string, text: string): boolean {
   return JSON.stringify(at(recording(name), part)).includes(text);
-}
-
-/** What the provider was sent for the last question. */
-function secondTurn(name: string): string {
-  return JSON.stringify(at(recording(name), 'provider', -1, 'messages'));
 }
 
 for (const { id, says, holds } of KNOWN) {
