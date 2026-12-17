@@ -824,6 +824,31 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
       }
     }));
 
+  it('cleans up after a finisher that came too late and stopped with its ticket open', () =>
+    scoped(async () => {
+      await seed('new chat');
+      let finished = false;
+      const stop = interceptWrites(mongoose, {
+        before: async ({ name }) => {
+          if (finished && name !== 'insertOne') throw new Error('Server stopped');
+        },
+      });
+      const late = once(
+        ({ name, collection }) => collection === 'chatpublicationrepairs' && name === 'insertOne',
+        async () => {
+          await finish('new chat');
+          finished = true;
+        },
+      );
+      await expect(finish('new chat')).rejects.toThrow('Server stopped');
+      late.restore();
+      stop();
+      expect(await tickets().countDocuments({})).toBe(1);
+      await repair();
+      await expectPublished('new chat');
+      expect(await chats().findOne({})).not.toHaveProperty('fixedScheduleClaim');
+    }));
+
   it('lets a finisher complete when a hold refuses another one before any single write', () =>
     scoped(async () => {
       for (let count = 0, last = 1, joined = true; joined; last++) {
