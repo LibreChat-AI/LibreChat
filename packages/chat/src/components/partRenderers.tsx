@@ -43,6 +43,7 @@ import ReadFileCall from './parts/ReadFileCall';
 import SubagentCall from './parts/SubagentCall';
 import AgentHandoff from './parts/AgentHandoff';
 import ArtifactCall from './parts/ArtifactCall';
+import { ReadLink } from './parts/ArtifactLink';
 import { isError } from '../core/parts/output';
 import RetrievalCall from './parts/Retrieval';
 import ExecuteCode from './parts/ExecuteCode';
@@ -359,6 +360,12 @@ const buildTools = (): Record<string, ToolRenderer> => ({
   ),
   create_artifact: renderArtifact('create_artifact'),
   update_artifact: renderArtifact('update_artifact'),
+  read_artifact: (props) => (
+    <>
+      {renderDefaultTool(props)}
+      {!props.hideAttachments && <ReadLink output={props.toolCall.output ?? ''} />}
+    </>
+  ),
   create_file: renderFileAuthoring('create_file'),
   edit_file: renderFileAuthoring('edit_file'),
   [Tools.bash_tool]: ({
