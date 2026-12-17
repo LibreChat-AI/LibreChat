@@ -93,7 +93,11 @@ function setup(
     createOpenIDSessionTokenProvider,
     getAgent: jest.fn(getAgent),
     getAccessibleMCPServers: async () => ({
-      docs: { type: 'streamable-http', url: 'https://docs.example.test', obo: { scopes: 'read' } },
+      'team_mcp_docs!': {
+        type: 'streamable-http',
+        url: 'https://docs.example.test',
+        obo: { scopes: 'read' },
+      },
       other: { type: 'streamable-http', url: 'https://other.example.test' },
     }),
   });
@@ -131,7 +135,8 @@ describe('createOpenIDTokenRefresh', () => {
         { session: {}, headers: { authorization: 'Bearer current-id-token' } },
       );
     await expect(run(turn('read_mcp_other'))).resolves.toBeUndefined();
-    await expect(run(turn('read_mcp_docs'))).resolves.toMatchObject({ statusCode: 401 });
+    await expect(run(turn('read_mcp_team_mcp_docs'))).resolves.toMatchObject({ statusCode: 401 });
+    await expect(run(turn('read_mcp_team_mcp_docs!'))).resolves.toMatchObject({ statusCode: 401 });
   });
 
   it('refreshes an expired access token before the turn forwards it to its endpoint', async () => {

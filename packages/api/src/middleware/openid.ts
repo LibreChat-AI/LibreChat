@@ -190,8 +190,10 @@ async function getTurnTargets(
     return { targets, obo: false };
   }
   const servers = await getServers();
-  const aliases = buildServerNameAliases(Object.keys(servers));
-  const names = [...aliases.keys()];
+  const raw = Object.keys(servers);
+  const aliases = buildServerNameAliases(raw);
+  /** Legacy keys use raw names, which can themselves contain the MCP delimiter. */
+  const names = [...raw, ...aliases.keys()];
   const obo = tools.some((tool) => {
     const [, name] = splitMCPToolKey(tool, names);
     return name != null && servers[aliases.get(name) ?? name]?.obo != null;
