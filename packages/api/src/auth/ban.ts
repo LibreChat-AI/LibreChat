@@ -41,6 +41,21 @@ export async function checkStoredAccountBan(
   return enabled && isActiveBan(await getStore().get(id.toString()));
 }
 
+/**
+ * Reads the user that a token refresh would sign in, and that user's account ban at the same
+ * time. A banned account reads as missing, which every refresh path already refuses. The ban read
+ * runs in parallel with the user read, so a refresh waits for no extra round trip.
+ */
+export function createRefreshUserLookup<User>(deps: {
+  getUserById: (id: string, projection: string) => Promise<User | null>;
+  isBanned: (id: string) => Promise<boolean>;
+}): (id: string, projection: string) => Promise<User | null> {
+  return async (id, projection) => {
+    const [user, banned] = await Promise.all([deps.getUserById(id, projection), deps.isBanned(id)]);
+    return banned ? null : user;
+  };
+}
+
 export function accountLoginFailureStatus(info: unknown): 403 | 404 {
   return info != null &&
     typeof info === 'object' &&
