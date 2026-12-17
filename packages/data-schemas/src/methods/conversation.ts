@@ -63,12 +63,12 @@ import {
   updateChatProjectLastConversationForUser,
 } from './chatProject';
 import { createChatExpirationDate, createTempChatExpirationDate } from '~/utils/tempChatRetention';
+import { MEILI_INTERNAL_FIELDS, withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { createGenerationFenceStorage, getGenerationWrites } from './generationFence';
 import { getTenantId, SYSTEM_TENANT_ID, runAsSystem } from '~/config/tenantContext';
 import { isAgentFadingTier, isAgentFadingTierEntries } from '~/utils/fading';
 import { isCompactionSemanticIndexProjection } from '~/types/compaction';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
-import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { prepareSubagentContentDeletion } from './subagentContent';
 import { createChatPublicationMethods } from './chatPublication';
 import { allowsLegacyProjection } from '~/common/legacySearch';
@@ -4210,6 +4210,9 @@ export function createConversationMethods(
       }
 
       const affectedProjectStats = new Map<string, { user: string; projectId: string }>();
+      const meiliModel = Conversation as Model<IConversation> &
+        Partial<Pick<SchemaWithMeiliMethods, 'prepareBulkMeiliWrite' | 'enqueueBulkMeiliSync'>>;
+      const meiliStamp = conversations.length > 0 ? meiliModel.prepareBulkMeiliWrite?.() : null;
       const bulkOps = conversations.map((convo) => {
         const { codeEnvironmentMode, codeWorkspaces, ...sanitized } = convo;
         /* Read state belongs to the reader who lived through the replies, so an import never
@@ -4228,6 +4231,7 @@ export function createConversationMethods(
         delete sanitized.toolApprovalAllows;
         stripFields(sanitized, CHAT_PUBLICATION_FIELDS);
         stripFields(sanitized, LANE_PRIVATE_FIELDS);
+        stripFields(sanitized, MEILI_INTERNAL_FIELDS);
         delete sanitized.codeEnvironmentRevision;
         stripActorCheckpointFields(sanitized);
         stripFields(sanitized, [
@@ -4267,7 +4271,7 @@ export function createConversationMethods(
               user: sanitized.user,
             },
             update: {
-              $set: sanitized,
+              $set: meiliStamp ? { ...sanitized, ...meiliStamp } : sanitized,
               $setOnInsert: {
                 initial_agent_id: null,
                 ...(codeEnvironmentMode != null && { codeEnvironmentMode }),
@@ -4281,6 +4285,14 @@ export function createConversationMethods(
       });
 
       const result = await tenantSafeBulkWrite(Conversation, bulkOps);
+      if (meiliStamp) {
+        const conversationIds = bulkOps
+          .map((op) => op.updateOne.filter.conversationId)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0);
+        if (conversationIds.length > 0) {
+          meiliModel.enqueueBulkMeiliSync?.(meiliStamp._meiliIndexVersion, conversationIds);
+        }
+      }
       await Promise.all(
         [...affectedProjectStats.values()].map(({ user, projectId }) =>
           refreshChatProjectStatsForUser(mongoose, user, projectId),
