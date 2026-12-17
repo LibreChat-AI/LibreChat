@@ -422,6 +422,32 @@ describe.each(['standalone', 'replica set'] as const)('on a %s', (topology) => {
         }),
     );
 
+    it('keeps the rating of a processed vote when the channel is paused meanwhile', () =>
+      scoped(async () => {
+        for (let index = 1, ran = true; ran; index++) {
+          await prepare();
+          const result = await overtaken(
+            mongoose,
+            index,
+            Infinity,
+            () =>
+              rows('AgentChannel').updateOne(
+                {},
+                { $set: { status: 'disabled', revision: 'next' } },
+              ),
+            () => count(one),
+            { reads: true },
+          );
+          ran = result.ran;
+          await maintain();
+          const rating = await rows('ChannelFeedback').findOne({});
+          if ((await receipts()).one === 'kept')
+            expect(rating?.votes).toEqual([expect.objectContaining({ eventId: 'one' })]);
+          for (const name of ['ChannelFeedbackEvent', 'ChannelFeedback'])
+            expect(await rows(name).countDocuments({ unchecked: true })).toBe(0);
+        }
+      }));
+
     it('replaces only votes with the same reaction, whichever name it has', () =>
       scoped(async () => {
         const named = (record: ChannelFeedbackEventRecord, reaction: string) => ({

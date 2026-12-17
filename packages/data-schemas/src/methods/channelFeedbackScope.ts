@@ -48,6 +48,9 @@ function earliest(dates: Array<Date | null | undefined>): Date | null {
   return times.length ? new Date(Math.min(...times)) : null;
 }
 
+const isExpired = ({ expiredAt }: ChannelFeedbackSourceState) =>
+  expiredAt != null && expiredAt.getTime() <= Date.now();
+
 /** The account's and the conversation's scope. `deadline` is one that their rows are just getting. */
 function readAnchors(mongoose: typeof import('mongoose'), mapping: ChannelReplyMapping) {
   return createResponseScopeModel(mongoose)
@@ -131,9 +134,26 @@ export async function readChannelFeedbackAuthority(
     readSource(mongoose, mapping),
     hasChannelAuthority(mongoose, { tenantId, channelId, agentId, channelRevision, teamId }),
   ]);
-  if (!allowed || (state.expiredAt && state.expiredAt.getTime() <= Date.now()))
-    throw new ChannelFeedbackAuthorityError();
+  if (!allowed || isExpired(state)) throw new ChannelFeedbackAuthorityError();
   return state;
+}
+
+/**
+ * For a row that was stored while feedback was allowed and no longer is. Null when something it
+ * belongs to was deleted or has expired; a paused channel only takes no new feedback.
+ */
+export async function readStoredFeedback(
+  mongoose: typeof import('mongoose'),
+  mapping: ChannelReplyMapping,
+): Promise<ChannelFeedbackSourceState | null> {
+  if (await isChannelScopeClosed(mongoose, mapping.tenantId, mapping.channelId)) return null;
+  try {
+    const state = await readSource(mongoose, mapping);
+    return isExpired(state) ? null : state;
+  } catch (error) {
+    if (error instanceof ChannelFeedbackAuthorityError) return null;
+    throw error;
+  }
 }
 
 /**

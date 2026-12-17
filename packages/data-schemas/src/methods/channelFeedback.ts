@@ -7,6 +7,7 @@ import type {
 import type { ChannelFeedbackReplySource } from './channelFeedbackSource';
 import type { ChannelFeedbackSourceState } from './channelFeedbackScope';
 import {
+  readStoredFeedback,
   readChannelFeedbackAuthority,
   sameFeedbackSource,
   ChannelFeedbackAuthorityError,
@@ -136,15 +137,16 @@ export function createChannelFeedbackStorage(
     }
     /** Keeps the rows that were just stored, unless what they belong to was deleted before. */
     async function settle({ mapping, stored }: ActiveAuthority): Promise<void> {
-      let expiredAt: Date | null;
       try {
-        expiredAt = (await readChannelFeedbackAuthority(mongoose, mapping)).expiredAt;
+        const { expiredAt } = await readChannelFeedbackAuthority(mongoose, mapping);
+        await Promise.all(stored.map((row) => row.keep(expiredAt)));
       } catch (error) {
-        if (error instanceof ChannelFeedbackAuthorityError)
-          await Promise.all(stored.map((row) => row.erase()));
+        if (!(error instanceof ChannelFeedbackAuthorityError)) throw error;
+        // A channel that is only paused deletes nothing, and the vote may have been counted.
+        const state = await readStoredFeedback(mongoose, mapping);
+        await Promise.all(stored.map((row) => (state ? row.keep(state.expiredAt) : row.erase())));
         throw error;
       }
-      await Promise.all(stored.map((row) => row.keep(expiredAt)));
     }
     /** Stores the row unless it is there already. */
     async function admit(
