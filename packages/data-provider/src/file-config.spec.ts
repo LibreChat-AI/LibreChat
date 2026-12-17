@@ -2391,6 +2391,21 @@ describe('textFallbackWithoutTools config merging', () => {
   });
 });
 
+describe('text.allowWindows1252Fallback config merging', () => {
+  it('defaults to true and allows disabling through YAML config', () => {
+    expect(mergeFileConfig(undefined).text?.allowWindows1252Fallback).toBe(true);
+    expect(
+      mergeFileConfig({ text: { allowWindows1252Fallback: false } }).text?.allowWindows1252Fallback,
+    ).toBe(false);
+    expect(fileConfigSchema.safeParse({ text: { allowWindows1252Fallback: false } }).success).toBe(
+      true,
+    );
+    expect(fileConfigSchema.safeParse({ text: { allowWindows1252Fallback: 'no' } }).success).toBe(
+      false,
+    );
+  });
+});
+
 describe('agent attachment context limits', () => {
   it('keeps the turn-memory ceiling separate from agent upload storage', () => {
     expect(baseFileConfig.fileContextSizeLimit).toBe(128 * 1024 * 1024);

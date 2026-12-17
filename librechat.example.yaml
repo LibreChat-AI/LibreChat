@@ -2070,6 +2070,10 @@ endpoints:
 #   # Existing files without extracted text are not backfilled. Paused runs retain encoded text
 #   # and conservatively count referenced fallback text against current limits on resume.
 #   textFallbackWithoutTools: false
+#   text:
+#     # Fall back to Windows-1252/Latin-1 when native text uploads are not valid UTF-8 or UTF-16.
+#     # Set to false to reject non-UTF-8/UTF-16 uploads instead of guessing a single-byte encoding.
+#     allowWindows1252Fallback: true
 #   fileContextSizeLimit: 128  # Maximum aggregate model-bound attachment size in one agent turn (MB)
 #   fileContextCharLimit: 1000000  # Maximum aggregate extracted-text characters in one agent turn
 #   endpoints:
