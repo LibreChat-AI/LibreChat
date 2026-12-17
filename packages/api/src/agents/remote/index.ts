@@ -12,4 +12,5 @@ export * from './run';
 export * from './setup';
 export * from './express';
 export * from './chat';
+export * from './responses';
 export * from './executor';

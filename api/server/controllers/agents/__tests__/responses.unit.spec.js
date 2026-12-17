@@ -217,6 +217,8 @@ jest.mock('~/server/services/Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('@librechat/api', () => ({
   createRemoteAgentPorts: (wiring) =>
     jest.requireActual('@librechat/api').createRemoteAgentPorts(wiring, require('@librechat/api')),
+  createRemoteAgentExecutor: (deps) =>
+    jest.requireActual('@librechat/api').createRemoteAgentExecutor(deps, require('@librechat/api')),
   admitRemoteAgentRun: (...args) =>
     jest.requireActual('@librechat/api').admitRemoteAgentRun(...args, require('@librechat/api')),
   createRemoteRun: (...args) =>
@@ -715,6 +717,7 @@ jest.mock('~/server/services/Agents/balance', () => ({
 }));
 
 jest.mock('~/models', () => ({
+  stampConvoLastResponse: jest.fn(),
   getAgent: jest.fn().mockResolvedValue({ id: 'agent-123', name: 'Test Agent' }),
   getAgentWithVersionCount: jest.fn(),
   getProjectFiles: jest.fn(),
@@ -2029,11 +2032,25 @@ describe('createResponse controller', () => {
         });
       }
       expect(api.announceReply).toHaveBeenCalledWith(
-        db,
+        expect.objectContaining({ stampConvoLastResponse: db.stampConvoLastResponse }),
         expect.objectContaining({ reply: savedResponse }),
       );
     },
   );
+
+  it('checks the title of a stored turn against the deployment’s filters', async () => {
+    const api = require('@librechat/api');
+    req.config.filters = { conversationTitles: { pii: { starterPatterns: ['us_ssn'] } } };
+    api.validateResponseRequest.mockReturnValueOnce({ request: { ...req.body, store: true } });
+
+    await createResponse(req, res);
+
+    expect(mockResolveConversationTitle).toHaveBeenCalledWith({
+      filters: req.config.filters,
+      candidate: 'Test Agent',
+      fallback: 'New Chat',
+    });
+  });
 
   it('folds a leading developer message into the agent instructions', async () => {
     const api = require('@librechat/api');

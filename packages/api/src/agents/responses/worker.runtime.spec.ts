@@ -36,6 +36,7 @@ import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { findMCPRequestContext, getMCPRequestContext } from '~/mcp/request';
 import { createResponseContext, convertInputToMessages } from './service';
 import { createKeyRunRecorder, keyRunContext } from '../keyRuns';
+import { createRemoteAgentExecutor } from '../remote/executor';
 import { createResponseExecutionRuntime } from './runtime';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createRemoteAgentPorts } from '../remote/express';
@@ -49,6 +50,7 @@ import { executeAgentRun } from '../remote/host';
 import { GenerationJobManager } from '~/stream';
 import { createResponseTurn } from './turn';
 import { getBanIp } from '~/middleware/ban';
+import * as helpers from '~/index';
 
 // Load the compiled entry as a suite dependency, outside the settlement test's deadline.
 const compiled = jest.requireActual<{
@@ -437,6 +439,8 @@ describe('background Responses execution handoff', () => {
       jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
       eventTransport: new InMemoryEventTransport(),
     });
+    // The run asks for its owner before it starts.
+    await runAsSystem(() => mongoose.models.User.insertMany([user]));
     let finish!: () => void;
     const finished = new Promise<void>((resolve) => {
       finish = resolve;
@@ -452,34 +456,18 @@ describe('background Responses execution handoff', () => {
       keyRunContext(req as RemoteRequest, res, async () => {
         admitted = req;
         try {
+          const { user: caller, body } = req as RemoteRequest;
           const envelope = createAgentRunEnvelope({
             protocol: 'responses',
             requestId: record.responseId,
             receivedAt: Date.now(),
-            principal: { id: owner.userId, tenantId: owner.tenantId },
-            payload: req.body,
+            principal: caller,
+            payload: body,
           });
-          const { services, output } = ports.responses(envelope, {
-            req: req as RemoteRequest,
-            res,
-          });
-          const runtime = output.createRuntime({
-            getMessage: async () => null,
-            jobs: GenerationJobManager,
-          });
-          await executeAgentRun({
-            envelope,
-            runId: record.responseId,
-            conversationId: record.conversationId,
-            record: services.openRecord({
-              runId: record.responseId,
-              agentId: 'agent',
-              entry: 'responses',
-              background: runtime.background,
-            }),
-            ...runtime.hooks,
-            isPrincipalActive: async () => true,
-            execute: async () => {
+          const http = { req: req as RemoteRequest, res };
+          await createRemoteAgentExecutor(ports.deps, {
+            ...helpers,
+            admitRemoteAgentRun: async (_run, services) => {
               expect(res.writableEnded).toBe(true);
               const context = getMCPRequestContext(req, res);
               expect(context).toBeDefined();
@@ -487,10 +475,9 @@ describe('background Responses execution handoff', () => {
               const [loaded] = loadTools.mock.calls[0];
               expect(loaded.req).toBe(req);
               expect(getMCPRequestContext(loaded.req, loaded.res)).toBe(context);
-              output.error(404, 'Agent not found: agent', 'not_found', 'model_not_found');
+              return { ok: false, error: { code: 'agent_not_found' } };
             },
-            handleExecutionError: () => undefined,
-          });
+          }).responses(envelope, ports.responses(envelope, http));
         } catch (error) {
           next(error);
         } finally {
@@ -865,6 +852,63 @@ describe('background Responses execution handoff', () => {
     }
     expect(admit).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['a new run', false],
+    ['a resumed run', true],
+  ])(
+    'ends the stored response of %s whose envelope is for another caller, and starts nothing',
+    async (_name, resumed) => {
+      GenerationJobManager.configure({
+        jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+        eventTransport: new InMemoryEventTransport(),
+      });
+      if (resumed) await prepareResume();
+      const admit = createResponseResumeAdmission({
+        storage,
+        jobs: GenerationJobManager,
+        authorize: async () => true,
+        validate: async () => ({ ok: true, provenance: {} }),
+      });
+      const open = jest.fn();
+      const before: (string | undefined)[] = [];
+      const ports = createRemoteAgentPorts({
+        db: createMethods(mongoose),
+        keyRuns: { open },
+      } as unknown as RemoteAgentWiring);
+      const { app } = fixture(
+        async (req, res) => {
+          before.push((await storage.read(owner, record.responseId))?.status);
+          const envelope = createAgentRunEnvelope({
+            protocol: 'responses',
+            requestId: record.responseId,
+            receivedAt: Date.now(),
+            principal: { id: 'another-user', tenantId: owner.tenantId },
+            payload: req.body,
+          });
+          const http = { req: req as RemoteRequest, res };
+          await createRemoteAgentExecutor(ports.deps)
+            .responses(envelope, ports.responses(envelope, http))
+            .catch(() => res.status(500).end());
+        },
+        (saved, _user, intentId) => admit(saved, saved.responseId, intentId),
+      );
+      const mint = resumed ? mintResponseResumeWorkerToken : mintBackgroundResponseWorkerToken;
+      await request(app)
+        .post('/')
+        .set('x-lc-response-worker', '1')
+        .auth(mint(record, secret), { type: 'bearer' })
+        .send({})
+        .expect(500);
+
+      expect(before).toEqual([resumed ? 'in_progress' : 'queued']);
+      expect(open).not.toHaveBeenCalled();
+      const saved = await scope(() => storage.read(owner, record.responseId));
+      expect(saved?.status).toBe('cancelled');
+      expect(JSON.parse(saved?.responseJSON ?? '{}')).toMatchObject({ status: 'cancelled' });
+      expect(await GenerationJobManager.getJob(record.responseId)).toBeUndefined();
+    },
+  );
 
   it('resumes through HTTP using only the saved decision and publishes after the owning segment settles', async () => {
     GenerationJobManager.configure({

@@ -369,14 +369,14 @@ export function isValidationFailure(
  * ============================================================================= */
 
 /** A text or image content part in the shape LibreChat persists. */
-export interface InternalContentPart {
+export type InternalContentPart = {
   type: string;
   text?: string;
-  image_url?: unknown;
-}
+  image_url?: string | { url?: string; detail?: string };
+};
 
 /** A replayed tool exchange, in the content-part shape LibreChat persists. */
-export interface InternalToolCallPart {
+export type InternalToolCallPart = {
   type: ContentTypes.TOOL_CALL;
   responseItemId?: string;
   tool_call: {
@@ -387,7 +387,7 @@ export interface InternalToolCallPart {
     /** The caller's result for this call. Present on every replayed pair. */
     output: string | InternalContentPart[];
   };
-}
+};
 
 /**
  * Internal message format (LibreChat-compatible).

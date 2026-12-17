@@ -44,9 +44,6 @@ import { shouldReplayReasoningContent } from '../run';
 import { resolveRemoteInputFiles } from './documents';
 
 type InlineMemoryAgentParam = Parameters<typeof defaultBuildInlineMemoryContext>[0]['agent'];
-type ModelBoundSubmittedMessages = Parameters<
-  typeof defaultAssertModelBoundContent
->[0]['submittedMessages'];
 type ModelBoundFilesAgent = Parameters<typeof defaultCollectModelBoundAgentFiles>[0][number];
 type AttachmentAgents = Parameters<typeof defaultBuildAgentContextAttachmentsByAgentId>[0];
 type FormatAgentMessagesPayload = Parameters<typeof defaultFormatAgentMessages>[0];
@@ -377,7 +374,7 @@ export function prepareResponseRunPrompt(
     onTraversalFailure: reportLocatorTraversalFailure,
     filters: appConfig?.filters,
     legacyPii: appConfig?.messageFilter?.pii,
-    submittedMessages: inputMessages as unknown as ModelBoundSubmittedMessages,
+    submittedMessages: inputMessages,
     agents: modelBoundAgents as unknown as readonly AgentContentInput[],
     skills: [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])],
     files: modelBoundFiles,

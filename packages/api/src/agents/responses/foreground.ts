@@ -648,7 +648,7 @@ export interface ResponsePersistenceDependencies {
       endpoint: string;
       agent_id: string;
       title?: string;
-      model?: string;
+      model?: string | null;
     },
     options: { context: string; initialAgentId: string | null },
   ) => Promise<unknown>;
@@ -664,7 +664,7 @@ export interface ResponseStageInput {
   response: Response;
   conversationId: string;
   agentId: string;
-  agent: { id?: string; name?: string; model?: string };
+  agent: { id?: string; name?: string | null; model?: string | null };
   codeEnvironmentDecision?: ConversationCodeEnvironmentDecision;
   messages: (InternalMessage & { messageId: string; parentMessageId: string })[];
   parentMessageId: string;

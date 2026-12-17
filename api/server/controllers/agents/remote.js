@@ -66,6 +66,7 @@ module.exports = createRemoteAgentPorts({
   getSkillToolDeps,
   getSkillMethods: getSkillDbMethods,
   getTokenConfigStore: () => getLogStores(CacheKeys.TOKEN_CONFIG),
+  getKey: () => process.env.CREDS_KEY,
   getMCPManager,
   getStrategyFunctions,
   contextualizeModelUsage,
