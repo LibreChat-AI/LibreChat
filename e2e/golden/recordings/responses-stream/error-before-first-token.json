@@ -91,6 +91,54 @@
           "event": "response.in_progress"
         },
         {
+          "data": {
+            "response": {
+              "background": false,
+              "completed_at": null,
+              "created_at": "<time>",
+              "error": {
+                "code": "golden_refused",
+                "message": "400 The provider said no",
+                "type": "invalid_request"
+              },
+              "frequency_penalty": 0,
+              "id": "<resp:1>",
+              "incomplete_details": null,
+              "instructions": null,
+              "max_output_tokens": null,
+              "max_tool_calls": null,
+              "metadata": {},
+              "model": "<agent main>",
+              "object": "response",
+              "output": [],
+              "parallel_tool_calls": true,
+              "presence_penalty": 0,
+              "previous_response_id": null,
+              "prompt_cache_key": null,
+              "reasoning": null,
+              "safety_identifier": null,
+              "service_tier": "default",
+              "status": "failed",
+              "store": false,
+              "temperature": 1,
+              "text": {
+                "format": {
+                  "type": "text"
+                }
+              },
+              "tool_choice": "auto",
+              "tools": [],
+              "top_logprobs": 0,
+              "top_p": 1,
+              "truncation": "disabled",
+              "usage": null,
+              "user": null
+            },
+            "type": "response.failed"
+          },
+          "event": "response.failed"
+        },
+        {
           "data": "[DONE]"
         }
       ],

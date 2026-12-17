@@ -3,6 +3,8 @@ import type { RemoteAgentHelpers, RemoteAgentPorts, RemoteAgentWiring } from './
 import type { RemoteAgentServices } from './ports';
 import { PreflightError, endMCPLoad, noteMCPLoadFailure } from '~/agents/authority/readiness';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
+import { ContentFilterError } from '~/middleware/contentFilter';
+import { getUserFacingProviderError } from '../errors';
 import { getMCPRequestContext } from '~/mcp/request';
 import { createRemoteAgentPorts } from './express';
 import { getRequestMemories } from '../memory';
@@ -306,5 +308,54 @@ describe('createRemoteAgentPorts', () => {
     expect(connection.isClosed()).toBe(false);
     stop();
     expect(http.res.off).toHaveBeenCalledWith('close', close);
+  });
+
+  describe('a Responses run that fails in its open stream', () => {
+    const responses: Parameters<RemoteAgentPorts['responses']>[0] = {
+      ...envelope,
+      protocol: 'responses',
+      payload: { model: 'agent-1', input: 'Hi' },
+    };
+    const answer = (error: unknown, config = {}) => {
+      const http = createHttp();
+      Object.assign(http.res, { headersSent: true });
+      Object.assign(http.req, { config });
+      const fail = jest.fn();
+      createPorts().ports.responses(responses, http).output.executionError(error, fail);
+      expect(http.res.json).not.toHaveBeenCalled();
+      expect(fail).toHaveBeenCalledTimes(1);
+      return fail.mock.calls[0][0];
+    };
+
+    it('names the content policy that stopped it, without the text', () => {
+      const error = new ContentFilterError({
+        detectorId: 'pii',
+        ruleId: 'rule',
+        label: 'secret',
+        source: 'message',
+        field: 'text',
+        provenance: 'user',
+        fragmentId: 'fragment',
+        fragmentPath: '/text',
+      });
+      expect(answer(error)).toEqual({
+        type: 'invalid_request',
+        message: error.body.message,
+        code: error.body.error,
+      });
+    });
+
+    it('withholds what the provider said where content is protected', () => {
+      const error = Object.assign(new Error('Cannot read jane@example.test'), { code: 'private' });
+      const told = answer(error, {
+        messageFilter: { pii: { enabled: true, patterns: ['email'] } },
+      });
+      expect(told).toEqual({
+        type: 'server_error',
+        message: getUserFacingProviderError(error, true),
+        code: undefined,
+      });
+      expect(JSON.stringify(told)).not.toContain('jane');
+    });
   });
 });

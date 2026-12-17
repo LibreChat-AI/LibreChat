@@ -1666,32 +1666,37 @@ describe('a stream whose run fails', () => {
   };
   const failure = { message: 'Not now', code: 'busy' };
 
-  it('keeps reasoning and the arguments of an open tool call, as incomplete', () => {
-    const { handlers, failStream, events } = open();
+  const think = ({ handlers }: ReturnType<typeof open>) =>
     handlers.on_reasoning_delta.handle('on_reasoning_delta', {
       delta: { content: [{ type: 'think', think: 'Hm' }] },
     });
+  const call = ({ handlers }: ReturnType<typeof open>) => {
     handlers.on_run_step.handle('on_run_step', {
       id: 'step',
-      index: 0,
-      stepDetails: {
-        type: 'tool_calls',
-        tool_calls: [{ id: 'call_1', name: 'search', args: '{"q":' }],
-      },
+      stepDetails: { type: 'tool_calls', tool_calls: [{ id: 'call_1', name: 'search' }] },
     });
-    failStream(failure);
+    handlers.on_run_step_delta.handle('on_run_step_delta', {
+      id: 'step',
+      delta: { type: 'tool_calls', tool_calls: [{ id: 'call_1', args: '{"q":', index: 0 }] },
+    });
+  };
 
-    const last = events()[events().length - 1];
-    expect(last).toMatchObject({
+  it.each([
+    ['reasoning', think, { type: 'reasoning', content: [{ text: 'Hm' }] }],
+    ['a tool call', call, { type: 'function_call', call_id: 'call_1', arguments: '{"q":' }],
+  ])('keeps %s that was still open, as incomplete', (_name, begin, item) => {
+    const stream = open();
+    begin(stream);
+    stream.failStream(failure);
+
+    const events = stream.events();
+    expect(events[events.length - 1]).toMatchObject({
       type: 'response.failed',
       response: {
         id: 'resp_1',
         status: 'failed',
         error: { type: 'server_error', ...failure },
-        output: [
-          { type: 'reasoning', status: 'incomplete', content: [{ text: 'Hm' }] },
-          { type: 'function_call', call_id: 'call_1', status: 'incomplete', arguments: '{"q":' },
-        ],
+        output: [{ ...item, status: 'incomplete' }],
       },
     });
   });

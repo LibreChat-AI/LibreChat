@@ -131,6 +131,69 @@
           "event": "response.output_text.delta"
         },
         {
+          "data": {
+            "response": {
+              "background": false,
+              "completed_at": null,
+              "created_at": "<time>",
+              "error": {
+                "code": "server_error",
+                "message": "terminated",
+                "type": "server_error"
+              },
+              "frequency_penalty": 0,
+              "id": "<resp:1>",
+              "incomplete_details": null,
+              "instructions": null,
+              "max_output_tokens": null,
+              "max_tool_calls": null,
+              "metadata": {},
+              "model": "<agent main>",
+              "object": "response",
+              "output": [
+                {
+                  "content": [
+                    {
+                      "annotations": [],
+                      "logprobs": [],
+                      "text": "Half an ans",
+                      "type": "output_text"
+                    }
+                  ],
+                  "id": "<item:1>",
+                  "role": "assistant",
+                  "status": "incomplete",
+                  "type": "message"
+                }
+              ],
+              "parallel_tool_calls": true,
+              "presence_penalty": 0,
+              "previous_response_id": null,
+              "prompt_cache_key": null,
+              "reasoning": null,
+              "safety_identifier": null,
+              "service_tier": "default",
+              "status": "failed",
+              "store": false,
+              "temperature": 1,
+              "text": {
+                "format": {
+                  "type": "text"
+                }
+              },
+              "tool_choice": "auto",
+              "tools": [],
+              "top_logprobs": 0,
+              "top_p": 1,
+              "truncation": "disabled",
+              "usage": null,
+              "user": null
+            },
+            "type": "response.failed"
+          },
+          "event": "response.failed"
+        },
+        {
           "data": "[DONE]"
         }
       ],
