@@ -1,5 +1,6 @@
 import type { Page, Response } from '@playwright/test';
 import { NEW_CHAT_PATH, messagesView, selectMockEndpoint, sendMessage } from '../helpers';
+import { waitForConversationId } from '../agents.helpers';
 import { expect, test, unroute } from '../fixtures';
 
 const PROVIDER_C = { label: 'Mock Provider C', model: 'mock-model-c' };
@@ -57,11 +58,10 @@ test.describe('new-chat late steer replacement handoff', () => {
     const startResponse = await sendMessage(page, `E2E_STEER_LATE_REPLY:${label}`);
     expect(startResponse.ok()).toBeTruthy();
 
-    await expect(page).toHaveURL(/\/c\/[0-9a-fA-F-]{36}$/, { timeout: 15_000 });
-    const conversationId = new URL(page.url()).pathname.split('/').pop();
-    expect(conversationId).toBeTruthy();
+    /** While the first turn streams, the address may still carry the picked endpoint and model. */
+    const conversationId = await waitForConversationId(page);
 
-    const firstStreamUrl = streamRequests.find((url) => url.includes(conversationId!));
+    const firstStreamUrl = streamRequests.find((url) => url.includes(conversationId));
     const firstEpoch = firstStreamUrl
       ? Number(new URL(firstStreamUrl).searchParams.get('generationCreatedAt'))
       : NaN;
