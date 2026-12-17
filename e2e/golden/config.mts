@@ -37,9 +37,14 @@ export function createConfig(
     cache: true,
     sessionHandoff: true,
     ...(exhibits && {
-      exhibits: { enabled: true, origin: { url: 'http://artifacts.localhost' } },
+      exhibits: {
+        enabled: true,
+        origin: { url: 'http://artifacts.localhost' },
+        /* Every run of a measurement saves more than a hundred, all for one person. */
+        ...(shown && { maxPerUser: 1_000_000 }),
+      },
     }),
-    /* More artifacts in a minute than one person may save. */
+    /* And more in a minute than a person may. */
     ...(shown && { rateLimits: { fileUploads: { ipMax: 10_000, userMax: 10_000 } } }),
     ...(limited && { balance: { enabled: true, startBalance: 10_000_000 } }),
     ...(filtered && {

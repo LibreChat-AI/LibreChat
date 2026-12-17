@@ -51,6 +51,12 @@ async function repeat(run: () => Promise<number>, count = RUNS): Promise<number[
   return samples;
 }
 
+/** The guide is text, a writer answers with the version it saved. All else is an error. */
+const succeeded = (content: string): boolean =>
+  content.startsWith('{')
+    ? at(JSON.parse(content), 'version') !== undefined
+    : content.startsWith('Files: the entry is index.html.');
+
 /** From the model's answer, which calls the tools, to its next request, which has their results. */
 async function batch(harness: Harness, agent: string, tools: ToolUse[]): Promise<number> {
   harness.provider.clear();
@@ -66,11 +72,11 @@ async function batch(harness: Harness, agent: string, tools: ToolUse[]): Promise
     answer.open();
     return harness.timeline.reached('provider', MODELS.main, 2, 120_000);
   });
-  const refused = harness.provider.attempts[1].messages
+  const failed = harness.provider.attempts[1].messages
     .filter((message) => at(message, 'role') === 'tool')
     .map((message) => String(at(message, 'content')))
-    .find((content) => content.startsWith('{') && at(JSON.parse(content), 'error') !== undefined);
-  if (refused) throw new Error(`A call was refused: ${refused}`);
+    .find((content) => !succeeded(content));
+  if (failed !== undefined) throw new Error(`A call failed: ${failed}`);
   while (!(await chat.idle())) await new Promise((resolve) => setTimeout(resolve, 20));
   return ms;
 }
@@ -111,7 +117,7 @@ async function measureServer(queryMs: number): Promise<void> {
       name: 'create_artifact',
       args: { title: 'Report', kind: 'html', files: [{ path: 'index.html', content: page('A') }] },
     });
-    const guide = (): ToolUse => ({ name: 'artifact_guide', args: {} });
+    const guide = (): ToolUse => ({ name: 'artifact_guide', args: { topic: 'html' } });
     await batch(harness, agent, [create()]);
 
     const rows: Record<string, object> = {};
