@@ -2,8 +2,12 @@ import { Constants } from 'librechat-data-provider';
 import type { TPendingSteer } from 'librechat-data-provider';
 import type { StreamStatusResponse, MountContext } from './host';
 import type { StartGenerationResult } from './start';
+import {
+  hasConcreteConversationId,
+  isInitialNewConversation,
+  keepLocalCodeApprovalMode,
+} from './messages';
 import { GENERATION_PROTOCOL_VERSION, supportsGenerationProtocolV2 } from '../protocol';
-import { isInitialNewConversation, keepLocalCodeApprovalMode } from './messages';
 
 export type ReplacedStart = Extract<StartGenerationResult, { status: 'replaced' }>;
 type MismatchStart = Extract<StartGenerationResult, { status: 'predecessor_mismatch' }>;
@@ -208,6 +212,13 @@ export async function handoffStartToReplacement(
       host.pane.setConversation?.((current) =>
         keepLocalCodeApprovalMode(authoritativeConversation, current, localConversationId),
       );
+    } else if (startedAsNewConvo && hasConcreteConversationId(replacementStart.conversationId)) {
+      host.pane.updateConversation?.((current) => {
+        if (current == null || hasConcreteConversationId(current.conversationId)) {
+          return current;
+        }
+        return { ...current, conversationId: replacementStart.conversationId };
+      });
     }
     host.cache.setStreamStatus(replacementStart.conversationId, {
       ...replacementStatus,

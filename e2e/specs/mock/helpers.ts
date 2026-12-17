@@ -462,7 +462,12 @@ export async function getCodeExecs(page: Page): Promise<CodeExecRecord[]> {
   return body.execs;
 }
 
-export type RagEmbedRecord = { file_id: string; filename: string; entity_id: string };
+export type RagEmbedRecord = {
+  file_id: string;
+  filename: string;
+  mimeType?: string;
+  entity_id: string;
+};
 export type RagQueryRecord = { file_id: string; query: string };
 /** The owners of the stored copies of the file one file_search query read. */
 export type RagAnswerRecord = { file_id: string; owners: string[] };

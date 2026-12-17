@@ -1141,6 +1141,7 @@ export class MCPConnection extends EventEmitter {
   private lastConnectionCheckError?: unknown;
   private lastConnectionCheckCredentialSetId?: string | null;
   private transportCredentialSetId: string | null = null;
+  private transportApprovalEpoch: string | null = null;
   private oauthTokens?: MCPOAuthTokens | null;
   private requestHeaders?: Record<string, string> | null;
   private readonly resolveRequestHeaders?: t.MCPRequestHeaderResolver;
@@ -2555,10 +2556,7 @@ export class MCPConnection extends EventEmitter {
         }
       }
       if (method === 'tools/call') {
-        await assertToolApprovalTransportEpoch(
-          this.serverName,
-          this.oauthTokens?.credential_set_id ?? null,
-        );
+        await assertToolApprovalTransportEpoch(this.serverName, this.currentApprovalEpoch);
       }
       logger.debug(
         `${this.getLogPrefix()} Transport sending: method=${method ?? 'response'} id=${id ?? 'none'}`,
@@ -2611,6 +2609,7 @@ export class MCPConnection extends EventEmitter {
     this.reportedStandaloneSseConflict = false;
     const transportCredentialSetId = this.oauthTokens?.credential_set_id ?? null;
     this.transportCredentialSetId = transportCredentialSetId;
+    this.transportApprovalEpoch = this.currentApprovalEpoch;
 
     transport.onerror = (error) => {
       if (this.resolveRequestHeaders && isOwnedAbortError(error, getMCPDispatchSignal())) {
@@ -3299,6 +3298,14 @@ export class MCPConnection extends EventEmitter {
     return this.transport
       ? this.transportCredentialSetId
       : (this.oauthTokens?.credential_set_id ?? null);
+  }
+
+  private get currentApprovalEpoch(): string | null {
+    return this.oauthTokens?.authorization_id ?? this.oauthTokens?.credential_set_id ?? null;
+  }
+
+  public getOAuthApprovalEpoch(): string | null {
+    return this.transport ? this.transportApprovalEpoch : this.currentApprovalEpoch;
   }
 
   public setOAuthTokens(tokens: MCPOAuthTokens): void {

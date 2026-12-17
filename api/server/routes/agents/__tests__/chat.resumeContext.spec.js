@@ -21,6 +21,7 @@ jest.mock('@librechat/api', () => ({
   createMessageFilterPii: () => mockFollowingMiddleware,
   createOpenIDTokenRefresh: () => mockPass,
 }));
+jest.mock('~/server/services/MCP', () => ({ getAccessibleMCPServers: jest.fn() }));
 jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
   createOpenIDSessionTokenProvider: jest.fn(),
 }));

@@ -424,6 +424,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   jsonl: 'text/plain', // .jsonl - JSON Lines
   ndjson: 'text/plain', // .ndjson - Newline-delimited JSON
   xml: 'application/xml', // .xml - XML file
+  wprp: 'application/xml', // .wprp - Windows Performance Recorder profile (XML)
   html: 'text/html', // .html - HTML file
   htm: 'text/html', // .htm - HTML file
   css: 'text/css', // .css - CSS file

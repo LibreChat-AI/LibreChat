@@ -103,9 +103,10 @@ function Conversation({
     showProjectBadge && canUseProjects ? conversation.chatProjectId : undefined;
   const isUnseen = isConversationUnseen(conversation);
   const { conversationId, title = '' } = conversation;
+  const hasTitle = conversation.titleSetByUser === true || hasRealTitle(title);
   const canRename =
-    supportsConversationTitleOwnership(startupConfig) ||
-    (!isGenerating && (conversation.titleSetByUser === true || hasRealTitle(title)));
+    supportsConversationTitleOwnership(startupConfig) || (!isGenerating && hasTitle);
+  const displayTitle = title && !hasTitle ? localize('com_ui_new_chat') : title;
 
   const [titleInput, setTitleInput] = useState(title || '');
   const [renaming, setRenamingState] = useState(false);
@@ -467,7 +468,7 @@ function Conversation({
           isSharedBadgeVisible={isSharedBadgeVisible}
           isUnseen={isUnseen}
           isGenerating={isGenerating}
-          title={title}
+          title={displayTitle}
           tile={workspace}
           onRename={handleRename}
           isSmallScreen={isSmallScreen}
