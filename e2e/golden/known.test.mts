@@ -28,12 +28,6 @@ const KNOWN: Difference[] = [
       ERRORS.every((name) => !contains(`responses-stream/${name}`, 'caller', 'response.failed')),
   },
   {
-    id: 'D4',
-    says: 'a streamed Chat Completions run that fails gives the error as text of the answer',
-    holds: () =>
-      ERRORS.every((name) => contains(`completions-stream/${name}`, 'caller', 'nError: ')),
-  },
-  {
     id: 'D10',
     says: 'an API run offers tools in the background whose late result nobody gets',
     holds: () =>
