@@ -48,7 +48,9 @@ export function ChatRoot({
   });
   useRelease(resources.query);
   return (
-    <div ref={setRoot} className="librechat bg-surface-primary h-full font-sans">
+    /* Its width is its own: a flex or grid host need not stretch it, and the panel below is a size
+       container, which gives a box that fits its content no width at all. */
+    <div ref={setRoot} className="librechat bg-surface-primary h-full w-full min-w-0 font-sans">
       {root && (
         <Scope
           root={root}

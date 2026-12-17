@@ -822,8 +822,10 @@ const brand: ThemeDefinition = {
 - The theme's properties and the `dark`/`light` class are set on the `.librechat` element only.
   Nothing is written to `<html>` or to `localStorage`, so the host's own theme is untouched.
 
-`ChatPanel` fills the element it renders in: give that element a height, and the message column
-scrolls inside it.
+`ChatPanel` fills the element it renders in: give that element a width and a height, and the message
+column scrolls inside it. The element can be a block, a flex container or a grid, with any
+`align-items`. In a flex row, the panel takes the room its siblings leave; give a sibling
+`flex-shrink: 0` to keep its width.
 
 ### `ChatPanel` props
 
