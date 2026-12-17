@@ -94,3 +94,15 @@ describe('readArtifactFindings', () => {
     expect(readArtifactFindings(body)).toBeNull();
   });
 });
+
+it('leaves out the last entries of the longest list when the whole is too large to be saved', () => {
+  const errors = Array.from({ length: 20 }, (_, line) => ({ message: '错'.repeat(500), line }));
+  const violations = [{ directive: 'connect-src', url: 'https://api.example/a' }];
+  const read = readArtifactFindings({ status: 'errors', errors, failedRequests: [], violations });
+  const size = new TextEncoder().encode(JSON.stringify(read)).length;
+  expect(size).toBeLessThanOrEqual(12 * 1024);
+  expect(size).toBeGreaterThan(10 * 1024);
+  expect(read?.errors).toEqual(errors.slice(0, read?.errors.length));
+  expect(read?.violations).toEqual(violations);
+  expect(readArtifactFindings(read)).toEqual(read);
+});

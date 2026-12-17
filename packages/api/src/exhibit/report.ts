@@ -11,7 +11,7 @@ import type { LimiterDependencies } from '~/middleware/limiter';
 import type { Parsed } from './input';
 import { createLimiter } from '~/middleware/limiter';
 
-/** Not a setting: no more than this is left once the lists and texts of a report are cut. */
+/** Not a setting: `readArtifactFindings`, which the panel uses as well, leaves less than this. */
 const MAX_BYTES = 16 * 1024;
 
 const renderSchema = z.object({ renderId: z.string().regex(/^[\w-]{1,64}$/) });
