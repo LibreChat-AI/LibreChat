@@ -39,6 +39,7 @@ import { loadServiceKey } from '~/utils/key';
 const axios = createAxiosInstance();
 const DEFAULT_MISTRAL_BASE_URL = 'https://api.mistral.ai/v1';
 const DEFAULT_MISTRAL_MODEL = 'mistral-ocr-latest';
+const MAX_MISTRAL_UPLOAD_RESPONSE_BYTES = 128 * 1024;
 
 /** Helper type for auth configuration */
 interface AuthConfig {
@@ -116,7 +117,7 @@ export async function uploadDocumentToMistral({
       ...form.getHeaders(),
     },
     maxBodyLength: Infinity,
-    maxContentLength: Infinity,
+    maxContentLength: MAX_MISTRAL_UPLOAD_RESPONSE_BYTES,
   };
 
   applyAxiosProxyConfig(config, `${baseURL}/files`);

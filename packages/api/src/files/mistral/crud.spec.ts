@@ -238,7 +238,7 @@ describe('MistralOCR Service', () => {
               Authorization: 'Bearer test-api-key',
             }),
             maxBodyLength: Infinity,
-            maxContentLength: Infinity,
+            maxContentLength: 128 * 1024,
             maxRedirects: 0,
             httpAgent: expect.anything(),
             httpsAgent: expect.anything(),
