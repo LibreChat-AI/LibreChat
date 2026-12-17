@@ -101,11 +101,11 @@ function escapeRegExp(value: string): string {
 }
 
 function parseImagePath(originalUrl: string, basePath: string): ImagePath | null {
-  if (!originalUrl || originalUrl.length > MAX_URL_LENGTH || originalUrl.includes('\0')) {
+  const rawPath = originalUrl.split(/[?#]/, 1)[0];
+  if (!rawPath || rawPath.length > MAX_URL_LENGTH) {
     return null;
   }
 
-  const rawPath = originalUrl.split(/[?#]/, 1)[0];
   let decodedPath: string;
   try {
     decodedPath = decodeURIComponent(rawPath);
