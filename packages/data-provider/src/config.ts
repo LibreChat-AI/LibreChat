@@ -7389,6 +7389,10 @@ export enum ErrorTypes {
    */
   OUTPUT_BUDGET_EXHAUSTED = 'output_budget_exhausted',
   /**
+   * Model reached its output token limit before finishing a tool call's arguments
+   */
+  TOOL_CALL_TRUNCATED = 'tool_call_truncated',
+  /**
    * Model stopped without writing any answer text because it could not form a valid tool call
    * (Gemini's `MALFORMED_FUNCTION_CALL` and related finish reasons)
    */

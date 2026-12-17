@@ -53,6 +53,7 @@ function errorCopy(): Record<string, string> {
     [ErrorTypes.SESSION_RUN_BUDGET_EXHAUSTED]: 'com_error_session_run_budget_exhausted',
     [ErrorTypes.SESSION_RUN_BUDGET_UNAVAILABLE]: 'com_error_session_run_budget_unavailable',
     [ErrorTypes.OUTPUT_BUDGET_EXHAUSTED]: 'com_error_output_budget_exhausted',
+    [ErrorTypes.TOOL_CALL_TRUNCATED]: 'com_error_tool_call_truncated',
     [ErrorTypes.MODEL_TOOL_CALL_FAILED]: 'com_error_model_tool_call_failed',
     [ErrorTypes.MODEL_NO_ANSWER]: 'com_error_model_no_answer',
     [ErrorTypes.AUTH_FAILED]: 'com_error_auth_failed',

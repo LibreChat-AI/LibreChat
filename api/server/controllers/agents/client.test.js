@@ -3720,6 +3720,80 @@ describe('AgentClient - startup telemetry', () => {
 
       expect(client.metadata).toEqual({ finish_reason: 'stop' });
     });
+
+    it('drops an unexecuted tool call and records tool_call_truncated on OutputTruncationError', async () => {
+      jest.clearAllMocks();
+      const truncationError = Object.assign(
+        new Error(
+          'The model response was truncated at the maximum output token limit before the tool call arguments were complete (tool call: bash_tool).',
+        ),
+        { name: 'OutputTruncationError', stopReason: 'length', toolCallNames: ['bash_tool'] },
+      );
+      const completedTool = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_done',
+          name: 'bash_tool',
+          args: '{"command":"ls"}',
+          output: 'file.txt',
+          progress: 1,
+          runStepStatus: 'completed',
+        },
+      };
+      const truncatedTool = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_trunc',
+          name: 'bash_tool',
+          args: '',
+          runStepStatus: 'failed',
+        },
+      };
+      const contentParts = [completedTool, truncatedTool];
+      mockCreateRun.mockResolvedValue({
+        Graph: null,
+        processStream: jest.fn(async () => {
+          throw truncationError;
+        }),
+        getCalibrationRatio: jest.fn(() => 0),
+      });
+      mockIsHITLEnabled.mockReturnValue(false);
+      const client = new AgentClient({
+        req: {
+          user: { id: 'user-123' },
+          body: {},
+          config: { endpoints: { [EModelEndpoint.agents]: {} } },
+          _resumableStreamId: 'conversation-tool-truncated',
+        },
+        res: {},
+        agent: {
+          id: 'agent-123',
+          endpoint: EModelEndpoint.openAI,
+          provider: EModelEndpoint.openAI,
+          model_parameters: { model: 'gpt-4o' },
+          hide_sequential_outputs: false,
+        },
+        endpointTokenConfig: {},
+        eventHandlers: {},
+        contentParts,
+        collectedUsage: [],
+        artifactPromises: [],
+      });
+      client.conversationId = 'conversation-tool-truncated';
+      client.responseMessageId = 'response-tool-truncated';
+      client.parentMessageId = 'parent-tool-truncated';
+      client.recordCollectedUsage = jest.fn().mockResolvedValue();
+
+      const result = await client.sendCompletion({ payload: [] });
+
+      expect(result.completion).toEqual([
+        completedTool,
+        {
+          type: ContentTypes.ERROR,
+          error: JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED }),
+        },
+      ]);
+    });
   });
 
   it('records collected usage as an abort when the run is stopped', async () => {

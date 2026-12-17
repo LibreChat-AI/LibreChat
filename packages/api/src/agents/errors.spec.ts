@@ -8,6 +8,7 @@ import type { AddressInfo } from 'node:net';
 import type { ModelErrorTrackerCallback } from './failures/tracker';
 import {
   GENERIC_PROVIDER_ERROR,
+  TOOL_CALL_TRUNCATED_MESSAGE,
   getLangChainErrorCode,
   getProviderErrorMessage,
   resolveLangChainError,
@@ -225,6 +226,18 @@ describe('LangChain provider error text', () => {
     it('coerces an Error whose message was overwritten with an object', () => {
       const error = Object.assign(new Error('replaced'), { message: { error: 'rate limited' } });
       expect(getUserFacingProviderError(error, false)).toBe('[object Object]');
+    });
+
+    it('returns a safe fixed message for OutputTruncationError under content protection', () => {
+      const error = Object.assign(new Error('Raw truncation detail (tool call: bash_tool)'), {
+        name: 'OutputTruncationError',
+        stopReason: 'length',
+        toolCallNames: ['bash_tool'],
+      });
+      expect(getUserFacingProviderError(error, true)).toBe(TOOL_CALL_TRUNCATED_MESSAGE);
+      expect(getUserFacingProviderError(error, false)).toBe(
+        'Raw truncation detail (tool call: bash_tool)',
+      );
     });
   });
 

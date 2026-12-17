@@ -31,6 +31,7 @@ import { collectModelBoundAgentFiles as defaultCollectModelBoundAgentFiles } fro
 import { reportLocatorTraversalFailure as defaultReportLocatorTraversalFailure } from '~/app/metrics';
 import { stripActivityLabelParts as defaultStripActivityLabelParts } from '../activityLabels/wiring';
 import { formatResponseMessages as defaultFormatResponseMessages } from '../responses/continuation';
+import { stripUnresolvedToolCallParts as defaultStripUnresolvedToolCallParts } from '../truncation';
 import { stripUnusableSummaryParts as defaultStripUnusableSummaryParts } from '../compaction';
 import { buildInlineMemoryContext as defaultBuildInlineMemoryContext } from '../memory';
 import { applyContextToAgent as defaultApplyContextToAgent } from '../context';
@@ -100,6 +101,7 @@ export interface PrepareOpenAIRunPromptDeps {
   buildRunToolSet?: typeof defaultBuildRunToolSet;
   formatAgentMessages?: typeof defaultFormatAgentMessages;
   stripActivityLabelParts?: typeof defaultStripActivityLabelParts;
+  stripUnresolvedToolCallParts?: typeof defaultStripUnresolvedToolCallParts;
   injectSkillPrimes?: typeof defaultInjectSkillPrimes;
 }
 
@@ -195,6 +197,8 @@ export function prepareOpenAIRunPrompt(
   const buildRunToolSet = deps.buildRunToolSet ?? defaultBuildRunToolSet;
   const formatAgentMessages = deps.formatAgentMessages ?? defaultFormatAgentMessages;
   const stripActivityLabelParts = deps.stripActivityLabelParts ?? defaultStripActivityLabelParts;
+  const stripUnresolvedToolCallParts =
+    deps.stripUnresolvedToolCallParts ?? defaultStripUnresolvedToolCallParts;
   const injectSkillPrimes = deps.injectSkillPrimes ?? defaultInjectSkillPrimes;
 
   const handoffList = [...handoffAgents];
@@ -208,7 +212,9 @@ export function prepareOpenAIRunPrompt(
     openaiMessages,
   );
   const formatted = formatAgentMessages(
-    stripActivityLabelParts(openaiMessages) as unknown as FormatAgentMessagesPayload,
+    stripUnresolvedToolCallParts(
+      stripActivityLabelParts(openaiMessages),
+    ) as unknown as FormatAgentMessagesPayload,
     {},
     toolSet,
   );
@@ -277,6 +283,7 @@ export interface PrepareResponseRunPromptDeps {
   formatResponseMessages?: typeof defaultFormatResponseMessages;
   stripActivityLabelParts?: typeof defaultStripActivityLabelParts;
   stripUnusableSummaryParts?: typeof defaultStripUnusableSummaryParts;
+  stripUnresolvedToolCallParts?: typeof defaultStripUnresolvedToolCallParts;
   injectSkillPrimes?: typeof defaultInjectSkillPrimes;
   collectModelBoundAgentFiles?: typeof defaultCollectModelBoundAgentFiles;
   assertModelBoundContent?: typeof defaultAssertModelBoundContent;
@@ -313,6 +320,8 @@ export function prepareResponseRunPrompt(
   const stripActivityLabelParts = deps.stripActivityLabelParts ?? defaultStripActivityLabelParts;
   const stripUnusableSummaryParts =
     deps.stripUnusableSummaryParts ?? defaultStripUnusableSummaryParts;
+  const stripUnresolvedToolCallParts =
+    deps.stripUnresolvedToolCallParts ?? defaultStripUnresolvedToolCallParts;
   const injectSkillPrimes = deps.injectSkillPrimes ?? defaultInjectSkillPrimes;
   const collectModelBoundAgentFiles =
     deps.collectModelBoundAgentFiles ?? defaultCollectModelBoundAgentFiles;
@@ -331,7 +340,7 @@ export function prepareResponseRunPrompt(
     allMessages,
   );
   const formatted = formatResponseMessages(
-    stripUnusableSummaryParts(stripActivityLabelParts(allMessages)),
+    stripUnresolvedToolCallParts(stripUnusableSummaryParts(stripActivityLabelParts(allMessages))),
     toolSet,
     modelBoundAgents.some(shouldReplayReasoningContent),
     hasResponseReasoning(previousMessages, requestInput),
