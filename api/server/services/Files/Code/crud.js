@@ -15,6 +15,7 @@ const {
   buildCodeEnvDownloadQuery,
   getCodeApiAuthHeaders,
   getCodeExecutionBaseUrl,
+  getCodeUploadBaseUrl,
   createCodeExecutionRouteKey,
   codeExecutionHeaders,
 } = require('@librechat/api');
@@ -128,11 +129,11 @@ async function uploadCodeEnvFile({
   onUploadStart,
 }) {
   try {
+    const baseURL = getCodeUploadBaseUrl(codeApiBaseUrl);
     const form = new FormData();
     appendCodeEnvFileIdentity(form, { kind, id, version });
     appendCodeEnvFile(form, stream, filename);
 
-    const baseURL = codeApiBaseUrl ?? getCodeBaseURL();
     const authHeaders = await getCodeApiAuthHeaders(req, bridgeWorkerId);
     /** @type {import('axios').AxiosRequestConfig} */
     const options = {
@@ -209,6 +210,7 @@ async function batchUploadCodeEnvFiles({
   bridgeWorkerId,
   signal,
 }) {
+  const baseURL = getCodeUploadBaseUrl(codeApiBaseUrl);
   const form = new FormData();
   appendCodeEnvFileIdentity(form, { kind, id, version });
   if (read_only) {
@@ -218,7 +220,6 @@ async function batchUploadCodeEnvFiles({
     appendCodeEnvFile(form, file.stream, file.filename);
   }
 
-  const baseURL = codeApiBaseUrl ?? getCodeBaseURL();
   const authHeaders = await getCodeApiAuthHeaders(req, bridgeWorkerId);
   /** @type {import('axios').AxiosRequestConfig} */
   const options = {
