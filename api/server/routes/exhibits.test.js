@@ -7,6 +7,7 @@ const { createModels } = require('@librechat/data-schemas');
 const {
   Permissions,
   SystemRoles,
+  ViolationTypes,
   ResourceType,
   AccessRoleIds,
   PermissionTypes,
@@ -34,6 +35,7 @@ jest.mock('~/server/services/Config', () => ({
 /** Who may show artifacts in a frame. Without it no address is given out. */
 process.env.DOMAIN_CLIENT = 'https://chat.example.com';
 
+const getLogStores = require('~/cache/getLogStores');
 const db = require('~/models');
 
 const page = { title: 'Report', kind: 'html', files: [{ path: 'index.html', content: 'Hi' }] };
@@ -64,6 +66,11 @@ describe('/api/artifacts', () => {
       );
     app = express();
     app.use(express.json());
+    /** `checkBan` writes to it, which only a strict file refuses, and Jest makes every file one. */
+    app.use((req, _res, next) => {
+      Object.defineProperty(req, 'ip', { value: req.ip, writable: true });
+      next();
+    });
     app.use('/api/artifacts', require('./exhibits'));
     app.use(ErrorController);
   });
@@ -76,6 +83,7 @@ describe('/api/artifacts', () => {
   beforeEach(async () => {
     commands = [];
     mockOverridesDown = false;
+    process.env.BAN_VIOLATIONS = 'false';
     user = new mongoose.Types.ObjectId().toString();
     mockExhibits = exhibitsConfigSchema.parse({ enabled: true });
     await allow({ [Permissions.USE]: true, [Permissions.CREATE]: true });
@@ -110,6 +118,26 @@ describe('/api/artifacts', () => {
       }
       expect(commands).toEqual([]);
     }
+  });
+
+  it('refuses a banned account on every route, before anything is looked up or written', async () => {
+    const { body } = await call('post', '', page);
+    const url = `/${body.artifact.artifactId}`;
+    process.env.BAN_VIOLATIONS = 'true';
+    expect((await call('get', url)).status).toBe(200);
+    await getLogStores(ViolationTypes.BAN).set(user, { expiresAt: Date.now() + 60_000 });
+    commands = [];
+    for (const [method, path, sent] of [
+      ['get', ''],
+      ['post', '', page],
+      ['get', `${url}/versions/1/view`],
+      ['get', `${url}/versions/1/files/index.html`],
+      ['post', `${url}/versions`, { baseVersion: 1 }],
+      ['delete', url],
+    ]) {
+      expect((await call(method, path, sent)).status).toBe(403);
+    }
+    expect(commands.filter((command) => / (artifact|aclentries)/.test(command))).toEqual([]);
   });
 
   it('refuses a request when the overrides that could switch it off cannot be read', async () => {

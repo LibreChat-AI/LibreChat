@@ -33,6 +33,8 @@ export const credentialsOf = ({
 export interface ViewerDeps {
   db: Pick<AllMethods, 'getUserById' | 'getRoleByName'>;
   check: CheckArtifactAccess;
+  /** The check that sign-in uses. It knows the account only, not the network address. */
+  isBanned: (userId: string) => Promise<boolean>;
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig | undefined>;
 }
 
@@ -47,11 +49,20 @@ export interface ViewerAccess {
  * Asks again whether someone may read an artifact, at the moment its address is used. That
  * request has no session, so the person comes from the address.
  */
-export function createViewerAccess({ db, check, getAppConfig }: ViewerDeps): ViewerAccess {
+export function createViewerAccess({
+  db,
+  check,
+  isBanned,
+  getAppConfig,
+}: ViewerDeps): ViewerAccess {
   return {
     async load({ userId, credentials, tenantId }) {
-      const viewer = await db.getUserById(userId, FIELDS);
+      const [viewer, banned] = await Promise.all([
+        db.getUserById(userId, FIELDS),
+        isBanned(userId),
+      ]);
       if (
+        banned ||
         !viewer ||
         viewer.agentTriggerDeletionStartedAt != null ||
         credentialsOf(viewer) !== credentials ||
