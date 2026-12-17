@@ -9,6 +9,16 @@ const report = {
 };
 
 describe('parseReport', () => {
+  it('reads a no, and takes nothing else from it', () => {
+    expect(parseReport({ renderId: 'ask', declined: true, status: 'ok' })).toEqual({
+      ok: true,
+      value: { renderId: 'ask', report: null },
+    });
+    const error = { ok: false, error: { code: 'invalid_request' } };
+    expect(parseReport({ declined: true })).toEqual(error);
+    expect(parseReport({ renderId: 'ask', declined: 'yes' })).toEqual(error);
+  });
+
   it('cuts and cleans by itself, whatever was done before', () => {
     expect(parseReport({ ...report, user: 'another' })).toEqual({
       ok: true,

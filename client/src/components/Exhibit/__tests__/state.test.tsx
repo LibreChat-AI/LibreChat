@@ -3,13 +3,14 @@ import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import { ContentParts } from '@librechat/chat/components';
 import { ContentTypes, QueryKeys } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { activeRunFamily, activeSubagentPanel, sideChatRequestAtom } from '@librechat/chat/react';
 import type { StoredContentPart } from 'librechat-data-provider';
 import type { LibraryArtifact } from '@librechat/chat/react';
 import {
   draftAtom,
+  savedAtom,
   exhibitAtom,
   changingAtom,
   draftArgsAtom,
@@ -250,7 +251,13 @@ describe('the row of an artifact in a reply', () => {
     client = new QueryClient();
   });
   /** `older` is the id of an artifact inside a message that is on display. */
-  const draw = (hasSlot: boolean, isSubmitting = false, older?: string, isUndocked = false) =>
+  const draw = (
+    hasSlot: boolean,
+    isSubmitting = false,
+    older?: string,
+    isUndocked = false,
+    part = call,
+  ) =>
     render(
       <MemoryRouter>
         <QueryClientProvider client={client}>
@@ -274,7 +281,7 @@ describe('the row of an artifact in a reply', () => {
               <ExhibitSlotContext.Provider value={hasSlot}>
                 <ContentParts
                   messageId="reply"
-                  content={[call]}
+                  content={[part]}
                   isCreatedByUser={false}
                   showThinking={false}
                   isSubmitting={isSubmitting}
@@ -322,6 +329,20 @@ describe('the row of an artifact in a reply', () => {
 
     draw(true, true, 'older', true);
     expect(store.get(exhibitAtom)).toEqual({ ...artifact, quiet: true });
+  });
+
+  it('shows what a call has saved before it answered only in its own reply', () => {
+    /** Some providers number their calls from zero in every turn. */
+    const id = 'call';
+    const waiting: StoredContentPart = {
+      type: ContentTypes.TOOL_CALL,
+      tool_call: { id, name: 'create_artifact', args: '{"title":"Next"}', type: 'tool_call' },
+    };
+    draw(true, true, undefined, false, waiting);
+    act(() => store.set(savedAtom, { earlier: { [id]: artifact } }));
+    expect(screen.queryByRole('button', { name: /Version 1/ })).not.toBeInTheDocument();
+    act(() => store.set(savedAtom, { reply: { [id]: artifact } }));
+    expect(link()).toBeInTheDocument();
   });
 
   it('opens nothing where the page has no panel, such as a share link', () => {

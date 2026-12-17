@@ -6,18 +6,22 @@ import { ask, over, received, Remote, ROUTES } from './remote.mts';
 import { Case, Harness } from './harness.mts';
 import { REDIS_URI } from './server.mts';
 import { text } from './json.mts';
+import { Chat } from './chat.mts';
 
 /**
- * Counts the MongoDB operations and Redis commands of one agent run on each API route.
+ * Counts the MongoDB operations and Redis commands of one agent run on each API route and in chat.
  *
- *   node e2e/golden/count.mts [runs] [part of a case name]
+ *   node e2e/golden/count.mts [runs] [part of a case name] [--exhibits]
+ *
+ * `--exhibits` turns the artifact library on, and the agents of the chat cases may save artifacts.
  *
  * Not a test: its table is compared by hand before and after a change that must not add any. It
  * needs Redis (`GOLDEN_REDIS_URI`), which may be shared, as only the database in that address is
  * counted. Nothing else may use that database meanwhile.
  */
-const RUNS = Number(process.argv[2] ?? 5);
-const ONLY = process.argv[3] ?? '';
+const [RUNS_ARG = '5', ONLY = ''] = process.argv.slice(2).filter((arg) => !arg.startsWith('--'));
+const RUNS = Number(RUNS_ARG);
+const EXHIBITS = process.argv.includes('--exhibits');
 /** The profiler keeps its log in a capped collection, 1 MB if it is not made larger. */
 const PROFILE_BYTES = 64 * 1024 * 1024;
 
@@ -39,8 +43,9 @@ interface Scene {
   }>;
 }
 
-const harness = new Harness({ replicated: true, redis: true });
+const harness = new Harness({ replicated: true, redis: true, exhibits: EXHIBITS });
 const remote = new Remote(harness);
+const chat = new Chat(harness);
 
 const perRoute = (route: Route): Scene[] => [
   {
@@ -135,6 +140,23 @@ const perRoute = (route: Route): Scene[] => [
 
 const SCENES: Scene[] = [
   ...ROUTES.flatMap(perRoute),
+  ...[false, true].map((tool) => ({
+    name: `chat${tool ? ', MCP tool' : ', plain'}`,
+    create: async (run: Case) => {
+      const agent = await run.agent('main', {
+        tools: [...(tool ? ['echo_mcp_plain'] : []), ...(EXHIBITS ? ['artifact_tools'] : [])],
+      });
+      return {
+        request: async () => {
+          const call = { name: 'echo_mcp_plain', args: { value: 'one' } };
+          run.script('main', ...(tool ? [{ tools: [call] }] : []), { text: ['Done'] });
+          const { seen } = await chat.run(chat.turn(agent, 'Hi'));
+          while (!(await chat.idle())) await pause(50);
+          return seen;
+        },
+      };
+    },
+  })),
   ...[false, true].map((tool) => ({
     name: `responses, background${tool ? ', MCP tool' : ''}`,
     create: async (run: Case) => {

@@ -6277,9 +6277,14 @@ export const exhibitsConfigSchema = z
          * librechat.yaml sets this.
          */
         checkStartMs: z.number().int().min(1_000).max(300_000).default(15_000),
+        /**
+         * Milliseconds that a change may wait to learn how the person's panel displays it, so that
+         * the agent hears of errors. Only when someone is connected to the run. 0 turns it off.
+         */
+        displayWaitMs: z.number().int().min(0).max(10_000).default(3_000),
       })
       .strict()
-      .default({ inlineLimit: 128, readLimit: 64, checkStartMs: 15_000 }),
+      .default({ inlineLimit: 128, readLimit: 64, checkStartMs: 15_000, displayWaitMs: 3_000 }),
     /** What the panel found out when it displayed an artifact, kept for the agent of that person. */
     reports: z
       .object({

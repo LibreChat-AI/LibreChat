@@ -28,8 +28,8 @@ const update = {
   edits: [{ path: 'index.html', old_text: 'Visits rose', new_text: 'Orders rose' }],
 };
 
-const saved = (version: number, id = 'garden', named = title, kind = 'html') =>
-  JSON.stringify({ artifact_id: `artifact_${id}`, version, kind, title: named });
+const saved = (version: number, id = 'garden', named = title, kind = 'html', problems?: number) =>
+  JSON.stringify({ artifact_id: `artifact_${id}`, version, kind, title: named, problems });
 const refused = (code: string) => JSON.stringify({ saved: false, error: { code } });
 
 const call = (
@@ -53,11 +53,31 @@ const arriving: StoredContentPart = {
   },
 };
 
+/** The whole call has arrived, and it has not answered. */
+const waiting: StoredContentPart = {
+  type: ContentTypes.TOOL_CALL,
+  tool_call: {
+    id: 'artifact-waits',
+    name: 'create_artifact',
+    args: partial,
+    output: '',
+    progress: 0.1,
+    type: 'tool_call',
+  },
+};
+
 type State = { parts: StoredContentPart[]; isLive?: boolean; isShared?: boolean };
 
 const states: Record<string, State> = {
   creating: { parts: [arriving], isLive: true },
   created: { parts: [call('artifact-created', 'create_artifact', saved(1))] },
+  checking: {
+    parts: [waiting],
+    isLive: true,
+  },
+  'with problems': {
+    parts: [call('artifact-faulty', 'create_artifact', saved(1, 'garden', title, 'html', 2))],
+  },
   'several calls': {
     parts: [
       call('artifact-first', 'create_artifact', saved(1)),
@@ -74,11 +94,18 @@ const states: Record<string, State> = {
     parts: [call('artifact-failed', 'update_artifact', 'Error: the tool did not answer', 'failed')],
   },
   stopped: { parts: [call('artifact-stopped', 'create_artifact', '', 'cancelled')] },
+  'stopped after it was saved': {
+    parts: [call('artifact-late', 'create_artifact', '', 'cancelled')],
+  },
   'on a share link': {
     parts: [call('artifact-shared', 'create_artifact', saved(1, 'plan', 'Launch plan', 'diagram'))],
     isShared: true,
   },
 };
+
+const early = { artifactId: 'artifact_garden', version: 1, kind: 'html', title } as const;
+/** What these calls have saved, although they have not answered. */
+const unanswered = { 'artifact-waits': early, 'artifact-late': early };
 
 /** The rows of the artifact tools, with a panel that only remembers what it was asked to show. */
 export function Artifacts() {
@@ -87,6 +114,7 @@ export function Artifacts() {
   const [open, shared] = useMemo(() => {
     const panel: ExhibitPanel = {
       current,
+      saved: unanswered,
       open: setCurrent,
       close: () => setCurrent(null),
       offer: () => undefined,

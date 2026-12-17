@@ -1,11 +1,12 @@
 import type { ArtifactService, ArtifactCaller, ArtifactCall } from '../service';
+import type { ArtifactChannel } from './display';
 import type { DraftChecker } from '../checker';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { formatError, formatFailure } from './format';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 export interface ArtifactToolDeps {
-  service: Pick<ArtifactService, 'create' | 'publish' | 'open' | 'list'>;
+  service: Pick<ArtifactService, 'create' | 'publish' | 'open' | 'list' | 'findReport'>;
   checker: Pick<DraftChecker, 'run'>;
   logger: { error: (...args: unknown[]) => void };
 }
@@ -15,6 +16,8 @@ export interface ArtifactToolRun {
   caller: ArtifactCaller;
   call: ArtifactCall;
   signal?: AbortSignal;
+  /** Only in a run that a client can follow. */
+  channel?: ArtifactChannel;
 }
 
 const UNKNOWN_OUTCOME =

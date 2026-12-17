@@ -1753,6 +1753,7 @@ async function loadAgentTools({
  * @param {Object} [params.tool_resources] - Tool resources
  * @param {string|null} [params.streamId] - Stream ID for web search callbacks
  * @param {number} [params.jobCreatedAt] - The generation epoch that owns emitted tool events
+ * @param {import('@librechat/api').ArtifactChannel} [params.artifactChannel] - Asks the person's client to display a saved artifact; only for a run of the chat
  * @param {string} [params.conversationId] - Resolved conversation identity for this request
  * @param {boolean} [params.actionsEnabled] - Whether the actions capability is enabled
  * @param {readonly string[]} [params.accessibleMcpServerNames] - COMPLETE accessible-server audit resolved at initialization
@@ -1778,6 +1779,7 @@ async function loadToolsForExecution({
   tool_resources,
   streamId = null,
   jobCreatedAt,
+  artifactChannel,
   unattended,
   conversationId,
   actionsEnabled,
@@ -2118,6 +2120,7 @@ async function loadToolsForExecution({
         requestBody: runtimeRequestBody,
         agentResourceType,
         jobCreatedAt,
+        artifactChannel,
         unattended,
         tool_resources,
         processFileURL,

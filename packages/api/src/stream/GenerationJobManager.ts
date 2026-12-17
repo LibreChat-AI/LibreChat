@@ -7907,6 +7907,11 @@ class GenerationJobManagerClass {
     await this.jobStore.updateJob(streamId, { activityLabels: true }, expectedCreatedAt);
   }
 
+  /** Whether a client is connected to this generation now, on any replica. */
+  hasActiveSubscriber(streamId: string, expectedCreatedAt: number): Promise<boolean> {
+    return this.jobStore.hasActiveSubscriber(streamId, expectedCreatedAt, Date.now());
+  }
+
   /** Publish a durable non-streaming control event from any API replica.
    * `emitChunk` intentionally requires a local runtime, but steer/arm routes
    * may execute on a non-owner during horizontal deployment. When the owner

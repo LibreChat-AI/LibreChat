@@ -57,6 +57,26 @@ it('returns what was reported last, with nothing left of the report before', asy
   expect(await Report.countDocuments()).toBe(1);
 });
 
+it('finds the report and the no to this question, each in a row of its own', async () => {
+  const none = { report: null, declined: false };
+  const answer = (ask: string, other = {}) => methods.getArtifactAnswer({ ...key, ...other, ask });
+  expect(await answer('one')).toEqual(none);
+
+  await save('one', { ...fine, status: 'declined' }, { source: 'declined' });
+  expect(await answer('one')).toEqual({ report: null, declined: true });
+  expect(await answer('two')).toEqual(none);
+  expect(await methods.getArtifactReport(key)).toBeNull();
+
+  await save('display', broken);
+  expect(await answer('one')).toMatchObject({ report: broken, declined: true });
+  expect(await answer('two')).toMatchObject({ report: broken, declined: false });
+  expect(await answer('one', { user: new mongoose.Types.ObjectId() })).toEqual(none);
+  expect(await answer('one', { number: 3 })).toEqual(none);
+  await tenantStorage.run({ tenantId: 'other' }, async () => {
+    expect(await answer('one')).toEqual(none);
+  });
+});
+
 it('counts the same report again as a new one', async () => {
   await save('first', fine);
   const past = new Date(Date.now() - 60_000);

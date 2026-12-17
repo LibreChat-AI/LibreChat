@@ -25,7 +25,14 @@ const panel = {
 const saved = (version = 1, artifactId: string = artifact.artifactId, title = 'Report') =>
   JSON.stringify({ artifact_id: artifactId, version, kind: 'html', title });
 
-type Call = { id?: string; name?: string; args?: object | string; output?: string; live?: boolean };
+type Call = {
+  id?: string;
+  name?: string;
+  args?: object | string;
+  output?: string;
+  live?: boolean;
+  status?: 'completed' | 'cancelled';
+};
 
 const call = ({
   id = 'call',
@@ -33,6 +40,7 @@ const call = ({
   args = { title: 'Report', kind: 'html', files: [{ path: 'index.html', content: '<p>Hi</p>' }] },
   output = '',
   live = false,
+  status = 'completed',
 }: Call): StoredContentPart => ({
   type: ContentTypes.TOOL_CALL,
   tool_call: {
@@ -42,12 +50,15 @@ const call = ({
     output,
     type: 'tool_call',
     progress: live ? 0.1 : 1,
-    ...(!live && { runStepStatus: 'completed' }),
+    ...(!live && { runStepStatus: status }),
   },
 });
 
-const withPanel = (current: ExhibitPanel['current'] = null): Partial<MessagePartsHost> => {
-  const value: ExhibitPanel = { ...panel, current };
+const withPanel = (
+  current: ExhibitPanel['current'] = null,
+  early?: ExhibitPanel['saved'],
+): Partial<MessagePartsHost> => {
+  const value: ExhibitPanel = { ...panel, current, saved: early };
   return { useExhibitPanel: () => value };
 };
 
@@ -174,6 +185,36 @@ describe('a call that is writing', () => {
     draw([call({ args, live: true })], { useExhibitPanel: () => older }, true);
     expect(screen.getAllByRole('button', { name: /Creating Report/ })).not.toHaveLength(0);
   });
+});
+
+it('can be opened as soon as it is saved, while the call waits to learn how it displays', () => {
+  const host = withPanel(null, { call: artifact });
+  const { rerender } = draw([call({ live: true })], host, true);
+  expect(screen.getByText('Checking the result')).toBeInTheDocument();
+  fireEvent.click(links()[0]);
+  expect(panel.open).toHaveBeenCalledWith(artifact);
+
+  rerender(tree([call({ output: saved() })], host, true));
+  expect(links()).toHaveLength(1);
+  expect(screen.queryByText('Checking the result')).not.toBeInTheDocument();
+});
+
+it('does not ask for the panel where no call can have published anything', () => {
+  const useExhibitPanel = jest.fn(() => null);
+  draw([call({ name: 'web_search' }), call({ id: 'b', name: 'web_search' })], { useExhibitPanel });
+  expect(useExhibitPanel).not.toHaveBeenCalled();
+});
+
+it('can still be opened when the reply was stopped after it was saved', () => {
+  draw([call({ status: 'cancelled' })], withPanel(null, { call: artifact }));
+  expect(links()).toHaveLength(1);
+  expect(screen.queryByText('Checking the result')).not.toBeInTheDocument();
+});
+
+it('says how many problems were found when it was displayed', () => {
+  const output = JSON.stringify({ ...JSON.parse(saved()), problems: 2, entry: 'index.html' });
+  draw([call({ output })]);
+  expect(links()[0]).toHaveTextContent('2 problems');
 });
 
 it('names the artifact and shows its text while it arrives', () => {

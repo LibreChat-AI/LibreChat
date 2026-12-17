@@ -8,3 +8,5 @@ export { createArtifactReportLimiter } from './report';
 export * from './store';
 export * from './sweep';
 export * from './tools/register';
+export { createArtifactChannel } from './tools/display';
+export type { ArtifactChannel } from './tools/display';

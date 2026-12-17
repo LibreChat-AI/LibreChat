@@ -33,6 +33,15 @@ describe('parsePublished', () => {
     expect(parsePublished(cut)).toMatchObject({ artifactId: 'artifact_a', title: 'A long title' });
   });
 
+  it('reads how many problems were found, also when the report itself was cut off', () => {
+    const faulty = result('artifact_a', 1).replace('"entry"', '"problems":7,"entry"');
+    expect(parsePublished(faulty)?.problems).toBe(7);
+    expect(parsePublished(`${faulty.slice(0, faulty.indexOf(',"entry"'))}\n…\n}`)?.problems).toBe(
+      7,
+    );
+    expect(parsePublished(result('artifact_a', 1, '","problems":7'))?.problems).toBeUndefined();
+  });
+
   it.each([
     ['no output', undefined],
     ['a refusal', '{"saved":false,"error":{"code":"syntax_error"}}'],
@@ -63,6 +72,20 @@ describe('publishedArtifacts', () => {
       ['artifact_a', 2, 'Renamed'],
       ['artifact_b', 1, 'Report'],
     ]);
+  });
+
+  it('knows of what a call has saved before it answered, and believes the answer after that', () => {
+    const early = { artifactId: 'artifact_a', version: 2, kind: 'html', title: 'Early' } as const;
+    const saved = { 'update_artifact-call': early };
+    const before = call('create_artifact', result('artifact_a', 1));
+    const found = (output?: string) =>
+      publishedArtifacts([before, call('update_artifact', output)], saved);
+    expect(found()).toEqual([{ ...early, isPending: true }]);
+    expect(found('The run was stopped')).toEqual([{ ...early, isPending: false }]);
+    expect(found(result('artifact_a', 2))).toEqual([{ ...early, title: 'Report' }]);
+    expect(found('{"error":{"code":"unavailable"}}')).toHaveLength(1);
+    const refused = found('{"saved":false,"error":{"code":"edits_failed"}}');
+    expect(refused).toEqual([expect.objectContaining({ artifactId: 'artifact_a', version: 1 })]);
   });
 
   it('believes only the tools that publish', () => {

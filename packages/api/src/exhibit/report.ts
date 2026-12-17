@@ -14,11 +14,15 @@ import { createLimiter } from '~/middleware/limiter';
 /** Not a setting: `readArtifactFindings`, which the panel uses as well, leaves less than this. */
 const MAX_BYTES = 16 * 1024;
 
-const renderSchema = z.object({ renderId: z.string().regex(/^[\w-]{1,64}$/) });
+const renderSchema = z.object({
+  renderId: z.string().regex(/^[\w-]{1,64}$/),
+  declined: z.literal(true).optional(),
+});
 
 export interface ReportInput {
   renderId: string;
-  report: ArtifactReport;
+  /** Null from a client that answers a run: it does not display the version. */
+  report: ArtifactReport | null;
 }
 
 export function parseReport(body: unknown): Parsed<ReportInput> {
@@ -26,6 +30,9 @@ export function parseReport(body: unknown): Parsed<ReportInput> {
     return { ok: false, error: { code: 'report_too_large' } };
   }
   const render = renderSchema.safeParse(body);
+  if (render.success && render.data.declined) {
+    return { ok: true, value: { renderId: render.data.renderId, report: null } };
+  }
   const report = readArtifactFindings(body);
   return render.success && report
     ? { ok: true, value: { renderId: render.data.renderId, report } }

@@ -10,6 +10,7 @@ import type {
   LeanArtifactBlob,
   ArtifactAudience,
   ArtifactFailure,
+  ArtifactAnswer,
   ArtifactLimits,
   ArtifactOrigin,
   ArtifactSnapshot,
@@ -40,6 +41,8 @@ import { reportSettingsOf } from './report';
 
 const MB = 1024 * 1024;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** A no is only read in the seconds after the question. */
+const DECLINE_MS = 10 * 60 * 1000;
 const OWNER_BITS =
   PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.DELETE | PermissionBits.SHARE;
 
@@ -91,6 +94,7 @@ export interface ArtifactServiceDeps {
     | 'updateArtifact'
     | 'publishArtifact'
     | 'getArtifactBlob'
+    | 'getArtifactAnswer'
     | 'getArtifactBlobs'
     | 'hasCreatedArtifact'
     | 'getArtifactAudience'
@@ -159,6 +163,13 @@ export interface ArtifactService {
   ) => Outcome<TArtifactVersion>;
   /** Keeps what the panel of this person found out about a version. */
   report: (caller: ArtifactCaller, id: string, number: number, input: ReportInput) => Outcome<null>;
+  /** What was reported to this person about a version that the caller has just opened or saved. */
+  findReport: (
+    caller: ArtifactCaller,
+    id: string,
+    number: number,
+    ask: string,
+  ) => Promise<ArtifactAnswer>;
   getFile: (
     caller: ArtifactCaller,
     id: string,
@@ -188,6 +199,10 @@ const BY_PERSON: ArtifactOrigin = { by: 'person' };
 
 export const settingsOf = ({ config }: ArtifactCaller): TExhibitsConfig =>
   config[EXHIBITS_CONFIG_KEY] ?? exhibitsConfigSchema.parse({});
+
+/** A server of an earlier release may have left a configuration without this setting in the cache. */
+export const displayWaitOf = (caller: ArtifactCaller): number =>
+  settingsOf(caller).tools.displayWaitMs ?? exhibitsConfigSchema.parse({}).tools.displayWaitMs;
 
 export function limitsOf(caller: ArtifactCaller): ArtifactLimits {
   const settings = settingsOf(caller);
@@ -519,14 +534,30 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     await db.saveArtifactReport({
       number,
       renderId,
-      report: found,
       artifactId: id,
-      source: 'viewer',
       user: caller.user.id,
-      expiresAt: new Date(Date.now() + retentionDays * DAY_MS),
+      ...(found
+        ? {
+            report: found,
+            source: 'viewer',
+            expiresAt: new Date(Date.now() + retentionDays * DAY_MS),
+          }
+        : {
+            report: { status: 'declined', errors: [], failedRequests: [], violations: [] },
+            source: 'declined',
+            expiresAt: new Date(Date.now() + DECLINE_MS),
+          }),
     });
     return { ok: true, value: null };
   }
+
+  const findReport = (
+    { user }: ArtifactCaller,
+    id: string,
+    number: number,
+    ask: string,
+  ): Promise<ArtifactAnswer> =>
+    db.getArtifactAnswer({ artifactId: id, number, user: user.id, ask });
 
   async function getFile(
     { user, config }: ArtifactCaller,
@@ -633,6 +664,7 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     update,
     remove,
     report,
+    findReport,
     archive,
     publish,
     getFile,

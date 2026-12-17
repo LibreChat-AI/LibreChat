@@ -12,6 +12,7 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { z } from 'zod';
 import type { ArtifactToolDeps, ArtifactToolRun } from './run';
 import type { CheckAccessParams } from '~/middleware/access';
+import type { ArtifactChannel } from './display';
 import type { ServerRequest } from '~/types';
 import {
   createArtifactSchema,
@@ -270,8 +271,9 @@ export function createArtifactToolResolver({
   /** The executing agent. */
   agent?: { id?: string; model?: string | null } | null;
   toolRegistry?: LCToolRegistry;
+  channel?: ArtifactChannel;
 }) => ArtifactToolFactory | null {
-  return ({ tool: name, req, agent, toolRegistry }) => {
+  return ({ tool: name, req, agent, toolRegistry, channel }) => {
     const spec = SPECS.get(name);
     if (!spec || toolRegistry?.get(name)?.description !== spec.definition.description) {
       return null;
@@ -300,7 +302,7 @@ export function createArtifactToolResolver({
         });
         const model = agent?.model ?? undefined;
         const made = { by: 'model' as const, model, agentId: agent?.id, ...origin };
-        return { caller, signal, call: { key, origin: made } };
+        return { caller, signal, channel, call: { key, origin: made } };
       });
     };
   };

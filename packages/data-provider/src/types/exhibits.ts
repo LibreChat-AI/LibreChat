@@ -104,6 +104,13 @@ export type TArtifactFindings = {
 /** `renderId` is made up by the sender for each display. */
 export type TArtifactReport = TArtifactFindings & { renderId: string };
 
+/** Answers a run that waits for a report: this client does not display the version. */
+export type TArtifactDecline = {
+  /** The `ask` of the event that is answered. */
+  renderId: string;
+  declined: true;
+};
+
 export type TArtifactListParams = {
   scope?: 'mine' | 'shared';
   archived?: boolean;

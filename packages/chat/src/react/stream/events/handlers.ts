@@ -168,6 +168,7 @@ export function useEventHandlers({
     lastAnnouncementTimeRef,
     onSkillAuthoringComplete,
     onSubagentIndexChange,
+    onArtifactVersion: services.artifacts?.onVersion,
   });
   const attachmentHandler = useAttachmentHandler(services.files.onAttachment);
 

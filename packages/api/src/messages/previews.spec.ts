@@ -194,6 +194,7 @@ describe('previewToolCall', () => {
       version: 12,
       kind: 'document',
       title: 'Quarterly report of the garden shop',
+      problems: 2,
     };
     const files = Array.from({ length: 12 }, (_, index) => ({
       path: `pages/chapter-${index}/introduction.md`,

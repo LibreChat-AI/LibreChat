@@ -1,6 +1,11 @@
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import type { TArtifactDetail, TArtifactReport, TPublishArtifact } from 'librechat-data-provider';
+import type {
+  TArtifactDetail,
+  TArtifactReport,
+  TPublishArtifact,
+  ArtifactVersionEvent,
+} from 'librechat-data-provider';
 
 export const usePublishArtifactMutation = (id: string) => {
   const client = useQueryClient();
@@ -39,3 +44,11 @@ export const useReportArtifactMutation = (id: string, version: number) =>
   useMutation<void, unknown, TArtifactReport>((report) => reportInOrder(id, version, report), {
     retry: false,
   });
+
+/** Tells a run that waits for a report that it need not. If this fails, the run stops by itself. */
+export const useDeclineArtifactMutation = () =>
+  useMutation<void, unknown, ArtifactVersionEvent>(
+    ({ artifactId, version, ask }) =>
+      dataService.reportArtifact(artifactId, version, { renderId: ask, declined: true }),
+    { retry: false },
+  );

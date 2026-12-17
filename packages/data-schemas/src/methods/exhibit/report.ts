@@ -3,6 +3,7 @@ import type { Model } from 'mongoose';
 import type {
   SaveArtifactReportInput,
   ArtifactReportKey,
+  ArtifactAnswer,
   IArtifactReport,
   LeanArtifactReport,
 } from '~/types/exhibit';
@@ -14,6 +15,10 @@ export interface ExhibitReportMethods {
   saveArtifactReport: (input: SaveArtifactReportInput) => Promise<void>;
   /** The caller has checked that this person may see the artifact now. */
   getArtifactReport: (key: ArtifactReportKey) => Promise<LeanArtifactReport | null>;
+  /** The report and whether the question `ask` was declined, in one read. Same condition. */
+  getArtifactAnswer: (
+    key: Omit<ArtifactReportKey, 'source'> & { ask: string },
+  ) => Promise<ArtifactAnswer>;
 }
 
 const isDuplicate = (error: unknown): boolean =>
@@ -23,12 +28,18 @@ export function createExhibitReportMethods(
   mongoose: typeof import('mongoose'),
 ): ExhibitReportMethods {
   /** Names the partition, as a query without a tenant would find the rows of all tenants. */
-  const keyOf = ({ artifactId, number, user, source }: ArtifactReportKey, operation: string) => ({
+  const versionOf = (
+    { artifactId, number, user }: Omit<ArtifactReportKey, 'source'>,
+    operation: string,
+  ) => ({
     ...tenantPartitionFilter(operation),
     artifactId,
     number,
-    source,
     user: new Types.ObjectId(user),
+  });
+  const keyOf = (key: ArtifactReportKey, operation: string) => ({
+    ...versionOf(key, operation),
+    source: key.source,
   });
 
   /** Without the unique index, two first reports would make two rows. */
@@ -72,5 +83,20 @@ export function createExhibitReportMethods(
     return ArtifactReport.findOne(keyOf(key, 'getArtifactReport')).lean<LeanArtifactReport>();
   }
 
-  return { saveArtifactReport, getArtifactReport };
+  async function getArtifactAnswer({
+    ask,
+    ...key
+  }: Omit<ArtifactReportKey, 'source'> & { ask: string }): Promise<ArtifactAnswer> {
+    const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
+    /** At most two rows, found by the unique index. */
+    const rows = await ArtifactReport.find(versionOf(key, 'getArtifactAnswer')).lean<
+      LeanArtifactReport[]
+    >();
+    return {
+      report: rows.find(({ source }) => source === 'viewer') ?? null,
+      declined: rows.some(({ source, renderId }) => source === 'declined' && renderId === ask),
+    };
+  }
+
+  return { saveArtifactReport, getArtifactReport, getArtifactAnswer };
 }
