@@ -429,6 +429,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
       getValueKey: db.getValueKey,
       getMultiplier: db.getMultiplier,
       getCacheMultiplier: db.getCacheMultiplier,
+      recordItemUsage: db.recordItemUsage,
       bulkInsertTransactions: db.bulkInsertTransactions,
       updateBalance: db.updateBalance,
       isSubagentOwnerAdmissible: db.isSubagentOwnerAdmissible,

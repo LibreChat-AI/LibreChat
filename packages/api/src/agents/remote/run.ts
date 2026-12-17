@@ -89,6 +89,7 @@ export function createRemoteToolOptions(
     return context;
   };
   return {
+    turnUsage: setup.turnUsage,
     runSignal: execution.signal,
     foregroundRunId: runId,
     ordinaryToolCancellation: background?.ordinaryToolCancellation === true,

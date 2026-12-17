@@ -58,6 +58,7 @@ import type { SkillAccessDeps } from '~/skills/access';
 import type { AgentExecutionConnection } from './host';
 import type { OpenAIWriter } from '../openai/handlers';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { UsageWriter } from '~/insights/record';
 import type { AgentRunAdmission } from '../balance';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { FileInputHost } from './documents';
@@ -202,6 +203,7 @@ export interface RemoteRunDb
     Pick<ResponsePricing, 'getValueKey'>,
     PricingFns,
     ProjectGrantDeps {
+  recordItemUsage?: UsageWriter;
   bulkInsertTransactions: BulkWriteDeps['insertMany'];
   updateBalance: BulkWriteDeps['updateBalance'];
   readAdmittedConvoCodeEnvironmentDecision(

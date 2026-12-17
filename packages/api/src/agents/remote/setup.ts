@@ -18,6 +18,7 @@ import { isFatalAgentInitializationError } from '../errors';
 import { createAgentTokenConfigResolver } from '../usage';
 import { loadSkillStates } from '~/skills/skillStates';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createTurnUsage } from '~/insights/record';
 import { loadSkillAccess } from '~/skills/access';
 import { initializeAgent } from '../initialize';
 
@@ -41,6 +42,7 @@ export interface RemoteSetupParams
 }
 
 export interface RemoteRunSetup extends RemoteRunAgents<RemoteToolContext> {
+  turnUsage?: InitializeAgentDbMethods['turnUsage'];
   primaryConfig: InitializedAgent;
   memoryAvailable: boolean;
   /** Every skill the caller may see, also outside the scope of this agent. */
@@ -190,7 +192,15 @@ export async function setUpRemoteAgentRun(
     model_parameters: agent.model_parameters ?? {},
   };
   const { listSkillsByAccess, listAlwaysApplySkills, getSkillByName } = deps.getSkillMethods();
+  const turnUsage = createTurnUsage({
+    enabled: appConfig?.interfaceConfig?.usageStats,
+    retentionDays: appConfig?.interfaceConfig?.usageStatsRetentionDays,
+    user: { id: userId, tenantId: principal.tenantId },
+    secret: appConfig?.interfaceConfig?.usageStats ? deps.getKey() : undefined,
+    write: deps.db.recordItemUsage,
+  });
   const db: InitializeAgentDbMethods = {
+    turnUsage,
     ...deps.initializerDb,
     uploadRegistry: deps.initializerDb.uploadRegistry ?? deps.getSkillToolDeps?.()?.uploadRegistry,
     listSkillsByAccess,
@@ -364,6 +374,7 @@ export async function setUpRemoteAgentRun(
   });
   return {
     ...discovered,
+    turnUsage,
     primaryConfig,
     memoryAvailable,
     accessibleSkillIds,
