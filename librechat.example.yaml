@@ -512,6 +512,8 @@ interface:
   #   enabled: true
   #   limit: 8
   insights: true
+  # Record daily item usage for 90 days. No historical activity is imported.
+  usageStats: false
   # Unseen-reply alerts: what this deployment lets a reader turn on. Each field gates a
   # capability; the preference itself stays per device, because notification permission and
   # audio output belong to the machine the reader is sitting at. Sidebar unread dots and
