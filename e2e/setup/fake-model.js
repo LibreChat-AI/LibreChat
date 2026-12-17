@@ -32,8 +32,10 @@ const CHUNK_DELAY_MS = Number(process.env.MOCK_LLM_CHUNK_DELAY_MS) || 10;
 
 const CREATE_SKILL_MARKER = 'E2E_CREATE_SKILL:';
 const EDIT_SKILL_MARKER = 'E2E_EDIT_SKILL:';
-/** Followed by JSON, `{"name","args"}`: the call to make, up to the end of the message. */
+/** Followed by JSON, `{"name","args","repair"?}`, up to the end of the message: the call to make, and
+ *  what to change if the result says that the artifact displays with errors. */
 const ARTIFACT_CALL_MARKER = 'E2E_ARTIFACT_CALL:';
+const ARTIFACT_WRITING_MS = 1_500;
 const ASSERT_SKILLS_MARKER = 'E2E_ASSERT_SKILLS:';
 const ASSERT_MANUAL_SKILL_MARKER = 'E2E_ASSERT_MANUAL_SKILL:';
 const INVOKE_SKILL_MARKER = 'E2E_INVOKE_SKILL:';
@@ -1721,15 +1723,51 @@ function fileAuthoringResponses(operation, toolNames) {
 
 /** Makes one call of the artifact tools, as the prompt spells it out, and then answers. */
 function artifactCallResponses(text, toolNames) {
-  const { name, args } = JSON.parse(
+  const { name, args, repair } = JSON.parse(
     text.slice(text.indexOf(ARTIFACT_CALL_MARKER) + ARTIFACT_CALL_MARKER.length),
   );
   if (!toolNames.has(name)) {
     return { responses: [`E2E artifact call unavailable: ${name} was not advertised.`] };
   }
+  const call = (tool, input) => ({
+    id: `call_e2e_${tool}_${Date.now()}`,
+    name: tool,
+    args: input,
+    type: 'tool_call',
+  });
+  const first = call(name, args);
+  if (!repair) {
+    return { responses: ['', `E2E ${name} done`], toolCalls: [first] };
+  }
+  let second;
   return {
-    responses: ['', `E2E ${name} done`],
-    toolCalls: [{ id: `call_e2e_${name}_${Date.now()}`, name, args, type: 'tool_call' }],
+    responses: [''],
+    resolveInvocation: async (messages) => {
+      const heard = ({ id }) => {
+        const message = findLastToolMessage(messages, id);
+        return message && JSON.parse(getContentText(message.content));
+      };
+      const saved = heard(first);
+      if (!saved) {
+        /** No model writes an artifact before the browser has begun to follow the run. */
+        await new Promise((resolve) => setTimeout(resolve, ARTIFACT_WRITING_MS));
+        return { response: '', toolCalls: [first] };
+      }
+      const { artifact_id, version, render } = saved;
+      if (render?.status !== 'errors') {
+        return { response: `E2E artifact displayed: ${render?.status} ${render?.reason ?? ''}` };
+      }
+      if (!second) {
+        second = call('update_artifact', { artifact_id, base_version: version, ...repair });
+        return { response: '', toolCalls: [second] };
+      }
+      const [error] = render.errors ?? [];
+      const [absent] = render.failed_requests ?? [];
+      const problem = absent ? `${absent.url} ${absent.reason}` : error?.message;
+      return {
+        response: `E2E artifact repaired: ${problem}, then ${heard(second)?.render?.status}`,
+      };
+    },
   };
 }
 
