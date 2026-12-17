@@ -6,6 +6,7 @@ const {
   getBanIp,
   persistViolationBan,
   clearSessionHintCookie,
+  GenerationJobManager,
 } = require('@librechat/api');
 const { deleteAllUserSessions } = require('~/models');
 const getLogStores = require('./getLogStores');
@@ -72,7 +73,10 @@ const banViolation = async (req, res, errorMessage) => {
   }
 
   req.ip = removePorts(req);
-  await persistViolationBan(errorMessage, banLogs, duration, getBanIp(req));
+  await persistViolationBan(errorMessage, banLogs, duration, getBanIp(req), {
+    tenantId: req.user?.tenantId ?? undefined,
+    generations: GenerationJobManager,
+  });
 };
 
 module.exports = banViolation;

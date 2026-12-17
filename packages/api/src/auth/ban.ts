@@ -1,7 +1,9 @@
 import { Keyv } from 'keyv';
 import { logger } from '@librechat/data-schemas';
 import { ErrorTypes } from 'librechat-data-provider';
+import type { UserGenerationControl } from '../user/generations';
 import type { UserDocumentId } from './verification';
+import { stopUserGenerations } from '../user/generations';
 
 export class BanLogStore extends Keyv {
   override async delete(key: string | string[]): Promise<boolean> {
@@ -137,6 +139,7 @@ export async function persistViolationBan(
   store: BanCache,
   duration: number,
   ip?: string,
+  activeRuns?: { tenantId?: string; generations: UserGenerationControl },
 ): Promise<void> {
   const { type, user_id, violation_count } = violation;
   const record = { type, violation_count, duration, expiresAt: Date.now() + duration };
@@ -155,4 +158,10 @@ export async function persistViolationBan(
   }
   violation.ban = true;
   violation.ban_duration = duration;
+  if (activeRuns) {
+    // The violating request can belong to a run that needs to finish unwinding before it drains.
+    void stopUserGenerations(user_id, activeRuns.tenantId, activeRuns.generations).catch(() => {
+      logger.warn('[BAN] Could not stop all generations for the banned account');
+    });
+  }
 }
