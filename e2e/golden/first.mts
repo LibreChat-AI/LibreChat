@@ -239,15 +239,18 @@ function percentile(values: number[], share: number): number {
   return sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))];
 }
 
-/** How far apart two medians of these runs fall by chance, 95% of the time, by resampling. */
-function spread(before: number[], after: number[], rounds = 1000): number {
+/**
+ * The range that holds the true change of the median 95% of the time, from resampling the runs:
+ * a range that includes 0 means the runs cannot tell the two builds apart.
+ */
+function interval(before: number[], after: number[], rounds = 1000): [number, number] {
   const pick = (values: number[]) =>
     Array.from({ length: values.length }, () => values[Math.floor(Math.random() * values.length)]);
-  const differences = Array.from(
-    { length: rounds },
-    () => (median(pick(after)) - median(pick(before))) / median(before),
-  );
-  return percentile(differences.map(Math.abs), 0.95);
+  const changes = Array.from({ length: rounds }, () => {
+    const base = median(pick(before));
+    return (median(pick(after)) - base) / base;
+  });
+  return [percentile(changes, 0.025), percentile(changes, 0.975)];
 }
 
 interface Row {
@@ -257,7 +260,8 @@ interface Row {
   before: { p10: number; p50: number; p90: number };
   after: { p10: number; p50: number; p90: number };
   change: number;
-  chance: number;
+  /** The 95% confidence interval of `change`. */
+  range: [number, number];
   within: boolean;
 }
 
@@ -279,7 +283,7 @@ function compare(scene: string, delayMs: number, samples: Record<Side['name'], S
       before: stats(before),
       after: stats(after),
       change,
-      chance: spread(before, after),
+      range: interval(before, after),
       within: median(after) - median(before) <= allowed,
     };
   });
@@ -326,11 +330,11 @@ const share = (value: number) => `${(value * 100).toFixed(2)}%`;
 
 function table(rows: Row[]): string {
   const head =
-    '| Scene | Added per query | Until | Before p50 | After p50 | Change | By chance (95%) | Within the limit |';
+    '| Scene | Added per query | Until | Before p50 | After p50 | Change | 95% range | Within the limit |';
   const lines = rows.map(
     (row) =>
       `| ${row.scene} | ${row.delayMs} ms | ${row.point === 'model' ? 'the model' : 'first text'} | ` +
-      `${ms(row.before.p50)} | ${ms(row.after.p50)} | ${share(row.change)} | ${share(row.chance)} | ` +
+      `${ms(row.before.p50)} | ${ms(row.after.p50)} | ${share(row.change)} | ${share(row.range[0])} to ${share(row.range[1])} | ` +
       `${row.within ? 'yes' : 'no'} |`,
   );
   return [head, '|---|---|---|---|---|---|---|---|', ...lines].join('\n');
