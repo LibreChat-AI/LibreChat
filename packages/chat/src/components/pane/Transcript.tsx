@@ -778,9 +778,11 @@ function Recovery({
       stop: () => void chat.stop().catch(() => undefined),
     };
   }, [chat, refreshing]);
-  return chat && controls ? (
+  /* The same tree before the chat is there as after: another one would mount every row twice. */
+  return (
     <Live
       chat={chat}
+      initial={initial}
       attachments={attachments}
       refreshing={refreshing}
       failed={failed}
@@ -789,17 +791,15 @@ function Recovery({
       again={again}
       approvals={backend.resume != null}
       watcher={watcher}
-      send={backend.sendMessages ? controls.send : undefined}
-      submit={backend.sendMessages ? controls.submit : undefined}
-      regenerate={backend.sendMessages ? controls.regenerate : undefined}
-      proceed={backend.sendMessages ? controls.proceed : undefined}
-      update={controls.update}
-      stop={backend.abort ? controls.stop : undefined}
+      send={backend.sendMessages && controls?.send}
+      submit={backend.sendMessages && controls?.submit}
+      regenerate={backend.sendMessages && controls?.regenerate}
+      proceed={backend.sendMessages && controls?.proceed}
+      update={controls?.update}
+      stop={backend.abort && controls?.stop}
     >
       {children}
     </Live>
-  ) : (
-    <>{children({ messages: initial, recovering: true, running: false })}</>
   );
 }
 
@@ -839,6 +839,7 @@ const NOTICES: Record<Problem, string> = {
 
 function Live({
   chat,
+  initial,
   attachments,
   refreshing,
   failed,
@@ -855,7 +856,9 @@ function Live({
   stop,
   children,
 }: {
-  chat: Chat;
+  /** Absent for the first draw, which shows the `initial` messages. */
+  chat?: Chat;
+  initial: TMessage[];
   watcher?: Watcher;
   attachments: ReadonlyMap<string, TAttachment[]>;
   refreshing: Flag;
@@ -873,24 +876,21 @@ function Live({
   children: ChatTranscriptProps['children'];
 }): ReactElement {
   const localize = useLocalize();
-  const subscribe = useCallback((listener: () => void) => chat.subscribe(listener), [chat]);
-  useSyncExternalStore(
-    subscribe,
-    () => chat.version,
-    () => chat.version,
+  const subscribe = useCallback(
+    (listener: () => void) => chat?.subscribe(listener) ?? (() => undefined),
+    [chat],
   );
+  const version = () => chat?.version;
+  useSyncExternalStore(subscribe, version, version);
   const reloading = useSyncExternalStore(refreshing.subscribe, refreshing.get, refreshing.get);
-  const recovering =
-    reloading ||
-    chat.connection !== 'idle' ||
-    chat.status === 'submitted' ||
-    chat.pendingAction != null;
-  const running =
-    chat.status === 'submitted' || chat.status === 'streaming' || chat.pendingAction != null;
+  const status = chat?.status;
+  const pending = chat?.pendingAction != null;
+  const recovering = reloading || chat?.connection !== 'idle' || status === 'submitted' || pending;
+  const running = status === 'submitted' || status === 'streaming' || pending;
   const settled: ChatPhase['status'] = recovering ? 'loading' : 'ready';
-  const active: ChatPhase['status'] = chat.pendingAction != null ? 'paused' : 'running';
-  useReport(watcher, { status: running ? active : settled, error: null });
-  const messages = useLiveMessages(chat.messages, attachments);
+  const active: ChatPhase['status'] = pending ? 'paused' : 'running';
+  useReport(watcher, chat && { status: running ? active : settled, error: null });
+  const messages = useLiveMessages(chat?.messages ?? initial, attachments);
   const content = children({
     messages,
     recovering,
@@ -905,7 +905,7 @@ function Live({
   return (
     <>
       {approvals ? <Approvals chat={chat}>{content}</Approvals> : content}
-      {(failed || (chat.status === 'error' && problem)) && (
+      {chat && (failed || (status === 'error' && problem)) && (
         <Notice>
           <p role="alert">
             {localize(failed || !problem ? 'com_ui_conversation_load_error' : NOTICES[problem])}

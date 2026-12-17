@@ -4,6 +4,7 @@
 
 - `ChatPanel` lets go of everything it read when it unmounts. Its cache used to keep the chats, and a timer for each request, for five more minutes.
 - Dark mode: keywords in code blocks are slightly lighter (`#3197d4`). On a code surface as light as `#282828` they had a contrast of 4.46:1, and now have 4.57:1.
+- Opening a chat mounts what its thread holds once. It was drawn, taken down and drawn again as soon as the panel began to follow the chat, so every row, a host's own parts among them, mounted twice.
 - A new chat the reader left before it had a title gets its name in the history once the server has written one. It used to keep the server's placeholder until the history was read again for another reason.
 
 ## 0.1.0-next.15
