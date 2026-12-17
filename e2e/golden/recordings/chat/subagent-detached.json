@@ -1,0 +1,1150 @@
+{
+  "caller": {
+    "events": [
+      {
+        "data": {
+          "created": true,
+          "message": {
+            "conversationId": "<id:1>",
+            "isCreatedByUser": true,
+            "messageId": "<id:2>",
+            "parentMessageId": "00000000-0000-0000-0000-000000000000",
+            "sender": "User",
+            "text": "Delegate"
+          },
+          "streamId": "<id:1>",
+          "turn": {
+            "responseMessageId": "<id:3>"
+          }
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 1,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 3,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "check_background_task": "<estimate>",
+                "echo_mcp_bound": "<estimate>",
+                "subagent": "<estimate>"
+              }
+            },
+            "calibrationRatio": "<estimate>",
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "prePruneContextTokens": "<estimate>",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<id:3>"
+          },
+          "event": "on_context_usage"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "created_at": "<time>",
+            "id": "<step:1>",
+            "index": 0,
+            "runId": "<id:3>",
+            "status": "in_progress",
+            "stepDetails": {
+              "message_creation": {
+                "message_id": "chatcmpl-golden-101"
+              },
+              "type": "message_creation"
+            },
+            "stepIndex": 0,
+            "type": "message_creation",
+            "usage": null
+          },
+          "event": "on_run_step"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "closed_at": "<time>",
+            "created_at": "<time>",
+            "id": "<step:1>",
+            "index": 0,
+            "runId": "<id:3>",
+            "status": "completed",
+            "stepIndex": 0,
+            "type": "message_creation"
+          },
+          "event": "on_run_step_closed"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "created_at": "<time>",
+            "id": "<step:2>",
+            "index": 1,
+            "roundId": "<step:2>",
+            "runId": "<id:3>",
+            "status": "in_progress",
+            "stepDetails": {
+              "tool_calls": [
+                {
+                  "args": {
+                    "description": "Look",
+                    "run_in_background": true,
+                    "subagent_type": "<agent child>"
+                  },
+                  "id": "call_golden_101_1",
+                  "name": "subagent",
+                  "type": "tool_call"
+                }
+              ],
+              "type": "tool_calls"
+            },
+            "stepIndex": 1,
+            "type": "tool_calls",
+            "usage": null
+          },
+          "event": "on_run_step"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "id": "<step:2>",
+            "index": 0,
+            "observed_at": "<time>",
+            "toolCallId": "call_golden_101_1"
+          },
+          "event": "on_tool_preparation"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "delta": {
+              "tool_calls": [
+                {
+                  "args": "{\"description\":\"Look\",\"subagent_type\":\"<agent child>\",\"run_in_background\":true}",
+                  "id": "call_golden_101_1",
+                  "index": 0,
+                  "name": "subagent",
+                  "type": "tool_call_chunk"
+                }
+              ],
+              "type": "tool_calls"
+            },
+            "id": "<step:2>",
+            "observed_at": "<time>"
+          },
+          "event": "on_run_step_delta"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "input_tokens": 1101,
+            "model": "golden-main",
+            "output_tokens": 101,
+            "provider": "openAI",
+            "runId": "<id:3>",
+            "seq": 1,
+            "total_tokens": 1202
+          },
+          "event": "on_token_usage"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "dispatched_at": "<time>",
+            "runId": "<id:3>",
+            "toolCalls": [
+              {
+                "id": "call_golden_101_1",
+                "name": "subagent",
+                "stepId": "<step:2>"
+              }
+            ]
+          },
+          "event": "on_tool_calls_dispatched"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "result": {
+              "completed_at": "<time>",
+              "id": "<step:2>",
+              "index": 0,
+              "tool_call": {
+                "args": "{\"description\":\"Look\",\"subagent_type\":\"<agent child>\",\"run_in_background\":true}",
+                "id": "call_golden_101_1",
+                "name": "subagent",
+                "output": "{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"tool\":\"subagent\",\"subagent_type\":\"<agent child>\",\"status\":\"running\",\"message\":\"Task handle: background_task_id \\\"<id:6>\\\". Automatic completion delivery is enabled for this subagent task. Continue independent work if available; otherwise end this turn and the host will resume you when the task finishes. Do not repeatedly poll an unchanged running task. Use check_background_task only for explicit status or control, or as a fallback if automatic delivery is unavailable.\"}",
+                "progress": 1
+              },
+              "type": "tool_call"
+            }
+          },
+          "event": "on_run_step_completed"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "closed_at": "<time>",
+            "created_at": "<time>",
+            "id": "<step:2>",
+            "index": 1,
+            "runId": "<id:3>",
+            "status": "completed",
+            "stepIndex": 1,
+            "type": "tool_calls"
+          },
+          "event": "on_run_step_closed"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 3,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 3,
+              "toolMessageTokenCounts": {
+                "subagent": "<estimate>"
+              },
+              "toolMessageTokens": "<estimate>",
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "check_background_task": "<estimate>",
+                "echo_mcp_bound": "<estimate>",
+                "subagent": "<estimate>"
+              }
+            },
+            "calibrationRatio": "<estimate>",
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "prePruneContextTokens": "<estimate>",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<id:3>"
+          },
+          "event": "on_context_usage"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "created_at": "<time>",
+            "id": "<step:3>",
+            "index": 2,
+            "runId": "<id:3>",
+            "status": "in_progress",
+            "stepDetails": {
+              "message_creation": {
+                "content_type": "text",
+                "message_id": "chatcmpl-golden-102"
+              },
+              "type": "message_creation"
+            },
+            "stepIndex": 0,
+            "type": "message_creation",
+            "usage": null
+          },
+          "event": "on_run_step"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "delta": {
+              "content": [
+                {
+                  "text": "It is on its way",
+                  "type": "text"
+                }
+              ]
+            },
+            "id": "<step:3>"
+          },
+          "event": "on_message_delta"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "input_tokens": 1102,
+            "model": "golden-main",
+            "output_tokens": 102,
+            "provider": "openAI",
+            "runId": "<id:3>",
+            "seq": 2,
+            "total_tokens": 1204
+          },
+          "event": "on_token_usage"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "closed_at": "<time>",
+            "created_at": "<time>",
+            "id": "<step:3>",
+            "index": 2,
+            "runId": "<id:3>",
+            "status": "completed",
+            "stepIndex": 0,
+            "type": "message_creation"
+          },
+          "event": "on_run_step_closed"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "conversation": {
+            "agent_id": "<agent main>",
+            "chatProjectId": null,
+            "codeEnvironmentMode": "without_attached",
+            "conversationId": "<id:1>",
+            "createdAt": "<time>",
+            "endpoint": "agents",
+            "expiredAt": null,
+            "files": [],
+            "isArchived": false,
+            "isMarkedUnread": false,
+            "isTemporary": false,
+            "lastResponseAt": "<time>",
+            "lastResponseMessageId": "<id:3>",
+            "lastSeenAt": "<time>",
+            "maxContextTokens": 30400,
+            "messages": ["<object:1>", "<object:2>"],
+            "resendFiles": true,
+            "tags": [],
+            "title": "New Chat",
+            "updatedAt": "<time>",
+            "user": "<user>"
+          },
+          "final": true,
+          "generationProtocolVersion": 2,
+          "requestMessage": {
+            "conversationId": "<id:1>",
+            "isCreatedByUser": true,
+            "messageId": "<id:2>",
+            "parentMessageId": "00000000-0000-0000-0000-000000000000",
+            "sender": "User",
+            "text": "Delegate",
+            "tokenCount": "<estimate>"
+          },
+          "responseMessage": {
+            "attachments": [],
+            "content": [
+              {
+                "tool_call": {
+                  "args": "{\"description\":\"Look\",\"subagent_type\":\"<agent child>\",\"run_in_background\":true}",
+                  "id": "call_golden_101_1",
+                  "name": "subagent",
+                  "output": "{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"tool\":\"subagent\",\"subagent_type\":\"<agent child>\",\"status\":\"running\",\"message\":\"Task handle: background_task_id \\\"<id:6>\\\". Automatic completion delivery is enabled for this subagent task. Continue independent work if available; otherwise end this turn and the host will resume you when the task finishes. Do not repeatedly poll an unchanged running task. Use check_background_task only for explicit status or control, or as a fallback if automatic delivery is unavailable.\"}",
+                  "progress": 1,
+                  "roundId": "<step:2>",
+                  "runStepClosedAt": "<time>",
+                  "runStepDurationMs": "<duration>",
+                  "runStepStatus": "completed",
+                  "stepId": "<step:2>",
+                  "toolExecutionDurationMs": "<duration>",
+                  "toolPreparationDurationMs": "<duration>",
+                  "type": "tool_call"
+                },
+                "type": "tool_call"
+              },
+              {
+                "text": "It is on its way",
+                "type": "text"
+              }
+            ],
+            "conversationId": "<id:1>",
+            "endpoint": "agents",
+            "isCreatedByUser": false,
+            "isEdited": false,
+            "langfuseCentralTraceExportEnabled": true,
+            "langfuseDestinationIds": [],
+            "langfuseSampled": true,
+            "messageId": "<id:3>",
+            "metadata": {
+              "contextUsage": {
+                "agentId": "<agent main>",
+                "breakdown": {
+                  "availableForMessages": "<estimate>",
+                  "dynamicInstructionTokens": 0,
+                  "instructionTokens": "<estimate>",
+                  "maxContextTokens": 30400,
+                  "messageCount": 3,
+                  "messageTokens": 0,
+                  "summaryTokens": 0,
+                  "systemMessageTokens": 0,
+                  "toolCount": 3,
+                  "toolMessageTokens": 0,
+                  "toolSchemaTokens": "<estimate>",
+                  "toolTokenCounts": {
+                    "check_background_task": "<estimate>",
+                    "echo_mcp_bound": "<estimate>",
+                    "subagent": "<estimate>"
+                  }
+                },
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "calibrationRatio": "<estimate>",
+                "completedOutputTokens": 102,
+                "contextBudget": 28880,
+                "effectiveInstructionTokens": "<estimate>",
+                "model": "golden-main",
+                "prePruneContextTokens": "<estimate>",
+                "provider": "openAI",
+                "remainingContextTokens": "<estimate>",
+                "runId": "<id:3>"
+              },
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "input": 2203,
+                "output": 203
+              }
+            },
+            "model": "<agent main>",
+            "parentMessageId": "<id:2>",
+            "promptTokens": "<estimate>",
+            "sender": "Golden main",
+            "text": "",
+            "tokenCount": 203
+          },
+          "title": "New Chat"
+        },
+        "event": "message"
+      }
+    ],
+    "started": {
+      "body": {
+        "conversationId": "<id:1>",
+        "generationCreatedAt": "<time>",
+        "generationProtocolVersion": 2,
+        "responseMessageId": "<id:3>",
+        "status": "started",
+        "streamId": "<id:1>"
+      },
+      "status": 200,
+      "type": "application/json"
+    },
+    "status": 200,
+    "type": "text/event-stream"
+  },
+  "mcp": [
+    {
+      "args": {
+        "value": "one"
+      },
+      "headers": {
+        "agent": "<agent main>",
+        "conversation": "<id:1>",
+        "message": "<id:5>",
+        "user": "<user>"
+      },
+      "method": "tools/call",
+      "server": "bound",
+      "tool": "echo"
+    }
+  ],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Delegate",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["check_background_task", "echo_mcp_bound", "subagent"],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Delegate",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"description\":\"Look\",\"subagent_type\":\"<agent child>\",\"run_in_background\":true}",
+                "name": "subagent"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"tool\":\"subagent\",\"subagent_type\":\"<agent child>\",\"status\":\"running\",\"message\":\"Task handle: background_task_id \\\"<id:6>\\\". Automatic completion delivery is enabled for this subagent task. Continue independent work if available; otherwise end this turn and the host will resume you when the task finishes. Do not repeatedly poll an unchanged running task. Use check_background_task only for explicit status or control, or as a fallback if automatic delivery is unavailable.\"}",
+          "name": "subagent",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["check_background_task", "echo_mcp_bound", "subagent"],
+      "usage": {
+        "input": 1102,
+        "output": 102
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Look",
+          "role": "user"
+        }
+      ],
+      "model": "golden-child",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1201,
+        "output": 201
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Delegate",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"description\":\"Look\",\"subagent_type\":\"<agent child>\",\"run_in_background\":true}",
+                "name": "subagent"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"tool\":\"subagent\",\"subagent_type\":\"<agent child>\",\"status\":\"running\",\"message\":\"Task handle: background_task_id \\\"<id:6>\\\". Automatic completion delivery is enabled for this subagent task. Continue independent work if available; otherwise end this turn and the host will resume you when the task finishes. Do not repeatedly poll an unchanged running task. Use check_background_task only for explicit status or control, or as a fallback if automatic delivery is unavailable.\"}",
+          "name": "subagent",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        },
+        {
+          "content": "It is on its way",
+          "role": "assistant"
+        },
+        {
+          "content": "A detached subagent task has completed. Continue the parent task using its durable result below.\n{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"subagent_type\":\"<agent child>\",\"status\":\"completed\",\"result\":\"Found it\"}\nHost-authored bounded orchestration snapshot:\n{\"scope\":\"current_parent_branch\",\"parent_message_id\":\"<id:3>\",\"completeness\":\"complete\",\"known_children\":[{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"subagent_type\":\"<agent child>\",\"status\":\"completed\",\"result_state\":\"claimed\",\"current_completion\":true}],\"omitted_known_children\":0,\"additional_children_may_exist\":false,\"note\":\"This lists the known durable child tasks for this exact parent run.\"}",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["check_background_task", "echo_mcp_bound", "subagent"],
+      "usage": {
+        "input": 1103,
+        "output": 103
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Delegate",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"description\":\"Look\",\"subagent_type\":\"<agent child>\",\"run_in_background\":true}",
+                "name": "subagent"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"tool\":\"subagent\",\"subagent_type\":\"<agent child>\",\"status\":\"running\",\"message\":\"Task handle: background_task_id \\\"<id:6>\\\". Automatic completion delivery is enabled for this subagent task. Continue independent work if available; otherwise end this turn and the host will resume you when the task finishes. Do not repeatedly poll an unchanged running task. Use check_background_task only for explicit status or control, or as a fallback if automatic delivery is unavailable.\"}",
+          "name": "subagent",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        },
+        {
+          "content": "It is on its way",
+          "role": "assistant"
+        },
+        {
+          "content": "A detached subagent task has completed. Continue the parent task using its durable result below.\n{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"subagent_type\":\"<agent child>\",\"status\":\"completed\",\"result\":\"Found it\"}\nHost-authored bounded orchestration snapshot:\n{\"scope\":\"current_parent_branch\",\"parent_message_id\":\"<id:3>\",\"completeness\":\"complete\",\"known_children\":[{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"subagent_type\":\"<agent child>\",\"status\":\"completed\",\"result_state\":\"claimed\",\"current_completion\":true}],\"omitted_known_children\":0,\"additional_children_may_exist\":false,\"note\":\"This lists the known durable child tasks for this exact parent run.\"}",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\"}",
+                "name": "echo_mcp_bound"
+              },
+              "id": "call_golden_103_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "bound echo one",
+          "name": "echo_mcp_bound",
+          "role": "tool",
+          "tool_call_id": "call_golden_103_1"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["check_background_task", "echo_mcp_bound", "subagent"],
+      "usage": {
+        "input": 1104,
+        "output": 104
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<id:5>",
+        "lastSeenAt": "<time>",
+        "maxContextTokens": 30400,
+        "messages": ["<object:1>", "<object:2>", "<object:3>", "<object:4>"],
+        "resendFiles": true,
+        "tags": [],
+        "title": "New Chat",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "agent_id": "<agent child>",
+        "chatProjectId": null,
+        "conversationId": "<id:4>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "files": [],
+        "isArchived": false,
+        "isTemporary": false,
+        "messages": ["<object:5>", "<object:6>"],
+        "subagentThread": {
+          "depth": 1,
+          "parentAgentId": "<agent main>",
+          "parentConversationId": "<id:1>",
+          "parentMessageId": "<id:3>",
+          "parentToolCallId": "call_golden_101_1",
+          "rootConversationId": "<id:1>",
+          "subagentKind": "agent",
+          "subagentType": "<agent child>"
+        },
+        "tags": [],
+        "title": "Golden child",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [],
+    "messages": [
+      {
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:2>",
+        "model": null,
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Delegate",
+        "tokenCount": "<estimate>",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "conversationId": "<id:4>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:6>:user",
+        "model": null,
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "subagentTask": {
+          "attemptKey": "<hash:1>",
+          "parentRunId": "<id:3>",
+          "requestFingerprint": "<hash:2>",
+          "status": "running"
+        },
+        "text": "Look",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "attachments": [],
+        "content": [
+          {
+            "tool_call": {
+              "args": "{\"description\":\"Look\",\"subagent_type\":\"<agent child>\",\"run_in_background\":true}",
+              "id": "call_golden_101_1",
+              "name": "subagent",
+              "output": "{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"tool\":\"subagent\",\"subagent_type\":\"<agent child>\",\"status\":\"running\",\"message\":\"Task handle: background_task_id \\\"<id:6>\\\". Automatic completion delivery is enabled for this subagent task. Continue independent work if available; otherwise end this turn and the host will resume you when the task finishes. Do not repeatedly poll an unchanged running task. Use check_background_task only for explicit status or control, or as a fallback if automatic delivery is unavailable.\"}",
+              "progress": 1,
+              "roundId": "<step:2>",
+              "runStepClosedAt": "<time>",
+              "runStepDurationMs": "<duration>",
+              "runStepStatus": "completed",
+              "stepId": "<step:2>",
+              "toolExecutionDurationMs": "<duration>",
+              "toolPreparationDurationMs": "<duration>",
+              "type": "tool_call"
+            },
+            "type": "tool_call"
+          },
+          {
+            "text": "It is on its way",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<id:3>",
+        "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 3,
+              "messageTokens": 0,
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 3,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "check_background_task": "<estimate>",
+                "echo_mcp_bound": "<estimate>",
+                "subagent": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 102,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<id:3>"
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 2203,
+            "output": 203
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:2>",
+        "sender": "Golden main",
+        "text": "",
+        "tokenCount": 203,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "content": [
+          {
+            "text": "Found it",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:4>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "messageId": "<id:6>:assistant",
+        "metadata": {
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1201,
+            "output": 201
+          }
+        },
+        "model": null,
+        "parentMessageId": "<id:6>:user",
+        "sender": "<agent child>",
+        "subagentActivityProjection": {
+          "activityJson": "[{\"type\":\"writing\",\"text\":\"Found it\"}]",
+          "taskId": "<id:6>",
+          "truncated": false,
+          "version": 2
+        },
+        "subagentTask": {
+          "attemptKey": "<hash:1>",
+          "parentRunId": "<id:3>",
+          "requestFingerprint": "<hash:2>",
+          "resultClaim": {
+            "claimId": "<id:7>",
+            "claimedAt": "<time>",
+            "kind": "wakeup"
+          },
+          "status": "completed"
+        },
+        "subagentTranscript": {
+          "messagesJson": "[{\"type\":\"human\",\"data\":{\"content\":\"Look\",\"additional_kwargs\":{\"__librechat_subagent_hook_session\":\"<id:3>:subagent-task:<id:6>\",\"__librechat_subagent_run_id\":\"<id:3>_sub_<path:1>\"},\"response_metadata\":{},\"id\":\"<id:8>\"}},{\"type\":\"ai\",\"data\":{\"content\":\"Found it\",\"additional_kwargs\":{},\"response_metadata\":{\"prompt\":0,\"completion\":0,\"model_provider\":\"openai\",\"finish_reason\":\"stop\",\"model_name\":\"golden-child\",\"usage\":{\"prompt_tokens\":1201,\"completion_tokens\":201,\"total_tokens\":1402}},\"tool_call_chunks\":[],\"tool_calls\":[],\"id\":\"chatcmpl-golden-201\",\"usage_metadata\":{\"input_tokens\":1201,\"output_tokens\":201,\"total_tokens\":1402,\"input_token_details\":{},\"output_token_details\":{}},\"invalid_tool_calls\":[]}}]",
+          "mode": "append",
+          "taskId": "<id:6>"
+        },
+        "text": "Found it",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:9>",
+        "model": null,
+        "parentMessageId": "<id:3>",
+        "sender": "User",
+        "text": "A detached subagent task has completed. Continue the parent task using its durable result below.\n{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"subagent_type\":\"<agent child>\",\"status\":\"completed\",\"result\":\"Found it\"}\nHost-authored bounded orchestration snapshot:\n{\"scope\":\"current_parent_branch\",\"parent_message_id\":\"<id:3>\",\"completeness\":\"complete\",\"known_children\":[{\"background_task_id\":\"<id:6>\",\"subagent_thread_id\":\"<id:4>\",\"subagent_type\":\"<agent child>\",\"status\":\"completed\",\"result_state\":\"claimed\",\"current_completion\":true}],\"omitted_known_children\":0,\"additional_children_may_exist\":false,\"note\":\"This lists the known durable child tasks for this exact parent run.\"}",
+        "tokenCount": "<estimate>",
+        "trigger": {
+          "event": {
+            "occurredAt": "<time>",
+            "type": "subagent.completion"
+          }
+        },
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "attachments": [],
+        "content": [
+          {
+            "tool_call": {
+              "args": "{\"value\":\"one\"}",
+              "id": "call_golden_103_1",
+              "mcpServerName": "bound",
+              "name": "echo_mcp_bound",
+              "output": "bound echo one",
+              "progress": 1,
+              "roundId": "<step:4>",
+              "runStepClosedAt": "<time>",
+              "runStepDurationMs": "<duration>",
+              "runStepStatus": "completed",
+              "stepId": "<step:4>",
+              "toolExecutionDurationMs": "<duration>",
+              "toolPreparationDurationMs": "<duration>",
+              "type": "tool_call"
+            },
+            "type": "tool_call"
+          },
+          {
+            "text": "It was found",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": false,
+        "messageId": "<id:5>",
+        "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 7,
+              "messageTokens": 0,
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 3,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "check_background_task": "<estimate>",
+                "echo_mcp_bound": "<estimate>",
+                "subagent": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 104,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<id:5>"
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 2207,
+            "output": 207
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:9>",
+        "sender": "Golden main",
+        "text": "",
+        "tokenCount": 207,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": [
+      {
+        "context": "subagent",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:3>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -1201,
+        "tokenType": "prompt",
+        "tokenValue": -7206,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "subagent",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:3>",
+        "model": "golden-child",
+        "rate": 6,
+        "rawAmount": -201,
+        "tokenType": "completion",
+        "tokenValue": -1206,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:3>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:3>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -102,
+        "tokenType": "completion",
+        "tokenValue": -612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:5>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -103,
+        "tokenType": "completion",
+        "tokenValue": -618,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:5>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -104,
+        "tokenType": "completion",
+        "tokenValue": -624,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:3>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:3>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1102,
+        "tokenType": "prompt",
+        "tokenValue": -6612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:5>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1103,
+        "tokenType": "prompt",
+        "tokenValue": -6618,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:5>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1104,
+        "tokenType": "prompt",
+        "tokenValue": -6624,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

@@ -1,0 +1,224 @@
+{
+  "caller": {
+    "events": [
+      {
+        "data": {
+          "created": true,
+          "message": {
+            "conversationId": "<id:1>",
+            "isCreatedByUser": true,
+            "messageId": "<id:2>",
+            "parentMessageId": "00000000-0000-0000-0000-000000000000",
+            "sender": "User",
+            "text": "Hi"
+          },
+          "streamId": "<id:1>",
+          "turn": {
+            "responseMessageId": "<id:3>"
+          }
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": 0,
+              "maxContextTokens": 30400,
+              "messageCount": 1,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 0,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": 0,
+              "toolTokenCounts": {}
+            },
+            "calibrationRatio": "<estimate>",
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": 0,
+            "prePruneContextTokens": "<estimate>",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<id:3>"
+          },
+          "event": "on_context_usage"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "conversation": {
+            "agent_id": "<agent main>",
+            "chatProjectId": null,
+            "codeEnvironmentMode": "without_attached",
+            "conversationId": "<id:1>",
+            "createdAt": "<time>",
+            "endpoint": "agents",
+            "expiredAt": null,
+            "files": [],
+            "isArchived": false,
+            "isMarkedUnread": false,
+            "isTemporary": false,
+            "lastResponseAt": "<time>",
+            "lastResponseMessageId": "<id:3>",
+            "lastSeenAt": "<time>",
+            "maxContextTokens": 30400,
+            "messages": ["<object:1>", "<object:2>"],
+            "resendFiles": true,
+            "tags": [],
+            "title": "New Chat",
+            "updatedAt": "<time>",
+            "user": "<user>"
+          },
+          "final": true,
+          "generationProtocolVersion": 2,
+          "requestMessage": {
+            "conversationId": "<id:1>",
+            "isCreatedByUser": true,
+            "messageId": "<id:2>",
+            "parentMessageId": "00000000-0000-0000-0000-000000000000",
+            "sender": "User",
+            "text": "Hi",
+            "tokenCount": "<estimate>"
+          },
+          "responseMessage": {
+            "attachments": [],
+            "content": [
+              {
+                "error": "The model provider could not complete this request.\n{\"type\":\"upstream_model_error\",\"status\":400,\"message\":\"400 The provider said no\"}",
+                "type": "error"
+              }
+            ],
+            "conversationId": "<id:1>",
+            "endpoint": "agents",
+            "isCreatedByUser": false,
+            "isEdited": false,
+            "langfuseCentralTraceExportEnabled": true,
+            "langfuseDestinationIds": [],
+            "langfuseSampled": true,
+            "messageId": "<id:3>",
+            "model": "<agent main>",
+            "parentMessageId": "<id:2>",
+            "promptTokens": "<estimate>",
+            "sender": "Golden main",
+            "text": "",
+            "tokenCount": 4
+          },
+          "title": "New Chat"
+        },
+        "event": "message"
+      }
+    ],
+    "started": {
+      "body": {
+        "conversationId": "<id:1>",
+        "generationCreatedAt": "<time>",
+        "generationProtocolVersion": 2,
+        "responseMessageId": "<id:3>",
+        "status": "started",
+        "streamId": "<id:1>"
+      },
+      "status": 200,
+      "type": "application/json"
+    },
+    "status": 200,
+    "type": "text/event-stream"
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Hi",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "refused",
+      "stream": true,
+      "tools": []
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<id:3>",
+        "lastSeenAt": "<time>",
+        "maxContextTokens": 30400,
+        "messages": ["<object:1>", "<object:2>"],
+        "resendFiles": true,
+        "tags": [],
+        "title": "New Chat",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [],
+    "messages": [
+      {
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:2>",
+        "model": null,
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Hi",
+        "tokenCount": "<estimate>",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "attachments": [],
+        "content": [
+          {
+            "error": "The model provider could not complete this request.\n{\"type\":\"upstream_model_error\",\"status\":400,\"message\":\"400 The provider said no\"}",
+            "type": "error"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<id:3>",
+        "model": "<agent main>",
+        "parentMessageId": "<id:2>",
+        "sender": "Golden main",
+        "text": "",
+        "tokenCount": 4,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": []
+  }
+}
