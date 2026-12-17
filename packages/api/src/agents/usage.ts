@@ -98,6 +98,7 @@ interface RawProviderUsage {
 interface ModelEndOutput {
   usage_metadata?: UsageMetadata;
   response_metadata?: {
+    model_provider?: string;
     usage?: RawProviderUsage | null;
     /** Bedrock's streamed `metadata` event */
     metadata?: { usage?: RawProviderUsage | null } | null;

@@ -30,6 +30,7 @@ import { createResponseExecutionRuntime } from '../responses/runtime';
 import { sendResponsesErrorResponse } from '../responses/service';
 import { isContentFilterError } from '~/middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
+import { resolveRequestTenantId } from '~/middleware/tenant';
 import { createMarketplaceAwareAgentLoader } from '../load';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { createChunk, writeSSE } from '../openai/handlers';
@@ -79,7 +80,8 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
       RemoteAgentDeps['initializerDb'],
       keyof AppInitialization | 'filterFilesByAgentAccess' | 'hasEntityEmbeddings'
     > &
-    MCPStrictDeps;
+    MCPStrictDeps &
+    Parameters<typeof createChatCompletionOutput>[0]['storage'];
   filterFilesByAgentAccess(
     params: FileAccessParams & { resourceType: ResourceType },
   ): ReturnType<FileAccessFilter>;
@@ -152,6 +154,9 @@ function bindServices(
     },
     get appConfig() {
       return req.config;
+    },
+    get tenantId() {
+      return resolveRequestTenantId(req);
     },
     get keyId() {
       return getRemoteRunKeyId(req);
@@ -267,7 +272,8 @@ function bindChatOutput(
       handleChatStorageError(failure, res, () => providerError(failure, context)),
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
-    createCompletion: (options) => createChatCompletionOutput({ ...options, req, writer: res }),
+    createCompletion: (options) =>
+      createChatCompletionOutput({ ...options, req, writer: res, storage: wiring.db }),
   };
 }
 
@@ -323,6 +329,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
       getConvo: db.getConvo,
       getUserById: db.getUserById,
       getRoleByName: db.getRoleByName,
+      getOwnedFiles: db.getOwnedFiles,
       getProjectFiles: db.getProjectFiles,
       getChatProjectGrant: db.getChatProjectGrant,
       getFormattedMemories: db.getFormattedMemories,
@@ -332,6 +339,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
       getCacheMultiplier: db.getCacheMultiplier,
       bulkInsertTransactions: db.bulkInsertTransactions,
       updateBalance: db.updateBalance,
+      isSubagentOwnerAdmissible: db.isSubagentOwnerAdmissible,
       readAdmittedConvoCodeEnvironmentDecision: db.readAdmittedConvoCodeEnvironmentDecision,
     },
     initializerDb: {
@@ -363,6 +371,10 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
     resolveMemoryAvailability: wiring.resolveMemoryAvailability,
     getLinkedInstructionsResolver: wiring.getLinkedInstructionsResolver,
     getTokenConfigStore: wiring.getTokenConfigStore,
+    getMCPManager: wiring.getMCPManager,
+    agentLogHandler: wiring.agentLogHandler,
+    getStrategyFunctions: wiring.getStrategyFunctions,
+    contextualizeModelUsage: wiring.contextualizeModelUsage,
     findAccessibleResources: wiring.findAccessibleResources,
     withDeploymentSkillIds: wiring.withDeploymentSkillIds,
     getEffectivePermissions: wiring.getEffectivePermissions,

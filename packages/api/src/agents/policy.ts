@@ -1,4 +1,9 @@
-import type { FiltersConfig, MessageFilterConfig } from 'librechat-data-provider';
+import type {
+  FiltersConfig,
+  MessageFilterConfig,
+  MessageFilterPiiConfig,
+} from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type {
   ModelBoundChatModelCallback,
   ModelBoundProviderContentInput,
@@ -6,6 +11,14 @@ import type {
 import type { TerminalRunErrorObserver } from './failures/terminal';
 import type { ModelErrorTrackerCallback } from './failures/tracker';
 import { createModelBoundChatModelCallback } from '~/middleware/modelBoundContent';
+
+/** The deployment's message filter. Its schema was checked when the config loaded, which the
+ *  type of the app's config does not say. */
+export function getMessageFilterPii(
+  appConfig: Pick<AppConfig, 'messageFilter'> | undefined,
+): MessageFilterPiiConfig | undefined {
+  return appConfig?.messageFilter?.pii as MessageFilterPiiConfig | undefined;
+}
 
 /** Shares native model-input policy and terminal error tracking across API callers. */
 export function createApiModelCallbacks({

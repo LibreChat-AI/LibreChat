@@ -242,7 +242,7 @@ export const StepTypes = {
  */
 export interface MessageDeltaData {
   id?: string;
-  content?: Array<{ type: string; text?: string; think?: string }>;
+  content?: Array<{ type?: string; text?: string; think?: string }>;
   delta?: { content?: MessageDeltaData['content'] };
 }
 

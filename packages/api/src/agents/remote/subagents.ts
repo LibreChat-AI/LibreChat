@@ -1,7 +1,6 @@
 import { AgentCapabilities } from 'librechat-data-provider';
 import type { Agent, ScheduleMCPOutcome } from 'librechat-data-provider';
 import type { OpenAIRunContextDeps, OpenAIRunContextParams } from './prompt';
-import type { ModelBoundContentInput } from '~/middleware/modelBoundContent';
 import type { CreateLazyAgentHistoryResolverParams } from '../lazyHistory';
 import type { DiscoverConnectedAgentsDeps } from '../discovery';
 import type { InitializedAgent } from '../initialize';
@@ -11,6 +10,7 @@ import { collectModelBoundAgentFiles } from '../hitl/inspection';
 import { createLazyAgentHistoryResolver } from '../lazyHistory';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { applyRemoteAgentContext } from './prompt';
+import { getMessageFilterPii } from '../policy';
 import { checkMCPLoad } from './mcp';
 
 type RemoteSkillAccess = Pick<
@@ -64,7 +64,7 @@ export function createRemoteSubagentHooks(
   const inspection = {
     onTraversalFailure: reportLocatorTraversalFailure,
     filters: req.config?.filters,
-    legacyPii: req.config?.messageFilter?.pii as ModelBoundContentInput['legacyPii'],
+    legacyPii: getMessageFilterPii(req.config),
   };
   return {
     getLazyHistory: history.resolve,
