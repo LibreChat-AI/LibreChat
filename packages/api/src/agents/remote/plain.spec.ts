@@ -1,0 +1,368 @@
+import express from 'express';
+import request from 'supertest';
+import mongoose from 'mongoose';
+import { createServer } from 'node:http';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { createModels, createMethods, runAsSystem } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { AddressInfo } from 'node:net';
+import type { Response } from 'express';
+import type { Server } from 'node:http';
+import type {
+  RemoteAgentHost,
+  RemoteChatOutput,
+  RemoteAgentServices,
+  RemoteResponsesOutput,
+} from './ports';
+import type { RemoteAgentPorts, RemoteAgentWiring, RemoteRequest } from './express';
+import type { ChatCompletionRunEnvelope, ResponsesRunEnvelope } from '../envelope';
+import type { ServerRequest } from '~/types/http';
+import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { createChatCompletionOutput } from '../openai/output';
+import { createRemoteAgentExecutor } from './executor';
+import { createAgentRunEnvelope } from '../envelope';
+import { createRemoteAgentPorts } from './express';
+import { GenerationJobManager } from '~/stream';
+
+const TENANT = 'tenant-1';
+const appConfig = { endpoints: { agents: { capabilities: [] } } } as unknown as AppConfig;
+
+let mongo: MongoMemoryServer;
+let model: Server;
+let ports: RemoteAgentPorts;
+let user: RemoteRequest['user'];
+/** What the model was asked, without what only names the run. */
+let asked: object[] = [];
+const env = { ...process.env };
+
+beforeAll(async () => {
+  model = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      const { messages, model: name, stream } = JSON.parse(body);
+      asked.push({ messages, name, stream });
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = (delta: object, finish_reason: string | null = null, usage?: object) =>
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'completion',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model: name,
+            choices: [{ index: 0, delta, finish_reason }],
+            usage,
+          })}\n\n`,
+        );
+      chunk({ role: 'assistant', content: 'Hello from ' });
+      chunk({ content: 'the model.' });
+      chunk({}, 'stop', { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 });
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve));
+  const { port } = model.address() as AddressInfo;
+  process.env.OPENAI_API_KEY = 'test-key';
+  process.env.OPENAI_REVERSE_PROXY = `http://127.0.0.1:${port}/v1`;
+
+  mongo = await MongoMemoryServer.create();
+  await mongoose.connect(mongo.getUri(), { autoIndex: false });
+  createModels(mongoose);
+  const db = createMethods(mongoose);
+  await runAsSystem(async () => {
+    const owner = await mongoose.models.User.create({
+      email: 'plain@example.test',
+      role: 'USER',
+      tenantId: TENANT,
+    });
+    user = { id: String(owner._id), role: 'USER', tenantId: TENANT } as RemoteRequest['user'];
+    await mongoose.models.Agent.create({
+      id: 'agent_plain',
+      name: 'Plain',
+      author: owner._id,
+      tenantId: TENANT,
+      provider: 'openAI',
+      model: 'gpt-4o-mini',
+      instructions: 'Answer briefly.',
+    });
+  });
+  ports = createRemoteAgentPorts({
+    db,
+    keyRuns: { open: () => undefined },
+    balance: { admit: async () => undefined },
+    prepareGrant: async () => undefined,
+    canCreateSkill: async () => false,
+    getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
+    getConfigServers: async () => undefined,
+    loadToolDefinitions: async () => undefined,
+    loadTools: async () => ({ loadedTools: [] }),
+    provisionFiles: () => async () => undefined,
+    toolEnd: () => async () => undefined,
+    streamToolEnd: () => async () => undefined,
+    summarization: () => ({}),
+    getSkillMethods: () => db,
+    getSkillToolDeps: () => ({}),
+    buildAgentToolContext: ({ agent }: { agent: object }) => ({ agent }),
+    resolveMemoryAvailability: () => false,
+    getLinkedInstructionsResolver: () => async () => undefined,
+    findAccessibleResources: async () => [],
+    withDeploymentSkillIds: (ids: object[]) => ids,
+    getTokenConfigStore: () => undefined,
+    getMCPManager: () => ({}),
+    getKey: () => undefined,
+    agentLogHandler: { handle: () => undefined },
+    contextualizeModelUsage: (usage: object) => usage,
+  } as unknown as RemoteAgentWiring);
+});
+
+afterAll(async () => {
+  process.env = env;
+  await mongoose.disconnect();
+  await mongo.stop();
+  await new Promise((resolve) => model.close(resolve));
+});
+
+beforeEach(() => {
+  asked = [];
+  GenerationJobManager.configure({
+    jobStore: new InMemoryJobStore(),
+    eventTransport: new InMemoryEventTransport(),
+  });
+});
+
+afterEach(() => GenerationJobManager.destroy());
+
+const base = () => ({ requestId: 'request-1', receivedAt: Date.now(), principal: user });
+
+/** What a caller inside the process may use: plain values, and no request behind any of them. */
+function createServices(): RemoteAgentServices {
+  const turn: RemoteAgentServices['turn'] = { user, config: appConfig };
+  /** Context and files still name a request. They read only its caller and its config. */
+  const bare = turn as ServerRequest;
+  const unused = () => {
+    throw new Error('not used by an agent without tools');
+  };
+  return {
+    user,
+    appConfig,
+    tenantId: TENANT,
+    turn,
+    get hasResolvedConversation() {
+      return 'resolvedConversation' in turn;
+    },
+    publish: (facts) => {
+      Object.assign(turn, facts);
+    },
+    openRecord: () => undefined,
+    balance: { admit: async () => undefined },
+    prepareGrant: async () => undefined,
+    isGranted: () => false,
+    isTemporary: () => false,
+    resolveMCPStrict: async () => false,
+    checkMCPLoad: () => undefined,
+    resolveToolRoleGrants: async () => ({ runCode: false, fileSearch: false, webSearch: false }),
+    canCreateSkill: async () => false,
+    getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
+    getConfigServers: async () => undefined,
+    loadToolDefinitions: async () => null,
+    loadTools: unused,
+    enrichTools: unused,
+    provisionFiles: () => unused,
+    discover: async ({ agent, primaryConfig }, { buildAgentToolContext }) => {
+      const context = buildAgentToolContext({ agent, config: primaryConfig });
+      return {
+        runAgents: [primaryConfig],
+        agentToolContexts: new Map([[primaryConfig.id, context]]),
+        handoffAgentConfigs: new Map(),
+        userMCPAuthMap: undefined,
+        getToolContext: () => context,
+      };
+    },
+    buildScopedContext: async () => new Map(),
+    buildMemory: async () => '',
+    applyContext: (apply, params, deps) => apply({ ...params, req: bare }, deps),
+    files: (host) => ({ ...host, req: bare }),
+  };
+}
+
+function chatOutput(): { output: RemoteChatOutput; answers: unknown[]; frames: string[] } {
+  const answers: unknown[] = [];
+  const frames: string[] = [];
+  const writer = { write: (frame: string) => frames.push(frame) > 0 };
+  const output: RemoteChatOutput = {
+    writer,
+    connection: { isClosed: () => false, onClose: () => () => undefined },
+    beginStream: () => undefined,
+    end: () => undefined,
+    json: (body) => {
+      answers.push(body);
+    },
+    error: (status, message) => {
+      throw new Error(`${status}: ${message}`);
+    },
+    executionError: (error) => {
+      throw error;
+    },
+    toolEnd: () => async () => undefined,
+    summarization: () => ({}),
+    createCompletion: (options) =>
+      createChatCompletionOutput({
+        ...options,
+        req: {} as Parameters<typeof createChatCompletionOutput>[0]['req'],
+        writer,
+        storage: {} as Parameters<typeof createChatCompletionOutput>[0]['storage'],
+      }),
+  };
+  return { output, answers, frames };
+}
+
+function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] } {
+  const answers: unknown[] = [];
+  /** The transport and writer are typed as an HTTP response. A plain answer uses only `json`. */
+  const response = {
+    json: (body: unknown) => {
+      answers.push(body);
+      return response;
+    },
+  } as Partial<Response> as Response;
+  const output: RemoteResponsesOutput = {
+    writer: response,
+    beginStream: () => undefined,
+    error: (status, message) => {
+      throw new Error(`${status}: ${message}`);
+    },
+    executionError: (error) => {
+      throw error;
+    },
+    retire: async () => undefined,
+    toolEnd: () => async () => undefined,
+    streamToolEnd: () => async () => undefined,
+    summarization: () => ({}),
+    createRuntime: ({ generateResponseId }) => ({
+      background: false,
+      responseId: generateResponseId?.() ?? 'resp_plain',
+      hooks: {},
+      inputChain: (chain) => chain,
+      graphOptions: async () => ({}),
+      graphMessages: (messages) => messages,
+      seedAggregator: () => undefined,
+      composeResponse: (value) => value,
+      visibleOutputTokens: (tokens) => tokens,
+      completeTurn: (_input, complete) => complete(),
+      toolContext: () => ({ streamId: null }),
+      processRun: (run, ...args) => run.processStream(...args),
+      resolveContinuation: async () => ({
+        conversationId: 'conversation-plain',
+        parentMessageId: 'parent-plain',
+      }),
+    }),
+    transport: () => ({ type: 'json', response }),
+  };
+  return { output, answers };
+}
+
+/** The route as the app builds it: the same executor, with a host bound to a request. */
+function createApp() {
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    Object.assign(req, { user, config: appConfig, tenantId: TENANT });
+    next();
+  });
+  const executor = createRemoteAgentExecutor(ports.deps);
+  app.post('/chat', async (req, res) => {
+    const envelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'chat.completions',
+      payload: req.body,
+    });
+    await executor.chat(envelope, ports.chat(envelope, { req: req as RemoteRequest, res }));
+  });
+  app.post('/responses', async (req, res) => {
+    const envelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'responses',
+      payload: req.body,
+    });
+    await executor.responses(
+      envelope,
+      ports.responses(envelope, { req: req as RemoteRequest, res }),
+    );
+  });
+  return app;
+}
+
+/** An answer without its ids and times, which differ between any two runs. */
+const stable = (value: unknown) =>
+  JSON.parse(
+    JSON.stringify(value, (key, inner) =>
+      ['id', 'created', 'created_at', 'completed_at'].includes(key) ? undefined : inner,
+    ),
+  );
+
+describe('a remote agent run without Express', () => {
+  const chat = { model: 'agent_plain', messages: [{ role: 'user' as const, content: 'Hi' }] };
+  const responses = { model: 'agent_plain', input: 'Hi', store: false };
+
+  it('answers Chat Completions as the route does', async () => {
+    const http = await request(createApp()).post('/chat').send(chat).expect(200);
+    const { output, answers } = chatOutput();
+    const envelope: ChatCompletionRunEnvelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'chat.completions',
+      payload: chat,
+    });
+    const host: RemoteAgentHost<RemoteChatOutput> = { services: createServices(), output };
+
+    await createRemoteAgentExecutor(ports.deps).chat(envelope, host);
+
+    expect(http.body.choices[0].message.content).toBe('Hello from the model.');
+    expect(answers.map(stable)).toEqual([stable(http.body)]);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toEqual(asked[0]);
+  });
+
+  it('streams Chat Completions as the route does', async () => {
+    const payload = { ...chat, stream: true };
+    const http = await request(createApp()).post('/chat').send(payload).expect(200);
+    const { output, frames } = chatOutput();
+    const envelope: ChatCompletionRunEnvelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'chat.completions',
+      payload,
+    });
+
+    await createRemoteAgentExecutor(ports.deps).chat(envelope, {
+      services: createServices(),
+      output,
+    });
+
+    const events = (text: string) =>
+      text
+        .split('\n\n')
+        .filter((frame) => frame.startsWith('data: {'))
+        .map((frame) => stable(JSON.parse(frame.slice('data: '.length))));
+    expect(events(http.text).length).toBeGreaterThan(2);
+    expect(events(frames.join(''))).toEqual(events(http.text));
+  });
+
+  it('answers Responses as the route does', async () => {
+    const http = await request(createApp()).post('/responses').send(responses).expect(200);
+    const { output, answers } = responsesOutput();
+    const envelope: ResponsesRunEnvelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'responses',
+      payload: responses,
+    });
+    const host: RemoteAgentHost<RemoteResponsesOutput> = { services: createServices(), output };
+
+    await createRemoteAgentExecutor(ports.deps).responses(envelope, host);
+
+    expect(http.body).toMatchObject({ object: 'response', status: 'completed' });
+    expect(answers.map(stable)).toEqual([stable(http.body)]);
+    expect(asked[1]).toEqual(asked[0]);
+  });
+});

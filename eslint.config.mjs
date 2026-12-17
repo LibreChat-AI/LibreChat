@@ -665,6 +665,23 @@ export default [
     },
   },
   {
+    // **Remote agent APIs — one executor**
+    // Their routes check the request and hand it to the executor in packages/api, which builds the
+    // run. A run built here would be a second path, with its own checks to keep in step.
+    files: ['api/server/controllers/agents/{openai,responses,remote}.js'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Identifier[name=/^(createRun|createRemoteRun|executeAgentRun)$/]',
+          message:
+            'Run an envelope with createRemoteAgentExecutor() instead of building a run in the controller.',
+        },
+        ...tenantModelRestrictions,
+      ],
+    },
+  },
+  {
     // **Data-schemas — ban model APIs that bypass tenant isolation in production code**
     // Raw driver calls bypass the plugin; bulkSave also bypasses query filter scoping.
     // Tests and the tenantSafeBulkWrite wrapper itself are excluded.
