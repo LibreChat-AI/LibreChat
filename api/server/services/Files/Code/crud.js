@@ -129,7 +129,7 @@ async function uploadCodeEnvFile({
   onUploadStart,
 }) {
   try {
-    const baseURL = getCodeUploadBaseUrl(codeApiBaseUrl);
+    const baseURL = getCodeUploadBaseUrl(codeApiBaseUrl ?? getCodeBaseURL(), process.env);
     const form = new FormData();
     appendCodeEnvFileIdentity(form, { kind, id, version });
     appendCodeEnvFile(form, stream, filename);
@@ -210,7 +210,7 @@ async function batchUploadCodeEnvFiles({
   bridgeWorkerId,
   signal,
 }) {
-  const baseURL = getCodeUploadBaseUrl(codeApiBaseUrl);
+  const baseURL = getCodeUploadBaseUrl(codeApiBaseUrl ?? getCodeBaseURL(), process.env);
   const form = new FormData();
   appendCodeEnvFileIdentity(form, { kind, id, version });
   if (read_only) {

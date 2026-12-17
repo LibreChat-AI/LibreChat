@@ -45,6 +45,7 @@ import { dispatchCodeApiUpload } from '../dispatch';
 
 /** Storage strategy lookup, injected so this module stays free of the api workspace. */
 export interface ProvisionDeps {
+  env?: NodeJS.ProcessEnv;
   getStrategyFunctions: (source: string) => {
     getDownloadStream?: (
       req: ServerRequest,
@@ -208,6 +209,7 @@ const codeEnvRefForRoute = (file: TFile, routeKey: string): CodeEnvRef | undefin
   getCodeEnvRefs(file.metadata).find(([key]) => key === routeKey)?.[1];
 
 export function createProvisionService({
+  env = {},
   getStrategyFunctions,
   uploadVectors,
   loadAuthValues,
@@ -561,7 +563,7 @@ export function createProvisionService({
           if (batch.length === 0) {
             return null;
           }
-          const baseUrl = getCodeUploadBaseUrl(route?.baseUrl);
+          const baseUrl = getCodeUploadBaseUrl(route?.baseUrl ?? getCodeBaseURL(), env);
           const authHeaders = await getCodeApiAuthHeaders(req);
           signal?.throwIfAborted();
           const response = await dispatchCodeApiUpload(

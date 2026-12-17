@@ -492,6 +492,7 @@ describe('Code CRUD', () => {
       id: 'user-123',
     };
 
+    // @scenario:unconfigured-uploads-stay-local
     it('keeps files local when the hosted Code API is only an implicit default', async () => {
       delete process.env.LIBRECHAT_CODE_BASEURL;
       mockAxios.post.mockRejectedValue(new Error('unexpected network request'));
@@ -535,6 +536,7 @@ describe('Code CRUD', () => {
       expect(callConfig.timeout).toBe(120000);
     });
 
+    // @scenario:configured-uploads-retain-their-route
     it('uploads to the hosted service when only the API key is configured', async () => {
       delete process.env.LIBRECHAT_CODE_BASEURL;
       process.env.LIBRECHAT_CODE_API_KEY = 'test-key';
@@ -709,6 +711,7 @@ describe('Code CRUD', () => {
   });
 
   describe('batchUploadCodeEnvFiles', () => {
+    // @scenario:unconfigured-uploads-stay-local
     it('rejects a pre-resolved hosted fallback before sending a batch', async () => {
       delete process.env.LIBRECHAT_CODE_BASEURL;
       process.env.LIBRECHAT_CODE_API_KEY = 'user_provided';
