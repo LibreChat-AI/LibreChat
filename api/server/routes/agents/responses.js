@@ -25,6 +25,7 @@ const {
   keyRunContext,
   createStoredToolContinuation,
   admitResponsesOutputProtection,
+  restoreResponseToolSchemas,
 } = require('@librechat/api');
 const agentRunBalance = require('~/server/services/Agents/balance');
 const db = require('~/models');
@@ -115,6 +116,7 @@ router.post(
   ...agentRunLimiters,
   admitResponsesOutputProtection,
   checkAgentPermission,
+  restoreResponseToolSchemas,
   agentRunConcurrency.admit,
   agentRunBalance.admitBackground,
   continueTools,

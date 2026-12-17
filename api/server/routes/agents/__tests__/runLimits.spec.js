@@ -33,6 +33,7 @@ jest.mock('@librechat/api', () => ({
   createMessageFilterPii: () => mockStep('pii'),
   createStoredToolContinuation: () => mockStep('continue'),
   keyRunContext: (_req, _res, next) => next(),
+  restoreResponseToolSchemas: (_req, _res, next) => next(),
   reportLocatorTraversalFailure: jest.fn(),
 }));
 jest.mock('@librechat/data-schemas', () => ({ logger: { error: jest.fn() } }));

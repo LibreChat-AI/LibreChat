@@ -7,6 +7,7 @@ import type { MutableRefObject, ReactElement, ReactNode } from 'react';
 import type { ChatFinishResult, ChatState } from '../../core/chat';
 import type { ChatLink, ChatPhase, Outgoing } from './controller';
 import type { ChatBackend } from '../../core/transport/backend';
+import type { ChatFailureCause } from '../../core/errors/cause';
 import type { ChatTurnStart, ChatTurnTrigger } from './events';
 import type { ChatSubmitResult, TurnResult } from './send';
 import type { ChatTrigger } from '../../core/types';
@@ -18,6 +19,7 @@ import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments'
 import { bringsText, failureCode, followReply } from './turns';
 import { backendId, messagesKey, statusOf } from './backend';
 import { HEADERS_ERROR } from '../../core/transport/headers';
+import { causeKeys, causeOf } from '../../core/errors/cause';
 import { createEventApplier } from '../../core/apply';
 import { agentTarget, targetFields } from './target';
 import { erred, landed, reported } from './send';
@@ -140,9 +142,10 @@ function Transcript({
   const initial = conversationId === Constants.NEW_CONVO ? empty : query.data;
   useReport(watcher, initial ? undefined : loadPhase(query.isError ? query.error : undefined));
   if (!initial && query.isError) {
+    const cause = causeBehind(query.error);
     return (
       <Notice>
-        <p role="alert">{localize('com_ui_conversation_load_error')}</p>
+        <p role="alert">{localize(cause ? causeKeys[cause] : 'com_ui_conversation_load_error')}</p>
         <Button type="button" disabled={query.isFetching} onClick={() => void query.refetch()}>
           {localize('com_ui_retry')}
         </Button>
@@ -181,7 +184,12 @@ function loadPhase(error: unknown): ChatPhase {
   if (error === undefined) {
     return loading;
   }
-  return { status: 'failed', error: statusOf(error) === 404 ? 'not_found' : 'unavailable' };
+  const cause = causeBehind(error);
+  return {
+    status: 'failed',
+    error: statusOf(error) === 404 ? 'not_found' : 'unavailable',
+    ...(cause && { cause }),
+  };
 }
 
 /** Reports each change of what the transcript is doing; nothing while the caller has no say. */
@@ -189,11 +197,12 @@ function useReport(watcher: Watcher | undefined, phase: ChatPhase | undefined): 
   const report = watcher?.report;
   const status = phase?.status;
   const error = phase?.error ?? null;
+  const cause = phase?.cause;
   useEffect(() => {
     if (report && status) {
-      report({ status, error });
+      report({ status, error, ...(cause && { cause }) });
     }
-  }, [report, status, error]);
+  }, [report, status, error, cause]);
 }
 
 /**
@@ -254,6 +263,10 @@ function answerOf(error: unknown): unknown {
     : undefined;
 }
 
+/** Why a call failed, when the reader can do something about it. */
+const causeBehind = (error: unknown): ChatFailureCause | undefined =>
+  causeOf({ status: statusOf(error), code: failureCode(answerOf(error)) });
+
 /** What a start that failed says about its turn. Only a client error is the server's own no: one
  *  that failed, or a proxy in front of it, may have started the turn all the same. Without the
  *  host's headers nothing was sent. */
@@ -266,7 +279,8 @@ function refusal(error: unknown, target: ChatTarget | undefined): ChatSubmitResu
   if (status < 400 || status >= 500) {
     return UNCONFIRMED;
   }
-  return status === 404 && target?.agentId ? GONE : REFUSED;
+  const cause = causeBehind(error);
+  return status === 404 && target?.agentId ? GONE : { ...REFUSED, ...(cause && { cause }) };
 }
 
 /** Whether a turn the server had started ended on its agent being gone. */
@@ -340,6 +354,9 @@ function Recovery({
   const [refreshing] = useState(createFlag);
   const [failed, setFailed] = useState(false);
   const [problem, setProblem] = useState<Problem>();
+  /** Why the saved messages could not be read again, and why the last turn or attachment failed. */
+  const [unread, setUnread] = useState<ChatFailureCause>();
+  const [cause, setCause] = useState<ChatFailureCause>();
   const [retry, setRetry] = useState<() => void>(() => () => undefined);
   useEffect(() => {
     let messages = seed;
@@ -350,6 +367,8 @@ function Recovery({
     let began = true;
     /** LibreChat's code for the last failure, if it has one. */
     let code: string | undefined;
+    /** What lies behind that failure, if the reader can do something about it. */
+    let why: ChatFailureCause | undefined;
     function conclude(result: TurnResult) {
       began = true;
       outcome.current = result;
@@ -422,6 +441,7 @@ function Recovery({
               return true;
             }
           }
+          setUnread(causeBehind(result.error));
           setFailed(true);
           return false;
         }
@@ -523,7 +543,12 @@ function Recovery({
           receivedTerminal = false;
           refreshedWithoutStream = false;
           attaching = true;
-          const stream = await backend.reconnectToStream(request);
+          why = undefined;
+          setCause(undefined);
+          const stream = await backend.reconnectToStream(request).catch((error: unknown) => {
+            why = causeBehind(error);
+            throw error;
+          });
           refreshedWithoutStream = !stream && !request.abortSignal?.aborted;
           if (stream && !disposed) reply.join(stream);
           if (refreshedWithoutStream) {
@@ -540,6 +565,8 @@ function Recovery({
           receivedTerminal = false;
           refreshedWithoutStream = false;
           began = false;
+          why = undefined;
+          setCause(undefined);
           outcome.current = UNCONFIRMED;
           const sentAt = Date.now();
           if (turn) {
@@ -553,6 +580,7 @@ function Recovery({
             if (!disposed) {
               outcome.current = refusal(error, turn);
               code = failureCode(answerOf(error));
+              why = causeBehind(error);
             }
             throw error;
           });
@@ -651,14 +679,19 @@ function Recovery({
           }
           receivedTerminal = true;
           code = failureCode(event.data.error);
+          why = causeOf({ code });
           mayBeUnsaved =
             event.data.earlyAbort === true ||
             (event.data.reconcile === true && event.data.reconcileReason !== 'generation_replaced');
-        } else if (event.type === 'error' && event.status == null) {
+        } else if (event.type === 'error' && event.status != null) {
+          why = causeOf({ status: event.status });
+        } else if (event.type === 'error') {
           /* Started, then refused before it ran: nothing is saved, so the composer keeps the text. */
           code = failureCode(event.data);
+          why = causeOf({ code });
           if (!began) {
-            conclude(turn?.agentId && isAgentGone(event.data) ? GONE : REFUSED);
+            const refused = { ...REFUSED, ...(why && { cause: why }) };
+            conclude(turn?.agentId && isAgentGone(event.data) ? GONE : refused);
             reply.clear();
           }
           receivedTerminal = true;
@@ -676,6 +709,7 @@ function Recovery({
         }
         reply.end(result, receivedTerminal, code);
         setProblem(problemOf(result));
+        setCause(isError ? why : undefined);
         if (isError && !isDisconnect && !foreign && turn?.agentId) {
           host.current.watcher?.fail(turn.agentId);
         }
@@ -787,6 +821,7 @@ function Recovery({
       refreshing={refreshing}
       failed={failed}
       problem={problem}
+      cause={failed ? unread : cause}
       retry={retry}
       again={again}
       approvals={backend.resume != null}
@@ -844,6 +879,7 @@ function Live({
   refreshing,
   failed,
   problem,
+  cause,
   retry,
   again,
   send,
@@ -864,6 +900,7 @@ function Live({
   refreshing: Flag;
   failed: boolean;
   problem?: Problem;
+  cause?: ChatFailureCause;
   retry: () => void;
   again: MutableRefObject<() => void>;
   send?: ChatTranscriptState['send'];
@@ -889,8 +926,9 @@ function Live({
   const running = status === 'submitted' || status === 'streaming' || pending;
   const settled: ChatPhase['status'] = recovering ? 'loading' : 'ready';
   const active: ChatPhase['status'] = pending ? 'paused' : 'running';
-  useReport(watcher, chat && { status: running ? active : settled, error: null });
+  useReport(watcher, chat && { status: running ? active : settled, error: null, cause });
   const messages = useLiveMessages(chat?.messages ?? initial, attachments);
+  const general = failed || !problem ? 'com_ui_conversation_load_error' : NOTICES[problem];
   const content = children({
     messages,
     recovering,
@@ -907,9 +945,7 @@ function Live({
       {approvals ? <Approvals chat={chat}>{content}</Approvals> : content}
       {chat && (failed || (status === 'error' && problem)) && (
         <Notice>
-          <p role="alert">
-            {localize(failed || !problem ? 'com_ui_conversation_load_error' : NOTICES[problem])}
-          </p>
+          <p role="alert">{localize(cause ? causeKeys[cause] : general)}</p>
           <Button
             type="button"
             disabled={recovering}

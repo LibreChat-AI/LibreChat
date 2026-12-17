@@ -13,6 +13,20 @@ async function send(page: Page, text: string) {
   await field.press('Enter');
 }
 
+/** Gives the analysis chat more messages than its column has room for. */
+async function fill(page: Page) {
+  const rows = Array.from({ length: 12 }, (_, index) => ({
+    messageId: `row-${index}`,
+    parentMessageId: index ? `row-${index - 1}` : '00000000-0000-0000-0000-000000000000',
+    conversationId: 'embed-analysis',
+    isCreatedByUser: index % 2 === 0,
+    sender: index % 2 ? 'Sales analyst' : 'User',
+    text: `Row ${index}. ${'The figures for the quarter by region. '.repeat(6)}`,
+    createdAt: new Date(Date.UTC(2026, 10, 24, 12, index)).toISOString(),
+  }));
+  await page.route('**/api/messages/embed-analysis', (route) => route.fulfill({ json: rows }));
+}
+
 /** The requests that started a turn: where each went, and what it named. */
 function starts(page: Page) {
   const sent: Record<string, unknown>[] = [];
@@ -197,17 +211,32 @@ test('a suggestion fills the composer, and unsent text survives the frame and a 
   await expect(field).toHaveValue('');
 });
 
+test('the composer takes the focus of a button that goes away', async ({ page }) => {
+  await fill(page);
+  await page.getByRole('button', { name: 'Open analysis' }).click();
+  await expect(page.getByText('Row 11.')).toBeInViewport();
+  const field = page.getByRole('textbox', { name: 'Saisie du message' });
+  const column = page.locator('[data-chat-panel] .scrollbar-gutter-stable');
+  await column.hover();
+  await page.mouse.wheel(0, -600);
+  const control = page.getByRole('button', { name: 'Aller en bas' });
+  await expect(control).toBeEnabled();
+  await control.focus();
+  await page.keyboard.press('Enter');
+  await expect(control).toHaveCount(0);
+  await expect(field).toBeFocused();
+
+  await send(page, 'pricing');
+  const stop = page.getByTestId('composer-stop-button');
+  await expect(page.getByTestId('status')).toHaveText('running ready');
+  await stop.focus();
+  await page.keyboard.press('Enter');
+  await expect(stop).toHaveCount(0);
+  await expect(field).toBeFocused();
+});
+
 test('an edited prompt the server refuses stays open and in view', async ({ page }) => {
-  const rows = Array.from({ length: 12 }, (_, index) => ({
-    messageId: `row-${index}`,
-    parentMessageId: index ? `row-${index - 1}` : '00000000-0000-0000-0000-000000000000',
-    conversationId: 'embed-analysis',
-    isCreatedByUser: index % 2 === 0,
-    sender: index % 2 ? 'Sales analyst' : 'User',
-    text: `Row ${index}. ${'The figures for the quarter by region. '.repeat(6)}`,
-    createdAt: new Date(Date.UTC(2026, 10, 24, 12, index)).toISOString(),
-  }));
-  await page.route('**/api/messages/embed-analysis', (route) => route.fulfill({ json: rows }));
+  await fill(page);
   await page.route(/\/api\/agents\/chat\/[^/]+$/, (route) =>
     route.request().method() === 'POST'
       ? route.fulfill({ status: 400, json: { message: 'refused' } })

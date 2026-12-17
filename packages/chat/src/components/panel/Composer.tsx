@@ -4,6 +4,7 @@ import type { ReactElement } from 'react';
 import type { ChatMentionSource } from '../../react/mentions';
 import { ChatComposer } from '../composer/ChatComposer';
 import { usePanel, useThread } from './context';
+import { causeIn, erred } from '../pane/send';
 import { PaneBand } from '../pane/ChatPane';
 
 export type ChatPanelComposerProps = {
@@ -29,7 +30,7 @@ export function ChatPanelComposer({
 }: ChatPanelComposerProps): ReactElement {
   const localize = useLocalize();
   const { link, view, refresh } = usePanel('ChatPanelComposer');
-  const { landing, tail, send, stop, recovering } = useThread('ChatPanelComposer');
+  const { landing, tail, submit, stop, recovering } = useThread('ChatPanelComposer');
   const { targetStatus } = view.snapshot;
   return (
     <PaneBand isLanding={landing}>
@@ -46,13 +47,14 @@ export function ChatPanelComposer({
           enterToSend={enterToSend}
           mentions={mentions}
           placeholder={placeholder}
-          ready={send != null && targetStatus === 'ready' && !recovering}
+          ready={submit != null && targetStatus === 'ready' && !recovering}
           onStop={recovering ? stop : undefined}
           onSend={async (text) => {
-            if (!send) return false;
-            const accepted = await send(text, tail ?? Constants.NO_PARENT);
+            if (!submit) return false;
+            const result = await submit(text, tail ?? Constants.NO_PARENT);
+            const accepted = !erred(result);
             if (accepted) refresh();
-            return accepted;
+            return { accepted, cause: causeIn(result) };
           }}
         />
       </div>
