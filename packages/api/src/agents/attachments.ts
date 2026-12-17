@@ -7,6 +7,7 @@ import {
   getEndpointFileConfig,
 } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
+import type { TextCaller } from '~/files/context';
 import type { TokenCountFn } from '~/utils/text';
 import type { TurnCaller } from '~/agents/scope';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
@@ -953,7 +954,7 @@ export async function buildAgentScopedContext({
   sharedRunAttachmentIds?: Set<string>;
   sharedAttachments?: IMongoFile[];
   historicalFileIds?: ReadonlySet<string>;
-  req?: TurnCaller;
+  req?: TextCaller;
   tokenCountFn?: TokenCountFn;
   endpoint?: string | null;
   endpointType?: string | null;

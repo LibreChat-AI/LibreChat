@@ -39,6 +39,7 @@ import type { Agent, TAttachment, FiltersConfig, MemoryArtifact } from 'librecha
 import type { BaseMessage, ToolMessage } from '@librechat/agents/langchain/messages';
 import type { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { Response as ServerResponse } from 'express';
+import type { TurnConversationRequest } from '~/conversations/save';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
 import type { TurnCaller } from '~/agents/scope';
 import type { RunLLMConfig } from '~/types';
@@ -725,6 +726,9 @@ export function invalidateRequestMemories(req: object, agentId?: string): void {
   requestMemoriesCache.get(req)?.delete(agentId ?? '');
 }
 
+/** Memory tools check whether the turn is temporary, which reads the conversation and the body. */
+type MemoryCaller = TurnCaller & TurnConversationRequest;
+
 /**
  * Re-checks the run-level memory gate at tool-execution time: the agents
  * `memory` capability is enabled, memory is configured, the user hasn't opted
@@ -737,7 +741,7 @@ export async function isMemoryToolAllowed({
   writePermissions = [],
   getRoleByName,
 }: {
-  req: TurnCaller;
+  req: MemoryCaller;
   writePermissions?: Permissions[];
   getRoleByName: GetRoleByName;
 }): Promise<boolean> {
@@ -786,7 +790,7 @@ export async function buildInlineMemoryTool({
   getRoleByName,
 }: {
   toolName: string;
-  req: TurnCaller;
+  req: MemoryCaller;
   agent: InlineMemoryAgent;
   userId: string | ObjectId;
   memoryMethods: Pick<MemoryMethods, 'setMemory' | 'deleteMemory' | 'getFormattedMemories'>;
