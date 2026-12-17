@@ -102,6 +102,19 @@ it('opens what a call published, and closes it again', () => {
   expect(panel.close).toHaveBeenCalledTimes(1);
 });
 
+it.each([
+  ['alone', []],
+  ['in a fold', [call({ id: 'list', name: 'list_artifacts', output: '{"artifacts":[]}' })]],
+])('can open what a call has read, %s, and does not open it by itself', (_case, before) => {
+  const output = saved(2).replace(',"kind"', ',"live_version":2$&');
+  const read = call({ name: 'read_artifact', args: { artifact_id: 'artifact_a' }, output });
+  draw([...before, read], withPanel(), true);
+  expect(panel.offer).not.toHaveBeenCalled();
+  expect(links()).toHaveLength(1);
+  fireEvent.click(links()[0]);
+  expect(panel.open).toHaveBeenCalledWith({ ...artifact, version: 2 });
+});
+
 it('keeps one row per artifact in view when the calls are folded', () => {
   draw([
     call({ id: 'one', output: saved(1) }),

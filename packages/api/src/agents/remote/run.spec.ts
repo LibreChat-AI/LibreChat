@@ -1,9 +1,13 @@
+import { createServer } from 'http';
+import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
+import type { AddressInfo } from 'net';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
 import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
 import type { RemoteRunSetup } from './setup';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createCachedTokenCounter } from '../client';
 import { createSubagentUsageSink } from '../usage';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
@@ -79,6 +83,7 @@ async function startRun(
       getSafeErrorMetadata,
       resolveRecursionLimit,
       createSubagentUsageSink,
+      createCachedTokenCounter,
     },
   );
   return { run, createRun };
@@ -127,6 +132,101 @@ describe('createRemoteRun', () => {
         user: { id: 'user-1', role: 'USER' },
       }),
     );
+  });
+
+  it.each([
+    ['gpt-4', 'o200k_base'],
+    ['anthropic.Claude-sonnet', 'claude'],
+  ])('counts the messages of %s as %s', async (model, encoding) => {
+    const tokenCounter = jest.fn(() => 1);
+    const createRun = jest.fn(async () => ({}) as RemoteRun['run']);
+    const createCounter = jest.fn(async () => tokenCounter);
+    const step = createStep();
+    Object.assign(step.setup.primaryConfig, { model_parameters: { model } });
+    const services = createServices();
+    const tokenCountCache = { maxEntries: 3 };
+    Object.assign(services.appConfig?.endpoints?.agents ?? {}, { tokenCountCache });
+
+    await createRemoteRun(
+      { ...step, messages: [], handlers: {}, collectedUsage: usage, settleUsage: jest.fn() },
+      services,
+      {
+        createRun,
+        createSafeUser,
+        getSafeErrorMetadata,
+        resolveRecursionLimit,
+        createSubagentUsageSink,
+        createCachedTokenCounter: createCounter,
+      },
+    );
+
+    expect(createCounter).toHaveBeenCalledWith(encoding, tokenCountCache);
+    expect(createRun).toHaveBeenCalledWith(expect.objectContaining({ tokenCounter }));
+  });
+
+  it('shortens a long history that comes without token counts', async () => {
+    const sent: unknown[][] = [];
+    const server = createServer((req, res) => {
+      const parts: Buffer[] = [];
+      req.on('data', (part: Buffer) => parts.push(part));
+      req.on('end', () => {
+        sent.push(JSON.parse(Buffer.concat(parts).toString()).messages);
+        const delta = { role: 'assistant', content: 'Done.' };
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-1',
+            object: 'chat.completion.chunk',
+            model: 'gpt-4.1-mini',
+            choices: [{ index: 0, delta, finish_reason: 'stop' }],
+          })}\n\n`,
+        );
+        res.end('data: [DONE]\n\n');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const step = createStep();
+      const config = {
+        ...step.setup.primaryConfig,
+        provider: 'openAI',
+        tools: [],
+        maxContextTokens: 4000,
+        model_parameters: {
+          model: 'gpt-4.1-mini',
+          apiKey: 'test-key',
+          streaming: true,
+          maxRetries: 0,
+          configuration: { baseURL: `http://127.0.0.1:${port}/v1` },
+        },
+      };
+      Object.assign(step.setup, { primaryConfig: config, runAgents: [config] });
+      const messages = Array.from({ length: 40 }, (_, turn) => {
+        const text = `Turn ${turn}. ${'A few plain words. '.repeat(100)}`;
+        return turn % 2 ? new AIMessage(text) : new HumanMessage(text);
+      });
+
+      const run = await createRemoteRun(
+        {
+          ...step,
+          messages: [...messages, new HumanMessage('And now?')],
+          handlers: {},
+          collectedUsage: [],
+          settleUsage: jest.fn(),
+        },
+        createServices(),
+      );
+      await run.execute();
+
+      /** One call summarizes the old turns, the next one answers. */
+      expect(sent).toHaveLength(2);
+      for (const request of sent) expect(request.length).toBeLessThan(15);
+      expect(sent[1].slice(-1)).toEqual([expect.objectContaining({ content: 'And now?' })]);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 });
 

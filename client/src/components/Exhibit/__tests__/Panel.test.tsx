@@ -92,6 +92,7 @@ const get = jest.mocked(dataService.getArtifact);
 const report = jest.mocked(dataService.reportArtifact);
 const onClose = jest.fn();
 const onAsk = jest.fn();
+const onHold = jest.fn();
 
 function Host({ first, drawn }: { first: number; drawn?: string }) {
   const [shown, setShown] = useState(first);
@@ -102,7 +103,10 @@ function Host({ first, drawn }: { first: number; drawn?: string }) {
       version={shown}
       title="From the card"
       drawn={drawn}
-      onShow={setShown}
+      onShow={(next, held) => {
+        onHold(held);
+        setShown(next);
+      }}
       onClose={onClose}
       onAsk={onAsk}
     />
@@ -207,9 +211,21 @@ it('lists the versions on request, page by page, and opens another one', async (
 
   await frame(2);
   expect(screen.getByText('This is version 2. The newest is version 3.')).toBeVisible();
+  expect(onHold).toHaveBeenLastCalledWith(true);
   await userEvent.click(screen.getByRole('button', { name: 'Show the newest version' }));
   await frame(3);
+  expect(onHold).toHaveBeenLastCalledWith(false);
   expect(view).toHaveBeenCalledTimes(3);
+});
+
+it('goes by the list when that knows of a newer version than the panel', async () => {
+  newest = 1;
+  open(1);
+  await frame(1);
+  list.mockResolvedValueOnce({ data: [version(3), version(2), version(1)], nextBefore: null });
+  await userEvent.click(screen.getByRole('button', { name: 'Version 1' }));
+  await userEvent.click(await screen.findByRole('menuitemradio', { name: /^Version 2/ }));
+  expect(onHold).toHaveBeenLastCalledWith(true);
 });
 
 it('closes the menu with Escape, not the panel', async () => {
