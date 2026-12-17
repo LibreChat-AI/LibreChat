@@ -25,7 +25,11 @@ export const approvalPanelOpenFamily: Family<boolean> = atomFamily((_conversatio
 );
 
 /** A mode the reader picked for a conversation, compared by identity. */
-export type ApprovalPick = { conversationId: string; mode: CodeApprovalMode };
+export type ApprovalPick = {
+  conversationId: string;
+  mode: CodeApprovalMode;
+  generationCreatedAt?: number;
+};
 
 /** What this view knows about the mode of a run it attached to, or its reader's own pick since.
  *  `savedAt` is absent while the pick's save is in flight. */
@@ -79,6 +83,7 @@ export const attachRunApprovalAtom: WritableAtom<
   const missed =
     current != null &&
     'pick' in current &&
+    (current.pick.generationCreatedAt == null || createdAt <= current.pick.generationCreatedAt) &&
     (askedAt == null || current.savedAt == null || askedAt <= current.savedAt);
   if (missed) return;
   set(entry, mode == null ? null : { createdAt, mode });
