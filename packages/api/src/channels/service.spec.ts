@@ -142,6 +142,20 @@ it('keeps unsupported providers out of Slack service and setup endpoints', async
   expect(await tenantStorage.run({ tenantId }, () => db.getAgentChannel(id))).toBeNull();
 });
 
+it.each([false, true])(
+  'generates the manifest under the deployment native-sessions setting (%s)',
+  async (nativeSessions) => {
+    deps.config = async () => ({ enabled: true, nativeSessions });
+    const id = await createChannel();
+    const { body } = await request(app).get(`/ui/agent-test/channels/${id}/manifest`).expect(200);
+    expect(Boolean(body.features.agent_view)).toBe(nativeSessions);
+    expect(body.oauth_config.scopes.bot.includes('assistant:write')).toBe(nativeSessions);
+    expect(body.settings.event_subscriptions.bot_events.includes('agent_session_stopped')).toBe(
+      nativeSessions,
+    );
+  },
+);
+
 it('rejects creator changes and unsupported credential modes before activation', async () => {
   await request(app)
     .post('/ui/agent-test/channels')

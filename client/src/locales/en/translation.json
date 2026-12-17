@@ -198,6 +198,8 @@
   "com_ui_slack_search_loaded": "Search includes loaded apps and workspaces.",
   "com_ui_slack_workspaces_connect": "Add to workspace",
   "com_ui_slack_workspaces_reconnect": "Reconnect",
+  "com_ui_slack_workspaces_reinstall": "Reconnect needed",
+  "com_ui_slack_workspaces_reinstall_info": "Slack has not granted this workspace a permission that native agent sessions need: {{0}}. Reconnect the workspace to grant it.",
   "com_ui_slack_workspaces_disconnect": "Disconnect workspace",
   "com_ui_slack_workspaces_active": "Connected",
   "com_ui_slack_workspaces_disconnected": "Disconnected",
