@@ -1902,7 +1902,13 @@ it.each(['shutdown', 'before-attach'] as const)(
     expect(await scoped(() => mongoose.models.AgentTriggerDelivery.countDocuments({}))).toBe(0);
     expect(
       await scoped(() => storage.read({ userId: String(user._id), tenantId }, originalId)),
-    ).toMatchObject({ dispatchOutbox: { kind: 'create', id: originalId, state: 'pending' } });
+    ).toMatchObject({
+      dispatchOutbox: {
+        kind: 'create',
+        id: originalId,
+        state: failure === 'before-attach' ? 'reserved' : 'pending',
+      },
+    });
     attach?.mockRestore();
     await first.stopQueue();
     const restarted = await fixture();

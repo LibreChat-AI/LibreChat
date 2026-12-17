@@ -116,11 +116,16 @@ export function createResponseDispatchOutbox(deps: {
         await tenantStorage.run({ tenantId: owner.tenantId || undefined }, async () => {
           try {
             const record = await deps.storage.read(owner, owner.responseId);
+            if (
+              !record?.deliveryKey &&
+              !(await deps.storage.confirmReservation(owner, owner.responseId))
+            )
+              return;
             if (!record) return;
             if (
               !record.dispatchOutbox ||
               !['create', 'resume'].includes(record.dispatchOutbox.kind) ||
-              !['pending', 'settled'].includes(record.dispatchOutbox.state)
+              !['reserved', 'pending', 'settled'].includes(record.dispatchOutbox.state)
             )
               return;
             const kind = record.dispatchOutbox.kind;

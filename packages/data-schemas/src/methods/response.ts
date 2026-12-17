@@ -10,6 +10,8 @@ import type { FixedScheduleWrites } from './fixedSchedule';
 import type { PublishedTurn } from './responsePublication';
 import type { ResponseTurnWrites } from './responseTurn';
 import {
+  alignResponses,
+  joinResponseScope,
   responseScopeKeys,
   responseOwnerFilter,
   isResponseScopeClosed,
@@ -18,7 +20,6 @@ import {
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
-import { getTransactionSupport } from '~/utils/transactions';
 import { publishResponseTurn } from './responsePublication';
 import { activeExpirationFilter } from '~/utils/retention';
 import { createIndexesWithRetry } from '~/utils/retry';
@@ -207,6 +208,9 @@ export interface ResponseStorage {
     now: number,
   ): Promise<ResponseMutationResult>;
   reserve(input: ResponseReservation): Promise<ResponseReservationResult>;
+  /** Repeats the last step of a reservation that stopped before it. False when the conversation or
+   * account was deleted or has expired: the row, which no worker ever received, is removed. */
+  confirmReservation(owner: ResponseOwner, responseId: string): Promise<boolean>;
   /** SYSTEM metadata scan only; request/answer/key material never crosses this boundary. */
   listPendingDispatches(
     cursor: string | undefined,
@@ -259,6 +263,12 @@ export interface ResponseStorage {
 }
 
 const active: StoredResponseRecord['status'][] = ['queued', 'in_progress', 'requires_action'];
+/** Accepted, but never handed to a worker: nothing else refers to such a row yet. */
+const undelivered = {
+  status: 'queued' as const,
+  deliveryKey: { $exists: false },
+  generationCreatedAt: { $exists: false },
+};
 
 export function sameResponseTerminalReceipt(
   a: ResponseTerminalReceipt,
@@ -336,7 +346,6 @@ export function createResponseStorage(
 ): ResponseStorage {
   const model = createStoredResponseModel(mongoose);
   let indexPromise: Promise<void> | undefined;
-  let transactionSupport: boolean | null = null;
   function ensureIndexes() {
     indexPromise ??= createIndexesWithRetry(model)
       .then(() => undefined)
@@ -404,6 +413,25 @@ export function createResponseStorage(
     if (!record || (await isResponseScopeClosed(mongoose, owner, record.conversationId)))
       return null;
     return record;
+  }
+  /** Joins a run to its open conversation and aligns every response with the earliest deadline.
+   * Raising the revision also stops a replacement of the conversation id that saw no response. */
+  async function admit(owner: ResponseOwner, conversationId: string, deadline?: Date | null) {
+    const [ownerKey, conversationKey] = responseScopeKeys(owner, conversationId);
+    const conversation = await joinResponseScope(
+      mongoose,
+      conversationKey,
+      { closed: false },
+      deadline,
+      (expiredAt) => alignResponses(mongoose, owner, conversationId, expiredAt),
+    );
+    if (!conversation) return null;
+    const { expiredAt } = conversation;
+    if (expiredAt && expiredAt.getTime() <= Date.now()) return null;
+    const open = await createResponseScopeModel(mongoose)
+      .exists({ _id: ownerKey, closed: false })
+      .read('primary');
+    return open ? { expiredAt } : null;
   }
   return {
     async prepareTerminal(owner, responseId, guard, receipt) {
@@ -774,114 +802,80 @@ export function createResponseStorage(
         (!(input.expiredAt instanceof Date) || !Number.isFinite(input.expiredAt.getTime()))
       )
         throw new TypeError('Invalid response expiration');
-      const filter = { ...scope(input), requestKey: input.requestKey };
-      transactionSupport = await getTransactionSupport(mongoose, transactionSupport);
-      if (!transactionSupport) return { ok: false, code: 'response_unavailable' };
       await ensureIndexes();
-      const prior = await model.findOne(filter).select('conversationId').lean();
-      const keys = responseScopeKeys(input, prior?.conversationId ?? input.conversationId);
-      await initializeResponseScopes(mongoose, keys);
-      const session = await mongoose.startSession({
-        defaultTransactionOptions: { readPreference: 'primary' },
-      });
+      const filter = { ...scope(input), requestKey: input.requestKey };
+      const find = () => model.findOne(filter).read('primary').lean();
+      const replay = async (existing: StoredResponseRecord): Promise<ResponseReservationResult> => {
+        const admitted = await admit(input, existing.conversationId, input.expiredAt);
+        if (!admitted) return { ok: false, code: 'response_unavailable' };
+        if (existing.fingerprint !== input.fingerprint)
+          return { ok: false, code: 'idempotency_conflict' };
+        const { expiredAt } = admitted;
+        const shorter = expiredAt && (!existing.expiredAt || expiredAt < existing.expiredAt);
+        return {
+          ok: true,
+          record: shorter ? { ...existing, expiredAt } : existing,
+          replayed: true,
+        };
+      };
+      const prior = await find();
+      await initializeResponseScopes(
+        mongoose,
+        responseScopeKeys(input, prior?.conversationId ?? input.conversationId),
+      );
+      if (prior) return replay(prior);
+      if (await isResponseScopeClosed(mongoose, input, input.conversationId))
+        return { ok: false, code: 'response_unavailable' };
+      // Add first, then check. An eraser closes a scope and then sweeps its rows, so either it
+      // finds this row or `admit` finds the scope closed. The unique request key picks one winner.
+      let record: StoredResponseRecord & { _id: unknown };
       try {
-        let result: ResponseReservationResult | undefined;
-        await session.withTransaction(async () => {
-          // A write, not a snapshot read: erasure waits for admitted insertions to commit.
-          const scopes = createResponseScopeModel(mongoose);
-          const touched = await scopes.updateOne(
-            { _id: keys[0], closed: false },
-            { $inc: { revision: 1 } },
-            { session },
-          );
-          if (touched.matchedCount !== 1) {
-            result = { ok: false, code: 'response_unavailable' };
-            return;
-          }
-          const existing = await model.findOne(filter).session(session).lean();
-          const conversationKey = responseScopeKeys(
-            input,
-            existing?.conversationId ?? input.conversationId,
-          )[1];
-          const conversation = await scopes
-            .findOneAndUpdate(
-              { _id: conversationKey, closed: false },
-              {
-                $inc: { revision: 1 },
-                ...(input.expiredAt ? { $min: { expiredAt: input.expiredAt } } : {}),
-              },
-              { session, new: true },
-            )
-            .lean();
-          if (!conversation) {
-            result = { ok: false, code: 'response_unavailable' };
-            return;
-          }
-          if (conversation.expiredAt) {
-            await model.updateMany(
-              {
-                ...responseOwnerFilter(input),
-                conversationId: existing?.conversationId ?? input.conversationId,
-                $or: [{ expiredAt: null }, { expiredAt: { $gt: conversation.expiredAt } }],
-              },
-              { $set: { expiredAt: conversation.expiredAt } },
-              { session },
-            );
-            if (existing && (!existing.expiredAt || conversation.expiredAt < existing.expiredAt))
-              existing.expiredAt = conversation.expiredAt;
-            if (conversation.expiredAt.getTime() <= Date.now()) {
-              result = { ok: false, code: 'response_unavailable' };
-              return;
-            }
-          }
-          if (existing) {
-            result =
-              existing.fingerprint === input.fingerprint
-                ? { ok: true, record: existing, replayed: true }
-                : { ok: false, code: 'idempotency_conflict' };
-            return;
-          }
-          const [created] = await model.create(
-            [
-              {
-                ...reservationInput,
-                ...(dispatch
-                  ? { dispatchOutbox: { kind: 'create', id: input.responseId, state: 'pending' } }
-                  : {}),
-                ...(conversation.expiredAt ? { expiredAt: conversation.expiredAt } : {}),
-                status: 'queued',
-                revision: 0,
-              },
-            ],
-            {
-              session,
-            },
-          );
-          result = { ok: true, record: created.toObject(), replayed: false };
+        const created = await model.create({
+          ...reservationInput,
+          ...(dispatch
+            ? { dispatchOutbox: { kind: 'create', id: input.responseId, state: 'reserved' } }
+            : {}),
+          status: 'queued',
+          revision: 0,
         });
-        if (!result) throw new Error('Response reservation did not commit');
-        return result;
+        record = created.toObject();
       } catch (error) {
         if (!(error instanceof mongoose.mongo.MongoServerError) || error.code !== 11000)
           throw error;
-        const existing = await model.findOne(filter).lean();
-        if (!existing) {
-          if (await model.exists({ ...responseOwnerFilter(input), requestKey: input.requestKey }))
-            return { ok: false, code: 'response_unavailable' };
-          throw error;
-        }
-        if (await isResponseScopeClosed(mongoose, input, existing.conversationId))
-          return { ok: false, code: 'response_unavailable' };
-        return existing.fingerprint === input.fingerprint
-          ? { ok: true, record: existing, replayed: true }
-          : { ok: false, code: 'idempotency_conflict' };
-      } finally {
-        await session.endSession();
+        const existing = await find();
+        if (existing) return replay(existing);
+        const expired = await model
+          .findOne({ ...responseOwnerFilter(input), requestKey: input.requestKey })
+          .read('primary')
+          .lean();
+        if (!expired) throw error;
+        // The scope keeps the deadline for the cleanup that follows when the row is gone.
+        await admit(input, expired.conversationId, expired.expiredAt);
+        return { ok: false, code: 'response_unavailable' };
       }
+      const admitted = await admit(input, input.conversationId, input.expiredAt);
+      if (!admitted) {
+        await model.deleteOne({ _id: record._id, ...undelivered });
+        return { ok: false, code: 'response_unavailable' };
+      }
+      return {
+        ok: true,
+        record: admitted.expiredAt ? { ...record, expiredAt: admitted.expiredAt } : record,
+        replayed: false,
+      };
+    },
+    async confirmReservation(owner, responseId) {
+      const record = await model
+        .findOne({ ...ownerScope(owner), responseId, ...undelivered })
+        .read('primary')
+        .lean();
+      if (!record || (await admit(owner, record.conversationId, record.expiredAt))) return true;
+      await model.deleteOne({ _id: record._id, ...undelivered });
+      return false;
     },
     async listPendingDispatches(cursor, limit, includeResume) {
       return scanOwners(cursor, limit, {
-        'dispatchOutbox.state': 'pending',
+        'dispatchOutbox.state': { $in: ['reserved', 'pending'] },
         'dispatchOutbox.kind': { $in: includeResume ? ['create', 'resume'] : ['create'] },
       });
     },
@@ -902,7 +896,7 @@ export function createResponseStorage(
         !record ||
         !marker ||
         !['create', 'resume'].includes(marker.kind) ||
-        !['pending', 'settled'].includes(marker.state)
+        !['reserved', 'pending', 'settled'].includes(marker.state)
       )
         return false;
       if (marker.kind !== token.kind || marker.id !== token.id) return false;
@@ -958,14 +952,17 @@ export function createResponseStorage(
       const [ownerKey, conversationKey] = responseScopeKeys(owner, source.conversationId);
       const anchors = await createResponseScopeModel(mongoose)
         .find({ _id: { $in: [ownerKey, conversationKey] } })
-        .select('closed expiredAt')
+        .select('closed expiredAt deadline')
         .lean();
       const ownerAnchor = anchors.find((anchor) => anchor._id === ownerKey);
       const conversationAnchor = anchors.find((anchor) => anchor._id === conversationKey);
+      // A noted deadline counts once the row is gone, even if the scope still has a later one.
+      const noted = record ? undefined : conversationAnchor?.deadline;
+      const admitted = conversationAnchor?.expiredAt;
+      const scopeDeadline = noted && (!admitted || noted < admitted) ? noted : admitted;
       const expiredAt =
-        conversationAnchor?.expiredAt &&
-        (!source.expiredAt || conversationAnchor.expiredAt < source.expiredAt)
-          ? conversationAnchor.expiredAt
+        scopeDeadline && (!source.expiredAt || scopeDeadline < source.expiredAt)
+          ? scopeDeadline
           : source.expiredAt;
       let retirement: ResponseCleanupIdentity['retirement'];
       if (ownerAnchor?.closed) retirement = 'owner_deleted';
@@ -976,7 +973,7 @@ export function createResponseStorage(
         !record &&
         !ownerAnchor?.closed &&
         !conversationAnchor?.closed &&
-        !(conversationAnchor?.expiredAt && conversationAnchor.expiredAt <= now)
+        !(scopeDeadline && scopeDeadline <= now)
       )
         return null;
       const matchingRetained =
@@ -1030,18 +1027,23 @@ export function createResponseStorage(
       };
     },
     async attachDelivery(owner, responseId, deliveryKey) {
-      const record = await model
-        .findOneAndUpdate(
-          {
-            ...scope(owner),
-            responseId,
-            status: { $in: active },
-            $or: [{ deliveryKey: { $exists: false } }, { deliveryKey }],
-          },
-          { $set: { deliveryKey } },
-          { new: true },
-        )
-        .lean();
+      const filter = { ...scope(owner), responseId, status: { $in: active } };
+      // The first delivery is for an admitted run, which any server may dispatch from now on.
+      const record =
+        (await model
+          .findOneAndUpdate(
+            { ...filter, deliveryKey: { $exists: false }, 'dispatchOutbox.state': 'reserved' },
+            { $set: { deliveryKey, 'dispatchOutbox.state': 'pending' } },
+            { new: true },
+          )
+          .lean()) ??
+        (await model
+          .findOneAndUpdate(
+            { ...filter, $or: [{ deliveryKey: { $exists: false } }, { deliveryKey }] },
+            { $set: { deliveryKey } },
+            { new: true },
+          )
+          .lean());
       return record ? { ok: true, record } : { ok: false, code: 'response_conflict' };
     },
     async publish(owner, responseId, revision, update, guard = {}) {

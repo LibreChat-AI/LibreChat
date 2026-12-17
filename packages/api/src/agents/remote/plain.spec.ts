@@ -157,6 +157,7 @@ function createServices(): RemoteAgentServices {
       Object.assign(turn, facts);
     },
     openRecord: () => undefined,
+    openSdkFiles: () => undefined,
     balance: { admit: async () => undefined },
     prepareGrant: async () => undefined,
     isGranted: () => false,

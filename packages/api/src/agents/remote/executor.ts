@@ -1,4 +1,10 @@
-import { logger } from '@librechat/data-schemas';
+import {
+  logger,
+  tenantStorage,
+  SYSTEM_TENANT_ID,
+  isReservedTenantId,
+} from '@librechat/data-schemas';
+import type { TenantContext } from '@librechat/data-schemas';
 import type {
   RemoteAgentDeps,
   RemoteAgentHost,
@@ -46,6 +52,24 @@ function assertSameCaller(
   }
 }
 
+/**
+ * Scopes the run's database and cache reads to its caller, which the HTTP middleware does for a
+ * route and nothing does for a caller inside the process. A scope already entered must agree.
+ */
+function enterCallerScope({ principal, requestId }: AgentRunEnvelope): TenantContext {
+  const { userId, tenantId } = principal;
+  const current = tenantStorage.getStore();
+  if (
+    tenantId === SYSTEM_TENANT_ID ||
+    isReservedTenantId(tenantId) ||
+    (current?.tenantId !== undefined && current.tenantId !== tenantId) ||
+    (current?.userId !== undefined && current.userId !== userId)
+  ) {
+    throw new Error('A remote agent run must be executed in the scope of the caller it is for');
+  }
+  return { requestId, ...current, userId, tenantId };
+}
+
 export function createRemoteAgentExecutor(
   deps: RemoteAgentDeps,
   helpers?: RemoteChatHelpers & RemoteResponseHelpers,
@@ -53,11 +77,15 @@ export function createRemoteAgentExecutor(
   return {
     async chat(envelope, host) {
       assertSameCaller(envelope, host.services);
-      return runRemoteChat(envelope, host, deps, helpers);
+      return tenantStorage.run(enterCallerScope(envelope), async () =>
+        runRemoteChat(envelope, host, deps, helpers),
+      );
     },
     async responses(envelope, host) {
+      let scope: TenantContext;
       try {
         assertSameCaller(envelope, host.services);
+        scope = enterCallerScope(envelope);
       } catch (error) {
         await host.output.retire().catch((failure) => {
           logger.error(
@@ -67,7 +95,7 @@ export function createRemoteAgentExecutor(
         });
         throw error;
       }
-      return runRemoteResponse(envelope, host, deps, helpers);
+      return tenantStorage.run(scope, async () => runRemoteResponse(envelope, host, deps, helpers));
     },
   };
 }

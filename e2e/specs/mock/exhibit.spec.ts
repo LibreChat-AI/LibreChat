@@ -9,38 +9,45 @@ import {
   sendMessageAndWaitForCompletion,
 } from './helpers';
 import { cleanupAgent, selectAgent, uniqueAgentName } from './agents.helpers';
+import { getSecondaryE2EUser } from '../../setup/users.mock';
+import cleanupUser from '../../setup/cleanupUser';
 
 const TITLE = 'Garden report';
 const heading = (text: string) =>
   `<!doctype html><link rel="stylesheet" href="style.css"><h1>${text}</h1>`;
 
-const callPrompt = (name: string, args: object) =>
-  `E2E_ARTIFACT_CALL:${JSON.stringify({ name, args })}`;
+/** `repair` is what the model changes when it hears that the artifact displays with errors. */
+const callPrompt = (name: string, args: object, repair?: object) =>
+  `E2E_ARTIFACT_CALL:${JSON.stringify({ name, args, repair })}`;
 
-const panel = (page: Page) => page.getByRole('region', { name: TITLE });
+const panel = (page: Page, title = TITLE) => page.getByRole('region', { name: title });
 /**
  * The page a model wrote, in the frame without an origin inside of the frame that isolates it.
  * Until it is there, the panel also has the frames of its preview, which have no address.
  */
-const content = (page: Page) =>
-  page.frameLocator(`section:has(h2:text-is("${TITLE}")) iframe[src]`).frameLocator('iframe');
-const row = (page: Page, version: number) =>
-  messagesView(page).getByRole('button', { name: new RegExp(`${TITLE}.*Version ${version}`) });
+const content = (page: Page, title = TITLE) =>
+  page.frameLocator(`section:has(h2:text-is("${title}")) iframe[src]`).frameLocator('iframe');
+const row = (page: Page, version: number, title = TITLE) =>
+  messagesView(page).getByRole('button', { name: new RegExp(`${title}.*Version ${version}`) });
 
-async function publishedId(page: Page, token: string): Promise<string> {
-  const { data } = await requestJson<{ data: { artifactId: string; title: string }[] }>(page, {
+interface Listed {
+  _id: string;
+  artifactId: string;
+  title: string;
+}
+
+async function published(page: Page, token: string, title = TITLE): Promise<Listed> {
+  const { data } = await requestJson<{ data: Listed[] }>(page, {
     path: '/api/artifacts',
     token,
   });
-  const found = data.find(({ title }) => title === TITLE);
+  const found = data.find((one) => one.title === title);
   if (!found) throw new Error('The artifact was not saved');
-  return found.artifactId;
+  return found;
 }
 
-test('an artifact opens beside the chat, follows its updates and is there after a reload', async ({
-  page,
-}) => {
-  test.setTimeout(150_000);
+/** A chat with an agent that has the artifact tools. */
+async function withAuthor(page: Page, run: (token: string) => Promise<void>): Promise<void> {
   await page.goto('/c/new');
   const token = await getAccessToken(page);
   const agent = await requestJson<AgentDetail>(page, {
@@ -56,7 +63,17 @@ test('an artifact opens beside the chat, follows its updates and is there after 
   });
   try {
     await selectAgent(page, agent.name ?? '');
+    await run(token);
+  } finally {
+    await cleanupAgent(page, agent.id);
+  }
+}
 
+test('an artifact opens beside the chat, follows its updates and is there after a reload', async ({
+  page,
+}) => {
+  test.setTimeout(150_000);
+  await withAuthor(page, async (token) => {
     await sendMessageAndWaitForCompletion(
       page,
       callPrompt('create_artifact', {
@@ -77,7 +94,7 @@ test('an artifact opens beside the chat, follows its updates and is there after 
     await sendMessageAndWaitForCompletion(
       page,
       callPrompt('update_artifact', {
-        artifact_id: await publishedId(page, token),
+        artifact_id: (await published(page, token)).artifactId,
         base_version: 1,
         edits: [{ path: 'index.html', old_text: 'First half', new_text: 'Full year' }],
       }),
@@ -101,7 +118,241 @@ test('an artifact opens beside the chat, follows its updates and is there after 
     await page.keyboard.press('Escape');
     await expect(panel(page)).toHaveCount(0);
     await expect(row(page, 1)).toBeFocused();
+  });
+});
+
+for (const { name, files, repair, problem } of [
+  {
+    name: 'a script that fails',
+    files: {
+      'index.html': '<h1>Stock</h1><script src="app.js"></script>',
+      'app.js': 'drawRows();',
+    },
+    repair: { edits: [{ path: 'app.js', old_text: 'drawRows', new_text: 'String' }] },
+    problem: 'Uncaught ReferenceError: drawRows is not defined',
+  },
+  {
+    name: 'a file that is missing',
+    files: {
+      'index.html': '<h1>Stock</h1><script src="app.js"></script>',
+      'app.js': "fetch('stock.json').catch(() => {});",
+    },
+    repair: { files: [{ path: 'stock.json', content: '{}' }] },
+    problem: 'stock.json not_in_artifact',
+  },
+]) {
+  test(`an agent hears of ${name} and repairs it`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await withAuthor(page, async () => {
+      const create = {
+        kind: 'html',
+        title: `Stock with ${name}`,
+        files: Object.entries(files).map(([path, text]) => ({ path, content: text })),
+      };
+      await sendMessageAndWaitForCompletion(page, callPrompt('create_artifact', create, repair));
+      const chat = messagesView(page);
+      await expect(chat.getByText(`E2E artifact repaired: ${problem}, then ok`)).toBeVisible();
+      await expect(row(page, 2, create.title)).not.toContainText('problem');
+      await expect(
+        panel(page, create.title).getByRole('button', { name: 'Version 2' }),
+      ).toBeVisible();
+    });
+  });
+}
+
+test('an agent is told when nobody sees what it saved, and the person can ask for a repair later', async ({
+  page,
+}) => {
+  test.setTimeout(150_000);
+  const title = 'Unseen report';
+  await withAuthor(page, async (token) => {
+    const files = [{ path: 'index.html', content: heading('Fine') }];
+    await sendMessageAndWaitForCompletion(
+      page,
+      callPrompt('create_artifact', { title, kind: 'html', files }),
+    );
+    await panel(page, title).getByRole('button', { name: 'Close' }).click();
+    await expect(panel(page, title)).toHaveCount(0);
+    /** The panel opens once per run, so it stays closed for a change in a later one only if asked. */
+    await page.evaluate(() =>
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' }),
+    );
+    await sendMessageAndWaitForCompletion(
+      page,
+      callPrompt(
+        'update_artifact',
+        {
+          base_version: 1,
+          artifact_id: (await published(page, token, title)).artifactId,
+          files: [{ path: 'index.html', content: '<h1>Broken</h1><script>missing()</script>' }],
+        },
+        { files },
+      ),
+    );
+    /** Declined by the browser, not given up after the wait. */
+    await expect(
+      messagesView(page).getByText('E2E artifact displayed: pending not_open', { exact: true }),
+    ).toBeVisible();
+    await page.evaluate(() => Reflect.deleteProperty(document, 'visibilityState'));
+
+    if ((await panel(page, title).count()) === 0) await row(page, 2, title).click();
+    await panel(page, title).getByRole('button', { name: 'Fix with agent' }).click();
+    const composer = page.getByRole('textbox', { name: 'Message input' });
+    await expect(composer).toHaveValue(
+      `The artifact "${title}" has problems in version 2. Check how it displayed for me and fix them.`,
+    );
+    await expect(composer).toBeFocused();
+  });
+});
+
+test('a change that is based on an older version is refused, and nothing is lost', async ({
+  page,
+}) => {
+  test.setTimeout(150_000);
+  const title = 'Shared plan';
+  await withAuthor(page, async (token) => {
+    const files = [{ path: 'index.html', content: heading('First') }];
+    await sendMessageAndWaitForCompletion(
+      page,
+      callPrompt('create_artifact', { title, kind: 'html', files }),
+    );
+    await expect(content(page, title).locator('h1')).toHaveText('First');
+    const { artifactId } = await published(page, token, title);
+    /** Another tab of the same person was faster. */
+    await requestJson(page, {
+      token,
+      method: 'POST',
+      path: `/api/artifacts/${artifactId}/versions`,
+      body: {
+        baseVersion: 1,
+        files: [{ path: 'index.html', content: heading('From another tab') }],
+      },
+    });
+    const change = (base_version: number, text: string) =>
+      callPrompt('update_artifact', {
+        base_version,
+        artifact_id: artifactId,
+        files: [{ path: 'index.html', content: heading(text) }],
+      });
+    await sendMessageAndWaitForCompletion(page, change(1, 'Too late'));
+    await expect(
+      messagesView(page).getByText('E2E update_artifact refused: version_conflict, live 2'),
+    ).toBeVisible();
+    const { artifact } = await requestJson<{ artifact: { currentVersion: number } }>(page, {
+      token,
+      path: `/api/artifacts/${artifactId}`,
+    });
+    expect(artifact.currentVersion).toBe(2);
+    await sendMessageAndWaitForCompletion(page, change(2, 'Informed'));
+    /** The person still looks at the first version, so the panel says that there is a newer one. */
+    await expect(content(page, title).locator('h1')).toHaveText('First');
+    await panel(page, title).getByRole('button', { name: 'Show the newest version' }).click();
+    await expect(content(page, title).locator('h1')).toHaveText('Informed');
+    await expect(panel(page, title).getByRole('button', { name: 'Version 3' })).toBeVisible();
+  });
+});
+
+test('documents and diagrams are drawn here, and nothing is loaded from elsewhere', async ({
+  page,
+}) => {
+  test.setTimeout(150_000);
+  const outside: string[] = [];
+  page.on('request', (request) => {
+    const { hostname, protocol } = new URL(request.url());
+    const isLocal = /(^|\.)localhost$|^127\.0\.0\.1$/.test(hostname);
+    if (/^(http|ws)s?:$/.test(protocol) && !isLocal) outside.push(request.url());
+  });
+  await withAuthor(page, async () => {
+    const document = {
+      title: 'Plan',
+      kind: 'document',
+      files: [{ path: 'plan.md', content: '# Plan\n\n![x](https://pictures.example/x.png)' }],
+    };
+    await sendMessageAndWaitForCompletion(page, callPrompt('create_artifact', document));
+    await expect(content(page, 'Plan').locator('h1')).toHaveText('Plan');
+
+    const diagram = {
+      title: 'Flow',
+      kind: 'diagram',
+      files: [{ path: 'flow.mmd', content: 'graph TD; Seed-->Plant;' }],
+    };
+    await sendMessageAndWaitForCompletion(page, callPrompt('create_artifact', diagram));
+    await expect(content(page, 'Flow').locator('svg').first()).toContainText('Seed');
+  });
+  expect(outside).toEqual([]);
+});
+
+test('another person has an artifact only for as long as it is shared', async ({
+  page,
+  baseURL,
+  playwright,
+}) => {
+  test.setTimeout(120_000);
+  const title = 'Private report';
+  const reader = getSecondaryE2EUser();
+  await cleanupUser(reader);
+  const api = await playwright.request.newContext({ baseURL, storageState: undefined });
+  try {
+    const { name, email, password } = reader;
+    const registered = await api.post('/api/auth/register', {
+      data: { name, email, password, confirm_password: password },
+    });
+    expect(registered.ok()).toBe(true);
+    const session = await api.post('/api/auth/login', { data: { email, password } });
+    const { token: pass, user } = await session.json();
+    const options = { headers: { Authorization: `Bearer ${pass}` } };
+
+    await withAuthor(page, async (token) => {
+      const files = [{ path: 'index.html', content: heading('Mine') }];
+      await sendMessageAndWaitForCompletion(
+        page,
+        callPrompt('create_artifact', { title, kind: 'html', files }),
+      );
+      const { _id, artifactId } = await published(page, token, title);
+      const path = `/api/artifacts/${artifactId}`;
+      const report = {
+        status: 'ok',
+        renderId: 'x',
+        errors: [],
+        failedRequests: [],
+        violations: [],
+      };
+      const answers = async () =>
+        Promise.all([
+          api.get(path, options),
+          api.get(`${path}/versions/1/view`, options),
+          api.get(`${path}/versions/1/files/index.html`, options),
+          api.post(`${path}/versions/1/report`, { ...options, data: report }),
+          api.post(`${path}/versions`, { ...options, data: { baseVersion: 1, files } }),
+        ]);
+      const codes = async () => (await answers()).map((answer) => answer.status());
+      const share = (changes: object) =>
+        requestJson(page, {
+          token,
+          method: 'PUT',
+          path: `/api/permissions/artifact/${_id}`,
+          body: { updated: [], removed: [], ...changes },
+        });
+      const principal = { type: 'user', id: user.id, name, email, source: 'local' };
+
+      expect(await codes()).toEqual([404, 404, 404, 404, 404]);
+
+      await share({ updated: [{ ...principal, accessRoleId: 'artifact_viewer' }] });
+      expect(await codes()).toEqual([200, 200, 200, 204, 403]);
+      const { url } = await (await api.get(`${path}/versions/1/view`, options)).json();
+      /** Only browsers find every name under `localhost`, so the name goes into the header. */
+      const { host, port, pathname } = new URL(url);
+      const address = `http://localhost:${port}${pathname}`;
+      const view = async () => (await api.get(address, { headers: { Host: host } })).status();
+      expect(await view()).toBe(200);
+
+      await share({ removed: [{ ...principal, accessRoleId: 'artifact_viewer' }] });
+      expect(await codes()).toEqual([404, 404, 404, 404, 404]);
+      /** What a server has just looked up, it uses for another 30 seconds. */
+      await expect.poll(view, { timeout: 45_000 }).toBe(404);
+    });
   } finally {
-    await cleanupAgent(page, agent.id);
+    await api.dispose();
+    await cleanupUser(reader);
   }
 });

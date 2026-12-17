@@ -172,6 +172,7 @@ export interface RemoteRunParams
   collectedUsage: UsageMetadata[];
   /** What only this protocol sets on the graph. */
   options?: Partial<RunParams>;
+  sdkFiles?: RunParams['sdkFiles'];
   processRun?: ResponseExecutionRuntime['processRun'];
   settleUsage: SettleUsage;
 }
@@ -208,6 +209,7 @@ export async function createRemoteRun(
     modelCallbacks,
     collectedUsage,
     options,
+    sdkFiles,
     processRun = (run, ...args) => run.processStream(...args),
     settleUsage,
     logPrefix,
@@ -227,6 +229,7 @@ export async function createRemoteRun(
     messages,
     ...options,
     sdkModelHost: services.sdkModelHost,
+    sdkFiles,
     agents: runAgents,
     indexTokenCountMap,
     initialSessions,

@@ -2246,6 +2246,7 @@ endpoints:
 
 # Artifact library: stored artifacts with their own versions, sharing and API (/api/artifacts).
 # Off by default. Artifacts written inside a chat message work without it and are not affected.
+# How to turn it on, in which order: docs/artifact-library.md
 # Who may use, create and share artifacts is set under `interface.artifacts`. Titles, file names
 # and text are checked against the `files` rules of `filters`.
 # exhibits:
