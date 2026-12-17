@@ -561,10 +561,16 @@ test('a workspace without a scope the settings need asks for a reconnect', async
   await waitFor(() => expect(connect).toHaveBeenCalledWith('workspace-1', undefined));
 });
 
-test('a workspace with every scope shows no reconnect notice', async () => {
+test.each([
+  ['with every scope', ['chat:write', 'assistant:write']],
+  // Without native sessions the server names no missing scope, although assistant:write is absent.
+  ['without the agent scope while native sessions are off', ['chat:write']],
+])('a workspace %s shows no reconnect notice', async (_name, scopes) => {
   const user = userEvent.setup();
+  response = { ...response, workspaces: [{ ...workspace, scopes }] };
   await page();
   const row = await screen.findByRole('listitem', { name: 'Engineering' });
+  expect(within(row).getByRole('img', { name: 'com_ui_slack_workspaces_active' })).toBeVisible();
   await user.click(within(row).getByRole('button', { name: 'com_ui_slack_manage_named' }));
   const dialog = await screen.findByRole('dialog', { name: 'Engineering' });
   expect(within(dialog).queryByText('com_ui_slack_workspaces_reinstall_info')).toBeNull();
