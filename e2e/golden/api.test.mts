@@ -453,7 +453,8 @@ golden(harness, 'responses-json/file-continued', async (run) => {
   };
 });
 
-/* A file that a caller's function returns is not delivered yet; the model reads its name. */
+/* Anthropic reads a file that a caller's function returns. Chat Completions has no place for one in
+ * a tool result, so the model gets its name. */
 for (const model of ['main', 'native'] as const) {
   const file = {
     filename: 'notes.txt',
@@ -529,6 +530,40 @@ golden(harness, 'responses-json/model-changed', async (run) => {
   await run.change(agent, { model: MODELS.successor });
   return { first, same, changed: await turn('And now?', same) };
 });
+
+/* A conversation that has outgrown the agent's window is summarized before the model answers. On
+ * Responses the earlier signed thinking goes back with it, which once switched that off. */
+for (const route of ROUTES) {
+  golden(harness, `${route}-json/long-history`, async (run) => {
+    const agent = await run.agent('native', { model: 'native' });
+    const questions = ['One', 'Two', 'Three'].map(
+      (word) => `${word}? ${'More words. '.repeat(250)}`,
+    );
+    run.script(
+      'native',
+      ...questions.map(() => ({ reasoning: 'Let me see.', text: ['Noted'] })),
+      { text: ['Three questions were asked.'] },
+      { reasoning: 'Easy.', text: ['That is all'] },
+    );
+    const messages: Json[] = [];
+    let previous: Json = {};
+    const turn = async (question: string): Promise<Reply> => {
+      messages.push({ role: 'user', content: question });
+      const answer = await remote.post(
+        route,
+        route === 'responses'
+          ? ask(route, agent, question, { store: true, ...previous })
+          : { model: agent, messages },
+      );
+      messages.push({ role: 'assistant', content: 'Noted' });
+      previous = { previous_response_id: text(answer.body, 'id') };
+      return answer;
+    };
+    for (const question of questions) await turn(question);
+    await run.change(agent, { model_parameters: { maxContextTokens: 1500 } });
+    return { answer: await turn('And now?') };
+  });
+}
 
 golden(harness, 'responses-json/function-of-the-caller', async (run) => {
   const agent = await run.agent('main');

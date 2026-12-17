@@ -300,6 +300,21 @@ function getDocumentFormat(
 }
 
 /**
+ * Whether this agent reads a document inside a tool result. Every other provider path sends the
+ * result as text there, so the model would get the document's base64 data.
+ */
+export function supportsToolResultDocument(
+  provider?: string,
+  useResponsesApi?: boolean | null,
+): boolean {
+  if (provider == null) {
+    return false;
+  }
+  const format = getDocumentFormat(provider, useResponsesApi);
+  return format === 'responses' || format === Providers.ANTHROPIC || format === Providers.BEDROCK;
+}
+
+/**
  * The document formats of every agent that reads the history: the primary agent's and those of
  * its chain, handoff and added-conversation agents. Subagents see only their task and receive
  * their files through the run file encoder, so they never read these blocks.
@@ -350,6 +365,17 @@ function formatSharedDocumentBlock(
       citations: { enabled: true },
     },
   };
+}
+
+/**
+ * A document for a tool result. The agents SDK measures a shared PDF block as a file there, but
+ * Anthropic's own PDF block as ordinary content, which it drops at a far smaller size.
+ */
+export function formatToolResultDocument(block: DocumentBlock, filename?: string): DocumentBlock {
+  if (block.type !== 'document' || block.source.type !== 'base64') {
+    return block;
+  }
+  return formatSharedDocumentBlock(block.source.media_type, block.source.data, filename);
 }
 
 /**
