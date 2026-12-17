@@ -4387,6 +4387,11 @@ describe('built-in provider request shaping', () => {
 // Suite 8: subagentConfigs
 // ---------------------------------------------------------------------------
 describe('subagentConfigs', () => {
+  const isolatedSearch = {
+    name: 'tool_search',
+    description: expect.stringContaining('other: deep_tool'),
+  };
+
   it('is undefined when subagents are not enabled', async () => {
     const agents = await callAndCapture({});
     expect(agents[0].subagentConfigs).toBeUndefined();
@@ -4774,7 +4779,7 @@ describe('subagentConfigs', () => {
       (agents[0].toolRegistry as Map<string, { defer_loading?: boolean }>).get('deep_tool'),
     ).toMatchObject({ defer_loading: false });
     expect(memberRegistry.get('deep_tool')).toMatchObject({ defer_loading: true });
-    expect(memberInput.toolDefinitions).toEqual([{ name: 'tool_search' }]);
+    expect(memberInput.toolDefinitions).toMatchObject([isolatedSearch]);
   });
 
   it('advertises graph teams without enabling ordinary self-spawn or explicit agents', async () => {
@@ -5059,7 +5064,7 @@ describe('subagentConfigs', () => {
     const memberRegistry = memberInputs[0].toolRegistry as Map<string, { defer_loading?: boolean }>;
     expect(parentRegistry.get('deep_tool')?.defer_loading).toBe(false);
     expect(memberRegistry.get('deep_tool')?.defer_loading).toBe(true);
-    expect(memberInputs[0].toolDefinitions).toEqual([{ name: 'tool_search' }]);
+    expect(memberInputs[0].toolDefinitions).toMatchObject([isolatedSearch]);
   });
 
   it('snapshots graph members before an earlier top-level input mutates them', async () => {
@@ -5098,7 +5103,7 @@ describe('subagentConfigs', () => {
     const memberRegistry = memberInputs[0].toolRegistry as Map<string, { defer_loading?: boolean }>;
     expect(earlierRegistry.get('deep_tool')?.defer_loading).toBe(false);
     expect(memberRegistry.get('deep_tool')?.defer_loading).toBe(true);
-    expect(memberInputs[0].toolDefinitions).toEqual([{ name: 'tool_search' }]);
+    expect(memberInputs[0].toolDefinitions).toMatchObject([isolatedSearch]);
   });
 
   it('preserves explicit nested subagents across the SDK child graph boundary', async () => {

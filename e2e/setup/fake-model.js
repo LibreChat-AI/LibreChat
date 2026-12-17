@@ -3592,6 +3592,10 @@ function deferredHitlInvocationResponse({ graph, messages, options, runManager }
 
   if (askResult) {
     const failures = validateDeferredHitlSchema(agentContext, { expectBound: true });
+    const catalog = getGraphTools(agentContext).get(TOOL_SEARCH_NAME)?.description ?? '';
+    if (!catalog.includes('recall_fact') || catalog.includes('slow_echo')) {
+      failures.push('The resumed catalog should list only the undiscovered tool');
+    }
     const expectedAnswer = `continue-${label}`;
     const answer = getContentText(askResult.content);
     if (!answer.includes(expectedAnswer)) {
@@ -3649,6 +3653,11 @@ function deferredHitlInvocationResponse({ graph, messages, options, runManager }
   const boundTools = getGraphTools(agentContext);
   if (!boundTools.has(TOOL_SEARCH_NAME)) {
     failures.push(`${TOOL_SEARCH_NAME} was not provider-bound`);
+  } else {
+    const catalog = boundTools.get(TOOL_SEARCH_NAME).description;
+    if (!catalog.includes('slow_echo(…)') || !catalog.includes('recall_fact')) {
+      failures.push('The initial catalog should list both deferred tools');
+    }
   }
   if (!boundTools.has(ASK_USER_QUESTION_NAME)) {
     failures.push(`${ASK_USER_QUESTION_NAME} was not provider-bound`);

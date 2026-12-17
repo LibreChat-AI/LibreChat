@@ -8,6 +8,7 @@ import {
   Constants,
   GraphEvents,
   HookRegistry,
+  getDeferredToolsListing,
   ProviderTextProtectionError,
   ToolResultProtectionError,
 } from '@librechat/agents';
@@ -2301,6 +2302,38 @@ function finalizePromptCacheKey(input: AgentInputs, handoffEdges?: readonly unkn
   }
 }
 
+/** Compute the configured prompt identity before adding the conversation-specific catalog. */
+function finalizeAgentInput(input: AgentInputs, handoffEdges?: readonly unknown[]): void {
+  finalizePromptCacheKey(input, handoffEdges);
+  const { toolDefinitions, toolRegistry } = input;
+  if (!toolDefinitions || !toolRegistry) {
+    return;
+  }
+  const index = toolDefinitions.findIndex((tool) => tool.name === Constants.TOOL_SEARCH);
+  if (index < 0) {
+    return;
+  }
+  let listing: string;
+  try {
+    listing = getDeferredToolsListing(toolRegistry, true);
+  } catch {
+    // The SDK groups by server in a plain object. Names like "constructor" can break listing.
+    logger.warn('[createRun] Could not list deferred tools, keeping the search instructions');
+    return;
+  }
+  if (!listing) {
+    return;
+  }
+
+  // Self-spawn and handoff inputs can share definitions. Keep this catalog local to the run.
+  const search = toolDefinitions[index];
+  input.toolDefinitions = toolDefinitions.slice();
+  input.toolDefinitions[index] = {
+    ...search,
+    description: `${search.description ?? ''}\n\nDeferred tools (search to load, … = has parameters):\n${listing}`,
+  };
+}
+
 /**
  * Projects one outgoing handoff edge onto what the model actually sees of it.
  */
@@ -2406,7 +2439,7 @@ function sealSubagentInputs(
   if (descendants.length > 0) {
     childInputs.subagentConfigs = descendants;
   }
-  finalizePromptCacheKey(childInputs, handoffEdges);
+  finalizeAgentInput(childInputs, handoffEdges);
   return childInputs;
 }
 
@@ -2652,7 +2685,7 @@ function buildSubagentConfigs(
   }
   if (selfConfig?.agentInputs != null) {
     /** Sealed last: whether the copy nests decides the delegation tool its prefix carries. */
-    finalizePromptCacheKey(selfConfig.agentInputs);
+    finalizeAgentInput(selfConfig.agentInputs);
   }
 
   return configs;
@@ -3717,7 +3750,7 @@ export async function createRun({
      * carrying this agent's own outgoing handoff edges, the tools the graph
      * generates for it are as much of its prefix as its own tool arrays.
      */
-    finalizePromptCacheKey(agentInput, outgoingHandoffEdges(runEdges, agent.id));
+    finalizeAgentInput(agentInput, outgoingHandoffEdges(runEdges, agent.id));
     agentInputs.push(agentInput);
   }
 
