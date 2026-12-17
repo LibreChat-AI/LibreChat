@@ -116,6 +116,11 @@ export function createResponseDispatchOutbox(deps: {
         await tenantStorage.run({ tenantId: owner.tenantId || undefined }, async () => {
           try {
             const record = await deps.storage.read(owner, owner.responseId);
+            if (
+              !record?.deliveryKey &&
+              !(await deps.storage.confirmReservation(owner, owner.responseId))
+            )
+              return;
             if (!record) return;
             if (
               !record.dispatchOutbox ||

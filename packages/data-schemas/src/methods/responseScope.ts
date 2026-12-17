@@ -7,50 +7,37 @@ import {
 } from './channelFeedbackErasure';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
-import { getTransactionSupport } from '~/utils/transactions';
 import { eraseResponseTickets } from './responseTicket';
-import { createIndexesWithRetry } from '~/utils/retry';
 import { runAsSystem } from '~/config/tenantContext';
 import { durableWrite } from '~/utils/durability';
+
+/** A missed attempt means that a reservation got through, which the next look then finds. */
+const REPLACEMENT_ATTEMPTS = 8;
 
 /** Response-bound conversation IDs are immutable: jobs and checkpoints retain that identity.
  * An empty source scope is closed before replacement so delayed admission cannot orphan data. */
 export function createResponseConversationReplacement(
   mongoose: typeof import('mongoose'),
 ): (owner: ResponseOwner, conversationId: string) => Promise<boolean> {
-  let supported: boolean | null = null;
   return async (owner, conversationId) => {
-    supported = await getTransactionSupport(mongoose, supported);
     const records = createStoredResponseModel(mongoose);
-    const filter = { ...responseOwnerFilter(owner), conversationId };
-    if (!supported) {
-      // Reservation fails closed on standalone deployments, so no admission can race this check.
-      if (await records.exists(filter)) return false;
-      await closeResponseScopes(mongoose, owner, [conversationId]);
-      return true;
-    }
+    const scopes = createResponseScopeModel(mongoose);
     const key = responseScopeKeys(owner, conversationId)[1];
     await initializeResponseScopes(mongoose, [key]);
-    const session = await mongoose.startSession({
-      defaultTransactionOptions: { readPreference: 'primary' },
-    });
-    try {
-      let allowed = false;
-      await session.withTransaction(async () => {
-        const scopes = createResponseScopeModel(mongoose);
-        // Serialize with the reservation's write to this same anchor before checking rows.
-        await scopes.updateOne({ _id: key }, { $inc: { revision: 1 } }, { session });
-        if (await records.exists(filter).session(session)) {
-          allowed = false;
-          return;
-        }
-        await scopes.updateOne({ _id: key }, { $set: { closed: true } }, { session });
-        allowed = true;
-      });
-      return allowed;
-    } finally {
-      await session.endSession();
+    for (let attempt = 0; attempt < REPLACEMENT_ATTEMPTS; attempt++) {
+      const anchor = await scopes.findById(key).select('revision').read('primary').lean();
+      if (!anchor) break;
+      // A reservation inserts its row before it raises the revision. Either the row is found
+      // here, or the raised revision keeps the scope open for another look.
+      if (await records.exists({ ...responseOwnerFilter(owner), conversationId }).read('primary'))
+        return false;
+      const closed = await scopes.updateOne(
+        { _id: key, revision: anchor.revision },
+        { $set: { closed: true } },
+      );
+      if (closed.matchedCount === 1) return true;
     }
+    throw new Error('Response conversation replacement is contended');
   };
 }
 
@@ -75,66 +62,35 @@ export async function discoverResponseOwners(
   });
 }
 
-/** Retention intent is monotonic, like erasure: failed parent saves never reopen private data. */
+/** Retention intent is monotonic, like erasure: failed parent saves never reopen private data.
+ * The scope comes first and every read obeys it, so rows that follow late stay invisible. */
 export function createResponseRetention(
   mongoose: typeof import('mongoose'),
-  parentSession?: ClientSession,
+  session?: ClientSession,
 ): (owner: ResponseOwner, conversationId: string, expiredAt: Date) => Promise<void> {
-  let supported: boolean | null = null;
-  let indexes: Promise<void> | undefined;
   return async (owner, conversationId, expiredAt) => {
     if (!(expiredAt instanceof Date) || !Number.isFinite(expiredAt.getTime()))
       throw new TypeError('Invalid response expiration');
     const key = responseScopeKeys(owner, conversationId)[1];
-    await initializeResponseScopes(mongoose, [key], parentSession);
-    const scopes = createResponseScopeModel(mongoose);
-    const records = createStoredResponseModel(mongoose);
-    supported = parentSession ? true : await getTransactionSupport(mongoose, supported);
-    if (supported && !parentSession) {
-      indexes ??= createIndexesWithRetry(records)
-        .then(() => undefined)
-        .catch((error: unknown) => {
-          indexes = undefined;
-          throw error;
-        });
-      await indexes;
-    }
-    const apply = async (session?: import('mongoose').ClientSession) => {
-      const anchor = await scopes
-        .findOneAndUpdate(
-          { _id: key },
-          { $min: { expiredAt }, $inc: { revision: 1 } },
-          { new: true, ...(session ? { session } : {}) },
-        )
-        .lean();
-      if (!anchor?.expiredAt) throw new Error('Response retention scope unavailable');
-      await records.updateMany(
-        {
-          ...responseOwnerFilter(owner),
-          conversationId,
-          $or: [{ expiredAt: null }, { expiredAt: { $gt: anchor.expiredAt } }],
-        },
-        { $set: { expiredAt: anchor.expiredAt } },
-        session ? { session } : {},
-      );
-      await retainChannelFeedbackForOwner(
-        mongoose,
-        owner,
+    await initializeResponseScopes(mongoose, [key], session);
+    const anchor = await createResponseScopeModel(mongoose)
+      .findOneAndUpdate(
+        { _id: key },
+        { $min: { expiredAt }, $inc: { revision: 1 } },
+        { new: true, session },
+      )
+      .lean();
+    if (!anchor?.expiredAt) throw new Error('Response retention scope unavailable');
+    await createStoredResponseModel(mongoose).updateMany(
+      {
+        ...responseOwnerFilter(owner),
         conversationId,
-        anchor.expiredAt,
-        session,
-      );
-    };
-    if (parentSession) return apply(parentSession);
-    if (!supported) return apply();
-    const session = await mongoose.startSession({
-      defaultTransactionOptions: { readPreference: 'primary' },
-    });
-    try {
-      await session.withTransaction(() => apply(session));
-    } finally {
-      await session.endSession();
-    }
+        $or: [{ expiredAt: null }, { expiredAt: { $gt: anchor.expiredAt } }],
+      },
+      { $set: { expiredAt: anchor.expiredAt } },
+      { session },
+    );
+    await retainChannelFeedbackForOwner(mongoose, owner, conversationId, anchor.expiredAt, session);
   };
 }
 
