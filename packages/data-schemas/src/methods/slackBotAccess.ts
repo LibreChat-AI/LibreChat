@@ -7,21 +7,18 @@ import {
   ResourceType,
 } from 'librechat-data-provider';
 import type { SlackBotManager } from 'librechat-data-provider';
-import type { ClientSession } from 'mongoose';
 import type { SlackWorkspaceRecord } from '~/models/slackWorkspace';
 import type { IUser } from '~/types';
+import { isChannelOwnerClosed, openChannelOwner } from './channelOwner';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { createResponseScopeModel } from '~/models/responseScope';
-import { withRequiredTransaction } from '~/utils/transactions';
-import { prepareChannelOwnerAdmission } from './channelOwner';
 import { createChannelIndexGate } from './channelIndexes';
+import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { createAclEntryModel } from '~/models/aclEntry';
 import { buildUserSearchFilter } from '~/utils/search';
 import { permissionBitSupersets } from './aclEntry';
 import { createUserModel } from '~/models/user';
-
-type Workspace = Pick<SlackWorkspaceRecord, 'workspaceId' | 'tenantId'> & { _id: Types.ObjectId };
 
 export type BotManagerWriteResult =
   | { ok: true; revision: string }
@@ -36,19 +33,157 @@ export interface BotManagerUpdate {
 }
 
 interface SlackBotAccess {
-  allowedResources(
-    records: Workspace[] | undefined,
-    userId: string,
-    session?: ClientSession,
-  ): Promise<Set<string>>;
-  allows(record: Workspace, userId: string, session?: ClientSession): Promise<boolean>;
+  /** The workspaces that this person manages. */
+  allowedResources(userId: string): Promise<Set<string>>;
+  /** Decides for the workspace as it was read, so a decision that counts needs a fresh one. */
+  allows(record: Workspace, userId: string): Promise<boolean>;
   read(workspaceId: string): Promise<{ revision: string; managers: SlackBotManager[] } | null>;
   search(workspaceId: string, query: string, limit: number): Promise<SlackBotManager[] | null>;
   set(input: BotManagerUpdate): Promise<BotManagerWriteResult>;
-  clear(record: Workspace, session: ClientSession): Promise<void>;
 }
 
-/** Bot-management grants use existing ACL storage; only installation-admin routes write them. */
+type Workspace = Pick<
+  SlackWorkspaceRecord,
+  'workspaceId' | 'tenantId' | 'revision' | 'managers'
+> & { _id: Types.ObjectId };
+
+/** The managers that the workspace names itself; undefined if only its permission entries do. */
+export function listedManagers({
+  managers,
+  revision,
+}: Pick<SlackWorkspaceRecord, 'managers' | 'revision'>): string[] | undefined {
+  return managers?.revision === revision ? managers.userIds : undefined;
+}
+
+/**
+ * How long a new permission entry lasts before its list is confirmed as the current one. Not a
+ * setting: it only has to outlast a few writes. An entry that expires too early is added again.
+ */
+const UNCONFIRMED_MS = 60_000;
+
+/**
+ * Brings the permission entries in line with the list of the workspace and removes deleted
+ * accounts from both. It starts over when the workspace changes meanwhile, so the last change
+ * decides. The channel cleanup calls it for a server that stopped before it was done. False when
+ * the workspace names no managers, because an older server has replaced it.
+ */
+export async function settleBotManagers(
+  mongoose: typeof import('mongoose'),
+  _id: Types.ObjectId,
+  actorId?: string,
+): Promise<boolean> {
+  const workspaces = createSlackWorkspaceModel(mongoose);
+  const acl = createAclEntryModel(mongoose);
+  const own: Types.ObjectId[] = [];
+  for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
+    const current = await workspaces.findOne({ _id }).read('primary').lean();
+    if (!current) return false;
+    const { revision, tenantId } = current;
+    const userIds = listedManagers(current);
+    // After a missed attempt the entries need another look, even if someone else was done before.
+    if (attempt === 0 && !current.unchecked) return userIds != null;
+    if (userIds) {
+      const entries = {
+        resourceType: ResourceType.SLACK_BOT,
+        resourceId: _id,
+        tenantId: tenantId ?? null,
+      };
+      const principals = userIds.map((id) => new Types.ObjectId(id));
+      const [present, valid] = await Promise.all([
+        acl.find(entries).select('_id').read('primary').lean(),
+        acl
+          .find({ ...entries, ...activeGrant(), principalId: { $in: principals } })
+          .sort({ _id: 1 })
+          .select('principalId expiredAt')
+          .read('primary')
+          .lean(),
+      ]);
+      // An older server changes the revision and its entries in one transaction. While the revision
+      // is the same, the entries found are none of a newer change, and only these are removed.
+      if (!(await workspaces.exists({ _id, revision }).read('primary'))) continue;
+      // Two changes at the same time may have added the same person twice.
+      const known = new Map(valid.map((entry) => [String(entry.principalId), entry]));
+      const kept = [...known.values()];
+      const keptIds = new Set(kept.map((entry) => String(entry._id)));
+      const obsolete = present.map((entry) => entry._id).filter((id) => !keptIds.has(String(id)));
+      if (obsolete.length) await acl.deleteMany({ _id: { $in: obsolete } });
+      const unconfirmed = kept.filter(({ expiredAt }) => expiredAt).map((entry) => entry._id);
+      const missing = userIds.filter((id) => !known.has(id));
+      if (missing.length) {
+        const added = await acl.insertMany(
+          missing.map((id) => ({
+            tenantId,
+            resourceType: ResourceType.SLACK_BOT,
+            resourceId: _id,
+            principalType: PrincipalType.USER,
+            principalId: new Types.ObjectId(id),
+            principalModel: PrincipalModel.USER,
+            permBits: PermissionBits.VIEW | PermissionBits.EDIT,
+            ...(actorId && { grantedBy: new Types.ObjectId(actorId) }),
+            grantedAt: new Date(),
+            // Another server may have settled a newer list already and not look again.
+            expiredAt: new Date(Date.now() + UNCONFIRMED_MS),
+          })),
+        );
+        own.push(...added.map((entry) => entry._id));
+        unconfirmed.push(...own);
+      }
+      // An account closes before its entries are erased, so a late entry is found here.
+      const closed = await Promise.all(
+        userIds.map((userId) =>
+          isChannelOwnerClosed(mongoose, { userId, tenantId: tenantId || undefined }),
+        ),
+      );
+      const gone = userIds.filter((_, index) => closed[index]);
+      if (gone.length) await eraseBotManagers(mongoose, { tenantId, userIds: gone });
+      if (unconfirmed.length) {
+        // A write, so that an older server's transaction either comes first and is noticed here, or
+        // finds these entries and replaces them. A newer list here is settled after them anyway.
+        const confirmed = await workspaces.updateOne(
+          { _id, revision },
+          { $inc: { authorityWrites: 1 } },
+        );
+        if (!confirmed.matchedCount) continue;
+        await acl.updateMany({ _id: { $in: unconfirmed } }, { $unset: { expiredAt: 1 } });
+      }
+    } else if (own.length) {
+      // An older server has decided meanwhile, and its entries are the only ones that count.
+      await acl.deleteMany({ _id: { $in: own } });
+    }
+    const settled = await workspaces.updateOne({ _id, revision }, { $unset: { unchecked: 1 } });
+    if (settled.matchedCount) return userIds != null;
+  }
+  throw new Error('Slack workspace is contended');
+}
+
+/** Removes deleted accounts from the bot management of their organization. */
+export async function eraseBotManagers(
+  mongoose: typeof import('mongoose'),
+  { tenantId, userIds }: { tenantId?: string; userIds: string[] },
+): Promise<void> {
+  const partition = tenantId || { $in: [null, ''] };
+  await createSlackWorkspaceModel(mongoose).updateMany(
+    { tenantId: partition, 'managers.userIds': { $in: userIds } },
+    { $pull: { 'managers.userIds': { $in: userIds } } },
+  );
+  await createAclEntryModel(mongoose).deleteMany({
+    tenantId: partition,
+    resourceType: ResourceType.SLACK_BOT,
+    principalType: PrincipalType.USER,
+    principalId: {
+      $in: userIds.filter((id) => Types.ObjectId.isValid(id)).map((id) => new Types.ObjectId(id)),
+    },
+  });
+}
+
+/** An entry that allows managing a bot now. */
+const activeGrant = () => ({
+  principalType: PrincipalType.USER,
+  permBits: { $in: permissionBitSupersets(PermissionBits.EDIT) },
+  $or: [{ expiredAt: { $exists: false } }, { expiredAt: null }, { expiredAt: { $gt: new Date() } }],
+});
+
+/** Only installation-admin routes change who manages a bot. */
 export function createSlackBotAccess(mongoose: typeof import('mongoose')): SlackBotAccess {
   const workspaces = createSlackWorkspaceModel(mongoose);
   const acl = createAclEntryModel(mongoose);
@@ -73,36 +208,35 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
   const managerFilter = () => ({
     tenantId: scope() ?? null,
     resourceType: ResourceType.SLACK_BOT,
-    principalType: PrincipalType.USER,
-    permBits: { $in: permissionBitSupersets(PermissionBits.EDIT) },
-    $or: [
-      { expiredAt: { $exists: false } },
-      { expiredAt: null },
-      { expiredAt: { $gt: new Date() } },
-    ],
+    ...activeGrant(),
   });
 
-  async function allowedResources(
-    records: Workspace[] | undefined,
-    userId: string,
-    session?: ClientSession,
-  ) {
-    if (!Types.ObjectId.isValid(userId) || records?.length === 0) return new Set<string>();
-    const entries = await acl
-      .find({
-        ...managerFilter(),
-        ...(records ? { resourceId: { $in: records.map((record) => record._id) } } : {}),
-        principalId: new Types.ObjectId(userId),
-      })
-      .select('resourceId')
-      .session(session ?? null)
-      .read('primary')
-      .lean();
-    return new Set(entries.map((entry) => String(entry.resourceId)));
-  }
-
   return {
-    allowedResources,
+    async allowedResources(userId) {
+      if (!Types.ObjectId.isValid(userId)) return new Set<string>();
+      const entries = await acl
+        .find({ ...managerFilter(), principalId: new Types.ObjectId(userId) })
+        .select('resourceId')
+        .read('primary')
+        .lean();
+      const granted = entries.map((entry) => entry.resourceId);
+      const records = await workspaces
+        .find({
+          tenantId: scope() ?? null,
+          $or: [{ 'managers.userIds': userId }, { _id: { $in: granted } }],
+        })
+        .select('revision managers')
+        .read('primary')
+        .lean();
+      const known = new Set(granted.map(String));
+      return new Set(
+        records
+          .filter(
+            (record) => listedManagers(record)?.includes(userId) ?? known.has(`${record._id}`),
+          )
+          .map((record) => String(record._id)),
+      );
+    },
     async search(workspaceId, query, limit) {
       const tenantId = scope();
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
@@ -127,43 +261,47 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         .lean();
       return candidates.map(manager);
     },
-    async allows(record: Workspace, userId: string, session?: ClientSession) {
-      return (await allowedResources([record], userId, session)).has(String(record._id));
+    async allows(record, userId) {
+      if (!Types.ObjectId.isValid(userId)) return false;
+      const userIds = listedManagers(record);
+      if (userIds) return userIds.includes(userId);
+      const grant = await acl
+        .exists({
+          ...managerFilter(),
+          resourceId: record._id,
+          principalId: new Types.ObjectId(userId),
+        })
+        .read('primary');
+      return grant != null;
     },
-    async read(workspaceId: string) {
-      return withRequiredTransaction(
-        mongoose,
-        async (session) => {
-          const tenantId = scope();
-          const workspace = await workspaces
-            .findOne({ workspaceId, tenantId: tenantId ?? null, status: 'active' })
-            .session(session)
-            .lean();
-          if (!workspace) return null;
-          const entries = await acl
-            .find({
-              ...managerFilter(),
-              resourceId: workspace._id,
-            })
+    async read(workspaceId) {
+      const tenantId = scope();
+      const workspace = await workspaces
+        .findOne({ workspaceId, tenantId: tenantId ?? null, status: 'active' })
+        .read('primary')
+        .lean();
+      if (!workspace) return null;
+      const entries = listedManagers(workspace)
+        ? []
+        : await acl
+            .find({ ...managerFilter(), resourceId: workspace._id })
             .select('principalId')
-            .session(session)
+            .read('primary')
             .lean();
-          const records = await users
-            .find({
-              _id: { $in: entries.map((entry) => entry.principalId ?? null) },
-              tenantId: tenantId ?? null,
-              agentTriggerDeletionStartedAt: { $exists: false },
-            })
-            .select('_id name email avatar')
-            .session(session)
-            .lean();
-          const managers = records.map(manager);
-          return { revision: workspace.revision, managers };
-        },
-        ensureIndexes,
-      );
+      const userIds =
+        listedManagers(workspace) ?? entries.map((entry) => String(entry.principalId ?? ''));
+      const records = await users
+        .find({
+          _id: { $in: userIds.filter((id) => Types.ObjectId.isValid(id)) },
+          tenantId: tenantId ?? null,
+          agentTriggerDeletionStartedAt: { $exists: false },
+        })
+        .select('_id name email avatar')
+        .read('primary')
+        .lean();
+      return { revision: workspace.revision, managers: records.map(manager) };
     },
-    async set(input: BotManagerUpdate): Promise<BotManagerWriteResult> {
+    async set(input) {
       const tenantId = scope();
       const ids = [...new Set(input.userIds.map((id) => id.toLowerCase()))].sort();
       if (
@@ -171,78 +309,37 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
         ![input.actorId, ...ids].every((id) => Types.ObjectId.isValid(id))
       )
         return { ok: false, code: 'manager_unavailable' };
+      await ensureIndexes();
       const subjects = [...new Set([input.actorId, ...ids])].sort();
-      const userFilter = {
-        _id: { $in: subjects },
-        tenantId: tenantId ?? null,
-        agentTriggerDeletionStartedAt: { $exists: false },
-      };
-      if ((await users.countDocuments(userFilter).read('primary')) !== subjects.length)
-        return { ok: false, code: 'manager_unavailable' };
-      const admit = await Promise.all(
-        subjects.map((userId) => prepareChannelOwnerAdmission(mongoose, { userId, tenantId })),
+      const present = await users
+        .countDocuments({
+          _id: { $in: subjects },
+          tenantId: tenantId ?? null,
+          agentTriggerDeletionStartedAt: { $exists: false },
+        })
+        .read('primary');
+      if (present !== subjects.length) return { ok: false, code: 'manager_unavailable' };
+      const open = await Promise.all(
+        subjects.map((userId) => openChannelOwner(mongoose, { userId, tenantId })),
       );
-      return withRequiredTransaction(
-        mongoose,
-        async (session) => {
-          const current = await workspaces
-            .findOne({
-              workspaceId: input.workspaceId,
-              tenantId: tenantId ?? null,
-              revision: input.revision,
-              status: 'active',
-            })
-            .session(session)
-            .lean();
-          if (!current) return { ok: false, code: 'workspace_changed' };
-          if ((await users.countDocuments(userFilter).session(session)) !== subjects.length)
-            return { ok: false, code: 'manager_unavailable' };
-          for (const touch of admit)
-            if (!(await touch(session))) return { ok: false, code: 'principal_unavailable' };
-          const revision = nanoid();
-          const changed = await workspaces.updateOne(
-            { _id: current._id, revision: input.revision },
-            { $set: { revision }, $inc: { authorityWrites: 1 } },
-            { session },
-          );
-          if (!changed.matchedCount) throw new Error('Bot management changed during transaction');
-          await acl.deleteMany(
-            {
-              resourceType: ResourceType.SLACK_BOT,
-              resourceId: current._id,
-              tenantId: tenantId ?? null,
-            },
-            { session },
-          );
-          if (ids.length)
-            await acl.insertMany(
-              ids.map((id) => ({
-                tenantId,
-                resourceType: ResourceType.SLACK_BOT,
-                resourceId: current._id,
-                principalType: PrincipalType.USER,
-                principalId: new Types.ObjectId(id),
-                principalModel: PrincipalModel.USER,
-                permBits: PermissionBits.VIEW | PermissionBits.EDIT,
-                grantedBy: new Types.ObjectId(input.actorId),
-                grantedAt: new Date(),
-              })),
-              { session },
-            );
-          return { ok: true, revision };
-        },
-        ensureIndexes,
-      );
-    },
-    async clear(record: Workspace, session: ClientSession) {
-      await acl.deleteMany(
-        {
-          resourceType: ResourceType.SLACK_BOT,
-          resourceId: record._id,
-          tenantId: record.tenantId ?? null,
-        },
-        { session },
-      );
+      if (!open.every(Boolean)) return { ok: false, code: 'principal_unavailable' };
+      // This write decides: whoever is not on the list manages nothing from here on.
+      const revision = nanoid();
+      const changed = await workspaces
+        .findOneAndUpdate(
+          {
+            workspaceId: input.workspaceId,
+            tenantId: tenantId ?? null,
+            revision: input.revision,
+            status: 'active',
+          },
+          { $set: { revision, managers: { revision, userIds: ids }, unchecked: true } },
+          { new: true },
+        )
+        .lean();
+      if (!changed) return { ok: false, code: 'workspace_changed' };
+      const listed = await settleBotManagers(mongoose, changed._id, input.actorId);
+      return listed ? { ok: true, revision } : { ok: false, code: 'workspace_changed' };
     },
   };
 }

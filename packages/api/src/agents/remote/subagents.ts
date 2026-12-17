@@ -59,7 +59,7 @@ export function createRemoteSubagentHooks(
     configuredMcpServerNames: Object.keys(req.config?.mcpConfig ?? {}),
     deferredToolsAvailable: capabilities.has(AgentCapabilities.deferred_tools),
     programmaticToolsAvailable: capabilities.has(AgentCapabilities.programmatic_tools),
-    backgroundToolsAvailable: capabilities.has(AgentCapabilities.run_in_background),
+    backgroundToolsAvailable: false,
   });
   const inspection = {
     onTraversalFailure: reportLocatorTraversalFailure,
