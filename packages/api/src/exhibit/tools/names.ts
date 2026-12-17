@@ -3,6 +3,7 @@ export const CREATE_ARTIFACT = 'create_artifact';
 export const UPDATE_ARTIFACT = 'update_artifact';
 export const READ_ARTIFACT = 'read_artifact';
 export const LIST_ARTIFACTS = 'list_artifacts';
+export const INSPECT_ARTIFACT = 'inspect_artifact';
 export const ARTIFACT_GUIDE = 'artifact_guide';
 
 /** Their arguments are whole files, and running one twice or too early would publish. */
@@ -11,6 +12,7 @@ export const ARTIFACT_WRITE_TOOL_NAMES: readonly string[] = [CREATE_ARTIFACT, UP
 export const ARTIFACT_READ_TOOL_NAMES: ReadonlySet<string> = new Set([
   READ_ARTIFACT,
   LIST_ARTIFACTS,
+  INSPECT_ARTIFACT,
   ARTIFACT_GUIDE,
 ]);
 export const ARTIFACT_TOOL_NAMES: readonly string[] = [

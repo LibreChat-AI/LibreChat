@@ -489,7 +489,7 @@ it('lets a run use the other tools its owner allowed, and code tools only with c
     tools: ['artifact_tools', 'web_search'],
     allowTools: ['artifact_tools'],
   });
-  for (const name of ['read_artifact', 'list_artifacts', 'artifact_guide']) {
+  for (const name of ['read_artifact', 'list_artifacts', 'inspect_artifact', 'artifact_guide']) {
     expect(await decide(reads.execution, name)).toEqual({});
     expect(await decide(f.execution, name)).toEqual(refused);
   }

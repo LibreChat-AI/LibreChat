@@ -1,6 +1,6 @@
 import React from 'react';
-import { RecoilRoot, useSetRecoilState } from 'recoil';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import { RecoilRoot, useRecoilValue, useSetRecoilState } from 'recoil';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
@@ -46,6 +46,7 @@ const mockAskSideChatLabel = 'Ask for a side chat';
 const mockOpenExhibitLabel = 'Open Library Artifact';
 const mockVersionBeforeLabel = 'Show the version before';
 const mockCloseExhibitLabel = 'Close';
+const mockAskAgentLabel = 'Ask the agent';
 let mockSideChatProps: {
   chat: SideChat;
   onClose: () => void;
@@ -91,7 +92,7 @@ jest.mock('~/components/Artifacts/Artifacts', () => {
 
 jest.mock('~/components/Exhibit/Panel', () => ({
   __esModule: true,
-  default: ({ title, version, onShow, onClose }: PanelProps) => (
+  default: ({ title, version, onShow, onClose, onAsk }: PanelProps) => (
     <aside aria-label={title}>
       <span>{`Version ${version}`}</span>
       <button type="button" onClick={() => onShow(version - 1)}>
@@ -100,6 +101,11 @@ jest.mock('~/components/Exhibit/Panel', () => ({
       <button type="button" onClick={onClose}>
         {mockCloseExhibitLabel}
       </button>
+      {onAsk && (
+        <button type="button" onClick={() => onAsk('Fix it')}>
+          {mockAskAgentLabel}
+        </button>
+      )}
     </aside>
   ),
 }));
@@ -694,7 +700,7 @@ describe('Presentation Artifact loading', () => {
       [mockOpenSideChatLabel, mockSideChatLabel],
     ];
     let atoms: JotaiStore;
-    const mount = () =>
+    const mount = (extra?: React.ReactNode) =>
       renderPresentation(
         <ChatSurfaceHarness
           seed={(created) => {
@@ -708,6 +714,7 @@ describe('Presentation Artifact loading', () => {
               <OpenSubagentPanel />
               <OpenSideChat />
               <SelectAgentConversation />
+              {extra}
             </Presentation>
           </RecoilRoot>
         </ChatSurfaceHarness>,
@@ -738,6 +745,18 @@ describe('Presentation Artifact loading', () => {
       expect(screen.getByText('Version 1')).toBeInTheDocument();
       unmount();
       expect(atoms.get(exhibitAtom)).toBeNull();
+    });
+
+    it('puts a request to the agent into the composer, where a chat has one', async () => {
+      const Composer = () => <output>{useRecoilValue(store.activePromptByIndex(0))}</output>;
+      mount(<Composer />);
+      press(mockOpenExhibitLabel);
+      await panel();
+      expect(screen.queryByRole('button', { name: mockAskAgentLabel })).not.toBeInTheDocument();
+      press(mockSelectAgentConversationLabel);
+      press(mockAskAgentLabel);
+      expect(screen.getByText('Fix it')).toBeInTheDocument();
+      expect(await panel()).toBeInTheDocument();
     });
 
     it('closes', async () => {

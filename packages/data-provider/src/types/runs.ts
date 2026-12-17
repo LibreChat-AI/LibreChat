@@ -102,6 +102,8 @@ export type ArtifactVersionEvent = {
   tool_call_id?: string;
   /** The reply that the call is part of, as some providers repeat the ids of calls. */
   message_id?: string;
+  /** The version is not new: the client answers for what it displays, and opens nothing. */
+  inspect?: boolean;
 };
 
 /** Token-tracking event names streamed to the client (separate from StepEvents dispatch). */

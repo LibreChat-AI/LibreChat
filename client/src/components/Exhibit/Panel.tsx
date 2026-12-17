@@ -44,6 +44,8 @@ export interface PanelProps {
   kind: TArtifactKind;
   onShow: (version: number) => void;
   onClose: () => void;
+  /** Puts a request to the agent into the composer. The person reads it and sends it, or not. */
+  onAsk?: (request: string) => void;
   /** See `Viewer`. */
   quiet?: boolean;
   /** See `Exhibit`. */
@@ -58,6 +60,7 @@ export default function Panel({
   kind,
   onShow,
   onClose,
+  onAsk,
   quiet,
   drawn,
 }: PanelProps) {
@@ -91,6 +94,20 @@ export default function Panel({
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
   const draft = useMemo(() => (drawn ? parseDraft(drawn) : null), [drawn]);
   const newest = known?.currentVersion ?? version;
+  /**
+   * Only names the artifact. What the page says about its errors stays out of the person's own
+   * words: the agent reads it with its tool, where it is marked as coming from the page.
+   */
+  const ask =
+    onAsk && version === newest && can(PermissionBits.EDIT)
+      ? () =>
+          onAsk(
+            localize('com_ui_exhibit_fix_request', {
+              0: known?.title ?? title,
+              1: String(version),
+            }),
+          )
+      : undefined;
   return (
     <Viewer
       kind={known?.kind ?? kind}
@@ -102,7 +119,9 @@ export default function Panel({
       quiet={quiet}
       onRenew={load}
       onFindings={take}
-      footer={address.status === 'ready' && findings && <Problems findings={findings} />}
+      footer={
+        address.status === 'ready' && findings && <Problems findings={findings} onFix={ask} />
+      }
       cover={draft && <Drawing draft={draft} title={title} />}
       code={
         isCode &&

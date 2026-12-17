@@ -34,10 +34,13 @@ import { useLatestMessageId } from '~/hooks/Messages/useLatestMessage';
 import { appSideChatHost } from '~/Providers/SideChatHostContext';
 import { artifactsUndocked } from '~/components/Artifacts/state';
 import { EditorProvider, ArtifactsProvider } from '~/Providers';
+import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import { SessionRailLayout } from '~/components/Chat/Session';
+import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { SidePanelGroup } from '~/components/SidePanel';
 import AppChatSurface from '~/components/Chat/Surface';
 import { useGetStartupConfig } from '~/data-provider';
+import useStageText from '~/hooks/Input/useStageText';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { migrateStoredFileDeletions } from '~/utils';
 import store from '~/store';
@@ -119,6 +122,19 @@ export default function Presentation({
   const openExhibit = useSetAtom(openExhibitAtom);
   const closeExhibit = useCallback(() => openExhibit(null), [openExhibit]);
   const showExhibitVersion = useSetAtom(showExhibitVersionAtom);
+  const hasAgent = conversationEndpoint === EModelEndpoint.agents && conversationAgentId != null;
+  const stage = useStageText(0);
+  const isSheet = useScaledMaxWidth(ARTIFACTS_SHEET_MAX_WIDTH);
+  const askAgent = useCallback(
+    (request: string) => {
+      stage(request);
+      if (isSheet) {
+        /** There the panel lies over the composer. */
+        closeExhibit();
+      }
+    },
+    [stage, isSheet, closeExhibit],
+  );
   const previousConversationIdRef = useRef<string | null>(null);
 
   const latestMessageId = useLatestMessageId(0);
@@ -338,11 +354,12 @@ export default function Presentation({
             {...exhibit}
             onShow={showExhibitVersion}
             onClose={closeExhibit}
+            onAsk={hasAgent ? askAgent : undefined}
           />
         </Suspense>
       )
     );
-  }, [draft, exhibit, showExhibitVersion, closeExhibit]);
+  }, [draft, exhibit, showExhibitVersion, closeExhibit, hasAgent, askAgent]);
 
   /* Undocked, the pane renders into its own window: the side panel gives its
    * width back to the conversation instead of holding an empty column. */
@@ -357,7 +374,7 @@ export default function Presentation({
         <EditorProvider>
           <ParentSubagentsProvider
             conversationId={conversationId ?? ''}
-            enabled={conversationEndpoint === EModelEndpoint.agents && conversationAgentId != null}
+            enabled={hasAgent}
             isSubmitting={isSubmitting}
           >
             {/* The session rail's own column sits past the side panel: the header's control

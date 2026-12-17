@@ -72,6 +72,7 @@ const ARTIFACT_TOOLS: ReadonlySet<string> = new Set([
   'update_artifact',
   'read_artifact',
   'list_artifacts',
+  'inspect_artifact',
   'artifact_guide',
 ]);
 

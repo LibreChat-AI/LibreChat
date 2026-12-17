@@ -128,6 +128,7 @@ describe('isBackgroundEligibleToolName', () => {
       'update_artifact',
       'read_artifact',
       'list_artifacts',
+      'inspect_artifact',
       'artifact_guide',
       'lc_transfer_to_researcher',
     ]) {

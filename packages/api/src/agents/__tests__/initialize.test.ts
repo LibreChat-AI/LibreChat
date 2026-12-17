@@ -9566,6 +9566,7 @@ describe('initializeAgent — artifact_tools marker', () => {
       'update_artifact',
       'read_artifact',
       'list_artifacts',
+      'inspect_artifact',
       'artifact_guide',
     ]);
     expect(prompt).not.toContain(V1_PROMPT);
