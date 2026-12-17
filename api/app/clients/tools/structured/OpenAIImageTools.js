@@ -17,6 +17,7 @@ const {
   configuredRequestBudget,
   getImageGenClientOptions,
   appendImageEditOptions,
+  resolveImageEditFiles,
   resolveImageOutputFormat,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -247,45 +248,19 @@ function createOpenAIImageTools(fields = {}) {
       /** @type {Record<FileSources, undefined | NodeStreamDownloader<File>>} */
       const streamMethods = {};
 
-      const requestFilesMap = Object.fromEntries(imageFiles.map((f) => [f.file_id, { ...f }]));
-
-      const orderedFiles = new Array(image_ids.length);
-      const idsToFetch = [];
-      const indexOfMissing = Object.create(null);
-
-      for (let i = 0; i < image_ids.length; i++) {
-        const id = image_ids[i];
-        const file = requestFilesMap[id];
-
-        if (file) {
-          orderedFiles[i] = file;
-        } else {
-          idsToFetch.push(id);
-          indexOfMissing[id] = i;
-        }
-      }
-
-      if (idsToFetch.length) {
-        const fetchedFiles = await getFiles(
+      const orderedFiles = await resolveImageEditFiles(image_ids, imageFiles, (ids) =>
+        getFiles(
           {
             user: req.user.id,
-            file_id: { $in: idsToFetch },
+            file_id: { $in: ids },
             height: { $exists: true },
             width: { $exists: true },
           },
           {},
           {},
-        );
-
-        for (const file of fetchedFiles) {
-          requestFilesMap[file.file_id] = file;
-          orderedFiles[indexOfMissing[file.file_id]] = file;
-        }
-      }
+        ),
+      );
       for (const imageFile of orderedFiles) {
-        if (!imageFile) {
-          continue;
-        }
         /** @type {NodeStream<File>} */
         let stream;
         /** @type {NodeStreamDownloader<File>} */

@@ -5,6 +5,7 @@ import type FormData from 'form-data';
 import type { DispatcherTimeoutOptions } from '~/utils/proxy';
 import type { ExtendedJsonSchema } from '../registry/schema';
 import { getOutboundTimeoutMs } from '~/utils/timeouts';
+import { ToolInputError } from '../format';
 
 /** Default descriptions for image generation tool  */
 const DEFAULT_IMAGE_GEN_DESCRIPTION =
@@ -224,6 +225,43 @@ export const oaiToolkit: {
     responseFormat: 'content_and_artifact' as const,
   },
 } as const;
+
+/** Resolve every edit input before opening streams, preserving order and repeated IDs. */
+export async function resolveImageEditFiles<T extends { file_id: string }>(
+  ids: string[],
+  images: T[],
+  fetchFiles: (ids: string[]) => Promise<T[] | null>,
+): Promise<T[]> {
+  const files = new Map(images.map((file) => [file.file_id, file]));
+  const pending = ids.filter((id) => !files.has(id));
+  if (pending.length) {
+    const fetched = await fetchFiles(pending);
+    for (const file of fetched ?? []) {
+      files.set(file.file_id, file);
+    }
+  }
+
+  const ordered: T[] = [];
+  const missing: string[] = [];
+  for (const id of ids) {
+    const file = files.get(id);
+    if (file) {
+      ordered.push(file);
+    } else {
+      missing.push(id);
+    }
+  }
+  if (missing.length || !ids.length) {
+    const available = images.map((file) => file.file_id);
+    const reason = missing.length
+      ? `Unknown image IDs: ${JSON.stringify(missing)}.`
+      : 'Missing image IDs.';
+    throw new ToolInputError(
+      `${reason} Available image IDs in this conversation: ${JSON.stringify(available)}. Retry with valid image_ids.`,
+    );
+  }
+  return ordered;
+}
 
 /** Text the model receives when an image API answers without image data. */
 export const EMPTY_IMAGE_MESSAGE =
