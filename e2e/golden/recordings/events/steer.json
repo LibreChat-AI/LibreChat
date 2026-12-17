@@ -1,0 +1,386 @@
+{
+  "caller": {
+    "accepted": {
+      "body": {
+        "availableAt": "<time>",
+        "id": "<id:1>",
+        "replayed": false,
+        "status": "pending"
+      },
+      "status": 202,
+      "type": "application/json"
+    },
+    "delivery": {
+      "body": {
+        "attempts": 1,
+        "availableAt": "<time>",
+        "createdAt": "<time>",
+        "id": "<id:1>",
+        "result": {
+          "conversationId": "<id:2>",
+          "generationCreatedAt": "<time>",
+          "mode": "fire",
+          "responseMessageId": "<id:3>",
+          "status": "started",
+          "streamId": "<id:2>"
+        },
+        "run": {
+          "endedAt": "<time>",
+          "startedAt": "<time>",
+          "status": "succeeded"
+        },
+        "settledAt": "<time>",
+        "status": "succeeded"
+      },
+      "status": 200,
+      "type": "application/json"
+    },
+    "steered": {
+      "body": {
+        "availableAt": "<time>",
+        "id": "<id:4>",
+        "replayed": false,
+        "status": "pending"
+      },
+      "status": 202,
+      "type": "application/json"
+    },
+    "steering": {
+      "body": {
+        "attempts": 1,
+        "availableAt": "<time>",
+        "createdAt": "<time>",
+        "id": "<id:4>",
+        "result": {
+          "conversationId": "<id:2>",
+          "mode": "steer",
+          "position": 1,
+          "preempt": false,
+          "status": "queued",
+          "steerId": "<id:5>"
+        },
+        "settledAt": "<time>",
+        "status": "succeeded"
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [
+    {
+      "args": {
+        "value": "one"
+      },
+      "headers": {},
+      "method": "tools/call",
+      "server": "plain",
+      "tool": "echo"
+    }
+  ],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Item 7 is ready",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["echo_mcp_plain"],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "Item 7 is ready",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\"}",
+                "name": "echo_mcp_plain"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "plain echo one",
+          "name": "echo_mcp_plain",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        },
+        {
+          "content": "Answer in French",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["echo_mcp_plain"],
+      "usage": {
+        "input": 1102,
+        "output": 102
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<id:3>",
+        "lastSeenAt": "<time>",
+        "maxContextTokens": 30400,
+        "messages": ["<object:1>", "<object:2>"],
+        "resendFiles": true,
+        "tags": [],
+        "title": "New Chat",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "events",
+        "expiresAt": "<time>",
+        "inputTokens": 2203,
+        "keyId": "<object:3>",
+        "outputTokens": 203,
+        "runId": "<id:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [
+      {
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:6>",
+        "model": null,
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "Item 7 is ready",
+        "tokenCount": "<estimate>",
+        "trigger": {
+          "event": {
+            "occurredAt": "<time>",
+            "type": "golden.ready"
+          },
+          "subject": {
+            "id": "<object:3>",
+            "kind": "key"
+          }
+        },
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "attachments": [],
+        "content": [
+          {
+            "tool_call": {
+              "args": "{\"value\":\"one\"}",
+              "id": "call_golden_101_1",
+              "mcpServerName": "plain",
+              "name": "echo_mcp_plain",
+              "output": "plain echo one",
+              "progress": 1,
+              "roundId": "<step:1>",
+              "runStepClosedAt": "<time>",
+              "runStepDurationMs": "<duration>",
+              "runStepStatus": "completed",
+              "stepId": "<step:1>",
+              "toolExecutionDurationMs": "<duration>",
+              "toolPreparationDurationMs": "<duration>",
+              "type": "tool_call"
+            },
+            "type": "tool_call"
+          },
+          {
+            "clientSteerId": "<id:4>",
+            "createdAt": "<time>",
+            "steer": "Answer in French",
+            "steerId": "<id:5>",
+            "type": "steer"
+          },
+          {
+            "text": "In French, then",
+            "type": "text"
+          }
+        ],
+        "contextMeta": {
+          "calibrationRatio": "<estimate>",
+          "encoding": "o200k_base",
+          "fading": {
+            "budgetTokens": "<estimate>",
+            "masked": false,
+            "v": 2
+          },
+          "fadingTiers": [
+            {
+              "agentId": "<agent main>",
+              "budgetTokens": "<estimate>",
+              "masked": false,
+              "v": 2
+            }
+          ]
+        },
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": false,
+        "messageId": "<id:3>",
+        "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 4,
+              "messageTokens": "<estimate>",
+              "summaryTokens": 0,
+              "systemMessageTokens": 0,
+              "toolCount": 1,
+              "toolMessageTokenCounts": {
+                "echo_mcp_plain": "<estimate>"
+              },
+              "toolMessageTokens": "<estimate>",
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "echo_mcp_plain": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 102,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<id:3>"
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 2203,
+            "output": 203
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:6>",
+        "sender": "Golden main",
+        "text": "",
+        "tokenCount": 203,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "userSubmittedMessageFieldPaths": [],
+        "userSubmittedPaths": ["/content/1"]
+      }
+    ],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<id:3>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<id:3>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -102,
+        "tokenType": "completion",
+        "tokenValue": -612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<id:3>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:3>",
+        "messageId": "<id:3>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1102,
+        "tokenType": "prompt",
+        "tokenValue": -6612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

@@ -101,7 +101,8 @@ export class Client {
     };
   }
 
-  private request(path: string, options: Options, signal?: AbortSignal): Promise<Response> {
+  /** The bare response, for a caller that needs its headers. */
+  request(path: string, options: Options = {}, signal?: AbortSignal): Promise<Response> {
     const timeout = AbortSignal.timeout(60_000);
     return fetch(`${this.origin()}${path}`, {
       method: options.method ?? (options.body ? 'POST' : 'GET'),
@@ -112,6 +113,7 @@ export class Client {
         ...options.headers,
       },
       body: options.body && JSON.stringify(options.body),
+      redirect: 'manual',
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   }

@@ -7,6 +7,7 @@ import type {
 import type { ResponseTurnIntent } from './foreground';
 import type { InternalMessage } from './service';
 import type { Response } from './types';
+import { readResponseProjectionState } from './projectionState';
 import { projectStoredResponseMessage } from './foreground';
 import { projectResponseInputContent } from './persistence';
 import { convertInputToMessages } from './service';
@@ -41,6 +42,7 @@ export function projectCanonicalResponseTurn(
   )
     throw new Error('Response input projection changed');
   const response = JSON.parse(receipt.responseJSON) as Response;
+  const privateReasoning = readResponseProjectionState(response, intent.projectionState);
   const projectedInputs = intent.inputs.map((layout, index) => {
     if (
       layout.index !== index ||
@@ -97,7 +99,12 @@ export function projectCanonicalResponseTurn(
       {
         messageId: record.responseId,
         conversationId: record.conversationId,
-        ...projectStoredResponseMessage(response, intent.parentMessageId, intent.mcpServerNames),
+        ...projectStoredResponseMessage(
+          response,
+          intent.parentMessageId,
+          intent.mcpServerNames,
+          privateReasoning,
+        ),
         ...intent.trace,
         isCreatedByUser: false,
         sender: 'Agent',

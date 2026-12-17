@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { RequestInit } from 'undici';
 import type { OpenAIParameters } from '~/types';
+import { getOpenAITransportTarget } from './transportIdentity';
 import { getOpenAIConfig } from './config';
 import { knownOpenAIParams } from './llm';
 
@@ -49,6 +50,10 @@ describe('getOpenAIConfig', () => {
       const fetchOptions = result.configOptions?.fetchOptions as RequestInit;
       expect(fetchOptions.redirect).toBe('error');
       expect(result.configOptions?.fetch).toEqual(expect.any(Function));
+      const options = result.configOptions ?? {};
+      expect(getOpenAITransportTarget(options, 'fetch', options.fetch)).toMatchObject({
+        proxy: 'http://127.0.0.1:3128',
+      });
     } finally {
       process.env = previousEnv;
     }

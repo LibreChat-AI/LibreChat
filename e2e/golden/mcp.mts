@@ -16,13 +16,18 @@ export interface Call {
 }
 
 const PREFIX = 'x-golden-';
-const SERVERS = new Set(['plain', 'bound', 'parented']);
+const SERVERS = new Set(['plain', 'bound', 'parented', 'locked']);
+/** What `/token` hands out and `/locked` then accepts. */
+const ACCESS = 'golden-access';
+/** One red pixel. */
+const PICTURE =
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
 
 /**
  * Real MCP servers, one per path, behind one port:
  * - `/plain`: no values from the run in its headers
  * - `/bound` and `/parented`: headers made from the request (see `config.mts`)
- * - `/locked`: answers 401 until someone signs in
+ * - `/locked`: answers 401 without the token that `/token` gives for a sign-in
  */
 export class Mcp {
   calls: Call[] = [];
@@ -34,6 +39,8 @@ export class Mcp {
    */
   together = 0;
   private waiting: { key: string; answer: () => void }[] = [];
+  /** While set, every tool call waits here, after it was noted. */
+  holdTool: Gate | undefined;
   private sessions = new Map<string, StreamableHTTPServerTransport>();
   private server: http.Server;
   private timeline: Timeline;
@@ -54,6 +61,7 @@ export class Mcp {
 
   async stop(): Promise<void> {
     this.hold?.open();
+    this.holdTool?.open();
     this.server.closeAllConnections();
     await new Promise((resolve) => this.server.close(resolve));
   }
@@ -63,11 +71,19 @@ export class Mcp {
     this.hold = undefined;
     this.together = 0;
     this.waiting = [];
+    this.holdTool = undefined;
   }
 
   private async answer(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const name = new URL(req.url ?? '/', 'http://mcp').pathname.slice(1);
-    if (name === 'locked') {
+    if (name === 'token') {
+      req.resume();
+      this.timeline.add('mcp', 'token');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ access_token: ACCESS, token_type: 'Bearer', expires_in: 3600 }));
+      return;
+    }
+    if (name === 'locked' && req.headers.authorization !== `Bearer ${ACCESS}`) {
       req.resume();
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
       return;
@@ -83,6 +99,7 @@ export class Mcp {
     if (this.hold) await this.hold.opened;
     if (this.together > 0 && at(body, 'method') === 'tools/call')
       await this.meet(JSON.stringify(at(body, 'params')));
+    if (at(body, 'method') === 'tools/call') await this.holdTool?.opened;
 
     const header = req.headers['mcp-session-id'];
     let transport = typeof header === 'string' ? this.sessions.get(header) : undefined;
@@ -140,5 +157,11 @@ function tools(name: string): McpServer {
       }),
     );
   }
+  server.registerTool('draw', { description: 'Returns a picture.', inputSchema }, () => ({
+    content: [
+      { type: 'text', text: 'One red pixel' },
+      { type: 'image', data: PICTURE, mimeType: 'image/png' },
+    ],
+  }));
   return server;
 }

@@ -401,6 +401,7 @@
               "mcpServerName": "plain",
               "name": "guarded_mcp_plain",
               "output": "plain guarded one",
+              "roundId": "<step:1>",
               "runStepStatus": "completed"
             },
             "type": "tool_call"

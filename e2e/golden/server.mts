@@ -10,8 +10,19 @@ import { createConfig } from './config.mts';
 import { at, parse } from './json.mts';
 
 const STARTUP_MS = 180_000;
+/** MongoDB gets 10 seconds otherwise, which a busy machine can take. */
+const MONGO_MS = 60_000;
 /** What the child may keep of this process's environment: never a developer's credentials. */
 const KEPT = ['PATH', 'HOME', 'TEMP', 'TMP', 'TMPDIR', 'SYSTEMROOT', 'USERPROFILE', 'LOCALAPPDATA'];
+
+/** `E2E_REQUIRE_REDIS_STREAMS` stops a server that would fall back to memory. */
+const REDIS = {
+  USE_REDIS: 'true',
+  USE_REDIS_STREAMS: 'true',
+  E2E_REQUIRE_REDIS_STREAMS: 'true',
+  REDIS_URI: process.env.GOLDEN_REDIS_URI ?? 'redis://127.0.0.1:6379/15',
+  REDIS_KEY_PREFIX: `golden-${randomBytes(6).toString('hex')}`,
+};
 
 async function freePort(): Promise<number> {
   const server = net.createServer();
@@ -20,6 +31,16 @@ async function freePort(): Promise<number> {
   await new Promise((resolve) => server.close(resolve));
   if (address == null || typeof address === 'string') throw new Error('No free port');
   return address.port;
+}
+
+/** How a file's server differs from the plain one. */
+export interface Setup {
+  /** MongoDB as a replica set, which the app's transactions need. */
+  replicated?: boolean;
+  /** Run events and state in Redis, as behind more than one server, and not in memory. */
+  redis?: boolean;
+  /** How long a run waits for an approval. */
+  approvalSeconds?: number;
 }
 
 /** The real server in a process of its own, with a memory MongoDB and an empty home. */
@@ -32,11 +53,10 @@ export class Server {
   private child: ChildProcess | undefined;
   /** Owned here, not by the server, so it is stopped even when the server is killed. */
   private database: MongoMemoryServer | MongoMemoryReplSet | undefined;
-  private replicated: boolean;
+  private setup: Setup;
 
-  /** `replicated`: MongoDB as a replica set, which the app's transactions need. */
-  constructor(replicated: boolean) {
-    this.replicated = replicated;
+  constructor(setup: Setup) {
+    this.setup = setup;
   }
 
   async start(urls: { provider: string; mcp: string }): Promise<void> {
@@ -48,11 +68,16 @@ export class Server {
       '<!doctype html><html lang="en-US"><head><base href="/" /></head><body></body></html>',
     );
     const config = path.join(this.home, 'librechat.yaml');
-    fs.writeFileSync(config, JSON.stringify(createConfig(urls), null, 2));
+    fs.writeFileSync(config, JSON.stringify(createConfig(urls, this.setup), null, 2));
 
-    this.database = this.replicated
-      ? await MongoMemoryReplSet.create({ replSet: { count: 1, ip: '127.0.0.1' } })
-      : await MongoMemoryServer.create({ instance: { ip: '127.0.0.1' } });
+    this.database = this.setup.replicated
+      ? await MongoMemoryReplSet.create({
+          replSet: { count: 1, ip: '127.0.0.1' },
+          instanceOpts: [{ launchTimeout: MONGO_MS }],
+        })
+      : await MongoMemoryServer.create({
+          instance: { ip: '127.0.0.1', launchTimeout: MONGO_MS },
+        });
     this.mongo = this.database.getUri('golden');
 
     const port = await freePort();
@@ -77,6 +102,7 @@ export class Server {
         E2E_USE_MEMORY_MONGO: 'false',
         E2E_RUNTIME_ENV_PATH: runtime,
         E2E_SCHEDULE_TICK: 'true',
+        ...(this.setup.redis && REDIS),
       },
     });
     fs.closeSync(log);

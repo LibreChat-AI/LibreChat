@@ -312,6 +312,7 @@
               "mcpServerName": "bound",
               "name": "echo_mcp_bound",
               "output": "bound echo one",
+              "roundId": "<step:1>",
               "runStepStatus": "completed"
             },
             "type": "tool_call"

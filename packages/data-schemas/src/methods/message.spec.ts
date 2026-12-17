@@ -24,6 +24,7 @@ import { createConversationRetention } from './retention';
 import { historyLeaseKey } from '~/utils/lease';
 import { createShareMethods } from './share';
 import { createModels } from '../models';
+import { createMethods } from './index';
 import logger from '~/config/winston';
 
 const waitForTimestampTick = () => new Promise((resolve) => setTimeout(resolve, 2));
@@ -3858,6 +3859,74 @@ describe('Message Operations', () => {
       }
       for (const message of wire(await getMessages(filter, 'text messageId'))) {
         expect(message).not.toHaveProperty('trigger');
+      }
+    });
+
+    it('keeps _id-only message reads pure inclusion when playground history witnessing is wired', async () => {
+      const conversationId = uuidv4();
+      const userId = 'docdb-proj-user';
+      const first = await Message.create({
+        messageId: 'docdb-msg-1',
+        conversationId,
+        user: userId,
+        isCreatedByUser: true,
+        sender: 'User',
+        text: 'full body that must not be over-fetched',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        playgroundEdge: 'pending-op',
+      });
+      const second = await Message.create({
+        messageId: 'docdb-msg-2',
+        conversationId,
+        user: userId,
+        isCreatedByUser: false,
+        sender: 'Agent',
+        text: 'second page body',
+        createdAt: new Date('2026-01-01T00:01:00.000Z'),
+      });
+      const wired = createMethods(mongoose);
+      const projections: Array<Record<string, number> | undefined> = [];
+      const originalFind = Message.collection.find.bind(Message.collection);
+      const findSpy = jest
+        .spyOn(Message.collection, 'find')
+        .mockImplementation((queryFilter, options) => {
+          projections.push(options?.projection);
+          return originalFind(queryFilter, options);
+        });
+      try {
+        const listed = await wired.getMessages({ conversationId, user: userId }, '_id');
+        const page1 = await wired.getMessagesByCursor(
+          { conversationId, user: userId },
+          { select: '_id', limit: 1 },
+        );
+        const page2 = await wired.getMessagesByCursor(
+          { conversationId, user: userId },
+          { select: '_id', limit: 1, cursor: page1.nextCursor },
+        );
+        const saved = await wired.saveConvo(
+          { userId },
+          { conversationId, endpoint: EModelEndpoint.agents, title: 'DocDB test' },
+        );
+
+        expect(listed).toEqual([{ _id: first._id }, { _id: second._id }]);
+        expect(page1.messages).toEqual([{ _id: second._id }]);
+        expect(page1.nextCursor).toBeTruthy();
+        expect(page2.messages).toEqual([{ _id: first._id }]);
+        expect(page2.nextCursor).toBeNull();
+        expect(saved).toMatchObject({ messages: [first._id, second._id] });
+      } finally {
+        findSpy.mockRestore();
+      }
+      expect(projections.length).toBeGreaterThanOrEqual(4);
+      for (const projection of projections) {
+        expect(projection).toBeDefined();
+        expect(Object.values(projection!)).not.toContain(0);
+        expect(projection).toMatchObject({
+          _id: 1,
+          playgroundEdge: 1,
+          playgroundTurn: 1,
+          playgroundSequence: 1,
+        });
       }
     });
 

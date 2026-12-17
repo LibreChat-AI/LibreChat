@@ -1,7 +1,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Gate, Timeline } from './timeline.mts';
-import { isRecord, readJson } from './json.mts';
+import { at, isRecord, readJson } from './json.mts';
 import { MODELS } from './config.mts';
 
 export interface ToolUse {
@@ -18,8 +18,18 @@ export interface Turn {
   refuse?: { status: number; message: string };
   /** Drop the connection once the text is sent. */
   cut?: boolean;
+  /** Wait here before answering at all. */
+  wait?: Gate;
   /** Send the text, then wait here before ending. */
   hold?: Gate;
+}
+
+/** What an answer carries in either protocol. */
+interface Answer {
+  id: string;
+  model: string;
+  usage: { input: number; output: number };
+  calls: { id: string; function: { name: string; arguments: string } }[];
 }
 
 /** One request the provider answered, and what it charged for. */
@@ -34,7 +44,7 @@ export interface Attempt {
 }
 
 /**
- * An OpenAI-compatible provider that answers from a script. Turns are queued per model, so a
+ * A provider that answers from a script, in OpenAI's protocol and in Anthropic's. Turns are queued per model, so a
  * parent and its subagent, or two agents running side by side, cannot take each other's answer.
  * Every attempt reports its own token counts, which lets a usage record be traced to its attempt.
  */
@@ -42,6 +52,11 @@ export class Provider {
   attempts: Attempt[] = [];
   /** Requests for which the case wrote no turn. */
   unscripted: string[] = [];
+  /**
+   * While set, no request is answered before it opens. The web chat sets it until the browser
+   * follows the run: what a late reader is told about finished steps depends on how late it is.
+   */
+  followed: Gate | undefined;
   private turns = new Map<string, Turn[]>();
   /** Answers given per model, which number the tokens and ids each one carries. */
   private served = new Map<string, number>();
@@ -82,13 +97,16 @@ export class Provider {
   clear(): void {
     this.attempts = [];
     this.unscripted = [];
+    this.followed = undefined;
     this.served.clear();
     this.turns.clear();
   }
 
   private async answer(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const body = await readJson(req);
-    if (req.method !== 'POST' || !req.url?.endsWith('/chat/completions') || !isRecord(body)) {
+    const native = req.url?.split('?')[0].endsWith('/messages') === true;
+    const known = native || req.url?.endsWith('/chat/completions');
+    if (req.method !== 'POST' || !known || !isRecord(body)) {
       res.writeHead(404).end();
       return;
     }
@@ -110,6 +128,8 @@ export class Provider {
       attempt.outcome = 'refused';
       return;
     }
+    await this.followed?.opened;
+    if (turn.wait) await turn.wait.opened;
     if (turn.refuse) {
       attempt.outcome = 'refused';
       refuse(res, turn.refuse.status, turn.refuse.message);
@@ -164,6 +184,11 @@ export class Provider {
       return;
     }
 
+    if (native) {
+      await this.messages(res, turn, attempt, { id, model, usage, calls });
+      return;
+    }
+
     const write = (choices: unknown[], extra: Record<string, unknown> = {}) =>
       res.write(
         `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1, model, choices, ...extra })}\n\n`,
@@ -193,6 +218,67 @@ export class Provider {
     write([], { usage: reported });
     res.end('data: [DONE]\n\n');
   }
+
+  /** The scripted answer as a stream of Anthropic's `/v1/messages`. */
+  private async messages(
+    res: http.ServerResponse,
+    turn: Turn,
+    attempt: Attempt,
+    { id, model, usage, calls }: Answer,
+  ): Promise<void> {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+    emit(res, 'message_start', {
+      message: {
+        id,
+        type: 'message',
+        role: 'assistant',
+        model,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: { input_tokens: usage.input, output_tokens: 1 },
+      },
+    });
+    let index = 0;
+    const block = (content: Record<string, unknown>, deltas: Record<string, unknown>[]) => {
+      emit(res, 'content_block_start', { index, content_block: content });
+      for (const delta of deltas) emit(res, 'content_block_delta', { index, delta });
+      emit(res, 'content_block_stop', { index });
+      index += 1;
+    };
+    if (turn.reasoning)
+      block({ type: 'thinking', thinking: '', signature: '' }, [
+        { type: 'thinking_delta', thinking: turn.reasoning },
+        { type: 'signature_delta', signature: 'golden-signature' },
+      ]);
+    if (turn.text)
+      block(
+        { type: 'text', text: '' },
+        turn.text.map((text) => ({ type: 'text_delta', text })),
+      );
+    if (turn.cut) {
+      attempt.outcome = 'cut';
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      res.destroy();
+      return;
+    }
+    for (const call of calls)
+      block({ type: 'tool_use', id: call.id, name: call.function.name, input: {} }, [
+        { type: 'input_json_delta', partial_json: call.function.arguments },
+      ]);
+    attempt.usage = usage;
+    emit(res, 'message_delta', {
+      delta: { stop_reason: calls.length > 0 ? 'tool_use' : 'end_turn', stop_sequence: null },
+      usage: { output_tokens: usage.output },
+    });
+    emit(res, 'message_stop', {});
+    res.end();
+  }
+}
+
+/** One event of Anthropic's stream, whose name is also the type in its data. */
+function emit(res: http.ServerResponse, type: string, data: Record<string, unknown>): void {
+  res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
 }
 
 function closed(res: http.ServerResponse): Promise<void> {
@@ -207,6 +293,6 @@ function refuse(res: http.ServerResponse, status: number, message: string): void
 function toolNames(tools: unknown): string[] {
   if (!Array.isArray(tools)) return [];
   return tools
-    .map((tool) => (isRecord(tool) && isRecord(tool.function) ? String(tool.function.name) : '?'))
+    .map((tool) => String(at(tool, 'function', 'name') ?? at(tool, 'name') ?? '?'))
     .sort();
 }
