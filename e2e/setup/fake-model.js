@@ -1757,9 +1757,12 @@ function artifactCallResponses(text, toolNames, conversationId) {
   return {
     responses: [''],
     resolveInvocation: async (messages, options) => {
+      /** A read has the text of the file below its first line, inside of a tag. */
       const heard = ({ id }) => {
         const message = findLastToolMessage(messages, id);
-        return message && JSON.parse(getContentText(message.content));
+        if (!message) return undefined;
+        const [header, , ...text] = getContentText(message.content).split('\n');
+        return { ...JSON.parse(header), text: text.slice(0, -1).join('\n') };
       };
       const saved = heard(first);
       if (!saved) {
@@ -1771,7 +1774,7 @@ function artifactCallResponses(text, toolNames, conversationId) {
         return { response: `E2E ${name} refused: ${refusal.code}, live ${saved.live_version}` };
       }
       if (!repair) {
-        return { response: `E2E ${name} done` };
+        return { response: `E2E ${name} done ${saved.text}`.trim() };
       }
       if (render?.status !== 'errors') {
         return { response: `E2E artifact displayed: ${render?.status} ${render?.reason ?? ''}` };

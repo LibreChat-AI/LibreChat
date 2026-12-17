@@ -170,6 +170,7 @@ export async function discoverRemoteRunAgents<TContext>(
           userId,
           role,
           resourceId,
+          req.user?.idOnTheSource,
         );
         return hasPermissions(permissions, requiredPermission);
       },

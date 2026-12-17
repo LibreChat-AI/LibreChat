@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import type { AgentDetail } from './agents.helpers';
@@ -90,6 +91,13 @@ test('an artifact opens beside the chat, follows its updates and is there after 
     await expect(content(page).locator('h1')).toHaveCSS('color', 'rgb(1, 2, 3)');
     await expect(panel(page).getByRole('heading', { name: TITLE })).not.toBeFocused();
     await expect(row(page, 1)).toHaveAttribute('aria-expanded', 'true');
+    /** What is inside of the frame is the model's, and the frame hides it from this check. */
+    const scan = await new AxeBuilder({ page })
+      .include('section:has(iframe[src*="/exhibit/"])')
+      .exclude('iframe')
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+      .analyze();
+    expect(scan.violations).toEqual([]);
 
     await sendMessageAndWaitForCompletion(
       page,
@@ -244,43 +252,73 @@ test('a change that is based on an older version is refused, and nothing is lost
     });
     expect(artifact.currentVersion).toBe(2);
     await sendMessageAndWaitForCompletion(page, change(2, 'Informed'));
-    /** The person still looks at the first version, so the panel says that there is a newer one. */
-    await expect(content(page, title).locator('h1')).toHaveText('First');
+    /** The panel follows the agent, past the version that came from the other tab. */
+    const shown = content(page, title).locator('h1');
+    await expect(shown).toHaveText('Informed');
+
+    /** Whoever has chosen an older version stays there, and is told that there is a newer one. */
+    await panel(page, title).getByRole('button', { name: 'Version 3' }).click();
+    await page.getByRole('menuitemradio', { name: /^Version 1/ }).click();
+    await expect(shown).toHaveText('First');
+    await sendMessageAndWaitForCompletion(page, change(3, 'Latest'));
+    await expect(row(page, 4, title)).toBeVisible();
+    await expect(shown).toHaveText('First');
     await panel(page, title).getByRole('button', { name: 'Show the newest version' }).click();
-    await expect(content(page, title).locator('h1')).toHaveText('Informed');
-    await expect(panel(page, title).getByRole('button', { name: 'Version 3' })).toBeVisible();
+    await expect(shown).toHaveText('Latest');
   });
 });
 
-test('documents and diagrams are drawn here, and nothing is loaded from elsewhere', async ({
-  page,
-}) => {
-  test.setTimeout(150_000);
-  const outside: string[] = [];
-  page.on('request', (request) => {
-    const { hostname, protocol } = new URL(request.url());
-    const isLocal = /(^|\.)localhost$|^127\.0\.0\.1$/.test(hostname);
-    if (/^(http|ws)s?:$/.test(protocol) && !isLocal) outside.push(request.url());
-  });
-  await withAuthor(page, async () => {
-    const document = {
-      title: 'Plan',
-      kind: 'document',
-      files: [{ path: 'plan.md', content: '# Plan\n\n![x](https://pictures.example/x.png)' }],
-    };
-    await sendMessageAndWaitForCompletion(page, callPrompt('create_artifact', document));
-    await expect(content(page, 'Plan').locator('h1')).toHaveText('Plan');
+for (const { kind, path, text, element } of [
+  { kind: 'html', path: 'index.html', text: '<h1>Seed</h1>', element: 'h1' },
+  {
+    kind: 'document',
+    path: 'plan.md',
+    text: '# Seed ![x](https://pictures.example/x.png)',
+    element: 'h1',
+  },
+  { kind: 'diagram', path: 'flow.mmd', text: 'graph TD; Seed-->Plant;', element: 'svg >> nth=0' },
+]) {
+  test(`an agent creates, reads and changes a ${kind}, and nothing is loaded from elsewhere`, async ({
+    page,
+  }) => {
+    test.setTimeout(150_000);
+    const outside: string[] = [];
+    page.on('request', (request) => {
+      const { hostname, protocol } = new URL(request.url());
+      const isLocal = /(^|\.)localhost$|^127\.0\.0\.1$/.test(hostname);
+      if (/^(http|ws)s?:$/.test(protocol) && !isLocal) outside.push(request.url());
+    });
+    const title = `Garden ${kind}`;
+    const drawn = content(page, title).locator(element);
+    await withAuthor(page, async (token) => {
+      const files = [{ path, content: text }];
+      await sendMessageAndWaitForCompletion(
+        page,
+        callPrompt('create_artifact', { title, kind, files }),
+      );
+      await expect(drawn).toContainText('Seed');
 
-    const diagram = {
-      title: 'Flow',
-      kind: 'diagram',
-      files: [{ path: 'flow.mmd', content: 'graph TD; Seed-->Plant;' }],
-    };
-    await sendMessageAndWaitForCompletion(page, callPrompt('create_artifact', diagram));
-    await expect(content(page, 'Flow').locator('svg').first()).toContainText('Seed');
+      const { artifactId: artifact_id } = await published(page, token, title);
+      await panel(page, title).getByRole('button', { name: 'Close artifact' }).click();
+      await sendMessageAndWaitForCompletion(page, callPrompt('read_artifact', { artifact_id }));
+      const answer = messagesView(page).getByText('E2E read_artifact done');
+      await expect(answer).toContainText('Seed');
+      /** Reading opens nothing by itself, and leaves the person a row to open it from. */
+      await expect(row(page, 1, title)).toHaveCount(2);
+      await expect(panel(page, title)).toHaveCount(0);
+      await row(page, 1, title).last().click();
+      await expect(drawn).toContainText('Seed');
+
+      const edits = [{ path, old_text: 'Seed', new_text: 'Bulb' }];
+      await sendMessageAndWaitForCompletion(
+        page,
+        callPrompt('update_artifact', { artifact_id, base_version: 1, edits }),
+      );
+      await expect(drawn).toContainText('Bulb');
+    });
+    expect(outside).toEqual([]);
   });
-  expect(outside).toEqual([]);
-});
+}
 
 test('another person has an artifact only for as long as it is shared', async ({
   page,

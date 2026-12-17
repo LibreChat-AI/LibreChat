@@ -53,6 +53,7 @@ import {
   PermissionTypes,
   RetentionMode,
   AgentCapabilities,
+  exhibitsConfigSchema,
   configSchema,
   setFileConfigRegexCompiler,
 } from 'librechat-data-provider';
@@ -80,6 +81,7 @@ import { getMCPRequestContext } from '~/mcp/request';
 import type { ProjectFileRecord } from '../../projects/resources';
 import { toCanonicalProjectResource } from '../../projects/resources';
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '../initialize';
+import { resolveMarkerTools } from '../markers';
 import { resolveToolApprovalPolicy } from '../hitl/policy';
 import { resolveAgentBuilderRunApproval } from '../builder';
 import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
@@ -9514,7 +9516,12 @@ describe('initializeAgent — artifact_tools marker', () => {
 
   async function initialize(
     artifactToolsEnabled: boolean,
-    options: { create?: boolean; isRoleDown?: boolean; tool_options?: Agent['tool_options'] } = {},
+    options: {
+      v1?: boolean;
+      create?: boolean;
+      isRoleDown?: boolean;
+      tool_options?: Agent['tool_options'];
+    } = {},
   ) {
     const { generateArtifactsPrompt } = jest.requireMock('~/prompts') as {
       generateArtifactsPrompt: jest.Mock;
@@ -9530,7 +9537,9 @@ describe('initializeAgent — artifact_tools marker', () => {
     }
     agent.tools = [AgentCapabilities.artifact_tools];
     agent.tool_options = options.tool_options;
-    agent.artifacts = 'enabled' as never;
+    if (options.v1 !== false) {
+      agent.artifacts = 'enabled' as never;
+    }
     loadTools.mockResolvedValue({
       tools: [],
       toolContextMap: {},
@@ -9576,6 +9585,31 @@ describe('initializeAgent — artifact_tools marker', () => {
     const { tools, prompt } = await initialize(false);
     expect(tools.size).toBe(0);
     expect(prompt).toContain(V1_PROMPT);
+  });
+
+  it.each([
+    { v1: true, v2: false, available: true, gets: 'the v1 prompt' },
+    { v1: true, v2: false, available: false, gets: 'the v1 prompt' },
+    { v1: false, v2: true, available: true, gets: 'the tools' },
+    { v1: false, v2: true, available: false, gets: 'neither' },
+    { v1: true, v2: true, available: true, gets: 'the tools' },
+    { v1: true, v2: true, available: false, gets: 'the v1 prompt' },
+  ])('gives $gets with v1 $v1, v2 $v2, v2 available $available', async (agent) => {
+    const { artifactToolsEnabled } = resolveMarkerTools({
+      tools: agent.v2 ? [AgentCapabilities.artifact_tools] : [],
+      config: {
+        exhibits: exhibitsConfigSchema.parse({
+          enabled: agent.available,
+          origin: { url: 'https://artifacts.example.com' },
+        }),
+      },
+      checkCapability: () => true,
+      canUseTool: () => true,
+      filter: () => true,
+    });
+    const { tools, prompt } = await initialize(artifactToolsEnabled, agent);
+    expect(tools.has('create_artifact')).toBe(agent.gets === 'the tools');
+    expect(prompt.includes(V1_PROMPT)).toBe(agent.gets === 'the v1 prompt');
   });
 
   it('keeps v1 when the role cannot be read and no tool is added', async () => {

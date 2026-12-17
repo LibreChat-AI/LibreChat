@@ -221,6 +221,9 @@ jest.mock('~/server/services/MCP', () => ({
   resolveConfigServers: jest.fn().mockResolvedValue({}),
   resolveMcpConfigNames: (...args) => mockResolveMcpConfigNames(...args),
   resolveAllMcpConfigs: (...args) => mockResolveAllMcpConfigs(...args),
+  resolveMcpConfigSnapshot: async (...args) => ({
+    servers: await mockResolveAllMcpConfigs(...args),
+  }),
   getServerConnectionStatus: jest.fn(),
 }));
 
@@ -5122,11 +5125,7 @@ describe('MCP Routes', () => {
         expect(mockRegistryInstance.inspectServerUpdate).not.toHaveBeenCalled();
       });
 
-      it('allows PATCH without CONFIGURE_OBO when OBO is unchanged', async () => {
-        // Editor without CONFIGURE_OBO should still be able to edit non-OBO fields
-        // (title, URL, description) on an OBO server as long as the OBO block is
-        // re-sent unchanged. Closes the regression where any save of an OBO server
-        // by such a user was rejected even when OBO itself was not being modified.
+      it('allows contact edits without CONFIGURE_OBO when OBO is unchanged', async () => {
         db.getRoleByName.mockResolvedValue({
           name: 'USER',
           permissions: {
@@ -5141,9 +5140,11 @@ describe('MCP Routes', () => {
           ...oboConfig,
           obo: { scopes: 'api://mcp-server-id/Mcp.Tools.ReadWrite' },
         });
+        const contact = { name: 'Support' };
         mockRegistryInstance.inspectServerUpdate.mockResolvedValue({
           ...oboConfig,
           title: 'Renamed OBO Server',
+          support_contact: contact,
         });
         mockRegistryInstance.commitDBServerUpdate.mockImplementation(async (_, next) => ({
           previous: {},
@@ -5156,11 +5157,18 @@ describe('MCP Routes', () => {
             config: {
               ...oboConfig,
               title: 'Renamed OBO Server',
+              support_contact: contact,
               obo: { scopes: 'api://mcp-server-id/Mcp.Tools.ReadWrite' },
             },
           });
 
         expect(response.status).toBe(200);
+        expect(mockRegistryInstance.inspectServerUpdate).toHaveBeenCalledWith(
+          'obo-server',
+          expect.objectContaining({ support_contact: contact }),
+          'DB',
+          'test-user-id',
+        );
         expect(mockRegistryInstance.commitDBServerUpdate).toHaveBeenCalled();
       });
 

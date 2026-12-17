@@ -18,6 +18,11 @@ export interface Exhibit extends LibraryArtifact {
   quiet?: boolean;
   /** The arguments that it was previewed from. The preview stays until this version is there. */
   drawn?: string;
+  /**
+   * Whether the reader chose this version when there was a newer one, and so stays there. Not known
+   * of one that was opened from its row.
+   */
+  held?: boolean;
 }
 
 /** The artifact in the panel. */
@@ -49,10 +54,10 @@ export const openExhibitAtom = atom(null, (_get, set, artifact: LibraryArtifact 
 });
 
 /** Another version, which the reader has chosen. The artifact is theirs from then on. */
-export const showExhibitVersionAtom = atom(null, (get, set, version: number) => {
+export const showExhibitVersionAtom = atom(null, (get, set, version: number, held: boolean) => {
   const shown = get(exhibitAtom);
   if (shown) {
-    set(exhibitAtom, { ...shown, version, quiet: false, drawn: undefined });
+    set(exhibitAtom, { ...shown, version, held, quiet: false, drawn: undefined });
   }
 });
 
@@ -120,18 +125,33 @@ export const settleExhibitAtom = atom(null, (get, set, callId: string) => {
 });
 
 /**
- * Takes in what the reply being written has published. A panel that shows the version before
- * moves on to the new one, and an artifact that is new opens if the place is free or holds one that
- * came by itself as well. A reader who looks at an older version, or has opened something, is left
- * there.
+ * Whether the reader wants to stay at the version shown. The number of the next one does not tell:
+ * others may have published in between, and the reader of what was the newest is still shown what
+ * comes. `newest` is the newest version at the time when the shown one was loaded.
+ */
+function isHeld({ held, version }: Exhibit, next: number, newest: number | undefined): boolean {
+  return held ?? (next !== version + 1 && newest !== version);
+}
+
+/**
+ * Takes in what the reply being written has published. A panel that shows the artifact moves on to
+ * the new version, and an artifact that is new opens if the place is free or holds one that came by
+ * itself as well. A reader who has chosen an older version, or has opened something, is left there.
  */
 export const offerExhibitAtom = atom(
   null,
-  (get, set, artifact: LibraryArtifact, mayOpen: boolean) => {
+  (
+    get,
+    set,
+    artifact: LibraryArtifact,
+    mayOpen: boolean,
+    newestAt?: (version: number) => number | undefined,
+  ) => {
     const shown = get(exhibitAtom);
     if (shown?.artifactId === artifact.artifactId) {
-      if (shown.version === artifact.version - 1) {
-        set(exhibitAtom, { ...artifact, quiet: shown.quiet });
+      const isNewer = artifact.version > shown.version;
+      if (isNewer && !isHeld(shown, artifact.version, newestAt?.(shown.version))) {
+        set(exhibitAtom, { ...artifact, quiet: shown.quiet, held: false });
       }
       return;
     }
@@ -143,6 +163,6 @@ export const offerExhibitAtom = atom(
     const { title, kind } = parseDraft(drawn);
     const isDrawn = title === artifact.title && kind === artifact.kind;
     set(lastDraftAtom, '');
-    set(exhibitAtom, { ...artifact, quiet: true, ...(isDrawn && { drawn }) });
+    set(exhibitAtom, { ...artifact, quiet: true, held: false, ...(isDrawn && { drawn }) });
   },
 );

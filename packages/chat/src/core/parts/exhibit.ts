@@ -16,6 +16,8 @@ export type PublishedArtifact = LibraryArtifact & {
   problems?: number;
   /** It is saved, and its call has not answered: it waits to learn how the version displays. */
   isPending?: boolean;
+  /** The call has only read it. It can be opened, and it does not open by itself. */
+  isRead?: boolean;
 };
 
 /** What a call does to one file: gives it whole, replaces text in it, or removes it. */
@@ -33,9 +35,11 @@ const WRITERS: ReadonlySet<string> = new Set(['create_artifact', 'update_artifac
 export const isArtifactWriter = (name: string | undefined): boolean =>
   name !== undefined && WRITERS.has(name);
 
+const READER = 'read_artifact';
+
 /** The start of a result, which is all that a shortened output is sure to hold. */
 const PUBLISHED =
-  /^\{"artifact_id":"([\w-]+)","version":(\d+),"kind":"(html|react|document|diagram)","title":"((?:[^"\\\n]|\\.)*)(?:","problems":(\d+))?/;
+  /^\{"artifact_id":"([\w-]+)","version":(\d+),(?:"live_version":\d+,)?"kind":"(html|react|document|diagram)","title":"((?:[^"\\\n]|\\.)*)(?:","problems":(\d+))?/;
 
 const isKind = (value: string): value is TArtifactKind =>
   value === 'html' || value === 'react' || value === 'document' || value === 'diagram';
@@ -49,7 +53,7 @@ function unquote(text: string): string {
   }
 }
 
-/** The artifact a writer's output says it published, or nothing when it saved none. */
+/** The artifact that an output says it published or read, or nothing when there is none. */
 export function parsePublished(output: string | null | undefined): PublishedArtifact | undefined {
   const [, artifactId, version, kind, title, problems] = output?.match(PUBLISHED) ?? [];
   if (artifactId === undefined || !isKind(kind)) {
@@ -127,30 +131,48 @@ export function publishedBy(
   return early && { ...early, isPending: !call.output };
 }
 
-/** The call that a part holds, if it is one of a writer. */
-function writerOf(part: StoredContentPart | undefined) {
+/** The call that a part holds, if it is one that publishes or reads an artifact. */
+function artifactCallOf(part: StoredContentPart | undefined) {
   const call = part?.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : undefined;
-  return call && 'name' in call && isArtifactWriter(call.name) ? call : undefined;
+  const isOne = call && 'name' in call && (isArtifactWriter(call.name) || call.name === READER);
+  return isOne ? call : undefined;
 }
 
-/** Whether these parts can have published anything. */
-export const hasArtifactWriter = (parts: ReadonlyArray<StoredContentPart | undefined>): boolean =>
-  parts.some((part) => writerOf(part) !== undefined);
+function writerOf(part: StoredContentPart | undefined) {
+  const call = artifactCallOf(part);
+  return call && call.name !== READER ? call : undefined;
+}
 
-/** What these calls published, each artifact once, at its newest version. */
-export function publishedArtifacts(
+/** Whether these parts can have left an artifact to open. */
+export const hasArtifactCall = (parts: ReadonlyArray<StoredContentPart | undefined>): boolean =>
+  parts.some((part) => artifactCallOf(part) !== undefined);
+
+/** What one call has read. */
+export function readBy(output: string | null | undefined): PublishedArtifact | undefined {
+  const artifact = parsePublished(output);
+  return artifact && { ...artifact, isRead: true };
+}
+
+/** What these calls published or read, each artifact once, at its newest version. */
+export function openableArtifacts(
   parts: ReadonlyArray<StoredContentPart | undefined>,
   saved: SavedArtifacts = {},
 ): PublishedArtifact[] {
   const found = new Map<string, PublishedArtifact>();
   for (const part of parts) {
-    const call = writerOf(part);
+    const call = artifactCallOf(part);
     if (!call) {
       continue;
     }
     const output = 'output' in call ? call.output : undefined;
-    const artifact = publishedBy({ id: call.id, output }, saved);
-    if (artifact && artifact.version >= (found.get(artifact.artifactId)?.version ?? 0)) {
+    const artifact =
+      call.name === READER ? readBy(output) : publishedBy({ id: call.id, output }, saved);
+    const before = artifact && found.get(artifact.artifactId);
+    /** A version that was written in this reply stays so when it is read after that. */
+    const isNewer =
+      !before ||
+      (artifact.isRead ? artifact.version > before.version : artifact.version >= before.version);
+    if (artifact && isNewer) {
       found.set(artifact.artifactId, artifact);
     }
   }

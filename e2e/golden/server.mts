@@ -60,6 +60,10 @@ export interface Setup {
   delegated?: boolean;
   /** The artifact library is on. */
   exhibits?: boolean;
+  /** Its artifacts can be opened, which needs the built client. */
+  shown?: boolean;
+  /** Milliseconds added to each query, as with a database on another machine. */
+  queryMs?: number;
   /** Agents may use memories, and instructions with the word `BLOCKED` may not reach a model. */
   filtered?: boolean;
 }
@@ -117,6 +121,8 @@ export class Server {
         E2E_RUNTIME_ENV_PATH: runtime,
         E2E_SCHEDULE_TICK: 'true',
         ...(this.setup.redis && REDIS),
+        ...(this.setup.shown && { GOLDEN_CLIENT: 'true' }),
+        ...(this.setup.queryMs && { E2E_LATENCY_MONGO_DELAY_MS: String(this.setup.queryMs) }),
         ...(this.setup.limited && {
           AGENT_RUN_KEY_MAX: '20',
           AGENT_RUN_CONCURRENT_MAX: '1',

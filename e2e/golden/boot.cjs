@@ -5,8 +5,11 @@
 const path = require('path');
 
 const paths = require('../../api/config/paths');
-paths.dist = path.join(process.env.GOLDEN_HOME, 'dist');
+if (process.env.GOLDEN_CLIENT !== 'true') {
+  paths.dist = path.join(process.env.GOLDEN_HOME, 'dist');
+}
 paths.imageOutput = path.join(process.env.GOLDEN_HOME, 'images');
 paths.uploads = path.join(process.env.GOLDEN_HOME, 'uploads');
 
+require('../benchmarks/mongoose-latency-hook.cjs');
 require('../setup/start-server').startServer();
