@@ -100,6 +100,7 @@ export interface IMessage extends Document {
   /** Owner-history projection only. */
   hasCheckpointSummary?: boolean;
   /** Authenticated ciphertext, available only through the owner-view read. */
+  chatCompletionReceipt?: Record<string, unknown>;
   privateText?: string;
   /** Authenticated source envelope for owner-scoped Responses document continuations. */
   responseFileReplay?: string;

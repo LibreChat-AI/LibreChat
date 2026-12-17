@@ -115,7 +115,24 @@
     }
   ],
   "stored": {
-    "conversations": [],
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatMembershipRevision": 1,
+        "chatPublishedTickets": [],
+        "chatWriteReservations": [],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "initial_agent_id": "<agent main>",
+        "messages": ["<object:1>", "<object:2>"],
+        "model": "<agent main>",
+        "tenantId": null,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
     "keyRuns": [
       {
         "agentId": "<agent main>",
@@ -124,7 +141,7 @@
         "entry": "chat_completions",
         "expiresAt": "<time>",
         "inputTokens": 1101,
-        "keyId": "<object:1>",
+        "keyId": "<object:3>",
         "outputTokens": 101,
         "runId": "<completion:1>",
         "startedAt": "<time>",
@@ -138,7 +155,7 @@
         "entry": "chat_completions",
         "expiresAt": "<time>",
         "inputTokens": 1102,
-        "keyId": "<object:1>",
+        "keyId": "<object:3>",
         "outputTokens": 102,
         "runId": "<completion:2>",
         "startedAt": "<time>",
@@ -146,13 +163,92 @@
         "user": "<user>"
       }
     ],
-    "messages": [],
+    "messages": [
+      {
+        "content": [
+          {
+            "text": "A colour?",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isUserSubmitted": true,
+        "messageId": "<id:2>",
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "user",
+        "tenantId": null,
+        "text": "A colour?",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "chatCompletionReceipt": {
+          "created": "<time>",
+          "finish": "stop",
+          "incomplete": false,
+          "inputs": [
+            {
+              "id": "<id:2>",
+              "role": "user",
+              "shape": "string"
+            }
+          ],
+          "model": "<agent main>",
+          "nullContent": false,
+          "publication": "<object:4>",
+          "results": false,
+          "sealed": true,
+          "target": "<object:5>",
+          "usage": {
+            "completion_tokens": 101,
+            "primary": {
+              "completion_tokens": 101,
+              "prompt_tokens": 1101,
+              "total_tokens": 1202
+            },
+            "prompt_tokens": 1101,
+            "subagent": {
+              "completion_tokens": 0,
+              "prompt_tokens": 0,
+              "total_tokens": 0
+            },
+            "total_tokens": 1202
+          },
+          "version": 1
+        },
+        "content": [
+          {
+            "text": "Blue",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isUserSubmitted": false,
+        "messageId": "<completion:1>",
+        "model": "<agent main>",
+        "parentMessageId": "<id:2>",
+        "sender": "Assistant",
+        "tenantId": null,
+        "text": "Blue",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
     "usage": [
       {
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:1>",
+        "keyId": "<object:3>",
         "messageId": "<completion:1>",
         "model": "golden-main",
         "rate": 6,
@@ -164,9 +260,9 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:3>",
         "createdAt": "<time>",
-        "keyId": "<object:1>",
+        "keyId": "<object:3>",
         "messageId": "<completion:2>",
         "model": "golden-main",
         "rate": 6,
@@ -180,7 +276,7 @@
         "context": "message",
         "conversationId": "<id:1>",
         "createdAt": "<time>",
-        "keyId": "<object:1>",
+        "keyId": "<object:3>",
         "messageId": "<completion:1>",
         "model": "golden-main",
         "rate": 6,
@@ -192,9 +288,9 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:3>",
         "createdAt": "<time>",
-        "keyId": "<object:1>",
+        "keyId": "<object:3>",
         "messageId": "<completion:2>",
         "model": "golden-main",
         "rate": 6,

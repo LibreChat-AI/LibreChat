@@ -1,3 +1,5 @@
+import OpenAI from 'openai';
+import { withMongo } from '../db';
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import type { APIRequestContext } from '@playwright/test';
@@ -386,6 +388,230 @@ test('typed historical turns reach the chat provider from the mounted route @sce
     ).toBe(true);
     expect(JSON.stringify(wire?.flatMap((m) => m.tool_calls ?? []))).toContain('1+1');
   } finally {
+    await agent.cleanup();
+    await request.dispose();
+  }
+});
+
+test('the OpenAI SDK retrieves opt-in Chat completions and paginates their canonical messages @scenario:remote-stored-chat', async ({
+  playwright,
+  baseURL,
+}) => {
+  const request = await playwright.request.newContext({ baseURL });
+  const agent = await remote(request, true);
+  const client = new OpenAI({
+    baseURL: `${baseURL}/api/agents/v1`,
+    apiKey: agent.apiKey,
+    maxRetries: 0,
+  });
+  const outsider = await playwright.request.newContext({ baseURL });
+  const email = 'chat-storage-' + randomUUID() + '@example.com';
+  const password = 'E2eStoredChat123!';
+  let foreignToken = '';
+  let foreignKeyId = '';
+  let foreign: OpenAI;
+  const conversations: string[] = [];
+  const absent = async (id: string) => {
+    await expect(client.chat.completions.retrieve(id)).rejects.toMatchObject({ status: 404 });
+    await expect(client.chat.completions.messages.list(id)).rejects.toMatchObject({ status: 404 });
+  };
+  try {
+    const registered = await outsider.post('/api/auth/register', {
+      data: { email, name: 'Other chat caller', password, confirm_password: password },
+    });
+    expect(registered.ok()).toBe(true);
+    await withMongo(async (db) => {
+      await db.collection('users').updateOne({ email }, { $set: { role: 'ADMIN' } });
+    });
+    const login = await outsider.post('/api/auth/login', { data: { email, password } });
+    expect(login.ok()).toBe(true);
+    foreignToken = (await login.json()).token;
+    const key = await outsider.post('/api/api-keys', {
+      headers: { Authorization: 'Bearer ' + foreignToken },
+      data: { name: 'stored history isolation' },
+    });
+    expect(key.status()).toBe(201);
+    const foreignKey = await key.json();
+    foreignKeyId = foreignKey.id;
+    foreign = new OpenAI({
+      baseURL: baseURL + '/api/agents/v1',
+      apiKey: foreignKey.key,
+      maxRetries: 0,
+    });
+    await foreign.models.list();
+    const over = Array.from({ length: 257 }, () => ({ role: 'user' as const, content: 'x' }));
+    // The mounted validator rejects an oversized durable request for an authorized agent.
+    await expect(
+      client.chat.completions.create({
+        model: agent.agentId,
+        store: true,
+        messages: over,
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      error: { message: 'store:true supports at most 256 input messages' },
+    });
+    await expect(
+      client.chat.completions.create({
+        model: 'missing-storage-bound-agent',
+        store: false,
+        messages: over,
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    for (const stream of [false, true]) {
+      const label = randomUUID().replaceAll('-', '').slice(0, 10);
+      const result = await client.chat.completions.create({
+        model: agent.agentId,
+        store: true,
+        stream,
+        messages: [
+          { role: 'developer', content: 'Keep a short answer.' },
+          { role: 'user', content: [{ type: 'text', text: `history-${label}` }] },
+          {
+            role: 'assistant',
+            content: 'Looking up.',
+            tool_calls: [
+              {
+                id: 'call_stored',
+                type: 'function',
+                function: { name: 'remember_fact_mcp_e2e-http', arguments: '{"fact":"original"}' },
+              },
+            ],
+          },
+          { role: 'tool', tool_call_id: 'call_stored', content: 'caller result' },
+          { role: 'user', content: `E2E_REMOTE_REASONING:${label}` },
+        ],
+        ...{ include: ['server_tool_results'] },
+      });
+      let id = '';
+      let text = '';
+      if (Symbol.asyncIterator in result) {
+        for await (const chunk of result) {
+          id = chunk.id;
+          text += chunk.choices[0]?.delta?.content ?? '';
+        }
+      } else {
+        id = result.id;
+        text = result.choices[0].message.content ?? '';
+        expect(await client.chat.completions.retrieve(id)).toEqual(result);
+      }
+      const conversation_id = await withMongo(async (db) => {
+        const terminal = await db.collection('messages').findOne({ messageId: id });
+        expect(terminal).toBeTruthy();
+        return String(terminal!.conversationId);
+      });
+      conversations.push(conversation_id);
+      const stored = await client.chat.completions.retrieve(id);
+      expect(stored.choices[0].message.content).toBe(text);
+      expect(stored.choices[0].message).toMatchObject({
+        reasoning: expect.stringContaining(label),
+      });
+      await expect(foreign.chat.completions.retrieve(id)).rejects.toMatchObject({ status: 404 });
+      await expect(foreign.chat.completions.messages.list(id)).rejects.toMatchObject({
+        status: 404,
+      });
+      const page = await client.chat.completions.messages.list(id, { limit: 2 });
+      expect(page.data).toHaveLength(2);
+      expect(page.hasNextPage()).toBe(true);
+      const all = [];
+      for await (const message of client.chat.completions.messages.list(id, { limit: 2 }))
+        all.push(message);
+      expect(all.map((m) => m.role)).toEqual([
+        'developer',
+        'user',
+        'assistant',
+        'tool',
+        'user',
+        'assistant',
+      ]);
+      expect(all[2]).toMatchObject({
+        tool_calls: [
+          {
+            id: 'call_stored',
+            function: { name: 'remember_fact_mcp_e2e-http', arguments: '{"fact":"original"}' },
+          },
+        ],
+      });
+      expect(all[3]).toMatchObject({ tool_call_id: 'call_stored', content: 'caller result' });
+      expect(all[5]).toMatchObject(stored.choices[0].message);
+      const reversed = await client.chat.completions.messages.list(id, { limit: 1, order: 'desc' });
+      expect(reversed.data[0].id).toBe(all[5].id);
+      await expect(
+        client.chat.completions.messages.list(id, { after: 'not-a-message' }),
+      ).rejects.toMatchObject({ status: 400 });
+      await withMongo(async (db) => {
+        await db
+          .collection('messages')
+          .updateOne({ messageId: id }, { $set: { tenantId: 'different-tenant' } });
+        await absent(id);
+        await db.collection('messages').updateOne({ messageId: id }, { $unset: { tenantId: '' } });
+        await db
+          .collection('messages')
+          .updateOne({ messageId: id }, { $set: { expiredAt: new Date(Date.now() - 60000) } });
+        await absent(id);
+        await db.collection('messages').updateOne({ messageId: id }, { $unset: { expiredAt: '' } });
+      });
+      const liveTools = await client.chat.completions.create({
+        model: agent.agentId,
+        stream,
+        store: true,
+        ...{ include: ['server_tool_results'] },
+        messages: [{ role: 'user', content: `E2E_ACTIVITY_REPLY:${label}` }],
+      });
+      let toolsId = '';
+      if (Symbol.asyncIterator in liveTools) {
+        for await (const chunk of liveTools) toolsId = chunk.id;
+      } else toolsId = liveTools.id;
+      const tools = (await client.chat.completions.retrieve(toolsId)).choices[0].message;
+      expect(tools).toMatchObject({
+        tool_results: [
+          expect.objectContaining({
+            call_id: expect.any(String),
+            arguments: expect.any(String),
+            output: expect.stringContaining(label),
+          }),
+          expect.any(Object),
+        ],
+      });
+      const toolPage = await client.chat.completions.messages.list(toolsId, {
+        order: 'desc',
+        limit: 1,
+      });
+      expect(toolPage.data[0]).toMatchObject(tools);
+      conversations.push(
+        await withMongo(async (db) =>
+          String((await db.collection('messages').findOne({ messageId: toolsId }))!.conversationId),
+        ),
+      );
+      const deleted = await request.delete('/api/convos', {
+        headers: { Authorization: `Bearer ${agent.token}` },
+        data: { arg: { conversationId: conversation_id } },
+      });
+      expect(deleted.ok(), await deleted.text()).toBe(true);
+      await absent(id);
+    }
+    for (const store of [false, undefined]) {
+      const result = await client.chat.completions.create({
+        model: agent.agentId,
+        store,
+        messages: [{ role: 'user', content: 'A stateless turn' }],
+      });
+      await absent(result.id);
+    }
+  } finally {
+    for (const conversationId of conversations)
+      await request.delete('/api/convos', {
+        headers: { Authorization: `Bearer ${agent.token}` },
+        data: { arg: { conversationId } },
+      });
+    if (foreignKeyId)
+      await outsider.delete('/api/api-keys/' + foreignKeyId, {
+        headers: { Authorization: 'Bearer ' + foreignToken },
+      });
+    await withMongo(async (db) => {
+      await db.collection('users').deleteOne({ email });
+    });
+    await outsider.dispose();
     await agent.cleanup();
     await request.dispose();
   }

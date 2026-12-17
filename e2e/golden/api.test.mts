@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { Reply } from './client.mts';
 import type { Json } from './json.mts';
+import type { Case, Seen } from './harness.mts';
 import { golden, setup } from './harness.mts';
 import { MODELS } from './config.mts';
 import { arrived, ask, askAboutFile, ENTRIES, received, Remote, ROUTES } from './remote.mts';
@@ -347,6 +348,58 @@ golden(harness, 'completions-json/tool-history', async (run) => {
       messages: [question, calls, one, again],
     }),
   };
+});
+
+/** A stored completion, read back by its owner and by somebody else. */
+async function storedCompletion(run: Case, stream: boolean): Promise<Seen> {
+  const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });
+  run.script(
+    'main',
+    { tools: [{ name: 'echo_mcp_plain', args: { value: 'one' } }] },
+    { text: ['Done'] },
+  );
+  const answer = await remote.run(
+    { route: 'completions', mode: stream ? 'stream' : 'json' },
+    ask('completions', agent, 'Use the tool', { store: true }),
+  );
+  const id = /chatcmpl-[\w-]+/.exec(JSON.stringify(answer))?.[0];
+  assert.ok(id, 'the answer carries the id to read it by');
+  const stranger = await harness.register(`stranger-${stream ? 'stream' : 'json'}`);
+  const path = `/chat/completions/${id}`;
+  return {
+    answer,
+    read: await remote.get(path),
+    messages: await remote.get(`${path}/messages`),
+    stranger: [
+      await remote.get(path, stranger.key),
+      await remote.get(`${path}/messages`, stranger.key),
+    ],
+  };
+}
+
+golden(harness, 'completions-json/stored', (run) => storedCompletion(run, false));
+golden(harness, 'completions-stream/stored', (run) => storedCompletion(run, true));
+
+/* The thread a subagent works in belongs to its parent's run; a caller cannot write into it. */
+golden(harness, 'completions-json/stored-in-a-subagent-thread', async (run) => {
+  const agent = await run.agent('main');
+  run.script('main', { text: ['Blue'] }, { text: ['Not stored'] });
+  const first = await remote.post('completions', ask('completions', agent, 'Hi', { store: true }));
+  const messages = harness.store.db.collection('messages');
+  const stored = await messages.findOne({ messageId: text(first.body, 'id') });
+  const conversationId = text(stored, 'conversationId');
+  await harness.store.db
+    .collection('conversations')
+    .updateOne(
+      { conversationId },
+      { $set: { subagentThread: { parentConversationId: 'parent' } } },
+    );
+  const again = (store: boolean) =>
+    remote.post(
+      'completions',
+      ask('completions', agent, 'Again', { store, conversation_id: conversationId }),
+    );
+  return { stored: await again(true), notStored: await again(false) };
 });
 
 golden(harness, 'completions-json/file-refused', async (run) => {
