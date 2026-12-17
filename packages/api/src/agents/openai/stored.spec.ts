@@ -205,6 +205,27 @@ it('stores only canonical admitted content and keeps routing metadata outside or
   ).not.toHaveProperty('chatCompletionReceipt');
   await app().get('/chatcmpl-forged').expect(404);
 });
+
+it('returns the MCP servers the run went without as they were answered', async () => {
+  const answered: ChatCompletionResponse = {
+    ...response,
+    mcp: [
+      {
+        agentId: 'agent',
+        server: 'warehouse',
+        status: 'mcp_reauth_required',
+        recovery: 'authorize',
+        skipped: true,
+      },
+    ],
+  };
+  await scope(() => saveStoredChatCompletion(req, conversation, input, answered, writer()));
+  const read = await app()
+    .get('/' + id)
+    .expect(200);
+  expect(read.body).toEqual(answered);
+});
+
 it('rejects broken message chains, missing conversations and expired rows immediately', async () => {
   await scope(() => saveStoredChatCompletion(req, conversation, input, response, writer()));
   const original = (

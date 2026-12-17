@@ -156,7 +156,8 @@ A missing, deleted or expired completion returns 404.
 
 Stored text, visible reasoning, accepted function calls, and requested
 `server_tool_results` come from canonical conversation message rows. File
-content and file locations become display labels. Private provider fields and
+content and file locations become display labels. The MCP servers the run went
+without (`mcp`) are kept with the stored answer. Private provider fields and
 replay carriers stay outside these projections. The standalone TypeScript
 execution helper has no durable database and rejects `store: true` with 501.
 

@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
-import { Constants } from 'librechat-data-provider';
 import { getTenantId } from '@librechat/data-schemas';
+import { Constants, scheduleMCPOutcomeSchema } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { ChatMessage, ChatCompletionResponse, ToolCall, ServerToolResult } from './types';
 import type { ConversationWriteContext } from '~/conversations/save';
@@ -44,6 +44,7 @@ const receipt = z.object({
   results: z.boolean(),
   incomplete: z.boolean(),
   nullContent: z.boolean(),
+  mcp: z.array(scheduleMCPOutcomeSchema).optional(),
 });
 export class ChatStorageError extends Error {
   constructor() {
@@ -291,6 +292,7 @@ export async function saveStoredChatCompletion(
             results: assistant.tool_results !== undefined,
             incomplete: assistant.tool_results_incomplete === true,
             nullContent: assistant.content === null,
+            ...(response.mcp && { mcp: response.mcp }),
           },
         },
       ),
@@ -383,6 +385,7 @@ function readCompletion(row: MessageRow, data: Receipt) {
       },
     ],
     ...(data.usage && { usage: data.usage }),
+    ...(data.mcp && { mcp: data.mcp }),
   };
 }
 function readInput(row: MessageRow, entry: InputLayout) {
