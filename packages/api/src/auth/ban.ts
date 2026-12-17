@@ -1,9 +1,9 @@
 import { Keyv } from 'keyv';
 import { logger } from '@librechat/data-schemas';
 import { ErrorTypes } from 'librechat-data-provider';
-import type { UserGenerationControl } from '~/user/generations';
+import type { UserGenerationControl } from '../user/generations';
 import type { UserDocumentId } from './verification';
-import { stopUserGenerations } from '~/user/generations';
+import { stopUserGenerations } from '../user/generations';
 
 export class BanLogStore extends Keyv {
   override async delete(key: string | string[]): Promise<boolean> {
