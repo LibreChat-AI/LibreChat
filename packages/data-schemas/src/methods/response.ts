@@ -87,11 +87,20 @@ export type ResponseResumeResult =
   | { ok: false; code: 'resume_conflict' };
 
 /** Canonical execution writes are independent of polling's projection revision. */
-export interface ResponseExecutionGuard {
+export interface ResponseExecutionGuard extends ResponseStopGuard {
   execution: Pick<
     StoredResponseRecord,
     'agentId' | 'sourceKeyId' | 'conversationId' | 'generationCreatedAt' | 'review' | 'resume'
   >;
+}
+
+/** For an ending that must give way to its owner's Stop, which leaves the revision as it is. */
+export interface ResponseStopGuard {
+  unstopped?: boolean;
+}
+
+function stopFilter({ unstopped }: ResponseStopGuard): Record<string, unknown> {
+  return unstopped ? { cancellationRequestedAt: { $exists: false } } : {};
 }
 
 function responseReviewFilter(
@@ -128,6 +137,7 @@ function responseExecutionFilter(guard: ResponseExecutionGuard) {
     conversationId: execution.conversationId,
     generationCreatedAt: execution.generationCreatedAt,
     ...responseReviewFilter(execution.review),
+    ...stopFilter(guard),
   };
   const resume = execution.resume;
   if (resume) {
@@ -237,6 +247,7 @@ export interface ResponseStorage {
     responseId: string,
     revision: number,
     update: { status: StoredResponseStatus; responseJSON: string; generationCreatedAt?: number },
+    guard?: ResponseStopGuard,
   ): Promise<ResponseMutationResult>;
   /** Publish an explicitly stopped, unreviewed generation only after its runtime is proven gone. */
   cancelOrphan(record: StoredResponseRecord, responseJSON: string): Promise<ResponseMutationResult>;
@@ -1033,7 +1044,7 @@ export function createResponseStorage(
         .lean();
       return record ? { ok: true, record } : { ok: false, code: 'response_conflict' };
     },
-    async publish(owner, responseId, revision, update) {
+    async publish(owner, responseId, revision, update, guard = {}) {
       // This private phase can only be entered atomically with its terminal receipt.
       if (update.status === 'materializing') return { ok: false, code: 'response_conflict' };
       if (
@@ -1053,6 +1064,7 @@ export function createResponseStorage(
             status: { $in: predecessors },
             pendingTerminal: { $exists: false },
             preparedTerminal: { $exists: false },
+            ...stopFilter(guard),
             ...(update.status === 'in_progress'
               ? {
                   $and: [
