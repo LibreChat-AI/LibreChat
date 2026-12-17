@@ -33,6 +33,18 @@ describe('extractBaseURL', () => {
     expect(extractBaseURL(url)).toBe(url);
   });
 
+  // /v1 must be a whole path segment: /v10 and /v1beta are different versions
+  // and must survive untouched (#20466).
+  test('should keep /v10 endpoints intact', () => {
+    const url = 'https://api.example.com/v10/chat/completions';
+    expect(extractBaseURL(url)).toBe(url);
+  });
+
+  test('should keep /v1beta endpoints intact', () => {
+    const url = 'https://api.example.com/v1beta/chat';
+    expect(extractBaseURL(url)).toBe(url);
+  });
+
   test('should extract base URL up to /v1 for open.ai standard endpoint', () => {
     const url = 'https://open.ai/v1/chat';
     expect(extractBaseURL(url)).toBe('https://open.ai/v1');
