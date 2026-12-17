@@ -18,8 +18,6 @@ export default function OAuthError() {
 
   const getErrorMessage = (error: string): string => {
     switch (error) {
-      case 'slack_transactions_unavailable':
-        return localize('com_ui_channels_transaction_required');
       case 'slack_workspace_in_use':
         return localize('com_ui_slack_workspaces_in_use');
       case 'slack_forbidden':

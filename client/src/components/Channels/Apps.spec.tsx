@@ -290,7 +290,7 @@ test('failed registration retains no submitted secrets in mutation variables or 
       config: {
         data: JSON.stringify({ clientSecret: 'private-client', signingSecret: 'private-signing' }),
       },
-      response: { data: { error: { code: 'transactions_unavailable' } } },
+      response: { data: { error: { code: 'private-code' } } },
     }),
   );
   const user = userEvent.setup();
@@ -303,7 +303,6 @@ test('failed registration retains no submitted secrets in mutation variables or 
   const mutations = client.getMutationCache().getAll();
   expect(mutations).toHaveLength(1);
   const error = mutations[0].state.error as Error;
-  expect(error).toMatchObject({ code: 'transactions_unavailable' });
   expect(
     JSON.stringify({
       state: mutations[0].state,

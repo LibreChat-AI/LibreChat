@@ -203,17 +203,9 @@ export function getAgentChannelManifest(
   return request.get(`${endpoints.agentChannels(agentId, channelId)}/manifest`);
 }
 
-function channelCredentialFailure(error: unknown): never {
-  const failure = isAxiosError<{ error?: unknown }>(error)
-    ? error.response?.data?.error
-    : undefined;
-  const code =
-    typeof failure === 'object' && failure !== null && 'code' in failure ? failure.code : failure;
-  // Axios failures retain serialized secrets. Only this supported setup code may escape.
-  throw Object.assign(
-    new Error('Channel credential update failed'),
-    code === 'transactions_unavailable' ? { code } : {},
-  );
+/** Axios failures retain serialized secrets, so nothing of them may escape. */
+function channelCredentialFailure(): never {
+  throw new Error('Channel credential update failed');
 }
 
 export function activateAgentChannel(
