@@ -24,6 +24,7 @@ import type { ValidationResult } from '~/files/validation';
 import type { ReachableAgent } from '~/agents/traversal';
 import type { MissingAttachmentHandler } from './utils';
 import {
+  pdfPages,
   countPdfPages,
   validatePdf,
   validateBedrockDocument,
@@ -466,12 +467,15 @@ async function validateForReaders(
   size: number,
   buffer?: Buffer,
   pdfPageCount?: PdfPageCountConfig,
-): Promise<void> {
+): Promise<number | undefined> {
+  let pages: number | undefined;
   const isPdf = mimeType === 'application/pdf';
   for (const { provider, model, fileSizeLimit } of checks) {
     let validation: ValidationResult | undefined;
     if (isPdf && buffer) {
-      validation = await validatePdf(buffer, size, provider, fileSizeLimit, model, pdfPageCount);
+      const pdf = await validatePdf(buffer, size, provider, fileSizeLimit, model, pdfPageCount);
+      pages ??= pdf.pageCount;
+      validation = pdf;
     } else if (provider === Providers.BEDROCK) {
       validation = await validateBedrockDocument(size, mimeType, buffer, fileSizeLimit, model);
     } else if (fileSizeLimit && size > fileSizeLimit) {
@@ -485,6 +489,7 @@ async function validateForReaders(
       );
     }
   }
+  return pages;
 }
 
 /**
@@ -782,12 +787,11 @@ export async function encodeAndFormatDocuments(
       params.requireAll && (mimeType === 'application/pdf' || mimeType.startsWith('text/'))
         ? Buffer.from(content, 'base64')
         : undefined;
-    if (
-      strictBuffer &&
-      mimeType === 'application/pdf' &&
-      !(await countPdfPages(strictBuffer, pdfPageCount))
-    ) {
-      throw new DocumentValidationError('Invalid PDF content.');
+    let pages: number | undefined;
+    if (strictBuffer && mimeType === 'application/pdf') {
+      const count = await countPdfPages(strictBuffer, pdfPageCount);
+      if (!count) throw new DocumentValidationError('Invalid PDF content.');
+      pages = count;
     }
     if (strictBuffer && mimeType.startsWith('text/') && isBinaryBuffer(strictBuffer)) {
       throw new DocumentValidationError('Invalid text document content.');
@@ -808,21 +812,28 @@ export async function encodeAndFormatDocuments(
       if (!validation.isValid) {
         throw new DocumentValidationError(`Document validation failed: ${validation.error}`);
       }
-      await validateForReaders(readerChecks, mimeType, fileBuffer.length, fileBuffer, pdfPageCount);
+      const readerPages = await validateForReaders(
+        readerChecks,
+        mimeType,
+        fileBuffer.length,
+        fileBuffer,
+        pdfPageCount,
+      );
 
       /** Raw bytes would serialize as a number array in traces and checkpoints, and a restored
        *  checkpoint would hold a plain object instead of bytes; base64 stays a string. */
-      result.documents.push(
-        shared
-          ? formatSharedDocumentBlock(mimeType, content, file.filename)
-          : {
-              type: 'file',
-              source_type: 'base64',
-              mime_type: BEDROCK_DOCUMENT_MIME_TYPES[format],
-              data: content,
-              metadata: { name: getBedrockDocumentName(file.filename) },
-            },
-      );
+      const block: DocumentBlock = shared
+        ? formatSharedDocumentBlock(mimeType, content, file.filename)
+        : {
+            type: 'file',
+            source_type: 'base64',
+            mime_type: BEDROCK_DOCUMENT_MIME_TYPES[format],
+            data: content,
+            metadata: { name: getBedrockDocumentName(file.filename) },
+          };
+      pages ??= readerPages;
+      if (pages) Object.assign(block, { [pdfPages]: pages });
+      result.documents.push(block);
       result.files.push(metadata);
     } else if (file.type === 'application/pdf' && isDocSupported) {
       const pdfBuffer = strictBuffer ?? Buffer.from(content, 'base64');
@@ -839,10 +850,23 @@ export async function encodeAndFormatDocuments(
       if (!validation.isValid) {
         throw new DocumentValidationError(`PDF validation failed: ${validation.error}`);
       }
-      await validateForReaders(readerChecks, mimeType, pdfBuffer.length, pdfBuffer, pdfPageCount);
+      const readerPages = await validateForReaders(
+        readerChecks,
+        mimeType,
+        pdfBuffer.length,
+        pdfBuffer,
+        pdfPageCount,
+      );
 
       const block = formatBlock(mimeType, content, file.filename);
       if (block) {
+        pages ??= validation.pageCount ?? readerPages;
+        if (
+          pages &&
+          (block.type === 'document' || (block.type === 'file' && 'source_type' in block))
+        ) {
+          Object.assign(block, { [pdfPages]: pages });
+        }
         result.documents.push(block);
         result.files.push(metadata);
       }
