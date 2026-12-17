@@ -14,6 +14,7 @@ import ApprovalProvider, {
   useApprovalContext,
 } from '~/components/Chat/Messages/Content/ApprovalContext';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { recordSavedApproval } from '~/utils/draftApproval';
 import { StreamHostTestProvider } from 'test/streamHost';
 import { SteerHostTestProvider } from 'test/steerHost';
 import { ChatContext } from '~/Providers/ChatContext';
@@ -123,7 +124,7 @@ const pausedRun = (codeApprovalMode?: CodeApprovalMode): StreamStatusResponse =>
 });
 
 /** A reader whose last pick here was Full access, opening a chat whose turn runs elsewhere. */
-function show(codeApprovalMode?: CodeApprovalMode) {
+function show(codeApprovalMode?: CodeApprovalMode, client = new QueryClient()) {
   localStorage.setItem(LocalStorageKeys.LAST_CODE_APPROVAL_MODE, JSON.stringify('fullAccess'));
   const conversation: TConversation = {
     conversationId: ID,
@@ -137,7 +138,7 @@ function show(codeApprovalMode?: CodeApprovalMode) {
   const chat: Partial<NonNullable<ContextType<typeof ChatContext>>> = { conversation };
   const store = createStore();
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <JotaiProvider store={store}>
         <RecoilRoot>
           <SteerHostTestProvider>
@@ -212,9 +213,10 @@ describe('CodeApprovalMenu on a run this view attached to', () => {
     jest
       .mocked(request.authenticatedFetch)
       .mockReset()
-      .mockImplementation(
-        async () => new Response(JSON.stringify({ streamId: ID, status: 'resuming' })),
-      );
+      .mockResolvedValue({
+        ok: true,
+        text: async () => JSON.stringify({ streamId: ID, status: 'resuming' }),
+      } as Response);
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
     jest
       .mocked(dataService.setCodeApprovalMode)
@@ -240,6 +242,17 @@ describe('CodeApprovalMenu on a run this view attached to', () => {
   test('a mode the conversation still carries does not hide the one the run is on', async () => {
     await open('ask', 'fullAccess');
     expect(picker()).toHaveTextContent(ASK);
+  });
+
+  test('does not send a stale saved choice when the attached run reports Ask', async () => {
+    const client = new QueryClient();
+    recordSavedApproval(client, ID, 'fullAccess');
+    jest.mocked(request.get).mockResolvedValue(pausedRun('ask'));
+    const store = show('fullAccess', client);
+
+    await waitFor(() => expect(store.get(activeGenerationCreatedAtByConvoId(ID))).toBe(STARTED_AT));
+    expect(picker()).toHaveTextContent(ASK);
+    expect(await decide('reject')).not.toHaveProperty('resumeCodeApprovalMode');
   });
 
   test('a pick takes over from the run and rides the next approval', async () => {
