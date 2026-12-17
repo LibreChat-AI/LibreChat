@@ -135,24 +135,25 @@ const perRoute = (route: Route): Scene[] => [
 
 const SCENES: Scene[] = [
   ...ROUTES.flatMap(perRoute),
-  {
-    name: 'responses, background',
-    create: async (run) => {
-      const agent = await run.agent('main');
+  ...[false, true].map((tool) => ({
+    name: `responses, background${tool ? ', MCP tool' : ''}`,
+    create: async (run: Case) => {
+      const agent = await run.agent('main', { tools: tool ? ['echo_mcp_bound'] : [] });
       return {
         request: async () => {
-          run.script('main', { text: ['Done'] });
+          const call = { name: 'echo_mcp_bound', args: { value: 'one' } };
+          run.script('main', ...(tool ? [{ tools: [call] }] : []), { text: ['Done'] });
           const body = ask('responses', agent, 'Hi', { background: true });
           const accepted = await remote.post('responses', body);
           const id = text(accepted.body, 'id');
           /* Read from the database: polling the route would be counted with the run. */
-          const responses = harness.store.db.collection('responses');
+          const responses = harness.store.db.collection('storedresponses');
           while (!over(await responses.findOne({ responseId: id }))) await pause(50);
           return accepted.body;
         },
       };
     },
-  },
+  })),
 ];
 
 async function finished(reply: Promise<{ status: number; body: unknown }>): Promise<unknown> {
