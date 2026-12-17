@@ -4,15 +4,16 @@ import type { TMessage } from 'librechat-data-provider';
 import type { Page } from '@playwright/test';
 import {
   fetchJson,
+  requestJson,
   sendMessage,
   messagesView,
   NEW_CHAT_PATH,
   MOCK_ENDPOINTS,
   getAccessToken,
-  selectMockEndpoint,
   sendMessageAndWaitForCompletion,
 } from '../helpers';
 import { withMongo, deleteConversations, deleteMessagesByConversation } from '../db';
+import { cleanupAgent, uniqueAgentName } from '../agents.helpers';
 
 const NOTICE =
   'The model reached its maximum output token limit before finishing a tool call. Increase Max Output Tokens or ask for a smaller output, then try again.';
@@ -37,9 +38,24 @@ async function persistedReplies(page: Page, conversationId: string): Promise<TMe
   return messages.filter((message) => message.isCreatedByUser === false);
 }
 
-async function startChat(page: Page) {
-  await page.goto(NEW_CHAT_PATH, { timeout: 10_000 });
-  await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+async function startCalculatorAgentChat(page: Page): Promise<string> {
+  await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
+  const token = await getAccessToken(page);
+  const agent = await requestJson<{ id: string }>(page, {
+    path: '/api/agents',
+    token,
+    method: 'POST',
+    body: {
+      name: uniqueAgentName('Truncated Tool'),
+      provider: MOCK_ENDPOINTS[0].label,
+      model: MOCK_ENDPOINTS[0].model,
+      tools: ['calculator'],
+    },
+  });
+  await page.goto(`${NEW_CHAT_PATH}?agent_id=${encodeURIComponent(agent.id)}`, {
+    timeout: 15_000,
+  });
+  return agent.id;
 }
 
 test.describe('Truncated tool calls', () => {
@@ -47,113 +63,124 @@ test.describe('Truncated tool calls', () => {
     page,
   }) => {
     const label = `trunc-${randomUUID().slice(0, 8)}`;
-    await startChat(page);
+    const agentId = await startCalculatorAgentChat(page);
 
-    const response = await sendMessage(page, `E2E_TRUNCATED_TOOL_CALL:${label}`);
-    expect(response.ok()).toBeTruthy();
+    try {
+      const response = await sendMessage(page, `E2E_TRUNCATED_TOOL_CALL:${label}`);
+      expect(response.ok()).toBeTruthy();
 
-    const view = messagesView(page);
-    await expect(view.getByText(NOTICE)).toBeVisible({ timeout: 30_000 });
-    await expect(view.getByText(/An error occurred while processing the request/i)).toHaveCount(0);
+      const view = messagesView(page);
+      await expect(view.getByText(NOTICE)).toBeVisible({ timeout: 30_000 });
+      await expect(view.getByText(/An error occurred while processing the request/i)).toHaveCount(
+        0,
+      );
 
-    const conversationId = conversationIdOf(page);
-    createdConversationIds.push(conversationId);
-    await expect
-      .poll(async () => {
-        const replies = await persistedReplies(page, conversationId);
-        return replies[0]?.content ?? [];
-      })
-      .toEqual([{ type: 'error', error: JSON.stringify({ type: 'tool_call_truncated' }) }]);
+      const conversationId = conversationIdOf(page);
+      createdConversationIds.push(conversationId);
+      await expect
+        .poll(async () => {
+          const replies = await persistedReplies(page, conversationId);
+          return replies[0]?.content ?? [];
+        })
+        .toEqual([{ type: 'error', error: JSON.stringify({ type: 'tool_call_truncated' }) }]);
 
-    await page.reload();
-    await expect(view.getByText(NOTICE)).toBeVisible({ timeout: 30_000 });
-    await expect(view.getByText('bash_tool')).toHaveCount(0);
+      await page.reload();
+      await expect(view.getByText(NOTICE)).toBeVisible({ timeout: 30_000 });
+      await expect(view.getByText('calculator')).toHaveCount(0);
 
-    const followUp = await sendMessageAndWaitForCompletion(
-      page,
-      `E2E_REPORT_TOOL_HISTORY:${label}`,
-    );
-    expect(followUp.ok()).toBeTruthy();
+      const followUp = await sendMessageAndWaitForCompletion(
+        page,
+        `E2E_REPORT_TOOL_HISTORY:${label}`,
+      );
+      expect(followUp.ok()).toBeTruthy();
 
-    const report = view.getByText(new RegExp(`E2E tool history ${label}: `)).last();
-    await expect(report).toBeVisible({ timeout: 30_000 });
-    const text = (await report.textContent()) ?? '';
-    const history = JSON.parse(text.slice(text.indexOf('{')));
-    expect(history).toEqual({ aiToolCalls: [], toolMessages: [] });
+      const report = view.getByText(new RegExp(`E2E tool history ${label}: `)).last();
+      await expect(report).toBeVisible({ timeout: 30_000 });
+      const text = (await report.textContent()) ?? '';
+      const history = JSON.parse(text.slice(text.indexOf('{')));
+      expect(history).toEqual({ aiToolCalls: [], toolMessages: [] });
+    } finally {
+      await cleanupAgent(page, agentId);
+    }
   });
 
   test('a legacy persisted truncated tool call is stripped before history replay on the next turn @scenario:legacy-truncated-tool-call-not-replayed-on-next-turn', async ({
     page,
   }) => {
     const label = `legacy-${randomUUID().slice(0, 8)}`;
-    await startChat(page);
-    const seedTurn = await sendMessageAndWaitForCompletion(page, `E2E_REPLY:${label}`);
-    expect(seedTurn.ok()).toBeTruthy();
+    const agentId = await startCalculatorAgentChat(page);
 
-    const conversationId = conversationIdOf(page);
-    createdConversationIds.push(conversationId);
-    const replies = await persistedReplies(page, conversationId);
-    const assistantMessageId = replies[0]?.messageId;
-    expect(assistantMessageId).toBeTruthy();
+    try {
+      const seedTurn = await sendMessageAndWaitForCompletion(page, `E2E_REPLY:${label}`);
+      expect(seedTurn.ok()).toBeTruthy();
 
-    /** Rewrite the persisted assistant reply to the legacy shape saved before this fix. */
-    await withMongo(async (db) => {
-      await db.collection('messages').updateOne(
-        { messageId: assistantMessageId },
-        {
-          $set: {
-            text: '',
-            content: [
-              {
-                type: 'tool_call',
-                tool_call: {
-                  id: 'call_done_1',
-                  name: 'bash_tool',
+      const conversationId = conversationIdOf(page);
+      createdConversationIds.push(conversationId);
+      const replies = await persistedReplies(page, conversationId);
+      const assistantMessageId = replies[0]?.messageId;
+      expect(assistantMessageId).toBeTruthy();
+
+      /** Rewrite the persisted assistant reply to the legacy shape saved before this fix. */
+      await withMongo(async (db) => {
+        await db.collection('messages').updateOne(
+          { messageId: assistantMessageId },
+          {
+            $set: {
+              text: '',
+              content: [
+                {
                   type: 'tool_call',
-                  args: '{"command":"ls"}',
-                  output: 'README.md',
-                  progress: 1,
-                  runStepStatus: 'completed',
+                  tool_call: {
+                    id: 'call_done_1',
+                    name: 'calculator',
+                    type: 'tool_call',
+                    args: '{"input":"2+2"}',
+                    output: '4',
+                    progress: 1,
+                    runStepStatus: 'completed',
+                  },
                 },
-              },
-              {
-                type: 'tool_call',
-                tool_call: {
-                  id: 'call_trunc_legacy',
-                  name: 'bash_tool',
+                {
                   type: 'tool_call',
-                  args: '',
-                  runStepStatus: 'failed',
+                  tool_call: {
+                    id: 'call_trunc_legacy',
+                    name: 'calculator',
+                    type: 'tool_call',
+                    args: '',
+                    runStepStatus: 'failed',
+                  },
                 },
-              },
-              {
-                type: 'error',
-                error: JSON.stringify({ type: 'tool_call_truncated' }),
-              },
-            ],
+                {
+                  type: 'error',
+                  error: JSON.stringify({ type: 'tool_call_truncated' }),
+                },
+              ],
+            },
           },
-        },
+        );
+      });
+
+      await page.reload();
+      await expect(messagesView(page).getByText(NOTICE)).toBeVisible({ timeout: 30_000 });
+
+      const followUp = await sendMessageAndWaitForCompletion(
+        page,
+        `E2E_REPORT_TOOL_HISTORY:${label}`,
       );
-    });
+      expect(followUp.ok()).toBeTruthy();
 
-    await page.reload();
-    await expect(messagesView(page).getByText(NOTICE)).toBeVisible({ timeout: 30_000 });
-
-    const followUp = await sendMessageAndWaitForCompletion(
-      page,
-      `E2E_REPORT_TOOL_HISTORY:${label}`,
-    );
-    expect(followUp.ok()).toBeTruthy();
-
-    const report = messagesView(page)
-      .getByText(new RegExp(`E2E tool history ${label}: `))
-      .last();
-    await expect(report).toBeVisible({ timeout: 30_000 });
-    const text = (await report.textContent()) ?? '';
-    const history = JSON.parse(text.slice(text.indexOf('{')));
-    expect(history).toEqual({
-      aiToolCalls: [{ id: 'call_done_1', name: 'bash_tool', args: { command: 'ls' } }],
-      toolMessages: [{ tool_call_id: 'call_done_1', content: 'README.md' }],
-    });
+      const report = messagesView(page)
+        .getByText(new RegExp(`E2E tool history ${label}: `))
+        .last();
+      await expect(report).toBeVisible({ timeout: 30_000 });
+      const text = (await report.textContent()) ?? '';
+      const history = JSON.parse(text.slice(text.indexOf('{')));
+      expect(history).toEqual({
+        aiToolCalls: [{ id: 'call_done_1', name: 'calculator', args: { input: '2+2' } }],
+        toolMessages: [{ tool_call_id: 'call_done_1', content: '4' }],
+      });
+    } finally {
+      await cleanupAgent(page, agentId);
+    }
   });
 });

@@ -1031,8 +1031,8 @@ function replyResponses(text) {
         toolCalls: [
           {
             id: `call_e2e_trunc_${truncatedToolName}`,
-            name: 'bash_tool',
-            rawArgs: `{"command":"cat <<EOF > out.txt\n${'x'.repeat(200)}`,
+            name: 'calculator',
+            rawArgs: `{"input":"${'1+'.repeat(100)}`,
             streamArgs: true,
           },
         ],
