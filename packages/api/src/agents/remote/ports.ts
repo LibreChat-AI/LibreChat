@@ -1,5 +1,10 @@
+import type {
+  EventHandler,
+  StandardGraph,
+  ToolEndCallback as GraphToolEndCallback,
+} from '@librechat/agents';
 import type { Agent, ResourceType, TAttachment } from 'librechat-data-provider';
-import type { AppConfig } from '@librechat/data-schemas';
+import type { AppConfig, UserMethods } from '@librechat/data-schemas';
 import type {
   InitializeAgentDbMethods,
   InitializeAgentParams,
@@ -25,6 +30,7 @@ import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { BalanceReservation } from '~/middleware/checkBalance';
 import type { createChatCompletionOutput } from '../openai/output';
+import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { ResponseStageInput } from '../responses/foreground';
 import type { BulkWriteDeps, PricingFns } from '../transactions';
@@ -133,6 +139,8 @@ export interface RemoteRunDb
     Pick<OpenAIRunContextParams, 'getFormattedMemories'>,
     Pick<LoadSkillStatesParams, 'getUserById'>,
     Pick<CheckAccessParams, 'getRoleByName'>,
+    Pick<UserMethods, 'isSubagentOwnerAdmissible'>,
+    Pick<FileInputHost, 'getOwnedFiles'>,
     Pick<RecordUsageDeps, 'spendTokens' | 'spendStructuredTokens'>,
     PricingFns,
     ProjectGrantDeps {
@@ -155,6 +163,7 @@ export interface RemoteAgentDeps
       Pick<DiscoverConnectedAgentsDeps, 'getAgent' | 'getVersionedAgent' | 'getAppConfig'>
     >,
     Pick<SkillAccessDeps<SkillId>, 'findAccessibleResources' | 'withDeploymentSkillIds'>,
+    Pick<FileInputHost, 'getStrategyFunctions'>,
     GetRemoteAgentPermissionsDeps {
   db: RemoteRunDb;
   /** The agent initializer's own reads, skills aside. */
@@ -172,6 +181,14 @@ export interface RemoteAgentDeps
   }): boolean | Promise<boolean>;
   getLinkedInstructionsResolver(): NonNullable<InitializeAgentParams['resolveLinkedInstructions']>;
   getTokenConfigStore(): TokenConfigStore | undefined;
+  getMCPManager(): OpenAIRunContextParams['mcpManager'];
+  agentLogHandler: EventHandler;
+  /** Names the model, provider and agent a model call's usage belongs to. */
+  contextualizeModelUsage(
+    usage: UsageMetadata,
+    metadata?: Record<string, unknown>,
+    agentContext?: ReturnType<StandardGraph['getAgentContext']>,
+  ): UsageMetadata;
 }
 
 /**
@@ -183,6 +200,8 @@ export interface RemoteAgentServices
     AgentExecutionContext,
     'user' | 'appConfig' | 'conversationCreatedAt' | 'resolvedConversation' | 'chatProjectContext'
   > {
+  /** The tenant the caller was authenticated for, which the user's own record may not name. */
+  readonly tenantId?: string;
   /** The personal API key the run was started with, if any. */
   readonly keyId?: string;
   readonly sdkModelHost?: Parameters<typeof createRun>[0]['sdkModelHost'];
@@ -242,7 +261,8 @@ interface RemoteOutput<Writer extends OpenAIWriter> {
    * model starts: the error is then the only thing that ends the run as failed.
    */
   error(status: number, message: string, type?: string, code?: string, cause?: unknown): void;
-  toolEnd(options: RemoteToolEndOptions): ToolEndCallback;
+  /** Called by the run's own tools and, for a provider's, by the graph. */
+  toolEnd(options: RemoteToolEndOptions): ToolEndCallback & GraphToolEndCallback;
   summarization(streaming: boolean): Parameters<typeof createRun>[0]['customHandlers'];
 }
 
@@ -254,7 +274,7 @@ export interface RemoteChatOutput extends RemoteOutput<OpenAIWriter> {
   executionError(error: unknown, context: OpenAIResponseContext): void;
   /** The projection behind both wire modes and the stored copy. */
   createCompletion(
-    options: Omit<Parameters<typeof createChatCompletionOutput>[0], 'req' | 'writer'>,
+    options: Omit<Parameters<typeof createChatCompletionOutput>[0], 'req' | 'writer' | 'storage'>,
   ): ReturnType<typeof createChatCompletionOutput>;
 }
 

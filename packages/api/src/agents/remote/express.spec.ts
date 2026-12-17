@@ -131,6 +131,18 @@ describe('createRemoteAgentPorts', () => {
       expect(seen.get(name)).toEqual({ req: http.req, res: http.res });
   });
 
+  it.each([
+    ['the request was authenticated for', 'tenant-1', 'tenant-2', 'tenant-1'],
+    ['of the user, when the request names none', undefined, 'tenant-2', 'tenant-2'],
+    ['of neither, when there is none', undefined, undefined, undefined],
+  ])('states the tenant %s', (_name, tenantId, own, expected) => {
+    const { ports } = createPorts();
+    const http = createHttp();
+    Object.assign(http.req, { tenantId });
+    Object.assign(http.req.user, { tenantId: own });
+    expect(ports.chat(envelope, http).services.tenantId).toBe(expected);
+  });
+
   it('reads an agent’s files under the remote agent permission', async () => {
     const { ports, filterFilesByAgentAccess } = createPorts();
     const params = { files: [], userId: 'user-1', agentId: 'agent-1' };

@@ -1,7 +1,9 @@
 const { CacheKeys } = require('librechat-data-provider');
 const { createRemoteAgentPorts } = require('@librechat/api');
 const {
+  agentLogHandlerObj,
   createToolEndCallback,
+  contextualizeModelUsage,
   buildSummarizationHandlers,
   createResponsesToolEndCallback,
 } = require('~/server/controllers/agents/callbacks');
@@ -26,10 +28,12 @@ const { createProvisionFilesCallback } = require('~/server/services/Files/provis
 const { loadAgentTools, loadToolsForExecution } = require('~/server/services/ToolService');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const balance = require('~/server/services/Agents/balance');
 const keyRuns = require('~/server/services/Agents/keyRuns');
 const { getAppConfig } = require('~/server/services/Config');
 const { getLogStores } = require('~/cache');
+const { getMCPManager } = require('~/config');
 const db = require('~/models');
 
 /** What runs of the remote agent API use of this app, bound to one request at a time. */
@@ -62,4 +66,8 @@ module.exports = createRemoteAgentPorts({
   getSkillToolDeps,
   getSkillMethods: getSkillDbMethods,
   getTokenConfigStore: () => getLogStores(CacheKeys.TOKEN_CONFIG),
+  getMCPManager,
+  getStrategyFunctions,
+  contextualizeModelUsage,
+  agentLogHandler: agentLogHandlerObj,
 });

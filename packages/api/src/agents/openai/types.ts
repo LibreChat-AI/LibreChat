@@ -11,28 +11,28 @@ import type { ScheduleMCPOutcome } from 'librechat-data-provider';
 /**
  * Content part types for OpenAI format
  */
-export interface OpenAITextContentPart {
+export type OpenAITextContentPart = {
   type: 'text';
   text: string;
-}
+};
 
-export interface OpenAIImageContentPart {
+export type OpenAIImageContentPart = {
   type: 'image_url';
   image_url: {
     url: string;
     detail?: 'auto' | 'low' | 'high';
   };
-}
+};
 
-export interface OpenAIRefusalContentPart {
+export type OpenAIRefusalContentPart = {
   type: 'refusal';
   refusal: string;
-}
+};
 
-export interface OpenAIFileContentPart {
+export type OpenAIFileContentPart = {
   type: 'file';
   file: { file_id?: string; file_data?: string; filename?: string };
-}
+};
 
 export type OpenAIContentPart =
   | OpenAITextContentPart

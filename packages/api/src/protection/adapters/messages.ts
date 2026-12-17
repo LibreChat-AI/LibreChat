@@ -51,7 +51,7 @@ export interface ExternalToolCall {
 export interface ExternalChatMessage {
   readonly role?: string;
   readonly name?: string;
-  readonly content?: string | readonly (ExternalMessagePart | null | undefined)[];
+  readonly content?: string | readonly (ExternalMessagePart | null | undefined)[] | null;
   readonly tool_calls?: readonly (ExternalToolCall | null | undefined)[];
 }
 

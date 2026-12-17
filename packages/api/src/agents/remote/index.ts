@@ -11,3 +11,5 @@ export * from './admission';
 export * from './run';
 export * from './setup';
 export * from './express';
+export * from './chat';
+export * from './executor';
