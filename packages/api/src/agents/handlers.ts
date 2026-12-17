@@ -187,6 +187,7 @@ import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './sk
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
+import { getProvisionedCodeFileNotice } from '~/files/provision/callback';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
@@ -965,6 +966,37 @@ function getThrownValueMessage(error: unknown): string {
   }
 
   return stringifyThrownValue(error);
+}
+
+function appendCodeProvisionNotice(result: ToolExecuteResult, notice: string): ToolExecuteResult {
+  if (result.status === 'error') {
+    if (typeof result.errorMessage === 'string') {
+      return {
+        ...result,
+        errorMessage: result.errorMessage ? `${result.errorMessage}\n\n${notice}` : notice,
+      };
+    }
+    if (typeof result.content === 'string') {
+      return {
+        ...result,
+        content: result.content ? `${result.content}\n\n${notice}` : notice,
+      };
+    }
+    return result;
+  }
+  if (typeof result.content === 'string') {
+    return {
+      ...result,
+      content: result.content ? `${result.content}\n\n${notice}` : notice,
+    };
+  }
+  if (Array.isArray(result.content)) {
+    return {
+      ...result,
+      content: [...result.content, { type: 'text', text: notice }],
+    };
+  }
+  return result;
 }
 
 /**
@@ -6145,6 +6177,20 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             const provisionedCodeFiles = provisionFiles
               ? await provisionFiles(toolNames, agentId, runSignal, executionContext)
               : undefined;
+            const codeProvisionNotice = getProvisionedCodeFileNotice(provisionedCodeFiles);
+            const withCodeProvisionNotice = (
+              tc: ToolCallRequest,
+              result: ToolExecuteResult,
+            ): ToolExecuteResult => {
+              if (
+                !codeProvisionNotice ||
+                !isCodeFileToolName(tc.name) ||
+                runSignal?.aborted === true
+              ) {
+                return result;
+              }
+              return appendCodeProvisionNotice(result, codeProvisionNotice);
+            };
 
             const {
               loadedTools,
@@ -7727,8 +7773,14 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     return reportResult(interruptedToolResult(tc.id));
                   }
                   onResultAdmissionStart?.(tc.id);
+                  const backgroundResult = await runWithDetachedTelemetry(
+                    () => dispatchBackgroundToolCall(tc),
+                    'tool',
+                  );
                   return reportResult(
-                    await runWithDetachedTelemetry(() => dispatchBackgroundToolCall(tc), 'tool'),
+                    backgroundResult.status === 'success'
+                      ? withCodeProvisionNotice(tc, backgroundResult)
+                      : backgroundResult,
                   );
                 }
 
@@ -7915,7 +7967,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       } else {
                         logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, context);
                       }
-                      return toolFailureResult(tc, message, toolError);
+                      return withCodeProvisionNotice(tc, toolFailureResult(tc, message, toolError));
                     }
 
                     if (runSignal?.reason instanceof SteerToolInterrupt) {
@@ -8016,7 +8068,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       markCodeSandboxWarm();
                     }
 
-                    return handlerResult;
+                    return withCodeProvisionNotice(tc, handlerResult);
                   }
 
                   const tool = toolMap.get(tc.name);
@@ -8283,7 +8335,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       );
                     }
 
-                    return {
+                    return withCodeProvisionNotice(tc, {
                       toolCallId: tc.id,
                       content: cleanedContent,
                       artifact: result.artifact,
@@ -8291,7 +8343,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       ...(result.status === 'error' && {
                         errorMessage: getToolFailureFeedback(cleanedContent),
                       }),
-                    };
+                    });
                   } catch (toolError) {
                     if (toolError instanceof ContentFilterError) {
                       logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, {
@@ -8349,7 +8401,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       toolCallArgsShape: getValueShape(tc.args),
                       toolInputSchemaKind: getToolInputSchemaKind(tool),
                     });
-                    return toolFailureResult(tc, message, toolError);
+                    return withCodeProvisionNotice(tc, toolFailureResult(tc, message, toolError));
                   }
                 };
 

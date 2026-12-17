@@ -7,6 +7,9 @@ import {
   withCodeApiUploadSlot,
   createCodeApiRateLimitBudget,
   createCodeApiUploadRegistry,
+  isCodeApiPayloadTooLargeError,
+  isCodeApiFileTooLarge,
+  markCodeApiFileTooLarge,
 } from './code';
 import { wrapCodeApiUploadError } from './axios';
 
@@ -436,5 +439,32 @@ describe('getCodeApiUploadOptions', () => {
       getCodeApiUploadOptions({ user: { id: 'user-a', tenantId: 'tenant-a' } } as never, 'route-b')
         .scope,
     );
+  });
+});
+
+describe('Code API payload-too-large helpers', () => {
+  it('detects direct and wrapped HTTP 413 responses', () => {
+    const raw = rateLimited({ status: 413 });
+    expect(isCodeApiPayloadTooLargeError(raw)).toBe(true);
+    expect(isCodeApiPayloadTooLargeError(wrapCodeApiUploadError(raw, 'Upload failed'))).toBe(true);
+    expect(isCodeApiPayloadTooLargeError(new Error('outer', { cause: raw }))).toBe(true);
+    expect(isCodeApiPayloadTooLargeError(rateLimited({ status: 429 }))).toBe(false);
+    expect(isCodeApiPayloadTooLargeError(new Error('network'))).toBe(false);
+  });
+
+  it('remembers oversized files per route and invalidates on size change or expiry', () => {
+    const registry = createCodeApiUploadRegistry();
+    const file = { file_id: 'f1', bytes: 60 * 1024 * 1024 };
+
+    markCodeApiFileTooLarge(registry, 'default', file, 1_000);
+
+    expect(isCodeApiFileTooLarge(registry, 'default', file, 2_000)).toBe(true);
+    expect(isCodeApiFileTooLarge(registry, 'stateful:env1', file, 2_000)).toBe(false);
+    expect(isCodeApiFileTooLarge(registry, 'default', { file_id: 'f1', bytes: 1024 }, 2_000)).toBe(
+      false,
+    );
+
+    markCodeApiFileTooLarge(registry, 'default', file, 1_000);
+    expect(isCodeApiFileTooLarge(registry, 'default', file, 1_000 + 16 * 60 * 1000)).toBe(false);
   });
 });

@@ -33,6 +33,7 @@ import { getCodeEnvScope, isCodeRefInScope } from '~/files/code/scope';
 import { isEditableImageFile } from '~/tools/toolkits/imageContext';
 import { getSnapshotReceipt } from '~/files/code/receipt';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isCodeApiFileTooLarge } from '~/utils/code';
 import { TOOL_RESOURCE_KEYS } from './orphans';
 
 /** Removes runtime-only file records before persisted Agent resources enter tool initialization. */
@@ -128,6 +129,8 @@ const DEFAULT_LEGACY_SEARCH_PROBE_TIMEOUT_MS = 5000;
 export type ProvisionState = {
   /** Files that need uploading to the code execution environment */
   codeEnvFiles: TFile[];
+  /** Files previously refused with HTTP 413 on this code route, skipped rather than re-uploaded. */
+  tooLargeCodeFiles?: TFile[];
   /** Names from cleared refs on this state's active route; never reusable storage pointers. */
   codeEnvRecoveryNames?: Map<string, { name: string; isTargetScope: boolean }>;
   /** Destination names advertised to the model before lazy code-file provisioning. */
@@ -647,9 +650,11 @@ const computeProvisionState = async ({
 
   const scopedIds = agentScopedFileIds ?? new Set<string>();
   const codeEnvFiles: TFile[] = [];
+  const tooLargeCodeFiles: TFile[] = [];
   const codeEnvRecoveryNames: NonNullable<ProvisionState['codeEnvRecoveryNames']> = new Map();
   const vectorDBFiles: TFile[] = [];
   const displacedCodeFileIds = new Set<string>();
+  const uploadRegistry = req?.app?.locals?.codeApiUploadRegistry;
 
   for (const file of provisionable) {
     if (!file?.file_id) {
@@ -708,11 +713,18 @@ const computeProvisionState = async ({
         aliveFileIds?.has(file.file_id) === true &&
         getSnapshotReceipt(file, activeCodeRouteKey) != null &&
         hasCodeRefForRoute(file, activeCodeRouteKey, codeScope);
+      const queueForCodeEnv = (candidate: TFile): void => {
+        if (isCodeApiFileTooLarge(uploadRegistry, activeCodeRouteKey, candidate)) {
+          tooLargeCodeFiles.push(candidate);
+          return;
+        }
+        codeEnvFiles.push(candidate);
+      };
       if (
         (file.context === FileContext.execute_code_snapshot && !reusesSnapshotUpload) ||
         displaced
       ) {
-        codeEnvFiles.push(file);
+        queueForCodeEnv(file);
         if (displaced) displacedCodeFileIds.add(file.file_id);
       } else if (isStale) {
         if (routeRef?.sandboxFilename) {
@@ -738,14 +750,14 @@ const computeProvisionState = async ({
           codeEnvRef: legacyBelongsToRoute ? undefined : legacyRef,
           codeEnvRefs: Object.keys(remainingRefs).length > 0 ? remainingRefs : undefined,
         };
-        codeEnvFiles.push(file);
+        queueForCodeEnv(file);
       } else if (!hasCodeRefForRoute(file, activeCodeRouteKey, codeScope)) {
         /* Judged by the active route rather than by any reference at all: a file
          * provisioned to another deployment is not reachable from this one, and priming
          * resolves only this route, so it would be omitted from the sandbox call. The
          * pre-categorization pass marks such a file processed on the strength of the
          * reference it does have, so the processed flag cannot gate this. */
-        codeEnvFiles.push(file);
+        queueForCodeEnv(file);
       } else if (!processedResourceFiles.has(`${EToolResources.execute_code}:${file.file_id}`)) {
         addFileToResource({
           file,
@@ -779,7 +791,7 @@ const computeProvisionState = async ({
     );
   }
 
-  if (codeEnvFiles.length === 0 && vectorDBFiles.length === 0) {
+  if (codeEnvFiles.length === 0 && vectorDBFiles.length === 0 && tooLargeCodeFiles.length === 0) {
     return undefined;
   }
   const codeEnvDestinations = new Map(codeSnapshotMounts);
@@ -799,6 +811,7 @@ const computeProvisionState = async ({
   }
   return {
     codeEnvFiles,
+    ...(tooLargeCodeFiles.length > 0 ? { tooLargeCodeFiles } : {}),
     codeEnvRecoveryNames,
     codeEnvDestinations,
     vectorDBFiles,

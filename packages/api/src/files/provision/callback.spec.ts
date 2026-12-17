@@ -7,12 +7,17 @@ import type { ProvisionCallbackDeps, ProvisionToolContext } from './callback';
 import type { ProvisionState } from '~/agents/resources';
 import type { CodeFileAgent } from '../code/queued';
 import type { ServerRequest } from '~/types';
-import { createProvisionFilesCallback, createGeneratedFileQueue } from './callback';
+import {
+  createProvisionFilesCallback,
+  createGeneratedFileQueue,
+  getProvisionedCodeFileNotice,
+} from './callback';
 import { createFileProvisionRecovery, withFileProvisioning } from '../operations';
 import { mergeCodeFilesIntoContext } from '~/agents/codeFilesSession';
 import { getProjectFileOwner, markProjectFile } from '../rag/owner';
 import { prepareQueuedCodeFileContext } from '../code/queued';
 import { createSubagentCodeRouting } from '~/code/targets';
+import { createCodeApiUploadRegistry } from '~/utils';
 
 jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn(), warn: jest.fn(), debug: jest.fn(), info: jest.fn() },
@@ -1997,5 +2002,156 @@ describe('files a tool generates during the run', () => {
 
     expect(execution.generatedFiles).toHaveLength(1);
     expect(source.generatedFiles).toBeUndefined();
+  });
+});
+
+describe('oversized Code API file rejections (HTTP 413)', () => {
+  const payloadTooLargeError = () =>
+    Object.assign(
+      new Error(
+        'Error uploading code environment file: Request failed with status code 413 The server responded with status 413: Request failed with status code 413',
+      ),
+      { isAxiosError: true, response: { status: 413 } },
+    );
+
+  it('skips a 413-rejected file instead of aborting the tool call and keeps other files provisioned', async () => {
+    const oversized = makeFile({
+      file_id: 'big-pdf',
+      filename: 'scan.pdf',
+      type: 'application/pdf',
+      bytes: 60 * 1024 * 1024,
+    });
+    const small = makeFile({
+      file_id: 'small-csv',
+      filename: 'notes.csv',
+      type: 'text/csv',
+      bytes: 1024,
+    });
+    const provisionState = state([oversized, small], []);
+    const registry = createCodeApiUploadRegistry();
+    const requestWithRegistry = {
+      user: { id: 'user-1' },
+      app: { locals: { codeApiUploadRegistry: registry } },
+    } as unknown as ServerRequest;
+    const h = buildHarness({
+      contexts: [['agent-a', { provisionState }]],
+      codeImpl: jest.fn(async ({ file, sandboxFilename, onUploadStart }) => {
+        onUploadStart?.();
+        if (file.file_id === 'big-pdf') {
+          onUploadStart?.('rejected');
+          throw payloadTooLargeError();
+        }
+        return {
+          referenceSet: {
+            codeEnvRefs: {
+              default: {
+                kind: 'user',
+                id: 'u1',
+                storage_session_id: 'sess-1',
+                file_id: `remote-${file.file_id}`,
+              },
+            },
+          },
+          refUpdate: {
+            file_id: file.file_id,
+            routeKey: 'default',
+            ref: {
+              kind: 'user',
+              id: 'u1',
+              storage_session_id: 'sess-1',
+              file_id: `remote-${file.file_id}`,
+            },
+          },
+          sandboxFilename: sandboxFilename ?? file.filename,
+        };
+      }),
+    });
+    const provisionFiles = createProvisionFilesCallback({
+      req: requestWithRegistry,
+      fileStorage: h.fileStorage,
+      agentToolContexts: h.agentToolContexts,
+      provisionToCodeEnv: h.provisionToCodeEnv as never,
+      provisionToVectorDB: h.provisionToVectorDB as never,
+      updateFile: h.updateFile,
+      updateCodeEnvRef: h.updateCodeEnvRef,
+      addEmbeddedEntity: h.addEmbeddedEntity,
+    });
+
+    const provisioned = await provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+
+    expect(provisioned).toEqual([
+      expect.objectContaining({ id: 'remote-small-csv', name: 'notes.csv' }),
+    ]);
+    expect(getProvisionedCodeFileNotice(provisioned)).toContain('"scan.pdf" (60 MB)');
+    expect(getProvisionedCodeFileNotice(provisioned)).toContain('upload size limit');
+    expect(provisionState.codeEnvFiles).toEqual([]);
+    expect(provisionState.tooLargeCodeFiles?.map((f) => f.file_id)).toEqual(['big-pdf']);
+
+    const second = await provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    expect(second).toEqual([]);
+    expect(getProvisionedCodeFileNotice(second)).toBeUndefined();
+    expect(h.provisionToCodeEnv).toHaveBeenCalledTimes(2);
+  });
+
+  it('still aborts on transient errors alongside a 413 and delivers the oversized notice on retry', async () => {
+    const oversized = makeFile({
+      file_id: 'big-pdf',
+      filename: 'scan.pdf',
+      bytes: 30 * 1024 * 1024,
+    });
+    const flaky = makeFile({
+      file_id: 'flaky-csv',
+      filename: 'flaky.csv',
+      bytes: 1024,
+    });
+    const provisionState = state([oversized, flaky], []);
+    let failFlaky = true;
+    const h = buildHarness({
+      contexts: [['agent-a', { provisionState }]],
+      codeImpl: jest.fn(async ({ file, sandboxFilename, onUploadStart }) => {
+        onUploadStart?.();
+        if (file.file_id === 'big-pdf') {
+          onUploadStart?.('rejected');
+          throw payloadTooLargeError();
+        }
+        if (failFlaky) {
+          onUploadStart?.('rejected');
+          throw Object.assign(new Error('temporary outage'), { response: { status: 503 } });
+        }
+        return {
+          referenceSet: {
+            codeEnvRefs: {
+              default: {
+                kind: 'user',
+                id: 'u1',
+                storage_session_id: 'sess-1',
+                file_id: 'remote-flaky',
+              },
+            },
+          },
+          refUpdate: {
+            file_id: file.file_id,
+            routeKey: 'default',
+            ref: {
+              kind: 'user',
+              id: 'u1',
+              storage_session_id: 'sess-1',
+              file_id: 'remote-flaky',
+            },
+          },
+          sandboxFilename: sandboxFilename ?? file.filename,
+        };
+      }),
+    });
+
+    await expect(h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a')).rejects.toThrow(
+      'Failed to provision 1 file(s)',
+    );
+    expect(provisionState.codeEnvFiles.map((f) => f.file_id)).toEqual(['flaky-csv']);
+
+    failFlaky = false;
+    const recovered = await h.provisionFiles([Constants.EXECUTE_CODE], 'agent-a');
+    expect(recovered).toEqual([expect.objectContaining({ id: 'remote-flaky', name: 'flaky.csv' })]);
+    expect(getProvisionedCodeFileNotice(recovered)).toContain('"scan.pdf" (30 MB)');
   });
 });

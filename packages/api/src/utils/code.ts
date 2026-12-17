@@ -48,12 +48,88 @@ export function getCodeApiRetryAfterMs(error: unknown): number | null {
 export const MAX_CODE_API_RATE_LIMIT_WAIT_MS: number = CODE_API_RATE_LIMIT_WAIT_DEFAULT_MS;
 export const CODE_API_UPLOAD_CONCURRENCY_DEFAULT = 3;
 
+/** Bounded in-memory record of files the Code API refused with HTTP 413 on a route.
+ *  Prevents later turns from repeatedly streaming oversized files only to get 413 again,
+ *  while expiring so an operator raising the Code API limit takes effect without a restart. */
+const CODE_API_TOO_LARGE_CACHE_MAX = 1024;
+const CODE_API_TOO_LARGE_TTL_MS = 15 * 60 * 1000;
+
+interface TooLargeFileEntry {
+  bytes: number;
+  expiresAt: number;
+}
+
 export interface CodeApiUploadRegistry {
   scopes: Map<string, UploadScopeState>;
+  tooLarge?: Map<string, TooLargeFileEntry>;
 }
 
 export function createCodeApiUploadRegistry(): CodeApiUploadRegistry {
-  return { scopes: new Map() };
+  return { scopes: new Map(), tooLarge: new Map() };
+}
+
+function tooLargeFileKey(route: string, fileId: string): string {
+  return `${route}\0${fileId}`;
+}
+
+function normalizeFileBytes(bytes: number | undefined): number {
+  return typeof bytes === 'number' && Number.isFinite(bytes) ? bytes : -1;
+}
+
+/** Records that a Code API route refused `file` as too large (HTTP 413). */
+export function markCodeApiFileTooLarge(
+  registry: CodeApiUploadRegistry | undefined,
+  route: string,
+  file: { file_id?: string; bytes?: number },
+  now = Date.now(),
+): void {
+  if (!registry || !file.file_id) {
+    return;
+  }
+  const cache = (registry.tooLarge ??= new Map());
+  const key = tooLargeFileKey(route, file.file_id);
+  cache.delete(key);
+  if (cache.size >= CODE_API_TOO_LARGE_CACHE_MAX) {
+    for (const [entryKey, entry] of cache) {
+      if (entry.expiresAt <= now) {
+        cache.delete(entryKey);
+      }
+    }
+    while (cache.size >= CODE_API_TOO_LARGE_CACHE_MAX) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      cache.delete(oldest);
+    }
+  }
+  cache.set(key, {
+    bytes: normalizeFileBytes(file.bytes),
+    expiresAt: now + CODE_API_TOO_LARGE_TTL_MS,
+  });
+}
+
+/** Whether `route` recently refused this exact file size with HTTP 413. */
+export function isCodeApiFileTooLarge(
+  registry: CodeApiUploadRegistry | undefined,
+  route: string,
+  file: { file_id?: string; bytes?: number },
+  now = Date.now(),
+): boolean {
+  const cache = registry?.tooLarge;
+  if (!cache || !file.file_id) {
+    return false;
+  }
+  const key = tooLargeFileKey(route, file.file_id);
+  const entry = cache.get(key);
+  if (!entry) {
+    return false;
+  }
+  if (entry.expiresAt <= now || entry.bytes !== normalizeFileBytes(file.bytes)) {
+    cache.delete(key);
+    return false;
+  }
+  return true;
 }
 
 export function createCodeApiUploadScope(params: {
@@ -407,4 +483,36 @@ export function isCodeApiRateLimitError(error: unknown): error is Error & {
     (error as { code?: unknown }).code === 'CODE_API_RATE_LIMITED' &&
     (error as { status?: unknown }).status === 429
   );
+}
+
+/**
+ * Whether an upload failure was an HTTP 413 (Payload Too Large) refusal from the
+ * Code API or a proxy in front of it. Walks wrapped `cause` chains because upload
+ * adapters attach context around the underlying Axios error.
+ */
+export function isCodeApiPayloadTooLargeError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 3; depth++) {
+    if (typeof current !== 'object' || current === null) {
+      return false;
+    }
+    const candidate = current as {
+      response?: { status?: unknown };
+      statusCode?: unknown;
+      status?: unknown;
+      cause?: unknown;
+    };
+    const responseStatus =
+      candidate.response && typeof candidate.response === 'object'
+        ? candidate.response.status
+        : undefined;
+    if (responseStatus === 413 || candidate.statusCode === 413 || candidate.status === 413) {
+      return true;
+    }
+    if (!('cause' in candidate)) {
+      return false;
+    }
+    current = candidate.cause;
+  }
+  return false;
 }

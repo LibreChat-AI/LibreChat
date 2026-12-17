@@ -8,7 +8,14 @@ import type { ProvisionToolContext } from '../code/queued';
 import type { FileProvisionStorage } from '../operations';
 import type { UploadBatchMember } from './batch';
 import type { ServerRequest } from '~/types';
-import { createCodeApiRateLimitBudget, isCodeApiRateLimitError } from '~/utils';
+import {
+  createCodeApiRateLimitBudget,
+  isCodeApiFileTooLarge,
+  isCodeApiPayloadTooLargeError,
+  isCodeApiRateLimitError,
+  markCodeApiFileTooLarge,
+} from '~/utils';
+import { formatOversizedCodeFilesNote } from '../code/priming';
 import { planCodeUploadBatches } from '../code/batch';
 import { withFileProvisioning } from '../operations';
 import { planCodeFileUploads } from '../code/queued';
@@ -219,6 +226,28 @@ function getRetryAfterMs(reason: unknown): number {
     : 0;
 }
 
+const OVERSIZED_CODE_FILES_NOTE = Symbol('oversizedCodeFilesNote');
+
+function attachProvisionedCodeFileNotice(files: CodeEnvFile[], note: string): void {
+  Object.defineProperty(files, OVERSIZED_CODE_FILES_NOTE, {
+    value: note,
+    enumerable: false,
+    configurable: true,
+  });
+}
+
+/**
+ * Reads any model-facing notice attached to a `provisionFiles` result (for example,
+ * files skipped because the Code API rejected them with HTTP 413).
+ */
+export function getProvisionedCodeFileNotice(files: unknown): string | undefined {
+  if (!Array.isArray(files)) {
+    return undefined;
+  }
+  const note = (files as { [OVERSIZED_CODE_FILES_NOTE]?: unknown })[OVERSIZED_CODE_FILES_NOTE];
+  return typeof note === 'string' && note.length > 0 ? note : undefined;
+}
+
 /**
  * The one failure a tool batch reports when code provisioning did not complete. A turn turned
  * away by the Code API limiter says so once, with the longest wait any request was given,
@@ -424,6 +453,16 @@ export function createProvisionFilesCallback({
     const failedCodeFiles: TFile[] = [];
     const codeFailureReasons: unknown[] = [];
     const failedVectorFiles: TFile[] = [];
+    const oversizedCodeFiles: TFile[] = needsCode ? [...(ctx.pendingOversizedCodeFiles ?? [])] : [];
+    const recordOversized = (file: TFile): void => {
+      if (!oversizedCodeFiles.some((existing) => existing.file_id === file.file_id)) {
+        oversizedCodeFiles.push(file);
+      }
+      provisionState.tooLargeCodeFiles ??= [];
+      if (!provisionState.tooLargeCodeFiles.some((existing) => existing.file_id === file.file_id)) {
+        provisionState.tooLargeCodeFiles.push(file);
+      }
+    };
     /* The graph seeded each tool call's code-session context from the sessions that
      * existed at run start, which predate this upload. Returning the refs lets the
      * caller fold them into the current batch, since the sandbox receives files only
@@ -432,7 +471,7 @@ export function createProvisionFilesCallback({
       ? [...(ctx.pendingProvisionedCodeFiles ?? [])]
       : [];
     if (needsCode && provisionState.codeEnvFiles.length > 0) {
-      const uploads = planCodeFileUploads({
+      const plannedUploads = planCodeFileUploads({
         context: ctx,
         contexts: agentToolContexts.values(),
         agentId: resolvedAgentId,
@@ -440,8 +479,17 @@ export function createProvisionFilesCallback({
         useAdvertisedNames: true,
       });
       provisionState.codeEnvDestinations ??= new Map();
-      for (const { file, destination } of uploads) {
+      for (const { file, destination } of plannedUploads) {
         provisionState.codeEnvDestinations.set(file.file_id, destination);
+      }
+      const uploadRegistry = req.app?.locals?.codeApiUploadRegistry;
+      const uploads: typeof plannedUploads = [];
+      for (const upload of plannedUploads) {
+        if (isCodeApiFileTooLarge(uploadRegistry, codeRouteKey, upload.file)) {
+          recordOversized(upload.file);
+          continue;
+        }
+        uploads.push(upload);
       }
       const queuedCodeFiles = uploads.map(({ file }) => file);
       /** Every file in this tool-load batch shares one wait allowance. */
@@ -450,7 +498,7 @@ export function createProvisionFilesCallback({
       );
       /** Files sharing a request, keyed by file. One request carries one resource identity. */
       const batchMembers = new Map<string, UploadBatchMember<ProvisionedCodeFile>>();
-      if (provisionBatchToCodeEnv) {
+      if (provisionBatchToCodeEnv && uploads.length > 0) {
         const byScope = new Map<string | undefined, typeof uploads>();
         for (const upload of uploads) {
           const scope = entityIdForFile(upload.file);
@@ -553,17 +601,29 @@ export function createProvisionFilesCallback({
       const loggedReasons = new Set<unknown>();
       results.forEach((result, index) => {
         if (result.status === 'rejected') {
+          const file = queuedCodeFiles[index];
+          if (isCodeApiPayloadTooLargeError(result.reason)) {
+            logger.warn(
+              `[provisionFiles] Skipping "${file.filename}" (${file.file_id}): rejected by Code API as too large (HTTP 413)`,
+            );
+            markCodeApiFileTooLarge(uploadRegistry, codeRouteKey, file);
+            recordOversized(file);
+            return;
+          }
           if (!loggedReasons.has(result.reason)) {
             loggedReasons.add(result.reason);
             logger.error('[provisionFiles] Code env provisioning failed', result.reason);
           }
-          failedCodeFiles.push(queuedCodeFiles[index]);
+          failedCodeFiles.push(file);
           codeFailureReasons.push(result.reason);
         }
       });
       provisionState.codeEnvFiles = failedCodeFiles;
       if (provisionedCodeFiles.length > 0) {
         ctx.pendingProvisionedCodeFiles = provisionedCodeFiles;
+      }
+      if (oversizedCodeFiles.length > 0) {
+        ctx.pendingOversizedCodeFiles = oversizedCodeFiles;
       }
     }
 
@@ -648,6 +708,13 @@ export function createProvisionFilesCallback({
      * keeps the handoff for the code call that follows instead of claiming it. */
     if (toolNames.some((name) => name !== Constants.READ_FILE && isCodeFileToolName(name))) {
       ctx.pendingProvisionedCodeFiles = undefined;
+    }
+    if (needsCode && oversizedCodeFiles.length > 0) {
+      const note = formatOversizedCodeFilesNote(oversizedCodeFiles);
+      if (note) {
+        attachProvisionedCodeFileNotice(provisionedCodeFiles, note);
+      }
+      ctx.pendingOversizedCodeFiles = undefined;
     }
     return provisionedCodeFiles;
   };
