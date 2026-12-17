@@ -118,12 +118,19 @@ describe('createSSRFSafeAgents', () => {
 });
 
 describe('createSSRFSafeNodeProxyAgent', () => {
-  it('pins the CONNECT authority and rejects private DNS answers before contacting the proxy', async () => {
+  it('falls back to an approved address and rejects private DNS answers before contacting the proxy', async () => {
     const targets: string[] = [];
     const proxy = http.createServer();
     proxy.on('connect', (request, socket) => {
       targets.push(request.url ?? '');
-      socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+      if (targets.length === 1) {
+        socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+        return;
+      }
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      socket.once('data', () => {
+        socket.end('HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n');
+      });
     });
     proxy.listen(0, '127.0.0.1');
     await once(proxy, 'listening');
@@ -140,13 +147,16 @@ describe('createSSRFSafeNodeProxyAgent', () => {
           .once('error', reject);
       });
     try {
-      mockDnsAllResult([{ address: '8.8.8.8', family: 4 }]);
-      await expect(request()).resolves.toBe(403);
-      expect(targets).toEqual(['8.8.8.8:80']);
+      mockDnsAllResult([
+        { address: '2001:4860:4860::8888', family: 6 },
+        { address: '8.8.8.8', family: 4 },
+      ]);
+      await expect(request()).resolves.toBe(204);
+      expect(targets).toEqual(['[2001:4860:4860::8888]:80', '8.8.8.8:80']);
 
       mockDnsAllResult([{ address: '10.1.2.3', family: 4 }]);
       await expect(request()).rejects.toMatchObject({ code: 'ESSRF' });
-      expect(targets).toEqual(['8.8.8.8:80']);
+      expect(targets).toEqual(['[2001:4860:4860::8888]:80', '8.8.8.8:80']);
     } finally {
       agent.destroy();
       await new Promise<void>((resolve) => proxy.close(() => resolve()));

@@ -291,15 +291,43 @@ export function createSSRFSafeNodeProxyAgent(
           else resolve(result);
         });
       });
-      const target = Array.isArray(addresses) ? addresses[0]?.address : addresses;
-      if (!target || request.destroyed) throw new Error('The proxy tunnel was not started');
-      if (!options.secureEndpoint) return super.connect(request, { ...options, host: target });
-      return super.connect(request, {
-        ...options,
-        host: target,
-        servername: isIP(hostname) ? undefined : hostname,
-        checkServerIdentity: (_target, cert) => checkServerIdentity(hostname, cert),
-      });
+      const targets = Array.isArray(addresses)
+        ? addresses.map(({ address }) => address)
+        : [addresses];
+      for (const [index, target] of targets.entries()) {
+        if (request.destroyed) break;
+        const tlsOptions = options.secureEndpoint
+          ? {
+              servername: isIP(hostname) ? undefined : hostname,
+              checkServerIdentity: (
+                _target: string,
+                certificate: Parameters<typeof checkServerIdentity>[1],
+              ) => checkServerIdentity(hostname, certificate),
+            }
+          : {};
+        let statusCode: number | undefined;
+        const recordStatus = (response: { statusCode: number }) => {
+          statusCode = response.statusCode;
+        };
+        const existingListeners = new Set(request.rawListeners('socket'));
+        request.once('proxyConnect', recordStatus);
+        try {
+          const socket = await super.connect(request, { ...options, ...tlsOptions, host: target });
+          if (index === targets.length - 1 || (statusCode !== 502 && statusCode !== 504)) {
+            return socket;
+          }
+          // The proxy agent attaches a replay listener for its synthetic error socket.
+          // Discard it when retrying instead of replaying a failed CONNECT on a good socket.
+          for (const listener of request.rawListeners('socket')) {
+            if (!existingListeners.has(listener))
+              request.removeListener('socket', listener as (...args: unknown[]) => void);
+          }
+          socket.destroy();
+        } finally {
+          request.removeListener('proxyConnect', recordStatus);
+        }
+      }
+      throw new Error('The proxy tunnel was not started');
     }
   })(proxy);
 }
