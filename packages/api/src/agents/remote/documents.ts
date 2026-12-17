@@ -17,7 +17,9 @@ import {
   encodeAndFormatDocuments,
   dedupeDocumentNames,
   DocumentValidationError,
+  formatToolResultDocument,
   supportsDocumentInput,
+  supportsToolResultDocument,
 } from '~/files/encode/document';
 import {
   FileInputError,
@@ -84,6 +86,16 @@ function inlineFile(input: Record<string, unknown>, inline: Map<DocumentInputFil
   return file;
 }
 
+function activeRecipients({ recipients, primaryConfig }: FileInputHost): DocumentRecipient[] {
+  return recipients.filter((agent) => agent === primaryConfig || agent.provider != null);
+}
+
+function readsToolResultDocuments(host: FileInputHost): boolean {
+  return activeRecipients(host).every((agent) =>
+    supportsToolResultDocument(agent.provider, agent.model_parameters?.useResponsesApi),
+  );
+}
+
 /** Resolves only file parts supplied on this request. The original payload remains the input to
  * admission and persistence. A provider block can replace only its exact source part. */
 export async function resolveRemoteInputFiles(
@@ -97,11 +109,15 @@ export async function resolveRemoteInputFiles(
   const ids = new Set<string>();
   const urls = new Map<DocumentInputFile, URL>();
   const details = new Map<object, 'auto' | 'low' | 'high'>();
+  const toolResults = new Set<object>();
+  // A file in a function result stays a filename placeholder unless every agent can read it there.
+  const readsToolResults = host != null && readsToolResultDocuments(host);
   for (const item of input) {
     const message = record(item);
     if (!message) continue;
-    // A file inside a function result is not resolved. It stays a filename placeholder.
-    const { content } = message;
+    const isOutput = protocol === 'responses' && message.type === 'function_call_output';
+    if (isOutput && !readsToolResults) continue;
+    const content = isOutput ? message.output : message.content;
     if (!Array.isArray(content)) continue;
     for (const part of content) {
       const block = record(part);
@@ -109,9 +125,10 @@ export async function resolveRemoteInputFiles(
         throw new FileInputError('Unsupported file content part for this API.');
       }
       if (block?.type !== (protocol === 'chat' ? 'file' : 'input_file')) continue;
-      if (message.role !== 'user') {
+      if (!isOutput && message.role !== 'user') {
         throw new FileInputError('File inputs require a user message.');
       }
+      if (isOutput) toolResults.add(block);
       const fields = protocol === 'chat' ? record(block.file) : block;
       if (!fields) throw new FileInputError('File input requires a file object.');
       if (protocol === 'responses' && fields.detail !== undefined) {
@@ -169,9 +186,7 @@ export async function resolveRemoteInputFiles(
 
   if (!host) throw new FileInputError('This execution host does not support file inputs.');
   const { req, principal, primaryConfig } = host;
-  const recipients = host.recipients.filter(
-    (agent) => agent === primaryConfig || agent.provider != null,
-  );
+  const recipients = activeRecipients(host);
   const policies = recipients.map((agent) => {
     if (!supportsDocumentInput(agent.provider, agent.model_parameters?.useResponsesApi)) {
       throw new FileInputError('The configured provider does not support document input.');
@@ -351,7 +366,9 @@ export async function resolveRemoteInputFiles(
   dedupeDocumentNames([ordered], recipients);
   const resolved = new Map<object, DocumentBlock>(
     [...parts.keys()].map((part, i) => {
-      const block = ordered.content[i];
+      const block = toolResults.has(part)
+        ? formatToolResultDocument(ordered.content[i], files[i].filename)
+        : ordered.content[i];
       const detail = details.get(part);
       if (detail === undefined) return [part, block];
       if (block.type === 'input_file' && files[i].type === 'application/pdf') {

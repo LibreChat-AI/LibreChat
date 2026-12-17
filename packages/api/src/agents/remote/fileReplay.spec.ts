@@ -80,8 +80,8 @@ async function run(
     conversationId: 'conversation',
   });
 }
-async function saved(input: string | InputItem[]) {
-  const turn = await run(input);
+async function saved(input: string | InputItem[], nextHost = host) {
+  const turn = await run(input, [], nextHost);
   const rows: Record<string, unknown>[] = [];
   await saveForegroundResponseInputs(
     {
@@ -102,8 +102,9 @@ async function saved(input: string | InputItem[]) {
     { conversationId: 'conversation', userId: 'owner' },
     { getMessages },
   );
+  const sealed = rows.flatMap((row) => (row.responseFileReplay ? [row.messageId] : []));
   expect(getMessages).toHaveBeenCalledWith(
-    { conversationId: 'conversation', user: 'owner', messageId: { $in: [rows[0].messageId] } },
+    { conversationId: 'conversation', user: 'owner', messageId: { $in: sealed } },
     'messageId expiredAt +responseFileReplay',
   );
   return { turn, rows, history };
@@ -203,9 +204,8 @@ it('replays multiple prior files under a lower current count ceiling', async () 
   const next = await run('again', history, { ...host, req });
   expect(next.previousMessages[0].content).toEqual(turn.submitted[0].content);
 });
-it('stores and replays a file inside a function result as its filename only', async () => {
-  const { rows, history } = await saved([
-    { role: 'user', content: [fileId] },
+it('restores documents in caller tool outputs at their original positions', async () => {
+  const { turn, history } = await saved([
     { type: 'function_call', call_id: 'call', name: 'read', arguments: '{}' },
     {
       type: 'function_call_output',
@@ -213,11 +213,58 @@ it('stores and replays a file inside a function result as its filename only', as
       output: [text, inline, { type: 'input_text', text: 'after' }],
     },
   ]);
-  expect(JSON.stringify(rows)).not.toContain('aGVsbG8=');
-  expect(rows[1].responseFileReplay).toBeUndefined();
-  const replayed = (await run('again', history)).previousMessages;
-  expect(JSON.stringify(replayed[1].content)).toContain('[File: inline.txt]');
-  expect(JSON.stringify(replayed)).not.toMatch(/aGVsbG8=|hello/);
+  expect((await run('again', history)).previousMessages[0].content).toEqual(
+    turn.submitted[0].content,
+  );
+});
+it('keeps the Responses parts around a restored file and their image detail', async () => {
+  const responses = {
+    provider: 'openAI',
+    endpoint: 'openAI',
+    model_parameters: { useResponsesApi: true },
+  };
+  const native = { ...host, primaryConfig: responses, recipients: [responses] };
+  const image = {
+    type: 'input_image' as const,
+    image_url: 'data:image/png;base64,AAAA',
+    detail: 'high' as const,
+  };
+  const { turn, history } = await saved(
+    [
+      { type: 'function_call', call_id: 'call', name: 'read', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'call', output: [text, image, inline, inline] },
+    ],
+    native,
+  );
+  expect(turn.submitted[0].content).toEqual([
+    expect.objectContaining({
+      tool_call: expect.objectContaining({ output: [text, image, inline, inline] }),
+    }),
+  ]);
+  expect((await run('again', history, native)).previousMessages[0].content).toEqual(
+    turn.submitted[0].content,
+  );
+});
+it('continues on a model that cannot read files in tool results with the stored filename', async () => {
+  const { turn, rows, history } = await saved([
+    { role: 'user', content: [inline] },
+    { type: 'function_call', call_id: 'call', name: 'read', arguments: '{}' },
+    { type: 'function_call_output', call_id: 'call', output: [text, fileId] },
+  ]);
+  const google = { provider: 'google', endpoint: 'google' };
+  getOwnedFiles.mockClear();
+  const next = await run('again', history, {
+    ...host,
+    primaryConfig: google,
+    recipients: [google],
+  });
+  expect(next.previousMessages[0].content).toEqual([expect.objectContaining({ type: 'media' })]);
+  expect(next.previousMessages[1].content).toEqual(rows[1].content);
+  expect(JSON.stringify(rows[1].content)).toContain('[File: unknown]');
+  expect(getOwnedFiles).not.toHaveBeenCalled();
+  expect((await run('again', history)).previousMessages[1].content).toEqual(
+    turn.submitted[1].content,
+  );
 });
 it.each(['owner', 'tenant', 'message', 'ciphertext'])(
   'rejects a transplanted or tampered sealed source: %s',
