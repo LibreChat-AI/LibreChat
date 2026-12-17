@@ -1,14 +1,14 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom';
-import { configSchema, dataService, EModelEndpoint } from 'librechat-data-provider';
-import type { TStartupConfig } from 'librechat-data-provider';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RecoilRoot } from 'recoil';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { configSchema, dataService, EModelEndpoint } from 'librechat-data-provider';
 import { MemoryRouter, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
+import type { TStartupConfig } from 'librechat-data-provider';
 import type t from 'librechat-data-provider';
-import Marketplace from '../Marketplace';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
+import Marketplace from '../Marketplace';
 
 const mockCategories = [
   { value: 'promoted', label: 'com_agents_top_picks' },
@@ -313,11 +313,22 @@ describe('Marketplace controls and agent results', () => {
     await screen.findByRole('list');
 
     const officialFilter = screen.getByRole('button', { name: 'Official' });
-    expect(officialFilter).toHaveClass('min-h-theme-target', 'rounded-full');
+    const categoryTab = screen.getByRole('tab', { name: /All category/ });
+    for (const className of [
+      'h-8',
+      'px-2.5',
+      'text-xs',
+      'font-medium',
+      'border-border-chrome',
+      'rounded-full',
+    ]) {
+      expect(officialFilter).toHaveClass(className);
+      expect(categoryTab).toHaveClass(className);
+    }
     expect(officialFilter).toHaveAttribute('aria-pressed', 'false');
-    expect(
-      officialFilter.compareDocumentPosition(screen.getByRole('tab', { name: /All category/ })),
-    ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(officialFilter.compareDocumentPosition(categoryTab)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     expect(screen.getByRole('tablist')).toContainElement(officialFilter);
 
     fireEvent.click(officialFilter);

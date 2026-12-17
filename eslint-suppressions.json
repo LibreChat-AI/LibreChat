@@ -1,9 +1,4 @@
 {
-  "client/src/components/Agents/AgentDetailContent.tsx": {
-    "shadcn/no-restyle": {
-      "count": 4
-    }
-  },
   "client/src/components/Agents/Marketplace.tsx": {
     "shadcn/no-restyle": {
       "count": 1

@@ -4,11 +4,23 @@ import {
   isAgentOfficialStatusEnabled,
   createAgentOfficialStatusHandler,
   getAgentOfficialStatusStartupConfig,
+  projectAgentOfficialStatus,
 } from './officialStatus';
 
 type Config = Parameters<typeof isAgentOfficialStatusEnabled>[0];
 
 const enabledConfig = { interfaceConfig: { agentOfficialStatus: { enabled: true } } } as Config;
+
+describe('projectAgentOfficialStatus', () => {
+  it.each([
+    [{ is_official: true }, true],
+    [{ is_official: false }, false],
+    [{}, false],
+    [{ is_official: 'true' }, false],
+  ])('projects %p to %p', (source, expected) => {
+    expect(projectAgentOfficialStatus(source)).toBe(expected);
+  });
+});
 
 function mockResponse() {
   const res = {} as Response & { statusCode?: number; body?: unknown };

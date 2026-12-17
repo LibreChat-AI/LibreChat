@@ -15,7 +15,11 @@ jest.mock('librechat-data-provider', () => {
   return { ...actual, dataService: { ...actual.dataService, getMarketplaceAgents: jest.fn() } };
 });
 jest.mock('~/hooks', () => ({
-  useAgentOfficialStatus: () => ({ enabled: true, description: 'Official agent', canManage: false }),
+  useAgentOfficialStatus: () => ({
+    enabled: true,
+    description: 'Official agent',
+    canManage: false,
+  }),
   useLocalize: () => (key: string) => key,
   useAgentCategories: () => ({ categories: [] }),
 }));

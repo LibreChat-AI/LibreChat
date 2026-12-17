@@ -1,14 +1,14 @@
 import React from 'react';
 import axe from 'axe-core';
+import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
 import { render, screen, waitFor } from '@testing-library/react';
-import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
-import { RecoilRoot } from 'recoil';
 import { configSchema, QueryKeys, request } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query';
 import type { TStartupConfig } from 'librechat-data-provider';
 import '@testing-library/jest-dom';
-import AgentOfficialStatus from '../AgentOfficialStatus';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
+import AgentOfficialStatus from '../AgentOfficialStatus';
 
 const mockShowToast = jest.fn();
 const mockTranslations: Record<string, string> = {

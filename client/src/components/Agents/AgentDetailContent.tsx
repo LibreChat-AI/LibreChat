@@ -221,12 +221,14 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                   ref={titleRef}
                   tabIndex={-1}
                   aria-label={agent.name?.trim() || localize('com_ui_agent')}
-                  className="flex min-w-0 items-center gap-2 text-2xl leading-tight font-semibold sm:text-3xl"
+                  className="flex min-w-0 items-center text-2xl leading-tight font-semibold sm:text-3xl"
                 >
-                  <span className="min-w-0 truncate">
-                    {agent.name?.trim() || localize('com_ui_agent')}
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span className="min-w-0 truncate">
+                      {agent.name?.trim() || localize('com_ui_agent')}
+                    </span>
+                    {agent.is_official === true && <OfficialAgentIcon />}
                   </span>
-                  {agent.is_official === true && <OfficialAgentIcon />}
                 </OGDialogTitle>
                 {/* Sanitized markup can carry blocks of its own, so the rich branch is a
                     block and plain text stays inside a semantic paragraph. */}
@@ -273,7 +275,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                   <Button
                     key={starter.key}
                     variant="outline"
-                    className="h-auto min-h-14 items-start justify-between gap-3 py-3 text-start whitespace-normal"
+                    className="h-auto min-h-14 text-start whitespace-normal"
                     aria-disabled={actionsDisabled || undefined}
                     onClick={() => {
                       if (!actionsDisabled) {
@@ -281,8 +283,10 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                       }
                     }}
                   >
-                    <span className="min-w-0 break-words">{starter.text}</span>
-                    <ArrowUpRight className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                    <span className="flex w-full items-start justify-between gap-3 py-3">
+                      <span className="min-w-0 break-words">{starter.text}</span>
+                      <ArrowUpRight className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                    </span>
                   </Button>
                 ))}
               </div>
@@ -302,6 +306,7 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                 <div className="flex items-center gap-2">
                   <Button
                     variant="outline"
+                    size="dense"
                     aria-label={favoriteLabel}
                     aria-pressed={isFavorite}
                     aria-busy={isUpdating}
@@ -311,14 +316,18 @@ const AgentDetailContent: React.FC<AgentDetailContentProps> = ({
                         toggleFavoriteAgent(agent.id);
                       }
                     }}
-                    className={cn('min-w-0 px-3', isUpdating && 'opacity-50')}
+                    className="min-w-0"
                   >
-                    {isUpdating ? (
-                      <Spinner className="size-4 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <FavoriteIcon className="size-4 shrink-0" aria-hidden="true" />
-                    )}
-                    <span className="truncate">{favoriteLabel}</span>
+                    <span
+                      className={cn('flex min-w-0 items-center gap-2', isUpdating && 'opacity-50')}
+                    >
+                      {isUpdating ? (
+                        <Spinner className="size-4 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <FavoriteIcon className="size-4 shrink-0" aria-hidden="true" />
+                      )}
+                      <span className="truncate">{favoriteLabel}</span>
+                    </span>
                   </Button>
                   <CopyLink url={shareUrl} disabled={actionsDisabled} />
                   <ResetApprovals agentId={agent.id} disabled={actionsDisabled} />

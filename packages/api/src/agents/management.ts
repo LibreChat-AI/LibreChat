@@ -14,6 +14,7 @@ import type {
   AuthorizeAgentResult,
 } from './access';
 import { agentCreateSchema, agentUpdateSchema, toolOptionsSchema } from './validation';
+import { projectAgentOfficialStatus } from './officialStatus';
 import { authorizeAgent } from './access';
 
 const MAX_LIST_LIMIT = 100;
@@ -310,7 +311,7 @@ export function projectAgentManagementResponse(
     provider: source.provider,
     sdk_runtime: source.sdk_runtime,
     model: source.model,
-    is_official: source.is_official === true,
+    is_official: projectAgentOfficialStatus(source),
     version: getVersion(source),
     createdAt: toTimestamp(source.createdAt),
     updatedAt: toTimestamp(source.updatedAt),

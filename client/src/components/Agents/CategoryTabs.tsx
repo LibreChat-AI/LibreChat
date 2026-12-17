@@ -298,18 +298,15 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
           return (
             <React.Fragment key={category.value}>
               {contentBeforeCategory?.category === category.value && contentBeforeCategory.content}
-              <button
+              <Button
                 id={`category-tab-${category.value}`}
                 type="button"
+                variant="marketplace-chip"
                 title={displayName}
                 onClick={() => onChange(category.value)}
                 onKeyDown={(e) => handleKeyDown(e, category.value)}
                 className={cn(
-                  'focus-visible:ring-text-primary inline-flex h-8 min-w-0 cursor-pointer items-center justify-center rounded-full border px-2.5 text-xs font-medium whitespace-nowrap select-none focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
                   isSmallScreen ? 'max-w-[min(12rem,100%)] shrink-0' : 'max-w-[min(16rem,100%)]',
-                  activeTab === category.value
-                    ? 'border-border-chrome-heavy bg-surface-active-alt text-text-primary'
-                    : 'border-border-chrome bg-surface-secondary text-text-secondary hover:bg-surface-hover hover:text-text-primary',
                 )}
                 role="tab"
                 aria-selected={activeTab === category.value}
@@ -324,7 +321,7 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
                 <span dir="auto" className="min-w-0 truncate">
                   {displayName}
                 </span>
-              </button>
+              </Button>
             </React.Fragment>
           );
         })}

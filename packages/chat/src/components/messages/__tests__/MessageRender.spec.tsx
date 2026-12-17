@@ -5,15 +5,12 @@ import { createContext, useContext } from 'react';
 import { render, screen } from '@testing-library/react';
 import type { Agent, TConversation, TMessage } from 'librechat-data-provider';
 import type { TMessageChatContext } from '../../../react/messages/types';
-import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
+import { createMessagesHost } from '../../../__fixtures__/messagesHost';
 import { MessagesHostProvider } from '../../../react/messages/host';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import MessageRender from '../MessageRender';
-
-jest.mock('../HoverButtons', () => ({ __esModule: true, default: () => null }));
-jest.mock('../MessageFooter', () => ({ __esModule: true, default: () => null }));
 
 beforeAll(initEnglish);
 

@@ -13,13 +13,15 @@ function OfficialAgentsFilter({ checked, onCheckedChange }: OfficialAgentsFilter
 
   return (
     <Button
-      variant="chip-toggle"
+      variant="marketplace-chip"
       aria-label={label}
       aria-pressed={checked}
-      className="shrink-0"
+      className="max-w-[min(16rem,100%)] shrink-0"
       onClick={() => onCheckedChange(!checked)}
     >
-      {label}
+      <span dir="auto" className="min-w-0 truncate">
+        {label}
+      </span>
     </Button>
   );
 }

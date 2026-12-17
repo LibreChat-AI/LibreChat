@@ -150,6 +150,19 @@ describe('Button', () => {
     );
   });
 
+  it('shares Marketplace chip styling across category tabs and pressed filters', () => {
+    const classes = cn(buttonVariants({ variant: 'marketplace-chip' }));
+
+    expect(classes).toContain('h-8');
+    expect(classes).toContain('px-2.5');
+    expect(classes).toContain('text-xs');
+    expect(classes).toContain('font-medium');
+    expect(classes).toContain('border-border-chrome');
+    expect(classes).toContain('aria-selected:border-border-chrome-heavy');
+    expect(classes).toContain('aria-pressed:border-border-chrome-heavy');
+    expect(classes).toContain('focus-visible:ring-focus-control');
+  });
+
   it('owns dense action padding without changing the default-height recipe', () => {
     render(
       <Button variant="outline" size="dense">

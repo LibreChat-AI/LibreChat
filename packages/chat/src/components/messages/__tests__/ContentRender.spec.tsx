@@ -56,8 +56,6 @@ const messagesHost = createMessagesHost({
   renderOfficialAgentAdornment: () => <span role="img" aria-label="Official" />,
 });
 
-jest.mock('../HoverButtons', () => ({ __esModule: true, default: () => null }));
-
 const conversation = {
   conversationId: 'convo-1',
   endpoint: 'agents',

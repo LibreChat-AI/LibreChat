@@ -1,13 +1,13 @@
 import React from 'react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import userEvent from '@testing-library/user-event';
-import { render, screen } from '@testing-library/react';
-import { configSchema } from 'librechat-data-provider';
-import type { TStartupConfig } from 'librechat-data-provider';
 import { RecoilRoot } from 'recoil';
+import userEvent from '@testing-library/user-event';
+import { configSchema } from 'librechat-data-provider';
+import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type { TStartupConfig } from 'librechat-data-provider';
 import '@testing-library/jest-dom';
-import OfficialAgentIcon from '../OfficialAgentIcon';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
+import OfficialAgentIcon from '../OfficialAgentIcon';
 
 const queryClients: QueryClient[] = [];
 

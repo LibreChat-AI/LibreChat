@@ -66,9 +66,9 @@ export function marketplaceMineFilter(
 }
 
 /** What `?is_official=true` adds to the list filter; other values leave it unchanged. */
-export function marketplaceOfficialFilter(
-  selection: MarketplaceListSelection,
-): { is_official?: true } {
+export function marketplaceOfficialFilter(selection: MarketplaceListSelection): {
+  is_official?: true;
+} {
   return selection.officialOnly ? { is_official: true } : {};
 }
 

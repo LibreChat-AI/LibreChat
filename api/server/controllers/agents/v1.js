@@ -55,6 +55,7 @@ const {
   getSdkAgentWriteErrorStatus,
   sanitizeAzureAgent,
   sanitizeAzureAgents,
+  projectAgentOfficialStatus,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -604,7 +605,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
         model: agent.model,
         model_parameters: getAgentChatParameters(agent.model_parameters),
         tools: getAgentUploadTools(agent.tools),
-        is_official: agent.is_official === true,
+        is_official: projectAgentOfficialStatus(agent),
         isPublic: agent.isPublic,
         version: agent.version,
         // Safe metadata

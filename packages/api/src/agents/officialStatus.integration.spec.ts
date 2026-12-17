@@ -6,13 +6,13 @@ import { PrincipalType, SystemRoles } from 'librechat-data-provider';
 import { createModels, createMethods, SystemCapabilities } from '@librechat/data-schemas';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
-import { generateCapabilityCheck, capabilityContextMiddleware } from '~/middleware/capabilities';
 import type { ServerRequest } from '~/types/http';
 import {
   createAgentOfficialStatusHandler,
   getAgentOfficialStatusStartupConfig,
   isAgentOfficialStatusEnabled,
 } from './officialStatus';
+import { generateCapabilityCheck, capabilityContextMiddleware } from '~/middleware/capabilities';
 
 type Config = Parameters<typeof isAgentOfficialStatusEnabled>[0];
 

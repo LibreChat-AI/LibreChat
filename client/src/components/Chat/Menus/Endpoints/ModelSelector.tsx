@@ -14,8 +14,8 @@ import { ModelSelectorChatProvider, useModelSelectorChatContext } from './ModelS
 import { isModelSelectorResolving, readTriggerWidth, writeTriggerWidth } from './bounds';
 import { ModelSelectorProvider, useModelSelectorContext } from './ModelSelectorContext';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
-import OfficialAgentIcon from '~/components/Agents/OfficialAgentIcon';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
+import OfficialAgentIcon from '~/components/Agents/OfficialAgentIcon';
 import { getSelectedIcon, getDisplayValue } from './utils';
 import { activateCatalog } from '~/hooks/useCatalogWarmup';
 import { useLocale } from '~/Providers/LocaleContext';

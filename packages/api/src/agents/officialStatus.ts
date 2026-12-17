@@ -8,6 +8,10 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 
 type OfficialStatusConfig = Pick<AppConfig, 'interfaceConfig'> | undefined;
 
+export function projectAgentOfficialStatus(source: { is_official?: unknown }): boolean {
+  return source.is_official === true;
+}
+
 /** Official status is opt-in: an absent or partial config block keeps it off. */
 export function isAgentOfficialStatusEnabled(config: OfficialStatusConfig): boolean {
   return config?.interfaceConfig?.agentOfficialStatus?.enabled === true;

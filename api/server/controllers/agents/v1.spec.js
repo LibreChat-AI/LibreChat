@@ -1581,6 +1581,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       const response = mockRes.json.mock.calls[0][0];
       expect(response.id).toBe(id);
       expect(response.author).toBeUndefined();
+      expect(response.is_official).toBe(false);
     });
 
     test('should return owner_contact from the first ACL owner when support_contact is missing', async () => {
