@@ -1,5 +1,9 @@
 import { Transform } from 'stream';
+import { Agent, buildConnector } from 'undici';
 import type { TransformCallback } from 'stream';
+import type { Dispatcher } from 'undici';
+import { createSSRFSafeUndiciConnect } from '~/auth/agent';
+import { isSSRFTarget } from '~/auth/domain';
 
 export const DEFAULT_REMOTE_FILE_FETCH_TIMEOUT_MS: number = 15000;
 export const DEFAULT_REMOTE_FILE_FETCH_MAX_BYTES: number = 512 * 1024 * 1024;
@@ -62,6 +66,26 @@ export function assertRemoteFileURL(input: string): string {
   }
 
   return parsed.href;
+}
+
+const connectRemoteFile = buildConnector(createSSRFSafeUndiciConnect());
+const remoteFileDispatcher = new Agent({
+  connect(options, callback) {
+    // Literal addresses skip DNS lookup. Check here so redirects use the same rules.
+    if (isSSRFTarget(options.hostname.replace(/^\[|\]$/g, ''))) {
+      callback(new Error('Remote file URL targets a blocked address'), null);
+      return;
+    }
+    connectRemoteFile(options, callback);
+  },
+});
+
+export function fetchRemoteFile(input: string): Promise<Response> {
+  const options: RequestInit & { dispatcher: Dispatcher } = {
+    dispatcher: remoteFileDispatcher,
+    signal: AbortSignal.timeout(getRemoteFileFetchTimeoutMs()),
+  };
+  return fetch(assertRemoteFileURL(input), options);
 }
 
 export function assertRemoteFileContentLength(

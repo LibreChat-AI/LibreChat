@@ -9,6 +9,7 @@ const {
   resolveLocalFile,
   writeLocalFile,
   assertRemoteFileURL,
+  createSSRFSafeAgents,
   getRemoteFileFetchMaxBytes,
   getRemoteFileFetchTimeoutMs,
   assertRemoteFileContentLength,
@@ -62,6 +63,8 @@ async function saveFileFromURL({ userId, URL, fileName, basePath = 'images' }) {
     const maxBytes = getRemoteFileFetchMaxBytes();
     const response = await axios({
       url: assertRemoteFileURL(URL),
+      ...createSSRFSafeAgents(null, null, { blockLiteralHosts: true }),
+      proxy: false,
       responseType: 'arraybuffer',
       timeout: getRemoteFileFetchTimeoutMs(),
       maxContentLength: maxBytes,
