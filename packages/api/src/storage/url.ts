@@ -2,7 +2,8 @@ import { Transform } from 'stream';
 import { Agent, buildConnector } from 'undici';
 import type { TransformCallback } from 'stream';
 import type { Dispatcher } from 'undici';
-import { createSSRFSafeUndiciConnect } from '~/auth/agent';
+import { createSSRFSafeProxyAgent, createSSRFSafeUndiciConnect } from '~/auth/agent';
+import { getProxyUrlForUrl } from '~/utils/proxy';
 import { isSSRFTarget } from '~/auth/domain';
 
 export const DEFAULT_REMOTE_FILE_FETCH_TIMEOUT_MS: number = 15000;
@@ -80,12 +81,34 @@ const remoteFileDispatcher = new Agent({
   },
 });
 
-export function fetchRemoteFile(input: string): Promise<Response> {
-  const options: RequestInit & { dispatcher: Dispatcher } = {
-    dispatcher: remoteFileDispatcher,
-    signal: AbortSignal.timeout(getRemoteFileFetchTimeoutMs()),
-  };
-  return fetch(assertRemoteFileURL(input), options);
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const MAX_REMOTE_FILE_REDIRECTS = 20;
+
+export async function fetchRemoteFile(input: string): Promise<Response> {
+  const signal = AbortSignal.timeout(getRemoteFileFetchTimeoutMs());
+  let url = assertRemoteFileURL(input);
+  for (let redirects = 0; redirects <= MAX_REMOTE_FILE_REDIRECTS; redirects++) {
+    const proxyUrl = getProxyUrlForUrl(url);
+    const proxy = proxyUrl ? createSSRFSafeProxyAgent(proxyUrl, undefined, {}, signal) : undefined;
+    const options: RequestInit & { dispatcher: Dispatcher } = {
+      dispatcher: proxy ?? remoteFileDispatcher,
+      signal,
+      redirect: 'manual',
+    };
+    try {
+      const response = await fetch(url, options);
+      if (!REDIRECT_STATUSES.has(response.status)) {
+        return response;
+      }
+      const location = response.headers.get('location');
+      if (!location) return response;
+      await response.body?.cancel();
+      url = assertRemoteFileURL(new URL(location, url).href);
+    } finally {
+      if (proxy) void proxy.close().catch(() => proxy.destroy());
+    }
+  }
+  throw new Error('Too many remote file redirects');
 }
 
 export function assertRemoteFileContentLength(

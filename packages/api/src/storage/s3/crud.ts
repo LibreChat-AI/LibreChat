@@ -578,9 +578,15 @@ export async function saveURLToS3WithMetadata({
     const maxBytes = getRemoteFileFetchMaxBytes();
     const response = await fetchRemoteFile(URL);
     if (!response.ok) {
+      await response.body?.cancel();
       throw new Error(`Failed to fetch URL: ${response.status} ${response.statusText}`);
     }
-    assertRemoteFileContentLength(response.headers, maxBytes);
+    try {
+      assertRemoteFileContentLength(response.headers, maxBytes);
+    } catch (error) {
+      await response.body?.cancel();
+      throw error;
+    }
 
     const contentType = response.headers.get('content-type') ?? '';
     if (response.body) {

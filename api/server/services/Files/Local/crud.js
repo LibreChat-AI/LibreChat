@@ -1,6 +1,5 @@
 const fs = require('fs');
 const path = require('path');
-const axios = require('axios');
 const {
   deleteRagFile,
   createLocalFileDeleter,
@@ -8,10 +7,8 @@ const {
   toLocalUrlPath,
   resolveLocalFile,
   writeLocalFile,
-  assertRemoteFileURL,
-  createSSRFSafeAgents,
+  fetchRemoteFile,
   getRemoteFileFetchMaxBytes,
-  getRemoteFileFetchTimeoutMs,
   assertRemoteFileContentLength,
   saveLocalBuffer: saveBufferToLocalPath,
 } = require('@librechat/api');
@@ -61,21 +58,28 @@ async function saveLocalBuffer({ userId, buffer, fileName, basePath = 'images' }
 async function saveFileFromURL({ userId, URL, fileName, basePath = 'images' }) {
   try {
     const maxBytes = getRemoteFileFetchMaxBytes();
-    const response = await axios({
-      url: assertRemoteFileURL(URL),
-      ...createSSRFSafeAgents(null, null, { blockLiteralHosts: true }),
-      proxy: false,
-      responseType: 'arraybuffer',
-      timeout: getRemoteFileFetchTimeoutMs(),
-      maxContentLength: maxBytes,
-      maxBodyLength: maxBytes,
-    });
-    assertRemoteFileContentLength(response.headers, maxBytes);
-
-    const buffer = Buffer.from(response.data, 'binary');
-    if (buffer.length > maxBytes) {
-      throw new Error(`Remote file response too large: ${buffer.length} bytes`);
+    const response = await fetchRemoteFile(URL);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`Failed to fetch URL: ${response.status}`);
     }
+    try {
+      assertRemoteFileContentLength(response.headers, maxBytes);
+    } catch (error) {
+      await response.body?.cancel();
+      throw error;
+    }
+
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body ?? []) {
+      size += chunk.byteLength;
+      if (size > maxBytes) {
+        throw new Error(`Remote file response too large: ${size} bytes`);
+      }
+      chunks.push(chunk);
+    }
+    const buffer = Buffer.concat(chunks, size);
 
     const { bytes, type, dimensions, extension } = await getBufferMetadata(buffer);
 
