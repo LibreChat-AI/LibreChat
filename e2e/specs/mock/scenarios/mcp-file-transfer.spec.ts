@@ -53,8 +53,12 @@ function makeReq(overrides: Partial<ServerRequest> = {}): ServerRequest {
       },
       endpoints: {
         agents: {
-          capabilities: [AgentCapabilities.execute_code, AgentCapabilities.subagents],
-          fileSharing: agentsEndpointSchema.parse({}).fileSharing,
+          capabilities: [
+            AgentCapabilities.execute_code,
+            AgentCapabilities.context,
+            AgentCapabilities.subagents,
+          ],
+          fileSharing: agentsEndpointSchema.parse({ fileSharing: { enabled: true } }).fileSharing,
         },
       },
     },
@@ -535,10 +539,12 @@ test('subagent MCP binary attachment reaches parent agent code provisioning in a
   const req = makeReq();
   const parentAgent = {
     id: 'parent',
-    tools: [Tools.execute_code],
+    tools: [Tools.execute_code, EToolResources.context],
     subagents: {
       enabled: true,
-      agents: [{ agent_id: 'worker', description: 'Fetches files' }],
+      shareFiles: true,
+      allowSelf: false,
+      agent_ids: ['worker'],
     },
   } as unknown as Agent;
   const workerAgent = {
@@ -604,18 +610,29 @@ test('subagent MCP binary attachment reaches parent agent code provisioning in a
   });
 
   try {
-    host.session.start({ conversationId: 'conv-shared', runId: 'run-1', agentIds: ['parent'] });
+    const signal = new AbortController().signal;
+    host.session.activate('run-1', 'conv-shared', ['parent']);
     const workerExec: SubagentExecutionContext = {
-      executionId: 'exec-worker-1',
-      parentExecutionId: 'run-1',
-      parentAgentId: 'parent',
+      rootRunId: 'run-1',
+      hookSessionId: 'run-1',
+      depth: 1,
+      ancestry: [
+        {
+          subagentRunId: 'exec-worker-1',
+          subagentType: 'worker',
+          subagentKind: 'agent',
+          subagentAgentId: 'worker',
+          parentRunId: 'run-1',
+          parentAgentId: 'parent',
+          parentToolCallId: 'spawn-exec-worker-1',
+        },
+      ],
     };
-    await host.session.startSubagent({
-      parent: { executionId: 'run-1', agentId: 'parent' },
-      executionId: 'exec-worker-1',
-      agentId: 'worker',
-      task: 'Download attachment',
-      signal: new AbortController().signal,
+    await host.session.prepare({
+      executionContext: workerExec,
+      memberAgentIds: ['worker'],
+      signal,
+      resumed: false,
     });
 
     const saved = await createMCPFileTransferSaver({
@@ -649,33 +666,32 @@ test('subagent MCP binary attachment reaches parent agent code provisioning in a
       async () => undefined,
       {
         output: {
+          name: 'fetch_mcp_mail',
           tool_call_id: 'tc-worker-1',
           artifact: { mcp_files: [saved] },
         },
-      },
+      } as Parameters<typeof host.deliverToolEnd>[1],
       {
-        run_id: 'run-1',
-        thread_id: 'conv-shared',
-        agent_id: 'worker',
-        subagent_execution_id: workerExec.executionId,
-        subagent_parent_execution_id: workerExec.parentExecutionId,
-        subagent_parent_agent_id: workerExec.parentAgentId,
-      } as never,
+        executingAgentId: 'worker',
+        executionContext: workerExec,
+      },
     );
 
-    const completed = await host.session.complete({
-      actor: { executionId: 'exec-worker-1', agentId: 'worker' },
-      text: 'Fetched attachment.',
-      signal: new AbortController().signal,
-    });
-    expect(completed.text).toContain('subagent-report.pdf');
+    const parentListed = await host.session.list('parent');
+    expect(parentListed.files.map((entry) => entry.file_id)).toContain(saved.file_id);
 
-    await host.session.syncAgent('parent', new AbortController().signal);
-    const parentFiles = await host.provision(
-      [Tools.execute_code],
-      'parent',
-      new AbortController().signal,
+    const completed = await host.session.complete(
+      {
+        executionContext: workerExec,
+        memberAgentIds: ['worker'],
+        signal,
+        resumed: false,
+      },
+      { content: 'Fetched attachment.' },
     );
+    expect(completed.content).toContain(saved.file_id);
+
+    const parentFiles = await host.provision([Tools.execute_code], 'parent', signal);
     expect(uploadedToParent).toEqual(['subagent-report.pdf']);
     expect(parentFiles?.map((f) => f.name)).toEqual(['subagent-report.pdf']);
   } finally {
