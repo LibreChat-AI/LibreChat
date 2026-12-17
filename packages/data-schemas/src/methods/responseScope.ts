@@ -7,12 +7,10 @@ import {
 } from './channelFeedbackErasure';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
+import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { eraseResponseTickets } from './responseTicket';
 import { runAsSystem } from '~/config/tenantContext';
 import { durableWrite } from '~/utils/durability';
-
-/** A missed attempt means that another writer got through, which the next look then sees. */
-const CONTENTION_ATTEMPTS = 8;
 
 /** Response-bound conversation IDs are immutable: jobs and checkpoints retain that identity.
  * An empty source scope is closed before replacement so delayed admission cannot orphan data. */

@@ -12,9 +12,7 @@ import { isChannelOwnerClosed, openChannelOwner } from './channelOwner';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { isSlackWorkspaceActive } from './slackWorkspaceScope';
 import { createChannelIndexGate } from './channelIndexes';
-
-/** A missed attempt means that another writer changed the channel, which the next one then sees. */
-const CONTENTION_ATTEMPTS = 8;
+import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 
 export type { AgentChannelRecord } from '~/models/channel';
 export type AgentChannelMetadata = Pick<

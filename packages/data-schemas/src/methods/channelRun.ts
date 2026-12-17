@@ -32,6 +32,7 @@ import { hasChannelAuthority, initializeChannelScope, isChannelScopeClosed } fro
 import { assertChannelOwner, isChannelOwnerClosed } from './channelOwner';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createChannelIndexGate } from './channelIndexes';
+import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { responseOwnerFilter } from './responseScope';
 import { eraseLateConnections } from './channelLate';
 import { getTenantId } from '~/config/tenantContext';
@@ -194,13 +195,6 @@ export interface ChannelRunStorage {
    * once at each new row; true when there may be more. */
   eraseLateRows(limit: number): Promise<boolean>;
 }
-
-/**
- * A missed attempt means that another request changed the run, so the next one reads it again.
- * Not a setting: a run has few writers, the attempts follow each other at once, and a caller that
- * still loses repeats its request later, as it does after any other storage failure.
- */
-const CONTENTION_ATTEMPTS = 8;
 
 /** What the steps of a run decide on. The lease has fields of its own. */
 const decided = [
