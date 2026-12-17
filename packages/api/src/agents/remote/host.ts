@@ -46,6 +46,8 @@ export interface ExecuteAgentRunParams<Result> {
   afterPause?: (execution: AgentExecutionEnrollment) => void | Promise<void>;
   /** The record of the run an API key started, opened once the provider may start. */
   record?: KeyRunRecord;
+  /** Frees what `onEnrolled` opened. Runs once, after settlement, however the run ended. */
+  release?: () => Promise<void>;
 }
 
 /** What a run asks of its host while it executes. */
@@ -58,7 +60,7 @@ export interface AgentRunScope {
   admitBalance(params: AgentRunBalanceParams): Promise<void>;
 }
 
-type HostedRun<Result> = Omit<ExecuteAgentRunParams<Result>, 'execute' | 'balance'> & {
+type HostedRun<Result> = Omit<ExecuteAgentRunParams<Result>, 'execute' | 'balance' | 'release'> & {
   execute: (execution: AgentExecutionEnrollment) => Promise<Result>;
 };
 
@@ -68,7 +70,7 @@ type HostedRun<Result> = Omit<ExecuteAgentRunParams<Result>, 'execute' | 'balanc
  * ingress adapters own transport validation and final rendering.
  */
 export function executeAgentRun<Result>(
-  { execute, balance, ...params }: ExecuteAgentRunParams<Result>,
+  { execute, balance, release, ...params }: ExecuteAgentRunParams<Result>,
   deps?: AgentExecutionEnrollmentDeps,
 ): Promise<Result> {
   // Released after the run settles, which waits for its usage to be recorded.
@@ -79,7 +81,7 @@ export function executeAgentRun<Result>(
       },
     };
     return hostAgentRun({ ...params, execute: (execution) => execute(execution, scope) }, deps);
-  });
+  }).finally(release);
 }
 
 async function hostAgentRun<Result>(

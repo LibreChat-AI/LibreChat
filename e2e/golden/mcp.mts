@@ -41,7 +41,12 @@ export class Mcp {
   private waiting: { key: string; answer: () => void }[] = [];
   /** While set, every tool call waits here, after it was noted. */
   holdTool: Gate | undefined;
-  private sessions = new Map<string, StreamableHTTPServerTransport>();
+  /** Servers that answer as if they were gone. */
+  down = new Set<string>();
+  private sessions = new Map<
+    string,
+    { server: string; transport: StreamableHTTPServerTransport }
+  >();
   private server: http.Server;
   private timeline: Timeline;
 
@@ -72,6 +77,7 @@ export class Mcp {
     this.together = 0;
     this.waiting = [];
     this.holdTool = undefined;
+    this.down.clear();
   }
 
   private async answer(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -88,7 +94,7 @@ export class Mcp {
       res.writeHead(401, { 'WWW-Authenticate': 'Bearer' }).end();
       return;
     }
-    if (!SERVERS.has(name)) {
+    if (!SERVERS.has(name) || this.down.has(name)) {
       req.resume();
       res.writeHead(404).end();
       return;
@@ -102,13 +108,15 @@ export class Mcp {
     if (at(body, 'method') === 'tools/call') await this.holdTool?.opened;
 
     const header = req.headers['mcp-session-id'];
-    let transport = typeof header === 'string' ? this.sessions.get(header) : undefined;
+    let transport = typeof header === 'string' ? this.sessions.get(header)?.transport : undefined;
     if (!transport) {
       transport = new StreamableHTTPServerTransport({ sessionIdGenerator: () => randomUUID() });
       await tools(name).connect(transport);
     }
     await transport.handleRequest(req, res, body);
-    if (transport.sessionId) this.sessions.set(transport.sessionId, transport);
+    if (req.method === 'DELETE' && typeof header === 'string') this.sessions.delete(header);
+    else if (transport.sessionId)
+      this.sessions.set(transport.sessionId, { server: name, transport });
   }
 
   /** Waits until all the calls of a round are here, then for this one's place among them. */
@@ -121,6 +129,11 @@ export class Mcp {
       /* Far enough apart for the app to have handled one answer when the next arrives. */
       round.forEach(({ answer }, index) => setTimeout(answer, index * 150));
     });
+  }
+
+  /** How many connections to a server the app has opened and not ended. */
+  open(server: string): number {
+    return [...this.sessions.values()].filter((session) => session.server === server).length;
   }
 
   /** The tool calls of the case, those made at once sorted as they were answered. */

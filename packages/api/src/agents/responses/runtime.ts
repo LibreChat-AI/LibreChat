@@ -34,6 +34,7 @@ import {
   resolveCheckpointerConfig,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
+import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
 import { combineResponseSegments, seedResponseAggregator } from './segments';
 import { AgentRunBalanceError, MCP_NOT_READY_MESSAGE } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
@@ -144,6 +145,7 @@ export interface ResponseExecutionRuntime {
     | 'onEnrolled'
     | 'afterPause'
     | 'afterSettle'
+    | 'release'
     | 'clientRequestId'
     | 'resume'
     | 'retainTerminalPersistence'
@@ -269,6 +271,7 @@ export function createResponseExecutionRuntime(
     | 'onEnrolled'
     | 'afterPause'
     | 'afterSettle'
+    | 'release'
     | 'clientRequestId'
     | 'resume'
     | 'retainTerminalPersistence'
@@ -286,6 +289,9 @@ export function createResponseExecutionRuntime(
           : {}),
         onEnrolled: async (execution) => {
           enrolledExecution = execution;
+          /* Opened before the 202 below: once the response has ended, the tool loader, the strict
+           * check and the key's grant would find no context for this request. */
+          getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
           const current = await admission.storage.read(
             admission.record,
             admission.record.responseId,
@@ -348,6 +354,7 @@ export function createResponseExecutionRuntime(
             store: true,
           });
         },
+        release: () => cleanupMCPRequestContextForReq(req),
         afterPause: async (execution) => {
           if (!execution.isPaused || !execution.ownsSettlement)
             throw new Error('Background response pause ownership changed');

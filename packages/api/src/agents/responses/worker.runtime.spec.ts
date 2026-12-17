@@ -40,6 +40,7 @@ import { formatResponseMessages } from './continuation';
 import { buildResponseInputChain } from './persistence';
 import { createResponseReasoning } from './reasoning';
 import { createAgentRunEnvelope } from '../envelope';
+import { getMCPRequestContext } from '~/mcp/request';
 import { buildPendingAction } from '../hitl/policy';
 import { executeAgentRun } from '../remote/host';
 import { GenerationJobManager } from '~/stream';
@@ -361,6 +362,72 @@ describe('background Responses execution handoff', () => {
       expect(await GenerationJobManager.getJob(record.responseId)).toBeUndefined();
     },
   );
+  it.each(['finished', 'shutdown'] as const)(
+    'keeps one MCP context for the run after the 202 and closes its connections once (%s)',
+    async (outcome) => {
+      GenerationJobManager.configure({
+        jobStore: new InMemoryJobStore({ ttlAfterComplete: 60_000 }),
+        eventTransport: new InMemoryEventTransport(),
+      });
+      const disconnect = jest.fn(async () => undefined);
+      let begin!: () => void;
+      const working = new Promise<void>((resolve) => {
+        begin = resolve;
+      });
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const { app } = fixture(async (req, res) => {
+        const runtime = createResponseExecutionRuntime(req, res, {
+          getMessage: async () => null,
+          jobs: GenerationJobManager,
+        });
+        try {
+          await executeAgentRun({
+            envelope: createAgentRunEnvelope({
+              protocol: 'responses',
+              requestId: record.responseId,
+              receivedAt: Date.now(),
+              principal: { id: owner.userId, tenantId: owner.tenantId },
+              payload: req.body,
+            }),
+            runId: record.responseId,
+            conversationId: record.conversationId,
+            ...runtime.hooks,
+            isPrincipalActive: async () => true,
+            execute: async (execution) => {
+              expect(res.writableEnded).toBe(true);
+              const context = getMCPRequestContext(req, res);
+              expect(context).toBeDefined();
+              expect(getMCPRequestContext(req, res)).toBe(context);
+              context?.connections.set('run', { disconnect });
+              begin();
+              if (outcome === 'shutdown') {
+                await new Promise((resolve) =>
+                  execution.signal.addEventListener('abort', resolve, { once: true }),
+                );
+              }
+              expect(disconnect).not.toHaveBeenCalled();
+            },
+          });
+        } finally {
+          finish();
+        }
+      });
+      await request(app)
+        .post('/')
+        .set('x-lc-response-worker', '1')
+        .auth(mintBackgroundResponseWorkerToken(record, secret), { type: 'bearer' })
+        .send({})
+        .expect(202);
+      await working;
+      if (outcome === 'shutdown') await GenerationJobManager.destroy({ settlementBudgetMs: 5000 });
+      await finished;
+      expect(disconnect).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('publishes a safe failure when a required background projection preparation fails', async () => {
     let finish!: () => void;
     const finished = new Promise<void>((resolve) => {

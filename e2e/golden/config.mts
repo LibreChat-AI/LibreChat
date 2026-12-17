@@ -22,7 +22,7 @@ export const MODELS = {
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds, limited, filtered }: Setup,
+  { approvalSeconds, limited, filtered, delegated }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -96,7 +96,10 @@ export function createConfig(
         ],
         fileSharing: { enabled: true },
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
-        remoteApi: { background: { enabled: true } },
+        remoteApi: {
+          background: { enabled: true },
+          ...(delegated && { integrations: { mode: 'delegated' } }),
+        },
         toolApproval: { enabled: true, mode: 'bypass', ask: ['mcp:plain:guarded'] },
       },
       custom: [
