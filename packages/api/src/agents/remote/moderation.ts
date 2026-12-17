@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { ModerationEnv } from '~/middleware/moderation';
 import type { AgentRunEnvelope } from '../envelope';
@@ -10,8 +11,8 @@ import { getBackgroundResponseWorkerRecord } from '../responses/worker';
 import { extractMessageContent } from '~/protection/adapters/messages';
 import { inspectContentWithTraversal } from '~/protection/runtime';
 import { sendErrorResponse } from '../openai/service';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { getMessageFilterPii } from '../policy';
-import { logAxiosError } from '~/utils/axios';
 
 type Submitted = { role?: string; type?: string; content?: unknown };
 
@@ -68,9 +69,9 @@ function lastUserTurn<T extends Submitted>(
       if (turn.length > 0) break;
       continue;
     }
-    if (textOf(item).trim()) turn.unshift(item);
+    if (textOf(item).trim()) turn.push(item);
   }
-  return turn;
+  return turn.reverse();
 }
 
 function readChatTurn({ body }: Request): UserTurn {
@@ -98,10 +99,7 @@ function readResponsesTurn({ body }: Request): UserTurn {
 export function createRemoteModeration(
   protocol: AgentRunEnvelope['protocol'],
   env: ModerationEnv,
-  helpers: { isTextFlagged: typeof isTextFlagged; logAxiosError: typeof logAxiosError } = {
-    isTextFlagged,
-    logAxiosError,
-  },
+  helpers: { isTextFlagged: typeof isTextFlagged } = { isTextFlagged },
 ): RequestHandler {
   const isChat = protocol === 'chat.completions';
   const readTurn = isChat ? readChatTurn : readResponsesTurn;
@@ -123,7 +121,8 @@ export function createRemoteModeration(
     try {
       flagged = await helpers.isTextFlagged({ texts, env, config });
     } catch (error) {
-      helpers.logAxiosError({ message: '[Agents API] Moderation check failed:', error });
+      // The service's answer can repeat the text or the key it was sent.
+      logger.error('[Agents API] Moderation check failed', getSafeErrorMetadata(error));
       return refuse(
         res,
         503,

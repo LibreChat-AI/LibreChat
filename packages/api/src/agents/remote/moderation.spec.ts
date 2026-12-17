@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import { logger } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import { getBackgroundResponseWorkerRecord } from '../responses/worker';
 import { createRemoteModeration } from './moderation';
@@ -21,23 +22,18 @@ function route(
   } = {},
 ) {
   const isTextFlagged = jest.fn(verdict);
-  const logAxiosError = jest.fn(() => '');
   const run = jest.fn();
   const app = express();
   app.use(express.json(), (req, _res, next) => {
     Object.assign(req, { config });
     next();
   });
-  app.post(
-    '/',
-    createRemoteModeration(protocol, env, { isTextFlagged, logAxiosError }),
-    (_, res) => {
-      run();
-      res.json({ ran: true });
-    },
-  );
+  app.post('/', createRemoteModeration(protocol, env, { isTextFlagged }), (_, res) => {
+    run();
+    res.json({ ran: true });
+  });
   const send = (body: object) => request(app).post('/').send(body);
-  return { send, run, isTextFlagged, logAxiosError };
+  return { send, run, isTextFlagged };
 }
 
 const user = (content: unknown) => ({ role: 'user', content });
@@ -174,9 +170,13 @@ describe('createRemoteModeration', () => {
   );
 
   it('refuses with a 503 when the service gives no verdict, and says nothing of why', async () => {
-    const { send, run, logAxiosError } = route('chat.completions', {
+    const log = jest.spyOn(logger, 'error').mockImplementation();
+    const { send, run } = route('chat.completions', {
       verdict: async () => {
-        throw new Error('key sk-123 was rejected');
+        const secret = 'sk-123 was rejected';
+        throw Object.assign(new Error(secret), {
+          response: { status: 401, headers: { authorization: secret }, data: secret },
+        });
       },
     });
 
@@ -188,7 +188,10 @@ describe('createRemoteModeration', () => {
       code: 'moderation_unavailable',
     });
     expect(JSON.stringify(answer.body)).not.toContain('sk-123');
-    expect(logAxiosError).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls).toEqual([
+      ['[Agents API] Moderation check failed', { type: 'Error', status: 401 }],
+    ]);
+    log.mockRestore();
     expect(run).not.toHaveBeenCalled();
   });
 });
