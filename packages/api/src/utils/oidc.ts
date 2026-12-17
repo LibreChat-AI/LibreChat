@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { logger } from '@librechat/data-schemas';
-import type { IUser, OIDCTokens } from '@librechat/data-schemas';
+import type { OIDCTokens, UserRecord } from '@librechat/data-schemas';
 import { OPENID_EXPIRY_BUFFER_SECONDS } from '~/oauth/expiry';
 
 export interface OpenIDTokenInfo {
@@ -336,7 +336,7 @@ export class OpenIDReauthRequiredError extends Error {
 }
 
 export function extractOpenIDTokenInfo(
-  user: Partial<IUser> | null | undefined,
+  user: (Partial<UserRecord> & { id?: string }) | null | undefined,
 ): OpenIDTokenInfo | null {
   if (!user) {
     return null;

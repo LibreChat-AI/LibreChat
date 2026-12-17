@@ -1,7 +1,7 @@
-import type { AppConfig, IConversation, IUser } from '@librechat/data-schemas';
+import type { AppConfig, ConversationRecord } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
+import type { RequestBody, RequestUser, ServerRequest } from '~/types';
 import type { ResolvedChatProjectContext } from '../projects/context';
-import type { RequestBody, ServerRequest } from '~/types';
 
 /**
  * Runtime-only state required to initialize and execute an Agent run.
@@ -11,7 +11,7 @@ import type { RequestBody, ServerRequest } from '~/types';
  * an authenticated principal and deployment configuration.
  */
 export interface AgentExecutionContext {
-  user?: IUser;
+  user?: RequestUser;
   appConfig?: AppConfig;
   requestBody: RequestBody;
   /** Server-captured logical turn start time used by prompt variables. */
@@ -19,7 +19,7 @@ export interface AgentExecutionContext {
   /** Server-captured conversation creation time; prompt variables use it with `stableContext`. */
   conversationCreatedAt?: string;
   /** Conversation already resolved by ingress. Presence distinguishes "not read" from absent. */
-  resolvedConversation?: Partial<IConversation> | null;
+  resolvedConversation?: Partial<ConversationRecord> | null;
   /** Authoritative per-turn project context; server-only and never request body data. */
   chatProjectContext?: ResolvedChatProjectContext | null;
   /** Metadata-only project files hydrated once per request for enabled file search tools. */
@@ -47,12 +47,12 @@ export function createAgentExecutionContext({
   chatProjectFilesPromise,
   codeWorkspaceInheritance,
 }: {
-  user?: IUser;
+  user?: RequestUser;
   appConfig?: AppConfig;
   requestBody: RequestBody;
   turnStartedAt?: number;
   conversationCreatedAt?: string;
-  resolvedConversation?: Partial<IConversation> | null;
+  resolvedConversation?: Partial<ConversationRecord> | null;
   hasResolvedConversation?: boolean;
   chatProjectContext?: ResolvedChatProjectContext | null;
   chatProjectFiles?: TFile[];

@@ -6,7 +6,7 @@ import {
 } from 'librechat-data-provider';
 import type { Agent, MCPOptions } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
-import type { RequestBody } from '~/types';
+import type { RequestBody, RequestUser } from '~/types';
 import {
   OPENID_TOKEN_FIELDS,
   OPENID_CREDENTIAL_PLACEHOLDER_PATTERN,
@@ -274,7 +274,7 @@ export function stripUnresolvedPlaceholders(value: string, preserveAgentId = fal
  */
 function processUserPlaceholders(
   value: string,
-  user?: Partial<IUser>,
+  user?: Partial<RequestUser>,
   isHeader: boolean = false,
 ): string {
   if (!user || typeof value !== 'string') {
@@ -288,7 +288,7 @@ function processUserPlaceholders(
       continue;
     }
 
-    const fieldValue = user[field as keyof IUser];
+    const fieldValue = user[field];
 
     // Skip replacement if field doesn't exist in user object
     if (!(field in user)) {
@@ -398,7 +398,7 @@ function processSingleValue({
 }: {
   originalValue: string;
   customUserVars?: Record<string, string>;
-  user?: Partial<IUser>;
+  user?: Partial<RequestUser>;
   body?: RequestBody;
   agent?: Partial<Agent>;
   isHeader?: boolean;
@@ -489,7 +489,7 @@ function processAdminValue(originalValue: string, dbSourced: boolean): string {
  */
 export function processMCPEnv(params: {
   options: Readonly<MCPOptions> & { dbId?: string; source?: string };
-  user?: Partial<IUser>;
+  user?: Partial<RequestUser>;
   customUserVars?: Record<string, string>;
   body?: RequestBody;
   /** When true, only resolve customUserVars — skip env vars, user/OpenID/body placeholders (for DB-stored servers) */
@@ -723,7 +723,7 @@ export function processMCPEnv(params: {
  */
 export function resolveHeaders(options?: {
   headers: Record<string, string> | undefined;
-  user?: Partial<IUser> | { id: string };
+  user?: Partial<RequestUser> | { id: string };
   body?: RequestBody;
   agent?: Partial<Agent>;
   customUserVars?: Record<string, string>;
@@ -741,7 +741,7 @@ export function resolveHeaders(options?: {
       const processed = processSingleValue({
         originalValue: inputHeaders[key],
         customUserVars,
-        user: user as IUser,
+        user,
         body,
         agent,
         isHeader: true, // Important: Enable header encoding
