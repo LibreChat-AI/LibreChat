@@ -2,8 +2,12 @@ import { logger } from '@librechat/data-schemas';
 import { FileSources, mergeFileConfig } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { TokenCountFn } from '~/utils/text';
-import type { TurnSource } from '~/agents/scope';
+import type { TurnCaller } from '~/agents/scope';
+import type { RequestBody } from '~/types';
 import { processTextWithTokenLimit } from '~/utils/text';
+
+/** The body may lower or raise how many tokens of file text go to the model. */
+export type TextCaller = TurnCaller & { body?: Pick<RequestBody, 'fileTokenLimit'> };
 
 /**
  * Stand-in text for a user turn that carries attachments but no typed message.
@@ -47,7 +51,7 @@ export async function extractFileContext({
     source?: string;
     llmDeliveryPath?: string;
   })[];
-  req?: TurnSource;
+  req?: TextCaller;
   tokenCountFn: TokenCountFn;
 }): Promise<string | undefined> {
   if (!attachments || attachments.length === 0) {

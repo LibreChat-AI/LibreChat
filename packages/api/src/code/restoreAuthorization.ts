@@ -1,5 +1,5 @@
 import { SYSTEM_TENANT_ID, isReservedTenantId } from '@librechat/data-schemas';
-import type { TurnSource } from '~/agents/scope';
+import type { TurnCaller } from '~/agents/scope';
 
 type Scope = { user: string; tenantId?: string; conversationId: string };
 
@@ -22,9 +22,9 @@ type Worker = Pick<Binding, 'environmentId' | 'controlPlaneId' | 'workerId' | 'p
 type Context = { userId?: string; tenantId?: string };
 
 type Signing = {
-  tenant: (req: TurnSource) => string;
+  tenant: (req: TurnCaller) => string;
   /** A signed worker-scoped bearer only. Never return a static credential. */
-  bearer: (req: TurnSource, workerId: string) => Promise<string | undefined>;
+  bearer: (req: TurnCaller, workerId: string) => Promise<string | undefined>;
 };
 
 interface RestoreAuthorizationDeps {
@@ -45,7 +45,7 @@ type Result =
   | { state: 'authorized'; scope: Scope; binding: Binding; authorization: string };
 
 function owner(
-  req: TurnSource,
+  req: TurnCaller,
   conversationId: string,
   context: Context | undefined,
   strict: boolean,
@@ -94,7 +94,7 @@ export function createRestoreAuthorization({
   getContext,
   signing,
 }: RestoreAuthorizationDeps) {
-  return async (req: TurnSource, conversationId: string): Promise<Result> => {
+  return async (req: TurnCaller, conversationId: string): Promise<Result> => {
     const scope = owner(req, conversationId, getContext(), strictTenantIsolation);
     if (!scope) return { state: 'not_found' };
     const chat = await readOwnedChat(scope);

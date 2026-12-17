@@ -16,19 +16,25 @@ import type { FileProvisionStorage, FileStorageUploadObserver } from '../operati
 import type { sanitizeArtifactPath, flattenArtifactPath } from '~/utils/files';
 import type { classifyCodeArtifact, CodeArtifactCategory } from './classify';
 import type { hasOfficeHtmlPath, getExtractedTextFormat } from './extract';
+import type { RetentionExpiry, RetentionRequest } from '~/files/retention';
 import type { OfficeHtmlOptions } from '~/files/documents/html';
-import type { RetentionExpiry } from '~/files/retention';
 import type { extractCodeArtifactText } from './extract';
 import type { logAxiosError } from '~/utils/axios';
-import type { TurnSource } from '~/agents/scope';
+import type { TurnCaller } from '~/agents/scope';
 import { withFileProvisioning, FileProvisionPersistenceError } from '../operations';
 import { createCodeOutputPersistence } from './publication';
+
+/** A caller whose body says which conversation, and whether it is temporary: retention reads it. */
+export type RetentionCaller = TurnCaller & Pick<RetentionRequest, 'body'>;
+
+type OutputCaller = RetentionCaller & Required<Pick<TurnCaller, 'user' | 'config'>>;
 
 export type CodeOutputProcessorInput = Omit<
   ProcessPublishedCodeOutputInput,
   'publication' | 'agentId'
 > & {
-  req: TurnSource & Required<Pick<TurnSource, 'user' | 'config'>>;
+  /** The body is read by `getRetentionExpiry`. */
+  req: OutputCaller;
   agentId?: string;
   toolCallId?: string;
   freshClaimAfter?: number;
@@ -56,15 +62,15 @@ type DownloadFallbackInput = Pick<
 
 export interface CodeOutputProcessorDeps {
   fileStorage: FileProvisionStorage;
-  getCodeOutputFileSettings: (req: TurnSource) => {
+  getCodeOutputFileSettings: (req: TurnCaller) => {
     endpointFileConfig: ReturnType<typeof getEndpointFileConfig>;
     fileSizeLimit: number;
   };
   downloadCodeOutputBuffer: (input: DownloadInput) => Promise<Buffer>;
   createDownloadFallback: (input: DownloadFallbackInput) => CodeOutputDownloadFallback;
-  getRetentionExpiry: (req: TurnSource) => Promise<RetentionExpiry>;
+  getRetentionExpiry: (req: RetentionCaller) => Promise<RetentionExpiry>;
   convertImage: (
-    req: TurnSource,
+    req: TurnCaller,
     buffer: Buffer,
     detail: 'high',
     filename: string,

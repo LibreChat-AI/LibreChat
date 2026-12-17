@@ -5,7 +5,7 @@ import type { IMongoFile } from '@librechat/data-schemas';
 import type { StrategyFunctions, VideoResult } from '~/types';
 import type { MissingAttachmentHandler } from './utils';
 import type { DocumentRecipient } from './document';
-import type { TurnSource } from '~/agents/scope';
+import type { TurnCaller } from '~/agents/scope';
 import { getFileStream, getConfiguredFileSizeLimit, skipMissingAttachment } from './utils';
 import { readsOpenAIMedia, sharesOpenAIMedia, getGeminiReaderChecks } from './readers';
 import { configuredRequestBudget } from '~/utils/timeouts';
@@ -28,7 +28,7 @@ import { runGuardedEncode } from './memoryGuard';
  * @returns Promise that resolves to videos and file metadata
  */
 export async function encodeAndFormatVideos(
-  req: TurnSource,
+  req: TurnCaller,
   files: IMongoFile[],
   params: {
     provider: Providers;

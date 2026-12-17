@@ -11,11 +11,12 @@ import type { ServerRequest, RequestBody, RequestUser } from '~/types/http';
 export interface TurnCaller {
   user?: RequestUser;
   config?: AppConfig;
+  /** How the user signed in. Code environment tokens record it. */
+  authStrategy?: string;
 }
 
 /** What a chat turn's request carries that its run reads: nothing of HTTP. */
 type TurnFields =
-  | 'authStrategy'
   | 'turnStartedAt'
   | 'historyBranch'
   | 'chatProjectFiles'

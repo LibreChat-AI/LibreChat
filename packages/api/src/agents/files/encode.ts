@@ -13,8 +13,9 @@ import type {
   TurnFileConsumers,
 } from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain';
+import type { ImageCaller } from '~/files/encode/image';
+import type { TextCaller } from '~/files/context';
 import type { StrategyFunctions } from '~/types';
-import type { TurnSource } from '~/agents/scope';
 import type { TokenCountFn } from '~/utils/text';
 import {
   isToolOwnedAttachment,
@@ -48,8 +49,11 @@ export interface RunFileEncodingParams {
   imageDetail?: ImageDetail;
 }
 
+/** The body fields that the encoders behind these dependencies read. */
+type EncodeCaller = ImageCaller & TextCaller;
+
 type MediaEncoder<T> = (
-  req: TurnSource,
+  req: EncodeCaller,
   files: TFile[],
   params: RunFileEncodingParams,
   getStrategyFunctions: (source: string) => StrategyFunctions,
@@ -57,7 +61,7 @@ type MediaEncoder<T> = (
 
 /** Adapters bind the existing attachment encoders to the host's storage strategies. */
 export interface RunFileMessageEncoderDeps {
-  req: TurnSource;
+  req: EncodeCaller;
   getAgent: (agentId: string) => RunFileEncodingAgent | undefined;
   encodeImages: MediaEncoder<{ image_urls: ContentBlock[] }>;
   encodeDocuments: MediaEncoder<{ documents: ContentBlock[] }>;
@@ -66,7 +70,7 @@ export interface RunFileMessageEncoderDeps {
   getStrategyFunctions: (source: string) => StrategyFunctions;
   extractText: (params: {
     attachments: TFile[];
-    req: TurnSource;
+    req: EncodeCaller;
     tokenCountFn: TokenCountFn;
   }) => Promise<string | undefined>;
 }

@@ -22,7 +22,7 @@ import type {
 import type { ValidationResult } from '~/files/validation';
 import type { ReachableAgent } from '~/agents/traversal';
 import type { MissingAttachmentHandler } from './utils';
-import type { TurnSource } from '~/agents/scope';
+import type { TurnCaller } from '~/agents/scope';
 import {
   pdfPages,
   countPdfPages,
@@ -432,7 +432,7 @@ const getCheckKey = ({ provider, model, fileSizeLimit }: DocumentCheck): string 
  * the file.
  */
 function getReaderChecks(
-  req: TurnSource,
+  req: TurnCaller,
   primary: DocumentCheck,
   recipients: readonly DocumentRecipient[],
 ): DocumentCheck[] {
@@ -631,7 +631,7 @@ function getBase64DecodedByteCount(content: string): number {
  *   limits differ from the primary agent's (`getReaderChecks`).
  */
 export async function encodeAndFormatDocuments(
-  req: TurnSource,
+  req: TurnCaller,
   files: DocumentInputFile[],
   params: {
     provider: Providers;

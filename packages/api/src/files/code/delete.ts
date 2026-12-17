@@ -9,7 +9,7 @@ import type {
 } from '~/agents/execution';
 import type { getCodeApiAuthHeaders } from '~/auth/codeapi';
 import type { buildCodeEnvDownloadQuery } from './identity';
-import type { TurnSource } from '~/agents/scope';
+import type { TurnCaller } from '~/agents/scope';
 import { getSafeErrorMetadata } from '../../utils/errors';
 
 /** Deletes and reconciles each confirmed copy before another route can fail. */
@@ -36,7 +36,7 @@ export function createCodeFileDeleter({
   httpAgent?: AxiosRequestConfig['httpAgent'];
   httpsAgent?: AxiosRequestConfig['httpsAgent'];
 }): (
-  req: TurnSource,
+  req: TurnCaller,
   file: {
     file_id?: string;
     context?: string;

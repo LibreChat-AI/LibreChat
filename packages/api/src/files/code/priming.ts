@@ -16,7 +16,7 @@ import type {
 import type { AxiosInstance } from 'axios';
 import type { CodeExecutionRoute } from '../provision/service';
 import type { CodeExecutionContext } from '~/agents/execution';
-import type { TurnSource } from '~/agents/scope';
+import type { TurnCaller } from '~/agents/scope';
 import type { CodeObjectInfo } from './receipt';
 import {
   claimCodeDestination,
@@ -87,12 +87,12 @@ export async function getCodeFileInfo({
   getAuthHeaders,
 }: {
   ref: CodeEnvRef;
-  req: TurnSource;
+  req: TurnCaller;
   route: CodeExecutionRoute & { bridgeWorkerId?: string };
   signal?: AbortSignal;
   request: AxiosInstance;
   getBaseURL: () => string;
-  getAuthHeaders: (req: TurnSource, bridgeWorkerId?: string) => Promise<Record<string, string>>;
+  getAuthHeaders: (req: TurnCaller, bridgeWorkerId?: string) => Promise<Record<string, string>>;
 }): Promise<CodeFileInfo | null> {
   try {
     signal?.throwIfAborted();

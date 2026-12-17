@@ -4,7 +4,7 @@ import type { Readable } from 'node:stream';
 import type { AxiosInstance } from 'axios';
 import type { RunArtifactDescriptor } from './publication';
 import type { CodeOutputTypeDetector } from './inspection';
-import type { TurnSource } from '~/agents/scope';
+import type { TurnCaller } from '~/agents/scope';
 import {
   assertRemoteFileContentLength,
   createRemoteFileByteLimitTransform,
@@ -37,9 +37,9 @@ export function createRunArtifactSnapshotAdapter({
   getBaseURL,
   determineFileType,
 }: {
-  req: TurnSource;
+  req: TurnCaller;
   request: AxiosInstance;
-  getAuthHeaders: (req: TurnSource, bridgeWorkerId?: string) => Promise<Record<string, string>>;
+  getAuthHeaders: (req: TurnCaller, bridgeWorkerId?: string) => Promise<Record<string, string>>;
   getBaseURL: (profile: 'default' | 'stateful') => string;
   determineFileType: CodeOutputTypeDetector;
 }): RunArtifactSnapshotAdapter {
