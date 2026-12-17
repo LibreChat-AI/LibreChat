@@ -93,23 +93,33 @@ export function readStoredTheme(): StoredTheme | undefined {
  * It is a store update because those commit synchronously, as the query's own answers
  * do: with a plain state update, the login page could paint its answer before this
  * observer was back on the query, for a frame without the deployment theme.
+ *
+ * An answer re-renders at once instead. Observers hear of it from a timer, while a page
+ * that renders in the meantime already reads it, and would paint it without the theme.
  */
-function useRebindOnStartupConfigRebuild() {
+function useStartupConfigUpdates() {
   const queryClient = useQueryClient();
-  const rebuilds = useRef(0);
+  const updates = useRef(0);
   const subscribe = useCallback(
-    (rebind: () => void) =>
-      queryClient.getQueryCache().subscribe(
-        notifyManager.batchCalls((event) => {
-          if (event.type === 'added' && event.query.queryKey[0] === QueryKeys.startupConfig) {
-            rebuilds.current += 1;
-            rebind();
-          }
-        }),
-      ),
+    (rerender: () => void) => {
+      const update = () => {
+        updates.current += 1;
+        rerender();
+      };
+      return queryClient.getQueryCache().subscribe((event) => {
+        if (event.query.queryKey[0] !== QueryKeys.startupConfig) {
+          return;
+        }
+        if (event.type === 'added') {
+          notifyManager.schedule(update);
+        } else if (event.type === 'updated' && event.action.type === 'success') {
+          update();
+        }
+      });
+    },
     [queryClient],
   );
-  useSyncExternalStore(subscribe, () => rebuilds.current);
+  useSyncExternalStore(subscribe, () => updates.current);
 }
 
 /**
@@ -216,7 +226,7 @@ export function useDeploymentThemeOverride(ready: boolean, theme: DeploymentThem
  */
 export default function DeploymentTheme({ children }: { children: React.ReactNode }) {
   const envTheme = useMemo(() => getThemeFromEnv(), []);
-  useRebindOnStartupConfigRebuild();
+  useStartupConfigUpdates();
   const { data: startupConfig, isPreviousData } = useGetStartupConfig({ keepPreviousData: true });
   const owner = themeOwner(useRecoilValue(store.user));
   /**
