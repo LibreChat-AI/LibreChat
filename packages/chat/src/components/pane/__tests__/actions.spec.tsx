@@ -543,15 +543,19 @@ describe('ChatPanel message actions', () => {
   it('sends an edited prompt again as a new branch with its files', async () => {
     const file = { file_id: 'brief', filename: 'brief.txt', type: 'text/plain' };
     stored = [{ ...prompt, files: [file] }, reply];
-    const edited: TMessage = {
-      ...prompt,
-      messageId: 'gallery-prompt-2',
-      text: 'Which regions shrank?',
-      createdAt: '2026-11-24T12:02:00.000Z',
-    };
     const calls = routes({
       'POST /api/agents/chat/agents': () => {
-        stored = [...stored, edited];
+        /* Saved under the id it was sent with, as LibreChat saves one. */
+        const { messageId } = calls[calls.length - 1].body as Pick<TMessage, 'messageId'>;
+        stored = [
+          ...stored,
+          {
+            ...prompt,
+            messageId,
+            text: 'Which regions shrank?',
+            createdAt: '2026-11-24T12:02:00.000Z',
+          },
+        ];
         return settled;
       },
     });

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useStore } from 'jotai';
 import { Button, Spinner, useLocalize } from '@librechat/client';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Constants, ErrorTypes, EModelEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
@@ -9,19 +10,33 @@ import type { ChatLink, ChatPhase, Outgoing } from './controller';
 import type { ChatBackend } from '../../core/transport/backend';
 import type { ChatFailureCause } from '../../core/errors/cause';
 import type { ChatTurnStart, ChatTurnTrigger } from './events';
+import type { SubmittedTurn } from '../../core/turns/prepare';
 import type { ChatSubmitResult, TurnResult } from './send';
+import type { EventApplierInit } from '../../core/apply';
 import type { ChatTrigger } from '../../core/types';
 import type { ChatTarget } from './target';
 import type { SpecPreset } from './config';
 import type { Carried } from './rerun';
-import { regeneration, continuation, replyAgent, replySender, agentOf, carry } from './rerun';
+import type { Branch } from './branch';
+import {
+  agentOf,
+  branchTurn,
+  carry,
+  continuation,
+  regeneration,
+  replyAgent,
+  replySender,
+} from './rerun';
 import { mergeAttachments, replaceSearchSnapshot } from '../../core/attachments';
+import { withdrawnTurnMessages } from '../../core/turns/prepare';
 import { bringsText, failureCode, followReply } from './turns';
 import { backendId, messagesKey, statusOf } from './backend';
 import { HEADERS_ERROR } from '../../core/transport/headers';
 import { causeKeys, causeOf } from '../../core/errors/cause';
+import { stopUnanswered } from '../../core/transport/stop';
 import { createEventApplier } from '../../core/apply';
 import { agentTarget, targetFields } from './target';
+import { readBranch, showBranch } from './branch';
 import { erred, landed, reported } from './send';
 import { Approvals } from './Approvals';
 import { Chat } from '../../core/chat';
@@ -59,7 +74,7 @@ export type ChatTranscriptState = {
 
 export type ChatTranscriptProps = {
   backend: Pick<ChatBackend, 'loadMessages' | 'reconnectToStream'> &
-    Partial<Pick<ChatBackend, 'sendMessages' | 'abort' | 'resume'>>;
+    Partial<Pick<ChatBackend, 'sendMessages' | 'abort' | 'resume' | 'getStatus'>>;
   agentId?: string;
   /** Non-secret account or tenant session key. Rotate it on identity changes. */
   sessionKey: string;
@@ -333,6 +348,7 @@ function Recovery({
   refetch: () => Promise<{ data?: TMessage[]; isError: boolean; error: unknown }>;
 }): ReactElement {
   const client = useQueryClient();
+  const store = useStore();
   const [seed] = useState(initial);
   const host = useRef({ route, watcher });
   useEffect(() => {
@@ -347,6 +363,10 @@ function Recovery({
   const again = useRef<() => void>(() => undefined);
   /** What the next turn carries over from the prompt it replaces, read when it is prepared. */
   const carried = useRef<Carried | undefined>(undefined);
+  /** The branch to show again, once the list that holds it is drawn. */
+  const restored = useRef<Branch | undefined>(undefined);
+  /** Ends the reply that runs. */
+  const halt = useRef<() => Promise<void>>(async () => undefined);
   const [chat, setChat] = useState<Chat>();
   const [attachments, setAttachments] = useState<ReadonlyMap<string, TAttachment[]>>(
     () => new Map(),
@@ -381,6 +401,22 @@ function Recovery({
       if (outcome.current === TAKEN) {
         conclude(ran ? { accepted: true, conversationId: follow.conversationId } : REFUSED);
       }
+    }
+    /**
+     * Puts back what a turn that branches off took off the page, when nothing came of it: the list
+     * from before the click, and the answer that was on show.
+     */
+    async function withdraw() {
+      if (!opened) return;
+      const { turn: sent, shown } = opened;
+      opened = undefined;
+      restored.current = shown;
+      await follow.setMessages((current) => {
+        const held = new Map(current.map((message) => [message.messageId, message]));
+        return withdrawnTurnMessages(sent, current).map(
+          (message) => held.get(message.messageId) ?? message,
+        );
+      });
     }
     function problemOf({ isError }: ChatFinishResult): Problem | undefined {
       if (!isError) {
@@ -441,6 +477,7 @@ function Recovery({
               return true;
             }
           }
+          if (!shows) await withdraw();
           setUnread(causeBehind(result.error));
           setFailed(true);
           return false;
@@ -449,9 +486,13 @@ function Recovery({
         const ran = result.data.some(({ messageId }) => !known.has(messageId));
         persisted = result.data;
         if (persisted.length > 0) identify();
+        /* Nothing new was saved, so the reader is back on the answer they left. */
+        if (!ran && opened) restored.current = opened.shown;
+        opened = undefined;
         await follow.setMessages(persisted);
         if (disposed) return false;
-        follow.clearError();
+        /* The saved messages say nothing of a rerun the server turned down, so its notice stays. */
+        if (trouble !== 'rerun') follow.clearError();
         if (ran || refreshedWithoutStream) recall(ran);
         return true;
       } catch {
@@ -471,8 +512,29 @@ function Recovery({
         messages = next;
       },
     };
+    /** The agent the stream names, else the target this turn was sent to. Its earlier replies
+     *  carry the name the server will store with this one. */
+    const author: NonNullable<EventApplierInit['author']> = (named) => {
+      const own = foreign ? undefined : turn;
+      const { route } = host.current;
+      const sent = own ?? (isEphemeralAgentId(named) ? route?.target : undefined);
+      if (sent && sent.agentId == null) {
+        const { endpoint, model } = sent;
+        const stored = model ? replySender(messages, { endpoint, model }) : undefined;
+        return { endpoint, model, sender: route?.name ?? stored };
+      }
+      const endpoint = EModelEndpoint.agents;
+      const model = named ?? own?.agentId;
+      return {
+        endpoint,
+        model,
+        sender: model ? replySender(messages, { endpoint, model }) : undefined,
+      };
+    };
     const applier = createEventApplier({
       schedule: onFrame,
+      author,
+      turn: () => (foreign ? undefined : opened?.turn.submission),
       onAttachment({ data, submission }) {
         if (disposed) return;
         const id = data.messageId ?? submission.initialResponse.messageId;
@@ -483,25 +545,6 @@ function Recovery({
           next.set(id, replaceSearchSnapshot(held, data) ?? mergeAttachments(held, [data]));
           return next;
         });
-      },
-      /** The agent the stream names, else the target this turn was sent to. Its earlier replies
-       *  carry the name the server will store with this one. */
-      author(named) {
-        const own = foreign ? undefined : turn;
-        const { route } = host.current;
-        const sent = own ?? (isEphemeralAgentId(named) ? route?.target : undefined);
-        if (sent && sent.agentId == null) {
-          const { endpoint, model } = sent;
-          const stored = model ? replySender(messages, { endpoint, model }) : undefined;
-          return { endpoint, model, sender: route?.name ?? stored };
-        }
-        const endpoint = EModelEndpoint.agents;
-        const model = named ?? own?.agentId;
-        return {
-          endpoint,
-          model,
-          sender: model ? replySender(messages, { endpoint, model }) : undefined,
-        };
       },
     });
     let refreshedWithoutStream = false;
@@ -526,6 +569,12 @@ function Recovery({
     let kind: ChatTurnTrigger = 'send';
     /** The reply that turn writes again, if it does. */
     let replacesId: string | undefined;
+    /** The turn that branched off last and the branch it left, until it is known what came of it. */
+    let opened: { turn: SubmittedTurn; shown: Branch | undefined } | undefined;
+    /** What went wrong with the last turn. */
+    let trouble: Problem | undefined;
+    /** Whether a frame has shown that turn running. */
+    let shows = false;
     /** Whether the chat last joined a reply, rather than sent a turn. */
     let attaching = false;
     const reply = followReply(
@@ -599,6 +648,8 @@ function Recovery({
           foreign =
             result.status === 'replaced' ||
             (result.status === 'stream' && result.stream.resumed === true);
+          /* Another turn runs in place of this one, on the list as it was. */
+          if (foreign) await withdraw();
           return result;
         },
         abort(request) {
@@ -623,6 +674,25 @@ function Recovery({
         code = undefined;
         attaching = false;
         carried.current = undefined;
+        opened = undefined;
+        trouble = undefined;
+        shows = false;
+        const branch = (
+          from: Omit<Parameters<typeof branchTurn>[0], 'author' | 'messages' | 'conversationId'>,
+        ) => {
+          const { submission, messages: list } = branchTurn({
+            ...from,
+            messages,
+            author: author(),
+            conversationId: chatId,
+          });
+          const parentId = from.promptId ?? from.parentMessageId;
+          opened = {
+            turn: { submission, messages: list },
+            shown: readBranch(store, messages, parentId, id),
+          };
+          return { submission, messages: list };
+        };
         const base: TPayload = {
           ...(chosen.spec && (await route?.preset?.(chosen.spec))),
           ...targetFields(chosen),
@@ -634,16 +704,37 @@ function Recovery({
           const replay = trigger === 'continue-message' ? continuation : regeneration;
           const rerun = replay(messages, messageId);
           if (!rerun) throw new Error('No prompt to replay');
-          return { payload: { ...base, ...rerun } };
+          const { prompt, reply: written, fields } = rerun;
+          const { submission, messages: list } = branch({
+            text: prompt.text,
+            source: prompt,
+            reply: written,
+            promptId: prompt.messageId,
+            parentMessageId: prompt.parentMessageId ?? Constants.NO_PARENT,
+            continued: trigger === 'continue-message',
+          });
+          return {
+            payload: { ...base, ...fields },
+            messages: list,
+            responseMessageId: submission.initialResponse?.messageId,
+          };
         }
         if (!input) throw new Error('No turn to send');
+        const text = input.parts.map((part) => part.text).join('');
+        const parentMessageId = input.metadata?.parentMessageId ?? Constants.NO_PARENT;
+        const payload: TPayload = { ...base, ...(source && carry(source)), parentMessageId, text };
+        if (!source) return { payload };
+        const { submission, messages: list } = branch({ text, source, parentMessageId });
+        const { messageId: promptId } = submission.userMessage;
         return {
+          /* The server saves the prompt under the id it is shown with, so its row stays. */
           payload: {
-            ...base,
-            ...(source && carry(source)),
-            parentMessageId: input.metadata?.parentMessageId ?? Constants.NO_PARENT,
-            text: input.parts.map((part) => part.text).join(''),
+            ...payload,
+            messageId: promptId,
+            overrideUserMessageId: `${promptId}${Constants.COMMON_DIVIDER}0`,
           },
+          messages: list,
+          responseMessageId: submission.initialResponse?.messageId,
         };
       },
       resumeSelection() {
@@ -667,6 +758,7 @@ function Recovery({
           reply.text();
         }
         if (event.type === 'created' || event.type === 'sync') {
+          shows = true;
           begin();
         } else if (event.type === 'final') {
           if (event.data.earlyAbort !== true) {
@@ -677,6 +769,8 @@ function Recovery({
             conclude(STOPPED);
             reply.clear();
           }
+          /* Nothing of it was kept, so it has no place in the list, even for a moment. */
+          if (event.data.earlyAbort === true) shows = false;
           receivedTerminal = true;
           code = failureCode(event.data.error);
           why = causeOf({ code });
@@ -703,12 +797,15 @@ function Recovery({
         /* A run can end with no last frame. Words still waiting on a page frame are drawn now, so
            they cannot land later on top of the saved reply. */
         applier.flush();
+        /* A settled start ran without a frame, and its answer is read below. */
+        if (!shows && !isSettled) void withdraw();
         if (!began) {
           if (outcome.current.accepted) identify();
           conclude(outcome.current);
         }
         reply.end(result, receivedTerminal, code);
-        setProblem(problemOf(result));
+        trouble = problemOf(result);
+        setProblem(trouble);
         setCause(isError ? why : undefined);
         if (isError && !isDisconnect && !foreign && turn?.agentId) {
           host.current.watcher?.fail(turn.agentId);
@@ -731,6 +828,20 @@ function Recovery({
         }
       },
     });
+    halt.current = async () => {
+      const { status } = await follow.stop();
+      const { abort, getStatus } = backend;
+      const chatId = follow.conversationId;
+      if (status !== 'unaddressable' || !abort || chatId === Constants.NEW_CONVO) return;
+      /* The server had not answered the start, so it may run the turn all the same. What it kept of
+         it by the time it stops is what the reader is shown. */
+      refreshing.set(true);
+      await stopUnanswered(
+        { abort: abort.bind(backend), getStatus: getStatus?.bind(backend) },
+        { chatId, endpoint: turn?.endpoint ?? EModelEndpoint.agents },
+      ).catch(() => undefined);
+      await reconcile();
+    };
     setChat(follow);
     setRetry(() => () => void reconcile());
     if (id !== Constants.NEW_CONVO) void follow.resumeStream();
@@ -741,7 +852,7 @@ function Recovery({
       follow.dispose();
       applier.reset();
     };
-  }, [backend, client, id, refetch, refreshing, seed, sessionKey]);
+  }, [backend, client, id, refetch, refreshing, seed, sessionKey, store]);
   /** The same functions for the life of the chat: every row reads them, so new ones would
    *  re-render the whole thread. */
   const controls = useMemo(() => {
@@ -809,13 +920,15 @@ function Recovery({
             message.messageId === messageId ? { ...message, ...fields } : message,
           ),
         ),
-      stop: () => void chat.stop().catch(() => undefined),
+      stop: () => void halt.current().catch(() => undefined),
     };
   }, [chat, refreshing]);
   /* The same tree before the chat is there as after: another one would mount every row twice. */
   return (
     <Live
+      id={id}
       chat={chat}
+      restored={restored}
       initial={initial}
       attachments={attachments}
       refreshing={refreshing}
@@ -873,7 +986,9 @@ const NOTICES: Record<Problem, string> = {
 };
 
 function Live({
+  id,
   chat,
+  restored,
   initial,
   attachments,
   refreshing,
@@ -892,8 +1007,10 @@ function Live({
   stop,
   children,
 }: {
+  id: string;
   /** Absent for the first draw, which shows the `initial` messages. */
   chat?: Chat;
+  restored: MutableRefObject<Branch | undefined>;
   initial: TMessage[];
   watcher?: Watcher;
   attachments: ReadonlyMap<string, TAttachment[]>;
@@ -928,6 +1045,14 @@ function Live({
   const active: ChatPhase['status'] = pending ? 'paused' : 'running';
   useReport(watcher, chat && { status: running ? active : settled, error: null, cause });
   const messages = useLiveMessages(chat?.messages ?? initial, attachments);
+  const store = useStore();
+  /* After the thread below has drawn the list: it moves to the newest of the messages it finds new,
+     and one that came back is new to it. */
+  useEffect(() => {
+    if (restored.current && showBranch(store, messages, restored.current, id)) {
+      restored.current = undefined;
+    }
+  }, [store, messages, restored, id]);
   const general = failed || !problem ? 'com_ui_conversation_load_error' : NOTICES[problem];
   const content = children({
     messages,

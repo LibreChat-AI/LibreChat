@@ -77,6 +77,9 @@ export type ChatPanelMessagesProps = {
   children?: ReactNode;
 };
 
+/** A scroll position among the messages that end with `tail`. */
+type Place = { tail: string; top: number };
+
 /** The host's own part of every toolbar. Read by it alone, so a host that renders again renders
  *  its buttons again and not the toolbars around them. */
 const ExtraContext: Context<ReactNode> = createContext<ReactNode>(null);
@@ -327,6 +330,7 @@ function Column({
     followBottom,
     cancelGlide,
     isGliding,
+    returnTo,
     debouncedHandleScroll,
     handleNearBottomChange,
   } = useMessageScrolling({
@@ -339,6 +343,30 @@ function Column({
     holdEnd: true,
   });
   const scrollToEnd = useCallback(() => followBottom('smooth'), [followBottom]);
+  const tail = rows[rows.length - 1]?.message.messageId;
+  /** Where the reader last was while nothing ran, and where a turn that branched off took them from:
+   *  each a place among the messages that end with `tail`. */
+  const place = useRef<Place>();
+  const left = useRef<Place>();
+  const remember = () => {
+    const node = scrollableRef.current;
+    if (!running && node && tail !== undefined) place.current = { tail, top: node.scrollTop };
+  };
+  const act = () => {
+    if (!running) left.current = undefined;
+    remember();
+  };
+  useLayoutEffect(() => {
+    const { current: from } = left;
+    const { current: last } = place;
+    if (from?.tail === tail) {
+      /* Nothing came of the turn, and its messages are back. */
+      left.current = undefined;
+      if (from) returnTo(from.top);
+    } else if (running && last && !rows.some(({ message }) => message.messageId === last.tail)) {
+      left.current = last;
+    }
+  }, [tail, rows, running, returnTo]);
   /** On a touch screen the composer would bring up the keyboard, over what the reader came to see. */
   const passFocus = useCallback(() => {
     if (!hasCoarsePointer()) focus();
@@ -371,7 +399,16 @@ function Column({
   const last = rows.length - 1;
   return (
     <div className="relative flex-1 overflow-hidden overflow-y-auto">
-      <div {...scroller} ref={scrollableRef} onScroll={debouncedHandleScroll}>
+      <div
+        {...scroller}
+        ref={scrollableRef}
+        onScroll={() => {
+          debouncedHandleScroll();
+          remember();
+        }}
+        onPointerDownCapture={act}
+        onKeyDownCapture={act}
+      >
         <div ref={contentRef} className="flex flex-col pt-4 pb-9">
           {rows.length === 0 ? (
             <div className="text-text-secondary flex w-full items-center justify-center p-3 text-base">

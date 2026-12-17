@@ -526,6 +526,17 @@ is signed in. The icons a deployment configured per endpoint come from the endpo
 a host supplies with the optional `useEndpointsConfig` member of its messages host. A host with
 icons of its own names them with `renderMessageIcon`.
 
+`ChatPanel` and `ChatPanelRoot` take `renderMessageIcon` as a prop. It gets the message's endpoint,
+model and stored image, whether it is a prompt, and the agent's name and avatar, and fills a circle
+of 24 by 24 pixels. `undefined` leaves a message its stock icon, and `null` draws none:
+
+```tsx
+/* Outside the component: a new function draws every row again. */
+const icon = ({ iconData }: MessageIconProps) => (iconData?.isCreatedByUser ? undefined : <Mark />);
+
+<ChatPanel baseUrl={url} headers={headers} sessionKey={account} renderMessageIcon={icon} />;
+```
+
 ### Wake-up turns
 
 When a background tool or a detached subagent finishes, the server posts a turn that wakes the
@@ -830,20 +841,21 @@ column scrolls inside it. The element can be a block, a flex container or a grid
 
 ### `ChatPanel` props
 
-| Prop               | What it does                                                                           | Without it                              |
-| ------------------ | -------------------------------------------------------------------------------------- | --------------------------------------- |
-| `baseUrl`          | The server origin and any deployment path, without `/api`                              | Required                                |
-| `headers`          | The current request headers, or a promise of them, before every request                | Required                                |
-| `sessionKey`       | A non-secret account or tenant identity; change it on account switches                 | Required                                |
-| `extendPayload`    | Adds JSON fields to a send; chat-owned fields win                                      | The package's payload alone             |
-| `theme`, `mode`    | The host's colors and light or dark mode, as above                                     | The deployment theme, following OS      |
-| `slots`            | The host's own drawing, such as `toolInfo` or `renderResource`; keep the same object   | The package's cards                     |
-| `enterToSend`      | Enter sends and Shift+Enter breaks the line                                            | On                                      |
-| `messageActions`   | Which actions each message offers: `true`, `false`, or one flag per action below       | Every action LibreChat's view shows     |
-| `chat`             | The panel's chat, from `createChatController`, as below                                | The panel's own, starting on a new chat |
-| `extendBackend`    | Replaces calls of the panel's backend, as below                                        | The stock calls                         |
-| `onEvent`          | Told when a chat opens, a turn starts or ends, and when the target changes             | Nothing                                 |
-| `showScrollButton` | `false` removes the button that returns a reader who scrolled up to the newest message | On                                      |
+| Prop                | What it does                                                                           | Without it                              |
+| ------------------- | -------------------------------------------------------------------------------------- | --------------------------------------- |
+| `baseUrl`           | The server origin and any deployment path, without `/api`                              | Required                                |
+| `headers`           | The current request headers, or a promise of them, before every request                | Required                                |
+| `sessionKey`        | A non-secret account or tenant identity; change it on account switches                 | Required                                |
+| `extendPayload`     | Adds JSON fields to a send; chat-owned fields win                                      | The package's payload alone             |
+| `theme`, `mode`     | The host's colors and light or dark mode, as above                                     | The deployment theme, following OS      |
+| `slots`             | The host's own drawing, such as `toolInfo` or `renderResource`; keep the same object   | The package's cards                     |
+| `renderMessageIcon` | The host's own icon beside a message's author, as in [Author icons](#author-icons)     | The package's icons                     |
+| `enterToSend`       | Enter sends and Shift+Enter breaks the line                                            | On                                      |
+| `messageActions`    | Which actions each message offers: `true`, `false`, or one flag per action below       | Every action LibreChat's view shows     |
+| `chat`              | The panel's chat, from `createChatController`, as below                                | The panel's own, starting on a new chat |
+| `extendBackend`     | Replaces calls of the panel's backend, as below                                        | The stock calls                         |
+| `onEvent`           | Told when a chat opens, a turn starts or ends, and when the target changes             | Nothing                                 |
+| `showScrollButton`  | `false` removes the button that returns a reader who scrolled up to the newest message | On                                      |
 
 ### Your own layout
 

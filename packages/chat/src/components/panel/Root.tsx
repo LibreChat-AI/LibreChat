@@ -3,6 +3,7 @@ import { QueryKeys } from 'librechat-data-provider';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ReactElement, ReactNode } from 'react';
 import type { ChatBackend, ChatBackendOptions } from '../../core/transport/backend';
+import type { MessageIconProps, MessagesHost } from '../../react/messages/host';
 import type { ContentPartsSlots } from '../contentTypes';
 import type { ChatController } from '../pane/controller';
 import type { ChatPanelEvent } from '../pane/events';
@@ -16,6 +17,7 @@ import { MessagePartsHostProvider, useMessagePartsHost } from '../../react/host'
 import { PromptEditor, useRowMessages } from '../pane/actions';
 import { contentPartsRenderer } from '../contentRenderer';
 import { createChatController } from '../pane/controller';
+import { renderMessageIcon } from '../icons/MessageIcon';
 import { useFork, useForkChoices } from './Fork';
 import { Downloads } from '../pane/Downloads';
 import { backendId } from '../pane/backend';
@@ -32,6 +34,11 @@ export type ChatPanelRootProps = ChatBackendOptions & {
   mode?: ChatRootProps['mode'];
   /** The host's own part bodies. Keep the same object between renders. */
   slots?: ContentPartsSlots;
+  /**
+   * Draws the icon beside a message's author, for a host with icons of its own. `undefined` leaves
+   * a message the stock one, `null` draws none. Keep the same function between renders.
+   */
+  renderMessageIcon?: (props: MessageIconProps) => ReactNode;
   /**
    * The panel's chat, from `createChatController`: opens chats, chooses the target, and tells the
    * host which chat is on screen. Absent, the panel keeps its own and starts on a new chat.
@@ -62,6 +69,7 @@ export function ChatPanelRoot({
   theme,
   mode,
   slots,
+  renderMessageIcon,
   chat,
   extendBackend,
   onEvent,
@@ -96,6 +104,7 @@ export function ChatPanelRoot({
               backend={backend}
               sessionKey={sessionKey}
               slots={slots}
+              renderMessageIcon={renderMessageIcon}
               chat={chat}
               onEvent={onEvent}
             >
@@ -113,22 +122,27 @@ const noSlots: ContentPartsSlots = {};
 /** A stored prompt's files, which download through the panel's authenticated backend; the
  *  thread the toolbar checks a rerun against; the editor a prompt opens in; and forking, where a
  *  `ChatPanelFork` offers it. */
-const messagesHost = createMessagesHost({
+const panelHost: Partial<MessagesHost> = {
   renderFiles: (message) => <StoredFiles files={message.files} />,
   useGetMessages: useRowMessages,
   renderMessageEditor: (props) => <PromptEditor {...props} />,
   useForkConversation: useFork,
   useForkPreferences: useForkChoices,
-});
+};
+const messagesHost = createMessagesHost(panelHost);
 
 function Shared({
   backend,
   sessionKey,
   slots = noSlots,
+  renderMessageIcon: renderIcon,
   chat,
   onEvent,
   children,
-}: Pick<ChatPanelRootProps, 'sessionKey' | 'slots' | 'chat' | 'onEvent' | 'children'> & {
+}: Pick<
+  ChatPanelRootProps,
+  'sessionKey' | 'slots' | 'renderMessageIcon' | 'chat' | 'onEvent' | 'children'
+> & {
   backend: ChatBackend;
 }): ReactElement {
   const client = useQueryClient();
@@ -146,6 +160,16 @@ function Shared({
     () => ({ ...parent, renderContentParts: contentPartsRenderer(slots) }),
     [parent, slots],
   );
+  const rows = useMemo(() => {
+    if (!renderIcon) return messagesHost;
+    return createMessagesHost({
+      ...panelHost,
+      renderMessageIcon: (props) => {
+        const icon = renderIcon(props);
+        return icon === undefined ? renderMessageIcon(props) : icon;
+      },
+    });
+  }, [renderIcon]);
   const refresh = useCallback(
     () =>
       void client.invalidateQueries({
@@ -164,7 +188,7 @@ function Shared({
   return (
     <PanelContext.Provider value={value}>
       <MessagePartsHostProvider host={parts}>
-        <MessagesHostProvider host={messagesHost}>
+        <MessagesHostProvider host={rows}>
           <div className="bg-surface-canvas text-text-primary flex h-full min-h-0 w-full flex-col">
             <NoticeProvider>{children}</NoticeProvider>
           </div>
