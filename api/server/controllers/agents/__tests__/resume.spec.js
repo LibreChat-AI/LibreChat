@@ -25,6 +25,7 @@ const { MongoClient } = require('mongodb');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const request = require('supertest');
 const { Tools, Constants, ResourceType, AgentCapabilities } = require('librechat-data-provider');
+const { asTurn, setTurn } = require('../../../../test/helpers/turn');
 
 const USER_ID = 'user-1';
 const TENANT_ID = 'tenant-1';
@@ -479,7 +480,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
           isTemporary: req.body.isTemporary,
           turnStartedAt: req.turnStartedAt,
           conversationCreatedAt: req.conversationCreatedAt,
-          isScheduledFire: req._isScheduledFire,
+          isScheduledFire: jest.requireActual('@librechat/api').isScheduleFireRequest(req),
           timezone: req.body.timezone,
           checkpointNamespace,
           foregroundRunId,
@@ -551,10 +552,14 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
   const configureEventActorResume = (expiredAt = new Date(Date.now() + 60_000)) => {
     requestStateOverrides = {
-      _agentEventBindingParentConversationId: 'parent-conversation',
-      _agentEventBindingParentAgentId: 'parent-agent',
-      _agentEventBindingTenantId: TENANT_ID,
-      _agentEventBindingRetention: { isTemporary: true, expiredAt },
+      ...asTurn({
+        retention: { isTemporary: true, expiredAt },
+        eventBinding: {
+          parentConversationId: 'parent-conversation',
+          parentAgentId: 'parent-agent',
+          tenantId: TENANT_ID,
+        },
+      }),
     };
     mockGetConvo.mockResolvedValue({
       conversationId: 'parent-conversation',
@@ -761,7 +766,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
   describe('event-bound actor resume lifecycle', () => {
     it('claims a versioned Conversation suspension and recovers an ambiguous job projection ACK', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const expectedAction = { toolName: 'lookup' };
       const suspension = {
         version: 1,
@@ -969,7 +974,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('refuses a prior-head expected-action suspension before claiming it on an incapable replica', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const expectedAction = { toolName: 'submit_move' };
       const suspension = {
         version: 1,
@@ -1318,7 +1323,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('uses the guard-normalized tenant for a legacy untenanted event actor', async () => {
       const expiredAt = configureEventActorResume();
-      requestStateOverrides._agentEventBindingTenantId = undefined;
+      setTurn(requestStateOverrides, { eventBinding: { tenantId: undefined } });
       mockGetConvo.mockResolvedValue({
         conversationId: 'parent-conversation',
         agent_id: 'parent-agent',
@@ -1492,7 +1497,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('keeps the pinned mode on an event actor delivery saved without a suspension', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const job = makeToolApprovalJob({
         metadata: { agentEventDeliveryKey: 'trigger_event_delivery' },
       });
@@ -1503,7 +1508,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
 
     it('keeps the pinned mode on an event actor suspension', async () => {
       configureEventActorResume();
-      requestStateOverrides._agentEventBindingId = 'binding-1';
+      setTurn(requestStateOverrides, { eventBinding: { bindingId: 'binding-1' } });
       const suspension = {
         version: 1,
         suspensionId: 'suspension-1',
