@@ -428,6 +428,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   html: 'text/html', // .html - HTML file
   htm: 'text/html', // .htm - HTML file
   css: 'text/css', // .css - CSS file
+  vtt: 'text/vtt', // .vtt - WebVTT captions
   yml: 'application/yaml', // .yml - YAML
   yaml: 'application/yaml', // .yaml - YAML
   sql: 'application/sql', // .sql - SQL (IANA registered)
@@ -530,6 +531,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   ods: 'application/vnd.oasis.opendocument.spreadsheet', // .ods - OpenDocument Spreadsheet
   odp: 'application/vnd.oasis.opendocument.presentation', // .odp - OpenDocument Presentation
   odg: 'application/vnd.oasis.opendocument.graphics', // .odg - OpenDocument Graphics
+  pdf: 'application/pdf', // .pdf - Portable Document Format
   doc: 'application/msword', // .doc - Word (legacy)
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx - Word
   xls: 'application/vnd.ms-excel', // .xls - Excel (legacy)
@@ -592,7 +594,7 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'application/x-msg': 'application/vnd.ms-outlook',
 };
 
-const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
+export const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
 
 function lookupOwn(map: Readonly<Record<string, string>>, key: string): string | undefined {
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
@@ -1008,7 +1010,7 @@ const mimeAcceptCategories: ReadonlyArray<{
 ];
 
 /** Document/text MIME types paired with the extension(s) browsers filter on in the file picker. */
-const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]> = [
+export const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['application/pdf', ['.pdf']],
   ['application/msword', ['.doc']],
   ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', ['.docx']],
@@ -1060,7 +1062,7 @@ export function getDocumentFileExtension(mimeType?: string): string | undefined 
 const documentMimeSet = new Set(documentMimeExtensions.map(([mimeType]) => mimeType));
 
 /** Every MIME type LibreChat may accept, used to detect patterns that reach beyond the representable set. */
-const knownMimeUniverse: readonly string[] = Array.from(
+export const knownMimeUniverse: readonly string[] = Array.from(
   new Set<string>([
     ...fullMimeTypesList,
     ...documentMimeExtensions.map(([mimeType]) => mimeType),
