@@ -91,7 +91,9 @@ test.describe('skill learning', () => {
     }
   });
 
-  test('review mode asks before an edit and records it in History', async ({ page }) => {
+  test('review mode asks before an edit and records it in History @scenario:skill-history-actions', async ({
+    page,
+  }) => {
     const { id, name } = await seedSkill(page, 'review');
     await startChat(page);
     await sendMessage(page, editPrompt(name));
@@ -113,7 +115,15 @@ test.describe('skill learning', () => {
 
     const editor = await openSkillPage(page, id);
     await editor.getByRole('button', { name: 'History', exact: true }).click();
-    await expect(editor.getByText('Agent edit')).toBeVisible();
+    const row = editor.getByRole('listitem').filter({ hasText: 'Agent edit' });
+    await expect(row).toBeVisible();
+    const undo = row.getByRole('button', { name: 'Undo last change' });
+    const remove = row.getByRole('button', { name: /^Delete the revision/ });
+    await expect(undo).toBeHidden();
+    await expect(remove).toBeHidden();
+    await row.getByRole('button', { name: /Agent edit/ }).click();
+    await expect(undo).toBeVisible();
+    await expect(remove).toBeVisible();
   });
 
   test('automatic mode applies an edit to a used skill and Undo restores it', async ({ page }) => {
