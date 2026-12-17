@@ -611,6 +611,12 @@ function countImages(messages) {
   return counts;
 }
 
+/**
+ * An id inside of a reply. The chat reads replies as Markdown, where an id such as `agent_a-_b_`
+ * ends in italics and is not found as text any more.
+ */
+const asText = (id) => String(id).replace(/_/g, '\\_');
+
 function imageReportResponses(graph, text) {
   const label = getMarkerValue(text, REPORT_IMAGES_MARKER);
   if (!label) {
@@ -621,7 +627,7 @@ function imageReportResponses(graph, text) {
     resolveInvocation: (messages, options, runManager) => {
       const agentId = getAgentIdFromInvocationOptions(options, runManager);
       const { images, omitted } = countImages(messages);
-      const response = `E2E images ${label}: agent=${agentId}; images=${images}; omitted=${omitted}`;
+      const response = `E2E images ${label}: agent=${asText(agentId)}; images=${images}; omitted=${omitted}`;
       const handedOff = (messages ?? []).some(
         (message) =>
           messageType(message) === 'tool' && message.name?.startsWith(HANDOFF_TOOL_PREFIX),
@@ -3319,7 +3325,7 @@ function backgroundCompletionResponses(text) {
     resolveInvocation: async (_messages, options, runManager) => {
       const agentId = getAgentIdFromInvocationOptions(options, runManager) ?? 'missing';
       return {
-        response: `E2E background notified status=${status} echo=${echo} agent=${agentId}`,
+        response: `E2E background notified status=${status} echo=${echo} agent=${asText(agentId)}`,
       };
     },
   };
@@ -3987,7 +3993,7 @@ function buildHandoffResponses(graph, parsed) {
       if (incomingRoute?.receipt != null && latestUserText !== incomingRoute.receipt.trim()) {
         return {
           response:
-            `E2E handoff receipt failed ${script.label}: agent=${agentId}; ` +
+            `E2E handoff receipt failed ${script.label}: agent=${asText(agentId)}; ` +
             `expected=${incomingRoute.receipt}; received=${latestUserText || '(empty)'}`,
         };
       }
@@ -4001,7 +4007,7 @@ function buildHandoffResponses(graph, parsed) {
         if (receptionFailures.length > 0) {
           return {
             response:
-              `E2E handoff reception failed ${script.label}: agent=${agentId}; ` +
+              `E2E handoff reception failed ${script.label}: agent=${asText(agentId)}; ` +
               receptionFailures.join('; '),
           };
         }
@@ -4027,12 +4033,12 @@ function buildHandoffResponses(graph, parsed) {
           if (!output.includes(targetToolCall.outputIncludes)) {
             return {
               response:
-                `E2E handoff target tool failed ${script.label}: agent=${agentId}; ` +
+                `E2E handoff target tool failed ${script.label}: agent=${asText(agentId)}; ` +
                 `expected=${targetToolCall.outputIncludes}; received=${output || '(empty)'}`,
             };
           }
           return {
-            response: `E2E handoff tool complete ${script.label}: agent=${agentId}`,
+            response: `E2E handoff tool complete ${script.label}: agent=${asText(agentId)}`,
           };
         }
       }
@@ -4042,12 +4048,12 @@ function buildHandoffResponses(graph, parsed) {
         const received =
           incomingRoute?.receipt == null ? '(no injected handoff content)' : latestUserText;
         return {
-          response: `E2E handoff complete ${script.label}: agent=${agentId}; received=${received}`,
+          response: `E2E handoff complete ${script.label}: agent=${asText(agentId)}; received=${received}`,
         };
       }
 
       return {
-        response: `E2E handoff continuing ${script.label}: agent=${agentId}`,
+        response: `E2E handoff continuing ${script.label}: agent=${asText(agentId)}`,
         toolCalls: outgoingRoutes.map((route, index) => ({
           id: `call_e2e_handoff_${invocationCount}_${index}_${route.to}`,
           name: `${HANDOFF_TOOL_PREFIX}${route.to}`,
