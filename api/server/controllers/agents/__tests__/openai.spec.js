@@ -720,6 +720,118 @@ describe('OpenAIChatCompletionController', () => {
     },
   );
 
+  /* The shared executor must keep this route's own order: where a run is refused decides what has
+   * been read and whether the caller already holds an open stream. */
+  describe('order of the steps before the model call', () => {
+    let steps;
+    const step =
+      (name, value) =>
+      async (...args) => {
+        steps.push(name);
+        return typeof value === 'function' ? value(...args) : value;
+      };
+
+    beforeEach(() => {
+      const api = require('@librechat/api');
+      steps = [];
+      req.body.stream = true;
+      api.validateRequest.mockImplementationOnce(
+        jest.requireActual('@librechat/api').validateRequest,
+      );
+      api.initializeAgent.mockResolvedValueOnce({
+        id: 'agent-123',
+        model: 'gpt-4',
+        model_parameters: {},
+        toolRegistry: {},
+        edges: [],
+        memoryToolsRegistered: true,
+      });
+      mockBuildAgentScopedContext.mockImplementationOnce(step('files', new Map()));
+      mockBuildInlineMemoryContext.mockImplementationOnce(
+        jest.requireActual('@librechat/api').buildInlineMemoryContext,
+      );
+      require('~/models').getFormattedMemories.mockImplementationOnce(
+        step('memories', { withKeys: 'likes blue', withoutKeys: 'likes blue' }),
+      );
+      require('~/server/services/Agents/balance').admit.mockImplementationOnce(step('balance'));
+      res.flushHeaders.mockImplementationOnce(() => {
+        steps.push('stream');
+        res.headersSent = true;
+      });
+      api.createRun.mockImplementationOnce(step('model', { processStream: mockProcessStream }));
+    });
+
+    /** One-time steps a refused run never reached must not answer the next test. */
+    afterEach(() => {
+      const api = require('@librechat/api');
+      const admit = require('~/server/services/Agents/balance').admit;
+      const { getFormattedMemories } = require('~/models');
+      for (const [mock, value] of [
+        [mockBuildAgentScopedContext, new Map()],
+        [mockBuildInlineMemoryContext, ''],
+        [mockApplyContextToAgent, undefined],
+        [getFormattedMemories, { withKeys: '', withoutKeys: '' }],
+        [api.createRun, { processStream: mockProcessStream }],
+        [admit, undefined],
+      ]) {
+        mock.mockReset().mockResolvedValue(value);
+      }
+    });
+
+    it('checks the balance and opens the stream before it reads files and memories', async () => {
+      mockApplyContextToAgent.mockImplementationOnce(step('instructions'));
+
+      await OpenAIChatCompletionController(req, res);
+
+      expect(steps).toEqual(['balance', 'stream', 'files', 'memories', 'instructions', 'model']);
+    });
+
+    it('has read nothing when the balance refuses the run', async () => {
+      const { AgentRunBalanceError } = jest.requireActual('@librechat/api');
+      const refuse = () => {
+        throw new AgentRunBalanceError();
+      };
+      require('~/server/services/Agents/balance')
+        .admit.mockReset()
+        .mockImplementationOnce(step('balance', refuse));
+
+      await OpenAIChatCompletionController(req, res);
+
+      expect(steps).toEqual(['balance']);
+      expect(res.status).toHaveBeenCalledWith(429);
+    });
+
+    it('runs without memories when they cannot be read', async () => {
+      const fail = () => {
+        throw new Error('memories unavailable');
+      };
+      require('~/models')
+        .getFormattedMemories.mockReset()
+        .mockImplementationOnce(step('memories', fail));
+
+      await OpenAIChatCompletionController(req, res);
+
+      expect(steps).toEqual(['balance', 'stream', 'files', 'memories', 'model']);
+      expect(mockApplyContextToAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ sharedRunContext: '' }),
+      );
+      expect(res.status).not.toHaveBeenCalled();
+    });
+
+    it('reports a context that cannot be built inside the open stream', async () => {
+      const fail = () => {
+        throw new Error('instructions unavailable');
+      };
+      mockApplyContextToAgent.mockImplementationOnce(step('instructions', fail));
+
+      await OpenAIChatCompletionController(req, res);
+
+      expect(steps).toEqual(['balance', 'stream', 'files', 'memories', 'instructions']);
+      expect(res.status).not.toHaveBeenCalled();
+      expect(res.end).toHaveBeenCalled();
+    });
+  });
+
   it('admits the run against its owner and primary agent through the run host', async () => {
     const balance = require('~/server/services/Agents/balance');
 
