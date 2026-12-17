@@ -30,6 +30,22 @@ export function getAttachmentTitleText(files?: TFile[] | null): string {
 }
 
 /**
+ * The file token limit for one request. A conversation may ask for less than the configured
+ * limit, never more: the configured limit is the upper bound. Without a usable value from the
+ * request, the configured limit applies.
+ */
+export function resolveFileTokenLimit(
+  requested: number | string | undefined,
+  configured: number | undefined,
+): number | undefined {
+  const value = typeof requested === 'string' && requested.trim() ? Number(requested) : requested;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    return configured;
+  }
+  return configured == null ? value : Math.min(value, configured);
+}
+
+/**
  * Extracts text context from attachments and returns formatted text.
  * This handles text that was already extracted from files (OCR, transcriptions, document text, etc.)
  * @param params - The parameters object
@@ -55,7 +71,10 @@ export async function extractFileContext({
   }
 
   const fileConfig = mergeFileConfig(req?.config?.fileConfig);
-  const fileTokenLimit = req?.body?.fileTokenLimit ?? fileConfig.fileTokenLimit;
+  const fileTokenLimit = resolveFileTokenLimit(
+    req?.body?.fileTokenLimit,
+    fileConfig.fileTokenLimit,
+  );
 
   if (!fileTokenLimit) {
     // If no token limit, return undefined (no processing)

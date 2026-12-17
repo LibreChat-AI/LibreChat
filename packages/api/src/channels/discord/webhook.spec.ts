@@ -149,8 +149,14 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
       ],
       ['https://discord.com/api/v10/users/@me', { id: botUserId, bot: true }],
     ]);
+    /**
+     * Each read takes more than half the timeout, so two reads that wait for each other run out
+     * of it. The rest of each timeout covers the pacer's database work around a read.
+     */
+    const timeout = 2000;
+    const latency = 1200;
     request.mockImplementation(async (url, init) => {
-      await sleep(650, undefined, { signal: init?.signal ?? undefined });
+      await sleep(latency, undefined, { signal: init?.signal ?? undefined });
       return Response.json(bodies.get(String(url)), {
         headers: { 'X-RateLimit-Bucket': String(url) },
       });
@@ -158,7 +164,7 @@ describe.each(['standalone', 'replica set'])('Discord private webhook limits on 
     const client = createDiscordProviderClient({
       config: {
         redirectUri: 'https://chat.example/api/channels/discord/oauth/callback',
-        requestTimeoutMs: 1000,
+        requestTimeoutMs: timeout,
         maxResponseBytes: 8192,
         botPermissions: '274877975552',
       },

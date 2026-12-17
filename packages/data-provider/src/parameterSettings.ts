@@ -171,7 +171,7 @@ export const librechat = {
     key: 'fileTokenLimit',
     label: 'com_ui_file_token_limit',
     labelCode: true,
-    description: 'com_ui_file_token_limit_desc',
+    description: 'com_ui_file_token_limit_info',
     descriptionCode: true,
     placeholder: 'com_endpoint_default',
     placeholderCode: true,

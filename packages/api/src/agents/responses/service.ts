@@ -24,6 +24,7 @@ import type {
   InputItem,
   Response,
   ResponseAccounting,
+  ResponseError,
   Usage,
 } from './types';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
@@ -35,7 +36,7 @@ import {
   buildResponse,
   generateItemId,
   emitResponseCompleted,
-  emitError,
+  emitResponseFailed,
   emitMessageItemAdded,
   emitMessageItemDone,
   emitTextContentPartAdded,
@@ -890,6 +891,10 @@ function createToolCallChunkResolver(): ToolCallChunkResolver {
   };
 }
 
+/** Why a stream ends without a completed response. */
+export type ResponseStreamFailure = Pick<ResponseError, 'message' | 'code'> &
+  Partial<Pick<ResponseError, 'type'>>;
+
 /**
  * Create LibreChat event handlers that emit Open Responses events
  */
@@ -898,7 +903,7 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
   state: StreamState;
   finalizeStream: (usage?: Usage, accounting?: ResponseAccounting, response?: Response) => void;
   prepareStreamResponse: (usage?: Usage, accounting?: ResponseAccounting) => Response;
-  failStream: (failure: { message: string; code: string }) => void;
+  failStream: (failure: ResponseStreamFailure) => void;
   emitClientToolDeferral: (callId: string, output: string) => void;
 } {
   const resolveMcpServerName = config.agentToolContexts
@@ -1332,9 +1337,13 @@ export function createResponsesEventHandlers(config: StreamHandlerConfig): {
     writeDone(config.res);
   };
 
-  const failStream = (failure: { message: string; code: string }): void => {
-    emitError(config, { type: 'server_error', message: failure.message, code: failure.code });
-    writeDone(config.res);
+  /** Ends the stream once: a later failure of the same run has nobody left to tell. */
+  const failStream = ({ type = 'server_error', message, code }: ResponseStreamFailure): void => {
+    if (config.tracker.status === 'in_progress') {
+      // OpenAI clients read the code, which their types require.
+      emitResponseFailed(config, { type, message, code: code ?? type });
+      writeDone(config.res);
+    }
     config.res.end();
   };
   return {

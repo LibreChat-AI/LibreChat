@@ -461,7 +461,14 @@ export function isStepLimitError(error: unknown): boolean {
 export function getAgentErrorMetadata(
   error: unknown,
   protectionEnabled = false,
-): { status?: number; code?: string; type?: string; retryable?: boolean } | undefined {
+):
+  | {
+      status?: number;
+      code?: string;
+      type?: AgentRunBalanceError['type'];
+      retryable?: boolean;
+    }
+  | undefined {
   if (error instanceof AgentModelPolicyError) {
     return { status: 403, code: 'model_not_allowed' };
   }
