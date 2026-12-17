@@ -1,10 +1,4 @@
 import {
-  createArtifactBlobModel,
-  createArtifactModel,
-  createArtifactReportModel,
-  createArtifactVersionModel,
-} from './exhibit';
-import {
   createInstallModel,
   createListingModel,
   createListingJobModel,
@@ -12,6 +6,12 @@ import {
   createListingReportModel,
   createListingVersionModel,
 } from './listing';
+import {
+  createArtifactBlobModel,
+  createArtifactModel,
+  createArtifactReportModel,
+  createArtifactVersionModel,
+} from './exhibit';
 import {
   createChannelReplyModel,
   createChannelFeedbackEventModel,
