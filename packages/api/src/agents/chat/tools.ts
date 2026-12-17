@@ -42,6 +42,7 @@ type BackgroundCompletion = NonNullable<ToolExecuteOptions['backgroundToolComple
 /** One tool batch the SDK asks the host to load, with the context resolved for it. */
 export interface ChatToolLoad {
   ctx: Partial<ChatToolContext>;
+  provisionContexts?: ReadonlyMap<string, ChatToolContext>;
   toolNames: string[];
   agentId?: string;
   signal: AbortSignal;
@@ -294,6 +295,7 @@ export function createChatTools<TToolContext extends ChatToolContext>(
 
       const result = await deps.loadForExecution({
         ctx,
+        provisionContexts: agentToolContexts,
         toolNames,
         agentId,
         signal: runSignal ?? signal,

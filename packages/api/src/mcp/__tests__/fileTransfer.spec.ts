@@ -705,4 +705,140 @@ describe('MCP binary file transfer to code interpreter', () => {
       }),
     );
   });
+
+  it('resolves destination collisions against live and earlier MCP files and uploads to the advertised path', async () => {
+    const req = makeReq();
+    const existingLive: TFile = {
+      file_id: 'live-invoice-1',
+      filename: 'invoice.pdf',
+      filepath: '/uploads/user-1/live-invoice-1__invoice.pdf',
+      user: 'user-1',
+      tenantId: 'tenant-1',
+      type: 'application/pdf',
+      bytes: BINARY_PDF.byteLength,
+      source: FileSources.local,
+      context: FileContext.message_attachment,
+      embedded: false,
+      usage: 0,
+      object: 'file',
+      llmDeliveryPath: 'none',
+      metadata: {
+        codeEnvRef: {
+          kind: 'user',
+          id: 'user-1',
+          storage_session_id: 'sess-live',
+          file_id: 'code-live-invoice-1',
+          sandboxFilename: 'invoice.pdf',
+          executionProfile: 'default',
+        },
+      },
+    };
+    const ctx: ProvisionToolContext = {
+      tool_resources: {
+        [EToolResources.execute_code]: { files: [existingLive] },
+      },
+    };
+    const agentToolContexts = new Map<string, ProvisionToolContext>([['agent-1', ctx]]);
+    const transferCtx = await resolveMCPFileTransferContext({
+      req,
+      agentId: 'agent-1',
+      agentToolKeys: [Tools.execute_code],
+      provisionContext: ctx,
+      provisionContexts: agentToolContexts,
+      checkCapability: jest.fn(async () => true),
+      checkRunCodePermission: jest.fn(async () => true),
+      getFileStrategy: () => FileSources.local,
+      getStrategyFunctions: () => ({
+        saveBuffer: async ({ fileName }) => `/uploads/user-1/${fileName}`,
+      }),
+      createFile: async (data) => ({
+        object: 'file',
+        embedded: false,
+        usage: 0,
+        ...data,
+      }),
+      fileRecordExists: async () => true,
+      getRetentionExpiry: async () => ({}),
+    });
+    expect(transferCtx?.reserveMCPFileDestination).toBeDefined();
+
+    const makeCallResult = (): t.MCPToolCallResponse => ({
+      content: [
+        {
+          type: 'resource',
+          resource: {
+            uri: 'file:///mail/invoice.pdf',
+            mimeType: 'application/pdf',
+            blob: BINARY_PDF.toString('base64'),
+          },
+        },
+      ],
+    });
+
+    const firstOutcomes = await transferMCPToolResources({
+      result: makeCallResult(),
+      policy: resolveMCPFileTransferPolicy({ enabled: true }),
+      serverName: 'mail',
+      toolName: 'fetch',
+      saveFile: transferCtx!.saveMCPFile,
+      reserveDestination: transferCtx!.reserveMCPFileDestination,
+    });
+    const secondOutcomes = await transferMCPToolResources({
+      result: makeCallResult(),
+      policy: resolveMCPFileTransferPolicy({ enabled: true }),
+      serverName: 'mail',
+      toolName: 'fetch',
+      saveFile: transferCtx!.saveMCPFile,
+      reserveDestination: transferCtx!.reserveMCPFileDestination,
+    });
+
+    const first = firstOutcomes.get(0);
+    const second = secondOutcomes.get(0);
+    expect(first?.status).toBe('transferred');
+    expect(second?.status).toBe('transferred');
+    if (first?.status !== 'transferred' || second?.status !== 'transferred') {
+      throw new Error('Expected both transfers to succeed');
+    }
+    expect(first.sandboxFilename).toMatch(/^invoice-[a-f0-9]{6}\.pdf$/);
+    expect(second.sandboxFilename).toMatch(/^invoice-[a-f0-9]{6}\.pdf$/);
+    expect(second.sandboxFilename).not.toBe(first.sandboxFilename);
+
+    const queueGeneratedFile = createGeneratedFileQueue({ agentToolContexts });
+    queueGeneratedFile(Promise.resolve(first.file), { agentId: 'agent-1' });
+    queueGeneratedFile(Promise.resolve(second.file), { agentId: 'agent-1' });
+
+    const uploadedNames: string[] = [];
+    const provisionFiles = createProvisionFilesCallback({
+      req,
+      fileStorage: createFakeFileStorage(),
+      agentToolContexts,
+      provisionToCodeEnv: async ({ file, sandboxFilename }) => {
+        const name = sandboxFilename ?? file.filename ?? file.file_id;
+        uploadedNames.push(name);
+        const ref = {
+          kind: 'user' as const,
+          id: 'user-1',
+          storage_session_id: 'sess-live',
+          file_id: `code-${file.file_id}`,
+          sandboxFilename: name,
+          executionProfile: 'default' as const,
+        };
+        return {
+          referenceSet: { codeEnvRef: ref },
+          refUpdate: { file_id: file.file_id, routeKey: 'default', ref },
+          sandboxFilename: name,
+        };
+      },
+      provisionToVectorDB: jest.fn(),
+      updateFile: jest.fn(async () => undefined),
+      updateCodeEnvRef: jest.fn(async () => undefined),
+      addEmbeddedEntity: jest.fn(async () => undefined),
+    });
+
+    const codeFiles = await provisionFiles([Tools.execute_code], 'agent-1');
+    expect(uploadedNames.sort()).toEqual([first.sandboxFilename, second.sandboxFilename].sort());
+    expect(codeFiles.map((entry) => entry.name).sort()).toEqual(
+      [first.sandboxFilename, second.sandboxFilename].sort(),
+    );
+  });
 });

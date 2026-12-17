@@ -700,6 +700,8 @@ const loadTools = async ({
         req: options.req,
         runFileSharingActive: options.runFileSharingActive,
         codeExecutionContext: options.codeExecutionContext,
+        provisionContext: options.provisionContext,
+        provisionContexts: options.provisionContexts,
         endpoint: agent?.endpoint ?? endpoint,
         checkCapability,
         getRoleByName,

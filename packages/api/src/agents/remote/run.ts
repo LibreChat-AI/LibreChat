@@ -121,6 +121,8 @@ export function createRemoteToolOptions(
         requestScopedConnections: ctx.requestScopedConnections,
         userMCPAuthMap: ctx.userMCPAuthMap,
         tool_resources: ctx.tool_resources,
+        provisionContext: ctx,
+        provisionContexts: agentToolContexts,
         actionsEnabled: ctx.actionsEnabled,
         accessibleMcpServerNames: ctx.accessibleMcpServerNames,
         runFileCodeExecutionContext: runFiles?.getCodeExecutionContext(

@@ -22,6 +22,7 @@ interface MCPToolParameters<Config> extends Partial<ResolvedMCPFileTransferConte
 interface MCPLoadContext {
   signal?: AbortSignal;
   provider?: string;
+  agentId?: string;
   agentTools?: { keys?: readonly string[] };
 }
 
@@ -75,6 +76,7 @@ export async function loadMCPTools<Tool, Catalog, Config, Context extends MCPLoa
     fileTransfer != null && Object.keys(requestedTools).length > 0
       ? await resolveMCPFileTransferContext({
           ...fileTransfer,
+          agentId: fileTransfer.agentId ?? context.agentId,
           agentToolKeys: context.agentTools?.keys ?? [],
           endpoint: fileTransfer.endpoint ?? endpoint ?? context.provider,
         })

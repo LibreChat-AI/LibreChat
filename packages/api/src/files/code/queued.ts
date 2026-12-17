@@ -205,6 +205,124 @@ export function planCodeFileUploads({
   return uploads;
 }
 
+/**
+ * Plans and retains a collision-free sandbox destination for a newly persisted file
+ * (e.g. an MCP binary attachment) against live, queued, pending, and already-advertised
+ * code destinations on the same route, so the path advertised to the model matches the
+ * destination later uploaded by `planCodeFileUploads(..., { useAdvertisedNames: true })`.
+ */
+export function reserveCodeFileDestination({
+  file,
+  context,
+  contexts,
+  agentId,
+  userId,
+}: {
+  file: TFile;
+  context?: ProvisionToolContext;
+  contexts?: Map<string, ProvisionToolContext> | Iterable<ProvisionToolContext>;
+  agentId?: string;
+  userId?: string;
+}): string {
+  const fallback = getCodeEnvUploadFilename(resolveSandboxFilename(file.filename, file.type));
+  if (!context) {
+    return fallback;
+  }
+
+  context.provisionState ??= {
+    codeEnvFiles: [],
+    vectorDBFiles: [],
+    aliveFileIds: new Set(),
+    agentScopedFileIds: new Set(),
+  };
+  const state = context.provisionState;
+  state.codeEnvDestinations ??= new Map();
+
+  const existing = state.codeEnvDestinations.get(file.file_id);
+  if (existing) {
+    return existing;
+  }
+
+  let allContexts: ProvisionToolContext[];
+  if (contexts instanceof Map) {
+    allContexts = [...contexts.values()];
+  } else if (contexts) {
+    allContexts = [...contexts];
+  } else {
+    allContexts = [context];
+  }
+  if (!allContexts.includes(context)) {
+    allContexts.push(context);
+  }
+
+  // Lock existing queued files first so newcomers never displace already-queued destinations.
+  if (state.codeEnvFiles.length > 0) {
+    const priorUploads = planCodeFileUploads({
+      context,
+      contexts: allContexts,
+      agentId,
+      userId,
+      useAdvertisedNames: true,
+    });
+    for (const upload of priorUploads) {
+      if (!state.codeEnvDestinations.has(upload.file.file_id)) {
+        state.codeEnvDestinations.set(upload.file.file_id, upload.destination);
+      }
+    }
+  }
+
+  const route = routeKey(context);
+  const routeContexts = allContexts.filter((candidate) => routeKey(candidate) === route);
+  const activeIds = new Set<string>();
+  for (const candidate of routeContexts) {
+    for (const entry of candidate.tool_resources?.execute_code?.files ?? []) {
+      activeIds.add(entry.file_id);
+    }
+    for (const entry of candidate.provisionState?.codeEnvFiles ?? []) {
+      activeIds.add(entry.file_id);
+    }
+    for (const entry of candidate.pendingProvisionedCodeFiles ?? []) {
+      activeIds.add(entry.id);
+    }
+  }
+
+  const syntheticPending: CodeEnvFile[] = [...(context.pendingProvisionedCodeFiles ?? [])];
+  const addedPendingIds = new Set(syntheticPending.map((entry) => entry.id));
+  for (const candidate of routeContexts) {
+    for (const [id, name] of candidate.provisionState?.codeEnvDestinations ?? []) {
+      if (id === file.file_id || activeIds.has(id) || addedPendingIds.has(id)) {
+        continue;
+      }
+      addedPendingIds.add(id);
+      syntheticPending.push({ id, name } as CodeEnvFile);
+    }
+  }
+
+  const alreadyQueued = state.codeEnvFiles.some((entry) => entry.file_id === file.file_id);
+  const probeContext: ProvisionToolContext = {
+    ...context,
+    pendingProvisionedCodeFiles: syntheticPending,
+    provisionState: {
+      ...state,
+      codeEnvFiles: alreadyQueued ? state.codeEnvFiles : [...state.codeEnvFiles, file],
+    },
+  };
+  const probeContexts = allContexts.map((candidate) =>
+    candidate === context ? probeContext : candidate,
+  );
+  const planned = planCodeFileUploads({
+    context: probeContext,
+    contexts: probeContexts,
+    agentId,
+    userId,
+    useAdvertisedNames: true,
+  });
+  const resolved =
+    planned.find((upload) => upload.file.file_id === file.file_id)?.destination ?? fallback;
+  state.codeEnvDestinations.set(file.file_id, resolved);
+  return resolved;
+}
+
 /** Adds metadata independently of extracted text, using only already-authorized file queues. */
 export function prepareQueuedCodeFileContext(
   agent: CodeFileAgent,

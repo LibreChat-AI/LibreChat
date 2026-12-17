@@ -20,6 +20,7 @@ import type {
   TMCPFileTransferConfig,
   TMCPFileTransferPolicy,
 } from 'librechat-data-provider';
+import type { ProvisionToolContext } from '~/files/code/queued';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { RetentionExpiry } from '~/files/retention';
 import type { StoredUploadRef } from '~/files/orphan';
@@ -28,6 +29,7 @@ import type * as t from './types';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { createRecordExists, withStoredUploadCleanup } from '~/files/orphan';
 import { checkToolRolePermission } from '~/tools/rolePermissions';
+import { reserveCodeFileDestination } from '~/files/code/queued';
 import { getCodeEnvUploadFilename } from '~/files/code/form';
 import { getStorageMetadata } from '~/storage/metadata';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -249,6 +251,8 @@ export type MCPFileTransferMimeDetector = (
   buffer: Buffer,
   returnFileType?: boolean,
 ) => Promise<{ mime?: string } | undefined>;
+
+export type MCPFileDestinationResolver = (file: TFile) => string;
 
 export interface MCPFileTransferInput {
   buffer: Buffer;
@@ -482,6 +486,7 @@ export async function transferMCPToolResources({
   toolName,
   saveFile,
   detectFileType,
+  reserveDestination,
   signal,
   conversationId,
 }: {
@@ -491,6 +496,7 @@ export async function transferMCPToolResources({
   toolName: string;
   saveFile: MCPFileTransferSaver;
   detectFileType?: MCPFileTransferMimeDetector;
+  reserveDestination?: MCPFileDestinationResolver;
   signal?: AbortSignal;
   conversationId?: string;
 }): Promise<Map<number, MCPResourceTransferOutcome>> {
@@ -653,12 +659,15 @@ export async function transferMCPToolResources({
           conversationId && conversationId !== Constants.NEW_CONVO ? conversationId : undefined,
         signal,
       });
+      const sandboxFilename = reserveDestination
+        ? reserveDestination(saved)
+        : saved.filename || filename;
       transferredCount += 1;
       totalTransferredBytes += buffer.byteLength;
       outcomes.set(i, {
         status: 'transferred',
         file: saved,
-        sandboxFilename: saved.filename || filename,
+        sandboxFilename,
         sha256,
         bytes: buffer.byteLength,
         mimeType: saved.type || effectiveMime,
@@ -806,7 +815,8 @@ export function createMCPFileTransferSaver({
     }
 
     signal?.throwIfAborted();
-    const retentionExpiryPromise = getRetentionExpiry(req);
+    const retentionExpiry = await getRetentionExpiry(req);
+    signal?.throwIfAborted();
     const file_id = randomUUID();
     const flatName = flattenArtifactPath(filename, NAME_MAX - file_id.length - 2);
     const storageFileName = `${file_id}__${flatName}`;
@@ -832,7 +842,6 @@ export function createMCPFileTransferSaver({
     return await withStoredUploadCleanup(
       { ...storedCleanup, trackWrite: true },
       async (beginWrite) => {
-        const retentionExpiry = await retentionExpiryPromise;
         signal?.throwIfAborted();
         beginWrite();
         const saved = await createFile(
@@ -877,13 +886,17 @@ export interface ResolvedMCPFileTransferContext {
   fileTransferPolicy: TMCPFileTransferConfig;
   saveMCPFile: MCPFileTransferSaver;
   detectMCPFileType?: MCPFileTransferMimeDetector;
+  reserveMCPFileDestination?: MCPFileDestinationResolver;
   sandboxDirectory: string;
 }
 
 export interface MCPFileTransferLoadOptions {
   req?: ServerRequest;
+  agentId?: string;
   runFileSharingActive?: boolean;
   codeExecutionContext?: Pick<CodeExecutionContext, 'environmentType' | 'codeWorkspace'> | null;
+  provisionContext?: ProvisionToolContext;
+  provisionContexts?: Map<string, ProvisionToolContext> | Iterable<ProvisionToolContext>;
   sandboxDirectory?: string;
   endpoint?: string;
   endpointType?: EModelEndpoint;
@@ -907,9 +920,12 @@ export interface MCPFileTransferLoadOptions {
  */
 export async function resolveMCPFileTransferContext({
   req,
+  agentId,
   agentToolKeys,
   runFileSharingActive = false,
   codeExecutionContext,
+  provisionContext,
+  provisionContexts,
   sandboxDirectory,
   endpoint,
   endpointType,
@@ -976,6 +992,18 @@ export async function resolveMCPFileTransferContext({
       getRetentionExpiry,
     }),
     detectMCPFileType: detectFileType,
+    ...(provisionContext
+      ? {
+          reserveMCPFileDestination: (file: TFile) =>
+            reserveCodeFileDestination({
+              file,
+              context: provisionContext,
+              contexts: provisionContexts,
+              agentId,
+              userId: req.user?.id,
+            }),
+        }
+      : {}),
     sandboxDirectory: resolvedSandboxDirectory,
   };
 }

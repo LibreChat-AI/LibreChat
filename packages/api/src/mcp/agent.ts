@@ -1,5 +1,9 @@
 import type { TMCPFileTransferConfig } from 'librechat-data-provider';
-import type { MCPFileTransferMimeDetector, MCPFileTransferSaver } from './fileTransfer';
+import type {
+  MCPFileDestinationResolver,
+  MCPFileTransferMimeDetector,
+  MCPFileTransferSaver,
+} from './fileTransfer';
 import type { MCPAgentTools } from './apps/scope';
 import type { MCPManager } from './MCPManager';
 import type { RequestBody } from '~/types';
@@ -39,6 +43,7 @@ export function createAgentMCPTool<
     fileTransferPolicy?: TMCPFileTransferConfig;
     saveMCPFile?: MCPFileTransferSaver;
     detectMCPFileType?: MCPFileTransferMimeDetector;
+    reserveMCPFileDestination?: MCPFileDestinationResolver;
     sandboxDirectory?: string;
   },
   R,
@@ -50,6 +55,7 @@ export function createAgentMCPTool<
     fileTransferPolicy,
     saveMCPFile,
     detectMCPFileType,
+    reserveMCPFileDestination,
     sandboxDirectory,
   } = input;
   return construct({
@@ -71,6 +77,10 @@ export function createAgentMCPTool<
           : {}),
         ...(detectMCPFileType !== undefined && invocation.detectMCPFileType === undefined
           ? { detectMCPFileType }
+          : {}),
+        ...(reserveMCPFileDestination !== undefined &&
+        invocation.reserveMCPFileDestination === undefined
+          ? { reserveMCPFileDestination }
           : {}),
         ...(sandboxDirectory !== undefined && invocation.sandboxDirectory === undefined
           ? { sandboxDirectory }

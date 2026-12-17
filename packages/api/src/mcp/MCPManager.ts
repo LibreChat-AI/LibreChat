@@ -21,7 +21,11 @@ import type {
   UpstreamTokenProvider,
   UpstreamTokenProviderResolver,
 } from '~/mcp/oauth/obo';
-import type { MCPFileTransferMimeDetector, MCPFileTransferSaver } from './fileTransfer';
+import type {
+  MCPFileDestinationResolver,
+  MCPFileTransferMimeDetector,
+  MCPFileTransferSaver,
+} from './fileTransfer';
 import type { MCPAppOperationContext, MCPAppValidationContext } from './apps';
 import type { RunGrantInvocation } from '~/agents/authority/execution';
 import type { ScheduledMCPBearerInvocation } from '~/schedules/bearer';
@@ -1781,6 +1785,7 @@ Please follow these instructions when using tools from the respective MCP server
     fileTransferPolicy,
     saveMCPFile,
     detectMCPFileType,
+    reserveMCPFileDestination,
     sandboxDirectory,
     scheduledMCPInvocation,
     unattended,
@@ -1825,6 +1830,8 @@ Please follow these instructions when using tools from the respective MCP server
     saveMCPFile?: MCPFileTransferSaver;
     /** Optional magic-byte MIME detector for verifying transferred binary payloads. */
     detectMCPFileType?: MCPFileTransferMimeDetector;
+    /** Optional destination planner reserving collision-free code-sandbox paths before advertisement. */
+    reserveMCPFileDestination?: MCPFileDestinationResolver;
     /** Sandbox directory advertised to the model for transferred files (defaults to `/mnt/data`). */
     sandboxDirectory?: string;
   }): Promise<t.FormattedToolResponse> {
@@ -2582,6 +2589,7 @@ Please follow these instructions when using tools from the respective MCP server
                 toolName,
                 saveFile: saveMCPFile,
                 detectFileType: detectMCPFileType,
+                reserveDestination: reserveMCPFileDestination,
                 signal: options?.signal,
                 conversationId:
                   requestBody?.conversationId && requestBody.conversationId !== Constants.NEW_CONVO

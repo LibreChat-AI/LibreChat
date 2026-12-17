@@ -664,6 +664,7 @@ async function createMCPToolsImpl({
   fileTransferPolicy,
   saveMCPFile,
   detectMCPFileType,
+  reserveMCPFileDestination,
   sandboxDirectory,
   streamId = null,
   jobCreatedAt,
@@ -771,6 +772,7 @@ async function createMCPToolsImpl({
       fileTransferPolicy,
       saveMCPFile,
       detectMCPFileType,
+      reserveMCPFileDestination,
       sandboxDirectory,
       config: serverConfig,
     });

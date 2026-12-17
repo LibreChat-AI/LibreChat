@@ -6,7 +6,7 @@ import {
   FileContext,
   FileSources,
   Tools,
-  configSchema,
+  agentsEndpointSchema,
   resolveMCPFileTransferPolicy,
 } from 'librechat-data-provider';
 import type { Agent, CodeEnvRef, TFile } from 'librechat-data-provider';
@@ -54,7 +54,7 @@ function makeReq(overrides: Partial<ServerRequest> = {}): ServerRequest {
       endpoints: {
         agents: {
           capabilities: [AgentCapabilities.execute_code, AgentCapabilities.subagents],
-          fileSharing: configSchema.parse({}).endpoints?.agents?.fileSharing,
+          fileSharing: agentsEndpointSchema.parse({}).fileSharing,
         },
       },
     },
@@ -157,8 +157,8 @@ test('MCP binary attachments persist, advertise sandbox paths, and provision for
       releaseFileProvision: async () => true,
       commitFileProvision: async () => true,
     },
-    provisionToCodeEnv: async (file) => {
-      const name = file.filename ?? file.file_id;
+    provisionToCodeEnv: async ({ file, sandboxFilename }) => {
+      const name = sandboxFilename ?? file.filename ?? file.file_id;
       uploadedNames.push(name);
       const ref: CodeEnvRef = {
         kind: 'user',
@@ -183,6 +183,143 @@ test('MCP binary attachments persist, advertise sandbox paths, and provision for
   const codeFiles = await provisionFiles([Tools.execute_code], 'agent-1');
   expect(uploadedNames.sort()).toEqual(['invoice.pdf', 'summary.pdf']);
   expect(codeFiles?.map((f) => f.name).sort()).toEqual(['invoice.pdf', 'summary.pdf']);
+
+  // A subsequent MCP attachment sharing the name of an already-live file advertises and mounts
+  // at the planner's collision-free suffixed destination rather than shadowing the old file.
+  const collisionCtx: ProvisionToolContext = {
+    tool_resources: {
+      [EToolResources.execute_code]: {
+        files: [
+          {
+            file_id: 'existing-live-invoice',
+            filename: 'invoice.pdf',
+            filepath: '/uploads/user-1/existing-live-invoice__invoice.pdf',
+            user: 'user-1',
+            tenantId: 'tenant-1',
+            type: 'application/pdf',
+            bytes: BINARY_PDF.byteLength,
+            source: FileSources.local,
+            context: FileContext.message_attachment,
+            embedded: false,
+            usage: 0,
+            object: 'file',
+            llmDeliveryPath: 'none',
+            metadata: {
+              codeEnvRef: {
+                kind: 'user',
+                id: 'user-1',
+                storage_session_id: 'session-live',
+                file_id: 'code-existing-live-invoice',
+                sandboxFilename: 'invoice.pdf',
+                executionProfile: 'default',
+              },
+            },
+          },
+        ],
+      },
+    },
+  };
+  const collisionContexts = new Map<string, ProvisionToolContext>([['agent-1', collisionCtx]]);
+  const collisionTransfer = await resolveMCPFileTransferContext({
+    req,
+    agentId: 'agent-1',
+    agentToolKeys: [Tools.execute_code],
+    provisionContext: collisionCtx,
+    provisionContexts: collisionContexts,
+    checkCapability: async () => true,
+    checkRunCodePermission: async () => true,
+    getFileStrategy: () => FileSources.local,
+    getStrategyFunctions: () => ({
+      saveBuffer: async ({ fileName }) => `/uploads/user-1/${fileName}`,
+    }),
+    createFile: async (data) => ({
+      object: 'file',
+      embedded: false,
+      usage: 0,
+      ...data,
+    }),
+    fileRecordExists: async () => true,
+    getRetentionExpiry: async () => ({}),
+  });
+  const collisionResult: t.MCPToolCallResponse = {
+    content: [
+      {
+        type: 'resource',
+        resource: {
+          uri: 'file:///mail/invoice.pdf',
+          mimeType: 'application/pdf',
+          blob: BINARY_PDF.toString('base64'),
+        },
+      },
+    ],
+  };
+  const collisionOutcomes = await transferMCPToolResources({
+    result: collisionResult,
+    policy: resolveMCPFileTransferPolicy({ enabled: true }),
+    serverName: 'ms365',
+    toolName: 'download-attachment',
+    saveFile: collisionTransfer!.saveMCPFile,
+    reserveDestination: collisionTransfer!.reserveMCPFileDestination,
+    conversationId: 'conv-1',
+  });
+  const collisionOutcome = collisionOutcomes.get(0);
+  expect(collisionOutcome?.status).toBe('transferred');
+  if (collisionOutcome?.status !== 'transferred') {
+    throw new Error('Expected transferred outcome');
+  }
+  expect(collisionOutcome.sandboxFilename).toMatch(/^invoice-[a-f0-9]{6}\.pdf$/);
+  const [collisionText, collisionArtifacts] = formatToolContent(collisionResult, 'openai', {
+    fileTransfers: collisionOutcomes,
+  });
+  expect(collisionText).toContain(`Sandbox Path: /mnt/data/${collisionOutcome.sandboxFilename}`);
+
+  const collisionQueue = createGeneratedFileQueue({ agentToolContexts: collisionContexts });
+  const collisionPromises: Promise<unknown>[] = [];
+  enqueueMCPFileArtifacts({
+    artifact: collisionArtifacts,
+    metadata: { run_id: 'msg-2', thread_id: 'conv-1', agentId: 'agent-1' },
+    toolCallId: 'call-2',
+    artifactPromises: collisionPromises,
+    queueGeneratedFile: collisionQueue,
+    emit: () => undefined,
+  });
+  await Promise.all(collisionPromises);
+
+  const collisionUploaded: string[] = [];
+  const provisionCollision = createProvisionFilesCallback({
+    req,
+    agentToolContexts: collisionContexts,
+    fileStorage: {
+      recovery: createFileProvisionRecovery(),
+      acquireFileProvision: async () => true,
+      releaseFileProvision: async () => true,
+      commitFileProvision: async () => true,
+    },
+    provisionToCodeEnv: async ({ file, sandboxFilename }) => {
+      const name = sandboxFilename ?? file.filename ?? file.file_id;
+      collisionUploaded.push(name);
+      const ref: CodeEnvRef = {
+        kind: 'user',
+        id: 'user-1',
+        storage_session_id: 'session-live',
+        file_id: `code-${file.file_id}`,
+        sandboxFilename: name,
+        executionProfile: 'default',
+      };
+      return {
+        referenceSet: { codeEnvRef: ref },
+        refUpdate: { file_id: file.file_id, routeKey: 'default', ref },
+        sandboxFilename: name,
+      };
+    },
+    provisionToVectorDB: async () => false,
+    updateFile: async () => undefined,
+    updateCodeEnvRef: async () => undefined,
+    addEmbeddedEntity: async () => undefined,
+  });
+  const collisionCodeFiles = await provisionCollision([Tools.execute_code], 'agent-1');
+  expect(collisionUploaded).toEqual([collisionOutcome.sandboxFilename]);
+  expect(collisionCodeFiles?.map((f) => f.name)).toEqual([collisionOutcome.sandboxFilename]);
 
   const attachedCtx = await resolveMCPFileTransferContext({
     req,
@@ -442,8 +579,8 @@ test('subagent MCP binary attachment reaches parent agent code provisioning in a
         releaseFileProvision: async () => true,
         commitFileProvision: async () => true,
       },
-      provisionToCodeEnv: async (file) => {
-        const name = file.filename ?? file.file_id;
+      provisionToCodeEnv: async ({ file, sandboxFilename }) => {
+        const name = sandboxFilename ?? file.filename ?? file.file_id;
         uploadedToParent.push(name);
         const ref: CodeEnvRef = {
           kind: 'user',
