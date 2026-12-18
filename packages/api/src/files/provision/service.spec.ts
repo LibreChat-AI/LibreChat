@@ -29,7 +29,6 @@ import { selectCodeFiles } from '../code/priming';
 
 const req = {
   user: { id: 'u1' },
-  app: { locals: { codeApiUploadRegistry: createCodeApiUploadRegistry() } },
 } as unknown as ServerRequest;
 
 const makeFile = (overrides: Partial<TFile> = {}): TFile =>
@@ -49,6 +48,7 @@ const buildService = (overrides: Record<string, unknown> = {}) => {
     .mockResolvedValue({ storage_session_id: 's1', file_id: 'remote-1' });
   const getDownloadStream = jest.fn().mockResolvedValue({ pipe: jest.fn(), on: jest.fn() });
   const service = createProvisionService({
+    uploadRegistry: createCodeApiUploadRegistry(),
     getStrategyFunctions: ((source: string) =>
       source === 'execute_code'
         ? { handleFileUpload: uploadCodeEnvFile }

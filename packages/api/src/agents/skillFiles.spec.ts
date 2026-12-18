@@ -38,8 +38,8 @@ function makeDeps(overrides: Partial<PrimeInvokedSkillsDeps> = {}): PrimeInvoked
   return {
     req: {
       user: { id: 'user-1', tenantId: 'tenant-1' },
-      app: { locals: { codeApiUploadRegistry: uploadRegistry } },
     } as unknown as PrimeInvokedSkillsDeps['req'],
+    uploadRegistry,
     payload: [{ role: 'assistant', content: [] }],
     accessibleSkillIds: [SKILL_ID],
     codeEnvAvailable: true,
@@ -1010,8 +1010,8 @@ function makeSkillFilesDeps(overrides: Partial<PrimeSkillFilesParams> = {}): Pri
     skillFiles: [],
     req: {
       user: { id: 'user-1', tenantId: 'tenant-1' },
-      app: { locals: { codeApiUploadRegistry: uploadRegistry } },
     } as unknown as PrimeSkillFilesParams['req'],
+    uploadRegistry,
     getStrategyFunctions: jest.fn().mockReturnValue({
       getDownloadStream: jest.fn().mockResolvedValue(Readable.from(Buffer.from(''))),
     }),
@@ -1263,7 +1263,6 @@ describe('primeSkillFiles — resource identity propagation', () => {
     const deps = makeSkillFilesDeps({
       req: {
         user: { id: 'user-1', tenantId: 'tenant-1' },
-        app: { locals: { codeApiUploadRegistry: uploadRegistry } },
         config: {
           filters: {
             skills: {
@@ -1314,7 +1313,6 @@ describe('primeSkillFiles — resource identity propagation', () => {
     const deps = makeSkillFilesDeps({
       req: {
         user: { id: 'user-1', tenantId: 'tenant-1' },
-        app: { locals: { codeApiUploadRegistry: uploadRegistry } },
         config: {
           filters: {
             files: {
@@ -1801,7 +1799,6 @@ describe('primeSkillFiles — resource identity propagation', () => {
     const deps = makeSkillFilesDeps({
       req: {
         user: { id: 'user-1', tenantId: 'tenant-1' },
-        app: { locals: { codeApiUploadRegistry: uploadRegistry } },
         config: {
           filters: {
             files: {

@@ -10,6 +10,7 @@ import {
 import type { CodeEnvFile, ToolSessionMap, CodeSessionContext } from '@librechat/agents';
 import type { Types } from 'mongoose';
 import type { SkillInstructionLocation } from './skills';
+import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
 import {
   extractFileContent,
@@ -71,6 +72,8 @@ export interface PrimeSkillFilesParams {
   };
   skillFiles: SkillFileRecord[];
   req: ServerRequest;
+  /** Limits concurrent uploads. Every uploader of the process has to share one. */
+  uploadRegistry: CodeApiUploadRegistry;
   /** Optional operation-wide wait allowance shared by sibling skill primes. */
   rateLimitBudget?: CodeApiRateLimitBudget;
   /** Effective foreground cancellation signal for acquisition, waits, and transport. */
@@ -426,6 +429,7 @@ async function executePrimeSkillFiles(
     skill,
     skillFiles,
     req,
+    uploadRegistry,
     getStrategyFunctions,
     batchUploadCodeEnvFiles,
     getSessionInfo,
@@ -567,7 +571,7 @@ async function executePrimeSkillFiles(
   try {
     const uploadOptions = getCodeApiUploadOptions(req, executionRouteKey);
     const uploaded = await withCodeApiUploadRecovery({
-      registry: req.app.locals.codeApiUploadRegistry,
+      registry: uploadRegistry,
       scope: uploadOptions.scope,
       concurrency: uploadOptions.concurrency,
       label: `priming skill "${skill.name}"`,
@@ -704,6 +708,7 @@ async function executePrimeSkillFiles(
 
 export interface PrimeInvokedSkillsDeps {
   req: ServerRequest;
+  uploadRegistry: PrimeSkillFilesParams['uploadRegistry'];
   /** Effective cancellation signal for the historical priming operation. */
   signal?: AbortSignal;
   /** Raw message payload (before formatAgentMessages). Used to extract invoked skill names. */
@@ -956,6 +961,7 @@ export async function primeInvokedSkills(
           skill,
           skillFiles: files,
           req: deps.req,
+          uploadRegistry: deps.uploadRegistry,
           getStrategyFunctions: deps.getStrategyFunctions,
           batchUploadCodeEnvFiles: deps.batchUploadCodeEnvFiles,
           getSessionInfo: deps.getSessionInfo,

@@ -16,25 +16,23 @@ import type { FileProvisionStorage, FileStorageUploadObserver } from '../operati
 import type { sanitizeArtifactPath, flattenArtifactPath } from '~/utils/files';
 import type { classifyCodeArtifact, CodeArtifactCategory } from './classify';
 import type { hasOfficeHtmlPath, getExtractedTextFormat } from './extract';
-import type { RetentionExpiry, RetentionRequest } from '~/files/retention';
 import type { OfficeHtmlOptions } from '~/files/documents/html';
+import type { RetentionExpiry } from '~/files/retention';
 import type { extractCodeArtifactText } from './extract';
 import type { logAxiosError } from '~/utils/axios';
 import type { TurnCaller } from '~/agents/scope';
 import { withFileProvisioning, FileProvisionPersistenceError } from '../operations';
 import { createCodeOutputPersistence } from './publication';
 
-/** A caller whose body says which conversation, and whether it is temporary: retention reads it. */
-export type RetentionCaller = TurnCaller & Pick<RetentionRequest, 'body'>;
-
-type OutputCaller = RetentionCaller & Required<Pick<TurnCaller, 'user' | 'config'>>;
+type OutputCaller = TurnCaller & Required<Pick<TurnCaller, 'user' | 'config'>>;
 
 export type CodeOutputProcessorInput = Omit<
   ProcessPublishedCodeOutputInput,
   'publication' | 'agentId'
 > & {
-  /** The body is read by `getRetentionExpiry`. */
   req: OutputCaller;
+  /** When the run's files expire. Asked only when a file is saved. */
+  getExpiry: () => Promise<RetentionExpiry>;
   agentId?: string;
   toolCallId?: string;
   freshClaimAfter?: number;
@@ -68,7 +66,6 @@ export interface CodeOutputProcessorDeps {
   };
   downloadCodeOutputBuffer: (input: DownloadInput) => Promise<Buffer>;
   createDownloadFallback: (input: DownloadFallbackInput) => CodeOutputDownloadFallback;
-  getRetentionExpiry: (req: RetentionCaller) => Promise<RetentionExpiry>;
   convertImage: (
     req: TurnCaller,
     buffer: Buffer,
@@ -121,6 +118,7 @@ export interface CodeOutputProcessorDeps {
 export async function processCodeOutput(
   {
     req,
+    getExpiry,
     id,
     name,
     toolCallId,
@@ -141,7 +139,6 @@ export async function processCodeOutput(
     getCodeOutputFileSettings,
     downloadCodeOutputBuffer,
     createDownloadFallback,
-    getRetentionExpiry,
     convertImage,
     getStrategyFunctions,
     determineFileType,
@@ -184,7 +181,7 @@ export async function processCodeOutput(
         }),
       };
     }
-    const retentionExpiryPromise = getRetentionExpiry(req);
+    const retentionExpiryPromise = getExpiry();
     const buffer =
       preparedBuffer ??
       (await downloadCodeOutputBuffer({

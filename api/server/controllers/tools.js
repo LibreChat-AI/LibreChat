@@ -212,6 +212,7 @@ const callTool = async (req, res) => {
       try {
         const result = await processCodeOutput({
           req,
+          getExpiry: () => getRetentionExpiry(req),
           id,
           name,
           messageId,

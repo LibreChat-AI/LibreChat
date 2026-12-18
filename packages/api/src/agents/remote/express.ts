@@ -92,6 +92,7 @@ type SkillPrimeDeps = Pick<
   | 'getSessionInfo'
   | 'checkIfActive'
   | 'getStrategyFunctions'
+  | 'uploadRegistry'
   | 'batchUploadCodeEnvFiles'
   | 'updateSkillFileCodeEnvIds'
 >;

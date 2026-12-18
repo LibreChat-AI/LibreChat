@@ -13,6 +13,7 @@ const {
 } = require('@librechat/api');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
 const { provisionToCodeEnv, provisionToVectorDB } = require('~/server/services/Files/provision');
+const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { encodeAndFormat } = require('~/server/services/Files/images/encode');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getFileStorage } = require('~/server/services/Files/operations');
@@ -27,7 +28,7 @@ const db = require('~/models');
  * >} run
  */
 function createRunFileBindings(run) {
-  const { contexts } = run;
+  const { req, contexts } = run;
   return createChatRunFileBindings({
     ...run,
     audit: (event) => logger.info('[agents:run-files]', event),
@@ -47,7 +48,8 @@ function createRunFileBindings(run) {
       publishRunArtifactFile: db.publishRunArtifactFile,
       findRunArtifactFile: db.findRunArtifactFile,
     },
-    processCodeOutput,
+    processCodeOutput: (input) =>
+      processCodeOutput({ ...input, getExpiry: () => getRetentionExpiry(req) }),
     snapshotAdapter: {
       request: createAxiosInstance(),
       getAuthHeaders: getCodeApiAuthHeaders,

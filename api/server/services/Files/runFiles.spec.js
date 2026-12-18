@@ -3,7 +3,15 @@ jest.mock('@librechat/api', () => ({
   createChatRunFileBindings: jest.fn((options) => options),
 }));
 
+jest.mock('./Code/process', () => ({
+  processCodeOutput: jest.fn(),
+  runPreviewFinalize: jest.fn(),
+}));
+jest.mock('./retention', () => ({ getRetentionExpiry: jest.fn() }));
+
+const { processCodeOutput } = require('./Code/process');
 const { createRunFileBindings } = require('./runFiles');
+const { getRetentionExpiry } = require('./retention');
 const provision = require('./provision');
 
 /** Paths of the values that are missing, such as `provisioning.updateFile`. */
@@ -38,5 +46,17 @@ describe('createRunFileBindings', () => {
     expect(options.filterFiles).toBe(run.filterFiles);
     expect(options.provisioning.provisionToCodeEnv).toBe(provision.provisionToCodeEnv);
     expect(options.provisioning.provisionToVectorDB).toBe(provision.provisionToVectorDB);
+  });
+
+  it('saves published files with the deadline of its own run', async () => {
+    const deadline = { expiredAt: new Date('2030-01-01T00:00:00.000Z') };
+    getRetentionExpiry.mockResolvedValueOnce(deadline);
+
+    await createRunFileBindings(run).processCodeOutput({ req: run.req, id: 'file-1' });
+
+    const [{ getExpiry, ...input }] = processCodeOutput.mock.calls[0];
+    expect(input).toEqual({ req: run.req, id: 'file-1' });
+    await expect(getExpiry()).resolves.toBe(deadline);
+    expect(getRetentionExpiry).toHaveBeenCalledWith(run.req);
   });
 });
