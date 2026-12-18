@@ -116,6 +116,8 @@ type UploadRecovery = UploadLifecycleCallbacks & {
   composerIndex?: number;
   preserveOnError?: boolean;
   onFileSearchSuccess?: () => void;
+  /** A chip from `holdFiles` whose file has not arrived yet. */
+  held?: boolean;
 };
 const uploadErrorCallbacks = new Map<string, UploadRecovery>();
 const canceledUploadBodies = new WeakSet<FormData>();
@@ -715,11 +717,17 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
       const replacesFileId = uploadLifecycle?.replacesFileId;
       /** A staged paste or a held chip (`holdFiles`) already shows this file under its id. */
       const stagedId = uploadLifecycle?.fileId;
-      if (!replacesFileId && !stagedId) {
+      /** Chips whose files are still on the way may yet be refused, so they take no share of the
+       * count or size limits until their own file arrives and is checked. */
+      const heldIds = Array.from(existingFiles.keys()).filter(
+        (key) => uploadErrorCallbacks.get(key)?.held === true,
+      );
+      if (!replacesFileId && !stagedId && heldIds.length === 0) {
         return existingFiles;
       }
       const withoutSource = new Map(existingFiles);
       if (stagedId) withoutSource.delete(stagedId);
+      for (const key of heldIds) withoutSource.delete(key);
       if (!replacesFileId) return withoutSource;
       for (const [key, existingFile] of existingFiles) {
         if (
@@ -1185,7 +1193,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   const holdFiles = (pending: Pick<ExtendedFile, 'filename' | 'type' | 'size'>[]) =>
     pending.map((entry) => {
       const file_id = v4();
-      const recovery: UploadRecovery = { status: 'staged', composerIndex: index };
+      const recovery: UploadRecovery = { status: 'staged', composerIndex: index, held: true };
       const release = () =>
         deleteFileById(file_id, (current) => {
           const held = current.get(file_id);

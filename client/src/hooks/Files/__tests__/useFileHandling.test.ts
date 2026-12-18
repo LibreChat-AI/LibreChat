@@ -1383,7 +1383,7 @@ describe('useFileHandling', () => {
       expect(mockMutate).toHaveBeenCalledTimes(1);
     });
 
-    it('uploads a held file under its chip without counting the chip against the file limit', async () => {
+    it('uploads a held file under its chip without counting held chips against the file limit', async () => {
       mockValidateFiles.mockImplementation(jest.requireActual('~/utils/files').validateFiles);
       mockFileConfig = mergeFileConfig({ endpoints: { default: { fileLimit: 1 } } });
       const { useFileHandlingNoChatContext } = await import('../useFileHandling');
@@ -1397,21 +1397,23 @@ describe('useFileHandling', () => {
         { initialProps: { files: new Map<string, ExtendedFile>() } },
       );
 
-      const [held] = result.current.holdFiles([
+      const [held, waiting] = result.current.holdFiles([
         { filename: 'report.txt', type: 'text/plain', size: 5 },
+        { filename: 'notes.txt', type: 'text/plain', size: 5 },
       ]);
-      const chip = mockAddFile.mock.calls[0][0] as ExtendedFile;
-      expect(chip).toMatchObject({ filename: 'report.txt', progress: 0 });
-      rerender({ files: new Map([[chip.file_id, chip]]) });
+      const chips = mockAddFile.mock.calls.map(([chip]) => chip as ExtendedFile);
+      expect(chips[0]).toMatchObject({ filename: 'report.txt', progress: 0 });
+      rerender({ files: new Map(chips.map((chip) => [chip.file_id, chip])) });
 
       let accepted = false;
       await act(async () => {
         accepted = await held.attach(new File(['hello'], 'report.txt', { type: 'text/plain' }));
       });
+      act(() => waiting.drop());
 
       expect(accepted).toBe(true);
       expect(mockMutate).toHaveBeenCalledTimes(1);
-      expect((mockMutate.mock.calls[0][0] as FormData).get('file_id')).toBe(chip.file_id);
+      expect((mockMutate.mock.calls[0][0] as FormData).get('file_id')).toBe(chips[0].file_id);
     });
 
     it('drops a held file whose chip was removed before it arrived', async () => {
