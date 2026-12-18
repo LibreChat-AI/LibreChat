@@ -11,11 +11,24 @@ it.each(transports)('installs the DM capabilities consumed by the %s gateway', (
     gatewayUrl: 'https://gateway.example',
   });
   expect(manifest.oauth_config.scopes.bot).toContain('im:history');
+  expect(manifest.oauth_config.scopes.bot).toContain('commands');
   expect(manifest.settings.event_subscriptions.bot_events).toContain('message.im');
+  expect(manifest.settings.event_subscriptions.bot_events).toContain('app_home_opened');
   expect(manifest.features.app_home).toEqual({
+    home_tab_enabled: true,
     messages_tab_enabled: true,
     messages_tab_read_only_enabled: false,
   });
+  expect(manifest.features.slash_commands).toEqual([
+    {
+      command: '/agent',
+      description: 'Switch or view your active LibreChat agent',
+      usage_hint: '[agent name | reset]',
+      ...(transport === 'webhook'
+        ? { url: 'https://gateway.example/slack/commands/tenant-a/channel-a' }
+        : {}),
+    },
+  ]);
 });
 
 it.each(transports)(
@@ -77,6 +90,7 @@ it('declares only bot capabilities used by channels, without public ingress in S
   expect(manifest.settings.interactivity).toEqual({ is_enabled: true });
   expect(manifest.settings.event_subscriptions).toEqual({
     bot_events: [
+      'app_home_opened',
       'app_mention',
       'message.im',
       'reaction_added',
@@ -89,6 +103,7 @@ it('declares only bot capabilities used by channels, without public ingress in S
   expect(manifest.oauth_config.scopes.bot).toEqual([
     'app_mentions:read',
     'chat:write',
+    'commands',
     'reactions:read',
     'reactions:write',
     'files:write',
@@ -136,7 +151,11 @@ describe('buildSlackWorkspaceManifest', () => {
       features: {
         bot_user: { display_name: 'librechat' },
         agent_view: { agent_description: 'LibreChat' },
-        app_home: { messages_tab_enabled: true, messages_tab_read_only_enabled: false },
+        app_home: {
+          home_tab_enabled: true,
+          messages_tab_enabled: true,
+          messages_tab_read_only_enabled: false,
+        },
       },
       oauth_config: {
         redirect_urls: [redirectUri],
@@ -144,6 +163,7 @@ describe('buildSlackWorkspaceManifest', () => {
           bot: [
             'app_mentions:read',
             'chat:write',
+            'commands',
             'reactions:read',
             'reactions:write',
             'files:write',
@@ -185,10 +205,20 @@ describe('buildSlackWorkspaceManifest', () => {
       appId: 'A123',
       eventsBaseUrl: 'https://gateway.example/slack/events/',
       interactionsBaseUrl: 'https://gateway.example/slack/interactions/',
+      commandsBaseUrl: 'https://gateway.example/slack/commands/',
       nativeSessions: true,
     });
+    expect(manifest.features.slash_commands).toEqual([
+      {
+        command: '/agent',
+        description: 'Switch or view your active LibreChat agent',
+        usage_hint: '[agent name | reset]',
+        url: 'https://gateway.example/slack/commands/org-a/A123',
+      },
+    ]);
     expect(manifest.settings.event_subscriptions).toEqual({
       bot_events: [
+        'app_home_opened',
         'app_mention',
         'message.im',
         'reaction_added',

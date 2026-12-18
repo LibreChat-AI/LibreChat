@@ -9,6 +9,7 @@ import type {
 export const SLACK_CHANNEL_BOT_SCOPES = [
   'app_mentions:read',
   'chat:write',
+  'commands',
   'reactions:read',
   'reactions:write',
   'files:write',
@@ -18,6 +19,7 @@ export const SLACK_CHANNEL_BOT_SCOPES = [
 /** Slack's agent view needs this scope; it is requested only with native sessions. */
 export const SLACK_CHANNEL_SESSION_SCOPES = ['assistant:write'] as const;
 export const SLACK_CHANNEL_BOT_EVENTS = [
+  'app_home_opened',
   'app_mention',
   'message.im',
   'reaction_added',
@@ -95,6 +97,7 @@ export interface SlackAppPage {
     redirectUri: string;
     eventsBaseUrl: string;
     interactionsBaseUrl: string;
+    commandsBaseUrl?: string;
     manifest?: SlackWorkspaceManifest;
   };
 }
@@ -296,7 +299,17 @@ export interface SlackChannelManifest {
     bot_user: { display_name: string };
     /** Only with native sessions: it makes Slack present the bot as an agent. */
     agent_view?: { agent_description: string };
-    app_home: { messages_tab_enabled: true; messages_tab_read_only_enabled: false };
+    app_home: {
+      home_tab_enabled?: boolean;
+      messages_tab_enabled: true;
+      messages_tab_read_only_enabled: false;
+    };
+    slash_commands?: Array<{
+      command: string;
+      description: string;
+      usage_hint?: string;
+      url?: string;
+    }>;
   };
   oauth_config: { scopes: { bot: string[] } };
   settings: {
@@ -314,7 +327,17 @@ export interface SlackWorkspaceManifest {
     bot_user: { display_name: string };
     /** Only with native sessions: it makes Slack present the bot as an agent. */
     agent_view?: { agent_description: string };
-    app_home: { messages_tab_enabled: true; messages_tab_read_only_enabled: false };
+    app_home: {
+      home_tab_enabled?: boolean;
+      messages_tab_enabled: true;
+      messages_tab_read_only_enabled: false;
+    };
+    slash_commands?: Array<{
+      command: string;
+      description: string;
+      usage_hint?: string;
+      url?: string;
+    }>;
   };
   oauth_config: {
     redirect_urls: string[];

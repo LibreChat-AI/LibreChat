@@ -10,6 +10,7 @@ import type {
   SlackWorkspaceStorage,
   SlackDispatchStorage,
   SlackRouteStorage,
+  SlackUserPreferenceStorage,
   AgentChannelMethods,
 } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
@@ -47,6 +48,7 @@ export function createSlackDispatchHandlers(deps: {
   workspaces: SlackWorkspaceStorage;
   dispatch: SlackDispatchStorage;
   routes: SlackRouteStorage;
+  preferences?: SlackUserPreferenceStorage;
   channels: AgentChannelMethods;
   serviceToken: () => string | undefined;
   fetch: SlackWorkspaceFetch;
@@ -162,40 +164,60 @@ export function createSlackDispatchHandlers(deps: {
         return;
       }
       await tenantStorage.run({ tenantId: workspace.tenantId }, async () => {
-        let channelId: string | null;
+        const isActiveWorkspaceChannel = async (id: string) => {
+          const channel = await deps.channels.getAgentChannelMetadata(id);
+          return (
+            channel?.type === 'slack' &&
+            channel.status === 'active' &&
+            channel.workspaceId === workspace.workspaceId &&
+            channel.credentialMode === 'per_user'
+          );
+        };
+        let channelId: string | null = null;
         let retiredThread = false;
         if (target.kind === 'thread') {
-          channelId = await deps.dispatch.thread(
+          const threadChannelId = await deps.dispatch.thread(
             workspace.workspaceId,
             target.actorId,
             target.externalThreadKey,
           );
-          retiredThread = Boolean(channelId);
-          if (!channelId)
+          if (threadChannelId) {
+            retiredThread = true;
+            channelId = threadChannelId;
+          } else {
+            if (target.externalChannelId.startsWith('D') && deps.preferences) {
+              const pref = await deps.preferences.read({
+                tenantId: workspace.tenantId || '_',
+                workspaceId: workspace.workspaceId,
+                externalUserId: target.actorId,
+              });
+              if (pref?.channelId && (await isActiveWorkspaceChannel(pref.channelId))) {
+                res.json({
+                  kind: 'bound',
+                  workspaceId: workspace.workspaceId,
+                  tenantId: workspace.tenantId || '_',
+                  channelId: pref.channelId,
+                } satisfies SharedSlackRoute);
+                return;
+              }
+            }
             channelId =
               (await deps.routes.resolve(workspace.workspaceId, target.externalChannelId))
                 ?.channelId ?? null;
+          }
         } else if (target.kind === 'run')
           channelId = await deps.dispatch.run(workspace.workspaceId, target.runId);
         else if (target.kind === 'link') channelId = await deps.dispatch.link(target.linkId);
         else
           channelId = await deps.dispatch.message(workspace.workspaceId, target.externalMessageKey);
-        if (channelId) {
-          const channel = await deps.channels.getAgentChannelMetadata(channelId);
-          if (
-            channel?.type === 'slack' &&
-            channel.status === 'active' &&
-            channel.workspaceId === workspace.workspaceId &&
-            channel.credentialMode === 'per_user'
-          ) {
-            res.json({
-              kind: 'bound',
-              workspaceId: workspace.workspaceId,
-              tenantId: workspace.tenantId || '_',
-              channelId,
-            } satisfies SharedSlackRoute);
-            return;
-          }
+        if (channelId && (await isActiveWorkspaceChannel(channelId))) {
+          res.json({
+            kind: 'bound',
+            workspaceId: workspace.workspaceId,
+            tenantId: workspace.tenantId || '_',
+            channelId,
+          } satisfies SharedSlackRoute);
+          return;
         }
         if (target.kind !== 'thread') {
           res.sendStatus(404);
