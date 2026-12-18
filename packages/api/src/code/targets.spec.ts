@@ -548,6 +548,7 @@ describe('subagent code routing', () => {
       getRunContext: () => ({
         userId: 'user-1',
         memoryAvailable: false,
+        getUserMemories: jest.fn(),
         getFormattedMemories: jest.fn(),
         mcpManager: {} as never,
       }),

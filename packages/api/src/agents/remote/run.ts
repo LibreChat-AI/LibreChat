@@ -13,9 +13,9 @@ import type {
   RunStepDeltaEvent,
 } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { RemoteAgentDeps, RemoteAgentServices, RemoteRunFiles } from './ports';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
-import type { RemoteAgentDeps, RemoteAgentServices } from './ports';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { AgentExecutionEnrollment } from './lifecycle';
@@ -47,6 +47,8 @@ export interface RemoteRunStep
   principal: AgentRunPrincipal;
   execution: Pick<AgentExecutionEnrollment, 'signal' | 'track'>;
   setup: RemoteRunSetup;
+  /** The files the agents share, for an agent that shares them. */
+  runFiles?: RemoteRunFiles;
   logPrefix: string;
 }
 
@@ -56,6 +58,7 @@ export function createRemoteToolOptions(
     runId,
     agent,
     setup,
+    runFiles,
     execution,
     executionContext,
     conversationId,
@@ -68,16 +71,28 @@ export function createRemoteToolOptions(
 ): ToolExecuteOptions {
   const { primaryConfig, agentToolContexts, getToolContext, getRoutedToolContext } = setup;
   const background = services.appConfig?.endpoints?.[EModelEndpoint.agents]?.backgroundTasks;
+  const provisionFiles = services.provisionFiles({
+    agentToolContexts,
+    resolvePrimaryAgentId: () => primaryConfig.id,
+    resolveExecutionContext: getRoutedToolContext,
+  });
+  /** An agent that works on shared files has a context of its own. Without it the call fails,
+   *  since another agent's context would show it that agent's files. */
+  const getContext: RemoteRunSetup['getToolContext'] = (agentId, childExecution) => {
+    if (!runFiles?.session.isActive()) return getToolContext(agentId, childExecution);
+    const context =
+      getRoutedToolContext?.(agentId, childExecution ?? undefined) ??
+      runFiles.getContext(agentId ?? primaryConfig.id, childExecution ?? undefined);
+    if (!context) throw new Error('The shared-file execution has not been prepared.');
+    return context;
+  };
   return {
     runSignal: execution.signal,
     foregroundRunId: runId,
     ordinaryToolCancellation: background?.ordinaryToolCancellation === true,
     backgroundCompletionResultMaxChars: background?.completionResultMaxChars,
-    provisionFiles: services.provisionFiles({
-      agentToolContexts,
-      resolvePrimaryAgentId: () => primaryConfig.id,
-      resolveExecutionContext: getRoutedToolContext,
-    }),
+    runFiles: runFiles?.session,
+    provisionFiles: runFiles?.wrapProvision(provisionFiles) ?? provisionFiles,
     loadTools: async (
       toolNames,
       agentId,
@@ -86,7 +101,7 @@ export function createRemoteToolOptions(
       runSignal,
       childExecution,
     ) => {
-      const ctx = getToolContext(agentId, childExecution);
+      const ctx = getContext(agentId, childExecution);
       const result = await services.loadTools({
         ...job,
         unattended: executionContext.unattended,
@@ -106,10 +121,14 @@ export function createRemoteToolOptions(
         tool_resources: ctx.tool_resources,
         actionsEnabled: ctx.actionsEnabled,
         accessibleMcpServerNames: ctx.accessibleMcpServerNames,
+        runFileCodeExecutionContext: runFiles?.getCodeExecutionContext(
+          agentId ?? primaryConfig.id,
+          childExecution,
+        ),
       });
       return services.enrichTools({ result, ctx });
     },
-    toolEndCallback,
+    toolEndCallback: runFiles?.wrapToolEnd(toolEndCallback) ?? toolEndCallback,
     ...deps.getSkillToolDeps(),
   };
 }
@@ -283,6 +302,7 @@ export async function createRemoteRun(
     collectedUsage,
     options,
     sdkFiles,
+    runFiles,
     processRun = (run, ...args) => run.processStream(...args),
     settleUsage,
     logPrefix,
@@ -317,6 +337,7 @@ export async function createRemoteRun(
     tokenCounter,
     sdkModelHost: services.sdkModelHost,
     sdkFiles,
+    runFiles: runFiles?.session,
     agents: runAgents,
     indexTokenCountMap,
     initialSessions,

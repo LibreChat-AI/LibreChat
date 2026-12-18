@@ -276,6 +276,8 @@ beforeEach(async () => {
   app.post('/service/:channelId/runs/:runId/progress/plan', runs.planProgress);
   app.post('/service/:channelId/runs/:runId/progress/begin', runs.beginProgress);
   app.post('/service/:channelId/runs/:runId/progress/settle', runs.settleProgress);
+  app.post('/service/:channelId/runs/:runId/preview/begin', runs.beginPreview);
+  app.post('/service/:channelId/runs/:runId/preview/settle', runs.settlePreview);
   app.post('/service/:channelId/runs/:runId/delivery/reconcile', runs.reconcileDelivery);
   app.post('/service/:channelId/runs/:runId/progress/reconcile', runs.reconcileProgress);
 
@@ -767,6 +769,38 @@ it(
     const replay = await post(route).send(body).expect(200);
     expect(replay.body.snapshot.summary).toEqual(first.body.snapshot.summary);
     expect(summarize).toHaveBeenCalledTimes(3);
+  }),
+);
+
+it(
+  "records a streamed preview through the run routes, only in the run's own channel",
+  scoped(async () => {
+    await link('U1', users[0]);
+    const admitted = await post('runs').send(event()).expect(201);
+    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const route = `runs/${admitted.body.runId}`;
+    const fence = claimed.body.fence;
+    await post(`${route}/preview/begin`).send({ fence, extra: 1 }).expect(400);
+    await post(`${route}/advance`).send({ fence }).expect(200);
+    const begun = await post(`${route}/preview/begin`).send({ fence }).expect(200);
+    expect(begun.body.preview).toEqual({
+      rendererVersion: 'slack-preview-v1',
+      outcome: 'inflight',
+      attempts: 1,
+    });
+    const receipt = { outcome: 'confirmed', attempts: 1, externalMessageKey: 'C9:1.2' };
+    await post(`${route}/preview/settle`)
+      .send({ fence, receipt })
+      .expect(400, { error: 'delivery_destination_mismatch' });
+    const settled = await post(`${route}/preview/settle`)
+      .send({ fence, receipt: { ...receipt, externalMessageKey: 'C1:1.2' } })
+      .expect(200);
+    expect(settled.body.preview).toMatchObject({
+      outcome: 'confirmed',
+      externalMessageKey: 'C1:1.2',
+    });
+    const stored = await storage.read(tenantId, 'channel', admitted.body.runId);
+    expect(stored?.preview).toMatchObject({ outcome: 'confirmed', externalMessageKey: 'C1:1.2' });
   }),
 );
 

@@ -25,20 +25,6 @@ export class AgentModelPolicyError extends Error {
   }
 }
 
-/** An API run refused because its agent shares files with its subagents, which needs a file host
- *  that only the web chat provides. */
-export class AgentFileSharingError extends Error {
-  readonly status = 400;
-  readonly code = 'file_sharing_unsupported';
-
-  constructor() {
-    super(
-      'This agent shares files with its subagents, which this API does not support. Turn off file sharing for its subagents to use it here.',
-    );
-    this.name = 'AgentFileSharingError';
-  }
-}
-
 /** An API run refused before it started because its owner's balance cannot cover the prompt. */
 export class AgentRunBalanceError extends Error {
   readonly status = 429;
@@ -344,11 +330,7 @@ export const TOOL_CALL_TRUNCATED_MESSAGE =
   'The model reached its maximum output token limit before finishing a tool call.';
 
 export function getUserFacingProviderError(error: unknown, protectionEnabled: boolean): string {
-  if (
-    error instanceof AgentModelPolicyError ||
-    error instanceof AgentFileSharingError ||
-    error instanceof AgentRunBalanceError
-  ) {
+  if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
     return error.message;
   }
   if (error instanceof PreflightError) {
@@ -471,9 +453,6 @@ export function getAgentErrorMetadata(
   | undefined {
   if (error instanceof AgentModelPolicyError) {
     return { status: 403, code: 'model_not_allowed' };
-  }
-  if (error instanceof AgentFileSharingError) {
-    return { status: error.status, code: error.code };
   }
   if (error instanceof AgentRunBalanceError) {
     return { status: error.status, code: error.code, type: error.type };

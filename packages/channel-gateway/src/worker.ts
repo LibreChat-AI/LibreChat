@@ -1,13 +1,16 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { CHANNEL_PREVIEW_RENDERER } from 'librechat-data-provider';
 import type {
   ChannelDeliveryReceipt,
   ChannelDeliveryPart,
+  ChannelRunPreview,
   ChannelRunView,
   ChannelRunFence,
 } from 'librechat-data-provider';
 import type { ChannelBundle, Lease, Logger, ResponseGrant } from './types';
 import type { GatewayConfig } from './config';
+import { Previews, previewText, previewRefusal, PREVIEW_LIFETIME_MS } from './preview';
 import { durableSlackMessage, makeSlackPlan, supportedRenderer } from './render';
 import { SlackClient, SlackWriteError } from './slack';
 import { ServiceError } from './transport';
@@ -98,6 +101,26 @@ function progressAddress(run: ChannelRunView): { channel: string; ts: string } {
   return { channel, ts };
 }
 
+/** Where a message of this run's channel is, from its stored key. */
+function messageAddress(run: ChannelRunView, key: string): { channel: string; ts: string } {
+  const channel = run.admission.externalChannelId;
+  const ts = key.slice(channel.length + 1);
+  if (!key.startsWith(channel + ':') || !ts || /[:\s]/.test(ts))
+    throw new Error('Invalid message address');
+  return { channel, ts };
+}
+
+/** A run whose answer may still grow: not paused, stopping, finished or delivering. */
+function writing(run: ChannelRunView): boolean {
+  return (
+    run.state === 'executing' &&
+    !run.plan &&
+    !run.cancellationRequested &&
+    !terminalSnapshot(run) &&
+    run.snapshot?.status !== 'requires_action'
+  );
+}
+
 function assertView(run: ChannelRunView, fence: ChannelRunFence, channelId: string): void {
   if (run.runId !== fence.runId || run.channelId !== channelId || !run.revision)
     throw new Error('Durable identity changed');
@@ -134,6 +157,23 @@ export function recoveryEvent(error: unknown): string {
   return 'channel_run_held_for_recovery';
 }
 
+/** The Slack session status that fits where the run is. */
+function sessionStatusFor(run: ChannelRunView): 'active' | 'suspended' | 'processing' {
+  if (terminalSnapshot(run) || run.plan) return 'active';
+  return run.snapshot?.status === 'requires_action' ? 'suspended' : 'processing';
+}
+
+/**
+ * Stopping a stream sets its session to `active` unless told otherwise. Only a gateway that
+ * manages sessions says otherwise: without one, nothing would end a `processing` status later.
+ */
+function streamSession(
+  run: ChannelRunView,
+  bundle: ChannelBundle,
+): { sessionStatus?: ReturnType<typeof sessionStatusFor> } {
+  return bundle.gateway.nativeSessions ? { sessionStatus: sessionStatusFor(run) } : {};
+}
+
 export class ChannelWorker {
   private readonly owner = randomBytes(16).toString('hex');
   constructor(
@@ -141,6 +181,8 @@ export class ChannelWorker {
     private readonly client: ChannelClient,
     private readonly slack: SlackClient,
     private readonly log: Logger,
+    /** Streamed replies of this gateway process; shared by the workers it creates. */
+    private readonly previews = new Previews(),
   ) {}
 
   async run(signal: AbortSignal): Promise<void> {
@@ -255,9 +297,7 @@ export class ChannelWorker {
       check();
       let native = false;
       if (bundle.gateway.nativeSessions) {
-        let status: 'active' | 'suspended' | 'processing' = 'processing';
-        if (terminalSnapshot(current) || current.plan) status = 'active';
-        else if (current.snapshot?.status === 'requires_action') status = 'suspended';
+        const status = sessionStatusFor(current);
         if (!sessionRetry && sessionStatus === status && Date.now() - sessionUpdated < 60000)
           native = true;
         else if (terminalSnapshot(current) || Date.now() >= sessionRetry) {
@@ -355,6 +395,7 @@ export class ChannelWorker {
         run.progress.text !== progressText(run)
       )
         run = await syncProgress(run);
+      run = await this.preview(run, fence, bundle, signal, check);
       if (run.state === 'delivering' && run.snapshot) {
         if (
           terminalSnapshot(run) &&
@@ -387,6 +428,7 @@ export class ChannelWorker {
       run.plan.parts.length > 100
     )
       throw new Error('Unsupported delivery plan');
+    await this.stopPreview(run, bundle, signal);
     const { rendererVersion: renderer, parts } = run.plan;
     let deliveryFailed = run.receipts.some(
       (receipt) =>
@@ -473,7 +515,10 @@ export class ChannelWorker {
       }
     }
     check();
-    if (!deliveryFailed) await this.finishProgress(run, token, false, signal);
+    if (!deliveryFailed) {
+      await this.removePreview(run, token, signal);
+      await this.finishProgress(run, token, false, signal);
+    }
     check();
     run = await this.client.mutate(fence, 'commit', {}, signal);
     if (!terminalStates.has(run.state) || (deliveryFailed && run.state !== 'failed'))
@@ -481,6 +526,261 @@ export class ChannelWorker {
     // Release the lane before the best-effort failure notice.
     if (deliveryFailed) await this.finishProgress(run, token, true, signal);
     await this.lifecycle(run, bundle, run.state === 'delivered' ? 'completed' : 'failed', signal);
+  }
+
+  /**
+   * Shows the answer so far in a streamed reply below the status message. The reply is recorded
+   * before Slack is asked to start it, so a run never has two; it only ever gains text; and when it
+   * cannot go on it stays as it is until the final answer. Nothing here can hold up the answer.
+   */
+  private async preview(
+    run: ChannelRunView,
+    fence: ChannelRunFence,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+    check: () => void,
+  ): Promise<ChannelRunView> {
+    const settings = bundle.delivery.preview;
+    if (settings?.mode !== 'auto') return run;
+    const now = Date.now();
+    const team = run.admission.actor.teamId;
+    const token = bundle.credentials.botToken;
+    const record = run.preview;
+    if (record?.outcome === 'confirmed' && record.externalMessageKey) {
+      const stream = this.previews.stream(run.runId, now);
+      if (stream?.key !== record.externalMessageKey || stream.closed) {
+        // Started by another process, or before a restart: what it shows is unknown here.
+        if (!stream?.closed) await this.stopPreview(run, bundle, signal);
+        return run;
+      }
+      const next = run.live ? previewText(run.live.text) : undefined;
+      if (!writing(run) || now - stream.startedAt >= PREVIEW_LIFETIME_MS)
+        await this.stopPreview(run, bundle, signal);
+      else if (next && !next.text.startsWith(stream.shown)) {
+        this.log.warn('preview_text_diverged');
+        await this.stopPreview(run, bundle, signal);
+      } else if (
+        next &&
+        now - stream.lastWrite >= settings.intervalMs &&
+        (next.text.length > stream.shown.length || next.note) &&
+        this.previews.take(team, 'append', settings.appendsPerMinute, now)
+      ) {
+        check();
+        try {
+          await this.slack.appendStream(
+            token,
+            {
+              channel: stream.channel,
+              ts: stream.ts,
+              text: next.text.slice(stream.shown.length) + (next.note ?? ''),
+            },
+            signal,
+          );
+          stream.shown = next.text;
+          stream.lastWrite = now;
+          if (next.note) await this.stopPreview(run, bundle, signal);
+        } catch (error) {
+          if (error instanceof SlackWriteError && error.outcome === 'retryable') {
+            this.previews.pause(team, error.retryAfterMs, now);
+            return run;
+          }
+          // An unconfirmed append may have been shown, so nothing more can be added safely.
+          if (error instanceof SlackWriteError && error.platform === 'stopped_by_user')
+            await this.stopRequested(run, signal);
+          await this.stopPreview(run, bundle, signal);
+        }
+      }
+      return run;
+    }
+    if (!writing(run) || !run.live?.text) return run;
+    if (
+      record &&
+      (record.outcome !== 'retryable' || (record.retryAt ?? 0) > now || record.attempts >= 3)
+    )
+      return run;
+    const first = previewText(run.live.text);
+    if (
+      !first.text ||
+      this.previews.refusedBy(team, now) ||
+      !this.previews.take(team, 'start', settings.startsPerMinute, now)
+    )
+      return run;
+    let begun: ChannelRunView;
+    try {
+      check();
+      begun = await this.client.mutate(fence, 'preview/begin', {}, signal);
+    } catch (error) {
+      if (error instanceof ServiceError && [404, 409].includes(error.status)) {
+        this.log.warn('preview_unavailable');
+        return run;
+      }
+      throw error;
+    }
+    assertView(begun, fence, this.config.CHANNEL_ID);
+    const attempts = (record?.attempts ?? 0) + 1;
+    if (
+      begun.preview?.outcome !== 'inflight' ||
+      begun.preview.attempts !== attempts ||
+      begun.preview.rendererVersion !== CHANNEL_PREVIEW_RENDERER
+    )
+      return { ...begun, live: run.live };
+    let receipt: Omit<ChannelRunPreview, 'rendererVersion'>;
+    let started: { channel: string; ts: string } | undefined;
+    check();
+    try {
+      const target = address(begun);
+      started = await this.slack.startStream(
+        token,
+        {
+          channel: target.channel,
+          threadTs: target.thread_ts,
+          teamId: team,
+          userId: run.admission.actor.externalUserId,
+          text: first.text + (first.note ?? ''),
+        },
+        signal,
+      );
+      receipt = {
+        attempts,
+        outcome: 'confirmed',
+        externalMessageKey: `${started.channel}:${started.ts}`,
+      };
+    } catch (error) {
+      const failure = previewRefusal(error);
+      if (failure.kind === 'refused') {
+        this.previews.refuse(team, now);
+        this.log.info('stream_capability_refused', { reason: failure.reason });
+        receipt = { attempts, outcome: 'permanent_failure', errorCode: 'stream_refused' };
+      } else if (failure.kind === 'deferred') {
+        this.previews.pause(team, failure.retryAfterMs, now);
+        receipt = {
+          attempts,
+          outcome: 'retryable',
+          errorCode: 'transport_retryable',
+          retryAt: now + failure.retryAfterMs,
+        };
+      } else receipt = { attempts, outcome: 'unknown', errorCode: 'transport_uncertain' };
+    }
+    let settled: ChannelRunView;
+    try {
+      check();
+      settled = await this.client.mutate(fence, 'preview/settle', { receipt }, signal);
+      assertView(settled, fence, this.config.CHANNEL_ID);
+      if (
+        settled.preview?.outcome !== receipt.outcome ||
+        settled.preview.externalMessageKey !== receipt.externalMessageKey
+      )
+        throw new Error('Preview settlement not persisted');
+    } catch (error) {
+      // Unrecorded, the message would stay beside the final answer: nobody else knows of it.
+      if (started) await this.discardPreview(run, bundle, started);
+      throw error;
+    }
+    if (started && receipt.externalMessageKey) {
+      this.previews.keep(run.runId, {
+        key: receipt.externalMessageKey,
+        channel: started.channel,
+        ts: started.ts,
+        shown: first.text,
+        startedAt: now,
+        lastWrite: now,
+        closed: false,
+      });
+      if (first.note) await this.stopPreview(settled, bundle, signal);
+    }
+    return { ...settled, live: run.live };
+  }
+
+  /** Ends the run's streamed reply where it is, once; it keeps its text until the final answer. */
+  private async stopPreview(
+    run: ChannelRunView,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const key = run.preview?.outcome === 'confirmed' ? run.preview.externalMessageKey : undefined;
+    if (!key) return;
+    const now = Date.now();
+    const stream = this.previews.stream(run.runId, now);
+    if (stream?.key === key && stream.closed) return;
+    const target = messageAddress(run, key);
+    this.previews.keep(run.runId, {
+      key,
+      ...target,
+      shown: stream?.key === key ? stream.shown : '',
+      startedAt: stream?.key === key ? stream.startedAt : now,
+      lastWrite: now,
+      closed: true,
+    });
+    try {
+      await this.slack.stopStream(
+        bundle.credentials.botToken,
+        { ...target, ...streamSession(run, bundle) },
+        AbortSignal.any([signal, AbortSignal.timeout(2000)]),
+      );
+    } catch {
+      this.log.warn('optional_preview_stop_unavailable');
+    }
+  }
+
+  private async discardPreview(
+    run: ChannelRunView,
+    bundle: ChannelBundle,
+    started: { channel: string; ts: string },
+  ): Promise<void> {
+    const token = bundle.credentials.botToken;
+    try {
+      await this.slack.stopStream(
+        token,
+        { ...started, ...streamSession(run, bundle) },
+        AbortSignal.timeout(2000),
+      );
+    } catch {
+      /* The message is deleted either way. */
+    }
+    try {
+      // Its own time limit: a slow stop must not keep the delete from being sent.
+      await this.slack.deleteMessage(token, started, AbortSignal.timeout(2000));
+    } catch {
+      this.log.warn('optional_preview_cleanup_unavailable');
+    }
+  }
+
+  /** The final answer is out: the streamed reply would only repeat its start. */
+  private async removePreview(
+    run: ChannelRunView,
+    token: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const key = run.preview?.outcome === 'confirmed' ? run.preview.externalMessageKey : undefined;
+    if (!key) return;
+    try {
+      if (run.receipts.some((receipt) => receipt.externalMessageKey === key))
+        throw new Error('Preview address overlaps answer');
+      await this.slack.deleteMessage(
+        token,
+        messageAddress(run, key),
+        AbortSignal.any([signal, AbortSignal.timeout(2000)]),
+      );
+      this.previews.forget(run.runId);
+    } catch {
+      this.log.warn('optional_preview_cleanup_unavailable');
+    }
+  }
+
+  /** Slack's own stop on the streamed reply asks for the same cancellation as the Stop button. */
+  private async stopRequested(run: ChannelRunView, signal: AbortSignal): Promise<void> {
+    try {
+      await this.client.cancel(
+        run.runId,
+        run.admission.actor,
+        run.revision,
+        run.admission.externalChannelId,
+        signal,
+      );
+      this.log.info('preview_stop_requested');
+    } catch {
+      this.log.warn('preview_stop_unconfirmed');
+    }
   }
 
   private async finishProgress(

@@ -12,6 +12,7 @@ import { ChannelClient } from './client';
 import { makeSlackPlan } from './render';
 import { loadConfig } from './config';
 import { SlackClient } from './slack';
+import { Previews } from './preview';
 
 const json = (body: object, status = 200) =>
   new Response(JSON.stringify(body), {
@@ -232,6 +233,27 @@ function fixture() {
         )
           ? 'failed'
           : 'delivered';
+      } else if (path.endsWith('/preview/begin')) {
+        if (!state.preview || state.preview.outcome === 'retryable')
+          state.preview = {
+            rendererVersion: 'slack-preview-v1',
+            outcome: 'inflight',
+            attempts: (state.preview?.attempts ?? 0) + 1,
+          };
+      } else if (path.endsWith('/preview/settle')) {
+        if (!state.preview || !body.receipt) throw new Error('Missing preview settlement fixture');
+        const { outcome, attempts, externalMessageKey, retryAt, errorCode } = body.receipt;
+        state.preview = {
+          rendererVersion: state.preview.rendererVersion,
+          outcome,
+          attempts,
+          ...(externalMessageKey ? { externalMessageKey } : {}),
+          ...(retryAt != null ? { retryAt } : {}),
+          ...(errorCode ? { errorCode } : {}),
+        };
+      } else if (path.endsWith('/cancel')) {
+        state.cancellationRequested = true;
+        return json({ cancellationRequested: true });
       } else throw new Error('Unexpected backend fixture path');
       return json(snapshot());
     },
@@ -1067,4 +1089,285 @@ describe('optional delivery and uncertain execution boundaries', () => {
     expect(progressText(f.state)).toContain('Cancellation requested.');
     expect(progressText(f.state)).toContain('do not repeat actions');
   });
+});
+
+describe('streamed preview of the answer so far', () => {
+  /** Each poll shows the next text while the run works; after the last one the answer is final. */
+  function writes(f: ReturnType<typeof fixture>, texts: string[], final = 'Final answer') {
+    f.bundle.delivery = {
+      maxDeliveryParts: 100,
+      preview: { mode: 'auto', intervalMs: 250, appendsPerMinute: 60, startsPerMinute: 10 },
+    };
+    let poll = 0;
+    f.hooks.advance = () => {
+      const text = texts[poll++];
+      if (text === undefined) {
+        f.state.state = 'delivering';
+        delete f.state.live;
+        f.state.snapshot = {
+          status: 'completed',
+          text: final,
+          responseId: 'resp_test',
+          elapsedMs: 9,
+        };
+        return;
+      }
+      f.state.state = 'executing';
+      f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 1 };
+      f.state.live = { text, length: text.length };
+    };
+  }
+  const calls = (f: ReturnType<typeof fixture>, method: string) =>
+    f.slackRequests.filter((request) => request.method === method);
+  const methods = (f: ReturnType<typeof fixture>) =>
+    f.slackRequests.map((request) => request.method).filter((method) => method.startsWith('chat.'));
+
+  test('starts one stream, adds only new text, stops it, then replaces it with the final answer', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello wor', 'Hello world']);
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    const start = calls(f, 'chat.startStream');
+    expect(start).toHaveLength(1);
+    expect(start[0].body.get('markdown_text')).toBe('Hello');
+    expect(start[0].body.get('thread_ts')).toBe('123.456');
+    expect(start[0].body.get('recipient_team_id')).toBe('T1');
+    expect(start[0].body.get('recipient_user_id')).toBe('U1');
+    expect(calls(f, 'chat.appendStream').map((r) => r.body.get('markdown_text'))).toEqual([
+      ' wor',
+      'ld',
+    ]);
+    const order = methods(f);
+    const stop = order.indexOf('chat.stopStream');
+    expect(stop).toBeGreaterThan(order.lastIndexOf('chat.appendStream'));
+    expect(order.lastIndexOf('chat.postMessage')).toBeGreaterThan(stop);
+    expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toContain('555.001');
+    expect(f.state.preview).toMatchObject({
+      outcome: 'confirmed',
+      externalMessageKey: 'C1:555.001',
+    });
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('a stream whose start could not be recorded is removed again', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world']);
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    const backend = f.backend.getMockImplementation();
+    if (!backend) throw new Error('Missing backend fixture');
+    f.backend.mockImplementation(async (input, init) =>
+      new URL(String(input)).pathname.endsWith('/preview/settle')
+        ? json({ error: 'unavailable' }, 503)
+        : backend(input, init),
+    );
+    await expect(f.execute()).rejects.toThrow();
+    expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toEqual(['555.001']);
+  }, 20_000);
+
+  test('a start that cannot be recorded is deleted even when stopping it times out', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world']);
+    f.hooks.slack = async (method) => {
+      if (method === 'chat.startStream') return slackOK({ channel: 'C1', ts: '555.001' });
+      if (method === 'chat.stopStream') {
+        await delay(2100);
+        throw new Error('timed out');
+      }
+      return slackOK({ channel: 'C1', ts: '123.800' });
+    };
+    const backend = f.backend.getMockImplementation();
+    if (!backend) throw new Error('Missing backend fixture');
+    f.backend.mockImplementation(async (input, init) =>
+      new URL(String(input)).pathname.endsWith('/preview/settle')
+        ? json({ error: 'unavailable' }, 503)
+        : backend(input, init),
+    );
+    await expect(f.execute()).rejects.toThrow();
+    expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toEqual(['555.001']);
+  }, 20_000);
+
+  test.each([
+    ['its first text', ['```librechat-presentation\n{']],
+    [
+      'added text',
+      ['Here:', 'Here:\n```librechat-presentation\n{', 'Here:\n```librechat-presentation\n{"a"'],
+    ],
+  ])(
+    'a formatted view in %s stops the stream at once, not at the end',
+    async (_, texts) => {
+      const f = fixture();
+      writes(
+        f,
+        texts.map((text) => (texts.length === 1 ? `Intro ${text}` : text)),
+      );
+      let stopsBeforeFinal = 0;
+      f.hooks.slack = async (method) => {
+        if (method === 'chat.startStream') return slackOK({ channel: 'C1', ts: '555.001' });
+        if (method === 'chat.stopStream' && f.state.state === 'executing') stopsBeforeFinal++;
+        return slackOK({ channel: 'C1', ts: '123.800' });
+      };
+      await f.execute();
+      expect(stopsBeforeFinal).toBe(1);
+      expect(calls(f, 'chat.stopStream')).toHaveLength(1);
+      expect(f.state.state).toBe('delivered');
+    },
+    20_000,
+  );
+
+  test.each([
+    [true, 'suspended'],
+    [false, null],
+  ])(
+    'a pause keeps the session waiting when native sessions are %p',
+    async (native, status) => {
+      const f = fixture();
+      writes(f, ['Hello']);
+      f.bundle.gateway.nativeSessions = native;
+      const grow = f.hooks.advance;
+      let poll = 0;
+      f.hooks.advance = () => {
+        if (poll++ === 0) return grow?.();
+        f.state.state = 'requires_action';
+        f.state.snapshot = {
+          status: 'requires_action',
+          text: '',
+          responseId: 'resp_test',
+          elapsedMs: 2,
+        };
+      };
+      f.hooks.slack = async (method) =>
+        method === 'chat.startStream'
+          ? slackOK({ channel: 'C1', ts: '555.001' })
+          : slackOK({ channel: 'C1', ts: '123.800' });
+      await expect(f.execute()).rejects.toThrow();
+      expect(calls(f, 'chat.stopStream').map((r) => r.body.get('session_status'))).toEqual([
+        status,
+      ]);
+    },
+    20_000,
+  );
+
+  test("a server that does not offer previews gets exactly today's calls", async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world']);
+    f.bundle.delivery = { maxDeliveryParts: 100 };
+    await f.execute();
+    expect(methods(f).some((method) => method.includes('Stream'))).toBe(false);
+    expect(f.paths().some((path) => path.includes('/preview/'))).toBe(false);
+  }, 20_000);
+
+  test('a refused start leaves no preview, delivers as today and is remembered for the workspace', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world']);
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream'
+        ? json({ ok: false, error: 'not_allowed_token_type' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    expect(calls(f, 'chat.startStream')).toHaveLength(1);
+    expect(calls(f, 'chat.appendStream')).toHaveLength(0);
+    expect(f.state.preview).toMatchObject({
+      outcome: 'permanent_failure',
+      errorCode: 'stream_refused',
+    });
+    expect(f.log.info).toHaveBeenCalledWith('stream_capability_refused', {
+      reason: 'not_allowed_token_type',
+    });
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('a start whose outcome is unknown is never repeated and the answer still arrives', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world', 'Hello world!']);
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream'
+        ? json({ ok: false, error: 'internal_error' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    expect(calls(f, 'chat.startStream')).toHaveLength(1);
+    expect(f.state.preview).toMatchObject({ outcome: 'unknown' });
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test("another process's stream is only stopped, never added to", async () => {
+    const f = fixture();
+    writes(f, ['Hello world', 'Hello world, again']);
+    f.state.preview = {
+      rendererVersion: 'slack-preview-v1',
+      outcome: 'confirmed',
+      attempts: 1,
+      externalMessageKey: 'C1:555.001',
+    };
+    const worker = new ChannelWorker(
+      f.config,
+      new ChannelClient(f.config, f.backend),
+      new SlackClient(f.config, f.log, f.slackTransport),
+      f.log,
+      new Previews(),
+    );
+    await worker.process({ ...f.lease, run: structuredClone(f.state) }, f.controller.signal);
+    expect(calls(f, 'chat.stopStream')).toHaveLength(1);
+    expect(calls(f, 'chat.startStream')).toHaveLength(0);
+    expect(calls(f, 'chat.appendStream')).toHaveLength(0);
+  }, 20_000);
+
+  test('text that no longer begins with what is shown stops the stream instead of adding to it', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Goodbye', 'Goodbye now']);
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    expect(calls(f, 'chat.appendStream')).toHaveLength(0);
+    expect(calls(f, 'chat.stopStream')).toHaveLength(1);
+    expect(f.log.warn).toHaveBeenCalledWith('preview_text_diverged');
+  }, 20_000);
+
+  test("Slack's own stop asks LibreChat to cancel the run and stops adding text", async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world', 'Hello world!']);
+    f.hooks.slack = async (method) => {
+      if (method === 'chat.startStream') return slackOK({ channel: 'C1', ts: '555.001' });
+      if (method === 'chat.appendStream') return json({ ok: false, error: 'stopped_by_user' });
+      return slackOK({ channel: 'C1', ts: '123.800' });
+    };
+    await f.execute();
+    expect(calls(f, 'chat.appendStream')).toHaveLength(1);
+    const cancel = f.requests.find((request) => request.path.endsWith('/cancel'));
+    expect(cancel?.body).toMatchObject({ revision: 'revision-1', externalChannelId: 'C1' });
+    expect(calls(f, 'chat.stopStream').length).toBeGreaterThanOrEqual(1);
+  }, 20_000);
+
+  test('a pause for input stops the stream where it is', async () => {
+    const f = fixture();
+    writes(f, ['Hello']);
+    let poll = 0;
+    const grow = f.hooks.advance;
+    f.hooks.advance = () => {
+      if (poll++ === 0) return grow?.();
+      f.state.state = 'requires_action';
+      f.state.snapshot = {
+        status: 'requires_action',
+        text: '',
+        responseId: 'resp_test',
+        elapsedMs: 2,
+      };
+      f.state.live = { text: 'Hello there', length: 11 };
+    };
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await expect(f.execute()).rejects.toThrow();
+    expect(calls(f, 'chat.startStream')).toHaveLength(1);
+    expect(calls(f, 'chat.appendStream')).toHaveLength(0);
+    expect(calls(f, 'chat.stopStream')).toHaveLength(1);
+  }, 20_000);
 });

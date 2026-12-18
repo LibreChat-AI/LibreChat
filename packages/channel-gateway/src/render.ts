@@ -20,6 +20,7 @@ import {
   parsePresentation,
   presentComponent,
   richBlockCount,
+  withoutOpenPresentation,
 } from './presentation';
 
 export const rendererVersion = 'slack-structured-v1';
@@ -232,6 +233,12 @@ function labelText(node: Nodes): string {
   return text;
 }
 
+/** Slack's mrkdwn has no lists, so a `-`, `*` or `+` marker would be shown as typed. */
+function bullet(marker: string, node: Nodes): string {
+  const nested = (node.position?.start.column ?? 1) > 1;
+  return marker.replace(/^[-*+](?=\s)/, nested ? '◦' : '•');
+}
+
 /** Parse once; the AST owns grammar and emitted links/code never reenter a formatter. */
 function inlineDocument(document: MarkdownDocument, initial: Nodes, wire = true): InlineDocument {
   const output: InlineDocument = { text: '', plain: '', spans: [], replacements: [] };
@@ -331,7 +338,10 @@ function inlineDocument(document: MarkdownDocument, initial: Nodes, wire = true)
       let cursor = style && children.length ? bounds(children[0])[0] : start;
       for (const child of children) {
         const [childStart, childEnd] = bounds(child);
-        if (cursor < childStart) tasks.push(literal(document.source.slice(cursor, childStart)));
+        if (cursor < childStart) {
+          const gap = document.source.slice(cursor, childStart);
+          tasks.push(literal(wire && node.type === 'listItem' ? bullet(gap, node) : gap));
+        }
         tasks.push({ node: child });
         cursor = childEnd;
       }
@@ -848,6 +858,24 @@ function appendFooter(parts: RenderedMessage[], run: ChannelRunView): void {
   (last.blocks ??= []).push({ type: 'context', elements: [{ type: 'mrkdwn', text: line }] });
 }
 
+/** Its own block, not more text: the answer may have stopped inside a code block. */
+function appendStopped(parts: RenderedMessage[], notice: string): void {
+  const line = 'Stopped.' + notice;
+  let last = parts[parts.length - 1];
+  if (
+    !last?.blocks?.length ||
+    last.blocks.length >= 40 ||
+    Buffer.byteLength(last.text + line) + 2 > chunkLimit
+  ) {
+    last = { text: '', plain: '', blocks: [] };
+    parts.push(last);
+  }
+  const separator = last.text ? '\n\n' : '';
+  last.text += separator + line;
+  last.plain += separator + line;
+  (last.blocks ??= []).push({ type: 'section', text: { type: 'plain_text', text: line } });
+}
+
 function appendFeedback(parts: RenderedMessage[]): void {
   let last = parts[parts.length - 1];
   if (!last || (last.blocks?.length ?? 0) >= 40) {
@@ -907,8 +935,13 @@ export function makeSlackPlan(
     throw new Error('Completed snapshot has no response cursor');
   }
   const empty = snapshot.status === 'completed' && !snapshot.text.trim();
+  // A stopped run keeps what it had written; a run that stored nothing only says it was cancelled.
+  const kept = snapshot.status === 'cancelled' ? withoutOpenPresentation(snapshot.text) : '';
+  const stopped = Boolean(kept.trim());
   let answer = snapshot.text;
-  if (snapshot.status === 'failed') {
+  if (stopped) {
+    answer = kept;
+  } else if (snapshot.status === 'failed') {
     answer =
       'Sorry — something went wrong while talking to the agent. Please try again in a moment.';
   } else if (snapshot.status === 'cancelled') {
@@ -926,7 +959,10 @@ export function makeSlackPlan(
     : '';
   let messages: RenderedMessage[];
   if (snapshot.status === 'completed') messages = renderRichAnswer(answer, native, notice);
-  else
+  else if (stopped) {
+    messages = renderRichAnswer(answer, native);
+    appendStopped(messages, notice);
+  } else
     messages = native ? renderAgentAnswer(answer + notice) : renderSlackDocument(answer + notice);
   appendFooter(messages, run);
   if (native && snapshot.status === 'completed' && !empty) {
@@ -934,6 +970,7 @@ export function makeSlackPlan(
   }
   if (messages.length > budget) {
     const notice =
+      (stopped ? '\n\nStopped.' : '') +
       '\n\nReply shortened to fit this channel’s delivery limit. The full answer remains in the saved execution.';
     const plain = plainChunks(
       messages.map((message) => message.plain).join('\n\n'),

@@ -1021,6 +1021,11 @@ describe('background Responses execution handoff', () => {
       });
       return undefined;
     });
+    const files: unknown[] = [];
+    const getMessage = jest.fn(async () => ({
+      messageId: record.responseId,
+      attachments: [{ file_id: 'before' }, { file_id: 'after', bytes: 1 }],
+    }));
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -1033,7 +1038,7 @@ describe('background Responses execution handoff', () => {
       async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
           describeFailure: (error) => failure.describe(error, []),
-          getMessage: async () => null,
+          getMessage,
           jobs: GenerationJobManager,
         });
         const envelope = createAgentRunEnvelope({
@@ -1063,6 +1068,8 @@ describe('background Responses execution handoff', () => {
                   version: 'v2',
                 },
               );
+              files.push(await runtime.composeFiles([]));
+              files.push(await runtime.composeFiles([{ file_id: 'after', bytes: 2 }]));
               await gate;
               await runtime.completion!.prepare({
                 ...buildPendingBackgroundResponse(record),
@@ -1092,6 +1099,13 @@ describe('background Responses execution handoff', () => {
     await send().expect(202);
     expect(resume).toHaveBeenCalledTimes(1);
     expect(processStream).not.toHaveBeenCalled();
+    // The reply keeps the files it paused with; only new ones need the two put together.
+    expect(files).toEqual([undefined, [{ file_id: 'before' }, { file_id: 'after', bytes: 2 }]]);
+    expect(getMessage).toHaveBeenCalledTimes(1);
+    expect(getMessage).toHaveBeenCalledWith({
+      user: owner.userId,
+      messageId: record.responseId,
+    });
     release();
     await finished;
     expect(await scope(() => storage.read(owner, record.responseId))).toMatchObject({
@@ -1773,7 +1787,13 @@ describe('background Responses execution handoff', () => {
           imageOutputType: 'png',
           endpoints: {
             agents: {
-              remoteApi: { background: { enabled: true, acknowledgementTimeoutMs: 1000 } },
+              remoteApi: {
+                background: {
+                  enabled: true,
+                  acknowledgementTimeoutMs: 1000,
+                  stoppedOutputTimeoutMs: 2000,
+                },
+              },
             },
           },
         }),

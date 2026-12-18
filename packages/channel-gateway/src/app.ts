@@ -6,7 +6,14 @@ import type { ChannelBundle, Logger } from './types';
 import type { GatewayRuntimeConfig } from './config';
 import type { ReviewInteraction } from './review';
 import type { SlackChannels } from './providers';
-import { eventTimestampUs, normalizeEvent, parseEnvelope, parseWebhookRequest } from './events';
+import type { SlackMessage } from './events';
+import {
+  bindingMismatch,
+  eventTimestampUs,
+  normalizeEvent,
+  parseEnvelope,
+  parseWebhookRequest,
+} from './events';
 import { ServiceError } from './transport';
 import { ingressReaders } from './config';
 import { IdentityFlow } from './identity';
@@ -68,7 +75,7 @@ export class GatewayApp {
   constructor(
     private readonly config: GatewayRuntimeConfig,
     private readonly client: ChannelClient,
-    slack: SlackClient,
+    private readonly slack: SlackClient,
     private readonly log: Logger,
   ) {
     this.identity = new IdentityFlow(client, slack);
@@ -245,12 +252,14 @@ export class GatewayApp {
       try {
         envelope = parseEnvelope(body, bundle);
       } catch (error) {
-        if (nativeStop)
-          this.log.warn(
-            error instanceof z.ZodError
-              ? 'native_stop_envelope_rejected'
-              : 'native_stop_binding_rejected',
-          );
+        if (nativeStop) {
+          if (error instanceof z.ZodError) this.log.warn('native_stop_envelope_rejected');
+          else
+            this.log.warn(
+              'native_stop_binding_rejected',
+              bindingMismatch(body, bundle.channel.slack),
+            );
+        }
         throw error;
       }
       let event;
@@ -289,10 +298,14 @@ export class GatewayApp {
           if (error.status === 400) throw error;
         }
       } else if (event.kind === 'reaction') await this.reaction(event.reaction, signal);
+      else if (!event.admission.input)
+        await this.attachmentNotice(event, bundle.credentials.botToken, signal);
       else {
         try {
           const admitted = await this.client.admit(event.admission, signal);
           if (!admitted.runId) throw new Error('Admission not confirmed');
+          if (event.attachments && !admitted.duplicate)
+            await this.attachmentNotice(event, bundle.credentials.botToken, signal);
         } catch (error) {
           if (
             error instanceof ServiceError &&
@@ -321,6 +334,33 @@ export class GatewayApp {
       signal.throwIfAborted();
     } finally {
       this.active--;
+    }
+  }
+
+  /** Said to the sender alone. The run is already admitted, so a failed notice never undoes it. */
+  private async attachmentNotice(
+    { admission }: SlackMessage,
+    token: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    try {
+      await this.slack.ephemeral(
+        token,
+        {
+          channel: admission.externalChannelId,
+          user: admission.actor.externalUserId,
+          // Slack shows a private message in a thread only once the thread has replies.
+          ...(admission.externalThreadKey !== admission.externalMessageKey && {
+            thread_ts: admission.externalThreadKey.slice(admission.externalChannelId.length + 1),
+          }),
+          text: admission.input
+            ? 'I can’t read files sent in Slack yet, so I’m using only your message.'
+            : 'I can’t read files sent in Slack yet. Please paste the text you want me to use.',
+        },
+        signal,
+      );
+    } catch {
+      this.log.warn('slack_attachment_notice_failed');
     }
   }
 

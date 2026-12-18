@@ -2,7 +2,9 @@ import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { FileContext, FileSources } from 'librechat-data-provider';
 import { createModels, createMethods, runAsSystem } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { AddressInfo } from 'node:net';
@@ -39,6 +41,43 @@ let asked: object[] = [];
 /** What the model does instead of answering. */
 let failure: 'refuse' | 'cut' | undefined;
 const env = { ...process.env };
+/** The run that was opened last, and the files that its tools save. */
+let runId = '';
+let saveFiles: () => ReturnType<typeof saveFile>[] = () => [];
+const methods = () => createMethods(mongoose);
+
+/** Stores a file as code execution does, and gives back what a run gets for it. */
+async function saveFile(
+  conversationId: string,
+  { file_id, text = file_id }: { file_id: string; text?: string },
+) {
+  const file = {
+    file_id,
+    user: user.id,
+    conversationId,
+    messageId: runId,
+    filename: `${file_id}.txt`,
+    filepath: `/uploads/${file_id}.txt`,
+    bytes: text.length,
+    type: 'text/plain',
+    source: FileSources.local,
+    context: FileContext.execute_code_snapshot,
+    text,
+    metadata: {
+      codeOutput: {
+        messageId: runId,
+        sha256: createHash('sha256').update(text).digest('hex'),
+      },
+    },
+  };
+  await mongoose.models.File.create(file);
+  return { ...file, toolCallId: 'call_1' };
+}
+
+const collectFiles = ({ artifactPromises }: { artifactPromises: Promise<unknown>[] }) => {
+  artifactPromises.push(...saveFiles());
+  return async () => undefined;
+};
 
 beforeAll(async () => {
   model = createServer((req, res) => {
@@ -101,7 +140,11 @@ beforeAll(async () => {
   });
   ports = createRemoteAgentPorts({
     db,
-    keyRuns: { open: () => undefined },
+    keyRuns: {
+      open: (_req: object, run: { runId: string }) => {
+        runId = run.runId;
+      },
+    },
     balance: { admit: async () => undefined },
     prepareGrant: async () => undefined,
     canCreateSkill: async () => false,
@@ -110,8 +153,8 @@ beforeAll(async () => {
     loadToolDefinitions: async () => undefined,
     loadTools: async () => ({ loadedTools: [] }),
     provisionFiles: () => async () => undefined,
-    toolEnd: () => async () => undefined,
-    streamToolEnd: () => async () => undefined,
+    toolEnd: collectFiles,
+    streamToolEnd: collectFiles,
     summarization: () => ({}),
     getSkillMethods: () => db,
     getSkillToolDeps: () => ({
@@ -142,6 +185,7 @@ beforeEach(() => {
   asked = [];
   failure = undefined;
   visible = [];
+  saveFiles = () => [];
   GenerationJobManager.configure({
     jobStore: new InMemoryJobStore(),
     eventTransport: new InMemoryEventTransport(),
@@ -173,6 +217,7 @@ function createServices(): RemoteAgentServices {
     },
     openRecord: () => undefined,
     openSdkFiles: () => undefined,
+    openRunFiles: () => undefined,
     balance: { admit: async () => undefined },
     prepareGrant: async () => undefined,
     isGranted: () => false,
@@ -224,6 +269,7 @@ function chatOutput(): { output: RemoteChatOutput; answers: unknown[]; frames: s
       throw error;
     },
     toolEnd: () => async () => undefined,
+    attachments: () => () => undefined,
     summarization: () => ({}),
     createCompletion: (options) =>
       createChatCompletionOutput({
@@ -256,7 +302,9 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
     },
     retire: async () => undefined,
     toolEnd: () => async () => undefined,
+    attachments: () => () => undefined,
     streamToolEnd: () => async () => undefined,
+    streamAttachments: () => () => undefined,
     summarization: () => ({}),
     createRuntime: ({ generateResponseId }) => ({
       background: false,
@@ -267,6 +315,7 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
       graphMessages: (messages) => messages,
       seedAggregator: () => undefined,
       composeResponse: (value) => value,
+      composeFiles: async (files) => files,
       visibleOutputTokens: (tokens) => tokens,
       completeTurn: (_input, complete) => complete(),
       toolContext: () => ({ streamId: null }),
@@ -503,5 +552,49 @@ describe('a skill that an earlier turn of a stored response used', () => {
   it('adds them once when the new turn asks for the skill as well', async () => {
     visible = [skillId];
     expect(await continueTurn({ manualSkills: ['greeting'] })).toEqual([0, 1]);
+  });
+});
+
+describe('the files that a stored Responses run made', () => {
+  const ask = async (previous?: string, payload: object = {}) => {
+    await request(createApp())
+      .post('/responses')
+      .send({
+        model: 'agent_plain',
+        input: 'Hi',
+        store: true,
+        previous_response_id: previous,
+        ...payload,
+      })
+      .expect(200);
+    const reply = await methods().getMessage({ user: user.id, messageId: runId });
+    return { id: runId, conversationId: reply!.conversationId };
+  };
+  const list = async (
+    { id, conversationId }: { id: string; conversationId: string },
+    userId = user.id,
+  ) => {
+    const files = await methods().readResponseArtifacts(
+      { userId, tenantId: TENANT, conversationId, runId: id },
+      { kind: 'list', limit: 10 },
+    );
+    return files?.map(({ file_id }) => file_id);
+  };
+
+  it.each([false, true])('are in its catalog, and in no other one (stream: %s)', async (stream) => {
+    const before = await ask();
+    saveFiles = () => [
+      saveFile(before.conversationId, { file_id: `chart-${stream}` }),
+      saveFile(before.conversationId, { file_id: `counts-${stream}` }),
+    ];
+    const made = await ask(before.id, { stream });
+    saveFiles = () => [];
+    const after = await ask(made.id);
+
+    expect(made.conversationId).toBe(before.conversationId);
+    expect((await list(made))?.sort()).toEqual([`chart-${stream}`, `counts-${stream}`]);
+    expect(await list(before)).toEqual([]);
+    expect(await list(after)).toEqual([]);
+    expect(await list(made, String(new mongoose.Types.ObjectId()))).toBeUndefined();
   });
 });

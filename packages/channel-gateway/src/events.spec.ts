@@ -175,6 +175,22 @@ describe('Slack message normalization', () => {
   ])('ignores bot, subtype, unrelated or incomplete message %p', (event) =>
     expect(normalize(event)).toBeNull(),
   );
+  test('a message sent with a file still carries its text, and says a file came with it', () => {
+    const files = [{ id: 'F1', name: 'growth.csv' }];
+    const direct = { type: 'message', channel_type: 'im', subtype: 'file_share', files };
+    expect(normalize({ ...direct, text: 'Which month was best?' })).toMatchObject({
+      kind: 'message',
+      attachments: true,
+      admission: { input: 'Which month was best?' },
+    });
+    expect(normalize({ ...direct, text: '' })).toMatchObject({
+      attachments: true,
+      admission: { input: '' },
+    });
+    expect(normalize({ files })).toMatchObject({ attachments: true });
+    expect(normalize({ files: [] })).not.toHaveProperty('attachments');
+    expect(normalize({ ...direct, channel_type: 'channel' })).toBeNull();
+  });
   test.each(['team_id', 'api_app_id'])('rejects another %s before normalization', (field) =>
     expect(() => parseEnvelope({ ...envelope({}), [field]: 'other' }, bundle)).toThrow(),
   );

@@ -7,7 +7,7 @@ import type {
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
-export interface ChannelRunRecord extends Omit<ChannelRunView, 'revision'> {
+export interface ChannelRunRecord extends Omit<ChannelRunView, 'revision' | 'live'> {
   tenantId: string;
   agentId: string;
   workspaceId?: string;
@@ -125,6 +125,7 @@ export function createChannelRunModel(
       execution: Schema.Types.Mixed,
       snapshot: Schema.Types.Mixed,
       progress: Schema.Types.Mixed,
+      preview: Schema.Types.Mixed,
       plan: Schema.Types.Mixed,
       receipts: { type: [receipt], required: true, default: [] },
       cancellationRequested: { type: Boolean, required: true, default: false },

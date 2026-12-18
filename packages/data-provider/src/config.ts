@@ -1264,6 +1264,8 @@ const remoteApiSchema = z.object({
     .object({
       enabled: z.boolean().default(false),
       acknowledgementTimeoutMs: z.number().int().min(100).max(60_000).default(10_000),
+      /** Longest a Stop waits for the output so far to be saved. After it, the run ends without it. */
+      stoppedOutputTimeoutMs: z.number().int().min(100).max(30_000).default(2_000),
     })
     .optional(),
   /** The record kept of each run an API key starts: who, when, how it ended, tokens used. */
@@ -1585,6 +1587,10 @@ export const channelPreviewConfigSchema = z
     mode: z.enum(['auto', 'off']).default('auto'),
     /** Least time between two writes of the text so far for one run. */
     intervalMs: z.number().int().min(250).max(10_000).default(1000),
+    /** Streamed writes one gateway process may make in a minute, per Slack workspace. */
+    appendsPerMinute: z.number().int().min(1).max(600).default(60),
+    /** Streamed messages one gateway process may start in a minute, per Slack workspace. */
+    startsPerMinute: z.number().int().min(1).max(60).default(10),
   })
   .strict();
 export type ChannelPreviewConfig = z.infer<typeof channelPreviewConfigSchema>;
@@ -4589,6 +4595,10 @@ export const interfaceSchema = z
      *  banner or the Settings toggle. */
     analyticsConsent: z.boolean().optional(),
     feedback: z.boolean().optional(),
+    /** Collect and expose daily item usage only when explicitly enabled. */
+    usageStats: z.boolean().default(false),
+    /** Maximum lifetime of newly recorded usage buckets, in UTC calendar days. */
+    usageStatsRetentionDays: z.number().int().min(1).max(90).default(90),
     /** Administrators read Insights by default; false leaves it to `ENABLE_INSIGHTS`, the switch
      *  that opens it to everyone with agent access, as it was before. The object form keeps that
      *  switch as `enabled` and sets how many rows each ranking returns. */
@@ -4889,6 +4899,8 @@ export const interfaceSchema = z
     sessionRailAutoOpen: true,
     feedback: true,
     insights: true,
+    usageStats: false,
+    usageStatsRetentionDays: 90,
     peoplePicker: {
       users: true,
       groups: true,

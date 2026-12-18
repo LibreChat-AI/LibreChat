@@ -1,6 +1,8 @@
+import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import {
   channelGatewayWirePolicySchema,
+  channelPreviewConfigSchema,
   channelStorageConfigSchema,
 } from 'librechat-data-provider';
 import type {
@@ -86,7 +88,13 @@ export class ChannelClient extends ServiceClient {
       })
       .safeParse(value.delivery);
     if (!delivery.success) throw new Error('Invalid channel delivery policy');
-    return { ...value, gateway: policy.data, delivery: delivery.data };
+    // Unknown or unreadable preview settings mean no preview, never an unusable channel.
+    const preview = z.object(channelPreviewConfigSchema.shape).safeParse(value.delivery?.preview);
+    return {
+      ...value,
+      gateway: policy.data,
+      delivery: { ...delivery.data, ...(preview.success ? { preview: preview.data } : {}) },
+    };
   }
   /** Tells LibreChat once that this gateway finished starting, for the connection's admin page. */
   async started(signal?: AbortSignal): Promise<void> {

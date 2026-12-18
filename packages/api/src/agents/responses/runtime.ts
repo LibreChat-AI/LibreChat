@@ -18,6 +18,7 @@ import type { Response, ResponseError } from './types';
 import type { ResponseAggregator } from './service';
 import type { ReachableAgent } from '../traversal';
 import type { ServerRequest } from '~/types/http';
+import type { ResponseFile } from './files';
 import type { createRun } from '../run';
 import {
   createResponseCompletion,
@@ -39,10 +40,15 @@ import {
   resolveCheckpointerConfig,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
-import { combineResponseSegments, responseOutputText, seedResponseAggregator } from './segments';
+import {
+  stoppedOutput,
+  responseOutputText,
+  seedResponseAggregator,
+  combineResponseSegments,
+} from './segments';
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
-import { AgentFileSharingError, AgentRunBalanceError } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
+import { buildAggregatedOutput, generateResponseId } from './service';
 import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
 import { PreflightError, refusedMCP } from '../authority/readiness';
 import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
@@ -59,9 +65,14 @@ import { cleanupResponseCheckpoint } from './checkpoint';
 import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
 import { collectReachableAgents } from '../traversal';
+import { AgentRunBalanceError } from '../errors';
 import { pauseResponseForReview } from './pause';
-import { generateResponseId } from './service';
+import { withTimeout } from '~/utils/promise';
+import { mergeResponseFiles } from './files';
 import { responseTenantId } from './scope';
+
+/** The default of `remoteApi.background.stoppedOutputTimeoutMs`, for a config without the block. */
+const STOPPED_OUTPUT_TIMEOUT_MS = 2000;
 
 type TerminalResponse = Response & { status: ResponseTerminalReceipt['status'] };
 type ReviewAgent = NonNullable<Parameters<typeof captureRunPendingAction>[0]['agents'][number]> &
@@ -123,6 +134,9 @@ export interface ResponseExecutionRuntime {
   >;
   seedAggregator: (aggregator: ResponseAggregator | null) => void;
   composeResponse: (response: Response) => Response;
+  /** The files of the whole run, with those a reply kept when it paused; nothing without new ones,
+   *  since a reply keeps the files it has. */
+  composeFiles: (files: ResponseFile[]) => Promise<unknown[] | undefined>;
   visibleOutputTokens: (current: number) => number;
   completeTurn: <T>(
     input: {
@@ -172,8 +186,6 @@ export interface ResponseExecutionRuntime {
 /** The error a failed background response reports; a refusal for balance keeps its OpenAI code. */
 function backgroundFailure(error: unknown, message: string): ResponseError {
   if (error instanceof AgentRunBalanceError) return { type: error.type, code: error.code, message };
-  if (error instanceof AgentFileSharingError)
-    return { type: 'invalid_request', code: error.code, message };
   // A strict run refused because an MCP server it needs did not load, as a foreground one is.
   if (error instanceof PreflightError)
     return {
@@ -229,17 +241,19 @@ export function createResponseExecutionRuntime(
     (!continuation.jobs?.finishProviderTerminalPersistence || !continuation.jobs.abortJob)
   )
     throw new Error('Response terminal publication release capability is unavailable');
+  const agentsConfig = (req as ServerRequest).config?.endpoints?.agents;
   const interactive =
     admission?.interactive === true &&
     continuation.jobs != null &&
-    resolveCheckpointerConfig((req as ServerRequest).config?.endpoints?.agents?.checkpointer)
-      .type === 'mongo';
+    resolveCheckpointerConfig(agentsConfig?.checkpointer).type === 'mongo';
   let checkpoint: { checkpointNamespace: string; checkpointConfigJSON: string } | undefined;
   let enrolledExecution: AgentExecutionEnrollment | undefined;
   let rememberedTools: string[] = [];
   let responseParentMessageId: string | undefined;
   let prefix: Response | undefined;
   const seeded = new WeakSet<ResponseAggregator>();
+  let live: ResponseAggregator | undefined;
+  let finishedCalls: ReadonlySet<string> | undefined;
   function previous(): Response | undefined {
     if (!admission?.resume) return;
     if (prefix) return prefix;
@@ -282,6 +296,13 @@ export function createResponseExecutionRuntime(
     return prior && admission?.resume
       ? combineResponseSegments(prior, response, admission.resume.intentId)
       : response;
+  }
+  async function composeFiles(files: ResponseFile[]): Promise<unknown[] | undefined> {
+    if (!files.length) return;
+    if (!admission?.resume) return files;
+    const { userId, responseId } = admission.record;
+    const paused = await continuation.getMessage({ user: userId, messageId: responseId });
+    return mergeResponseFiles(paused?.attachments ?? [], files);
   }
   let candidate: TerminalResponse | undefined;
   const completion = admission
@@ -509,38 +530,72 @@ export function createResponseExecutionRuntime(
     : {};
 
   const settle = hooks.afterSettle;
+  async function prepare(response: Response, turnJSON?: string): Promise<void> {
+    if (
+      !admission ||
+      !completion ||
+      !enrolledExecution ||
+      candidate ||
+      !responseBody(response) ||
+      response.id !== admission.record.responseId ||
+      response.model !== admission.record.agentId ||
+      response.store !== true
+    )
+      throw new Error('Background response output identity changed');
+    const prepared = { ...response, background: true, store: true };
+    const result = await completion.prepare(admission.record, {
+      ...enrolledExecution.getPersistenceIdentity(),
+      status: prepared.status,
+      responseJSON: JSON.stringify(prepared),
+      ...(turnJSON == null ? {} : { turnJSON }),
+      ...(checkpoint ??
+        (admission.resume && admission.record.review?.checkpointConfigJSON
+          ? {
+              checkpointNamespace: admission.resume.checkpointNamespace,
+              checkpointConfigJSON: admission.record.review.checkpointConfigJSON,
+            }
+          : {})),
+    });
+    if (result.retirement) return;
+    admission.record = result;
+    candidate = prepared;
+  }
+  /**
+   * Once a stopped run has drained, its canceller may end the response as well, and only this
+   * process has the output. Saving it before the drain makes either of them end with it.
+   */
+  async function saveStopped(): Promise<void> {
+    if (!admission || !live || !enrolledExecution) return;
+    const pending = buildPendingBackgroundResponse(admission.record);
+    const { output } = composeResponse({
+      ...pending,
+      output: stoppedOutput(buildAggregatedOutput(live), finishedCalls),
+    });
+    if (!output.length) return;
+    // The local signal also ends for other reasons; only the job records a Stop.
+    const job = await continuation.jobs?.getJob(admission.record.responseId);
+    if (job?.createdAt !== enrolledExecution.createdAt || job.status !== 'aborted') return;
+    await prepare({
+      ...(previous() ?? pending),
+      output,
+      status: 'cancelled',
+      completed_at: Math.floor(Date.now() / 1000),
+      required_action: undefined,
+      error: null,
+    });
+  }
   return {
     completion:
       admission && completion && settle
         ? {
-            async prepare(response, turnJSON) {
-              if (
-                !enrolledExecution ||
-                candidate ||
-                !responseBody(response) ||
-                response.id !== admission.record.responseId ||
-                response.model !== admission.record.agentId ||
-                response.store !== true
-              )
-                throw new Error('Background response output identity changed');
-              const prepared = { ...response, background: true, store: true };
-              const result = await completion.prepare(admission.record, {
-                ...enrolledExecution.getPersistenceIdentity(),
-                status: prepared.status,
-                responseJSON: JSON.stringify(prepared),
-                ...(turnJSON == null ? {} : { turnJSON }),
-                ...(checkpoint ??
-                  (admission.resume && admission.record.review?.checkpointConfigJSON
-                    ? {
-                        checkpointNamespace: admission.resume.checkpointNamespace,
-                        checkpointConfigJSON: admission.record.review.checkpointConfigJSON,
-                      }
-                    : {})),
-              });
-              if (result.retirement) return;
-              admission.record = result;
-              candidate = prepared;
-            },
+            prepare,
+            prepareStopped: () =>
+              withTimeout(
+                saveStopped(),
+                agentsConfig?.remoteApi?.background?.stoppedOutputTimeoutMs ??
+                  STOPPED_OUTPUT_TIMEOUT_MS,
+                'Saving stopped output timed out',
+              ),
             afterSettle: async (execution, error) => {
               await settle(execution, error);
               if (
@@ -555,6 +610,7 @@ export function createResponseExecutionRuntime(
           }
         : undefined,
     composeResponse,
+    composeFiles,
     inputChain(chain) {
       if (!admission?.resume) {
         responseParentMessageId = chain.parentMessageId;
@@ -572,9 +628,16 @@ export function createResponseExecutionRuntime(
     visibleOutputTokens,
     seedAggregator(aggregator) {
       if (!aggregator || seeded.has(aggregator)) return;
+      live = aggregator;
       const prior = previous();
       if (prior) seedResponseAggregator(aggregator, prior);
       seeded.add(aggregator);
+      const signal = enrolledExecution?.signal;
+      const note = () => {
+        finishedCalls = new Set(aggregator.toolOutputs.keys());
+      };
+      if (signal?.aborted) note();
+      else signal?.addEventListener('abort', note, { once: true });
     },
     async graphOptions(agents) {
       const hitlCapable = interactive;

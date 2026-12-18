@@ -60,6 +60,95 @@ describe('Slack answer rendering', () => {
       expect(() => durableSlackMessage(part, plan.rendererVersion)).not.toThrow();
   });
 
+  describe('a stopped run', () => {
+    const stopped = (text: string, native = false, budget = 100) => {
+      const view = run();
+      view.snapshot = { text, status: 'cancelled', elapsedMs: 1250, responseId: 'resp_1' };
+      const plan = makeSlackPlan(view, native, budget);
+      for (const part of plan.parts)
+        expect(() => durableSlackMessage(part, plan.rendererVersion)).not.toThrow();
+      return plan.parts.map((part) => part.text).join('\n');
+    };
+
+    it.each([true, false])('keeps its text, then says it was stopped (native %p)', (native) => {
+      const text = stopped('Half an answer', native);
+      expect(text).toMatch(/Half an answer\n\nStopped\./);
+      expect(text).not.toContain('This request was cancelled.');
+    });
+
+    it.each(['', '  \n', '```librechat-presentation\n{"blocks":['])(
+      'says it was cancelled when there is nothing to keep: %j',
+      (text) => {
+        expect(stopped(text)).toContain('This request was cancelled.');
+        expect(stopped(text)).not.toContain('Stopped.');
+      },
+    );
+
+    it('puts the line after a code block that was still open, not inside it', () => {
+      const view = run();
+      view.snapshot = {
+        text: 'Run:\n```sh\nnpm ci',
+        status: 'cancelled',
+        elapsedMs: 1,
+        responseId: 'resp_1',
+      };
+      const plan = makeSlackPlan(view, true);
+      const blocks = durableSlackMessage(plan.parts[0], plan.rendererVersion).blocks ?? [];
+      expect(blocks).toContainEqual({
+        type: 'section',
+        text: { type: 'plain_text', text: 'Stopped.' },
+      });
+      expect(JSON.stringify(blocks.filter((block) => block.type !== 'section'))).not.toContain(
+        'Stopped.',
+      );
+    });
+
+    it.each(['```librechat-presentation\n{"blocks":[', '```librechat-pre'])(
+      'leaves out a formatted view it had not finished: %j',
+      (view) => {
+        const text = stopped('Here it is:\n' + view);
+        expect(text).toMatch(/Here it is:\n\nStopped\./);
+        expect(text).not.toContain('librechat-pre');
+        expect(text).not.toContain('"blocks"');
+      },
+    );
+
+    it('keeps an example of a formatted view inside another code block, and what follows it', () => {
+      const example = '````markdown\n```librechat-presentation\n{}\n';
+      const text = stopped('Example:\n' + example + '````\nExplanation');
+      expect(text).toContain('librechat-presentation');
+      expect(text).toMatch(/Explanation\n\nStopped\./);
+      expect(stopped('Example:\n' + example)).toContain('librechat-presentation');
+    });
+
+    it('leaves out an unfinished view whose own JSON mentions the marker', () => {
+      const text = stopped(
+        'Here it is:\n```librechat-presentation\n{"blocks":[{"code":"```librechat-presentation',
+      );
+      expect(text).toMatch(/Here it is:\n\nStopped\./);
+      expect(text).not.toContain('"blocks"');
+    });
+
+    it('keeps an unfinished code block in another language', () => {
+      expect(stopped('Run:\n```lua\nprint(1)')).toContain('print(1)');
+    });
+
+    it('still says it was stopped when the text is shortened to the delivery limit', () => {
+      const text = stopped('word '.repeat(20_000), false, 1);
+      expect(text).toContain('Stopped.');
+      expect(text).toContain('Reply shortened');
+    });
+  });
+
+  it('shows bullets Slack would otherwise print as hyphens, and keeps every other marker', () => {
+    const list = '- one\n  - nested *a*\n    * deeper\n+ two\n\n1. first\n   - under it\n2. second';
+    const [message] = renderSlackDocument(list);
+    expect(message.text).toBe(
+      '• one\n  ◦ nested _a_\n    ◦ deeper\n\n• two\n\n1. first\n   ◦ under it\n2. second',
+    );
+    expect(renderSlackDocument('a - b\n\n`- code`')[0].text).toBe('a - b\n\n`- code`');
+  });
+
   it('parses balanced and escaped link parentheses without touching literal code', () => {
     expect(safeMrkdwn('[docs](https://example.com/Foo_(bar))')).toBe(
       '<https://example.com/Foo_(bar)|docs>',
@@ -553,15 +642,20 @@ describe('immutable Slack plans', () => {
     expect(() => durableSlackMessage(part, rendererVersion)).toThrow();
   });
 
-  it('strips provider diagnostics on failures and cancellation and does not attach their artifacts', () => {
+  it('shows the text of a stopped run but not of a failed one, and attaches the artifacts of neither', () => {
     for (const status of ['failed', 'cancelled'] as const) {
       const view = run();
       view.snapshot!.status = status;
-      view.snapshot!.text = 'secret diagnostic';
+      view.snapshot!.text = 'partial answer';
       view.snapshot!.artifacts = [artifact];
       const plan = makeSlackPlan(view, true);
       expect(plan.parts.some((part) => part.kind === 'artifact')).toBe(false);
-      expect(plan.parts.map((part) => part.text).join()).not.toContain('secret diagnostic');
+      expect(
+        plan.parts
+          .map((part) => part.text)
+          .join()
+          .includes('partial answer'),
+      ).toBe(status === 'cancelled');
       expect(
         durableSlackMessage(plan.parts[0], rendererVersion).blocks?.some(
           (block) => block.type === 'context_actions',
