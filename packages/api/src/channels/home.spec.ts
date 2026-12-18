@@ -136,6 +136,27 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     let pref: SlackUserPreferenceRecord | null = null;
     let linked = false;
 
+    const getAgent = jest.fn(
+      async (id: string) =>
+        ({
+          'agent-1': {
+            id: 'agent-1',
+            name: 'Research Assistant',
+            description: 'Helps with research',
+            conversation_starters: ['Summarize recent notes'],
+          },
+          'agent-2': {
+            id: 'agent-2',
+            name: 'Code Reviewer',
+            conversation_starters: ['Review my PR'],
+          },
+          'agent-secret': { id: 'agent-secret', name: 'Private HR Agent' },
+          'agent-revoked-historical': {
+            id: 'agent-revoked-historical',
+            name: 'Revoked Historical Agent',
+          },
+        })[id] ?? null,
+    );
     const handlers = createSlackWorkspaceHomeHandlers({
       readSettings: async () => ({
         channels: channelConfigSchema.parse({
@@ -211,6 +232,26 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
             receivedAt: 1700000000000,
             conversationId: 'conv-1',
           },
+          {
+            runId: 'run-secret',
+            channelId: 'ch-secret',
+            agentId: 'agent-secret',
+            externalChannelId: 'D1',
+            externalThreadKey: 'D1:999.001',
+            state: 'delivered',
+            receivedAt: 1700000005000,
+            conversationId: 'conv-secret',
+          },
+          {
+            runId: 'run-revoked',
+            channelId: 'ch-old',
+            agentId: 'agent-revoked-historical',
+            externalChannelId: 'D1',
+            externalThreadKey: 'D1:888.001',
+            state: 'delivered',
+            receivedAt: 1700000004000,
+            conversationId: 'conv-revoked',
+          },
         ],
       },
       resolveWorkspaceActor: async () =>
@@ -223,22 +264,9 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
               channels: [ch1, ch2, chSecret],
             }
           : null,
-      canViewAgent: async (_actor, agentId) => agentId !== 'agent-secret',
-      getAgent: async (id) =>
-        ({
-          'agent-1': {
-            id: 'agent-1',
-            name: 'Research Assistant',
-            description: 'Helps with research',
-            conversation_starters: ['Summarize recent notes'],
-          },
-          'agent-2': {
-            id: 'agent-2',
-            name: 'Code Reviewer',
-            conversation_starters: ['Review my PR'],
-          },
-          'agent-secret': { id: 'agent-secret', name: 'Private HR Agent' },
-        })[id] ?? null,
+      canViewAgent: async (_actor, agentId) =>
+        agentId !== 'agent-secret' && agentId !== 'agent-revoked-historical',
+      getAgent,
       serviceToken: () => SERVICE_TOKEN,
       publicBaseUrl: 'https://chat.example',
       logError: jest.fn(),
@@ -287,7 +315,10 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     expect(homeRes.body.suggestedPrompts).toEqual([
       { title: 'Summarize recent notes', message: 'Summarize recent notes' },
     ]);
+    expect(homeRes.body.recentThreads).toHaveLength(1);
     expect(homeRes.body.recentThreads[0].url).toBe('https://chat.example/c/conv-1');
+    expect(getAgent).not.toHaveBeenCalledWith('agent-secret');
+    expect(getAgent).not.toHaveBeenCalledWith('agent-revoked-historical');
 
     // Attempt to switch to unauthorized channel is rejected
     const forbidden = await request(app)

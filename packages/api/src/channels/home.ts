@@ -187,6 +187,7 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
     activeChannelId?: string;
     defaultChannelId?: string;
     agentsById: Map<string, SlackHomeAgentDoc | null>;
+    checkedAgents: Map<string, boolean>;
   }> {
     const uniqueAgentIds = [...new Set(actor.channels.map((channel) => channel.agentId))];
     const [viewResults, preference, defaultRoute] = await Promise.all([
@@ -198,6 +199,7 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
       deps.preferences.read({ tenantId, workspaceId, externalUserId }),
       deps.routes.read(workspaceId),
     ]);
+    const checkedAgents = new Map<string, boolean>(viewResults);
     const allowedAgentIds = new Set(
       viewResults.filter(([, allowed]) => allowed).map(([agentId]) => agentId),
     );
@@ -232,7 +234,7 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
         ...(channel.channelId === defaultChannelId ? { isDefault: true } : {}),
       };
     });
-    return { agents, activeChannelId, defaultChannelId, agentsById };
+    return { agents, activeChannelId, defaultChannelId, agentsById, checkedAgents };
   }
 
   function wrap<T extends z.infer<typeof workspaceActorBody>>(
@@ -314,7 +316,7 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
       } satisfies SlackHomeSnapshot);
       return;
     }
-    const [{ agents, activeChannelId, agentsById }, rawThreads] = await Promise.all([
+    const [{ agents, activeChannelId, agentsById, checkedAgents }, rawThreads] = await Promise.all([
       authorizedWorkspaceAgents(actor, workspace.workspaceId, input.tenantId, input.externalUserId),
       deps.home.listRecentUserThreads({
         tenantId: input.tenantId,
@@ -323,8 +325,20 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
         limit: MAX_HOME_THREADS,
       }),
     ]);
+    const uncheckedThreadAgents = [
+      ...new Set(rawThreads.map((t) => t.agentId).filter((id) => !checkedAgents.has(id))),
+    ];
+    if (uncheckedThreadAgents.length) {
+      const extraChecks = await Promise.all(
+        uncheckedThreadAgents.map(async (id) => [id, await deps.canViewAgent(actor, id)] as const),
+      );
+      for (const [id, allowed] of extraChecks) checkedAgents.set(id, allowed);
+    }
+    const allowedThreads = rawThreads.filter(
+      (thread) => checkedAgents.get(thread.agentId) === true,
+    );
     const missingThreadAgents = [
-      ...new Set(rawThreads.map((t) => t.agentId).filter((id) => !agentsById.has(id))),
+      ...new Set(allowedThreads.map((t) => t.agentId).filter((id) => !agentsById.has(id))),
     ];
     if (missingThreadAgents.length) {
       const extraDocs = await Promise.all(
@@ -343,7 +357,7 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
       nativeSessions,
       ...(activeChannelId ? { activeChannelId } : {}),
       agents,
-      recentThreads: projectThreads(rawThreads, agentsById, deps.publicBaseUrl),
+      recentThreads: projectThreads(allowedThreads, agentsById, deps.publicBaseUrl),
       ...(suggestedPrompts.length ? { suggestedPrompts } : {}),
     } satisfies SlackHomeSnapshot);
   });
@@ -508,7 +522,11 @@ export function createSlackChannelHomeHandlers(deps: SlackChannelHomeDependencie
       nativeSessions,
       activeChannelId: channel.channelId,
       agents: [agent],
-      recentThreads: projectThreads(rawThreads, agentsById, deps.publicBaseUrl),
+      recentThreads: projectThreads(
+        rawThreads.filter((thread) => thread.agentId === channel.agentId),
+        agentsById,
+        deps.publicBaseUrl,
+      ),
       ...(suggestedPrompts.length ? { suggestedPrompts } : {}),
     } satisfies SlackHomeSnapshot);
   });

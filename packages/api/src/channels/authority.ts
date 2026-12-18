@@ -101,32 +101,44 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
       ? channel
       : null;
   }
-  async function resolveEligibleUser(
-    tenantId: string,
-    userId: string,
-  ): Promise<{ user: IUser; role: string } | null> {
+  async function loadEligibleUser(tenantId: string, userId: string): Promise<IUser | null> {
     const user = await deps.findUser(userId);
     if (
       !user ||
       String(user._id) !== userId ||
       (user.tenantId || '_') !== tenantId ||
+      !user.role ||
       (deps.enrollmentRequired ?? isTwoFactorEnrollmentRequired)(user)
     )
       return null;
-    if (!user.role) return null;
+    return user;
+  }
+
+  function isEligible(
+    role: Awaited<ReturnType<typeof deps.getRole>>,
+    config: Awaited<ReturnType<typeof deps.getConfig>>,
+    active: boolean,
+  ): boolean {
+    return (
+      active &&
+      config.enabled &&
+      role?.permissions?.[PermissionTypes.REMOTE_AGENTS]?.[Permissions.USE] === true &&
+      role?.permissions?.[PermissionTypes.AGENTS]?.[Permissions.USE] === true
+    );
+  }
+
+  async function resolveEligibleUser(
+    tenantId: string,
+    userId: string,
+  ): Promise<{ user: IUser; role: string } | null> {
+    const user = await loadEligibleUser(tenantId, userId);
+    if (!user?.role) return null;
     const [role, config, active] = await Promise.all([
       deps.getRole(user.role),
       deps.getConfig(user),
       deps.isPrincipalActive(userId),
     ]);
-    if (
-      !active ||
-      !config.enabled ||
-      role?.permissions?.[PermissionTypes.REMOTE_AGENTS]?.[Permissions.USE] !== true ||
-      role?.permissions?.[PermissionTypes.AGENTS]?.[Permissions.USE] !== true
-    )
-      return null;
-    return { user, role: user.role };
+    return isEligible(role, config, active) ? { user, role: user.role } : null;
   }
 
   async function canViewAgent(
@@ -148,9 +160,18 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
       const channel = await current(actor);
       if (!channel || (channel.credentialMode === 'shared' && channel.createdBy !== userId))
         return false;
-      const eligible = await resolveEligibleUser(actor.tenantId, userId);
-      if (!eligible) return false;
-      return canViewAgent({ userId, role: eligible.role }, channel.agentId);
+      const user = await loadEligibleUser(actor.tenantId, userId);
+      if (!user?.role) return false;
+      const [role, config, active, permissions] = await Promise.all([
+        deps.getRole(user.role),
+        deps.getConfig(user),
+        deps.isPrincipalActive(userId),
+        deps.getAgentPermissions(channel.agentId, { id: userId, role: user.role }),
+      ]);
+      return (
+        isEligible(role, config, active) &&
+        (permissions & PermissionBits.VIEW) === PermissionBits.VIEW
+      );
     },
     publicBaseUrl: deps.publicBaseUrl,
     ticketLifetimeMs: defaults.ticketLifetimeMs,
