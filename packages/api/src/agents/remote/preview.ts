@@ -13,13 +13,28 @@ export interface AnswerPreview {
   close: () => void;
 }
 
-/** The answer's text parts, joined as the final `output_text` items are, so a preview is its start. */
+/**
+ * Text written before and after a tool call, as separate paragraphs. `after` may still be growing:
+ * the gap counts the line breaks it starts with, so an earlier result stays the start of a later one.
+ */
+export function joinAnswer(before: string, after: string): string {
+  if (!before || !after) return before + after;
+  const breaks = /\n*$/.exec(before)![0].length + /^\n*/.exec(after)![0].length;
+  return before + '\n'.repeat(Math.max(2 - breaks, 0)) + after;
+}
+
+/** The answer's text parts, joined as `responseOutputText` joins them, so a preview is its start. */
 export function answerText(parts: ReadonlyArray<MessageContentComplex | undefined>): string {
   let text = '';
+  let segment = '';
   for (const part of parts) {
-    if (part?.type === ContentTypes.TEXT && typeof part.text === 'string') text += part.text;
+    if (part?.type === ContentTypes.TOOL_CALL) {
+      text = joinAnswer(text, segment);
+      segment = '';
+    } else if (part?.type === ContentTypes.TEXT && typeof part.text === 'string')
+      segment += part.text;
   }
-  return text;
+  return joinAnswer(text, segment);
 }
 
 /**
@@ -63,7 +78,7 @@ export function createAnswerPreview(options: {
       return;
     }
     pending = false;
-    const text = prefix + answerText(latest);
+    const text = joinAnswer(prefix, answerText(latest));
     if (text === written) return;
     busy = true;
     last = now();
