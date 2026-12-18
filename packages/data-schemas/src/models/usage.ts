@@ -41,6 +41,7 @@ interface Coverage {
   tenantId: string | null;
   since: Date;
   retentionDays: number;
+  windows?: Map<string, { first: Date; last: Date }>;
 }
 
 // One deployment marker per tenant. No item or account identity is retained.
@@ -48,6 +49,7 @@ const coverage = new Schema<Coverage>({
   tenantId: { type: String, unique: true },
   since: { type: Date, required: true },
   retentionDays: { type: Number, required: true },
+  windows: { type: Map, of: new Schema({ first: Date, last: Date }, { _id: false }) },
 });
 
 export function createUsageCoverageModel(mongoose: typeof import('mongoose')): Model<Coverage> {

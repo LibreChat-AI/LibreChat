@@ -9,10 +9,10 @@ import {
 import type { MCPOptions } from 'librechat-data-provider';
 import type { Model, QueryFilter } from 'mongoose';
 import type { MCPServerDocument } from '../types';
+import { purgeUsage, purgeByTenant } from './usageScope';
 import { runAsSystem } from '~/config/tenantContext';
 import { permissionBitSupersets } from './aclEntry';
 import { createListingMethods } from './listing';
-import { purgeUsage } from './usageScope';
 import logger from '~/config/winston';
 
 const NORMALIZED_LIMIT_DEFAULT = 20;
@@ -845,8 +845,8 @@ export function createMCPServerMethods(
     const MCPServer = mongoose.models.MCPServer as Model<MCPServerDocument>;
     const objectIds = ids.map((id) => new mongoose.Types.ObjectId(id));
     const servers = await MCPServer.find({ _id: { $in: objectIds } })
-      .select('serverName')
-      .lean<Array<{ serverName: string }>>();
+      .select('serverName tenantId')
+      .lean<Array<{ _id: Types.ObjectId; serverName: string; tenantId?: string }>>();
     await mongoose.models.MCPName.init();
     await Promise.all(
       servers.map(({ serverName }) =>
@@ -858,7 +858,7 @@ export function createMCPServerMethods(
       ),
     );
     const result = await MCPServer.deleteMany({ _id: { $in: objectIds } });
-    await purgeUsage(mongoose, 'mcp', objectIds);
+    await purgeByTenant(mongoose, 'mcp', servers);
     await detachServerListings(objectIds);
     /** ACL entries are the retry discovery key for sole-owned servers, so they go last. */
     await mongoose.models.AclEntry.deleteMany({

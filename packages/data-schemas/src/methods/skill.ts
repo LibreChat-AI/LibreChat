@@ -1897,7 +1897,7 @@ export function createSkillMethods(
     const Skill = mongoose.models.Skill as Model<ISkillDocument>;
     const SkillFile = mongoose.models.SkillFile as Model<ISkillFileDocument>;
     const objectId = new ObjectId(id);
-    const skill = await Skill.findById(objectId).select('_id deletingAt').lean();
+    const skill = await Skill.findById(objectId).select('_id deletingAt tenantId').lean();
     if (skill && !skill.deletingAt) {
       return {
         deleted: false,
@@ -1950,7 +1950,10 @@ export function createSkillMethods(
       };
     }
     const result = await Skill.deleteOne({ _id: objectId, deletingAt: { $exists: true } });
-    await purgeUsage(mongoose, 'skill', [objectId]);
+    // A retry can reach finalization after the parent has already gone.
+    // The durable journal retains its tenant even under a system sweep.
+    const source = skill ?? (await createSkillLifecycleMethods(mongoose).getSkillDeletion(id));
+    if (source) await purgeUsage(mongoose, 'skill', [objectId], source.tenantId ?? null);
     return {
       deleted: result.deletedCount === 1,
       skillAbsent: true,

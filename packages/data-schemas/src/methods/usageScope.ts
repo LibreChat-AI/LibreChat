@@ -15,15 +15,12 @@ export async function purgeUsage(
   mongoose: typeof import('mongoose'),
   kind: UsageKind,
   ids: Array<string | import('mongoose').Types.ObjectId>,
-  tenantId?: string | null,
+  tenantId: string | null,
 ): Promise<void> {
   if (!ids.length || !mongoose.models.ItemUsage) return;
   try {
     await createUsageModel(mongoose).deleteMany({
-      tenantId:
-        tenantId === undefined
-          ? tenantPartition(resolveTenantScope('Purge usage'))
-          : usagePartition(tenantId ?? undefined),
+      tenantId: usagePartition(tenantId ?? undefined),
       kind,
       itemId: { $in: ids.map(String) },
     });
@@ -32,4 +29,19 @@ export async function purgeUsage(
     // require a live item and the TTL bounds any rows left after an outage.
     logger.warn('[usage] Failed to purge deleted item usage', { kind });
   }
+}
+
+export async function purgeByTenant(
+  mongoose: typeof import('mongoose'),
+  kind: 'mcp' | 'prompt',
+  rows: Array<{ _id: import('mongoose').Types.ObjectId; tenantId?: string }>,
+): Promise<void> {
+  const groups = new Map<string | null, string[]>();
+  for (const { _id, tenantId } of rows) {
+    const key = tenantId ?? null;
+    const ids = groups.get(key) ?? [];
+    ids.push(String(_id));
+    groups.set(key, ids);
+  }
+  for (const [tenant, ids] of groups) await purgeUsage(mongoose, kind, ids, tenant);
 }

@@ -94,10 +94,53 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     if (!row) return null;
     // The viewer may retain activity longer than the deployment. Only days
     // inside both the collection interval and the tenant TTL are complete.
-    const first = midnight(now).getTime() - (row.retentionDays - 1) * dayMs;
+    const today = midnight(now).getTime();
+    let first = today - (row.retentionDays - 1) * dayMs;
+    // A shorter actor TTL can leave gaps after expiry. Bound the potential
+    // loss by the last day that TTL was actually used, even after a restart.
+    for (const [days, window] of Object.entries(row.windows ?? {})) {
+      const expired = today - Number(days) * dayMs;
+      if (expired >= window.first.getTime()) {
+        first = Math.max(first, Math.min(expired, window.last.getTime()) + dayMs);
+      }
+    }
     return new Date(Math.max(first, row.since.getTime()));
   }
   const { resolveUsageItem, names, liveStages } = usageCatalog(mongoose);
+
+  // Coalesce shorter policies by tenant and UTC day, never by actor. The
+  // default TTL needs no extra write. Only deployment changes create coverage.
+  const observed = new Map<string, Promise<void> | true>();
+  let observedDay = 0;
+  async function noteRetention(tenantId: string | null, days: number, day: Date) {
+    const today = midnight(new Date()).getTime();
+    if (today !== observedDay) {
+      observed.clear();
+      observedDay = today;
+    }
+    const key = JSON.stringify([tenantId, days, day]);
+    const existing = observed.get(key);
+    if (existing === true) return;
+    if (existing) return existing;
+    const pending = coverage
+      .updateOne(
+        { tenantId },
+        {
+          $min: { [`windows.${days}.first`]: day },
+          $max: { [`windows.${days}.last`]: day },
+        },
+      )
+      .then((result) => {
+        if (result.matchedCount) observed.set(key, true);
+        else observed.delete(key);
+      })
+      .catch((error) => {
+        observed.delete(key);
+        throw error;
+      });
+    observed.set(key, pending);
+    return pending;
+  }
 
   async function recordItemUsage(input: Use) {
     const { userId, secret, at = new Date(), failed = false, retentionDays = 90 } = input;
@@ -113,6 +156,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
       .digest();
     const actor = createHmac('sha256', key).update(userId).digest('hex');
     const day = midnight(at);
+    if (retentionDays < 90) await noteRetention(item.tenantId, retentionDays, day);
     await model.updateOne(
       { ...item, day, actor },
       {
