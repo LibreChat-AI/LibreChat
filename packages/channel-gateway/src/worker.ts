@@ -48,7 +48,28 @@ const fallbackStreamErrors = new Set([
   'unknown_method',
   'method_not_supported_for_channel_type',
 ]);
+const THREAD_TITLE_MAX_POINTS = 60;
 class YieldRun extends Error {}
+
+/** Derives a concise dynamic Slack thread title from the user's first prompt. */
+export function deriveThreadTitle(input: string, fallback?: string): string | undefined {
+  const cleaned = input
+    .replace(/<[@!#][^>\s]+(?:\|[^>]*)?>/g, ' ')
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) {
+    const name = fallback?.trim();
+    return name ? `${name} conversation`.slice(0, 200) : undefined;
+  }
+  const points = [...cleaned];
+  if (points.length <= THREAD_TITLE_MAX_POINTS) return cleaned;
+  const slice = points.slice(0, THREAD_TITLE_MAX_POINTS - 1).join('');
+  const boundary = slice.lastIndexOf(' ');
+  const prefix =
+    boundary >= Math.floor(THREAD_TITLE_MAX_POINTS / 2) ? slice.slice(0, boundary) : slice;
+  return `${prefix.trimEnd()}…`;
+}
 
 export function terminalSnapshot(run: ChannelRunView): boolean {
   return !!run.snapshot && ['completed', 'failed', 'cancelled'].includes(run.snapshot.status);
@@ -421,6 +442,7 @@ export class ChannelWorker {
     let sessionStatus = '';
     let sessionUpdated = 0;
     let sessionRetry = 0;
+    let threadTitled = false;
     let lastProgressWrite = 0;
     const syncProgress = async (current: ChannelRunView) => {
       check();
@@ -431,6 +453,7 @@ export class ChannelWorker {
           native = true;
         else if (terminalSnapshot(current) || Date.now() >= sessionRetry) {
           const target = address(current);
+          const title = deriveThreadTitle(current.admission.input, bundle.agent.name);
           try {
             await this.slack.setSessionStatus(
               token,
@@ -438,9 +461,7 @@ export class ChannelWorker {
                 channel: target.channel,
                 threadTs: target.thread_ts,
                 status,
-                title: bundle.agent.name
-                  ? `${bundle.agent.name} conversation`.slice(0, 200)
-                  : undefined,
+                title,
               },
               signal,
             );
@@ -451,6 +472,24 @@ export class ChannelWorker {
           } catch {
             sessionRetry = Date.now() + 60000;
             this.log.warn('native_status_unavailable');
+          }
+          if (
+            native &&
+            !threadTitled &&
+            current.sequence === 1 &&
+            title &&
+            target.channel.startsWith('D')
+          ) {
+            threadTitled = true;
+            try {
+              await this.slack.setThreadTitle(
+                token,
+                { channelId: target.channel, threadTs: target.thread_ts, title },
+                signal,
+              );
+            } catch {
+              this.log.warn('native_thread_title_unavailable');
+            }
           }
         }
       }

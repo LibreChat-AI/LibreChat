@@ -122,6 +122,7 @@ function fixture(messageAdapter?: boolean) {
           },
         });
       if (path.endsWith('/stop-thread')) return json({ cancellationRequested: false });
+      if (path.endsWith('/assistant/thread')) return json({ authorized: true });
       throw new Error(`Unexpected fixture path ${path}`);
     },
   );
@@ -332,6 +333,35 @@ function parity(enabled: boolean | undefined) {
       current.calls.length = 0;
       expect((await send({ ...envelope(), ...origin, event })).status).toBe(200);
       expect(current.calls.at(-1)?.path).toBe('/api/channels/service/binding-a/runs/stop-thread');
+    }
+    expect(current.normalize).not.toHaveBeenCalled();
+  });
+  it('routes assistant_thread_started and assistant_thread_context_changed outside the message adapter', async () => {
+    const started = {
+      ...envelope(),
+      event: {
+        type: 'assistant_thread_started',
+        event_ts: '1.000003',
+        assistant_thread: {
+          user_id: 'UACTOR',
+          channel_id: 'D1',
+          thread_ts: '1.000003',
+          context: { channel_id: 'C1', team_id: 'T1' },
+        },
+      },
+    };
+    const changed = {
+      ...started,
+      event: {
+        ...started.event,
+        type: 'assistant_thread_context_changed',
+        event_ts: '1.000004',
+      },
+    };
+    for (const payload of [started, changed]) {
+      current.calls.length = 0;
+      expect((await send(payload)).status).toBe(200);
+      expect(current.calls.at(-1)?.path).toBe('/api/channels/service/binding-a/assistant/thread');
     }
     expect(current.normalize).not.toHaveBeenCalled();
   });

@@ -19,16 +19,17 @@ it.each(transports)('installs the DM capabilities consumed by the %s gateway', (
 });
 
 it.each(transports)(
-  'makes the bot an agent with its scope and native Stop only with native sessions (%s)',
+  'enables agent view, scope, native Stop, and assistant thread events by default, and omits them when disabled (%s)',
   (transport) => {
     const input = { ...binding, transport, gatewayUrl: 'https://gateway.example' };
     const plain = buildSlackChannelManifest({ ...input, nativeSessions: false });
     expect(plain.features).not.toHaveProperty('agent_view');
     expect(plain.oauth_config.scopes.bot).not.toContain('assistant:write');
     expect(plain.settings.event_subscriptions.bot_events).not.toContain('agent_session_stopped');
-    expect(buildSlackChannelManifest(input)).toEqual(plain);
+    expect(plain.settings.event_subscriptions.bot_events).not.toContain('assistant_thread_started');
 
     const sessions = buildSlackChannelManifest({ ...input, nativeSessions: true });
+    expect(buildSlackChannelManifest(input)).toEqual(sessions);
     expect(sessions.features.agent_view).toEqual({ agent_description: 'Test Agent' });
     expect(sessions.oauth_config.scopes.bot).toEqual([
       ...plain.oauth_config.scopes.bot,
@@ -37,6 +38,8 @@ it.each(transports)(
     expect(sessions.settings.event_subscriptions.bot_events).toEqual([
       ...plain.settings.event_subscriptions.bot_events,
       'agent_session_stopped',
+      'assistant_thread_started',
+      'assistant_thread_context_changed',
     ]);
   },
 );
@@ -73,7 +76,15 @@ it('declares only bot capabilities used by channels, without public ingress in S
   expect(manifest.settings.socket_mode_enabled).toBe(true);
   expect(manifest.settings.interactivity).toEqual({ is_enabled: true });
   expect(manifest.settings.event_subscriptions).toEqual({
-    bot_events: ['app_mention', 'message.im', 'reaction_added', 'reaction_removed'],
+    bot_events: [
+      'app_mention',
+      'message.im',
+      'reaction_added',
+      'reaction_removed',
+      'agent_session_stopped',
+      'assistant_thread_started',
+      'assistant_thread_context_changed',
+    ],
   });
   expect(manifest.oauth_config.scopes.bot).toEqual([
     'app_mentions:read',
@@ -83,6 +94,7 @@ it('declares only bot capabilities used by channels, without public ingress in S
     'files:write',
     'im:write',
     'im:history',
+    'assistant:write',
   ]);
   expect(JSON.stringify(manifest)).not.toMatch(/users:read|channels:history|user_scope/);
 });
