@@ -2,14 +2,14 @@ import { createServer } from 'node:http';
 import { Registry, collectDefaultMetrics, Counter, Histogram } from 'prom-client';
 import type { Server } from 'node:http';
 import type { SocketConnection } from './socket';
-import { DiscordTokenConfigError, loadBootstrap, resolveGatewayConfig } from './config';
-import { ChannelWorker, recoveryEvent } from './worker';
+import { GatewayStartupError, startupFailure, systemCode } from './startup';
+import { loadBootstrap, resolveGatewayConfig } from './config';
 import { runSharedWorkers } from './shared/worker';
 import { DiscordGatewayApp } from './discord/app';
 import { WorkspaceClient } from './shared/client';
 import { SharedGatewayApp } from './shared/app';
 import { slack as provider } from './providers';
-import { ServiceError } from './transport';
+import { ChannelWorker } from './worker';
 import { connectSocket } from './socket';
 import { ChannelClient } from './client';
 import { scrapeAllowed } from './http';
@@ -134,11 +134,26 @@ async function main(): Promise<void> {
     listener.headersTimeout = 5000;
     listener.maxConnections = 128;
     await new Promise<void>((resolve, reject) => {
-      listener.once('error', reject);
+      listener.once('error', (error) =>
+        reject(
+          new GatewayStartupError(
+            'listen_failed',
+            'The gateway could not listen on its port',
+            ['PORT', 'LISTEN_HOST'],
+            systemCode(error),
+          ),
+        ),
+      );
       listener.listen(config.PORT, config.LISTEN_HOST, resolve);
     });
     controller.signal.throwIfAborted();
-    if (startSocket) connection = await startSocket();
+    if (startSocket)
+      connection = await startSocket().catch((error: unknown) => {
+        if (error instanceof GatewayStartupError || controller.signal.aborted) throw error;
+        throw new GatewayStartupError('slack_socket_failed', 'Slack Socket Mode did not connect', [
+          'SLACK_APP_TOKEN',
+        ]);
+      });
     application.ready = true;
     logger.info('channel_gateway_started');
     worker = startWorker();
@@ -161,8 +176,6 @@ async function main(): Promise<void> {
 }
 
 void main().catch((error: unknown) => {
-  if (error instanceof DiscordTokenConfigError) logger.error(error.message);
-  if (error instanceof ServiceError) logger.error(recoveryEvent(error));
-  logger.error('channel_gateway_startup_failed');
+  logger.error('channel_gateway_startup_failed', startupFailure(error));
   process.exitCode = 1;
 });
