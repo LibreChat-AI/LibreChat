@@ -34,8 +34,11 @@ const CHANNEL_PAGE_SIZE = 200;
 const CHANNEL_CACHE_MS = 60_000;
 const CHANNEL_CACHE_ENTRIES = 500;
 const CHANNEL_RESULTS = 100;
-/** Bounds the routes read to mark channels as routed. */
+/** Bounds the routes and agent connections read for one table. */
 const ROUTE_PAGES = 20;
+const AGENT_PAGES = 20;
+/** A pasted channel link or ID, which reaches a channel the bounded list did not read. */
+const CHANNEL_REFERENCE = /(?:^|\/archives\/)([CG][A-Z0-9]{6,})(?:$|[/?#])/;
 
 const identifier = z
   .string()
@@ -46,7 +49,7 @@ const externalChannelId = z
   .string()
   .regex(/^[CG][A-Z0-9]+$/)
   .max(128);
-const channelQuery = z.object({ q: z.string().trim().max(80).optional() }).strict();
+const channelQuery = z.object({ q: z.string().trim().max(200).optional() }).strict();
 const routeQuery = z
   .object({
     cursor: z
@@ -65,20 +68,22 @@ const assignInput = z
 const removeInput = z
   .object({ externalChannelId: externalChannelId.optional(), expectedRevision: identifier })
   .strict();
+const slackChannelSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  is_private: z.boolean().optional(),
+  is_archived: z.boolean().optional(),
+});
 const slackChannels = z.object({
   ok: z.boolean(),
   error: z.string().optional(),
-  channels: z
-    .array(
-      z.object({
-        id: z.string(),
-        name: z.string(),
-        is_private: z.boolean().optional(),
-        is_archived: z.boolean().optional(),
-      }),
-    )
-    .optional(),
+  channels: z.array(slackChannelSchema).optional(),
   response_metadata: z.object({ next_cursor: z.string().optional() }).optional(),
+});
+const slackChannel = z.object({
+  ok: z.boolean(),
+  error: z.string().optional(),
+  channel: slackChannelSchema.optional(),
 });
 const slackResult = z.object({ ok: z.boolean(), error: z.string().optional() });
 
@@ -323,13 +328,19 @@ export function createSlackWorkspaceAdminHandlers(deps: {
   }
 
   async function agentOptions(context: Context): Promise<SlackWorkspaceAgentOption[]> {
-    const connections = await deps.channels.listWorkspaceAgentChannels(
-      context.workspace.workspaceId,
-      context.channels.maxMetadataPageSize,
-    );
     const agents = new Map<string, string>();
-    for (const connection of connections)
-      if (!agents.has(connection.agentId)) agents.set(connection.agentId, connection.channelId);
+    let cursor: string | undefined;
+    for (let page = 0; page < AGENT_PAGES; page++) {
+      const result = await deps.channels.listWorkspaceAgentChannels(
+        context.workspace.workspaceId,
+        cursor,
+        context.channels.maxMetadataPageSize,
+      );
+      for (const connection of result.channels)
+        if (!agents.has(connection.agentId)) agents.set(connection.agentId, connection.channelId);
+      if (!result.next) break;
+      cursor = result.next;
+    }
     const names = await Promise.all(
       [...agents.keys()].map((agentId) =>
         deps.getAgentName(agentId, context.principal.tenantId, { userId: context.principal.id }),
@@ -341,6 +352,23 @@ export function createSlackWorkspaceAdminHandlers(deps: {
     });
   }
 
+  /** Finds one channel by ID, for a workspace with more channels than the list reads. */
+  async function findChannel(context: Context, id: string): Promise<SlackChannelOption | null> {
+    const result = slackChannel.parse(await slack(context, 'conversations.info', { channel: id }));
+    if (!result.ok) {
+      if (result.error === 'channel_not_found') return null;
+      throw new SlackRefusal(result.error ?? 'slack_unavailable');
+    }
+    const channel = result.channel;
+    if (!channel || channel.is_archived || !/^[CG]/.test(channel.id)) return null;
+    return {
+      id: channel.id,
+      name: channel.name,
+      private: channel.is_private === true,
+      routed: false,
+    };
+  }
+
   return {
     channels: managed(async (req, res, context) => {
       const input = channelQuery.safeParse(req.query);
@@ -348,9 +376,16 @@ export function createSlackWorkspaceAdminHandlers(deps: {
         res.sendStatus(400);
         return;
       }
+      const reference = CHANNEL_REFERENCE.exec(input.data.q ?? '')?.[1];
       const [listed, routed] = await Promise.all([listChannels(context), routedChannels(context)]);
       const query = (input.data.q ?? '').replace(/^#/, '').toLowerCase();
-      const matches = listed.channels.filter((channel) => channel.name.includes(query));
+      let matches = reference
+        ? listed.channels.filter((channel) => channel.id === reference)
+        : listed.channels.filter((channel) => channel.name.includes(query));
+      if (reference && !matches.length) {
+        const found = await findChannel(context, reference);
+        matches = found ? [found] : [];
+      }
       res.json({
         channels: matches
           .slice(0, CHANNEL_RESULTS)

@@ -143,6 +143,8 @@ describe('Slack workspace administration', () => {
               ],
               response_metadata: { next_cursor: 'page-2' },
             });
+      if (String(url).endsWith('/conversations.info'))
+        return reply({ ok: true, channel: { id: params.get('channel'), name: 'far-away' } });
       return reply({ ok: true });
     });
     await runAsSystem(async () => {
@@ -171,6 +173,15 @@ describe('Slack workspace administration', () => {
     expect(picker.body.channels.map((channel: { name: string }) => channel.name)).toEqual([
       'sales',
       'sales-leads',
+    ]);
+
+    // A pasted link reaches a channel past the pages the list reads.
+    const linked = await request
+      .get(`/${workspaceId}/channels`)
+      .query({ q: 'https://acme.slack.com/archives/C9OTHER1' })
+      .expect(200);
+    expect(linked.body.channels).toEqual([
+      { id: 'C9OTHER1', name: 'far-away', private: false, routed: false },
     ]);
 
     const assigned = await request
