@@ -27,6 +27,7 @@ router.get(
     isInsightsEnabled,
     resolveUsageItem: db.resolveUsageItem,
     getItemUsage: db.getItemUsage,
+    getUsageSince: db.getUsageSince,
     getUsageComparison: db.getUsageComparison,
     getUsageSections: db.getUsageSections,
   }),
