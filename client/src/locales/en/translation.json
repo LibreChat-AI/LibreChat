@@ -487,7 +487,6 @@
   "com_ui_channels_install_step": "Create the Slack app",
   "com_ui_channels_credentials_where": "Find the App ID and Signing Secret under Basic Information in your Slack app. The Bot User OAuth Token is under OAuth & Permissions, once the app is installed.",
   "com_ui_channels_credentials_step": "Add credentials",
-  "com_ui_channels_download_manifest": "Download manifest",
   "com_ui_channels_description": "Lets people chat with this agent from other apps, such as Slack, through a connected gateway.",
   "com_ui_channels_save_first": "Save this agent to set up channels.",
   "com_ui_channels_gateway_admin_note": "For admins: Slack only reaches LibreChat while the channel gateway is running with SLACK_APP_TOKEN set.",
