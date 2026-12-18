@@ -23,6 +23,7 @@ const {
   mergeDeploymentSkillIds,
   createDeploymentSkillMethods,
   createSkillFileSaver,
+  createSkillLearningDeps,
   createSkillManagementFileSaver,
   createSkillStorageResolver,
   isDeploymentSkillFileSource,
@@ -344,19 +345,8 @@ function getSkillToolDeps() {
   return skillToolDeps;
 }
 
-const skillLearningDeps = {
-  findSkillsByName: db.listSkillLearningTargets,
-  getSkillsByIds: db.getSkillLearningTargets,
-  findSkillAccess: (skillId) => db.findEntriesByResource(ResourceType.SKILL, skillId),
-  findSharedSkillIds: (skillIds, ownerId) =>
-    db.findSharedResourceIds(ResourceType.SKILL, skillIds, ownerId, PermissionBits.EDIT),
-  findEditableSharedAgentIds: (agentIds, ownerId) =>
-    db.findSharedResourceIds(ResourceType.AGENT, agentIds, ownerId, PermissionBits.EDIT),
-  canEditSkill,
-};
-
 function getSkillLearningDeps() {
-  return skillLearningDeps;
+  return createSkillLearningDeps(db, canEditSkill);
 }
 
 module.exports = {

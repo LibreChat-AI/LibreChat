@@ -4,9 +4,11 @@ import {
   isUserEditableSkillSource,
   isEphemeralAgentId,
   PermissionBits,
+  ResourceType,
   Constants as ProviderConstants,
 } from 'librechat-data-provider';
 import type { SkillLearningHoldReason } from 'librechat-data-provider';
+import type { AllMethods } from '@librechat/data-schemas';
 import type {
   UsedSkill,
   TaintSource,
@@ -20,6 +22,29 @@ import type { ServerRequest } from '~/types';
 import { OBJECT_ID, WRITE_TOOL_SET, skillNameFromPath } from './mode';
 import { matchesToolApprovalPatterns } from '~/agents/hitl/policy';
 import { branches, noteSkillUsed, usedByRequest } from './state';
+
+/** A skill's own sharing check includes readers. Other inputs matter when someone can edit them. */
+export function createSkillLearningDeps(
+  db: Pick<
+    AllMethods,
+    | 'listSkillLearningTargets'
+    | 'getSkillLearningTargets'
+    | 'findEntriesByResource'
+    | 'findSharedResourceIds'
+  >,
+  canEditSkill: SkillLearningDeps['canEditSkill'],
+): SkillLearningDeps {
+  return {
+    findSkillsByName: db.listSkillLearningTargets,
+    getSkillsByIds: db.getSkillLearningTargets,
+    findSkillAccess: (skillId) => db.findEntriesByResource(ResourceType.SKILL, skillId),
+    findSharedSkillIds: (skillIds, ownerId) =>
+      db.findSharedResourceIds(ResourceType.SKILL, skillIds, ownerId, PermissionBits.EDIT),
+    findEditableSharedAgentIds: (agentIds, ownerId) =>
+      db.findSharedResourceIds(ResourceType.AGENT, agentIds, ownerId, PermissionBits.EDIT),
+    canEditSkill,
+  };
+}
 
 /**
  * Tools whose results stay inside the conversation: the `skill` tool (a skill from someone else

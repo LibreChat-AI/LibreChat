@@ -32,3 +32,4 @@ export {
   resolveSkillLearningRun,
 } from './gate';
 export { authorizeSkillWrite, checkAutomaticWrite, logSkillLearningApplied } from './write';
+export { createSkillLearningDeps } from './provenance';
