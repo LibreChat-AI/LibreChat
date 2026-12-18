@@ -32,6 +32,7 @@ export interface RemoteSetupParams
     Pick<InitializeAgentParams, 'manualSkills'>,
     Pick<RemoteDiscoveryParams, 'getClientToolNames' | 'onMCPLoad'> {
   envelope: AgentRunEnvelope;
+  isResume?: boolean;
   executionContext: ExecutionContext;
   conversationId: string;
   signal: AbortSignal;
@@ -147,6 +148,7 @@ export async function setUpRemoteAgentRun(
     agent,
     runtime,
     envelope: { principal, payload },
+    isResume,
     executionContext,
     conversationId,
     parentMessageId,
@@ -193,6 +195,7 @@ export async function setUpRemoteAgentRun(
   };
   const { listSkillsByAccess, listAlwaysApplySkills, getSkillByName } = deps.getSkillMethods();
   const turnUsage = createTurnUsage({
+    isResume,
     enabled: appConfig?.interfaceConfig?.usageStats,
     retentionDays: appConfig?.interfaceConfig?.usageStatsRetentionDays,
     user: { id: userId, tenantId: principal.tenantId },
@@ -295,6 +298,7 @@ export async function setUpRemoteAgentRun(
       fileSearchAvailable,
       resolveWebSearchGrant,
       resolveLinkedInstructions,
+      recordLinkedPromptUsage: !isResume,
       /** No later turn of an API run would report what a tool does after the run, so no agent of
        *  one is offered background calls, whatever the deployment or the agent allows. */
       backgroundToolsAvailable: false,
@@ -326,6 +330,7 @@ export async function setUpRemoteAgentRun(
       fileSearchAvailable,
       resolveWebSearchGrant,
       resolveLinkedInstructions,
+      recordLinkedPromptUsage: !isResume,
       memoryAvailable,
       skillCreateAllowed,
       skillAccess: {
