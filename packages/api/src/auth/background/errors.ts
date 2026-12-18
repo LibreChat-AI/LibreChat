@@ -1,0 +1,59 @@
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
+
+export const BACKGROUND_SIGN_IN_REQUIRED_CODE = 'background_sign_in_required';
+export const BACKGROUND_SIGN_IN_UNAVAILABLE_CODE = 'background_sign_in_unavailable';
+
+export type BackgroundSignInRequiredReason =
+  | 'missing'
+  | 'expired'
+  | 'idle'
+  | 'refused'
+  | 'unreadable'
+  | 'identity_mismatch'
+  | 'permission_lost';
+
+/** The run needs the user's sign-in and has none it may use. Only the user can fix it. */
+export class BackgroundSignInRequiredError extends OpenIDReauthRequiredError {
+  readonly code = BACKGROUND_SIGN_IN_REQUIRED_CODE;
+
+  constructor(readonly reason: BackgroundSignInRequiredReason) {
+    super('Sign in again to let this run act for you');
+    this.name = 'BackgroundSignInRequiredError';
+  }
+}
+
+export type BackgroundSignInErrorCode =
+  | 'disabled'
+  | 'forbidden'
+  | 'flow_invalid'
+  | 'identity_mismatch'
+  | 'offline_access_unavailable'
+  | 'unavailable';
+
+const STATUS: Record<BackgroundSignInErrorCode, number> = {
+  disabled: 404,
+  forbidden: 403,
+  flow_invalid: 400,
+  identity_mismatch: 403,
+  offline_access_unavailable: 502,
+  unavailable: 503,
+};
+
+/** Carries no cause: a provider's or the store's own error can quote a credential. */
+export class BackgroundSignInError extends Error {
+  readonly statusCode: number;
+
+  constructor(readonly code: BackgroundSignInErrorCode) {
+    super(`Background sign-in failed: ${code}`);
+    this.name = 'BackgroundSignInError';
+    this.statusCode = STATUS[code];
+  }
+}
+
+/** The identity provider definitely refused the refresh token, as opposed to not answering. */
+export class BackgroundSignInRefusedError extends Error {
+  constructor() {
+    super('The identity provider refused the stored sign-in');
+    this.name = 'BackgroundSignInRefusedError';
+  }
+}

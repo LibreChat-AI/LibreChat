@@ -1,0 +1,540 @@
+import { z } from 'zod';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { logger, decryptV2, encryptV2, tenantStorage } from '@librechat/data-schemas';
+import type { TokenMethods } from '@librechat/data-schemas';
+import type { BackgroundSignInRequiredReason } from './errors';
+import {
+  BackgroundSignInError,
+  BackgroundSignInRefusedError,
+  BackgroundSignInRequiredError,
+} from './errors';
+import { isOpenIdIssuerMatch, normalizeOpenIdIssuer } from '~/auth/openid';
+import { getSafeErrorMetadata } from '~/utils';
+
+export const BACKGROUND_SIGN_IN_TOKEN_TYPE = 'background_sign_in';
+export const BACKGROUND_SIGN_IN_FLOW_MS: number = 10 * 60 * 1000;
+/** A run must not start on a token about to expire: its headers are resolved once. */
+const REFRESH_SKEW_MS = 5 * 60 * 1000;
+/** Outlives one provider request, so a live replica never loses its claim. */
+const CLAIM_MS = 60 * 1000;
+const CLAIM_POLL_MS = 200;
+/** A use is recorded at most this often, so a busy user does not cost a write per run. */
+const USE_INTERVAL_MS = 60 * 60 * 1000;
+const WRITE_ATTEMPTS = 3;
+
+export interface BackgroundSignInPrincipal {
+  id: string;
+  provider?: string;
+  tenantId?: string;
+  openidId?: string;
+  openidIssuer?: string;
+  role?: string;
+  email?: string;
+}
+
+/** What the identity provider issued. `subject` and `issuer` come from a validated ID token. */
+export interface BackgroundSignInGrant {
+  accessToken: string;
+  refreshToken?: string;
+  idToken?: string;
+  /** Epoch milliseconds. */
+  expiresAt?: number;
+  subject?: string;
+  issuer?: string;
+}
+
+export interface BackgroundSignInProvider {
+  issuer(): string | undefined;
+  authorizationUrl(request: {
+    state: string;
+    nonce: string;
+    codeChallenge: string;
+    loginHint?: string;
+  }): Promise<string>;
+  exchange(
+    callback: URL,
+    checks: { state: string; nonce: string; codeVerifier: string },
+  ): Promise<BackgroundSignInGrant>;
+  /** Throws {@link BackgroundSignInRefusedError} only when the provider rejected the token. */
+  refresh(refreshToken: string): Promise<BackgroundSignInGrant>;
+}
+
+export interface BackgroundSignInSettings {
+  enabled: boolean;
+  maxAgeMs: number;
+  idleMs: number;
+}
+
+export interface BackgroundSignInDependencies {
+  store: Pick<TokenMethods, 'findToken' | 'replaceTokenIfCurrent' | 'deleteTokens'>;
+  provider: BackgroundSignInProvider;
+  getSettings(): Promise<BackgroundSignInSettings>;
+  /** The active account, or null once it is gone or being deleted. */
+  getPrincipal(userId: string): Promise<BackgroundSignInPrincipal | null>;
+  /** Whether the user may still start any run that acts without them. */
+  isPermitted(user: BackgroundSignInPrincipal): Promise<boolean>;
+  now?: () => number;
+  wait?: (ms: number) => Promise<void>;
+}
+
+/** Shaped as `IUser.federatedTokens`. The refresh token never leaves this module. */
+export interface BackgroundSignInTokens {
+  access_token: string;
+  id_token?: string;
+  /** Epoch seconds. */
+  expires_at?: number;
+}
+
+export interface BackgroundSignInStatus {
+  enabled: boolean;
+  connected: boolean;
+  connectedAt?: number;
+  expiresAt?: number;
+}
+
+export type BackgroundSignInRevocation =
+  | 'user_request'
+  | 'signed_out'
+  | 'unlinked'
+  | 'tenant_switched'
+  | 'permission_lost';
+
+export interface BackgroundSignIn {
+  enabled(): Promise<boolean>;
+  /** Where to send the user, and the sealed flow their browser brings back. */
+  begin(
+    user: BackgroundSignInPrincipal,
+    returnTo: string,
+  ): Promise<{ url: string; flow: string; maxAgeMs: number }>;
+  /** Whether `state` belongs to this flow; false for an ordinary sign-in's callback. */
+  matches(flow: string, state: string): Promise<boolean>;
+  complete(flow: string, callback: URL): Promise<{ returnTo: string }>;
+  resolve(user: BackgroundSignInPrincipal): Promise<BackgroundSignInTokens>;
+  status(user: BackgroundSignInPrincipal): Promise<BackgroundSignInStatus>;
+  /** Removes the sign-in, and voids one that was started before this and has not finished. */
+  revoke(user: BackgroundSignInPrincipal, reason: BackgroundSignInRevocation): Promise<void>;
+}
+
+/** Every write stores a fresh `version`, so the ciphertext compared on a swap is never reused. */
+const signInSchema = z.object({
+  kind: z.literal('sign_in'),
+  version: z.string(),
+  /** Fixed at capture and kept by refreshes, so a write can tell a reconnection apart. */
+  lineage: z.string(),
+  subject: z.string().min(1),
+  accessToken: z.string().min(1),
+  refreshToken: z.string().min(1),
+  idToken: z.string().optional(),
+  expiresAt: z.number(),
+  capturedAt: z.number(),
+  usedAt: z.number(),
+  claimedUntil: z.number().optional(),
+});
+const revokedSchema = z.object({
+  kind: z.literal('revoked'),
+  version: z.string(),
+  at: z.number(),
+});
+const recordSchema = z.discriminatedUnion('kind', [signInSchema, revokedSchema]);
+type SignInRecord = Omit<z.infer<typeof signInSchema>, 'version'>;
+type RevokedRecord = Omit<z.infer<typeof revokedSchema>, 'version'>;
+
+const flowSchema = z.object({
+  state: z.string().min(1),
+  nonce: z.string().min(1),
+  codeVerifier: z.string().min(1),
+  userId: z.string().min(1),
+  tenantId: z.string().optional(),
+  returnTo: z.string(),
+  startedAt: z.number(),
+});
+type Flow = z.infer<typeof flowSchema>;
+
+type Current =
+  | { state: 'absent' }
+  | { state: 'unreadable'; token: string }
+  | { state: 'revoked'; token: string; at: number }
+  | { state: 'signed_in'; token: string; record: SignInRecord };
+
+const random = (): string => randomBytes(32).toString('base64url');
+
+function sameText(left: string, right: string): boolean {
+  const digest = (value: string) => createHash('sha256').update(value).digest();
+  return timingSafeEqual(digest(left), digest(right));
+}
+
+const tokensOf = (record: SignInRecord): BackgroundSignInTokens => ({
+  access_token: record.accessToken,
+  ...(record.idToken ? { id_token: record.idToken } : {}),
+  expires_at: Math.floor(record.expiresAt / 1000),
+});
+
+/**
+ * A sign-in a user gives for runs that act for them while they are away: schedules, channel
+ * messages and API keys. It comes from its own authorization, never from the browser session, so
+ * neither one's refresh can invalidate the other's. Records live encrypted in the token
+ * collection, one per user, tenant and issuer, and change only by a conditional update.
+ */
+export function createBackgroundSignIn({
+  store,
+  provider,
+  getSettings,
+  getPrincipal,
+  isPermitted,
+  now = Date.now,
+  wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+}: BackgroundSignInDependencies): BackgroundSignIn {
+  const audit = (event: string, user: BackgroundSignInPrincipal, reason?: string): void => {
+    logger.info(`[backgroundSignIn] ${event}`, {
+      userId: user.id,
+      ...(user.tenantId ? { tenantId: user.tenantId } : {}),
+      ...(reason ? { reason } : {}),
+    });
+  };
+
+  const scopeOf = (user: BackgroundSignInPrincipal): string => {
+    const issuer = normalizeOpenIdIssuer(user.openidIssuer ?? provider.issuer()) ?? '';
+    const owner = createHash('sha256')
+      .update(JSON.stringify([user.tenantId ?? null, user.id, issuer]))
+      .digest('base64url');
+    return `${BACKGROUND_SIGN_IN_TOKEN_TYPE}:${owner}`;
+  };
+
+  /** Store calls run under the owner's tenant, whichever request they were made from. */
+  async function persist<T>(
+    user: BackgroundSignInPrincipal,
+    operation: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await (user.tenantId
+        ? tenantStorage.run({ tenantId: user.tenantId, userId: user.id }, operation)
+        : operation());
+    } catch (error) {
+      logger.error('[backgroundSignIn] Store unavailable', getSafeErrorMetadata(error));
+      throw new BackgroundSignInError('unavailable');
+    }
+  }
+
+  async function read(user: BackgroundSignInPrincipal): Promise<Current> {
+    const row = await persist(user, () => store.findToken({ scope: scopeOf(user) }));
+    if (!row) return { state: 'absent' };
+    const { token } = row;
+    try {
+      const record = recordSchema.parse(JSON.parse(await decryptV2(token)));
+      if (record.kind === 'revoked') return { state: 'revoked', token, at: record.at };
+      return { state: 'signed_in', token, record };
+    } catch {
+      logger.error('[backgroundSignIn] Stored record is unreadable', { userId: user.id });
+      return { state: 'unreadable', token };
+    }
+  }
+
+  /** Stores over exactly the version that was read; null when the row has moved on. */
+  async function write(
+    user: BackgroundSignInPrincipal,
+    expected: string | null,
+    record: SignInRecord | RevokedRecord,
+    expiresInMs: number,
+  ): Promise<string | null> {
+    const token = await encryptV2(JSON.stringify({ ...record, version: randomUUID() }));
+    const stored = await persist(user, () =>
+      store.replaceTokenIfCurrent(scopeOf(user), expected, {
+        userId: user.id,
+        type: BACKGROUND_SIGN_IN_TOKEN_TYPE,
+        token,
+        expiresIn: Math.max(1, Math.ceil(expiresInMs / 1000)),
+      }),
+    );
+    return stored ? token : null;
+  }
+
+  const writeSignIn = (
+    user: BackgroundSignInPrincipal,
+    expected: string | null,
+    record: SignInRecord,
+    { maxAgeMs, idleMs }: BackgroundSignInSettings,
+  ) =>
+    write(
+      user,
+      expected,
+      record,
+      Math.min(record.capturedAt + maxAgeMs, record.usedAt + idleMs) - now(),
+    );
+
+  const remove = (user: BackgroundSignInPrincipal, token: string) =>
+    persist(user, () => store.deleteTokens({ scope: scopeOf(user), token }));
+
+  function invalidity(
+    user: BackgroundSignInPrincipal,
+    record: SignInRecord,
+    settings: BackgroundSignInSettings,
+  ): BackgroundSignInRequiredReason | undefined {
+    if (record.subject !== user.openidId) return 'identity_mismatch';
+    if (record.capturedAt + settings.maxAgeMs <= now()) return 'expired';
+    if (record.usedAt + settings.idleMs <= now()) return 'idle';
+    return undefined;
+  }
+
+  async function refuse(
+    user: BackgroundSignInPrincipal,
+    token: string,
+    reason: BackgroundSignInRequiredReason,
+  ): Promise<never> {
+    await remove(user, token);
+    audit(reason === 'expired' || reason === 'idle' ? 'expired' : 'deleted', user, reason);
+    throw new BackgroundSignInRequiredError(reason);
+  }
+
+  /** An access token with no stated lifetime is used for this run and refreshed for the next. */
+  const expiryOf = (grant: BackgroundSignInGrant): number => grant.expiresAt ?? now();
+
+  /**
+   * Refreshes under the claim stored as `token`. Returns undefined when the row moved on, so the
+   * caller reads it again: a revocation or a reconnection always wins over this refresh.
+   */
+  async function refresh(
+    user: BackgroundSignInPrincipal,
+    token: string,
+    record: SignInRecord,
+    settings: BackgroundSignInSettings,
+  ): Promise<SignInRecord | undefined> {
+    let grant: BackgroundSignInGrant;
+    try {
+      grant = await provider.refresh(record.refreshToken);
+    } catch (error) {
+      if (error instanceof BackgroundSignInRefusedError) return refuse(user, token, 'refused');
+      logger.warn('[backgroundSignIn] Refresh unavailable', { userId: user.id });
+      await writeSignIn(user, token, { ...record, claimedUntil: undefined }, settings);
+      throw new BackgroundSignInError('unavailable');
+    }
+    if (
+      (grant.subject != null && grant.subject !== record.subject) ||
+      (grant.issuer != null &&
+        !isOpenIdIssuerMatch(user.openidIssuer ?? provider.issuer(), grant.issuer))
+    )
+      return refuse(user, token, 'identity_mismatch');
+
+    const next: SignInRecord = {
+      ...record,
+      accessToken: grant.accessToken,
+      refreshToken: grant.refreshToken ?? record.refreshToken,
+      idToken: grant.idToken ?? record.idToken,
+      expiresAt: expiryOf(grant),
+      usedAt: now(),
+      claimedUntil: undefined,
+    };
+    let expected = token;
+    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
+      if (await writeSignIn(user, expected, next, settings)) {
+        audit('refreshed', user);
+        return next;
+      }
+      /** Only a later claim on this same sign-in is overwritten: this holds the newer token. */
+      const current = await read(user);
+      if (current.state !== 'signed_in' || current.record.lineage !== record.lineage)
+        return undefined;
+      expected = current.token;
+    }
+    throw new BackgroundSignInError('unavailable');
+  }
+
+  async function revoke(
+    user: BackgroundSignInPrincipal,
+    reason: BackgroundSignInRevocation,
+  ): Promise<void> {
+    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
+      const current = await read(user);
+      const expected = current.state === 'absent' ? null : current.token;
+      /** Holds no credential, only the time, for as long as an earlier flow could still land. */
+      const marker: RevokedRecord = { kind: 'revoked', at: now() };
+      if (!(await write(user, expected, marker, BACKGROUND_SIGN_IN_FLOW_MS))) continue;
+      if (current.state === 'signed_in') audit('deleted', user, reason);
+      return;
+    }
+    throw new BackgroundSignInError('unavailable');
+  }
+
+  async function assertAllowed(user: BackgroundSignInPrincipal): Promise<void> {
+    if (user.provider !== 'openid' || !user.openidId)
+      throw new BackgroundSignInRequiredError('identity_mismatch');
+    if (await isPermitted(user)) return;
+    await revoke(user, 'permission_lost');
+    throw new BackgroundSignInRequiredError('permission_lost');
+  }
+
+  async function resolve(user: BackgroundSignInPrincipal): Promise<BackgroundSignInTokens> {
+    const settings = await getSettings();
+    if (!settings.enabled) throw new BackgroundSignInError('disabled');
+    await assertAllowed(user);
+    const deadline = now() + CLAIM_MS + CLAIM_POLL_MS;
+    while (now() <= deadline) {
+      const current = await read(user);
+      /** Kept, not removed: a replica deployed with the wrong key must not erase every sign-in. */
+      if (current.state === 'unreadable') throw new BackgroundSignInRequiredError('unreadable');
+      if (current.state !== 'signed_in') throw new BackgroundSignInRequiredError('missing');
+      const { token, record } = current;
+      const reason = invalidity(user, record, settings);
+      if (reason) return refuse(user, token, reason);
+
+      if (record.expiresAt - REFRESH_SKEW_MS > now()) {
+        const interval = Math.min(USE_INTERVAL_MS, settings.idleMs / 4);
+        const isDue = record.claimedUntil == null && record.usedAt + interval <= now();
+        if (isDue && !(await writeSignIn(user, token, { ...record, usedAt: now() }, settings)))
+          continue;
+        audit('used', user);
+        return tokensOf(record);
+      }
+      if (record.claimedUntil != null && record.claimedUntil > now()) {
+        await wait(CLAIM_POLL_MS);
+        continue;
+      }
+      const claimed = { ...record, claimedUntil: now() + CLAIM_MS };
+      const claim = await writeSignIn(user, token, claimed, settings);
+      const refreshed = claim ? await refresh(user, claim, claimed, settings) : undefined;
+      if (!refreshed) continue;
+      audit('used', user);
+      return tokensOf(refreshed);
+    }
+    throw new BackgroundSignInError('unavailable');
+  }
+
+  async function openFlow(sealed: string): Promise<Flow | null> {
+    try {
+      return flowSchema.parse(JSON.parse(await decryptV2(sealed)));
+    } catch {
+      return null;
+    }
+  }
+
+  async function loadOwner(flow: Flow): Promise<BackgroundSignInPrincipal> {
+    const load = () => getPrincipal(flow.userId);
+    const user = await (flow.tenantId
+      ? tenantStorage.run({ tenantId: flow.tenantId, userId: flow.userId }, load)
+      : load());
+    if (!user || user.provider !== 'openid' || user.tenantId !== flow.tenantId)
+      throw new BackgroundSignInError('forbidden');
+    return user;
+  }
+
+  async function exchange(
+    flow: Flow,
+    callback: URL,
+    user: BackgroundSignInPrincipal,
+  ): Promise<SignInRecord> {
+    const { state, nonce, codeVerifier } = flow;
+    const grant = await provider.exchange(callback, { state, nonce, codeVerifier }).catch(() => {
+      throw new BackgroundSignInError('flow_invalid');
+    });
+    if (
+      !grant.subject ||
+      grant.subject !== user.openidId ||
+      !isOpenIdIssuerMatch(user.openidIssuer ?? provider.issuer(), grant.issuer)
+    ) {
+      audit('rejected', user, 'identity_mismatch');
+      throw new BackgroundSignInError('identity_mismatch');
+    }
+    if (!grant.refreshToken) throw new BackgroundSignInError('offline_access_unavailable');
+    return {
+      kind: 'sign_in',
+      lineage: randomUUID(),
+      subject: grant.subject,
+      accessToken: grant.accessToken,
+      refreshToken: grant.refreshToken,
+      idToken: grant.idToken,
+      expiresAt: expiryOf(grant),
+      capturedAt: now(),
+      usedAt: now(),
+    };
+  }
+
+  async function complete(sealed: string, callback: URL): Promise<{ returnTo: string }> {
+    const flow = await openFlow(sealed);
+    const state = callback.searchParams.get('state');
+    if (
+      !flow ||
+      !state ||
+      !sameText(flow.state, state) ||
+      flow.startedAt + BACKGROUND_SIGN_IN_FLOW_MS <= now()
+    )
+      throw new BackgroundSignInError('flow_invalid');
+    const settings = await getSettings();
+    if (!settings.enabled) throw new BackgroundSignInError('disabled');
+    const user = await loadOwner(flow);
+    if (!(await isPermitted(user))) throw new BackgroundSignInError('forbidden');
+    const record = await exchange(flow, callback, user);
+
+    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
+      const current = await read(user);
+      if (current.state === 'revoked' && current.at >= flow.startedAt)
+        throw new BackgroundSignInError('flow_invalid');
+      const expected = current.state === 'absent' ? null : current.token;
+      const stored = await writeSignIn(user, expected, record, settings);
+      if (!stored) continue;
+      /** Account deletion removes every token first; one stored after that finds no account. */
+      try {
+        await loadOwner(flow);
+      } catch (error) {
+        await remove(user, stored);
+        throw error;
+      }
+      audit('captured', user);
+      return { returnTo: flow.returnTo };
+    }
+    throw new BackgroundSignInError('unavailable');
+  }
+
+  async function begin(user: BackgroundSignInPrincipal, returnTo: string) {
+    if (!(await getSettings()).enabled) throw new BackgroundSignInError('disabled');
+    if (user.provider !== 'openid' || !user.openidId || !(await isPermitted(user)))
+      throw new BackgroundSignInError('forbidden');
+    const flow: Flow = {
+      returnTo,
+      state: random(),
+      nonce: random(),
+      codeVerifier: random(),
+      userId: user.id,
+      tenantId: user.tenantId,
+      startedAt: now(),
+    };
+    const url = await provider
+      .authorizationUrl({
+        state: flow.state,
+        nonce: flow.nonce,
+        codeChallenge: createHash('sha256').update(flow.codeVerifier).digest('base64url'),
+        loginHint: user.email,
+      })
+      .catch(() => {
+        throw new BackgroundSignInError('unavailable');
+      });
+    const sealed = await encryptV2(JSON.stringify(flow));
+    return { url, flow: sealed, maxAgeMs: BACKGROUND_SIGN_IN_FLOW_MS };
+  }
+
+  async function status(user: BackgroundSignInPrincipal): Promise<BackgroundSignInStatus> {
+    const settings = await getSettings();
+    if (!settings.enabled) return { enabled: false, connected: false };
+    const current = await read(user);
+    if (current.state !== 'signed_in' || invalidity(user, current.record, settings))
+      return { enabled: true, connected: false };
+    const { capturedAt } = current.record;
+    return {
+      enabled: true,
+      connected: true,
+      connectedAt: capturedAt,
+      expiresAt: capturedAt + settings.maxAgeMs,
+    };
+  }
+
+  return {
+    begin,
+    complete,
+    resolve,
+    revoke,
+    status,
+    enabled: async () => (await getSettings()).enabled,
+    matches: async (sealed, state) => {
+      const flow = await openFlow(sealed);
+      return flow != null && sameText(flow.state, state);
+    },
+  };
+}

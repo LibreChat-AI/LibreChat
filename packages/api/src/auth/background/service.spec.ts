@@ -1,0 +1,503 @@
+import mongoose from 'mongoose';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import type {
+  BackgroundSignInGrant,
+  BackgroundSignInPrincipal,
+  BackgroundSignInDependencies,
+} from './service';
+
+process.env.CREDS_KEY =
+  process.env.CREDS_KEY || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+// Loaded in beforeAll: encryption reads CREDS_KEY once, when its module loads.
+let logger: typeof import('@librechat/data-schemas').logger;
+let createBackgroundSignIn: typeof import('./service').createBackgroundSignIn;
+let BackgroundSignInError: typeof import('./errors').BackgroundSignInError;
+let BackgroundSignInRefusedError: typeof import('./errors').BackgroundSignInRefusedError;
+let BackgroundSignInRequiredError: typeof import('./errors').BackgroundSignInRequiredError;
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const issuer = 'https://issuer.example.test';
+
+let mongo: MongoMemoryServer;
+let methods: BackgroundSignInDependencies['store'];
+
+beforeAll(async () => {
+  const schemas = await import('@librechat/data-schemas');
+  ({ logger } = schemas);
+  ({ createBackgroundSignIn } = await import('./service'));
+  ({ BackgroundSignInError, BackgroundSignInRefusedError, BackgroundSignInRequiredError } =
+    await import('./errors'));
+  mongo = await MongoMemoryServer.create();
+  await mongoose.connect(mongo.getUri());
+  schemas.createModels(mongoose);
+  methods = schemas.createMethods(mongoose);
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await mongo.stop();
+});
+
+const logged: string[] = [];
+beforeEach(async () => {
+  await mongoose.models.Token.collection.deleteMany({});
+  logged.length = 0;
+  for (const level of ['info', 'warn', 'error', 'debug'] as const) {
+    jest.spyOn(logger, level).mockImplementation((...args: unknown[]) => {
+      logged.push(JSON.stringify(args));
+      return logger;
+    });
+  }
+});
+
+afterEach(() => jest.restoreAllMocks());
+
+function setup() {
+  let clock = Date.now();
+  let issued = 0;
+  const user: BackgroundSignInPrincipal = {
+    id: String(new mongoose.Types.ObjectId()),
+    provider: 'openid',
+    openidId: 'subject-1',
+    openidIssuer: issuer,
+    tenantId: 'tenant-a',
+    role: 'USER',
+  };
+  const grant = (extra: Partial<BackgroundSignInGrant> = {}): BackgroundSignInGrant => {
+    issued += 1;
+    return {
+      accessToken: `access-secret-${issued}`,
+      refreshToken: `refresh-secret-${issued}`,
+      expiresAt: clock + HOUR,
+      subject: 'subject-1',
+      issuer,
+      ...extra,
+    };
+  };
+  const states: string[] = [];
+  const provider = {
+    issuer: () => issuer,
+    authorizationUrl: jest.fn(async ({ state }: { state: string }) => {
+      states.push(state);
+      return `${issuer}/authorize`;
+    }),
+    exchange: jest.fn(async () => grant()),
+    refresh: jest.fn(async (_refreshToken: string) => grant()),
+  };
+  const settings = { enabled: true, maxAgeMs: 30 * DAY, idleMs: 7 * DAY };
+  const isPermitted = jest.fn(async () => true);
+  const getPrincipal = jest.fn(async (): Promise<BackgroundSignInPrincipal | null> => user);
+  const store = {
+    findToken: methods.findToken,
+    deleteTokens: methods.deleteTokens,
+    replaceTokenIfCurrent: methods.replaceTokenIfCurrent,
+  };
+  const create = () =>
+    createBackgroundSignIn({
+      store,
+      provider,
+      isPermitted,
+      getPrincipal,
+      getSettings: async () => settings,
+      now: () => clock,
+      wait: async (ms) => {
+        clock += ms;
+        await new Promise((resolve) => setTimeout(resolve, 2));
+      },
+    });
+  const service = create();
+  const callback = (state: string) =>
+    new URL(`https://chat.example.test/oauth/openid/callback?code=c&state=${state}`);
+  const start = async () => {
+    const { flow } = await service.begin(user, '/settings');
+    return { flow, url: callback(states[states.length - 1]) };
+  };
+  const connect = async () => {
+    const { flow, url } = await start();
+    return service.complete(flow, url);
+  };
+  return {
+    user,
+    grant,
+    store,
+    start,
+    create,
+    service,
+    connect,
+    callback,
+    settings,
+    provider,
+    isPermitted,
+    getPrincipal,
+    rows: () => mongoose.models.Token.collection.find({}).toArray(),
+    advance: (ms: number) => {
+      clock += ms;
+    },
+  };
+}
+
+const required = (reason: string) => ({
+  reason,
+  statusCode: 401,
+  code: 'background_sign_in_required',
+});
+
+describe('capturing a sign-in', () => {
+  it('stores one encrypted record that a run can use', async () => {
+    const { connect, service, user, rows } = setup();
+    await expect(connect()).resolves.toEqual({ returnTo: '/settings' });
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-1' });
+    const stored = await rows();
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ tenantId: 'tenant-a', type: 'background_sign_in' });
+    expect(JSON.stringify(stored)).not.toMatch(/secret|subject-1/);
+  });
+
+  it('hands the run no refresh token', async () => {
+    const { connect, service, user } = setup();
+    await connect();
+
+    expect(JSON.stringify(await service.resolve(user))).not.toContain('refresh-secret');
+  });
+
+  it('replaces the record when the same user signs in again', async () => {
+    const { connect, service, user, rows } = setup();
+    await connect();
+    await connect();
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    expect(await rows()).toHaveLength(1);
+  });
+
+  it.each<[string, Partial<BackgroundSignInGrant>, string]>([
+    ['another account', { subject: 'subject-2' }, 'identity_mismatch'],
+    ['another issuer', { issuer: 'https://other.example.test' }, 'identity_mismatch'],
+    ['no identity', { subject: undefined }, 'identity_mismatch'],
+    ['no refresh token', { refreshToken: undefined }, 'offline_access_unavailable'],
+  ])('stores nothing for %s', async (_name, extra, code) => {
+    const { connect, provider, grant, rows } = setup();
+    provider.exchange.mockResolvedValueOnce(grant(extra));
+
+    await expect(connect()).rejects.toMatchObject({ code });
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it('refuses a callback whose state is not the one it issued', async () => {
+    const { start, service, provider, callback } = setup();
+    const { flow } = await start();
+
+    expect(await service.matches(flow, 'other')).toBe(false);
+    expect(await service.matches('not-a-flow', 'other')).toBe(false);
+    await expect(service.complete(flow, callback('other'))).rejects.toMatchObject({
+      code: 'flow_invalid',
+    });
+    expect(provider.exchange).not.toHaveBeenCalled();
+  });
+
+  it('refuses a flow that took too long', async () => {
+    const { start, service, advance } = setup();
+    const { flow, url } = await start();
+    advance(11 * 60 * 1000);
+
+    await expect(service.complete(flow, url)).rejects.toMatchObject({ code: 'flow_invalid' });
+  });
+
+  it.each(['before', 'during'])('stores nothing when revoked %s the exchange', async (when) => {
+    const { start, service, user, provider, grant } = setup();
+    const { flow, url } = await start();
+    if (when === 'before') await service.revoke(user, 'signed_out');
+    else
+      provider.exchange.mockImplementationOnce(async () => {
+        await service.revoke(user, 'signed_out');
+        return grant();
+      });
+
+    await expect(service.complete(flow, url)).rejects.toMatchObject({ code: 'flow_invalid' });
+    await expect(service.resolve(user)).rejects.toMatchObject(required('missing'));
+  });
+
+  it('accepts a sign-in started after a revocation', async () => {
+    const { connect, service, user, advance } = setup();
+    await service.revoke(user, 'signed_out');
+    advance(1);
+    await connect();
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-1' });
+  });
+
+  it.each([
+    ['before storing', 0],
+    ['while storing', 1],
+  ])('keeps nothing for an account gone %s', async (_name, lookups) => {
+    const { start, service, user, getPrincipal, rows } = setup();
+    const { flow, url } = await start();
+    getPrincipal.mockResolvedValue(null);
+    for (let i = 0; i < lookups; i++) getPrincipal.mockResolvedValueOnce(user);
+
+    await expect(service.complete(flow, url)).rejects.toBeInstanceOf(BackgroundSignInError);
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it.each([
+    ['is off', 'disabled'],
+    ['is not permitted', 'forbidden'],
+  ])('offers no sign-in when it %s', async (_name, code) => {
+    const { service, user, settings, isPermitted } = setup();
+    if (code === 'disabled') settings.enabled = false;
+    else isPermitted.mockResolvedValue(false);
+
+    await expect(service.begin(user, '/')).rejects.toMatchObject({ code });
+  });
+});
+
+describe('using a sign-in', () => {
+  it('refuses a run with no record', async () => {
+    const { service, user } = setup();
+    const failure = service.resolve(user);
+
+    await expect(failure).rejects.toBeInstanceOf(BackgroundSignInRequiredError);
+    await expect(failure).rejects.toMatchObject(required('missing'));
+  });
+
+  it('removes the record at the maximum age, however often it was used', async () => {
+    const { connect, service, user, advance, rows } = setup();
+    await connect();
+    for (let day = 0; day < 29; day++) {
+      advance(DAY);
+      await service.resolve(user);
+    }
+    advance(DAY);
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('expired'));
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it('removes the record once it was idle too long', async () => {
+    const { connect, service, user, advance, rows } = setup();
+    await connect();
+    advance(7 * DAY);
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('idle'));
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it('applies a shortened limit to a record stored under the longer one', async () => {
+    const { connect, service, user, settings, advance } = setup();
+    await connect();
+    advance(2 * DAY);
+    settings.maxAgeMs = DAY;
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('expired'));
+  });
+
+  it.each<[string, Partial<BackgroundSignInPrincipal>]>([
+    ['user', { id: String(new mongoose.Types.ObjectId()) }],
+    ['tenant', { tenantId: 'tenant-b' }],
+    ['issuer', { openidIssuer: 'https://other.example.test' }],
+  ])('never answers for another %s', async (_name, other) => {
+    const { connect, service, user } = setup();
+    await connect();
+
+    await expect(service.resolve({ ...user, ...other })).rejects.toMatchObject(required('missing'));
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-1' });
+  });
+
+  it('refuses and removes a record whose subject is no longer the same', async () => {
+    const { connect, service, user, rows } = setup();
+    await connect();
+
+    await expect(service.resolve({ ...user, openidId: 'subject-2' })).rejects.toMatchObject(
+      required('identity_mismatch'),
+    );
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it('revokes the record when the user lost the permission', async () => {
+    const { connect, service, user, isPermitted } = setup();
+    await connect();
+    isPermitted.mockResolvedValue(false);
+    await expect(service.resolve(user)).rejects.toMatchObject(required('permission_lost'));
+    isPermitted.mockResolvedValue(true);
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('missing'));
+  });
+
+  it('refuses a record it cannot read, which a new sign-in replaces', async () => {
+    const { connect, service, user, rows } = setup();
+    await connect();
+    await mongoose.models.Token.collection.updateMany({}, { $set: { token: 'not-ours' } });
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('unreadable'));
+    expect(await rows()).toHaveLength(1);
+    await connect();
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+  });
+});
+
+describe('refreshing', () => {
+  it('spends the stored refresh token and saves the rotated one', async () => {
+    const { connect, service, user, provider, advance } = setup();
+    await connect();
+    advance(HOUR);
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    advance(HOUR);
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-3' });
+
+    expect(provider.refresh.mock.calls.map(([token]) => token)).toEqual([
+      'refresh-secret-1',
+      'refresh-secret-2',
+    ]);
+  });
+
+  it('keeps the refresh token of a provider that does not rotate it', async () => {
+    const { connect, service, user, provider, grant, advance } = setup();
+    await connect();
+    provider.refresh.mockImplementation(async () => grant({ refreshToken: undefined }));
+    advance(HOUR);
+    await service.resolve(user);
+    advance(HOUR);
+    await service.resolve(user);
+
+    expect(provider.refresh).toHaveBeenLastCalledWith('refresh-secret-1');
+  });
+
+  it('spends it once when several replicas need it together', async () => {
+    const { connect, create, user, provider, grant, advance } = setup();
+    await connect();
+    advance(HOUR);
+    provider.refresh.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return grant();
+    });
+
+    const replicas = [create(), create(), create()];
+    const results = await Promise.all(replicas.map((replica) => replica.resolve(user)));
+    expect(provider.refresh).toHaveBeenCalledTimes(1);
+    expect(results.map((result) => result.access_token)).toEqual([
+      'access-secret-2',
+      'access-secret-2',
+      'access-secret-2',
+    ]);
+  });
+
+  it('removes the record when the provider refuses it', async () => {
+    const { connect, service, user, provider, advance, rows } = setup();
+    await connect();
+    advance(HOUR);
+    provider.refresh.mockRejectedValueOnce(new BackgroundSignInRefusedError());
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('refused'));
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it('keeps the record when the provider cannot be reached', async () => {
+    const { connect, service, user, provider, advance } = setup();
+    await connect();
+    advance(HOUR);
+    provider.refresh.mockRejectedValueOnce(new Error('socket hang up refresh-secret-1'));
+
+    const failure = await service.resolve(user).catch((error: Error) => error);
+    expect(failure).toMatchObject({ code: 'unavailable', statusCode: 503 });
+    expect(`${failure}${logged.join()}`).not.toContain('secret');
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+  });
+
+  it('keeps the record when the store cannot be reached', async () => {
+    const { connect, service, user, store } = setup();
+    await connect();
+    const { findToken } = store;
+    store.findToken = async () => {
+      throw new Error('connection lost');
+    };
+    await expect(service.resolve(user)).rejects.toMatchObject({ code: 'unavailable' });
+    store.findToken = findToken;
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-1' });
+  });
+
+  it('refuses a refreshed token that belongs to another account', async () => {
+    const { connect, service, user, provider, grant, advance, rows } = setup();
+    await connect();
+    advance(HOUR);
+    provider.refresh.mockResolvedValueOnce(grant({ subject: 'subject-2' }));
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('identity_mismatch'));
+    expect(await rows()).toHaveLength(0);
+  });
+
+  it('does not bring back a record revoked while it refreshed', async () => {
+    const { connect, service, user, provider, grant, advance } = setup();
+    await connect();
+    advance(HOUR);
+    provider.refresh.mockImplementationOnce(async () => {
+      await service.revoke(user, 'signed_out');
+      return grant();
+    });
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('missing'));
+    await expect(service.resolve(user)).rejects.toMatchObject(required('missing'));
+  });
+
+  it('lets another replica take over a claim whose owner died', async () => {
+    const { connect, service, create, user, provider, advance } = setup();
+    await connect();
+    advance(HOUR);
+    let claimed: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      claimed = resolve;
+    });
+    provider.refresh.mockImplementationOnce(() => {
+      claimed();
+      return new Promise(() => undefined);
+    });
+    void service.resolve(user);
+    await started;
+    advance(2 * 60 * 1000);
+
+    expect(await create().resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+  });
+});
+
+describe('what the user and the log see', () => {
+  it('reports dates and never tokens', async () => {
+    const { connect, service, user } = setup();
+    expect(await service.status(user)).toEqual({ enabled: true, connected: false });
+    await connect();
+
+    expect(await service.status(user)).toEqual({
+      enabled: true,
+      connected: true,
+      connectedAt: expect.any(Number),
+      expiresAt: expect.any(Number),
+    });
+  });
+
+  it('shows no connection after a revocation', async () => {
+    const { connect, service, user } = setup();
+    await connect();
+    await service.revoke(user, 'user_request');
+
+    expect(await service.status(user)).toEqual({ enabled: true, connected: false });
+  });
+
+  it('logs each step with ids and no token material', async () => {
+    const { connect, service, user, advance } = setup();
+    await connect();
+    advance(HOUR);
+    await service.resolve(user);
+    await service.revoke(user, 'signed_out');
+    advance(1);
+    await connect();
+    advance(30 * DAY);
+    await expect(service.resolve(user)).rejects.toMatchObject(required('expired'));
+
+    const text = logged.join('\n');
+    for (const event of ['captured', 'refreshed', 'used', 'deleted', 'expired'])
+      expect(text).toContain(`[backgroundSignIn] ${event}`);
+    expect(text).toContain(user.id);
+    expect(text).not.toMatch(/secret|subject-1/);
+  });
+});
