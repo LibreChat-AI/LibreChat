@@ -2426,6 +2426,70 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
     });
   });
 
+  describe('Refresh token lifetime from the code exchange', () => {
+    const originalFetch = global.fetch;
+    const mockFetch = jest.fn() as unknown as jest.MockedFunction<typeof fetch>;
+
+    beforeEach(() => {
+      jest.clearAllMocks();
+      global.fetch = mockFetch;
+    });
+
+    afterAll(() => {
+      global.fetch = originalFetch;
+    });
+
+    /** The SDK parses a token response with a schema that drops every field it does not name. */
+    it('keeps the refresh lifetime the SDK drops from the exchange response', async () => {
+      const flowManager = {
+        getFlowState: jest.fn().mockResolvedValue({
+          status: 'PENDING',
+          createdAt: 123,
+          metadata: {
+            state: 'flow-state',
+            serverName: 'test-server',
+            serverUrl: 'https://example.com/mcp',
+            codeVerifier: 'test-verifier',
+            clientInfo: {
+              client_id: 'test-client-id',
+              redirect_uris: ['http://localhost:3080/api/mcp/test-server/oauth/callback'],
+            },
+            metadata: {
+              issuer: 'https://example.com',
+              authorization_endpoint: 'https://example.com/authorize',
+              token_endpoint: 'https://example.com/token',
+              response_types_supported: ['code'],
+            },
+          } as MCPOAuthFlowMetadata,
+        }),
+        claimCallback: mockClaimCallback(),
+        completeFlowIfCurrent: jest.fn().mockResolvedValue('updated'),
+      } as unknown as FlowStateManager<MCPOAuthTokens>;
+      mockExchangeAuthorization.mockImplementationOnce(
+        jest.requireActual('@modelcontextprotocol/sdk/client/auth.js').exchangeAuthorization,
+      );
+      mockFetch.mockResolvedValueOnce(
+        Response.json({
+          access_token: 'test-token',
+          token_type: 'Bearer',
+          expires_in: 300,
+          refresh_token: 'test-refresh',
+          refresh_expires_in: 1800,
+        }),
+      );
+
+      const tokens = await MCPOAuthHandler.completeOAuthFlow(
+        'test-flow',
+        'test-auth-code',
+        flowManager,
+        {},
+      );
+
+      expect(tokens.refresh_token).toBe('test-refresh');
+      expect(tokens).toEqual(expect.objectContaining({ refresh_token_expires_in: 1800 }));
+    });
+  });
+
   describe('completeOAuthFlow auth method propagation', () => {
     const originalFetch = global.fetch;
     const mockFetch = jest.fn() as unknown as jest.MockedFunction<typeof fetch>;
