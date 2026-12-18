@@ -269,7 +269,7 @@ export function createFileTrashMethods(mongoose: typeof import('mongoose')): Fil
           ],
         },
         { $set: { purgeStartedAt: now }, $min: { purgeAfter: now }, $unset: { purgeRetryable: 1 } },
-        { new: true, timestamps: false, sort: { purgeAfter: 1 } },
+        { returnDocument: 'after', timestamps: false, sort: { purgeAfter: 1 } },
       )
       .select({ text: 0 })
       .lean();

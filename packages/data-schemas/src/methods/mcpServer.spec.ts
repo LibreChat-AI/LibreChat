@@ -547,7 +547,7 @@ describe('MCPServer Model Tests', () => {
       expect(updated).toBeNull();
     });
 
-    test('should return updated document (new: true)', async () => {
+    test('should return the updated document', async () => {
       const created = await methods.createMCPServer({
         config: createSSEConfig('Return Test'),
         author: authorId,

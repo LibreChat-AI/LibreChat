@@ -309,7 +309,7 @@ export function createRestoreBindingStore(
             $set: { codeRunGrant: { token, fingerprint: runFingerprint(request) } },
             $inc: { codeEnvironmentRevision: 1 },
           },
-          { ...options, new: true },
+          { ...options, returnDocument: 'after' },
         ),
       )
         .select(

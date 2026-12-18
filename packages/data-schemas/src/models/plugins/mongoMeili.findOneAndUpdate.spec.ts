@@ -129,7 +129,7 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
       await conversationModel.findOneAndUpdate(
         { conversationId: 'transactional', user: 'owner' },
         { $set: { title: 'Private until commit', endpoint: EModelEndpoint.agents } },
-        { new: true, upsert: true, includeResultMetadata: true, session },
+        { returnDocument: 'after', upsert: true, includeResultMetadata: true, session },
       );
       await wait(20);
       expect(mockAddDocuments).not.toHaveBeenCalled();
@@ -143,7 +143,7 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
       await conversationModel.findOneAndUpdate(
         { conversationId: 'transactional', user: 'owner' },
         { $set: { title: 'Aborted candidate' } },
-        { new: true, includeResultMetadata: true, session },
+        { returnDocument: 'after', includeResultMetadata: true, session },
       );
       await session.abortTransaction();
       await wait(20);
@@ -160,7 +160,7 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
     conversationModel.findOneAndUpdate(
       { conversationId, user },
       { $set: { title } },
-      { new: true, upsert: true, includeResultMetadata: true },
+      { returnDocument: 'after', upsert: true, includeResultMetadata: true },
     );
 
   const waitForIndexAcknowledgment = async (
@@ -195,7 +195,7 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
       conversationModel.findOneAndUpdate(
         { conversationId, user },
         { $inc: { codeEnvironmentRevision: 1 } },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       ),
     )
       .select('conversationId codeWorkspaces')
@@ -245,7 +245,7 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
     await conversationModel.findOneAndUpdate(
       { conversationId, user },
       { $set: { title: 'Fresh Conversation', endpoint: EModelEndpoint.openAI } },
-      { new: true, upsert: true, includeResultMetadata: true },
+      { returnDocument: 'after', upsert: true, includeResultMetadata: true },
     );
 
     await waitForMock(mockAddDocuments);
@@ -403,14 +403,14 @@ describe('mongoMeili findOneAndUpdate with includeResultMetadata (saveConvo path
       const viaSelect = await Message.findOneAndUpdate(
         { _id: created._id },
         { $set: { text: 'after-select' } },
-        { new: true },
+        { returnDocument: 'after' },
       )
         .select('_id')
         .lean();
       const viaOption = await Message.findOneAndUpdate(
         { _id: created._id },
         { $set: { text: 'after-option' } },
-        { new: true, projection: { _id: 1 } },
+        { returnDocument: 'after', projection: { _id: 1 } },
       ).lean();
 
       expect(viaSelect).toEqual({ _id: created._id });

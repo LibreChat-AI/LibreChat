@@ -180,7 +180,7 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
         setter.$unset = unset;
       }
       return await Preset.findOneAndUpdate({ presetId, user }, setter, {
-        new: true,
+        returnDocument: 'after',
         upsert: true,
       });
     } catch (error) {
