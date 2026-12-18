@@ -10,6 +10,7 @@ import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { PreflightError } from '~/agents/authority/readiness';
 import { AGENT_TOOL_OPTIONS_LIMIT_EXCEEDED } from './options';
 import { OboTokenResolutionError } from '~/mcp/oauth/obo';
+import { isOutputTruncationError } from './truncation';
 import { getRunRefusal } from '~/stream/admission';
 
 export const AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE = 'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE';
@@ -324,6 +325,9 @@ export function getStackFrames(error: unknown): string[] {
  */
 /** What a run refused because an MCP server it needs did not load says; `mcp` names them. */
 export const MCP_NOT_READY_MESSAGE = 'An MCP server this agent needs is not ready.';
+/** Fixed safe message for remote APIs when output truncation cut off a tool call. */
+export const TOOL_CALL_TRUNCATED_MESSAGE =
+  'The model reached its maximum output token limit before finishing a tool call.';
 
 export function getUserFacingProviderError(error: unknown, protectionEnabled: boolean): string {
   if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
@@ -331,6 +335,15 @@ export function getUserFacingProviderError(error: unknown, protectionEnabled: bo
   }
   if (error instanceof PreflightError) {
     return MCP_NOT_READY_MESSAGE;
+  }
+  if (isOutputTruncationError(error)) {
+    if (protectionEnabled) {
+      return TOOL_CALL_TRUNCATED_MESSAGE;
+    }
+    return (
+      (error instanceof Error ? stripLangChainTroubleshootingUrl(error.message) : '') ||
+      TOOL_CALL_TRUNCATED_MESSAGE
+    );
   }
   if (protectionEnabled) {
     return GENERIC_PROVIDER_ERROR;

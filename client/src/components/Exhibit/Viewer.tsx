@@ -1,0 +1,89 @@
+import type { TArtifactFindings, TArtifactKind } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import Loading from './Loading';
+import Notice from './Notice';
+import { cn } from '~/utils';
+import Frame from './Frame';
+import Shell from './Shell';
+
+/** Where the version can be seen. `gone` covers no access too: the server does not say which. */
+export type ArtifactAddress =
+  | { status: 'loading' }
+  | { status: 'ready'; url: string; expiresAt: number }
+  | { status: 'gone' }
+  /** The artifact is there, this version no longer is. */
+  | { status: 'pruned' }
+  | { status: 'error' };
+
+export interface ViewerProps {
+  artifactId: string;
+  version: number;
+  title: string;
+  kind: TArtifactKind;
+  address: ArtifactAddress;
+  /** Asks for the address again and answers with it, or after `pruned` for another version. */
+  onRenew: () => Promise<string | undefined>;
+  /** See `Frame`. */
+  onFindings: (findings: TArtifactFindings, renderId: string) => void;
+  onClose: () => void;
+  /** See `Shell`. */
+  quiet?: boolean;
+  actions?: ReactNode;
+  /** Between the header and the artifact. */
+  notice?: ReactNode;
+  /** Shown until the artifact is there for the first time, in place of a spinner. */
+  cover?: ReactNode;
+  /** Shown over the artifact, which stays loaded below it with what was done in it. */
+  code?: ReactNode;
+  /** Below the artifact. */
+  footer?: ReactNode;
+}
+
+/** The panel that shows one version of a standalone artifact, read-only. */
+export default function Viewer({
+  artifactId,
+  version,
+  title,
+  kind,
+  address,
+  onRenew,
+  onFindings,
+  onClose,
+  quiet,
+  actions,
+  notice,
+  cover,
+  code,
+  footer,
+}: ViewerProps) {
+  return (
+    <Shell title={title} kind={kind} onClose={onClose} quiet={quiet} actions={actions}>
+      {notice}
+      {address.status === 'ready' ? (
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          <div className={cn('flex min-h-0 flex-1 flex-col', code && 'invisible')}>
+            <Frame
+              key={`${artifactId}:${version}`}
+              title={title}
+              url={address.url}
+              expiresAt={address.expiresAt}
+              onRenew={onRenew}
+              onFindings={onFindings}
+              cover={cover}
+            />
+          </div>
+          {code && <div className="bg-surface-primary absolute inset-0 flex flex-col">{code}</div>}
+        </div>
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {address.status === 'loading' && <Loading cover={cover} />}
+          {address.status === 'gone' && <Notice reason="gone" />}
+          {(address.status === 'error' || address.status === 'pruned') && (
+            <Notice reason={address.status} onRetry={() => void onRenew().catch(() => undefined)} />
+          )}
+        </div>
+      )}
+      {footer}
+    </Shell>
+  );
+}

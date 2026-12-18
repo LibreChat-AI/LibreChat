@@ -12,6 +12,7 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export { isArtifactCursor } from './methods/exhibit/read';
 export {
   createSearchSourceStorage,
   createSearchOwnerReader,
@@ -47,6 +48,7 @@ export {
   createDiscordApplicationStorage,
   createDiscordApplicationLookup,
   createDiscordPublicKeys,
+  ownsDiscordApplication,
 } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
@@ -212,6 +214,8 @@ export {
   TRASH_SORT_FIELDS,
   SORT_ORDERS,
   ChatProjectError,
+  MAX_LISTING_JOB_ATTEMPTS,
+  COUNTED_INSTALL_STATES,
   parseAvailableProjectFilesCursor,
   MAX_AVAILABLE_PROJECT_FILES_LIMIT,
   DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT,

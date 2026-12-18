@@ -1113,11 +1113,10 @@ describe('BaseClient', () => {
         return { completion: 'Safe response', metadata: undefined };
       });
 
-      await TestClient.sendMessage('Safe new message');
+      const response = await TestClient.sendMessage('Safe new message');
 
-      expect(saveMessage.mock.calls.some(([, message]) => message.isCreatedByUser === true)).toBe(
-        true,
-      );
+      const input = saveMessage.mock.calls.find(([, message]) => message.isCreatedByUser)?.[1];
+      expect(input?.model).toBe(response.model);
     });
 
     describe('seeding the conversation for a deferred user message', () => {

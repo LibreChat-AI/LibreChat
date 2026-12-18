@@ -17,6 +17,8 @@ type SpanAttributes = Parameters<
 const AUTH_ROUTE = /\/(?:login|register|forgot-password|reset-password|verify|oauth)(?:\/|$)/i;
 const URL_ATTRIBUTE =
   /^(?:data-)?(?:href|src|url|uri|action|formaction|poster|cite|background|data|xlink:href)$/i;
+/** An artifact's address holds a signed token in its path, and whoever has it can read the artifact. */
+const ARTIFACT_TOKEN = /\/exhibit\/[\w-]+\.[\w-]{43}(?=\/|$)/;
 const URL_SPAN_ATTRIBUTE = /url|uri|href|referr?er|^http\.target$|location/i;
 const HEADER_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.header\.(.+)$/i;
 const CREDENTIAL_HEADER = /authorization|cookie|apikey|token|signature/i;
@@ -62,6 +64,10 @@ const CREDENTIAL_ROUTES = [
   /\/api\/channels\/workspaces\/connect\/?$/i,
   /\/api\/channels\/links\/(?:preview|accept)\/?$/i,
   /\/api\/agents\/[^/]+\/channels\/[^/]+\/?$/i,
+  // Answers with the signed address of an artifact, which is enough to read it.
+  /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/view\/?$/i,
+  // A report holds what the page says, which can include that address. The server removes it later.
+  /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/report\/?$/i,
 ];
 
 const SEARCH_BODY_ROUTE = /\/api\/(?:messages|convos)\/{0,2}$/i;
@@ -113,7 +119,10 @@ export function isReplayRouteAllowed(pathname: string): boolean {
   }
 }
 
-/** Preserve URL origin/path while dropping query strings, fragments and URL credentials. */
+/**
+ * Preserve URL origin/path while dropping query strings, fragments, URL credentials and the
+ * tokens of artifact addresses.
+ */
 export function sanitizeTelemetryUrl(value: string): string {
   const trimmed = value.trim();
   if (/^(?:data|javascript):/i.test(trimmed)) return '[redacted]';
@@ -123,8 +132,10 @@ export function sanitizeTelemetryUrl(value: string): string {
     url.hash = '';
     url.username = '';
     url.password = '';
+    url.pathname = url.pathname.replace(ARTIFACT_TOKEN, '/exhibit/redacted');
     if (trimmed.startsWith('//')) return `//${url.host}${url.pathname}`;
-    return /^[a-z][a-z\d+.-]*:/i.test(trimmed) ? url.href : trimmed.split(/[?#]/, 1)[0];
+    if (/^[a-z][a-z\d+.-]*:/i.test(trimmed)) return url.href;
+    return trimmed.split(/[?#]/, 1)[0].replace(ARTIFACT_TOKEN, '/exhibit/redacted');
   } catch {
     return '[redacted]';
   }

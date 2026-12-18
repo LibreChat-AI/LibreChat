@@ -10,6 +10,7 @@ import {
   prependContextText,
   applyAttachmentOnlyText,
 } from './client';
+import { dropUnresolvedToolCallParts, stripUnresolvedToolCallParts } from './truncation';
 import { createHistoryContextNote } from './contextUpdates';
 import { dropUnusableSummaryParts } from './compaction';
 
@@ -96,8 +97,9 @@ export function createHistoryPrompt({
       const context = note?.(row, i);
       const before = message.content;
       prependContextText(message, context, '\n\n');
-      const dropped = dropUnusableSummaryParts(message);
-      const differs = hasFile || dropped || context != null;
+      const droppedSummary = dropUnusableSummaryParts(message);
+      const droppedToolCalls = dropUnresolvedToolCallParts(message);
+      const differs = hasFile || droppedSummary || droppedToolCalls || context != null;
       needsMemory ||= hasFile || event.memoryCopy || context != null;
 
       const db = positiveCount(Number(row.tokenCount));
@@ -132,14 +134,16 @@ export function createHistoryPrompt({
     },
     memory(prompt) {
       if (!needsMemory) return null;
-      return prompt.map((message, i) => {
-        if (copies[i] != null) return copies[i];
-        const entry = rebuild[i];
-        if (entry != null) return canonical(entry.row, entry.files);
-        return i in original && original[i] !== message.content
-          ? { ...message, content: original[i] }
-          : message;
-      });
+      return stripUnresolvedToolCallParts(
+        prompt.map((message, i) => {
+          if (copies[i] != null) return copies[i];
+          const entry = rebuild[i];
+          if (entry != null) return canonical(entry.row, entry.files);
+          return i in original && original[i] !== message.content
+            ? { ...message, content: original[i] }
+            : message;
+        }),
+      );
     },
   };
 }

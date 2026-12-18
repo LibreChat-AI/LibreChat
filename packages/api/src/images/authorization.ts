@@ -457,14 +457,16 @@ export function createImageAuthorizationMiddleware(
 
       const paths = getStoredPathCandidates(imagePath);
       const basePath = deps.getBasePath();
+      const isTrashed = async (): Promise<boolean | undefined> => {
+        if (!deps.isTrashedImagePath) {
+          return undefined;
+        }
+        const localPaths = basePath ? [...paths, ...paths.map((path) => basePath + path)] : paths;
+        const url = await deps.getStoredImageURL?.(imagePath.ownerId, imagePath.filename);
+        return deps.isTrashedImagePath(imagePath.ownerId, url ? [...localPaths, url] : localPaths);
+      };
       const [owner, trashed] = await runAsSystem(() =>
-        Promise.all([
-          readUser(imagePath.ownerId),
-          deps.isTrashedImagePath?.(
-            imagePath.ownerId,
-            basePath ? [...paths, ...paths.map((path) => basePath + path)] : paths,
-          ),
-        ]),
+        Promise.all([readUser(imagePath.ownerId), isTrashed()]),
       );
       if (trashed) {
         res.sendStatus(404);

@@ -7,15 +7,20 @@ import {
 } from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { FunctionCallOutputItem, Response } from './types';
+import type { CitationReceipt } from './annotations';
 import type { InternalMessage } from './service';
+import { responseToolRound } from './types';
 
 const rootParent = String(Constants.NO_PARENT);
 
 export interface StoredResponseOutputLayout {
   id: string;
-  type: 'message' | 'function_call' | 'function_call_output';
+  type: 'message' | 'function_call' | 'function_call_output' | 'reasoning';
+  encryptedContent?: string;
+  privateReasoning?: boolean;
   callId?: string;
   textParts?: number;
+  citations?: CitationReceipt[];
   pendingClientTool?: boolean;
 }
 
@@ -54,6 +59,14 @@ export function projectResponseMessage(
     response.tools?.flatMap((tool) => (tool.type === 'function' ? [tool.name] : [])),
   );
   for (const item of response.output) {
+    if (item.type === 'reasoning') {
+      for (const part of item.content ?? []) {
+        if (part.type === 'reasoning_text' && typeof part.text === 'string' && part.text) {
+          content.push({ type: ContentTypes.THINK, think: part.text });
+        }
+      }
+      continue;
+    }
     if (item.type === 'function_call') {
       const result = results.get(item.call_id);
       const isClientTool = clientTools.has(item.name);
@@ -77,6 +90,7 @@ export function projectResponseMessage(
           id: item.call_id,
           name: item.name,
           args: item.arguments,
+          ...(item[responseToolRound] && { roundId: item[responseToolRound] }),
           ...(mcpServerName ? { mcpServerName } : {}),
           ...(isClientTool && response.status === 'completed'
             ? { clientToolCall: true as const }

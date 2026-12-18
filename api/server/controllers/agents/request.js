@@ -15,6 +15,7 @@ const {
 } = require('librechat-data-provider');
 const {
   persistedReasoningOverrideFields,
+  classifyTurnFailure,
   getViolationInfo,
   applyForcedTemporaryRequest,
   resolveResumableRetention,
@@ -50,6 +51,7 @@ const {
   isUnpersistedPreliminaryParent,
   startAgentProjectContextResolution,
   projectsAccessFor,
+  requestProjectReader,
   assertChatProjectInstructions,
   getChatProjectTurnFailure,
   resolveConversationAnchor,
@@ -83,6 +85,7 @@ const {
   getSafeErrorMetadata,
   shouldPersistEventInitializationError,
   getInitializedAgentJobMetadata,
+  getStartedCodeApprovalMode,
   assistantBatchJob,
   partialAssistantFields,
   ensureEventTurnConversation,
@@ -96,6 +99,8 @@ const {
   saveTerminalUserMessage,
   persistPausedUserMessage,
   getTurnSaveMetadata,
+  withInputModel,
+  inputForStream,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
   stampPreliminaryPrivateTextMessage,
@@ -135,7 +140,7 @@ const {
   saveConvo,
   getMessages,
   getConvo,
-  getChatProject,
+  getChatProjectGrant,
   getProjectFiles,
   getRoleByName,
   getAgentEventActorSnapshot,
@@ -594,7 +599,7 @@ async function saveErrorTurn(
         req,
         reqCtx,
         {
-          ...userMessage,
+          ...withInputModel(userMessage, model),
           user: userId,
           sender: 'User',
           isCreatedByUser: true,
@@ -677,16 +682,6 @@ async function saveErrorTurn(
     logger.error('[AgentController] Failed to persist error turn', err);
     throw err;
   }
-}
-
-function classifyScheduledFailure(error, aborted = false) {
-  if (aborted || error?.code === 'SCHEDULE_NO_LONGER_ACTIVE') {
-    return { status: 'interrupted', error: error?.message };
-  }
-  if (error?.message?.includes(ViolationTypes.TOKEN_BALANCE)) {
-    return { status: 'skipped_balance' };
-  }
-  return { status: 'error', error: error?.message || 'Generation failed' };
 }
 
 const JOB_RECORD_WAIT_ATTEMPTS = 5;
@@ -1127,7 +1122,7 @@ async function continueRequest({
     isNewConvo,
     conversationAnchorPromise,
     getConvo: (user, id) => getConvo(user, id, { omitMessages: true }),
-    getChatProject,
+    getChatProject: requestProjectReader(req, { getChatProjectGrant }),
     getProjectFiles,
     canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
     projectsConfig: req.config?.projects,
@@ -1904,6 +1899,7 @@ async function continueRequest({
         agent_id: endpointOption.agent_id ?? req.body?.agent_id,
         // A model-only run's settings, which turns queued or promoted behind it replay.
         ephemeralRun: toEphemeralRun(req.body, req.config?.modelSpecs),
+        codeApprovalMode: getStartedCodeApprovalMode(req.body?.codeApprovalMode),
         // Persist temporary-chat state so a HITL resume keeps the resumed response
         // non-persisted instead of trusting the resume request to re-send the flag.
         ...resolveResumableRetention(req, createChatExpirationDate),
@@ -2333,6 +2329,7 @@ async function continueRequest({
       req,
       mcpRequestBody,
       normalizedMCPRequestBody,
+      [client?.options?.agent, ...(client?.agentConfigs?.values() ?? [])],
     );
     if (initializedMetadata) {
       await GenerationJobManager.updateMetadata(streamId, initializedMetadata, jobCreatedAt);
@@ -2641,7 +2638,7 @@ async function continueRequest({
             {
               created: true,
               message: {
-                ...userMessage,
+                ...inputForStream(userMessage),
                 // Carry files so trackUserMessage (the authoritative writer) persists them on
                 // job.metadata.userMessage for a HITL resume (see the updateMetadata above).
                 ...(Array.isArray(req.body?.files) &&
@@ -3028,7 +3025,7 @@ async function continueRequest({
                         req?.resolvedConversation?.expiredAt,
                       interfaceConfig: req?.config?.interfaceConfig,
                     },
-                    message,
+                    withInputModel(message, response.model),
                     getTurnSaveMetadata(
                       req,
                       'api/server/controllers/agents/request.js - user message before HITL pause',
@@ -3266,7 +3263,7 @@ async function continueRequest({
             req,
             !!editedContent,
             reqCtx,
-            userMessage,
+            withInputModel(userMessage, response.model),
             getTurnSaveMetadata(
               req,
               'api/server/controllers/agents/request.js - resumable user message',
@@ -3420,7 +3417,7 @@ async function continueRequest({
             final: true,
             conversation,
             title: conversation.title,
-            requestMessage: sanitizeMessageForTransmit(userMessage),
+            requestMessage: sanitizeMessageForTransmit(inputForStream(userMessage)),
             responseMessage: {
               ...response,
               ...(responseIsUnfinished && { unfinished: true }),
@@ -3489,6 +3486,9 @@ async function continueRequest({
 
         disposeBackgroundClient();
       } catch (error) {
+        /** Read before the job is finalized below, which aborts its controller however the
+         *  job ends: read afterwards, every failure would settle as a stop. */
+        const abortedBeforeFailure = job.abortController.signal.aborted;
         // Any failure (user Stop, or a preflight/quota failure before the run is
         // even created) discards the title and unblocks its waits: the title's
         // `_waitForRun` would otherwise wait out the title deadline, deferring client
@@ -3591,10 +3591,7 @@ async function continueRequest({
         }
 
         if (ownsScheduledFailure && !terminalRecorded()) {
-          const scheduledFailure = classifyScheduledFailure(
-            error,
-            job.abortController.signal.aborted,
-          );
+          const scheduledFailure = classifyTurnFailure(error, abortedBeforeFailure);
           await settleScheduledRun(scheduledFailure);
         }
 
@@ -3647,7 +3644,7 @@ async function continueRequest({
           (errorFinalized || (pausePersistenceFailed && pausePersistenceFailureFinalized)) &&
           !terminalRecorded()
         ) {
-          await settleScheduledRun(classifyScheduledFailure(err));
+          await settleScheduledRun(classifyTurnFailure(err));
         }
         try {
           await finishResumableRequest(req, userId);
@@ -3807,7 +3804,7 @@ async function continueRequest({
         })) === true;
     }
     if (shouldSettleInitialization(initializationFinalized, jobCreatedAt)) {
-      await settleScheduledRun(classifyScheduledFailure(error));
+      await settleScheduledRun(classifyTurnFailure(error));
     }
     if (ownedIdempotencyClaim) {
       await GenerationJobManager.releaseGeneration(

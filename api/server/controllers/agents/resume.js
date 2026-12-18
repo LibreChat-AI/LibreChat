@@ -60,6 +60,7 @@ const {
   collectReachableAgents,
   rejectChangedResumeProjectContext,
   projectsAccessFor,
+  requestProjectReader,
   PROJECT_CONTEXT_CHANGED_REASON,
   PROJECT_CONTEXT_CHANGED_RESPONSE,
   restoreExecutionContext,
@@ -91,7 +92,7 @@ const {
 const {
   saveMessage,
   getConvo,
-  getChatProject,
+  getChatProjectGrant,
   addConvoToolApprovalAllows,
   getMessages,
   getProjectFiles,
@@ -1774,7 +1775,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         { req, conversationId, expectedKey: pendingAction?.projectContextKey, job: job.metadata },
         {
           getConvo,
-          getChatProject,
+          getChatProject: requestProjectReader(req, { getChatProjectGrant }),
           getProjectFiles,
           canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
           projectsConfig: req.config?.projects,
@@ -1978,6 +1979,12 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
         },
         {
           setConvoCodeApprovalMode,
+          recordRunCodeApprovalMode: (mode) =>
+            GenerationJobManager.updateMetadata(
+              streamId,
+              { codeApprovalMode: mode },
+              job.createdAt,
+            ),
           onPersistenceError: (error) =>
             logger.warn(
               '[ResumeAgentController] Could not save code approval mode',

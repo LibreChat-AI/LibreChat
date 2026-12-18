@@ -3720,6 +3720,80 @@ describe('AgentClient - startup telemetry', () => {
 
       expect(client.metadata).toEqual({ finish_reason: 'stop' });
     });
+
+    it('drops an unexecuted tool call and records tool_call_truncated on OutputTruncationError', async () => {
+      jest.clearAllMocks();
+      const truncationError = Object.assign(
+        new Error(
+          'The model response was truncated at the maximum output token limit before the tool call arguments were complete (tool call: bash_tool).',
+        ),
+        { name: 'OutputTruncationError', stopReason: 'length', toolCallNames: ['bash_tool'] },
+      );
+      const completedTool = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_done',
+          name: 'bash_tool',
+          args: '{"command":"ls"}',
+          output: 'file.txt',
+          progress: 1,
+          runStepStatus: 'completed',
+        },
+      };
+      const truncatedTool = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_trunc',
+          name: 'bash_tool',
+          args: '',
+          runStepStatus: 'failed',
+        },
+      };
+      const contentParts = [completedTool, truncatedTool];
+      mockCreateRun.mockResolvedValue({
+        Graph: null,
+        processStream: jest.fn(async () => {
+          throw truncationError;
+        }),
+        getCalibrationRatio: jest.fn(() => 0),
+      });
+      mockIsHITLEnabled.mockReturnValue(false);
+      const client = new AgentClient({
+        req: {
+          user: { id: 'user-123' },
+          body: {},
+          config: { endpoints: { [EModelEndpoint.agents]: {} } },
+          _resumableStreamId: 'conversation-tool-truncated',
+        },
+        res: {},
+        agent: {
+          id: 'agent-123',
+          endpoint: EModelEndpoint.openAI,
+          provider: EModelEndpoint.openAI,
+          model_parameters: { model: 'gpt-4o' },
+          hide_sequential_outputs: false,
+        },
+        endpointTokenConfig: {},
+        eventHandlers: {},
+        contentParts,
+        collectedUsage: [],
+        artifactPromises: [],
+      });
+      client.conversationId = 'conversation-tool-truncated';
+      client.responseMessageId = 'response-tool-truncated';
+      client.parentMessageId = 'parent-tool-truncated';
+      client.recordCollectedUsage = jest.fn().mockResolvedValue();
+
+      const result = await client.sendCompletion({ payload: [] });
+
+      expect(result.completion).toEqual([
+        completedTool,
+        {
+          type: ContentTypes.ERROR,
+          error: JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED }),
+        },
+      ]);
+    });
   });
 
   it('records collected usage as an abort when the run is stopped', async () => {
@@ -7730,6 +7804,67 @@ describe('AgentClient - titleConvo', () => {
       },
     );
 
+    describe('file context placement across turns', () => {
+      const FILE_TEXT = 'services:\n  web: {}';
+      const makeHistory = () => [
+        {
+          messageId: 'm1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'How many services?',
+          isCreatedByUser: true,
+          files: [{ file_id: 'doc' }],
+        },
+        {
+          messageId: 'm2',
+          parentMessageId: 'm1',
+          sender: 'Assistant',
+          text: 'One.',
+          isCreatedByUser: false,
+        },
+        {
+          messageId: 'm3',
+          parentMessageId: 'm2',
+          sender: 'User',
+          text: 'Thanks.',
+          isCreatedByUser: true,
+        },
+      ];
+      /** `primed` is the code environment loading the earlier file again as a tool attachment;
+       *  `requested` is what this request itself submits. */
+      const buildPrompt = async ({ primed, requested = [] }) => {
+        const file = makeTextFile('doc', 'compose.yaml', FILE_TEXT);
+        require('~/models').getFiles.mockResolvedValue([file]);
+        client.options.resendFiles = true;
+        client.message_file_map = {};
+        client.options.currentRequestAttachments = requested;
+        client.options.attachments = primed ? [file] : [];
+        const messages = await client.addPreviousAttachments(makeHistory());
+        const { prompt } = await client.buildMessages(messages, 'm3', {});
+        return prompt.map((message) => message.content);
+      };
+      const carriers = (prompt) =>
+        prompt.flatMap((content, index) => (content.includes('web: {}') ? [index] : []));
+
+      it('keeps an earlier file in its message when the code environment loads it again', async () => {
+        /** Counting the file in the history and again as a tool attachment would exceed this. */
+        mockReq.config.fileConfig = { fileContextCharLimit: FILE_TEXT.length + 1 };
+        const unprimed = await buildPrompt({ primed: false });
+        const primed = await buildPrompt({ primed: true });
+
+        expect(carriers(primed)).toEqual([0]);
+        expect(primed).toEqual(unprimed);
+        expect(client.options.attachments.map(({ file_id }) => file_id)).toEqual(['doc']);
+      });
+
+      it('puts a file submitted again with the request on the newest message once', async () => {
+        const prompt = await buildPrompt({ primed: true, requested: [{ file_id: 'doc' }] });
+
+        expect(carriers(prompt)).toEqual([2]);
+        expect(prompt[2].split('web: {}')).toHaveLength(2);
+      });
+    });
+
     it('counts resubmitted historical files during steering without mutating rejected state', () => {
       const historical = Array.from({ length: 11 }, (_, index) =>
         makeTextFile(`history-${index}`, `history-${index}.txt`, 'context'),
@@ -7994,8 +8129,8 @@ describe('AgentClient - titleConvo', () => {
         expect(client.turnHistoricalAttachmentIds).toEqual(
           new Set(earlier.map(({ file_id }) => file_id)),
         );
-        /** Handed over with the request's files, they are sent with it and not replayed twice. */
-        expect(client.processAttachments).not.toHaveBeenCalled();
+        /** The request did not submit them, so each is replayed with the message that carries it. */
+        expect(client.processAttachments).toHaveBeenCalledTimes(earlier.length);
       });
 
       /** The earlier-files set is worked out again once the prompt is built, from the same

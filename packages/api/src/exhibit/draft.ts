@@ -1,0 +1,43 @@
+import type { UncheckedFile, ScriptLimits, SyntaxFault, DraftFile } from './syntax';
+import type { ArtifactEdit, EditLimits, EditError } from './edits';
+import { checkSyntax } from './syntax';
+import { applyEdits } from './edits';
+
+/** Everything one call wants to write, before any of it is stored. */
+export interface DraftJob {
+  /** New files, and files replaced whole. */
+  files: DraftFile[];
+  edits: ArtifactEdit[];
+  /** Current text of the files that `edits` names. */
+  sources: ReadonlyMap<string, string>;
+  /** Files that `edits` names and that hold no text. */
+  binary?: ReadonlySet<string>;
+  /** Bytes one edited file may have. */
+  fileSize: number;
+  limits?: Partial<EditLimits & ScriptLimits>;
+}
+
+export type DraftError = EditError | { code: 'syntax_error'; errors: SyntaxFault[] };
+
+export type DraftResult =
+  /** `files` holds only what has to be written: edits that change nothing are left out. */
+  { ok: true; files: DraftFile[]; unchecked: UncheckedFile[] } | { ok: false; error: DraftError };
+
+/** What the process of a check sends: once that it has started, then a result for each job. */
+export type DraftAnswer = 'ready' | DraftResult;
+
+/** Applies the edits, then checks every file the call would write. Pure. */
+export function prepareDraft({ files, edits, ...input }: DraftJob): DraftResult {
+  const edited = applyEdits({ ...input, edits });
+  if (!edited.ok) {
+    return edited;
+  }
+  const written = [
+    ...files,
+    ...Array.from(edited.files, ([path, content]): DraftFile => ({ path, content })),
+  ];
+  const { errors, unchecked } = checkSyntax(written, input.limits);
+  return errors.length > 0
+    ? { ok: false, error: { code: 'syntax_error', errors } }
+    : { ok: true, files: written, unchecked };
+}

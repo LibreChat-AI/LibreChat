@@ -7,6 +7,8 @@ import { NAV_CLEARANCE } from './rows';
 export interface ResourceCarouselProps {
   resources: readonly UIResource[];
   renderResource: (resource: UIResource) => React.ReactNode;
+  /** Cards are as tall as what they hold, and the edges fade into the chat's own background. */
+  fitted?: boolean;
 }
 
 type RtlScrollType = 'negative' | 'reverse' | 'default';
@@ -17,7 +19,7 @@ const SCROLL_LEFT_TOLERANCE = 1;
 const SCROLL_RIGHT_TOLERANCE = 10;
 
 const EDGE_FADE_BASE_CLASS =
-  'from-surface-primary pointer-events-none absolute top-0 z-10 h-full w-12 to-transparent transition-opacity duration-theme-fast ease-out motion-reduce:transition-none sm:w-24';
+  'pointer-events-none absolute top-0 z-10 h-full w-12 to-transparent transition-opacity duration-theme-fast ease-out motion-reduce:transition-none sm:w-24';
 
 const NAV_BUTTON_BASE_CLASS = 'absolute top-1/2 z-20 -translate-y-1/2';
 
@@ -88,7 +90,7 @@ function getDistanceFromLeft(
 }
 
 const ResourceCarousel: React.NamedExoticComponent<ResourceCarouselProps> = React.memo(
-  function ResourceCarousel({ resources, renderResource }) {
+  function ResourceCarousel({ resources, renderResource, fitted = false }) {
     const localize = useLocalize();
     const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
     const [showLeftArrow, setShowLeftArrow] = useState(false);
@@ -201,13 +203,14 @@ const ResourceCarousel: React.NamedExoticComponent<ResourceCarouselProps> = Reac
     }
 
     const isScrollable = showLeftArrow || showRightArrow;
+    const fade = cn(EDGE_FADE_BASE_CLASS, fitted ? 'from-surface-canvas' : 'from-surface-primary');
 
     return (
       <div className={cn('group/carousel relative mb-4 pt-3', NAV_CLEARANCE.edge)}>
         <div
           aria-hidden="true"
           className={cn(
-            EDGE_FADE_BASE_CLASS,
+            fade,
             'left-0 bg-gradient-to-r',
             showLeftArrow ? 'opacity-100' : 'opacity-0',
           )}
@@ -216,7 +219,7 @@ const ResourceCarousel: React.NamedExoticComponent<ResourceCarouselProps> = Reac
         <div
           aria-hidden="true"
           className={cn(
-            EDGE_FADE_BASE_CLASS,
+            fade,
             'right-0 bg-gradient-to-l',
             showRightArrow ? 'opacity-100' : 'opacity-0',
           )}
@@ -246,7 +249,7 @@ const ResourceCarousel: React.NamedExoticComponent<ResourceCarouselProps> = Reac
               className="shrink-0"
               style={{
                 width: `${CARD_WIDTH}px`,
-                minHeight: `${CARD_HEIGHT}px`,
+                minHeight: fitted ? undefined : `${CARD_HEIGHT}px`,
               }}
             >
               <div className="flex h-full flex-col">{renderResource(uiResource)}</div>

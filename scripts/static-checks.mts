@@ -1979,9 +1979,14 @@ const TYPECHECK_PROJECTS = [
     requires: ['build:data-provider', 'build:client-package'],
   },
   // The workspace's `npm run typecheck`, which CI runs, checks its consumer
-  // specs under a second config that maps @librechat/chat to the sources.
+  // specs and its workbench under configs that map @librechat/chat to the sources.
   {
     project: 'packages/chat/test/tsconfig.json',
+    paths: CHAT_TYPECHECK_PATHS,
+    requires: ['build:data-provider', 'build:client-package'],
+  },
+  {
+    project: 'packages/chat/workbench/tsconfig.json',
     paths: CHAT_TYPECHECK_PATHS,
     requires: ['build:data-provider', 'build:client-package'],
   },
@@ -2184,7 +2189,7 @@ async function findUnusedPackages(): Promise<CheckOutcome> {
       dir: resolve(ROOT, 'packages/chat'),
       allowed: [scriptWords(packagesChatManifest), imported('packages/chat')],
       // Imported by the published bundle through the inlined companion packages.
-      ignored: new Set(['use-sync-external-store', 'zod']),
+      ignored: new Set(['react-textarea-autosize', 'use-sync-external-store', 'zod']),
     },
   ];
 

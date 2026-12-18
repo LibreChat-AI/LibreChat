@@ -1,5 +1,12 @@
 import type { Document, Types } from 'mongoose';
 
+/** A file a project refers to, named with the person whose library it is in: `file_id` is not
+ *  unique on its own. */
+export interface ProjectFileRef {
+  file_id: string;
+  user: string;
+}
+
 export interface IChatProject {
   _id?: Types.ObjectId;
   name: string;
@@ -7,6 +14,9 @@ export interface IChatProject {
   instructions?: string;
   contextRevision?: number;
   file_ids?: string[];
+  /** Who added a file, for those that are not the owner's. An entry counts only while its id is in
+   *  `file_ids`; read both through `projectFileRefs`. */
+  contributed?: ProjectFileRef[];
   hasInstructions?: boolean;
   fileCount?: number;
   user: string;

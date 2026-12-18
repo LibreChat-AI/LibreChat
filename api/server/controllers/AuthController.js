@@ -5,6 +5,7 @@ const {
   math,
   isEnabled,
   createResetPasswordController,
+  createPasswordResetRequestController,
   createAuthIdentityContext,
   confirmOpenIdEmailBinding,
   createOpenIDResponseDelivery,
@@ -192,19 +193,7 @@ const withOpenIDResponseDelivery = createOpenIDResponseDelivery({
   logger,
 });
 
-const resetPasswordRequestController = async (req, res) => {
-  try {
-    const resetService = await requestPasswordReset(req);
-    if (resetService instanceof Error) {
-      return res.status(400).json(resetService);
-    } else {
-      return res.status(200).json(resetService);
-    }
-  } catch (e) {
-    logger.error('[resetPasswordRequestController]', getSafeErrorMetadata(e));
-    return res.status(400).json({ message: 'Something went wrong' });
-  }
-};
+const resetPasswordRequestController = createPasswordResetRequestController(requestPasswordReset);
 
 const resetPasswordController = createResetPasswordController({
   resetPassword,
@@ -555,6 +544,7 @@ const { picker: graphTokenController, download: sharePointDownloadController } =
     getConfig: getAppConfig,
     proxy: getProxyDispatcherForUrl,
     log: (metadata) => logger.error('[sharePoint] Integration request failed', metadata),
+    warn: (details) => logger.warn('[sharePoint] Rejected picker token', details),
   });
 
 module.exports = {

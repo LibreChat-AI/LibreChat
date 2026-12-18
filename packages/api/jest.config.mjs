@@ -11,12 +11,14 @@ const esModules = [
   '@modelcontextprotocol/ext-apps',
   // The real OTLP HTTP transport lazily imports node:http and node:https.
   '@opentelemetry/otlp-exporter-base',
+  'css-what',
   'domelementtype',
   'domhandler',
   'dom-serializer',
   'domutils',
   'entities',
   'htmlparser2',
+  'parse5',
   'sanitize-html',
   'uuid',
 ].join('|');

@@ -160,7 +160,8 @@ export default function useEventServices({
   );
   const files = useMemo<FileServices>(
     () => ({
-      onAttachment: (attachment) => updateAttachmentCaches(queryClient, attachment),
+      onAttachment: (attachment, replayed) =>
+        updateAttachmentCaches(queryClient, attachment, replayed),
     }),
     [queryClient],
   );

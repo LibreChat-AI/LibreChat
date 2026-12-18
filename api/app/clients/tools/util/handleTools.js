@@ -11,6 +11,7 @@ const {
   checkToolRolePermission,
   createSafeUser,
   loadMCPTools,
+  getMCPAgentTools,
   createAuthIdentityContext,
   selectMCPUpstreamTokenProvider,
   mcpToolPattern,
@@ -22,6 +23,7 @@ const {
   buildInlineMemoryTool,
   toUpdatableAgent,
   createAgentBuilderToolResolver,
+  createArtifactToolResolver,
   getCodeApiAuthHeaders,
   buildImageToolContext,
   SET_MEMORY_TOOL_NAME,
@@ -94,6 +96,7 @@ const { checkPermission, findAccessibleResources } = require('~/server/services/
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
 const agentsController = require('~/server/controllers/agents/v1');
+const { artifactTools } = require('~/server/services/Exhibits');
 
 const resolveAgentBuilderTool = createAgentBuilderToolResolver({
   getAgent: (filter) => getAgent(filter).then(toUpdatableAgent),
@@ -110,6 +113,12 @@ const resolveAgentBuilderTool = createAgentBuilderToolResolver({
     agentsController.updateAgentForRequest(req, authorized, input),
   getToolFilterDeps: (req) =>
     agentsController.getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
+});
+
+const resolveArtifactTool = createArtifactToolResolver({
+  ...artifactTools,
+  getRoleByName,
+  checkCapability,
 });
 
 /** @typedef {typeof import('@librechat/agents/langchain/tools').Tool} ToolConstructor */
@@ -353,14 +362,12 @@ const loadTools = async ({
       }
     }
 
-    const agentBuilderTool = resolveAgentBuilderTool({
-      tool,
-      req: options.req,
-      agentId: agent?.id,
-      toolRegistry: options.toolRegistry,
-    });
-    if (agentBuilderTool) {
-      requestedTools[tool] = agentBuilderTool;
+    const { req, toolRegistry } = options;
+    const markerTool =
+      resolveAgentBuilderTool({ tool, req, agentId: agent?.id, toolRegistry }) ??
+      resolveArtifactTool({ tool, req, agent, toolRegistry });
+    if (markerTool) {
+      requestedTools[tool] = markerTool;
       continue;
     }
 
@@ -683,6 +690,11 @@ const loadTools = async ({
         getMCPServerTools(userId, serverName, config, capabilityProfile),
       context: {
         agentId: agent?.id,
+        agentTools: getMCPAgentTools({
+          tools: agent?.tools,
+          registry: options.toolRegistry,
+          serverNames: [...mcpServerNames, ...serverNameAliases.values()],
+        }),
         mcpPermissionContext,
         signal,
         user: safeUser,

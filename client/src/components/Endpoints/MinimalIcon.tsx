@@ -61,8 +61,7 @@ const MinimalIcon: React.FC<IconProps> = (props) => {
   }
 
   const def = getProviderIconDef(fallbackProvider, model);
-  const name =
-    modelLabel ?? chatGptLabel ?? (fallbackProvider != null ? def.label : endpoint || def.label);
+  const label = modelLabel ?? chatGptLabel;
 
   if (endpointImage.showImage && endpointImage.src != null) {
     return renderWrapper(
@@ -75,7 +74,7 @@ const MinimalIcon: React.FC<IconProps> = (props) => {
         onLoad={endpointImage.onLoad}
         onError={endpointImage.onError}
       />,
-      name,
+      label ?? (endpoint || def.label),
     );
   }
 
@@ -86,7 +85,7 @@ const MinimalIcon: React.FC<IconProps> = (props) => {
       size={Math.min(size, maxArtSize)}
       className={iconClassName}
     />,
-    name,
+    label ?? (fallbackProvider != null ? def.label : endpoint || def.label),
   );
 };
 

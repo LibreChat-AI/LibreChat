@@ -5,6 +5,7 @@ import { mathFromMarkdown } from 'mdast-util-math';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { directive } from 'micromark-extension-directive';
 import { directiveFromMarkdown } from 'mdast-util-directive';
+import { artifactDirective } from '../markdown/artifact';
 
 export type MarkdownBlock = {
   /** Exact source slice for this top-level block. */
@@ -17,7 +18,7 @@ export type MarkdownBlock = {
   mermaidCount: number;
 };
 
-type MdastNode = {
+export type MdastNode = {
   type: string;
   name?: string;
   lang?: string | null;
@@ -95,9 +96,9 @@ const countWithin = (
  * supersub, single-dollar math) never cross a top-level block, so they are
  * intentionally omitted.
  */
-const parseToMdast = (content: string): MdastNode =>
+export const parseToMdast = (content: string): MdastNode =>
   fromMarkdown(content, {
-    extensions: [gfm(), directive(), math({ singleDollarTextMath: false })],
+    extensions: [gfm(), directive(), artifactDirective(), math({ singleDollarTextMath: false })],
     mdastExtensions: [gfmFromMarkdown(), directiveFromMarkdown(), mathFromMarkdown()],
   }) as MdastNode;
 

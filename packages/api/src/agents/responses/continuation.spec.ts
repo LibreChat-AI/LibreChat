@@ -4,7 +4,13 @@ import mongoose from 'mongoose';
 import { formatAgentMessages } from '@librechat/agents';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { ToolMessage } from '@librechat/agents/langchain/messages';
-import { createModels, createMethods, tenantStorage, runAsSystem } from '@librechat/data-schemas';
+import {
+  createModels,
+  createMethods,
+  tenantStorage,
+  runAsSystem,
+  CLIENT_MESSAGE_SELECT,
+} from '@librechat/data-schemas';
 import type { Response, FunctionCallItemParam } from './types';
 import {
   projectStoredResponseMessage,
@@ -27,12 +33,19 @@ import { resolveApiConversationProject } from '~/projects/turn';
 import { createStoredForegroundResponseReader } from './stored';
 import { buildResponseInputChain } from './persistence';
 import { declaredClientToolNames } from './clientTools';
+import { projectReaderFor } from '~/projects/access';
 
 const owner = { userId: '507f1f77bcf86cd799439011', tenantId: 'client-tools' };
 const conversationId = '43528be3-42bb-47b8-b0e8-7cc02ef32f45';
 const responseId = 'resp_client_tools';
 const tools = [
-  { type: 'function' as const, name: 'lookup', parameters: { type: 'object', properties: {} } },
+  {
+    type: 'function' as const,
+    name: 'lookup',
+    description: null,
+    parameters: { type: 'object', properties: {} },
+    strict: false,
+  },
 ];
 const scoped = <T>(work: () => Promise<T>) => tenantStorage.run(owner, work);
 const logger = { error: jest.fn() };
@@ -128,7 +141,12 @@ function appFor(
           conversationId: reference.conversationId,
           rejectSubagentThread: true,
         },
-        { ...dependencies, logger: { ...logger, warn: jest.fn() }, logPrefix: '[Test]' },
+        {
+          ...dependencies,
+          getChatProject: projectReaderFor({ ...scope, id: scope.userId }, db),
+          logger: { ...logger, warn: jest.fn() },
+          logPrefix: '[Test]',
+        },
       );
       if (!project.ok) return void res.status(project.status).json({ error: project.reason });
     }
@@ -186,6 +204,13 @@ it('retrieves the exact pending batch and replays ordered pairs without mutating
       .get('/' + responseId)
       .expect(200);
     expect(before.body.output).toEqual(response.output);
+    expect(before.body.tools).toEqual(tools);
+    const historyRows = await db.getMessages(
+      { user: owner.userId, conversationId },
+      CLIENT_MESSAGE_SELECT,
+    );
+    expect(historyRows).toHaveLength(1);
+    expect(historyRows[0]).not.toHaveProperty('metadata.responseReceipt');
     const continued = await request(appFor()).post('/').send(payload()).expect(200);
     expect(continued.body.reference).toEqual({ conversationId, parentMessageId: responseId });
     expect(continued.body.foreignReferences).toEqual([null, null, null]);
@@ -208,6 +233,59 @@ it('retrieves the exact pending batch and replays ordered pairs without mutating
       .expect(200);
     expect(after.body).toEqual(before.body);
   }));
+
+it('keeps the receipt out of the browser read, and available to the API', () =>
+  scoped(async () => {
+    const response = pending();
+    const sealed = 'lc_reason_1.sealed';
+    response.output.unshift({
+      type: 'reasoning',
+      id: 'rs_1',
+      status: 'completed',
+      summary: [],
+      encrypted_content: sealed,
+    });
+    await save(response, { text: 'visible' });
+
+    const [row] =
+      (await db.getMessages({ user: owner.userId, conversationId }, CLIENT_MESSAGE_SELECT)) ?? [];
+    expect(row.text).toBe('visible');
+    expect(JSON.stringify(row)).not.toContain(sealed);
+    expect(row).not.toHaveProperty('metadata.responseReceipt');
+
+    const read = await request(appFor())
+      .get('/' + responseId)
+      .expect(200);
+    expect(read.body.tools).toEqual(tools);
+    expect(read.body.usage).toEqual(response.usage);
+    expect(read.body.output).toEqual(response.output);
+
+    const history = await loadForegroundResponseHistory(
+      { conversationId, userId: owner.userId, previousResponseId: responseId },
+      db,
+    );
+    expect(history).toEqual([
+      expect.objectContaining({ responseReasoning: [{ id: 'rs_1', encrypted_content: sealed }] }),
+    ]);
+  }));
+
+it.each(['missing', 'malformed'])('retrieves original output for a %s tool receipt', (kind) =>
+  scoped(async () => {
+    const response = pending();
+    await save(response);
+    const path = 'metadata.responseReceipt.toolsJson';
+    await mongoose.models.Message.updateOne(
+      { user: owner.userId, messageId: responseId },
+      kind === 'missing' ? { $unset: { [path]: 1 } } : { $set: { [path]: '{malformed' } },
+    );
+    const read = await request(appFor())
+      .get('/' + responseId)
+      .expect(200);
+    expect(read.body.tools).toEqual([]);
+    expect(read.body.output).toEqual(response.output);
+    expect(read.body.usage).toEqual(response.usage);
+  }),
+);
 
 it('does not duplicate explicitly replayed calls and preserves the original batch order', () =>
   scoped(async () => {
@@ -468,3 +546,24 @@ it('still rejects a read-only subagent conversation at project admission', () =>
     expect(response.body.error).toBe('read_only');
     expect(getConvo).toHaveBeenCalledTimes(1);
   }));
+
+it('preserves the role of a non-assistant row carrying handoff metadata', () => {
+  const formatted = formatResponseMessages(
+    [
+      {
+        messageId: responseId,
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Prior answer' }],
+      },
+      {
+        role: 'user',
+        clientToolOrigin: { responseId, callIds: ['call_a'] },
+        content: [{ type: 'text', text: 'New question' }],
+      },
+    ],
+    new Set(),
+  );
+  expect(formatted.messages.map((message) => message.getType())).toEqual(['ai', 'human']);
+  expect(JSON.stringify(formatted.messages[0].content)).toContain('Prior answer');
+  expect(JSON.stringify(formatted.messages[1].content)).toContain('New question');
+});

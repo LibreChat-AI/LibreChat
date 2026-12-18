@@ -432,8 +432,11 @@ export interface TokenStore {
   watched(connection: Connection): Promise<string[]>;
   /** Where a token connection's webhooks post: its own address at the receiver. */
   ingress(id: string): string;
-  /** Removes a connection whose webhooks are gone, with its access entries. */
-  finish(connection: Connection): Promise<void>;
+  /**
+   * Removes a connection with its access entries, once its webhooks are gone. `left` is how many
+   * may stay at the provider, when nothing can be asked there.
+   */
+  finish(connection: Connection, left?: number): Promise<void>;
 }
 
 /** How a token connection's check ended: see `TokenHooks.check`. */

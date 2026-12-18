@@ -1,5 +1,7 @@
 import {
   Constants,
+  ContentTypes,
+  isFailedToolOutput,
   backgroundResultMetadata,
   HITL_MESSAGE_FILTER_FIELDS,
   coveredByCompaction,
@@ -48,6 +50,7 @@ import { tenantStorage } from '~/config/tenantContext';
 import { fixedScheduleClaim } from './fixedSchedule';
 import { referencedFileIds } from './fileReferences';
 import { createAclEntryMethods } from './aclEntry';
+import { durableWrite } from '~/utils/durability';
 import { historyLeaseKey } from '~/utils/lease';
 import logger from '~/config/winston';
 
@@ -290,22 +293,42 @@ function getMissingProvenanceFilter(): Record<string, unknown> {
   };
 }
 
+function stripChatReceipt(update: Record<string, unknown>) {
+  for (const key of Object.keys(update)) {
+    if (key === 'chatCompletionReceipt' || key.startsWith('chatCompletionReceipt.'))
+      delete update[key];
+  }
+}
+
 function isDuplicateKeyError(err: unknown): boolean {
   return (err as { code?: number }).code === 11000;
 }
 
-function getSteerUserSubmittedPaths(content: unknown): string[] {
-  if (!Array.isArray(content)) {
-    return [];
-  }
+function inspectContent(content: IMessage['content']) {
   const paths: string[] = [];
+  let failed = false;
+  if (!Array.isArray(content)) {
+    return { paths, failed };
+  }
   for (let index = 0; index < content.length; index++) {
-    const part = content[index] as { type?: unknown } | null | undefined;
+    const part = content[index] as {
+      type?: string;
+      tool_call?: { output?: unknown; runStepStatus?: string; inputValidationError?: boolean };
+    } | null;
     if (part?.type === 'steer') {
       paths.push(`/content/${index}`);
+    } else if (part?.type === ContentTypes.ERROR) {
+      failed = true;
+    } else if (part?.type === ContentTypes.TOOL_CALL && index === content.length - 1) {
+      // A tool failure followed by a recovery is not a failed turn.
+      const call = part.tool_call;
+      failed ||=
+        call?.runStepStatus === 'failed' ||
+        call?.inputValidationError === true ||
+        (typeof call?.output === 'string' && isFailedToolOutput(call.output));
     }
   }
-  return paths;
+  return { paths, failed };
 }
 
 /** Mongoose omits undefined $set values. Strip identity/version inputs before any sizing callback. */
@@ -343,6 +366,7 @@ function buildMessageSaveUpdate(
     stampModelOutputOnInsert: boolean;
     unsetContextMeta: boolean;
     unsetPrivateText?: boolean;
+    unsetExpiry?: boolean;
     retentionOnInsert?: { expiredAt: Date; isTemporary: false };
     createdAtOnInsert?: Date;
   },
@@ -359,8 +383,9 @@ function buildMessageSaveUpdate(
         ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
       },
     }),
-    ...((options.unsetContextMeta || options.unsetPrivateText) && {
+    ...((options.unsetContextMeta || options.unsetPrivateText || options.unsetExpiry) && {
       $unset: {
+        ...(options.unsetExpiry && { expiredAt: 1 }),
         ...(options.unsetContextMeta && { contextMeta: 1 }),
         ...(options.unsetPrivateText && {
           privateText: 1,
@@ -404,6 +429,8 @@ async function findOneAndMergeMessageProvenance(
     stampModelOutputOnInsert?: boolean;
     unsetContextMeta?: boolean;
     unsetPrivateText?: boolean;
+    unsetExpiry?: boolean;
+    durable?: ReturnType<typeof durableWrite>;
     retentionOnInsert?: { expiredAt: Date; isTemporary: false };
     createdAtOnInsert?: Date;
     prepareAppUpdate?: (
@@ -487,8 +514,9 @@ async function findOneAndMergeMessageProvenance(
                 ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
               },
             }),
-          ...((options.unsetContextMeta || options.unsetPrivateText) && {
+          ...((options.unsetContextMeta || options.unsetPrivateText || options.unsetExpiry) && {
             $unset: {
+              ...(options.unsetExpiry && { expiredAt: 1 }),
               ...(options.unsetContextMeta && { contextMeta: 1 }),
               ...(options.unsetPrivateText && {
                 privateText: 1,
@@ -506,6 +534,7 @@ async function findOneAndMergeMessageProvenance(
             : getSaveTimestamps(options.timestamps, options.createdAtOnInsert),
           overwriteImmutable: options.materializing,
           session: options.session,
+          ...(options.durable && { writeConcern: options.durable }),
         },
       );
       if (message != null) {
@@ -608,13 +637,20 @@ const privateMarkers = ['playgroundEdge', 'playgroundTurn', 'playgroundSequence'
 function markerProjection(select: string | undefined, witness?: RowWitness) {
   if (!witness) return select;
   const tokens = (select ?? '').split(/\s+/).filter(Boolean);
-  return [
-    ...tokens.filter(
-      (token) =>
-        !privateMarkers.some((key) => token === key || token === '+' + key || token === '-' + key),
-    ),
-    ...privateMarkers.map((key) => '+' + key),
-  ].join(' ');
+  const kept = tokens.filter(
+    (token) =>
+      !privateMarkers.some((key) => token === key || token === '+' + key || token === '-' + key),
+  );
+  /** In Mongoose, `_id` plus `+field` un-hide tokens is not an inclusive
+   * projection and compiles to `{ _id: 1 }` plus `: 0` for every other
+   * `select: false` path — a mixed shape Amazon DocumentDB rejects and MongoDB
+   * executes as an exclusion returning full documents. Bare marker names keep
+   * an `_id`-only read a pure inclusion while still selecting the hidden
+   * markers for `observe`. */
+  const idOnly =
+    kept.includes('_id') && kept.every((token) => token === '_id' || token.startsWith('+'));
+  const prefix = idOnly ? '' : '+';
+  return [...kept, ...privateMarkers.map((key) => prefix + key)].join(' ');
 }
 
 function observe(row: Partial<IMessage>, witness: RowWitness) {
@@ -822,6 +858,11 @@ export interface PrivateTextRead {
 }
 
 interface MessageSaveMetadata {
+  responseFileReplay?: string;
+  chatCompletionReceipt?: Record<string, unknown>;
+  chatPublicationRow?: string;
+  /** A filled `chatPublicationRow` gets no `expiredAt` field unless retention sets one. */
+  omitEmptyExpiry?: boolean;
   artifactEdit?: { index: number; revision: number; version: number | null };
   context?: string;
   privateText?: PrivateTextWrite;
@@ -1214,6 +1255,8 @@ export interface MessageDependencies extends FixedScheduleWrites {
   readPlaygroundMessage?: PlaygroundHistory['readMessage'];
   /** Private data-schemas port: only canonical turn saves participate in this transaction. */
   saveSession?: ClientSession;
+  /** Acknowledge message writes only once they survive a failover. */
+  durable?: boolean;
   /** Read from deployment config, never from a message/request or a principal override. */
   getMCPAppMessageBudget?: () => Promise<number | undefined>;
 }
@@ -1285,6 +1328,7 @@ export function createMessageMethods(
       retentionOnInsert?: { expiredAt: Date; isTemporary: false };
       createdAtOnInsert?: Date;
       unsetPrivateText?: boolean;
+      unsetExpiry?: boolean;
       timestamps?: boolean;
       materializing?: boolean;
       onWrite?: (inserted: boolean, id: unknown) => void;
@@ -1320,6 +1364,7 @@ export function createMessageMethods(
             retentionOnInsert: options.retentionOnInsert,
             createdAtOnInsert: options.createdAtOnInsert,
             unsetPrivateText: options.unsetPrivateText,
+            unsetExpiry: options.unsetExpiry,
           }),
           {
             upsert: options.upsert,
@@ -1330,6 +1375,7 @@ export function createMessageMethods(
             overwriteImmutable: options.materializing,
             includeResultMetadata: true,
             session: deps.saveSession,
+            ...(deps.durable && { writeConcern: durableWrite(mongoose) }),
           },
         );
         if (fast.value) {
@@ -1343,6 +1389,7 @@ export function createMessageMethods(
     return findOneAndMergeMessageProvenance(Message, identity, update, paths, fields, {
       ...options,
       session: deps.saveSession,
+      durable: deps.durable ? durableWrite(mongoose) : undefined,
       privateMessagePaths: privateMessagePaths(),
       prepareAppUpdate: (current, sanitized) =>
         prepareAppUpdate(sanitized, current, options.unsetContextMeta, options.retentionOnInsert),
@@ -1441,6 +1488,14 @@ export function createMessageMethods(
       if (reserved == null || (reservation && reservation.id.toHexString() !== reserved.id))
         return null;
     }
+    if (metadata?.chatPublicationRow) {
+      if (!metadata.insertOnly || reservation || reserved) return null;
+      reservation = {
+        id: new mongoose.Types.ObjectId(metadata.chatPublicationRow),
+        token: '',
+        fresh: true,
+      };
+    }
     const target = reserved?.id;
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
@@ -1456,6 +1511,18 @@ export function createMessageMethods(
       delete update.playgroundTurn;
       delete update.playgroundOrigin;
       delete update.snapshotOwner;
+      // Only the Responses storage owner may attach a sealed replay envelope.
+      delete update.responseFileReplay;
+      if (params.isUserSubmitted && metadata?.responseFileReplay) {
+        update.responseFileReplay = metadata.responseFileReplay;
+      }
+      stripChatReceipt(update);
+      if (
+        metadata?.chatCompletionReceipt &&
+        params.isCreatedByUser === false &&
+        params.isUserSubmitted === false
+      )
+        update.chatCompletionReceipt = metadata.chatCompletionReceipt;
       delete update.privateText;
       delete update.privacyRevision;
       delete update.privateTextTokens;
@@ -1554,9 +1621,18 @@ export function createMessageMethods(
         logger.info(`---\`saveMessage\` context: ${metadata?.context}`);
         update.tokenCount = 0;
       }
+      const { paths, failed } = inspectContent(params.content);
+      // A replacement may recover from an earlier failure. Metadata patches leave the flag alone.
+      if (
+        params.isCreatedByUser === false &&
+        params.error == null &&
+        Array.isArray(params.content)
+      ) {
+        update.error = !params.unfinished && failed;
+      }
       const userSubmittedPaths = normalizeUserSubmittedPaths([
         ...(Array.isArray(params.userSubmittedPaths) ? params.userSubmittedPaths : []),
-        ...getSteerUserSubmittedPaths(params.content),
+        ...paths,
       ]);
       const userSubmittedMessageFieldPaths = normalizeUserSubmittedMessageFieldPaths(
         params.userSubmittedMessageFieldPaths,
@@ -1591,6 +1667,12 @@ export function createMessageMethods(
             'checkpointReservation.until': { $gt: new Date() },
           }),
         };
+      } else if (metadata?.chatPublicationRow && reservation) {
+        identity = {
+          _id: reservation.id,
+          messageId: metadata.chatPublicationRow,
+          user: { $exists: false },
+        };
       } else if (reservation) {
         identity = {
           _id: reservation.id,
@@ -1602,8 +1684,12 @@ export function createMessageMethods(
       }
       if (metadata?.artifactEdit) identity.playgroundTurn = null;
       else identity.playgroundOrigin = { $ne: true };
+      const unsetExpiry =
+        metadata?.omitEmptyExpiry === true &&
+        !Object.prototype.hasOwnProperty.call(update, 'expiredAt') &&
+        retentionOnInsert == null;
       if (reservation?.fresh) {
-        update.expiredAt ??= retentionOnInsert?.expiredAt ?? null;
+        if (!unsetExpiry) update.expiredAt ??= retentionOnInsert?.expiredAt ?? null;
         if (retentionOnInsert) update.isTemporary = false;
         if (stampModelOutputOnInsert) update.isUserSubmitted = false;
         if (typeof snapshot === 'object') return null;
@@ -1681,7 +1767,7 @@ export function createMessageMethods(
             ...(fresh && {
               createdAt: createdAtOnInsert ?? new Date(),
               // The placeholder's own expiry must not outlive it into the stored message.
-              expiredAt: null,
+              ...(!unsetExpiry && { expiredAt: null }),
               ...(stampModelOutputOnInsert && { isUserSubmitted: false }),
               ...retentionOnInsert,
             }),
@@ -1692,11 +1778,13 @@ export function createMessageMethods(
           {
             upsert: target == null && !reservation && !snapshot && !artifact,
             materializing: fresh,
+            unsetExpiry: fresh && unsetExpiry,
             claimWrite,
             stampModelOutputOnInsert: !target && !reservation && stampModelOutputOnInsert,
             unsetContextMeta,
             retentionOnInsert: target || reservation ? undefined : retentionOnInsert,
-            createdAtOnInsert: target ? undefined : createdAtOnInsert,
+            // Fresh placeholders receive createdAt in $set above.
+            createdAtOnInsert: target || fresh ? undefined : createdAtOnInsert,
             unsetPrivateText:
               metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
           },
@@ -1718,7 +1806,7 @@ export function createMessageMethods(
           message = await write({ ...identity, messageId, user: userId });
         }
       } else {
-        message = await write(identity);
+        message = await write(identity, Boolean(metadata?.chatPublicationRow));
       }
       if (message == null) return message;
       if (reserved) reserved.fresh = false;
@@ -1880,6 +1968,8 @@ export function createMessageMethods(
         const normalizedMessage = sanitizeMessageUpdate(message);
         delete normalizedMessage.playgroundOrigin;
         delete normalizedMessage.snapshotOwner;
+        delete normalizedMessage.responseFileReplay;
+        stripChatReceipt(normalizedMessage);
         delete normalizedMessage.privateText;
         delete normalizedMessage.privacyRevision;
         delete normalizedMessage.privateTextTokens;
@@ -3064,6 +3154,7 @@ export function createMessageMethods(
     const claim = fixedScheduleClaim(deps);
     try {
       const { messageId, ...update } = message;
+      stripChatReceipt(update);
       delete update.checkpointReservation;
       delete update.playgroundEdge;
       delete update.playgroundSequence;
@@ -5280,16 +5371,31 @@ export function createMessageMethods(
       queryFilter.$and = [...(queryFilter.$and ?? []), after];
     }
     const query = Message.find(queryFilter);
-    /** The cursor needs `_id`, so an `-_id` projection is applied after it is read. */
+    /** The cursor needs `_id` and `sortField`, so exclusions of either are applied after it is read. */
     const history = select === CLIENT_MESSAGE_SELECT;
     const tokens = select
       ? select.split(/\s+/).filter((token) => token && !(history && token === '-summary'))
       : [];
     const omitId = tokens.includes('-_id');
-    if (tokens.length > 0) {
-      query.select(
-        markerProjection(tokens.filter((token) => token !== '-_id').join(' '), witness)!,
-      );
+    const selected = tokens.filter((token) => token !== '-_id');
+    const isInclusion = selected.some((token) => !token.startsWith('+') && !token.startsWith('-'));
+    let omitSortField = false;
+    if (sortField !== '_id') {
+      if (isInclusion) {
+        if (!selected.includes(sortField) && !selected.includes(`+${sortField}`)) {
+          selected.push(sortField);
+          omitSortField = true;
+        }
+      } else if (selected.includes(`-${sortField}`)) {
+        omitSortField = true;
+      }
+    }
+    const effective =
+      omitSortField && !isInclusion
+        ? selected.filter((token) => token !== `-${sortField}`)
+        : selected;
+    if (effective.length > 0) {
+      query.select(markerProjection(effective.join(' '), witness)!);
     } else if (witness) {
       query.select(markerProjection(undefined, witness)!);
     }
@@ -5331,9 +5437,14 @@ export function createMessageMethods(
       const last = messages[messages.length - 1];
       nextCursor = formatMessageCursor(last[sortField as keyof IMessage], last._id);
     }
-    if (omitId) {
+    if (omitId || omitSortField) {
       for (const message of messages) {
-        delete (message as { _id?: unknown })._id;
+        if (omitId) {
+          delete (message as { _id?: unknown })._id;
+        }
+        if (omitSortField) {
+          delete (message as unknown as Record<string, unknown>)[sortField];
+        }
       }
     }
     return {

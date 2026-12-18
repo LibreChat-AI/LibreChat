@@ -1,0 +1,215 @@
+/**
+ * @jest-environment jsdom
+ */
+import React from 'react';
+import { ContentTypes } from 'librechat-data-provider';
+import { fireEvent, render, screen } from '@testing-library/react';
+import type { StoredContentPart } from 'librechat-data-provider';
+import type { ExhibitPanel, MessagePartsHost } from '../../../react/host';
+import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
+import { MessagePartsHostProvider } from '../../../react/host';
+import { initEnglish } from '../../../__fixtures__/i18n';
+import { ContentParts } from '../../ContentParts';
+
+beforeAll(initEnglish);
+
+const artifact = { artifactId: 'artifact_a', version: 1, kind: 'html', title: 'Report' } as const;
+const panel = {
+  open: jest.fn(),
+  close: jest.fn(),
+  offer: jest.fn(),
+  follow: jest.fn(),
+  settle: jest.fn(),
+};
+
+const saved = (version = 1, artifactId: string = artifact.artifactId, title = 'Report') =>
+  JSON.stringify({ artifact_id: artifactId, version, kind: 'html', title });
+
+type Call = { id?: string; name?: string; args?: object | string; output?: string; live?: boolean };
+
+const call = ({
+  id = 'call',
+  name = 'create_artifact',
+  args = { title: 'Report', kind: 'html', files: [{ path: 'index.html', content: '<p>Hi</p>' }] },
+  output = '',
+  live = false,
+}: Call): StoredContentPart => ({
+  type: ContentTypes.TOOL_CALL,
+  tool_call: {
+    id,
+    name,
+    args: typeof args === 'string' ? args : JSON.stringify(args),
+    output,
+    type: 'tool_call',
+    progress: live ? 0.1 : 1,
+    ...(!live && { runStepStatus: 'completed' }),
+  },
+});
+
+const withPanel = (current: ExhibitPanel['current'] = null): Partial<MessagePartsHost> => {
+  const value: ExhibitPanel = { ...panel, current };
+  return { useExhibitPanel: () => value };
+};
+
+function tree(parts: StoredContentPart[], host: Partial<MessagePartsHost>, isSubmitting: boolean) {
+  return (
+    <MessagePartsHostProvider host={createMessagePartsHost(host)}>
+      <ContentParts
+        messageId="reply"
+        content={parts}
+        isCreatedByUser={false}
+        showThinking={false}
+        isSubmitting={isSubmitting}
+        isLast
+        isLatestMessage
+      />
+    </MessagePartsHostProvider>
+  );
+}
+
+const draw = (parts: StoredContentPart[], host = withPanel(), isSubmitting = false) =>
+  render(tree(parts, host, isSubmitting));
+
+const links = () => screen.queryAllByRole('button', { name: /Click to (open|close)/ });
+
+beforeEach(() => jest.clearAllMocks());
+
+it('opens what a call published, and closes it again', () => {
+  const { unmount } = draw([call({ output: saved() })]);
+  expect(screen.getByRole('button', { name: /Created Report/ })).toBeInTheDocument();
+  const [link] = links();
+  expect(link).toHaveTextContent(/Report.*HTML.*Version 1/);
+  expect(link).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(link);
+  expect(panel.open).toHaveBeenCalledWith(artifact);
+  expect(panel.offer).not.toHaveBeenCalled();
+  unmount();
+
+  draw([call({ output: saved() })], withPanel(artifact));
+  expect(links()[0]).toHaveAttribute('aria-expanded', 'true');
+  fireEvent.click(links()[0]);
+  expect(panel.close).toHaveBeenCalledTimes(1);
+});
+
+it('keeps one row per artifact in view when the calls are folded', () => {
+  draw([
+    call({ id: 'one', output: saved(1) }),
+    call({ id: 'two', name: 'update_artifact', output: saved(2) }),
+    call({ id: 'three', output: saved(1, 'artifact_b', 'Notes') }),
+    { type: ContentTypes.TEXT, text: 'Done' },
+  ]);
+  expect(links().map(({ textContent }) => textContent)).toEqual([
+    expect.stringMatching(/Report.*Version 2/),
+    expect.stringMatching(/Notes.*Version 1/),
+  ]);
+});
+
+it('opens the version that its row names, also when another one is shown', () => {
+  const later = { ...artifact, version: 2 };
+  draw([call({ output: saved(1) })], withPanel(later));
+  expect(links()[0]).toHaveAttribute('aria-expanded', 'false');
+  fireEvent.click(links()[0]);
+  expect(panel.open).toHaveBeenCalledWith(artifact);
+  expect(panel.close).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['a removed file', { remove: ['style.css'] }, 'Removed style.css'],
+  ['a change of the title alone', { title: 'Report' }, /"title":"Report"/],
+])('shows %s', (_case, change, text) => {
+  const args = { artifact_id: 'artifact_a', base_version: 1, ...change };
+  draw([call({ name: 'update_artifact', args, output: saved(2) })]);
+  fireEvent.click(screen.getByRole('button', { name: /Updated Report/ }));
+  expect(screen.getByText(text)).toBeInTheDocument();
+});
+
+it('offers an artifact once, while its reply is being written', () => {
+  const parts = [call({ output: saved() })];
+  const host = withPanel();
+  const { rerender } = draw([call({ live: true })], host, true);
+  expect(panel.offer).not.toHaveBeenCalled();
+  rerender(tree(parts, host, true));
+  rerender(tree([...parts], host, true));
+  expect(panel.offer).toHaveBeenCalledTimes(1);
+  expect(panel.offer).toHaveBeenCalledWith(artifact);
+});
+
+describe('a call that is writing', () => {
+  const args = '{"title":"Report","kind":"html","files":[{"path":"index.html","content":"<h1>';
+  const other = call({ id: 'other', name: 'bash_tool', args: {}, output: 'ok' });
+
+  it.each([
+    ['on its own', []],
+    ['among other calls', [other]],
+  ])('is followed until it is over %s, and only then offered', (_case, before) => {
+    const host = withPanel();
+    const { rerender, unmount } = draw([...before, call({ args, live: true })], host, true);
+    expect(panel.follow).toHaveBeenLastCalledWith({ callId: 'call', args, kind: 'html' });
+    rerender(tree([...before, call({ args: `${args}Gar`, live: true })], host, true));
+    expect(panel.follow).toHaveBeenLastCalledWith(expect.objectContaining({ args: `${args}Gar` }));
+    expect(panel.settle).not.toHaveBeenCalled();
+
+    rerender(tree([...before, call({ output: saved() })], host, true));
+    expect(panel.settle.mock.calls).toEqual([['call']]);
+    expect(panel.offer.mock.calls).toEqual([[artifact]]);
+    expect(panel.settle.mock.invocationCallOrder[0]).toBeLessThan(
+      panel.offer.mock.invocationCallOrder[0],
+    );
+    unmount();
+    expect(panel.settle).toHaveBeenCalledTimes(1);
+  });
+
+  it('is over when the reply is stopped', () => {
+    const host = withPanel();
+    const { rerender } = draw([call({ args, live: true })], host, true);
+    rerender(tree([call({ args, live: true })], host, false));
+    expect(panel.settle.mock.calls).toEqual([['call']]);
+    expect(panel.offer).not.toHaveBeenCalled();
+  });
+
+  it('is not followed in a reply from before, or by a host that does not preview', () => {
+    draw([call({ args, live: true })]);
+    expect(panel.follow).not.toHaveBeenCalled();
+    const { follow: _follow, settle: _settle, ...older } = { ...panel, current: null };
+    draw([call({ args, live: true })], { useExhibitPanel: () => older }, true);
+    expect(screen.getAllByRole('button', { name: /Creating Report/ })).not.toHaveLength(0);
+  });
+});
+
+it('names the artifact and shows its text while it arrives', () => {
+  const args = '{"title":"Report","files":[{"path":"index.html","content":"<h1>Gar';
+  draw([call({ args, live: true })], withPanel(), true);
+  const row = screen.getByRole('button', { name: /Creating Report/ });
+  fireEvent.click(row);
+  expect(screen.getByText('index.html')).toBeInTheDocument();
+  expect(screen.getByText('<h1>Gar')).toBeInTheDocument();
+  expect(links()).toEqual([]);
+});
+
+it('says so when it is not known whether the change was saved', () => {
+  const output = JSON.stringify({ error: { code: 'unavailable', message: 'Read it first.' } });
+  draw([call({ name: 'update_artifact', output })]);
+  expect(screen.getByText(/may have been saved/)).toBeInTheDocument();
+  expect(screen.queryByText(/not saved/)).not.toBeInTheDocument();
+});
+
+it.each([
+  ['version_conflict', 'not saved, someone else changed it'],
+  ['edits_failed', 'not saved, some edits did not match'],
+  ['a_code_of_a_newer_server', 'not saved'],
+])('says why nothing was saved: %s', (code, reason) => {
+  const output = JSON.stringify({ saved: false, live_version: 2, error: { code } });
+  draw([call({ name: 'update_artifact', output })]);
+  expect(screen.getByText(`· ${reason}`)).toBeInTheDocument();
+  expect(links()).toEqual([]);
+});
+
+it.each([
+  ['a host without a panel', {}],
+  ['a place where nothing can be opened', { useExhibitPanel: () => null }],
+])('names the artifact without a button in %s', (_case, host) => {
+  draw([call({ output: saved() })], host, true);
+  expect(screen.getByText('Version 1')).toBeInTheDocument();
+  expect(screen.getByText('Open this in the original chat.')).toBeInTheDocument();
+  expect(links()).toEqual([]);
+});

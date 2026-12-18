@@ -42,7 +42,7 @@ export default function Admin() {
       permissions={remoteAgentsPermissions}
       menuId="remote-agents-role-dropdown"
       mutation={mutation}
-      sharing="com_ui_remote_agents_allow_share"
+      sharing
       trigger={trigger}
     />
   );

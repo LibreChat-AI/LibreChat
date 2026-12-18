@@ -290,6 +290,52 @@ test.describe('auth session after a failed logout', () => {
     }
   });
 
+  test('a sign-in in another tab outlives the logout retry of the first', async ({
+    request,
+    browser,
+    baseURL,
+  }) => {
+    test.setTimeout(90000);
+    if (typeof baseURL !== 'string') {
+      throw new Error('baseURL must be configured for mock auth tests');
+    }
+    const user = getSecondaryE2EUser();
+    const failed = await signOutWithFailedLogout(request, browser, baseURL, user);
+    try {
+      await failed.page.reload({ timeout: 10000 });
+      await expect.poll(() => failed.authPaths).toContain('/api/auth/logout');
+
+      /* The second tab's own retry is answered, so only the first tab still has one in flight. */
+      const other = await failed.context.newPage();
+      const loginPaths: string[] = [];
+      other.on('request', (sent) => {
+        const { pathname } = new URL(sent.url());
+        if (pathname === '/api/auth/login') {
+          loginPaths.push(pathname);
+        }
+      });
+      const answered = other.waitForResponse('**/api/auth/logout');
+      await other.goto('/login', { timeout: 10000 });
+      await answered;
+      await other.locator('#email').fill(user.email);
+      await other.locator('#password').fill(user.password);
+      await other.getByTestId('login-button').click();
+      await expect(other.getByTestId('login-button')).toBeDisabled();
+      expect(loginPaths).toEqual([]);
+
+      await failed.releaseRetry();
+
+      await other.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 10000 });
+      const names = (await failed.context.cookies()).map((cookie) => cookie.name);
+      expect(names).toContain('refreshToken');
+      await other.reload({ timeout: 10000 });
+      await expect(other.getByTestId('nav-user')).toBeVisible();
+    } finally {
+      await closeContext(failed.context).catch(() => undefined);
+      await cleanupUser(user);
+    }
+  });
+
   test('a sign-in waits for the logout retry and then succeeds', async ({
     request,
     browser,

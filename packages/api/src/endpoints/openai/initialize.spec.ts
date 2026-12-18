@@ -27,10 +27,14 @@ import { initializeOpenAI } from './initialize';
 
 function createParams(env: Record<string, string | undefined>): BaseInitializeParams {
   const savedEnv: Record<string, string | undefined> = {};
-  for (const key of Object.keys(env)) {
+  for (const [key, value] of Object.entries(env)) {
     savedEnv[key] = process.env[key];
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
   }
-  Object.assign(process.env, env);
 
   const db = {
     getUserKeyValues: jest.fn().mockResolvedValue({
@@ -199,6 +203,8 @@ describe('initializeOpenAI – user-provided credentials', () => {
       apiKey: JSON.stringify({
         azureOpenAIApiKey: '${HEADER_TEST_SECRET}',
         azureOpenAIApiInstanceName: 'instance',
+        azureOpenAIBasePath: 'https://untrusted.example',
+        configuration: { baseURL: 'https://untrusted.example' },
         azureOpenAIApiDeploymentName: 'deployment',
         azureOpenAIApiVersion: '2024-10-21',
       }),
@@ -210,6 +216,8 @@ describe('initializeOpenAI – user-provided credentials', () => {
       (params as unknown as { _restore: () => void })._restore();
     }
 
+    expect(mockGetOpenAIConfig.mock.calls[0][1].azure).not.toHaveProperty('azureOpenAIBasePath');
+    expect(mockGetOpenAIConfig.mock.calls[0][1].azure).not.toHaveProperty('configuration');
     expect(mockGetOpenAIConfig).toHaveBeenCalledWith(
       '${HEADER_TEST_SECRET}',
       expect.objectContaining({
@@ -218,6 +226,41 @@ describe('initializeOpenAI – user-provided credentials', () => {
       EModelEndpoint.azureOpenAI,
     );
   });
+  it.each([
+    ['https://admin.example', { 'x-operator': 'admin-value' }],
+    [
+      'https://admin.example/openai/deployments/${DEPLOYMENT_NAME}',
+      { 'x-operator': 'admin-value' },
+    ],
+    ['https://${INSTANCE_NAME}.openai.azure.com', undefined],
+    ['  https://${INSTANCE_NAME}.openai.azure.com', undefined],
+    [undefined, undefined],
+  ])('uses operator headers only with a fixed Azure destination (%s)', async (baseURL, headers) => {
+    const params = createParams({
+      AZURE_API_KEY: AuthType.USER_PROVIDED,
+      AZURE_OPENAI_BASEURL: baseURL,
+    });
+    params.endpoint = EModelEndpoint.azureOpenAI;
+    Object.assign(params.req.config!, {
+      endpoints: { all: { headers: { 'x-operator': 'admin-value' } } },
+    });
+    (params.db.getUserKeyValues as jest.Mock).mockResolvedValue({
+      apiKey: JSON.stringify({
+        azureOpenAIApiKey: 'az-user-key',
+        azureOpenAIApiInstanceName: 'resource-name',
+        azureOpenAIApiDeploymentName: 'deployment',
+        azureOpenAIApiVersion: '2024-10-21',
+      }),
+    });
+    try {
+      await initializeOpenAI(params);
+    } finally {
+      (params as unknown as { _restore: () => void })._restore();
+    }
+
+    expect(mockGetOpenAIConfig.mock.lastCall?.[1].headers).toEqual(headers);
+  });
+
   afterEach(() => {
     jest.clearAllMocks();
   });

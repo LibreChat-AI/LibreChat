@@ -16,8 +16,12 @@ import type {
 } from 'librechat-data-provider';
 import type { ParsedServerConfig } from '~/mcp/types';
 import type { RequestBody } from '~/types';
+import {
+  filterUserApiKeyHeaders,
+  isApiKeyHeaderOverridden,
+  isGeneratedUserApiKeyVariable,
+} from './headers';
 import { capturePersistedToolOptions, retainToolOptionsLimits } from '~/agents/options';
-import { isApiKeyHeaderOverridden, isGeneratedUserApiKeyVariable } from './headers';
 import { isDirectOpenIDBearerRecoveryEnabled } from '~/mcp/openid';
 import { ALLOWED_BODY_FIELDS, isPluginSourced } from '~/utils/env';
 import { isEnabled } from '~/utils/common';
@@ -194,6 +198,7 @@ export function normalizeAgentToolKeys(params: {
 }
 
 const RUNTIME_CONTEXT_PLACEHOLDER_PATTERN = /\{\{LIBRECHAT_(?:USER|OPENID|GRAPH)_[^}]+\}\}/;
+const SESSION_TOKEN_PLACEHOLDER_PATTERN = /\{\{LIBRECHAT_(?:OPENID|GRAPH)_[^}]+\}\}/;
 const BODY_PLACEHOLDER_FIELDS = Object.fromEntries(
   ALLOWED_BODY_FIELDS.map((field) => [field.toUpperCase(), field]),
 ) as Record<string, keyof RequestBody>;
@@ -401,6 +406,23 @@ export function hasRuntimeContextPlaceholders(config: UserScopedConnectionConfig
   return placeholderBearingFields(config).some(hasRuntimeContextPlaceholder);
 }
 
+/**
+ * Whether the values a user saved are the only credentials LibreChat knows a connection to carry.
+ * A server that may sign the user in, or that also takes the operator's key or a token of the
+ * user's own session, can refuse for that instead.
+ */
+export function connectsWithSavedValues(config: ParsedServerConfig): boolean {
+  if (config.requiresOAuth !== false || config.obo != null || config.apiKey?.source === 'admin') {
+    return false;
+  }
+  const carriesSession =
+    canResolveRuntimePlaceholders(config) &&
+    placeholderBearingFields(config).some((value) =>
+      hasPlaceholder(value, SESSION_TOKEN_PLACEHOLDER_PATTERN),
+    );
+  return !carriesSession && hasCustomUserVars(config);
+}
+
 export function hasRuntimeUrlPlaceholders(config: UserScopedConnectionConfig): boolean {
   if (!canResolveRuntimePlaceholders(config)) {
     return false;
@@ -452,21 +474,27 @@ export function applyRequestHeaders<T extends MCPOptions>(config: T): T {
   const carrier = config as T & {
     headers?: Record<string, string>;
     requestHeaders?: Record<string, string>;
+    dbId?: string;
+    source?: ParsedServerConfig['source'];
   };
   if (carrier.requestHeaders == null) {
     return config;
   }
 
+  const requestHeaders =
+    carrier.dbId || carrier.source === 'user'
+      ? filterUserApiKeyHeaders(carrier.requestHeaders)
+      : carrier.requestHeaders;
   const merged = {
     ...carrier,
-    headers: mergeHeaderMaps(carrier.headers, carrier.requestHeaders),
+    headers: mergeHeaderMaps(carrier.headers, requestHeaders),
   };
-  if (carrier.apiKey && isApiKeyHeaderOverridden(carrier.apiKey, carrier.requestHeaders)) {
+  if (carrier.apiKey && isApiKeyHeaderOverridden(carrier.apiKey, requestHeaders)) {
     /** Keep the explicit auth mode, but disarm its lower-priority header injection. */
     merged.apiKey = { ...carrier.apiKey, key: undefined };
   }
   if (carrier.customUserVars) {
-    const required = new Set(requiredCustomUserVars(carrier));
+    const required = new Set(requiredCustomUserVars({ ...carrier, requestHeaders }));
     merged.customUserVars = Object.fromEntries(
       Object.entries(carrier.customUserVars).filter(([key]) => required.has(key)),
     );

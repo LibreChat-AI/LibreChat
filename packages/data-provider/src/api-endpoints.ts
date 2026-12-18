@@ -1,5 +1,7 @@
+import type { TArtifactListParams, TArtifactVersionListParams } from './types/exhibits';
 import type { StartupConfigContext } from './config';
 import type { DeadLetterParams } from './types/dead';
+import type * as l from './marketplaceRead';
 import type * as t from './types';
 import { ResourceType } from './accessPermissions';
 import * as q from './types/queries';
@@ -42,6 +44,8 @@ export const discordBinding = (agentId: string): string =>
   `${apiBaseUrl()}/api/channels/discord/agents/${encodeURIComponent(agentId)}/binding`;
 
 export const discordConnect = (): string => `${apiBaseUrl()}/api/channels/discord/connect`;
+export const discordAttempt = (flowId: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/attempts/${encodeURIComponent(flowId)}`;
 
 export const channelLinksSummary = (): string => `${apiBaseUrl()}/api/channels/links/summary`;
 export const channelProviderLinks = (provider: string, linkId?: string): string =>
@@ -316,6 +320,53 @@ export const importConversation = () => `${conversationsRoot}/import`;
 export const forkConversation = () => `${conversationsRoot}/fork`;
 
 export const duplicateConversation = () => `${conversationsRoot}/duplicate`;
+
+export const listingsRoot = `${BASE_URL}/api/marketplace/listings`;
+
+export const listings = (params: l.TListingListParams = {}) => {
+  const { shared, mine, ...rest } = params;
+  return `${listingsRoot}${buildQuery({
+    ...rest,
+    shared: shared ? 'true' : undefined,
+    mine: mine ? 'true' : undefined,
+  })}`;
+};
+
+export const listingBySlug = (slug: string) => `${listingsRoot}/${encodeURIComponent(slug)}`;
+
+export const listingVersions = (id: string) => `${listingsRoot}/${encodeURIComponent(id)}/versions`;
+
+export const promotedListings = () => `${BASE_URL}/api/marketplace/promoted`;
+
+const listingAction = (id: string, action: string) =>
+  `${listingsRoot}/${encodeURIComponent(id)}/${action}`;
+export const reviewQueue = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/review${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const reviewVersion = (versionId: string, decision: 'approve' | 'reject') =>
+  `${BASE_URL}/api/marketplace/versions/${encodeURIComponent(versionId)}/${decision}`;
+export const reviewVersionDetail = (versionId: string) =>
+  `${BASE_URL}/api/marketplace/versions/${encodeURIComponent(versionId)}`;
+export const reviewVersionFile = (versionId: string, path: string) =>
+  `${reviewVersionDetail(versionId)}/file?path=${encodeURIComponent(path)}`;
+export const reportedListings = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/reported${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const listingReports = (id: string, cursor?: string) =>
+  `${listingAction(id, 'reports')}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const dismissListingReports = (id: string) => listingAction(id, 'reports/dismiss');
+export const restoreListing = (id: string) => listingAction(id, 'restore');
+export const listingReviews = (id: string) => listingAction(id, 'reviews');
+export const unlistListing = (id: string) => listingAction(id, 'unlist');
+export const relistListing = (id: string) => listingAction(id, 'relist');
+export const promoteListing = (id: string) => listingAction(id, 'promote');
+export const demoteListing = (id: string) => listingAction(id, 'demote');
+export const reportListing = (id: string) => listingAction(id, 'report');
+export const takedownListing = (id: string) => listingAction(id, 'takedown');
+export const incompleteListingJobs = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/jobs${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const listingJobs = (id: string) => listingAction(id, 'jobs');
+export const retryListingJob = (id: string) => listingAction(id, 'jobs/retry');
+export const listingInstall = (id: string) => listingAction(id, 'install');
+export const updateListingInstall = (id: string) => listingAction(id, 'install/update');
 
 export const projectsRoot = `${BASE_URL}/api/projects`;
 
@@ -682,6 +733,20 @@ export const skillFiles = (id: string) => `${getSkill(id)}/files`;
 
 export const skillFile = (id: string, relativePath: string) =>
   `${skillFiles(id)}/${encodeURIComponent(relativePath)}`;
+
+/* Artifact library */
+export const artifacts = (params: TArtifactListParams = {}) =>
+  `${BASE_URL}/api/artifacts${buildQuery({ ...params })}`;
+export const artifact = (id: string) => `${artifacts()}/${encodeURIComponent(id)}`;
+export const artifactArchive = (id: string) => `${artifact(id)}/archive`;
+export const artifactVersions = (id: string, params: TArtifactVersionListParams = {}) =>
+  `${artifact(id)}/versions${buildQuery({ ...params })}`;
+export const artifactVersion = (id: string, number: number) => `${artifactVersions(id)}/${number}`;
+export const artifactView = (id: string, number: number) => `${artifactVersion(id, number)}/view`;
+export const artifactReport = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/report`;
+export const artifactFile = (id: string, number: number, path: string) =>
+  `${artifactVersion(id, number)}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
 
 export const insights = () => `${BASE_URL}/api/insights`;
 export const insightsAccess = () => `${insights()}/access`;

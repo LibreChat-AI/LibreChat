@@ -31,6 +31,8 @@ export namespace Agents {
     userMessageId: string;
     responseMessageId: string;
     clientRequestId?: string;
+    /** When the generation ended, on the same clock as `createdAt`. */
+    completedAt?: number;
   }
 
   export type MessageType = 'human' | 'ai' | 'generic' | 'system' | 'function' | 'tool' | 'remove';
@@ -1158,6 +1160,8 @@ export type Agent = {
   id: string;
   name: string | null;
   author?: string | null;
+  /** Marketplace copies only; `disabled` is a takedown, and chat refuses the agent. */
+  marketplace?: { listingId?: unknown; disabled?: boolean };
   /** The original custom endpoint name, lowercased */
   endpoint?: string | null;
   authorName?: string | null;

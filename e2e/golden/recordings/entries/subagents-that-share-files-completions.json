@@ -1,0 +1,40 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "error": {
+          "code": null,
+          "message": "Run file sharing is not supported by this endpoint: a file host is required.",
+          "param": null,
+          "type": "server_error"
+        }
+      },
+      "status": 500,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 0,
+        "keyId": "<object:1>",
+        "outputTokens": 0,
+        "reason": "run_failed",
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "failed",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": []
+  }
+}

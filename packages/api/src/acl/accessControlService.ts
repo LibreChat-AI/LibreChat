@@ -884,6 +884,10 @@ export class AccessControlService {
 
       if (beforeWrite && (results.aclChanges.length > 0 || results.insightsChanges.length > 0)) {
         await beforeWrite({
+          ...(lockHeld &&
+            resourceType === ResourceType.LISTING && {
+              lease: { ownerId: lock.ownerId, ttlMs: leaseTtlMs },
+            }),
           aclChanges: results.aclChanges,
           insightsChanges: results.insightsChanges,
         });

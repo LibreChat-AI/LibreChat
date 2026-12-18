@@ -8,8 +8,10 @@ import {
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
 import { getTransactionSupport } from '~/utils/transactions';
+import { eraseResponseTickets } from './responseTicket';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { runAsSystem } from '~/config/tenantContext';
+import { durableWrite } from '~/utils/durability';
 
 /** Response-bound conversation IDs are immutable: jobs and checkpoints retain that identity.
  * An empty source scope is closed before replacement so delayed admission cannot orphan data. */
@@ -144,12 +146,34 @@ export function responseOwnerFilter(owner: ResponseOwner): {
   return { userId: owner.userId, tenantId: owner.tenantId || { $in: [null, ''] } };
 }
 
+/** Account deletion removes the chats before it closes the owner's scope, because it can still be
+ * cancelled then. A response whose row is still here may have written a new chat in between. */
+async function eraseLateTurns(
+  mongoose: typeof import('mongoose'),
+  owner: ResponseOwner,
+): Promise<void> {
+  const ids = await createStoredResponseModel(mongoose)
+    .distinct('conversationId', responseOwnerFilter(owner))
+    .read('primary');
+  for (let offset = 0; offset < ids.length; offset += 250) {
+    const rows = {
+      user: owner.userId,
+      conversationId: { $in: ids.slice(offset, offset + 250) },
+    };
+    await mongoose.models.Message?.deleteMany(rows);
+    await mongoose.models.Conversation?.deleteMany(rows);
+  }
+}
+
 export async function eraseResponseRecords(
   mongoose: typeof import('mongoose'),
   owner: ResponseOwner,
   conversationIds?: readonly string[],
 ): Promise<void> {
   await eraseChannelFeedbackForOwner(mongoose, owner, conversationIds);
+  // Tickets first: they name what a stopped publisher wrote, and the rows below find them again.
+  await eraseResponseTickets(mongoose, owner, conversationIds);
+  if (!conversationIds) await eraseLateTurns(mongoose, owner);
   await createStoredResponseModel(mongoose).deleteMany({
     ...responseOwnerFilter(owner),
     ...(conversationIds ? { conversationId: { $in: conversationIds } } : {}),
@@ -248,6 +272,20 @@ export async function isResponseScopeClosed(
   );
 }
 
+/** When the responses of a conversation expire. Set before any other row learns of it. */
+export async function readResponseDeadline(
+  mongoose: typeof import('mongoose'),
+  owner: ResponseOwner,
+  conversationId: string,
+): Promise<Date | undefined> {
+  const scope = await createResponseScopeModel(mongoose)
+    .findById(responseScopeKeys(owner, conversationId)[1])
+    .select('expiredAt')
+    .read('primary')
+    .lean<{ expiredAt?: Date }>();
+  return scope?.expiredAt;
+}
+
 /** Irreversible deletion intent. Ordinary retries complete erasure without readmitting work. */
 export async function closeResponseScopes(
   mongoose: typeof import('mongoose'),
@@ -268,7 +306,10 @@ export async function closeResponseScopes(
       },
     }));
     // eslint-disable-next-line no-restricted-syntax -- payload-free anchors use the validated tenant/owner scope hash and cannot be recreated by this mutation.
-    const closed = await model.bulkWrite(operations, { ordered: false });
+    const closed = await model.bulkWrite(operations, {
+      ordered: false,
+      writeConcern: durableWrite(mongoose),
+    });
     if (closed.matchedCount !== batch.length)
       throw new Error('Response scope closure was not acknowledged');
   }

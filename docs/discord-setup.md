@@ -27,7 +27,7 @@ The gateway listens on loopback port 3082 by default. Change the host port with 
 
 Give the API the private Ed25519 signing key in `DISCORD_EDGE_SIGNING_KEY` as base64-encoded PKCS#8 DER. Give the gateway the matching public key in `DISCORD_EDGE_VERIFY_KEY` as base64-encoded SPKI DER. Keep the private key on the API. The gateway uses its existing dedicated service credential to fetch the signed manifest of registered applications.
 
-Upgrade every API replica before enabling the public key on the gateway. The gateway verifies signed PING locally and advertises direct replies for eligible commands. A gateway without the verification key uses the existing relay. Before downgrading an API, disable the gateway verification key and allow up to 15 minutes for existing direct interactions to expire.
+Upgrade every API replica before enabling the public key on the gateway. The gateway verifies signed PING locally and advertises direct replies for eligible commands. A gateway without the verification key uses the existing relay. When the manifest lists every application, the gateway refuses an unknown application id after one fresh read; if that read fails or takes longer than `edge.rereadWaitMs` (default 500, capped at half the interaction deadline), the API verifies the request instead. `edge.rereadIntervalMs` (default 1000) is the least time between two such reads. The API remembers ids it could not find for `edge.unknownCacheMs` (default 2000, 0 turns it off), up to `edge.unknownCacheSize` ids (default 1024). Before downgrading an API, disable the gateway verification key and allow up to 15 minutes for existing direct interactions to expire.
 
 ## Account linking modes
 
@@ -65,7 +65,7 @@ endpoints:
 
 ## Limit management requests
 
-Settings reads that reach Discord, management writes and provider metadata lookups are unlimited and uncached by default. To bound them per user and cache Discord metadata briefly:
+Each manager may make 300 settings reads and 30 management writes a minute by default, and Discord metadata is not cached. A lookup Discord refused is remembered by each process for 10 seconds (at most 4096 of them), so a bad token is not retried on every read. To change the ceilings or cache metadata briefly:
 
 ```yaml
 endpoints:
@@ -76,9 +76,11 @@ endpoints:
           readsPerMinute: 15
           writesPerMinute: 30
           metadataCacheMs: 45000
+          refusalMemoryMs: 10000
+          refusalMemorySize: 4096
 ```
 
-A ceiling of `0` turns that limit off. The counters use Redis when `USE_REDIS` is set; if Redis is unavailable, requests are let through rather than refused.
+A ceiling of `0` turns that limit off, and `refusalMemoryMs: 0` turns the refusal memory off. With a metadata cache lifetime set, a refusal is remembered for that lifetime instead, up to 60 seconds. The counters use Redis when `USE_REDIS` is set; if Redis is unavailable, requests are let through rather than refused.
 
 ### Limit concurrent bot reads
 
@@ -105,7 +107,9 @@ With `METRICS_SECRET` set, the LibreChat `/metrics` endpoint adds:
 - `discord_pacer_ratelimit_waits_total{scope}`
 - `discord_pacer_invalid_requests_total{status}` (401, 403 and 429 responses, which count toward Discord's invalid request limit)
 
-The gateway logs `discord_ingress_relayed` with `applicationId`, `status`, `latencyMs` and `traceId`, and exposes `channel_gateway_discord_interactions_total{status}` and `channel_gateway_discord_relay_seconds`.
+The gateway logs `discord_ingress_relayed` with `applicationId`, `status`, `latencyMs` and `traceId`, and exposes `channel_gateway_discord_interactions_total{status}` and `channel_gateway_discord_relay_seconds`. Its `/metrics` answers only a scraper that sends `Authorization: Bearer <METRICS_SECRET>`; without `METRICS_SECRET` on the gateway it returns 401. The Compose files pass `METRICS_SECRET` through, and the Helm chart reads it from `channelGateway.metricsSecretKey` in the gateway Secret.
+
+The gateway reads a request body before it takes a dispatch slot. `INGRESS_SOURCE_READERS` and `INGRESS_READERS` on the gateway bound the bodies read at once from one source address and from all of them (by default twice and four times the dispatch capacity), and `INGRESS_READ_TIMEOUT_MS` bounds how long one body may take (by default half the interaction deadline). Behind a reverse proxy every request shares one source address, so raise `INGRESS_SOURCE_READERS` there.
 
 Suggested alerts:
 
@@ -145,6 +149,6 @@ cannot read, and do not rotate `CREDS_KEY` in the same restart.
 
 ### External Discord workers
 
-The default `api` placement supports Mongo-only deployments. With `endpoints.agents.channels.discord.worker.placement: external`, set `USE_REDIS=true` and `USE_REDIS_STREAMS=true` on the API and worker and point both at the same Redis store and prefix. The worker needs shared generation state to detect approval and OAuth prompts and to stop the correct generation. Startup fails if external placement uses process-local generation streams.
+Each API or worker process works on up to `endpoints.agents.channels.discord.worker.concurrency` interactions at once (default 4), so one slow Discord call or agent dispatch does not hold the others. A command whose processing fails `worker.maxAttempts` times (default 5) gets a failure reply instead of retrying until its token lapses. The default `api` placement supports Mongo-only deployments. With `endpoints.agents.channels.discord.worker.placement: external`, set `USE_REDIS=true` and `USE_REDIS_STREAMS=true` on the API and worker and point both at the same Redis store and prefix. The worker needs shared generation state to detect approval and OAuth prompts and to stop the correct generation. Startup fails if external placement uses process-local generation streams.
 
-Run `npm run discord:worker` with the API's Mongo, Redis, encryption settings and configuration. It consumes Discord jobs without binding an HTTP port. General agent-trigger deliveries stay on API hosts. Set `AGENT_TRIGGERS_SELF_URL` to the reachable API origin if the worker runs on a different host. SIGTERM drains the Discord worker and closes its database connection. Mongo polling recovers missed inbox notifications.
+Run `npm run discord:worker` with the API's Mongo, Redis, encryption settings and configuration. It consumes Discord jobs without binding an HTTP port. General agent-trigger deliveries stay on API hosts. Set `AGENT_TRIGGERS_SELF_URL` to the reachable API origin if the worker runs on a different host, or if the API runs with `PORT=0`; the worker does not start without it then. SIGTERM drains the Discord worker and closes its database connection. Mongo polling recovers missed inbox notifications.

@@ -98,6 +98,7 @@ const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { startExpiredFileSweep } = require('./services/Files/process');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
+const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
 const {
   initializeAgentTriggerService,
   enqueueAgentTrigger,
@@ -424,7 +425,6 @@ if (cluster.isMaster) {
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
   // its durable run when the generic approval runtime expires it.
-  configureGenerationStorage();
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
@@ -433,7 +433,6 @@ if (cluster.isMaster) {
     }),
   );
   GenerationJobManager.setInterruptedGenerationHandler(promoteInterruptedRunSteers);
-  GenerationJobManager.initialize();
   // Stop active generations and close their SSE streams while the HTTP server drains.
   registerShutdownTask(
     'generation job manager prepare',
@@ -543,6 +542,8 @@ if (cluster.isMaster) {
     await initializeFavorites(await loadCustomConfig(false, { storageSelection: true }));
     registerShutdownTask('favorites persistence', closeFavorites, { priority: -100 });
     const appConfig = await getAppConfig({ baseOnly: true });
+    configureGenerationStorage(appConfig);
+    GenerationJobManager.initialize();
     checkDiscordWorkerStreams(
       appConfig?.endpoints?.agents?.channels?.discord?.worker?.placement,
       GenerationJobManager.isRedis,
@@ -567,6 +568,7 @@ if (cluster.isMaster) {
       },
       { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady },
     );
+    await mountArtifactOrigin(app, appConfig);
     await mountProtectedSearch(
       app,
       appConfig,
@@ -589,6 +591,7 @@ if (cluster.isMaster) {
         logger,
       }),
     );
+    registerShutdownTask('stored Chat recovery', agentEventMethods.startChatPublicationRecovery());
     registerShutdownTask(
       'playground history recovery',
       startPlaygroundRecovery(
@@ -621,6 +624,7 @@ if (cluster.isMaster) {
     initializeFileStorage(appConfig);
     initializeGitHubSkillSync(appConfig);
     startSkillDeletionSweep(appConfig.skillDeletion);
+    startArtifactSweep(appConfig);
     // Register configured tool-approval policy hooks (mirrors the standard startup path).
     // Honors the `enabled` kill switch; hooks are registered process-wide.
     await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
@@ -796,6 +800,7 @@ if (cluster.isMaster) {
     app.use('/api/projects', routes.projects);
     app.use('/api/prompts', routes.prompts);
     app.use('/api/skills', routes.skills);
+    app.use('/api/artifacts', routes.exhibits);
     app.use('/api/categories', routes.categories);
     app.use('/api/endpoints', routes.endpoints);
     app.use('/api/balance', routes.balance);

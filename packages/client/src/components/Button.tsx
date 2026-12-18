@@ -16,6 +16,7 @@ type ButtonVariantOptions =
         | 'submit'
         | 'outline'
         | 'outline-toggle'
+        | 'outline-tray'
         | 'floating'
         | 'choice'
         | 'subtle'
@@ -140,6 +141,10 @@ const buttonVariantRecipe = cva(
          *  consistent with neighboring toolbar controls (`FilterInput`, sibling buttons). */
         'outline-toggle':
           'text-text-primary border border-border-control bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
+        /** `outline-toggle` set on a tray's secondary fill, such as an approval decision: the
+         *  control outline matches that fill in dark themes, so this one takes the medium border. */
+        'outline-tray':
+          'text-text-primary border border-border-medium bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
         /**
          * A selectable answer inside a question card. `outline` is wrong here:
          * its `border-light` edge measures ~1.2:1 against the panel these sit
@@ -191,8 +196,9 @@ const buttonVariantRecipe = cva(
         toolbar:
           'rounded-sm bg-transparent px-2 py-1 text-xs font-normal text-text-secondary hover:bg-surface-hover',
         /** A destination in a navigation rail. The fills are the theme's navigation roles, and the
-         *  current destination is marked with `aria-pressed`, so a caller sets no class for it. */
-        nav: 'text-text-secondary hover:bg-surface-nav-hover hover:text-text-primary hover:active:bg-surface-pressed aria-pressed:bg-surface-nav-selected aria-pressed:text-text-primary aria-pressed:hover:bg-surface-nav-selected',
+         *  current destination is marked with `aria-pressed`, or `aria-current="page"` on a link, so a
+         *  caller sets no class for it. */
+        nav: 'text-text-secondary hover:bg-surface-nav-hover hover:text-text-primary hover:active:bg-surface-pressed aria-pressed:bg-surface-nav-selected aria-pressed:text-text-primary aria-pressed:hover:bg-surface-nav-selected aria-[current=page]:bg-surface-nav-selected aria-[current=page]:text-text-primary aria-[current=page]:hover:bg-surface-nav-selected',
         /**
          * A control drawn over the user's own media (a lightbox toolbar, an image preview's close):
          * ghost-shaped, with the media ink and a tint of it on hover, so it stays legible on the

@@ -164,6 +164,7 @@ describe('errorCopyKey', () => {
     expect(errorCopyKey(ErrorTypes.MODEL_TOOL_CALL_FAILED)).toBe(
       'com_error_model_tool_call_failed',
     );
+    expect(errorCopyKey(ErrorTypes.TOOL_CALL_TRUNCATED)).toBe('com_error_tool_call_truncated');
     expect(errorCopyKey(ErrorTypes.MODEL_NO_ANSWER)).toBe('com_error_model_no_answer');
   });
 

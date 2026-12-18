@@ -395,6 +395,30 @@ describe('MCP Tool Authorization', () => {
       expect(mockGetAllServerConfigs).toHaveBeenCalledTimes(1);
     });
 
+    test('refuses a new tool whose server is reached only through an agent', async () => {
+      mockGetAllServerConfigs.mockResolvedValue({
+        direct: { type: 'sse' },
+        conveyed: { type: 'sse', consumeOnly: true },
+      });
+      const names = new Set();
+      const filter = (options) =>
+        filterAuthorizedTools({
+          tools: [`a${d}direct`, `a${d}conveyed`, `b${d}conveyed`],
+          userId: 'user',
+          user: mockReq.user,
+          availableTools: {},
+          resolvedServerNames: names,
+          ...options,
+        });
+
+      expect(await filter()).toEqual([`a${d}direct`]);
+      expect([...names]).toEqual(['direct']);
+      /** A tool already on the agent stays; another one from the same server is still new. */
+      const existingTools = [`a${d}conveyed`];
+      expect(await filter({ existingTools })).toEqual([`a${d}direct`, `a${d}conveyed`]);
+      expect(await filter({ existingTools, copied: true })).toEqual([`a${d}direct`]);
+    });
+
     test('should preserve existing MCP tools when registry is unavailable', async () => {
       getMCPServersRegistry.mockImplementation(() => {
         throw new Error('MCPServersRegistry has not been initialized.');
@@ -1028,6 +1052,22 @@ describe('MCP Tool Authorization', () => {
       const agentInDb = await Agent.findOne({ id: newAgent.id });
       expect(agentInDb.mcpServerNames).toContain('authorizedServer');
       expect(agentInDb.mcpServerNames).not.toContain('forbiddenServer');
+    });
+
+    test('leaves out of a copy the tools whose server is reached only through an agent', async () => {
+      mockGetAllServerConfigs.mockResolvedValue({
+        authorizedServer: { type: 'sse' },
+        forbiddenServer: { type: 'sse', consumeOnly: true },
+      });
+      mockReq.params.id = sourceAgentId;
+
+      await duplicateAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(201);
+      const { agent: newAgent } = mockRes.json.mock.calls[0][0];
+      expect(newAgent.tools).toEqual(['web_search', `tool${d}authorizedServer`]);
+      const agentInDb = await Agent.findOne({ id: newAgent.id });
+      expect(agentInDb.mcpServerNames).toEqual(['authorizedServer']);
     });
 
     test('should preserve source agent MCP tools when registry is unavailable', async () => {

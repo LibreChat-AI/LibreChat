@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { excludedKeys, isAgentsEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
 import type { AppConfig, ConversationMethods, IConversation } from '@librechat/data-schemas';
 import type { TConversation } from 'librechat-data-provider';
+import type { ResolvedChatProjectContext } from '~/projects/context';
 import type { PersistedReply } from './announce';
 import { readSessionStartTitle } from '~/agents/sessions/origin';
 import { isAnnounceableReply } from './announce';
@@ -28,6 +29,8 @@ export interface TurnConversationRequest {
   observedHistory?: { revision?: string };
   /** `null` once looked up and absent; unset until something has read it. */
   resolvedConversation?: Partial<IConversation> | null;
+  /** Resolved for this request's user, who may therefore file its chat in that project. */
+  chatProjectContext?: Pick<ResolvedChatProjectContext, 'projectId'> | null;
   _agentEventBindingRetention?: { isTemporary?: boolean; expiredAt?: Date };
   _eventChatProject?: NonNullable<ConversationWriteContext['initialProject']> & {
     revision: number;
@@ -114,6 +117,9 @@ export function getConversationWriteContext(
     expiredAt: req?._agentEventBindingRetention?.expiredAt ?? resolved?.expiredAt ?? undefined,
     interfaceConfig: req?.config?.interfaceConfig,
     ...(req?._eventChatProject != null && { initialProject: req._eventChatProject }),
+    ...(req?.chatProjectContext != null && {
+      openedProjectId: req.chatProjectContext.projectId,
+    }),
   };
 }
 

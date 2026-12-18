@@ -1,0 +1,327 @@
+import type { Types } from 'mongoose';
+
+/**
+ * Standalone artifacts: stored entities with immutable versions, shared through
+ * the ACL system. Unrelated to the `:::artifact` text directive in messages and
+ * to channel response files, which also use the word "artifact" in this codebase;
+ * the internal module is called `exhibit` to keep the three apart.
+ */
+export type ArtifactKind = 'html' | 'react' | 'document' | 'diagram';
+
+/** Who can see an artifact, as the widest kind of grant on it. Names and numbers stay out of it. */
+export type ArtifactAudience = 'owner' | 'users' | 'groups' | 'everyone';
+
+export interface IArtifact {
+  /** Public id. Version and blob rows reference it so they can be read in parallel with the row. */
+  artifactId: string;
+  /** Creator. Access is decided by ACL grants, never by this field. */
+  author: Types.ObjectId;
+  title: string;
+  description?: string;
+  kind: ArtifactKind;
+  /** Number of the live version. `0` only until the first version is published. */
+  currentVersion: number;
+  /** Highest version number handed to a writer, published or not. */
+  lastNumber: number;
+  /** Guards title and description edits; publishing is guarded by `currentVersion`. */
+  revision: number;
+  archivedAt?: Date;
+  /**
+   * When the sweep looks whether anyone has access, set by the call that creates the artifact and
+   * gone once it looked. Nobody has when that call ended before it recorded the owner.
+   */
+  checkAt?: Date;
+  /** Set when deletion starts; the row is hidden from every read from then on. */
+  deletingAt?: Date;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IArtifactFile {
+  path: string;
+  size: number;
+  sha256: string;
+  blobId: Types.ObjectId;
+}
+
+/**
+ * How a version came about. `createdBy` is the person either way. The ids lead into a private
+ * chat, so only that person may see them, not everyone who can see the artifact.
+ */
+export interface ArtifactOrigin {
+  by: 'model' | 'person';
+  model?: string;
+  agentId?: string;
+  conversationId?: string;
+  messageId?: string;
+  toolCallId?: string;
+  /** Why the model made this version, in its own words. */
+  reason?: string;
+}
+
+export interface IArtifactVersion {
+  artifactId: string;
+  /** Unique per artifact and increasing, with gaps where a writer lost a race. */
+  number: number;
+  files: IArtifactFile[];
+  /** Path of the file to open first. */
+  entry: string;
+  fileCount: number;
+  totalSize: number;
+  /** Labelled versions are never pruned. */
+  label?: string;
+  /** See `isVersionPublished`: the live version may not carry this flag yet. */
+  published: boolean;
+  createdBy: { user: Types.ObjectId };
+  /** The call that made this version, and the version that was live when it started. */
+  call?: { key: string; base: number };
+  origin?: ArtifactOrigin;
+  tenantId?: string;
+  createdAt: Date;
+}
+
+/**
+ * A `pending` row is waiting for its upload. `ready` rows can be referenced by new versions. The collector moves a row to
+ * `condemned` while it checks for references and to `doomed` once it has decided
+ * to delete the content; `doomed` is final.
+ */
+export type ArtifactBlobState = 'pending' | 'ready' | 'condemned' | 'doomed';
+
+/**
+ * Where content too large for the database is stored. Recorded before the object is
+ * written, so an upload that fails halfway can still be found and removed.
+ */
+export interface ArtifactStorage {
+  source: string;
+  filepath: string;
+  storageKey?: string;
+  storageRegion?: string;
+  /** Owner segment of the object's path: whoever wrote it, even after that account is gone. */
+  userId: string;
+}
+
+/** Text, or the bytes of a file that is not valid UTF-8. Only text can be stored in the database. */
+export type ArtifactContent = string | Buffer;
+
+export interface ArtifactObject {
+  storage: ArtifactStorage;
+  write: (content: ArtifactContent) => Promise<void>;
+}
+
+/** Picks the place for one object without writing it. Names are never used twice. */
+export type ReserveArtifactObject = (name: string) => Promise<ArtifactObject>;
+
+/** Content of one or more identical files within a single artifact. */
+export interface IArtifactBlob {
+  artifactId: string;
+  sha256: string;
+  size: number;
+  /** Set when the content is stored in this row. */
+  content?: string;
+  /** Set when the content is stored elsewhere. */
+  storage?: ArtifactStorage;
+  state: ArtifactBlobState;
+  /** Token of the collector deciding about this row. */
+  claim?: string;
+  /** State to return to if the row turns out to be in use. */
+  prior?: 'pending' | 'ready';
+  /** Earliest time the collector may examine this row. Absent while nothing can have orphaned it. */
+  checkAt?: Date;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/**
+ * What was found out when a version was displayed. `blank` drew nothing, `timeout` never answered.
+ */
+export type ArtifactReportStatus = 'ok' | 'blank' | 'errors' | 'timeout';
+
+/** Who displayed it. A row of its own for each, so that one does not replace the other. */
+export type ArtifactReportSource = 'viewer';
+
+/** Written by the page itself, so every text in it is as untrusted as the artifact. */
+export interface ArtifactReport {
+  status: ArtifactReportStatus;
+  errors: { message: string; path?: string; line?: number }[];
+  /** Files and addresses that the page asked for and did not get. */
+  failedRequests: { url: string; reason: string }[];
+  /** What the policy of the page refused. */
+  violations: { directive: string; url: string }[];
+  signals?: {
+    textLength: number;
+    elements: number;
+    emptyCanvases: number;
+    overflows: boolean;
+    /** Milliseconds until there was something to see. */
+    firstContent?: number;
+  };
+}
+
+/** The last report of one person about one version. Others who see the artifact do not see it. */
+export interface IArtifactReport extends ArtifactReport {
+  artifactId: string;
+  number: number;
+  user: Types.ObjectId;
+  source: ArtifactReportSource;
+  /** Tells one display from the next, so that an old report is not taken for an answer. */
+  renderId: string;
+  /** When the row is removed. Whoever saves a report decides how long it is kept. */
+  expiresAt: Date;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ArtifactReportKey {
+  artifactId: string;
+  number: number;
+  user: string | Types.ObjectId;
+  source: ArtifactReportSource;
+}
+
+export type SaveArtifactReportInput = ArtifactReportKey &
+  Pick<IArtifactReport, 'renderId' | 'expiresAt'> & { report: ArtifactReport };
+
+export type LeanArtifactReport = IArtifactReport & { _id: Types.ObjectId };
+export type LeanArtifact = IArtifact & { _id: Types.ObjectId };
+export type LeanArtifactVersion = IArtifactVersion & { _id: Types.ObjectId };
+export type LeanArtifactBlob = IArtifactBlob & { _id: Types.ObjectId };
+export type ArtifactVersionSummary = Omit<LeanArtifactVersion, 'files'>;
+
+export interface ArtifactSnapshot {
+  artifact: LeanArtifact;
+  version: LeanArtifactVersion;
+}
+
+export interface ArtifactPublication extends ArtifactSnapshot {
+  /** The same call had already made this version live. `artifact` can be at a later one. */
+  replayed?: true;
+}
+
+export interface ArtifactLimits {
+  /**
+   * Bytes in one added or replaced file. Files carried over from an earlier version
+   * are exempt: they store nothing new, and after the limit is lowered they would
+   * otherwise block every unrelated edit. The other limits cover the whole version.
+   */
+  fileSize: number;
+  /** Bytes across all files of one version. */
+  versionSize: number;
+  /** Files in one version. */
+  files: number;
+  /** Newest published versions kept per artifact. Older labelled versions are kept as well. */
+  versions: number;
+  /** Labelled versions per artifact. */
+  labelled: number;
+  /** Files of one publish that are uploaded to file storage at the same time, at least 1. */
+  uploads: number;
+}
+
+export type ArtifactInputCode =
+  | 'invalid_title'
+  | 'invalid_description'
+  | 'invalid_label'
+  | 'invalid_reason'
+  | 'invalid_path'
+  | 'duplicate_path'
+  | 'file_not_found'
+  | 'file_too_large'
+  | 'version_too_large'
+  | 'too_many_files'
+  | 'too_many_labels'
+  | 'no_files'
+  | 'entry_required'
+  | 'entry_not_found';
+
+export type ArtifactInputFailure = { code: ArtifactInputCode; path?: string };
+
+export type ArtifactFailure =
+  | ArtifactInputFailure
+  | { code: 'not_found' }
+  | { code: 'version_not_found' }
+  | { code: 'version_conflict'; current: ArtifactSnapshot }
+  | { code: 'revision_conflict'; current: LeanArtifact };
+
+export type ArtifactResult<T, E = ArtifactFailure> =
+  | { ok: true; value: T }
+  | { ok: false; error: E };
+
+export interface ArtifactFileInput {
+  path: string;
+  content: ArtifactContent;
+}
+
+export interface CreateArtifactInput {
+  author: string | Types.ObjectId;
+  title: string;
+  description?: string;
+  kind: ArtifactKind;
+  files: ArtifactFileInput[];
+  entry?: string;
+  /**
+   * Names one call, for callers that may repeat it. A repetition has the same input and returns
+   * what the first one made, or finishes it. The key decides the artifact's id.
+   */
+  callKey?: string;
+  origin?: ArtifactOrigin;
+}
+
+export interface PublishArtifactInput {
+  artifactId: string;
+  user: string | Types.ObjectId;
+  /** The live version the writer started from. A different live version is a conflict. */
+  baseVersion: number;
+  /** Version whose files this one starts from; defaults to `baseVersion`. */
+  from?: number;
+  /** Files to add, or to replace by exact path. */
+  files?: ArtifactFileInput[];
+  remove?: string[];
+  entry?: string;
+  label?: string;
+  title?: string;
+  /** See `CreateArtifactInput`. */
+  callKey?: string;
+  origin?: ArtifactOrigin;
+}
+
+export interface UpdateArtifactInput {
+  artifactId: string;
+  expectedRevision: number;
+  title?: string;
+  /** An empty string clears the description. */
+  description?: string;
+}
+
+export interface LabelArtifactInput {
+  artifactId: string;
+  number: number;
+  /** `null` clears the label. */
+  label: string | null;
+}
+
+export interface ListArtifactsParams {
+  /** Ids the caller may view, from the ACL. */
+  accessibleIds: Types.ObjectId[];
+  author?: string | Types.ObjectId;
+  excludeAuthor?: string | Types.ObjectId;
+  archived?: boolean;
+  /** Part of the title, in any case. */
+  query?: string;
+  /** Only artifacts with a version that was made in this conversation and became live. */
+  conversationId?: string;
+  limit?: number;
+  cursor?: string | null;
+}
+
+export interface ListArtifactsResult {
+  artifacts: LeanArtifact[];
+  nextCursor: string | null;
+}
+
+export interface ListArtifactVersionsResult {
+  versions: ArtifactVersionSummary[];
+  /** Pass as `before` to read the next page. */
+  nextBefore: number | null;
+}

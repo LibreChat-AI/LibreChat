@@ -9,6 +9,7 @@ import { getChatProjectContextKey } from './context';
 
 const project = {
   _id: 'project-a',
+  user: 'user-a',
   tenantId: 'tenant-a',
   instructions: 'Use the project policy.',
   contextRevision: 3,
@@ -24,7 +25,7 @@ const currentKey = getChatProjectContextKey({
   projectId: 'project-a',
   contextRevision: 3,
   instructions: project.instructions,
-  file_ids: [],
+  files: [],
   resources: [],
 });
 

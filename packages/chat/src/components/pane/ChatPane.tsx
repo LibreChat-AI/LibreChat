@@ -39,7 +39,7 @@ export type ChatPaneProps = {
   renderMascot?: (bandRef: RefObject<HTMLDivElement>) => ReactNode;
 };
 
-function LoadingSpinner(): ReactElement {
+export function LoadingSpinner(): ReactElement {
   return (
     <div className="relative flex-1 overflow-hidden overflow-y-auto">
       <div className="text-text-primary relative flex h-full items-center justify-center">
@@ -55,6 +55,103 @@ const columns: Record<ChatPaneColumn, (props: ChatPaneProps) => ReactNode> = {
   /* The message list loads on demand, so the column shows the spinner until it arrives. */
   messages: ({ messages }) => <Suspense fallback={<LoadingSpinner />}>{messages}</Suspense>,
 };
+
+type PaneFrameProps = Pick<ChatPaneProps, 'index' | 'heading' | 'header' | 'badge' | 'footer'> & {
+  isLanding: boolean;
+  /** The landing page shrinks into a short pane, so what it holds can scroll there. */
+  shrinks?: boolean;
+  children: ReactNode;
+};
+
+/** Draws the pane's heading and header, above the column that holds its messages and composer.
+ *  `ChatPane` renders on every frame of a reply, so it calls this and `drawBand` rather than mount
+ *  a component for each. */
+function drawFrame(
+  { index = 0, isLanding, shrinks, heading, header, badge, footer, children }: PaneFrameProps,
+  composerLift: number,
+): ReactElement {
+  return (
+    <>
+      <h1 className="sr-only">{heading}</h1>
+      {/* Marks the header's controls as this pane's, so a pane-scoped shortcut pressed from
+          them acts here, not on the first pane. */}
+      <div data-chat-pane-portal={index} className="contents">
+        {header}
+      </div>
+      {!isLanding && badge}
+      <div
+        data-chat-pane={index}
+        style={
+          isLanding && composerLift > 0
+            ? { transform: `translateY(-${composerLift}px)` }
+            : undefined
+        }
+        className={cn(
+          'flex flex-col',
+          isLanding && 'relative',
+          isLanding && shrinks && 'min-h-0',
+          isLanding
+            ? /* The gutter is reserved once per state, wherever the centring happens. A
+                 conversation centres the composer inside the band below, against a message
+                 column that holds the scrollbar band back; the landing page centres this whole
+                 column instead, greeting and composer together, so it holds the same band back
+                 here. Without it the composer lands 4px right of where a conversation puts it
+                 and slides sideways on the way in. */
+              'scrollbar-gutter-spacer flex-1 items-center justify-end sm:justify-center'
+            : 'h-full overflow-y-auto',
+          !isLanding && badge != null && 'pt-9',
+        )}
+      >
+        {children}
+      </div>
+      {footer}
+    </>
+  );
+}
+
+/** The frame as a component, for a pane whose messages and composer are parts of their own. */
+export function PaneFrame(props: PaneFrameProps): ReactElement {
+  return drawFrame(props, useAtomValue(composerLiftFamily(props.index ?? 0)));
+}
+
+type PaneBandProps = {
+  isLanding: boolean;
+  bandRef?: RefObject<HTMLDivElement>;
+  children: ReactNode;
+};
+
+/**
+ * Draws the band the composer sits in. The named, opaque band belongs to a conversation: the name
+ * is what the ask_user_question popover and chat-card morph into, and the background keeps the
+ * travelling card from showing through below the composer. The named surface is a
+ * stacking context; keep it above positioned tool glyphs so they cannot paint through
+ * the approval preview. The welcome screen has neither interaction, and leaving the
+ * name on a transparent band there let the first reply's Markdown lose its paragraphs
+ * through the transition. So it takes neither, and whatever sits behind the column,
+ * a welcome backdrop or the plain page surface, shows through.
+ */
+function drawBand({ isLanding, bandRef, children }: PaneBandProps): ReactElement {
+  return (
+    <div
+      ref={bandRef}
+      data-composer-band=""
+      className={cn(
+        'relative z-10 w-full',
+        isLanding
+          ? 'bg-transparent'
+          : 'bg-surface-canvas scrollbar-gutter-spacer [view-transition-name:chat-form]',
+        isLanding && 'max-w-3xl xl:max-w-4xl',
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** The band as a component, as `PaneFrame` is. */
+export function PaneBand(props: PaneBandProps): ReactElement {
+  return drawBand(props);
+}
 
 /**
  * A chat pane's layout: the hidden page heading, the header, and a column holding the
@@ -78,79 +175,37 @@ export default function ChatPane(props: ChatPaneProps): ReactElement {
     renderMascot,
   } = props;
   const { isLanding } = view;
+  const bandRef = useRef<HTMLDivElement>(null);
   /** Room an open composer popover needs below the composer; see the atom. */
   const composerLift = useAtomValue(composerLiftFamily(index));
-  const bandRef = useRef<HTMLDivElement>(null);
   const column = columns[view.column](props);
-
-  return (
-    <>
-      <h1 className="sr-only">{heading}</h1>
-      {/* Marks the header's controls as this pane's, so a pane-scoped shortcut pressed from
-          them acts here, not on the first pane. */}
-      <div data-chat-pane-portal={index} className="contents">
-        {header}
-      </div>
-      {!isLanding && badge}
-      <div
-        data-chat-pane={index}
-        style={
-          isLanding && composerLift > 0
-            ? { transform: `translateY(-${composerLift}px)` }
-            : undefined
-        }
-        className={cn(
-          'flex flex-col',
-          isLanding && 'relative',
-          isLanding
-            ? /* The gutter is reserved once per state, wherever the centring happens. A
-                 conversation centres the composer inside the band below, against a message
-                 column that holds the scrollbar band back; the landing page centres this whole
-                 column instead, greeting and composer together, so it holds the same band back
-                 here. Without it the composer lands 4px right of where a conversation puts it
-                 and slides sideways on the way in. */
-              'scrollbar-gutter-spacer flex-1 items-center justify-end sm:justify-center'
-            : 'h-full overflow-y-auto',
-          !isLanding && badge != null && 'pt-9',
+  const band = drawBand({
+    isLanding,
+    bandRef,
+    children: (
+      <>
+        {isLanding && starters}
+        {readOnlyNote != null ? (
+          <div
+            className="text-text-secondary mx-auto w-full max-w-3xl px-4 py-3 text-center text-sm xl:max-w-4xl"
+            role="note"
+          >
+            {readOnlyNote}
+          </div>
+        ) : (
+          composer
         )}
-      >
-        {renderColumn ? renderColumn(column, { isLanding }) : column}
-        {/* The named, opaque band belongs to a conversation: the name is what the
-            ask_user_question popover and chat-card morph into, and the background keeps the
-            travelling card from showing through below the composer. The named surface is a
-            stacking context; keep it above positioned tool glyphs so they cannot paint through
-            the approval preview. The welcome screen has neither interaction, and leaving the
-            name on a transparent band there let the first reply's Markdown lose its paragraphs
-            through the transition. So it takes neither, and whatever sits behind the column,
-            a welcome backdrop or the plain page surface, shows through. */}
-        <div
-          ref={bandRef}
-          data-composer-band=""
-          className={cn(
-            'relative z-10 w-full',
-            isLanding
-              ? 'bg-transparent'
-              : 'bg-surface-canvas scrollbar-gutter-spacer [view-transition-name:chat-form]',
-            isLanding && 'max-w-3xl xl:max-w-4xl',
-          )}
-        >
-          {isLanding && starters}
-          {readOnlyNote != null ? (
-            <div
-              className="text-text-secondary mx-auto w-full max-w-3xl px-4 py-3 text-center text-sm xl:max-w-4xl"
-              role="note"
-            >
-              {readOnlyNote}
-            </div>
-          ) : (
-            composer
-          )}
-          {composerFooter}
-          {bandFooter}
-        </div>
-        {renderMascot?.(bandRef)}
-      </div>
-      {footer}
+        {composerFooter}
+        {bandFooter}
+      </>
+    ),
+  });
+  const children = (
+    <>
+      {renderColumn ? renderColumn(column, { isLanding }) : column}
+      {band}
+      {renderMascot?.(bandRef)}
     </>
   );
+  return drawFrame({ index, isLanding, heading, header, badge, footer, children }, composerLift);
 }

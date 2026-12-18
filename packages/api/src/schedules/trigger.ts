@@ -9,6 +9,8 @@ interface ScheduleTriggerRequest {
   _scheduleSkippedServers?: string[];
   /** Every MCP server the occurrence's readiness check covered, skipped or not. */
   _scheduleCheckedServers?: string[];
+  /** The skipped servers that need their owner to sign in. */
+  _scheduleSignInServers?: string[];
   body?: Record<string, unknown>;
 }
 
@@ -27,6 +29,8 @@ export interface ScheduleFireContext {
   skip?: string[];
   /** Every MCP server the readiness check covered: what a tool key is resolved against. */
   servers?: string[];
+  /** The skipped servers that need their owner to sign in, which the model is told about. */
+  signIn?: string[];
 }
 
 /** Absent, or a list of names. */
@@ -81,7 +85,8 @@ export function readScheduleFireContext(
   }
   const skip = metadata?.skip;
   const servers = metadata?.servers;
-  if (!names(skip) || !names(servers)) {
+  const signIn = metadata?.signIn;
+  if (!names(skip) || !names(servers) || !names(signIn)) {
     return undefined;
   }
   return {
@@ -95,7 +100,12 @@ export function readScheduleFireContext(
     ...(typeof metadata?.configRevision === 'number' && {
       configRevision: metadata.configRevision,
     }),
-    ...(skip != null && skip.length > 0 && { skip, ...(servers != null && { servers }) }),
+    ...(skip != null &&
+      skip.length > 0 && {
+        skip,
+        ...(servers != null && { servers }),
+        ...(signIn != null && { signIn }),
+      }),
   };
 }
 
@@ -111,6 +121,7 @@ export function captureScheduleFireContext(
   req._isManualScheduledFire = context?.manual === true;
   req._scheduleSkippedServers = context?.skip;
   req._scheduleCheckedServers = context?.servers;
+  req._scheduleSignInServers = context?.signIn;
   if (context != null && req.body != null) {
     req.body.scheduleId = context.scheduleId;
     req.body.scheduledFor = context.scheduledFor;
@@ -143,16 +154,24 @@ export function exemptFromConcurrencyLimiter(req?: ScheduleTriggerRequest): bool
   return exemptFromUserLimiter(req);
 }
 
+type SkippedOutcome = Pick<ScheduleMCPOutcome, 'server' | 'skipped' | 'status'>;
+
 /**
- * The servers an occurrence's readiness check left out and all the servers it covered, from
- * its outcomes. Both travel with the occurrence: in its trigger when it fires, and on its run
- * row, which a resumed run reads them back from.
+ * The servers an occurrence's readiness check left out, those of them that need their owner to
+ * sign in, and all the servers it covered, from its outcomes. They travel with the occurrence:
+ * in its trigger when it fires, and on its run row, which a resumed run reads them back from.
  */
 export function skippedMCPServers(
-  outcomes: ReadonlyArray<Pick<ScheduleMCPOutcome, 'server' | 'skipped'>>,
-): { skip: string[]; servers: string[] } {
-  const skip = [...new Set(outcomes.filter((item) => item.skipped === true).map((o) => o.server))];
-  return { skip, servers: skip.length > 0 ? [...new Set(outcomes.map((o) => o.server))] : [] };
+  outcomes: ReadonlyArray<SkippedOutcome>,
+): Required<Pick<ScheduleFireContext, 'skip' | 'servers' | 'signIn'>> {
+  const skipped = outcomes.filter((item) => item.skipped === true);
+  const skip = [...new Set(skipped.map((o) => o.server))];
+  const signIn = skipped.filter((o) => o.status === 'mcp_reauth_required').map((o) => o.server);
+  return {
+    skip,
+    servers: skip.length > 0 ? [...new Set(outcomes.map((o) => o.server))] : [],
+    signIn: [...new Set(signIn)],
+  };
 }
 
 /**
@@ -162,11 +181,12 @@ export function skippedMCPServers(
  */
 export function restoreSkippedMCPServers(
   req: ScheduleTriggerRequest,
-  outcomes: ReadonlyArray<Pick<ScheduleMCPOutcome, 'server' | 'skipped'>>,
+  outcomes: ReadonlyArray<SkippedOutcome>,
 ): void {
-  const { skip, servers } = skippedMCPServers(outcomes);
+  const { skip, servers, signIn } = skippedMCPServers(outcomes);
   req._scheduleSkippedServers = skip.length > 0 ? skip : undefined;
   req._scheduleCheckedServers = skip.length > 0 ? servers : undefined;
+  req._scheduleSignInServers = signIn.length > 0 ? signIn : undefined;
 }
 
 /**
@@ -178,5 +198,10 @@ export function readSkippedMCPServers(
   req: ScheduleTriggerRequest | undefined,
 ): Without | undefined {
   const skip = req?._scheduleSkippedServers;
-  return skip?.length ? { skip, servers: req?._scheduleCheckedServers ?? [] } : undefined;
+  if (!skip?.length) return undefined;
+  return {
+    skip,
+    servers: req?._scheduleCheckedServers ?? [],
+    signIn: req?._scheduleSignInServers ?? [],
+  };
 }

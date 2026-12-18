@@ -10,6 +10,48 @@ export function waitForPause<T>(pause: Promise<void>, operation: Promise<T>): Pr
   ]);
 }
 
+const writes = [
+  'insertOne',
+  'insertMany',
+  'bulkWrite',
+  'updateOne',
+  'updateMany',
+  'findOneAndUpdate',
+  'deleteOne',
+  'deleteMany',
+] as const;
+export interface DatabaseWrite {
+  name: (typeof writes)[number];
+  collection: string;
+  args: unknown[];
+}
+type Hook = (write: DatabaseWrite) => Promise<void> | void;
+
+/** Runs a hook around every write of the driver; nothing above the driver is replaced. */
+export function interceptWrites(
+  mongoose: typeof import('mongoose'),
+  { before, after }: { before?: Hook; after?: Hook },
+): () => void {
+  const prototype = mongoose.mongo.Collection.prototype;
+  const originals = writes.map((name) => [name, prototype[name]] as const);
+  for (const [name, original] of originals)
+    Object.defineProperty(prototype, name, {
+      configurable: true,
+      writable: true,
+      async value(this: { collectionName: string }, ...args: unknown[]) {
+        const write = { name, collection: this.collectionName, args };
+        await before?.(write);
+        const result: unknown = await Reflect.apply(original, this, args);
+        await after?.(write);
+        return result;
+      },
+    });
+  return () => {
+    for (const [name, value] of originals)
+      Object.defineProperty(prototype, name, { configurable: true, writable: true, value });
+  };
+}
+
 /**
  * Inlined utility functions previously imported from @librechat/api.
  * These are used only by test files in data-schemas.

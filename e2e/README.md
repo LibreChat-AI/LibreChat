@@ -61,6 +61,39 @@ authenticated shell, sends one real prompt, reloads the resulting conversation, 
 the conversation created by that run through LibreChat's authenticated API. Keep deterministic
 provider behavior and destructive database fixtures in the mock profile instead.
 
+## API key live test
+
+`e2e/keys/live.ts` sends real agent runs to a running deployment with a personal API key, and
+prints one line per case: case, `pass`/`fail`/`skipped`, HTTP status, duration, and on failure the
+error code and a truncated body. It covers each entry point (chat completions, Responses, background
+Responses, events), MCP servers by auth type, built-in tools, approval, refused keys, the rate,
+concurrency and balance limits, long and incrementally delivered streams, replicas, and delegated
+mode. It is a standalone Bun script with no dependencies.
+
+```sh
+bun e2e/keys/live.ts --dry-run           # what each case sends and whether it would run
+bun e2e/keys/live.ts --rows 1,5,6.rate   # a row, or single cases by id
+bun e2e/keys/live.ts --help              # every variable it reads
+```
+
+Everything comes from the environment. `LIVE_BASE_URL` defaults to `http://localhost:3080`;
+`LIVE_KEY` is the test user's key. Each other case names the variables it needs (agents such as
+`LIVE_AGENT` or `LIVE_AGENT_SIGNIN`, keys such as `LIVE_KEY_EXPIRED` or `LIVE_KEY_EMPTY`) and
+reports `skipped` with the missing names when they are unset. An agent for an MCP case lists the
+server's tools by name, or selects them all with `sys__all__sys_mcp_<server>`: the bare pin
+`sys__server__sys_mcp_<server>` marks the server as attached but loads none of its tools, so a run
+never reaches its sign-in and the MCP cases pass or fail for the wrong reason. Cases that need a
+deployment feature stay skipped until it is enabled: `LIVE_BACKGROUND=1` when
+`remoteApi.background.enabled` is on.
+Keep the values in a mode-600 file and load it with `set -a; . file; set +a`; the script never
+prints a key or token, and `--verbose` shows `Authorization` redacted.
+
+The runs use the deployment's model provider and are billed to the key's owner. Use a dedicated
+test account and a no-tool agent on an inexpensive model where possible. `6.rate` runs last and
+spends the minute's rate window (about `LIVE_RATE_MAX` + 1 requests, refused before any model call);
+it stops at the first 429. `4.background` prints a review link and waits for the key owner to
+approve in the browser, up to `LIVE_APPROVAL_WAIT_SECONDS`.
+
 ## Email Delivery
 
 The registered-email flow has a dedicated profile because enabling SMTP changes registration into a verification-required workflow. It starts a disposable local SMTP mailbox, verifies the setup account from the delivered message, and then tests the Settings → Account email change, verification link, notifications to both addresses, and login with the new address:
@@ -219,6 +252,42 @@ the app's secret, as GitHub would. The events config may only name environment v
 `playwright.config.mock.ts` makes the app's throwaway key and secrets once a run and puts them in
 the server's environment. The fake model calls the `watch` and `unwatch` tools for
 `E2E_WATCH:<owner/repo#number>` and `E2E_UNWATCH:<owner/repo#number>`.
+
+## Golden agent runs
+
+`e2e/golden` records what an agent run does today at each way of starting one, so that a change to
+one of them cannot alter another unseen. It needs no browser and no client build:
+
+```bash
+npm run build:data-provider && npm run build:data-schemas && npm run build:api
+npm run e2e:golden
+```
+
+Each test file starts the real server (`e2e/setup/start-server.js`) with a memory MongoDB, and
+talks to it over HTTP. The model provider and the MCP servers are small servers in the test
+process: a case writes the provider's answers with `run.script`, and nothing of ours is mocked.
+`redis.test.mts` needs Redis at `redis://127.0.0.1:6379/15`, or where `GOLDEN_REDIS_URI` says. It
+holds the chat cases to the recordings made in memory.
+For every case the harness compares, with `recordings/<entry>/<case>.json`:
+
+- what the caller got: the status and the body, or every event in order;
+- what the provider was asked, and which headers each MCP tool call carried;
+- the stored conversations, messages, usage records and API runs.
+
+It also checks in every case, even while recording, that each provider attempt that reported usage
+has exactly one usage record. Ids, times and durations are replaced in `normalize.mts`, and only
+there.
+
+When a change is meant to alter a run, refresh the recordings and review their diff as part of the
+change:
+
+```bash
+npm run e2e:golden:update
+```
+
+`known.test.mts` lists where the entry points differ today: those marked D are to go, those marked K
+are meant. A fix fails there; delete its line and refresh the recordings. To look at a failed run, `GOLDEN_KEEP=true` keeps the
+server's home with its log.
 
 ## Count budgets for a long thread
 

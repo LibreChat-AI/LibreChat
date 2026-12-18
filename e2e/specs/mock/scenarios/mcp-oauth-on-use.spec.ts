@@ -10,6 +10,7 @@ import {
   getAccessToken,
   requestJson,
   sendMessage,
+  stopIfRunning,
 } from '../helpers';
 
 const PROMPT_MARKER = 'E2E_DEFERRED_OAUTH:';
@@ -91,11 +92,7 @@ async function runUntilSignIn(page: Page, serverName: string) {
     expect(restoredStatus.active).toBe(true);
     return { toolId, status, restoredStatus, calls: toolCallNames(status.resumeState?.runSteps) };
   } finally {
-    const stop = page.getByRole('button', { name: 'Stop generating' });
-    if (await stop.isVisible({ timeout: 1000 }).catch(() => false)) {
-      await stop.click();
-      await expect(stop).toBeHidden({ timeout: 10000 });
-    }
+    await stopIfRunning(page);
     await cleanupAgent(page, agent.id);
   }
 }

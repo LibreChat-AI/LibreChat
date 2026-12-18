@@ -1,0 +1,399 @@
+import { logger } from '@librechat/data-schemas';
+import { hasActivePiiPatterns, ResourceType } from 'librechat-data-provider';
+import type { Agent } from 'librechat-data-provider';
+import type { Response } from 'express';
+import type {
+  RemoteRunDb,
+  RemoteAgentDeps,
+  RemoteAgentHost,
+  RemoteChatOutput,
+  RemoteAgentServices,
+  RemoteToolEndOptions,
+  RemoteResponsesOutput,
+  RemoteToolExecutionParams,
+  RemoteToolDefinitionsParams,
+} from './ports';
+import type { ChatCompletionRunEnvelope, ResponsesRunEnvelope } from '../envelope';
+import type { ResolveToolRoleGrantsParams } from '~/tools/rolePermissions';
+import type { GeneratedFileQueueDeps } from '~/files/provision/callback';
+import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
+import type { AgentKeyMCPGrantHost } from '~/apiKeys/grants';
+import type { OpenAIResponseContext } from '../openai/types';
+import type { ServerRequest } from '~/types/http';
+import type { AgentRunBalance } from '../balance';
+import type { KeyRunRecorder } from '../keyRuns';
+import type { MCPStrictDeps } from './mcp';
+import { createChatCompletionOutput, handleChatStorageError } from '../openai/output';
+import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
+import { getUserFacingProviderError, getAgentErrorMetadata } from '../errors';
+import { createResponseExecutionRuntime } from '../responses/runtime';
+import { sendResponsesErrorResponse } from '../responses/service';
+import { isContentFilterError } from '~/middleware/contentFilter';
+import { resolveToolRoleGrants } from '~/tools/rolePermissions';
+import { createMarketplaceAwareAgentLoader } from '../load';
+import { isTemporaryTurn } from '~/conversations/retention';
+import { createChunk, writeSSE } from '../openai/handlers';
+import { buildAgentScopedContext } from '../attachments';
+import { withRefusedMCP } from '../authority/readiness';
+import { createErrorResponse } from '../openai/service';
+import { checkMCPLoad, resolveMCPStrict } from './mcp';
+import { discoverRemoteRunAgents } from './discovery';
+import { getRemoteRunKeyId } from '~/apiKeys/grants';
+import { buildInlineMemoryContext } from '../memory';
+import { isGranted } from '../authority/execution';
+import { hasEntityEmbeddings } from '~/files/rag';
+import { writeDone } from '../responses/handlers';
+import { setupStreamingResponse } from '../sse';
+
+/** A request that has passed the remote agent API's authentication. */
+export type RemoteRequest = ApiKeyAuthRequest &
+  ServerRequest & { user: NonNullable<ApiKeyAuthRequest['user']> };
+
+interface Http {
+  req: RemoteRequest;
+  res: Response;
+}
+
+type AgentLookup = (filter: { id: string }) => Promise<Agent | null | undefined>;
+
+/** The initializer's reads that are functions of the app rather than of its database. */
+type AppInitialization = Pick<
+  RemoteAgentDeps['initializerDb'],
+  'checkSessionsAlive' | 'loadCodeApiKey' | 'getAccessibleMcpServerNames'
+>;
+
+type FileAccessFilter = NonNullable<RemoteAgentDeps['initializerDb']['filterFilesByAgentAccess']>;
+type FileAccessParams = Parameters<FileAccessFilter>[0];
+
+/** The app's own functions behind a run, which know neither the run nor its request. */
+type AppDeps = Omit<RemoteAgentDeps, 'db' | 'initializerDb' | 'getAgent' | 'getVersionedAgent'>;
+
+/** The app's own functions behind a run. Those bound to a run get the request it came from. */
+export interface RemoteAgentWiring extends AppDeps, AppInitialization {
+  db: {
+    getAgent: AgentLookup;
+    getAgentWithVersionCount: AgentLookup;
+    getRoleByName: ResolveToolRoleGrantsParams['getRoleByName'];
+  } & RemoteRunDb &
+    Omit<
+      RemoteAgentDeps['initializerDb'],
+      keyof AppInitialization | 'filterFilesByAgentAccess' | 'hasEntityEmbeddings'
+    > &
+    MCPStrictDeps;
+  filterFilesByAgentAccess(
+    params: FileAccessParams & { resourceType: ResourceType },
+  ): ReturnType<FileAccessFilter>;
+  keyRuns: Pick<KeyRunRecorder, 'open'>;
+  balance: Pick<AgentRunBalance, 'admit'>;
+  prepareGrant: AgentKeyMCPGrantHost['prepare'];
+  canCreateSkill(params: Pick<Http, 'req'>): Promise<boolean>;
+  getEndpointModels(
+    req: ServerRequest,
+    ...args: Parameters<RemoteAgentServices['getEndpointModels']>
+  ): ReturnType<RemoteAgentServices['getEndpointModels']>;
+  getConfigServers(req: ServerRequest): ReturnType<RemoteAgentServices['getConfigServers']>;
+  loadToolDefinitions(
+    params: RemoteToolDefinitionsParams & Http,
+  ): ReturnType<RemoteAgentServices['loadToolDefinitions']>;
+  loadTools(params: RemoteToolExecutionParams & Http): ReturnType<RemoteAgentServices['loadTools']>;
+  enrichTools(
+    params: Parameters<RemoteAgentServices['enrichTools']>[0] & Pick<Http, 'req'>,
+  ): ReturnType<RemoteAgentServices['enrichTools']>;
+  provisionFiles(
+    params: GeneratedFileQueueDeps & Pick<Http, 'req'>,
+  ): ReturnType<RemoteAgentServices['provisionFiles']>;
+  toolEnd(params: RemoteToolEndOptions & Http): ReturnType<RemoteChatOutput['toolEnd']>;
+  streamToolEnd(
+    params: Parameters<RemoteResponsesOutput['streamToolEnd']>[0] & Http,
+  ): ReturnType<RemoteResponsesOutput['streamToolEnd']>;
+  summarization(
+    params: { isStreaming: boolean } & Pick<Http, 'res'>,
+  ): ReturnType<RemoteChatOutput['summarization']>;
+}
+
+/** This package's functions behind a run, replaceable by a test. */
+export interface RemoteAgentHelpers {
+  isGranted: typeof isGranted;
+  writeSSE: typeof writeSSE;
+  writeDone: typeof writeDone;
+  createChunk: typeof createChunk;
+  createErrorResponse: typeof createErrorResponse;
+  isContentFilterError: typeof isContentFilterError;
+  resolveToolRoleGrants: typeof resolveToolRoleGrants;
+  setupStreamingResponse: typeof setupStreamingResponse;
+  buildAgentScopedContext: typeof buildAgentScopedContext;
+  discoverRemoteRunAgents: typeof discoverRemoteRunAgents;
+  buildInlineMemoryContext: typeof buildInlineMemoryContext;
+  sendResponsesErrorResponse: typeof sendResponsesErrorResponse;
+}
+
+export interface RemoteAgentPorts {
+  deps: RemoteAgentDeps;
+  chat(envelope: ChatCompletionRunEnvelope, http: Http): RemoteAgentHost<RemoteChatOutput>;
+  responses(envelope: ResponsesRunEnvelope, http: Http): RemoteAgentHost<RemoteResponsesOutput>;
+}
+
+/**
+ * Binds one run to the request it came from.
+ *
+ * Much of a run's state is kept per request object: its key's record and tokens, the strict
+ * choice, MCP connections with their grant, role grants, memories. Every function below must
+ * therefore get `req` itself. A copy would lose that state without any error.
+ */
+function bindServices(
+  { req, res }: Http,
+  wiring: RemoteAgentWiring,
+  helpers: RemoteAgentHelpers,
+): RemoteAgentServices {
+  const { db } = wiring;
+  return {
+    get user() {
+      return req.user;
+    },
+    get appConfig() {
+      return req.config;
+    },
+    get keyId() {
+      return getRemoteRunKeyId(req);
+    },
+    get sdkModelHost() {
+      return req.app?.locals?.sdkModelHost;
+    },
+    get conversationCreatedAt() {
+      return req.conversationCreatedAt;
+    },
+    get resolvedConversation() {
+      return req.resolvedConversation;
+    },
+    get hasResolvedConversation() {
+      return Object.prototype.hasOwnProperty.call(req, 'resolvedConversation');
+    },
+    get chatProjectContext() {
+      return req.chatProjectContext;
+    },
+    turn: req,
+    publish: (facts) => {
+      Object.assign(req, facts);
+    },
+
+    openRecord: (run) => wiring.keyRuns.open(req, run),
+    balance: { admit: (params) => wiring.balance.admit({ ...params, req, res }) },
+
+    prepareGrant: (params) => wiring.prepareGrant({ ...params, req, res }),
+    isGranted: () => helpers.isGranted(req),
+    isTemporary: () => isTemporaryTurn(req),
+    resolveMCPStrict: () => resolveMCPStrict(req, req.config, db),
+    checkMCPLoad: () => checkMCPLoad(req),
+    resolveToolRoleGrants: () =>
+      helpers.resolveToolRoleGrants({ req, getRoleByName: db.getRoleByName }),
+    canCreateSkill: () => wiring.canCreateSkill({ req }),
+    getEndpointModels: (...args) => wiring.getEndpointModels(req, ...args),
+    getConfigServers: () => wiring.getConfigServers(req),
+
+    loadToolDefinitions: (params) => wiring.loadToolDefinitions({ ...params, req, res }),
+    loadTools: (params) => wiring.loadTools({ ...params, req, res }),
+    enrichTools: (params) => wiring.enrichTools({ ...params, req }),
+    provisionFiles: (params) => wiring.provisionFiles({ ...params, req }),
+
+    discover: (params, deps) => helpers.discoverRemoteRunAgents({ ...params, req, res }, deps),
+    buildScopedContext: (params) => helpers.buildAgentScopedContext({ ...params, req }),
+    buildMemory: (params) => helpers.buildInlineMemoryContext({ ...params, req }),
+    applyContext: (apply, params, deps) => apply({ ...params, req }, deps),
+    files: (host) => ({ ...host, req }),
+  };
+}
+
+function bindChatOutput(
+  { req, res }: Http,
+  wiring: RemoteAgentWiring,
+  helpers: RemoteAgentHelpers,
+): RemoteChatOutput {
+  const error: RemoteChatOutput['error'] = (
+    status,
+    message,
+    type = 'invalid_request_error',
+    code,
+    cause,
+  ) => {
+    res
+      .status(status)
+      .json(withRefusedMCP(helpers.createErrorResponse(message, type, code ?? null), cause));
+  };
+  const providerError = (failure: unknown, context: OpenAIResponseContext): void => {
+    const { filters, messageFilter } = req.config ?? {};
+    const protectionEnabled =
+      hasModelBoundContentProtection(filters) || hasActivePiiPatterns(messageFilter?.pii);
+    const message = getUserFacingProviderError(failure, protectionEnabled);
+    if (res.headersSent) {
+      const content = `\n\nError: ${message}`;
+      helpers.writeSSE(res, helpers.createChunk(context, { content }, 'stop'));
+      helpers.writeSSE(res, '[DONE]');
+      res.end();
+      return;
+    }
+    if (helpers.isContentFilterError(failure)) {
+      const { body, statusCode } = failure;
+      return error(statusCode, body.message, 'invalid_request_error', body.error);
+    }
+    const metadata = getAgentErrorMetadata(failure, protectionEnabled);
+    const status = metadata?.status ?? 500;
+    const type =
+      metadata?.type ?? (status >= 400 && status < 500 ? 'invalid_request_error' : 'server_error');
+    error(status, message, type, metadata?.code, failure);
+  };
+  return {
+    writer: res,
+    connection: {
+      isClosed: () => res.destroyed === true && res.writableEnded !== true,
+      onClose: (listener) => {
+        const abortOnResponseClose = () => {
+          if (res.writableEnded === true) return;
+          logger.debug('[OpenAI API] Client disconnected, aborting');
+          listener();
+        };
+        res.once('close', abortOnResponseClose);
+        return () => res.off('close', abortOnResponseClose);
+      },
+    },
+    beginStream: () => helpers.setupStreamingResponse(res),
+    end: () => {
+      res.end();
+    },
+    json: (body) => {
+      res.json(body);
+    },
+    error,
+    executionError: (failure, context) =>
+      handleChatStorageError(failure, res, () => providerError(failure, context)),
+    toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
+    summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
+    createCompletion: (options) => createChatCompletionOutput({ ...options, req, writer: res }),
+  };
+}
+
+function bindResponsesOutput(
+  { req, res }: Http,
+  wiring: RemoteAgentWiring,
+  helpers: RemoteAgentHelpers,
+): RemoteResponsesOutput {
+  const error = (...args: Parameters<RemoteResponsesOutput['error']>): void =>
+    helpers.sendResponsesErrorResponse(res, ...args);
+  return {
+    writer: res,
+    beginStream: () => helpers.setupStreamingResponse(res),
+    error,
+    executionError: (failure) => {
+      const { filters, messageFilter } = req.config ?? {};
+      const protectionEnabled =
+        hasModelBoundContentProtection(filters) || hasActivePiiPatterns(messageFilter?.pii);
+      const message = getUserFacingProviderError(failure, protectionEnabled);
+      if (res.headersSent) {
+        helpers.writeDone(res);
+        res.end();
+        return;
+      }
+      if (helpers.isContentFilterError(failure)) {
+        const { body, statusCode } = failure;
+        return error(statusCode, body.message, 'invalid_request', body.error);
+      }
+      const metadata = getAgentErrorMetadata(failure, protectionEnabled);
+      const status = metadata?.status ?? 500;
+      const type =
+        metadata?.type ?? (status >= 400 && status < 500 ? 'invalid_request' : 'server_error');
+      // A run refused for an MCP server it needs names each server's state beside the error.
+      if (metadata?.code === undefined) error(status, message, type);
+      else error(status, message, type, metadata.code, failure);
+    },
+    toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
+    streamToolEnd: (options) => wiring.streamToolEnd({ ...options, req, res }),
+    summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
+    createRuntime: (options) => createResponseExecutionRuntime(req, res, options),
+    transport: (stream) =>
+      stream ? { type: 'stream', response: res, ...stream } : { type: 'json', response: res },
+  };
+}
+
+/** Names each read, so that a run cannot reach the plain agent lookup through the database. */
+function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
+  const { db, filterFilesByAgentAccess } = wiring;
+  return {
+    getAgent: createMarketplaceAwareAgentLoader(db.getAgent),
+    getVersionedAgent: createMarketplaceAwareAgentLoader(db.getAgentWithVersionCount),
+    db: {
+      getConvo: db.getConvo,
+      getUserById: db.getUserById,
+      getRoleByName: db.getRoleByName,
+      getProjectFiles: db.getProjectFiles,
+      getChatProjectGrant: db.getChatProjectGrant,
+      getFormattedMemories: db.getFormattedMemories,
+      readAdmittedConvoCodeEnvironmentDecision: db.readAdmittedConvoCodeEnvironmentDecision,
+    },
+    initializerDb: {
+      getProjectFiles: db.getProjectFiles,
+      getConvoFiles: db.getConvoFiles,
+      getConvoExcludedFiles: db.getConvoExcludedFiles,
+      getFiles: db.getFiles,
+      filterFilesByAgentAccess: (params) =>
+        filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT }),
+      getUserKey: db.getUserKey,
+      getMessages: db.getMessages,
+      getAccessibleMcpServerNames: wiring.getAccessibleMcpServerNames,
+      recordFilesUsage: db.recordFilesUsage,
+      getUserKeyValues: db.getUserKeyValues,
+      getUserCodeFiles: db.getUserCodeFiles,
+      getDeferredProvisionFiles: db.getDeferredProvisionFiles,
+      checkSessionsAlive: wiring.checkSessionsAlive,
+      adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
+      hasEntityEmbeddings,
+      loadCodeApiKey: wiring.loadCodeApiKey,
+      getToolFilesByIds: db.getToolFilesByIds,
+      getCodeGeneratedFiles: db.getCodeGeneratedFiles,
+      getRoleByName: db.getRoleByName,
+    },
+    getSkillMethods: wiring.getSkillMethods,
+    getAppConfig: wiring.getAppConfig,
+    buildAgentToolContext: wiring.buildAgentToolContext,
+    resolveMemoryAvailability: wiring.resolveMemoryAvailability,
+    getLinkedInstructionsResolver: wiring.getLinkedInstructionsResolver,
+    getTokenConfigStore: wiring.getTokenConfigStore,
+    findAccessibleResources: wiring.findAccessibleResources,
+    withDeploymentSkillIds: wiring.withDeploymentSkillIds,
+    getEffectivePermissions: wiring.getEffectivePermissions,
+  };
+}
+
+/** Makes a run's host from an Express request, for both protocols of the remote agent API. */
+export function createRemoteAgentPorts(
+  wiring: RemoteAgentWiring,
+  helpers: RemoteAgentHelpers = {
+    isGranted,
+    writeSSE,
+    writeDone,
+    createChunk,
+    createErrorResponse,
+    isContentFilterError,
+    resolveToolRoleGrants,
+    setupStreamingResponse,
+    buildAgentScopedContext,
+    discoverRemoteRunAgents,
+    buildInlineMemoryContext,
+    sendResponsesErrorResponse,
+  },
+): RemoteAgentPorts {
+  /** Helpers that take the request still read its body, which is the validated payload from here. */
+  const admit = (http: Http, body: object): RemoteAgentServices => {
+    Object.assign(http.req, { body });
+    return bindServices(http, wiring, helpers);
+  };
+  return {
+    deps: createDeps(wiring),
+    chat: (envelope, http) => ({
+      services: admit(http, envelope.payload),
+      output: bindChatOutput(http, wiring, helpers),
+    }),
+    responses: (envelope, http) => ({
+      services: admit(http, envelope.payload),
+      output: bindResponsesOutput(http, wiring, helpers),
+    }),
+  };
+}

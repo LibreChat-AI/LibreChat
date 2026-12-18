@@ -355,9 +355,10 @@ const BaseOptionsSchema = z.object({
   /**
    * When an OAuth server asks the user to sign in:
    * - `on_start` (default): when the conversation turn starts
-   * - `on_use`: when the agent first calls one of the server's tools, as long as every
-   *   tool the agent selected from it is deferred (`defer_loading`) and the server declares
-   *   an `oauthToolCatalog`
+   * - `on_use`: when the agent first needs the server. If every tool the agent selected from
+   *   it is deferred (`defer_loading`) and the server declares an `oauthToolCatalog`, that is
+   *   its first call to one of those tools. Otherwise the agent gets one tool that asks the
+   *   user to sign in, and the server's tools once they have
    */
   oauthPrompt: z.enum(['on_start', 'on_use']).optional(),
   /**

@@ -134,6 +134,41 @@ it('sanitizes newly inserted nodes and attribute mutations', () => {
   expect(JSON.stringify(event)).not.toContain(secret);
 });
 
+it('removes the signed token from the address of an artifact', () => {
+  const token = `WyJhIiwxXQ.${'s-'.repeat(21)}s`;
+  const address = `https://artifacts.example.com/exhibit/${token}/view`;
+  const redacted = 'https://artifacts.example.com/exhibit/redacted/view';
+  const attributes = { src: address, rr_src: address, 'data-src': `/exhibit/${token}/view` };
+  const node = { type: 2 as const, id: 2, tagName: 'iframe' as const, attributes, childNodes: [] };
+  const event = sanitizeReplayEvent(
+    {
+      type: 3,
+      timestamp: 1,
+      data: {
+        source: 0,
+        adds: [{ parentId: 1, nextId: null, node }],
+        removes: [],
+        texts: [],
+        attributes: [],
+      },
+    },
+    '/c/new',
+  );
+  expect(attributes).toEqual({
+    src: redacted,
+    rr_src: redacted,
+    'data-src': '/exhibit/redacted/view',
+  });
+  expect(JSON.stringify(event)).not.toContain(token);
+  expect(sanitizeSpanAttributes({ 'http.url': address, note: `at ${address}` })).toEqual({
+    'http.url': redacted,
+    note: `at ${redacted}`,
+  });
+  expect(sanitizeSpanAttributes({ 'http.url': 'https://example.com/exhibit/hall-2/view' })).toEqual(
+    { 'http.url': 'https://example.com/exhibit/hall-2/view' },
+  );
+});
+
 it('sanitizes structured style mutations, CSSOM rules and declaration updates', () => {
   const mutation = sanitizeReplayEvent(
     {
@@ -393,6 +428,9 @@ it.each([
   '/base/api/channels/links/accept/',
   '/librechat/api/channels/links/preview',
   '/api/agents/agent-123/channels/channel-123',
+  '/api/artifacts/artifact-123/versions/2/view',
+  '/api/artifacts/artifact-123/versions/2/report',
+  '/chat/api/artifacts/artifact-123/versions/2/report/',
   '/app/api/auth/refresh',
   '/app/oauth/openid/callback',
   '/proxy/api/app/oauth/openid/callback',
@@ -456,6 +494,7 @@ it.each([
   '/api/code-environments/worker-123/status',
   '/api/code-environments/setup/attempt-123/approve',
   '/api/agents/agent-123/channels/channel-123/workspace-routes',
+  '/api/artifacts/artifact-123/versions/2',
   '/api/channels/workspaces/workspace-123/managers',
   '/api/channels/links',
   '/api/channels/links/summary',

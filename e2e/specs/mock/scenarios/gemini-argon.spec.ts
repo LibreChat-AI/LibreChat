@@ -124,5 +124,5 @@ test('A Gemini 4 Argon turn is billed at Argon rates @scenario:an-argon-turn-is-
         }),
       { timeout: 30000, intervals: [250, 500, 1000] },
     )
-    .toEqual({ 'gemini-4-argon:prompt': 2, 'gemini-4-argon:completion': 10 });
+    .toEqual({ 'gemini-4-argon:prompt': 4, 'gemini-4-argon:completion': 20 });
 });

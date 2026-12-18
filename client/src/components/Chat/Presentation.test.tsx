@@ -13,11 +13,13 @@ import {
 } from '@librechat/chat/react';
 import type { TConversation, TStartupConfig } from 'librechat-data-provider';
 import type { SideChat } from '@librechat/chat/react';
+import type { PanelProps } from '~/components/Exhibit/Panel';
 import type { JotaiStore } from 'test/harness';
 import type { Artifact } from '~/common';
 import { prepareUndockedDocument } from '~/components/Artifacts/undockedWindow';
 import { undockedArtifacts } from '~/components/Artifacts/state';
 import { SubagentIndexHostProvider } from 'test/streamHost';
+import { exhibitAtom } from '~/components/Exhibit/state';
 import { sessionRailDocked } from './Session/state';
 import { ChatSurfaceHarness } from 'test/harness';
 import Presentation from './Presentation';
@@ -41,6 +43,9 @@ const mockOpenChildLabel = 'Open Child Activity';
 const mockSideChatLabel = 'Side chat loaded';
 const mockOpenSideChatLabel = 'Open Side Chat';
 const mockAskSideChatLabel = 'Ask for a side chat';
+const mockOpenExhibitLabel = 'Open Library Artifact';
+const mockVersionBeforeLabel = 'Show the version before';
+const mockCloseExhibitLabel = 'Close';
 let mockSideChatProps: {
   chat: SideChat;
   onClose: () => void;
@@ -83,6 +88,21 @@ jest.mock('~/components/Artifacts/Artifacts', () => {
     default: () => <aside>{artifactPanelLabel}</aside>,
   };
 });
+
+jest.mock('~/components/Exhibit/Panel', () => ({
+  __esModule: true,
+  default: ({ title, version, onShow, onClose }: PanelProps) => (
+    <aside aria-label={title}>
+      <span>{`Version ${version}`}</span>
+      <button type="button" onClick={() => onShow(version - 1)}>
+        {mockVersionBeforeLabel}
+      </button>
+      <button type="button" onClick={onClose}>
+        {mockCloseExhibitLabel}
+      </button>
+    </aside>
+  ),
+}));
 
 jest.mock('@librechat/chat/components', () => {
   const { useParentSubagents } =
@@ -229,6 +249,18 @@ const OpenSideChat = () => {
   return (
     <button type="button" onClick={open}>
       {mockOpenSideChatLabel}
+    </button>
+  );
+};
+
+const OpenExhibit = () => {
+  const open = useSetAtom(exhibitAtom);
+  return (
+    <button
+      type="button"
+      onClick={() => open({ artifactId: 'artifact_a', version: 2, kind: 'html', title: 'Report' })}
+    >
+      {mockOpenExhibitLabel}
     </button>
   );
 };
@@ -653,6 +685,68 @@ describe('Presentation Artifact loading', () => {
     fireEvent.click(screen.getByRole('button', { name: mockOpenSideChatLabel }));
     expect(await screen.findByText(mockSideChatLabel)).toBeInTheDocument();
     expect(screen.queryByText(mockArtifactPanelLabel)).not.toBeInTheDocument();
+  });
+
+  describe('an artifact of the library', () => {
+    const others = [
+      [mockOpenArtifactLabel, mockArtifactPanelLabel],
+      [mockOpenChildLabel, mockChildPanelLabel],
+      [mockOpenSideChatLabel, mockSideChatLabel],
+    ];
+    let atoms: JotaiStore;
+    const mount = () =>
+      renderPresentation(
+        <ChatSurfaceHarness
+          seed={(created) => {
+            atoms = created;
+          }}
+        >
+          <RecoilRoot>
+            <Presentation>
+              <OpenExhibit />
+              <OpenArtifactPanel />
+              <OpenSubagentPanel />
+              <OpenSideChat />
+              <SelectAgentConversation />
+            </Presentation>
+          </RecoilRoot>
+        </ChatSurfaceHarness>,
+      );
+    const press = (name: string) => fireEvent.click(screen.getByRole('button', { name }));
+    const panel = () => screen.findByRole('complementary', { name: 'Report' });
+
+    it.each(others)('shares the one place for a panel: %s', async (open, label) => {
+      mount();
+      press(open);
+      expect(await screen.findByText(label)).toBeInTheDocument();
+      press(mockOpenExhibitLabel);
+      expect(await panel()).toBeInTheDocument();
+      expect(screen.queryByText(label)).not.toBeInTheDocument();
+
+      press(open);
+      expect(await screen.findByText(label)).toBeInTheDocument();
+      expect(screen.queryByRole('complementary', { name: 'Report' })).not.toBeInTheDocument();
+    });
+
+    it('shows another version, stays over a change of conversation, and leaves with the chat', async () => {
+      const { unmount } = mount();
+      press(mockOpenExhibitLabel);
+      await panel();
+      press(mockVersionBeforeLabel);
+      expect(screen.getByText('Version 1')).toBeInTheDocument();
+      press(mockSelectAgentConversationLabel);
+      expect(screen.getByText('Version 1')).toBeInTheDocument();
+      unmount();
+      expect(atoms.get(exhibitAtom)).toBeNull();
+    });
+
+    it('closes', async () => {
+      mount();
+      press(mockOpenExhibitLabel);
+      await panel();
+      press(mockCloseExhibitLabel);
+      expect(screen.queryByRole('complementary', { name: 'Report' })).not.toBeInTheDocument();
+    });
   });
 
   describe('a side chat still being fetched', () => {

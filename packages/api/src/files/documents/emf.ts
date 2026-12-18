@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { Worker } from 'node:worker_threads';
 import { DEFAULT_PPTX_METAFILE_LIMITS } from 'librechat-data-provider';
+import type { ChildProcess } from 'node:child_process';
 import type {
   MetafileConvertOptions,
   MetafileConverter,
@@ -8,9 +8,10 @@ import type {
   MetafileSessionOptions,
 } from './metafiles';
 import type { EmfWorkerJob, EmfWorkerMessage } from './emf-worker';
+import { endWorker, forkWorker } from '~/utils/fork';
 
 interface EmfWorkerSlot {
-  worker: Worker;
+  worker: ChildProcess;
   ready: Promise<boolean>;
   settleReady: (ok: boolean) => void;
   isReady: boolean;
@@ -18,7 +19,17 @@ interface EmfWorkerSlot {
   dead: boolean;
   startupWaiters: number;
   idleTimer?: ReturnType<typeof setTimeout>;
+  ended?: Promise<void>;
 }
+
+/** The converter's JavaScript values. Its pictures are outside the heap: see `emf-guard.ts`. */
+const HEAP_MB = 128;
+
+/**
+ * Processes alive at once, those being stopped included. As many as previews are rendered at once
+ * (`OFFICE_HTML_CONCURRENCY`); a document beyond that keeps its pictures unconverted.
+ */
+const MAX_WORKERS = 2;
 
 export interface WorkerMetafileConverterOptions {
   maxStartupMs?: number;
@@ -32,10 +43,11 @@ export interface WorkerMetafileConverter extends MetafileConverter {
 }
 
 /**
- * Runs EMF/WMF-to-SVG conversion in a reusable, terminable worker thread so
+ * Runs EMF/WMF-to-SVG conversion in a reusable, terminable process so that
  * synchronous CPU work inside `emf-converter` cannot overrun `options.timeoutMs`
- * or block the API event loop. Worker startup is bounded separately from
- * `options.timeoutMs`, and idle worker retention follows the configured limits.
+ * or block the API event loop, and a picture cannot use up the memory of the server:
+ * it ends its own process and counts as unconvertible. Process startup is bounded separately from
+ * `options.timeoutMs`, and idle process retention follows the configured limits.
  */
 export function createWorkerMetafileConverter(
   workerPath: string,
@@ -47,24 +59,44 @@ export function createWorkerMetafileConverter(
   const slots = new Set<EmfWorkerSlot>();
   let closed = false;
 
-  const remove = (slot: EmfWorkerSlot): void => {
+  const retire = (slot: EmfWorkerSlot): void => {
     slot.dead = true;
     if (slot.idleTimer !== undefined) {
       clearTimeout(slot.idleTimer);
       slot.idleTimer = undefined;
     }
-    slots.delete(slot);
     slot.settleReady(false);
   };
 
-  const terminateSlot = (slot: EmfWorkerSlot): Promise<void> => {
-    remove(slot);
-    slot.worker.unref();
-    return slot.worker
-      .terminate()
-      .then(() => undefined)
-      .catch(() => undefined);
+  const remove = (slot: EmfWorkerSlot): void => {
+    retire(slot);
+    slots.delete(slot);
   };
+
+  /** Resolves once the process is gone; until then it counts towards `MAX_WORKERS`. */
+  const terminateSlot = (slot: EmfWorkerSlot): Promise<void> => {
+    retire(slot);
+    slot.ended ??= endWorker(slot.worker).then(() => remove(slot));
+    return slot.ended;
+  };
+
+  const ref = ({ worker }: EmfWorkerSlot): void => {
+    worker.ref();
+    worker.channel?.ref();
+  };
+
+  const unref = ({ worker }: EmfWorkerSlot): void => {
+    worker.unref();
+    worker.channel?.unref();
+  };
+
+  /** Unlike a thread, a process would finish its picture after the server has exited. */
+  const killAll = (): void => {
+    for (const { worker } of slots) {
+      worker.kill('SIGKILL');
+    }
+  };
+  process.once('exit', killAll);
 
   const trimIdle = (maxIdle: number, keep?: EmfWorkerSlot): void => {
     let retained = 0;
@@ -87,7 +119,7 @@ export function createWorkerMetafileConverter(
     }
     trimIdle(maxIdle - 1, slot);
     slot.active = false;
-    slot.worker.unref();
+    unref(slot);
     slot.idleTimer = setTimeout(() => {
       if (slot.active || slot.dead) {
         return;
@@ -99,12 +131,12 @@ export function createWorkerMetafileConverter(
   };
 
   const spawn = (active: boolean): EmfWorkerSlot | null => {
-    if (closed) {
+    if (closed || slots.size >= MAX_WORKERS) {
       return null;
     }
-    let worker: Worker;
+    let worker: ChildProcess;
     try {
-      worker = new Worker(workerPath, { execArgv: [] });
+      worker = forkWorker(workerPath, HEAP_MB);
     } catch {
       return null;
     }
@@ -137,7 +169,7 @@ export function createWorkerMetafileConverter(
       startupWaiters: 0,
     };
     worker.on('message', onReadyMessage);
-    worker.on('error', () => remove(slot));
+    worker.on('error', () => void terminateSlot(slot));
     worker.on('exit', () => remove(slot));
     slots.add(slot);
     return slot;
@@ -168,7 +200,7 @@ export function createWorkerMetafileConverter(
         idle.idleTimer = undefined;
       }
       idle.active = true;
-      idle.worker.ref();
+      ref(idle);
       return idle;
     }
     return spawn(true);
@@ -240,7 +272,7 @@ export function createWorkerMetafileConverter(
             await park(slot, maxIdle, idleMs);
           } else {
             slot.active = false;
-            slot.worker.unref();
+            unref(slot);
           }
         }
         return null;
@@ -308,14 +340,14 @@ export function createWorkerMetafileConverter(
       }
 
       try {
-        const copy = bytes.slice(0);
         const job: EmfWorkerJob = {
-          bytes: copy,
+          bytes,
           idPrefix: options.idPrefix,
           maxRecords: options.maxRecords,
           maxCanvasDimension: options.maxCanvasDimension,
+          maxSvgBytes: options.maxSvgBytes,
         };
-        slot.worker.postMessage(job, [copy]);
+        slot.worker.send(job);
       } catch {
         finish(null, true);
       }
@@ -349,12 +381,7 @@ export function createWorkerMetafileConverter(
           if (!current || current.dead) {
             return null;
           }
-          const activeSlot = current;
-          const svg = await runOnSlot(activeSlot, bytes, convertOptions, true, maxIdle, idleMs);
-          if (activeSlot.dead) {
-            current = null;
-          }
-          return svg;
+          return runOnSlot(current, bytes, convertOptions, true, maxIdle, idleMs);
         },
 
         async close(): Promise<void> {
@@ -365,6 +392,8 @@ export function createWorkerMetafileConverter(
           const held = current;
           current = null;
           if (!held || held.dead) {
+            /* The next document may need the place of a process that is still being stopped. */
+            await held?.ended;
             if (maxIdle <= 0 || idleMs <= 0) {
               trimIdle(0);
             }
@@ -388,6 +417,7 @@ export function createWorkerMetafileConverter(
 
     async close(): Promise<void> {
       closed = true;
+      process.off('exit', killAll);
       await Promise.all([...slots].map((slot) => terminateSlot(slot)));
     },
   };
@@ -402,7 +432,7 @@ function getDefaultConverter(): WorkerMetafileConverter {
   return defaultConverter;
 }
 
-/** Default `emf-converter` adapter implementing {@link MetafileConverter} on a terminable worker. */
+/** Default `emf-converter` adapter implementing {@link MetafileConverter} on a terminable process. */
 export const emfMetafileConverter: MetafileConverter = {
   openSession: (options) => getDefaultConverter().openSession(options),
   toSvg: (bytes, options) => getDefaultConverter().toSvg(bytes, options),

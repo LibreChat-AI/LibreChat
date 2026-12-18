@@ -13,6 +13,9 @@ export {
   projectResponseMessage,
   resolveResponseContinuation,
 } from './persistence';
+export { createResponseReasoning, ResponseReasoningError } from './reasoning';
+export { prepareResponseReasoningPrompt, handleResponseReasoningFailure } from './prompt';
+export { restoreResponseToolSchemas } from './schemaInput';
 export { admitResponsesOutputProtection } from './admission';
 export { createBackgroundResponseService } from './background';
 export { createBackgroundResponsesHost } from './host';

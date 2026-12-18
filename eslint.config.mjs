@@ -69,6 +69,7 @@ export default [
       'api/demo/**/*',
       'packages/client/dist/**/*',
       'packages/chat/dist/**/*',
+      'packages/chat/workbench/.cache/**/*',
       'packages/data-provider/types/**/*',
       'packages/data-provider/dist/**/*',
       'packages/data-provider/test_bundle/**/*',
@@ -316,6 +317,8 @@ export default [
           allow: [
             // client/src/style.css and the library's component CSS
             'icon-*',
+            // packages/chat/src/clickhouse.css, which loads with the ClickHouse card
+            'ch-*',
             'avatar-stroke',
             'hover-button',
             'toast-root',
@@ -371,6 +374,7 @@ export default [
             'markdown-table-wrapper',
             'prose',
             'prose-sm',
+            'not-prose',
             'message-content',
             'message-editor-text',
             'submitting',

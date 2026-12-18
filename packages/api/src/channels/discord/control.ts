@@ -6,10 +6,12 @@ import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
 import type { DiscordChannels, DiscordCommand, DiscordScope } from './normalize';
 import type { DiscordIngressDecision, DiscordIngressReason } from './telemetry';
+import type { DiscordErrorMetadata } from './diagnostics';
 import type { DiscordPrivateReply } from './webhook';
 import type { DiscordSyncReply } from './component';
 import { acceptsChannelServiceToken } from '../service';
 import { discordTraceId } from './telemetry';
+import { diagnose } from './diagnostics';
 
 type DiscordIngressPolicy = DiscordChannelConfig['ingress'];
 /** An admitted command with the reply token the gateway relayed beside it. */
@@ -51,6 +53,8 @@ export function createDiscordControl(deps: {
     security: DiscordApplicationAuthority,
   ) => Promise<void>;
   manifest?: () => Promise<{ payload: string; signature: string }>;
+  /** `edge.unknownCacheMs` and `edge.unknownCacheSize`, read only on a miss. */
+  unknown?: () => Promise<{ unknownCacheMs: number; unknownCacheSize: number }>;
   now?: () => number;
   /** Answers the code button at once with the linking modal, or with a private notice. */
   component?: (
@@ -61,12 +65,41 @@ export function createDiscordControl(deps: {
   /** The provider's normalizer, called only after the service token, signature and application pass. */
   channels: Pick<DiscordChannels, 'normalize'>;
   observe?: (decision: DiscordIngressDecision) => void;
+  /** Records why a request was answered 503; never request content. */
+  logError?: (metadata: DiscordErrorMetadata) => void;
 }): {
   manifest: RequestHandler;
   bootstrap: RequestHandler;
   interaction: RequestHandler;
   flushed: RequestHandler;
 } {
+  // Unknown ids answer from memory briefly, so unverified relays cannot each cost primary reads;
+  // concurrent deliveries for one id share a single read.
+  const unknown = new Map<string, number>();
+  const inflight = new Map<string, Promise<DiscordApplicationAuthority | null>>();
+  const lookup = (id: string): Promise<DiscordApplicationAuthority | null> => {
+    const until = unknown.get(id);
+    if (until !== undefined && until > performance.now()) return Promise.resolve(null);
+    let read = inflight.get(id);
+    if (!read) {
+      read = miss(id).finally(() => inflight.delete(id));
+      inflight.set(id, read);
+    }
+    return read;
+  };
+  const miss = async (id: string): Promise<DiscordApplicationAuthority | null> => {
+    const found = await deps.security(id);
+    if (found) unknown.delete(id);
+    else {
+      const limits = (await deps.unknown?.().catch(() => undefined)) ?? {
+        unknownCacheMs: 2000,
+        unknownCacheSize: 1024,
+      };
+      if (unknown.size >= limits.unknownCacheSize) unknown.clear();
+      if (limits.unknownCacheMs > 0) unknown.set(id, performance.now() + limits.unknownCacheMs);
+    }
+    return found;
+  };
   const authorize: (header: string | undefined) => boolean = (header) => {
     const expected = deps.serviceToken();
     return (
@@ -81,7 +114,8 @@ export function createDiscordControl(deps: {
       if (!deps.manifest) return void res.sendStatus(404);
       try {
         res.json(await deps.manifest());
-      } catch {
+      } catch (error) {
+        deps.logError?.(diagnose(error));
         res.sendStatus(503);
       }
     },
@@ -97,7 +131,8 @@ export function createDiscordControl(deps: {
         if (!security) return void res.sendStatus(404);
         await deps.flushed(application.data, event.data, security);
         res.sendStatus(204);
-      } catch {
+      } catch (error) {
+        deps.logError?.(diagnose(error));
         res.sendStatus(503);
       }
     },
@@ -116,7 +151,8 @@ export function createDiscordControl(deps: {
         const { workerPlane, ...ingress } = policy;
         if (workerPlane) res.set('X-Discord-Workers', '1');
         res.json(ingress);
-      } catch {
+      } catch (error) {
+        deps.logError?.(diagnose(error));
         res.sendStatus(503);
       }
     },
@@ -173,7 +209,7 @@ export function createDiscordControl(deps: {
         if (raw.length > settings.maxBodyBytes) return refuse(413, 'body_too_large');
         if (Math.abs(now - Number(timestamp) * 1000) > settings.signatureToleranceSeconds * 1000)
           return refuse(401, 'timestamp_skew');
-        const security = await deps.security(appId.data);
+        const security = await lookup(appId.data);
         if (!security || !/^[a-f\d]{64}$/i.test(security.publicKey))
           return refuse(401, 'unknown_application');
         const key = createPublicKey({
@@ -267,7 +303,8 @@ export function createDiscordControl(deps: {
           data: { flags: typeof result === 'object' && value.ask?.public ? 0 : 64 },
         });
         report(200, 'ok', state);
-      } catch {
+      } catch (error) {
+        deps.logError?.(diagnose(error));
         refuse(503, 'error');
       }
     },

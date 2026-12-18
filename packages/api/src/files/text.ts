@@ -7,6 +7,7 @@ import type { ServerRequest } from '~/types';
 import { logAxiosError, readFileAsString } from '~/utils';
 import { getFileExtractionLogDetails } from './extract';
 import { generateShortLivedToken } from '~/crypto/jwt';
+import { getRagFileOptions } from './rag/upload';
 
 const MARKDOWN_MIME_TYPES = new Set([
   'text/markdown',
@@ -116,7 +117,7 @@ export async function parseText({
     const jwtToken = generateShortLivedToken(userId);
     const formData = new FormData();
     formData.append('file_id', file_id);
-    formData.append('file', createReadStream(file.path));
+    formData.append('file', createReadStream(file.path), getRagFileOptions(file));
 
     const formHeaders = formData.getHeaders();
 

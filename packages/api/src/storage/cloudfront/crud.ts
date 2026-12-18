@@ -219,14 +219,18 @@ export async function saveURLToCloudFront(
 /** Save file from URL to S3 and return CloudFront URL with fetched metadata. */
 export async function saveURLToCloudFrontWithMetadata(
   params: SaveURLParams & { sign?: boolean },
+  download?: Parameters<typeof saveURLToS3WithMetadata>[1],
 ): Promise<SaveURLResult> {
   const { sign = false, ...rest } = params;
   const regionOptions = getRegionPathOptions(rest);
-  return saveURLToS3WithMetadata({
-    ...rest,
-    ...regionOptions,
-    urlBuilder: (p) => getCloudFrontURL({ ...p, ...regionOptions, sign }),
-  });
+  return saveURLToS3WithMetadata(
+    {
+      ...rest,
+      ...regionOptions,
+      urlBuilder: (p) => getCloudFrontURL({ ...p, ...regionOptions, sign }),
+    },
+    download,
+  );
 }
 
 /** Upload file to S3 and return CloudFront URL. */
@@ -282,6 +286,11 @@ export async function deleteFileFromCloudFront(
   }
 }
 
+/** The region whose bucket this server reads, writes and deletes in. */
+export function getLocalStorageRegion(): string | undefined {
+  return getCloudFrontConfig()?.storageRegion ?? s3Config.AWS_REGION;
+}
+
 /** Get a file stream from its owning regional origin. */
 export async function getCloudFrontFileStream(
   req: ServerRequest,
@@ -290,9 +299,8 @@ export async function getCloudFrontFileStream(
 ): Promise<Readable> {
   const key = extractKeyFromS3Url(filePath);
   const storageRegion = parseS3Key(key)?.storageRegion;
-  const localStorageRegion = getCloudFrontConfig()?.storageRegion ?? s3Config.AWS_REGION;
 
-  if (!storageRegion || storageRegion === localStorageRegion) {
+  if (!storageRegion || storageRegion === getLocalStorageRegion()) {
     return getS3FileStream(req, key, options);
   }
 

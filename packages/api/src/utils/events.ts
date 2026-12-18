@@ -48,9 +48,9 @@ export function sendEvent(res: ServerResponse, event: ServerSentEvent): void {
 /**
  * Sends error data in Server Sent Events format and ends the response.
  * @param res - The server response.
- * @param message - The error message.
+ * @param message - The error message, or `{ text }` for a client-displayed error.
  */
-export function handleError(res: ServerResponse, message: string): void {
+export function handleError(res: ServerResponse, message: string | { text: string }): void {
   writeGuarded(res, `event: error\ndata: ${JSON.stringify(message)}\n\n`);
   res.end();
 }

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import '@testing-library/jest-dom';
-import { createEvent, fireEvent, render, screen } from '@testing-library/react';
+import { act, createEvent, fireEvent, render, screen } from '@testing-library/react';
 import Composer from './Composer';
 
 const Harness = ({
@@ -48,6 +48,53 @@ describe('Composer', () => {
     const button = screen.getByRole('button', { name: 'Stop' });
     expect(button).toHaveClass('bg-surface-inverted', 'text-text-inverted');
     expect(button.querySelector('svg')).not.toHaveClass('text-surface-primary');
+  });
+
+  describe('when Stop goes', () => {
+    const surface = (onStop?: () => void) => (
+      <>
+        <Composer
+          value=""
+          onChange={jest.fn()}
+          onSubmit={jest.fn()}
+          canSubmit={false}
+          submitLabel="Send"
+          ariaLabel="Message input"
+          {...(onStop ? { onStop, stopLabel: 'Stop' } : {})}
+        />
+        <button type="button">Elsewhere</button>
+      </>
+    );
+    const stop = () => screen.getByRole('button', { name: 'Stop' });
+    const field = () => screen.getByLabelText('Message input');
+
+    it('gives its focus to the field', () => {
+      const { rerender } = render(surface(jest.fn()));
+      act(() => stop().focus());
+      rerender(surface(jest.fn()));
+      expect(stop()).toHaveFocus();
+      rerender(surface());
+      expect(field()).toHaveFocus();
+    });
+
+    it('leaves a reader alone who has moved on', () => {
+      const { rerender } = render(surface(jest.fn()));
+      act(() => stop().focus());
+      act(() => screen.getByRole('button', { name: 'Elsewhere' }).focus());
+      rerender(surface());
+      expect(screen.getByRole('button', { name: 'Elsewhere' })).toHaveFocus();
+    });
+
+    it('does not open the keyboard of a touch screen', () => {
+      const real = window.matchMedia;
+      const query = window.matchMedia('(pointer: coarse)');
+      window.matchMedia = (media) => ({ ...query, matches: media === '(pointer: coarse)' });
+      const { rerender } = render(surface(jest.fn()));
+      act(() => stop().focus());
+      rerender(surface());
+      expect(field()).not.toHaveFocus();
+      window.matchMedia = real;
+    });
   });
 
   it('submits on Enter and keeps Shift+Enter for a newline', () => {

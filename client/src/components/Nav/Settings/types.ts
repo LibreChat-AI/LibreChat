@@ -1,6 +1,6 @@
 import { createElement } from 'react';
-import { MessageSquare, Info, Brain } from 'lucide-react';
 import { SettingsTabValues } from 'librechat-data-provider';
+import { MessageSquare, Info, Brain, Plug } from 'lucide-react';
 import { GearIcon, DataIcon, UserIcon, SpeechIcon } from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
@@ -9,6 +9,7 @@ export type SettingsTab =
   | SettingsTabValues.GENERAL
   | SettingsTabValues.CHAT
   | SettingsTabValues.SPEECH
+  | SettingsTabValues.INTEGRATIONS
   | SettingsTabValues.LANGFUSE
   | SettingsTabValues.DATA
   | SettingsTabValues.MEMORIES
@@ -28,6 +29,7 @@ export type SectionId =
   | 'prompts'
   | 'stt'
   | 'tts'
+  | 'integrations'
   | 'memory'
   | 'saved'
   | 'codeExecution'
@@ -93,6 +95,8 @@ export interface SectionMeta {
   labelKey: TranslationKeys;
   icon?: ReactNode;
   danger?: boolean;
+  /** The section's rows carry their own headings, so it draws none. */
+  bare?: boolean;
 }
 
 export interface TabMeta {
@@ -147,6 +151,12 @@ export const TABS: TabMeta[] = [
       { id: 'stt', labelKey: 'com_ui_settings_section_stt' },
       { id: 'tts', labelKey: 'com_ui_settings_section_tts' },
     ],
+  },
+  {
+    id: SettingsTabValues.INTEGRATIONS,
+    labelKey: 'com_ui_integrations',
+    icon: createElement(Plug, { className: 'icon-sm', 'aria-hidden': true }),
+    sections: [{ id: 'integrations', labelKey: 'com_ui_integrations', bare: true }],
   },
   {
     id: SettingsTabValues.LANGFUSE,

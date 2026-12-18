@@ -154,6 +154,7 @@ export async function loadDefaultInterface({
     remoteAgents: interfaceConfig?.remoteAgents,
     agentEvents: interfaceConfig?.agentEvents,
     skills: interfaceConfig?.skills,
+    artifacts: interfaceConfig?.artifacts,
     sharedLinks: interfaceConfig?.sharedLinks,
     schedules: interfaceConfig?.schedules,
 

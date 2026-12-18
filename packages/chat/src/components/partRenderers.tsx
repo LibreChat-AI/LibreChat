@@ -42,6 +42,7 @@ import ErrorMessage from './errors/ErrorMessage';
 import ReadFileCall from './parts/ReadFileCall';
 import SubagentCall from './parts/SubagentCall';
 import AgentHandoff from './parts/AgentHandoff';
+import ArtifactCall from './parts/ArtifactCall';
 import { isError } from '../core/parts/output';
 import RetrievalCall from './parts/Retrieval';
 import ExecuteCode from './parts/ExecuteCode';
@@ -159,6 +160,22 @@ const renderFileAuthoring =
       runStepStatus={toolCall.runStepStatus}
       attachments={attachments}
       hideAttachments={hideAttachments}
+      onExpand={onToolExpand}
+    />
+  );
+
+const renderArtifact =
+  (toolName: 'create_artifact' | 'update_artifact'): ToolRenderer =>
+  ({ toolCall, isSubmitting, hideAttachments, onToolExpand }) => (
+    <ArtifactCall
+      callId={toolCall.id}
+      toolName={toolName}
+      args={toolCall.args}
+      output={toolCall.output ?? ''}
+      initialProgress={toolCall.progress ?? 0.1}
+      isSubmitting={isSubmitting}
+      runStepStatus={toolCall.runStepStatus}
+      hideLink={hideAttachments}
       onExpand={onToolExpand}
     />
   );
@@ -340,6 +357,8 @@ const buildTools = (): Record<string, ToolRenderer> => ({
       onExpand={onToolExpand}
     />
   ),
+  create_artifact: renderArtifact('create_artifact'),
+  update_artifact: renderArtifact('update_artifact'),
   create_file: renderFileAuthoring('create_file'),
   edit_file: renderFileAuthoring('edit_file'),
   [Tools.bash_tool]: ({
@@ -382,12 +401,14 @@ const renderDefaultTool: ToolRenderer = ({
   hideAttachments,
   onToolExpand,
   info,
+  matchInfo,
 }) => (
   <ToolCall
     stepId={toolCall.stepId}
     args={toolCall.args ?? ''}
     name={toolCall.name || ''}
     info={info}
+    matchInfo={matchInfo}
     toolCallId={toolCallId}
     output={toolCall.clientToolCall ? toolCall.output : (toolCall.output ?? '')}
     clientToolCall={toolCall.clientToolCall}

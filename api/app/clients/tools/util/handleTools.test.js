@@ -934,6 +934,7 @@ describe('Tool Handlers', () => {
       const serverName = 'gitlab';
       const rawToolName = 'gitlab-get_mcp_server_version';
       const toolKey = `${rawToolName}${Constants.mcp_delimiter}${serverName}`;
+      const agentTools = [toolKey, `other${Constants.mcp_delimiter}${serverName}`];
       const serverConfig = {
         type: 'streamable-http',
         url: 'https://litellm.example.com/gitlab/mcp',
@@ -945,8 +946,10 @@ describe('Tool Handlers', () => {
 
       const result = await loadTools({
         user: fakeUser._id.toString(),
+        agent: { id: 'agent_root', tools: [toolKey] },
         tools: [toolKey],
         options: {
+          toolRegistry: new Map(agentTools.map((key) => [key, {}])),
           req: {
             user: { id: fakeUser._id.toString(), role: 'USER' },
           },
@@ -968,6 +971,8 @@ describe('Tool Handlers', () => {
           /** The resolved server rides along, so `createMCPTool` uses it for auth,
            *  reconnection and invocation instead of re-parsing the ambiguous key. */
           serverName,
+          /** All of the agent's keys, not only the ones loaded for this call. */
+          agentTools: { keys: agentTools, serverNames: expect.any(Array) },
         }),
       );
     });

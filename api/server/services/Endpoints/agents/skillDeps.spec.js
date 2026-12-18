@@ -46,6 +46,7 @@ jest.mock('~/server/services/Files/Code/process', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  canAuthorSkillFiles: jest.fn(),
   checkAccess: jest.fn(),
   createDeploymentSkillMethods: (...args) => mockCreateDeploymentSkillMethods(...args),
   createSkillFileSaver: (...args) => mockCreateSkillFileSaver(...args),

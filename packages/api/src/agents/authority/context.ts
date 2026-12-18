@@ -48,8 +48,9 @@ export interface ExecutionContext {
   readonly source: ExecutionSource;
   /**
    * Nobody can follow a sign-in prompt for this run: a remote API run with no generation
-   * stream answers an API client, not a person. Decided here, so nothing that loads tools
-   * for the run works it out again.
+   * stream answers an API client, and a run an event started, posted with an API key or
+   * matched by a subscription, answers nobody. Decided here, so nothing that loads tools for
+   * the run works it out again.
    */
   readonly unattended: boolean;
 }
@@ -91,9 +92,9 @@ function triggered(
       resumed,
     }),
     // Nobody follows a run an outside event started, on any of its turns, so it never asks
-    // for a sign-in. For any other subject the chat route runs these as it always has:
-    // whether such a run may publish a sign-in prompt is not decided here.
-    unattended: trigger.subject?.kind === 'subscription',
+    // for a sign-in: a server or an action that needs one is refused at once. A schedule's
+    // run and a turn with no subject may still publish a prompt.
+    unattended: trigger.subject?.kind === 'subscription' || trigger.subject?.kind === 'key',
   });
 }
 

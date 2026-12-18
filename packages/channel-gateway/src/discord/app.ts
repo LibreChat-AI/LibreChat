@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DiscordGatewayConfig } from '../config';
 import type { Logger } from '../types';
 import { WebhookHTTPServer } from '../http';
+import { ingressReaders } from '../config';
 import { boundedBody } from '../transport';
 import { DiscordEdgeKeys } from './keys';
 
@@ -134,6 +135,7 @@ export class DiscordGatewayApp {
         ready: () => app.ready,
         match: (path) => (route.test(path) ? true : undefined),
         capacity: policy.ingressConcurrency,
+        readers: ingressReaders(config),
         ingress: {
           maxBodyBytes: policy.maxBodyBytes,
           deadlineMs: policy.interactionTimeoutMs,
@@ -182,7 +184,13 @@ export class DiscordGatewayApp {
             return refuse(400, 'invalid_payload');
           try {
             if (keys && id) {
-              const action = await keys.inspect(id, bytes, signed.timestamp, signed.signature);
+              const action = await keys.inspect(
+                id,
+                bytes,
+                signed.timestamp,
+                signed.signature,
+                Math.floor(policy.interactionTimeoutMs / 2),
+              );
               if (action === 'ping') {
                 relayed(200);
                 return { status: 200, body: { type: 1 } };

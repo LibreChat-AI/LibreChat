@@ -94,6 +94,8 @@ export type TListSkillsByAccess = (params: {
     userInvocable?: boolean;
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
+    /** A Marketplace copy; `disabled` is set by a security takedown. */
+    marketplace?: { disabled?: boolean };
   }>;
   has_more?: boolean;
   after?: string | null;
@@ -399,9 +401,79 @@ export function resolveAgentScopedSkillIds(
   return scopeSkillIds(accessibleSkillIds, agent.skills);
 }
 
+export interface AgentSkillAuthoringParams {
+  /** Agent being initialized. Reads its id and skill enablement flags. */
+  agent: Pick<Agent, 'id' | 'skills_enabled' | 'skill_authoring_enabled'>;
+  /** Admin capability: `AgentCapabilities.skills` on the agents endpoint. */
+  skillsCapabilityEnabled: boolean;
+  /** Per-conversation skills badge toggle (`req.body.ephemeralAgent.skills`). */
+  ephemeralSkillsToggle: boolean;
+}
+
+export interface CanAuthorSkillFilesParams extends AgentSkillAuthoringParams {
+  /** Editable skill IDs inside this agent's resolved scope. */
+  scopedEditableSkillIds?: readonly unknown[];
+  /** Whether the user holds `SKILLS.USE` + `SKILLS.CREATE`. */
+  skillCreateAllowed?: boolean;
+}
+
+/**
+ * Resolves whether an agent may author (`create_file` / `edit_file`) skill files
+ * during a run.
+ *
+ * An explicit `skill_authoring_enabled: false` always opts out, even when
+ * `skills_enabled` is true. When `skill_authoring_enabled` is omitted on a
+ * persisted agent, `skills_enabled === true` preserves the existing default.
+ */
+export function isAgentSkillAuthoringEnabledForRun({
+  agent,
+  skillsCapabilityEnabled,
+  ephemeralSkillsToggle,
+}: AgentSkillAuthoringParams): boolean {
+  if (!skillsCapabilityEnabled) {
+    return false;
+  }
+  if (agent.skill_authoring_enabled === false) {
+    return false;
+  }
+  if (isEphemeralAgentId(agent.id)) {
+    if (agent.skills_enabled === false) {
+      return false;
+    }
+    if (agent.skills_enabled === true) {
+      return true;
+    }
+    return ephemeralSkillsToggle === true;
+  }
+  return agent.skills_enabled === true || agent.skill_authoring_enabled === true;
+}
+
+export function canAuthorSkillFiles({
+  agent,
+  scopedEditableSkillIds = [],
+  skillCreateAllowed,
+  skillsCapabilityEnabled,
+  ephemeralSkillsToggle,
+}: CanAuthorSkillFilesParams): boolean {
+  return (
+    isAgentSkillAuthoringEnabledForRun({
+      agent,
+      skillsCapabilityEnabled,
+      ephemeralSkillsToggle,
+    }) &&
+    (scopedEditableSkillIds.length > 0 || skillCreateAllowed === true)
+  );
+}
+
 export interface ResolveSkillActiveParams {
   /** Skill being evaluated. Only `_id` and `author` matter for resolution. */
-  skill: { _id: Types.ObjectId | string; author: Types.ObjectId | string; deployment?: boolean };
+  skill: {
+    _id: Types.ObjectId | string;
+    author: Types.ObjectId | string;
+    deployment?: boolean;
+    /** A Marketplace copy a takedown disabled is never active, whatever the user's state says. */
+    marketplace?: { disabled?: boolean };
+  };
   /** Per-user overrides: `{ [skillId]: boolean }`. Missing entries use the default. */
   skillStates?: Record<string, boolean>;
   /** Current user ID. When absent, the function fails closed for all non-overridden skills. */
@@ -422,6 +494,9 @@ export interface ResolveSkillActiveParams {
  */
 export function resolveSkillActive(params: ResolveSkillActiveParams): boolean {
   const { skill, skillStates, userId, defaultActiveOnShare = false } = params;
+  if (skill.marketplace?.disabled === true) {
+    return false;
+  }
   const override = skillStates?.[skill._id.toString()];
   if (override !== undefined) {
     return override;

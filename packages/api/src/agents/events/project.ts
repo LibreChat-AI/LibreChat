@@ -3,23 +3,22 @@ import type { Subscription, SubscriptionIdentity } from 'librechat-data-provider
 import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type { AgentProjectContextRequest, ResolveChatProjectContextDeps } from '~/projects/context';
 import type { EventProjectBinding, GenerationJobMetadata } from '~/types/stream';
+import type { ProjectGrantDeps, ProjectsAccessDeps } from '~/projects/access';
 import type { TurnConversationRequest } from '~/conversations/save';
 import type { HandoffAdmission } from '~/conversations/handoff';
-import type { ProjectsAccessDeps } from '~/projects/access';
 import {
   resolveChatProjectContext,
   isSameChatProjectTenant,
   CHAT_PROJECT_CONTEXT_UNAVAILABLE,
 } from '~/projects/context';
+import { canUseProjects, projectReaderFor, projectsAccessFor } from '~/projects/access';
 import { shouldPersistCodeWorkspaceInitializationError } from '~/code/errors';
-import { canUseProjects, projectsAccessFor } from '~/projects/access';
+import { getUnrequestedCodeApprovalMode } from '~/agents/hitl/byom';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
 import { assertChatProjectInstructions } from '~/projects/turn';
 
-export type EventProjectDeps = Pick<
-  ResolveChatProjectContextDeps,
-  'getConvo' | 'getChatProject' | 'getProjectFiles'
-> &
+export type EventProjectDeps = Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'> &
+  ProjectGrantDeps &
   ProjectsAccessDeps & {
     getSubscription: (id: string, owner: string) => Promise<Subscription | null>;
     loadOwner: (identity: SubscriptionIdentity) => Promise<IUser | null>;
@@ -87,11 +86,20 @@ export function getInitializedAgentJobMetadata(
   req: EventProjectRequest,
   previous: GenerationJobMetadata['mcpRequestBody'],
   current: NonNullable<GenerationJobMetadata['mcpRequestBody']>,
-): Pick<GenerationJobMetadata, 'mcpRequestBody' | 'eventProject'> | undefined {
+  /** The run's agents once initialized, whose machines decide what an omitted approval mode means. */
+  agents: Parameters<typeof getUnrequestedCodeApprovalMode>[1] = [],
+): Pick<GenerationJobMetadata, 'mcpRequestBody' | 'eventProject' | 'codeApprovalMode'> | undefined {
   const project = req._eventChatProject;
-  if (project == null && JSON.stringify(current) === JSON.stringify(previous)) return;
+  const codeApprovalMode = getUnrequestedCodeApprovalMode(req.body?.codeApprovalMode, agents);
+  if (
+    project == null &&
+    codeApprovalMode == null &&
+    JSON.stringify(current) === JSON.stringify(previous)
+  )
+    return;
   return {
     mcpRequestBody: current,
+    ...(codeApprovalMode != null && { codeApprovalMode }),
     ...(project != null && {
       eventProject: {
         id: project.id,
@@ -224,7 +232,9 @@ export async function admitEventProject(
         includeResources: false,
       },
       {
-        ...deps,
+        getConvo: deps.getConvo,
+        getProjectFiles: deps.getProjectFiles,
+        getChatProject: projectReaderFor(owner, deps),
         canUseProjects: projectsAccessFor(owner, deps),
         projectsConfig: req.config?.projects,
       },

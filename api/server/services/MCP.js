@@ -636,6 +636,7 @@ function createMCPTools(params) {
 
 async function createMCPToolsImpl({
   agentId,
+  agentTools,
   res,
   mcpPermissionContext,
   user,
@@ -732,6 +733,7 @@ async function createMCPToolsImpl({
   for (const tool of result.tools) {
     const toolInstance = await createMCPTool({
       agentId,
+      agentTools,
       res,
       mcpPermissionContext,
       user,
@@ -1554,5 +1556,6 @@ module.exports = {
   createOAuthStart,
   checkOAuthFlowStatus,
   getServerConnectionStatus,
+  hasDurableMCPAuthorization,
   createUnavailableToolStub,
 };

@@ -1,4 +1,4 @@
-import type { TMessage } from 'librechat-data-provider';
+import type { Agents, TMessage } from 'librechat-data-provider';
 import type { Page, Route } from '@playwright/test';
 import { cleanupAgent, createAgent, selectAgent, uniqueAgentName } from './agents.helpers';
 import {
@@ -28,7 +28,12 @@ const STATUS_ROUTE = /\/api\/agents\/chat\/status\//;
 const MESSAGES_ROUTE = /\/api\/messages\/[^/?]+(?:\?|$)/;
 
 type ReceiptsBody = { queuedTurns?: Array<{ status?: string; text?: string }> };
-type StatusBody = { active?: boolean; resumeState?: { userMessage?: { text?: string } } };
+type StatusBody = {
+  terminalOutcome?: Agents.TerminalOutcome;
+  generationProtocolVersion?: number;
+  active?: boolean;
+  resumeState?: { userMessage?: { text?: string } };
+};
 
 /**
  * Reproduces production timing inside the mock lane. Here the backend admits a
@@ -153,11 +158,22 @@ function holdBackReceipts(page: Page, text: string) {
  * repeated until a newer run is reported. The pane then hands its open stream to
  * that run, so the run's own end is what the queue drain sees next.
  */
-function handOffAtOnce(page: Page, predecessorText: string) {
+function handOffAtOnce(page: Page, predecessorText: string, queueText: string) {
   const status = async (route: Route) => {
     let response = await route.fetch();
     for (let attempt = 0; attempt < 40 && response.status() === 200; attempt++) {
       const body = (await response.json()) as StatusBody;
+      /** A background tab can miss the completed job and read only its retained outcome. */
+      if (body.active === false && body.resumeState?.userMessage?.text === queueText) {
+        return route.fulfill({
+          response,
+          json: {
+            active: false,
+            terminalOutcome: body.terminalOutcome,
+            generationProtocolVersion: body.generationProtocolVersion,
+          },
+        });
+      }
       if (body.active !== false || body.resumeState?.userMessage?.text !== predecessorText) {
         break;
       }
@@ -304,7 +320,7 @@ test.describe('server-queued follow-up reveal', () => {
 
       const predecessorText = `E2E_SLOW_REPLY:${label}`;
       const receipts = holdBackReceipts(page, queueText);
-      const handoff = handOffAtOnce(page, predecessorText);
+      const handoff = handOffAtOnce(page, predecessorText, queueText);
       await receipts.arm();
       await handoff.arm();
 
@@ -334,7 +350,6 @@ test.describe('server-queued follow-up reveal', () => {
       await expect(messageTurns(page).nth(5)).toContainText(SLOW_REPLY_LAST_CHUNK, {
         timeout: 30000,
       });
-      await handoff.release();
       /** Its receipt still reads queued, so the end of that reply draws it again below it. */
       const pending = page.getByTestId('pending-turn');
       await expect(pending).toContainText(queueText, { timeout: 10000 });
@@ -347,6 +362,7 @@ test.describe('server-queued follow-up reveal', () => {
       await expect(copies()).toHaveCount(1);
       await expect(queuedRows(page)).toHaveCount(0);
 
+      await handoff.release();
       /** Nothing is running or waiting, so the next message is sent, not queued. */
       const nextLabel = `after-late-admission-${label}`;
       const next = await sendMessage(page, replyPrompt(nextLabel));

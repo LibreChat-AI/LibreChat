@@ -133,6 +133,8 @@ export default function useDrawerDismiss({
     }
     setDrawerCatchListener(holdGuard);
     setDrawerSlideListener((next) => {
+      /** Caught mid-close and reopened: the drawer stays, so the focus the close owed stays too. */
+      if (next) handoffPendingRef.current = false;
       if (expandedRef.current) {
         if (next) {
           disarmGuard();

@@ -1,0 +1,55 @@
+import { z } from 'zod';
+import {
+  EXHIBITS_CONFIG_KEY,
+  exhibitsConfigSchema,
+  readArtifactFindings,
+} from 'librechat-data-provider';
+import type { TArtifactError, TExhibitsConfig } from 'librechat-data-provider';
+import type { ArtifactReport, AppConfig } from '@librechat/data-schemas';
+import type { RateLimitRequestHandler } from 'express-rate-limit';
+import type { LimiterDependencies } from '~/middleware/limiter';
+import type { Parsed } from './input';
+import { createLimiter } from '~/middleware/limiter';
+
+/** Not a setting: `readArtifactFindings`, which the panel uses as well, leaves less than this. */
+const MAX_BYTES = 16 * 1024;
+
+const renderSchema = z.object({ renderId: z.string().regex(/^[\w-]{1,64}$/) });
+
+export interface ReportInput {
+  renderId: string;
+  report: ArtifactReport;
+}
+
+export function parseReport(body: unknown): Parsed<ReportInput> {
+  if (Buffer.byteLength(JSON.stringify(body ?? null)) > MAX_BYTES) {
+    return { ok: false, error: { code: 'report_too_large' } };
+  }
+  const render = renderSchema.safeParse(body);
+  const report = readArtifactFindings(body);
+  return render.success && report
+    ? { ok: true, value: { renderId: render.data.renderId, report } }
+    : { ok: false, error: { code: 'invalid_request' } };
+}
+
+/** A server of an earlier release may have left a configuration without this part in the cache. */
+export const reportSettingsOf = (config: AppConfig | undefined): TExhibitsConfig['reports'] =>
+  exhibitsConfigSchema.shape.reports.parse(config?.[EXHIBITS_CONFIG_KEY]?.reports);
+
+type ReportRequest = { user?: { id?: string }; config?: AppConfig };
+
+/** Counts for each person. Goes after the configuration, from which it takes the limit. */
+export function createArtifactReportLimiter(
+  deps: Pick<LimiterDependencies, 'limiterCache' | 'removePorts'>,
+): RateLimitRequestHandler {
+  return createLimiter(deps, {
+    namespace: 'artifact_report_user_limiter',
+    window: 1,
+    max: (req: ReportRequest) => reportSettingsOf(req.config).maxPerMinute,
+    key: (req: ReportRequest) => req.user?.id,
+    handler: async (_req, res) => {
+      const body: TArtifactError = { error: { code: 'too_many_reports' } };
+      res.status(429).json(body);
+    },
+  });
+}

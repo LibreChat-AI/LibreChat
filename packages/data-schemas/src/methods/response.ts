@@ -1,4 +1,3 @@
-import type { ClientSession } from 'mongoose';
 import type {
   ResponseOwner,
   StoredResponseRecord,
@@ -8,6 +7,7 @@ import type {
   ResponseTerminalReceipt,
 } from '~/models/response';
 import type { FixedScheduleWrites } from './fixedSchedule';
+import type { PublishedTurn } from './responsePublication';
 import type { ResponseTurnWrites } from './responseTurn';
 import {
   responseScopeKeys,
@@ -19,8 +19,8 @@ import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
 import { getTransactionSupport } from '~/utils/transactions';
+import { publishResponseTurn } from './responsePublication';
 import { activeExpirationFilter } from '~/utils/retention';
-import { materializeResponseTurn } from './responseTurn';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { fixedScheduleClaim } from './fixedSchedule';
 
@@ -107,6 +107,7 @@ function responseReviewFilter(
       providerExecutionId: review.providerExecutionId,
       expiresAt: review.expiresAt,
       partialResponseJSON: review.partialResponseJSON,
+      projectionJSON: review.projectionJSON,
       visibleOutputTokens: review.visibleOutputTokens,
       pendingActionJSON: review.pendingActionJSON,
       checkpointConfigJSON: review.checkpointConfigJSON,
@@ -201,6 +202,15 @@ export interface ResponseStorage {
     cursor: string | undefined,
     limit: number,
     includeResume: boolean,
+  ): Promise<{
+    responses: Array<ResponseOwner & { responseId: string }>;
+    next?: string;
+  }>;
+  /** SYSTEM metadata scan only: results that a stopped server left between staging and chat. */
+  listPendingTerminals(
+    cursor: string | undefined,
+    limit: number,
+    before: Date,
   ): Promise<{
     responses: Array<ResponseOwner & { responseId: string }>;
     next?: string;
@@ -341,48 +351,48 @@ export function createResponseStorage(
     ...ownerScope(owner),
     $and: [activeExpirationFilter<StoredResponseRecord>()],
   });
-  async function commitInOpenScope<T>(
-    owner: ResponseOwner,
-    responseId: string,
-    apply: (session: ClientSession, record: StoredResponseRecord) => Promise<T>,
-    conflict: T,
-  ): Promise<T> {
-    transactionSupport = await getTransactionSupport(mongoose, transactionSupport);
-    if (!transactionSupport) throw new Error('Response publication requires transactions');
-    const current = await model.findOne({ ...scope(owner), responseId }).lean();
-    if (!current) return conflict;
-    const keys = responseScopeKeys(owner, current.conversationId);
-    await initializeResponseScopes(mongoose, keys);
-    const session = await mongoose.startSession({
-      defaultTransactionOptions: { readPreference: 'primary' },
-    });
-    try {
-      let result = conflict;
-      await session.withTransaction(async () => {
-        result = conflict;
-        const scopes = createResponseScopeModel(mongoose);
-        for (const key of keys) {
-          const touched = await scopes.updateOne(
-            {
-              _id: key,
-              closed: false,
-              $and: [activeExpirationFilter<{ _id: string; expiredAt?: Date }>()],
-            },
-            { $inc: { revision: 1 } },
-            { session },
-          );
-          if (touched.matchedCount !== 1) return;
-        }
-        const record = await model
-          .findOne({ ...scope(owner), responseId })
-          .session(session)
-          .lean();
-        if (record) result = await apply(session, record);
-      });
-      return result;
-    } finally {
-      await session.endSession();
-    }
+  async function scanOwners(
+    cursor: string | undefined,
+    limit: number,
+    pending: Record<string, unknown>,
+  ) {
+    if (getTenantId() !== SYSTEM_TENANT_ID)
+      throw new Error('Response dispatch scan requires system context');
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+      throw new TypeError('Invalid response dispatch page size');
+    if (cursor != null && !/^[a-f\d]{24}$/i.test(cursor))
+      throw new TypeError('Invalid response dispatch cursor');
+    await ensureIndexes();
+    const rows = await model
+      .find({
+        ...(cursor ? { _id: { $gt: new mongoose.Types.ObjectId(cursor) } } : {}),
+        $and: [activeExpirationFilter<StoredResponseRecord>()],
+        ...pending,
+      })
+      .select('_id tenantId userId responseId')
+      .sort({ _id: 1 })
+      .limit(limit + 1)
+      .lean();
+    const page = rows.slice(0, limit);
+    return {
+      responses: page.map((row) => ({
+        userId: row.userId,
+        ...(row.tenantId ? { tenantId: row.tenantId } : {}),
+        responseId: row.responseId,
+      })),
+      ...(rows.length > limit ? { next: String(page[page.length - 1]._id) } : {}),
+    };
+  }
+  /** The check every write of an accepted run makes first. The writes that follow only update:
+   * a scope that closes in between hides the row from every reader and then sweeps it. */
+  async function readOpen(owner: ResponseOwner, responseId: string) {
+    const record = await model
+      .findOne({ ...scope(owner), responseId })
+      .read('primary')
+      .lean();
+    if (!record || (await isResponseScopeClosed(mongoose, owner, record.conversationId)))
+      return null;
+    return record;
   }
   return {
     async prepareTerminal(owner, responseId, guard, receipt) {
@@ -390,49 +400,41 @@ export function createResponseStorage(
         return { ok: false, code: 'response_conflict' };
       const execution = responseExecutionFilter(guard);
       const preparedTerminal = terminalReceipt(receipt);
-      return commitInOpenScope<ResponseMutationResult>(
-        owner,
-        responseId,
-        async (session) => {
-          const record = await model
-            .findOneAndUpdate(
-              {
-                ...scope(owner),
-                responseId,
-                ...execution,
-                status: { $in: active },
-                preparedTerminal: { $exists: false },
-                pendingTerminal: { $exists: false },
-                ...terminalProviderFilter(receipt),
-              },
-              {
-                $set: {
-                  preparedTerminal,
-                  ...(receipt.turnJSON != null ? { status: 'materializing' } : {}),
-                },
-                $inc: { revision: 1 },
-              },
-              { new: true, runValidators: true, session },
-            )
-            .lean();
-          if (record) return { ok: true, record };
-          const existing = await model
-            .findOne({ ...scope(owner), responseId, ...execution })
-            .session(session)
-            .lean();
-          if (
-            existing?.preparedTerminal &&
-            (receipt.turnJSON != null
-              ? existing.status === 'materializing'
-              : active.includes(existing.status)) &&
-            !existing.pendingTerminal &&
-            sameResponseTerminalReceipt(existing.preparedTerminal, preparedTerminal)
-          )
-            return { ok: true, record: existing };
-          return { ok: false, code: 'response_conflict' };
-        },
-        { ok: false, code: 'response_conflict' },
-      );
+      const conflict = { ok: false, code: 'response_conflict' } as const;
+      if (!(await readOpen(owner, responseId))) return conflict;
+      const record = await model
+        .findOneAndUpdate(
+          {
+            ...scope(owner),
+            responseId,
+            ...execution,
+            status: { $in: active },
+            preparedTerminal: { $exists: false },
+            pendingTerminal: { $exists: false },
+            ...terminalProviderFilter(receipt),
+          },
+          {
+            $set: {
+              preparedTerminal,
+              ...(receipt.turnJSON != null ? { status: 'materializing' } : {}),
+            },
+            $inc: { revision: 1 },
+          },
+          { new: true, runValidators: true },
+        )
+        .lean();
+      if (record) return { ok: true, record };
+      const existing = await model.findOne({ ...scope(owner), responseId, ...execution }).lean();
+      if (
+        existing?.preparedTerminal &&
+        (receipt.turnJSON != null
+          ? existing.status === 'materializing'
+          : active.includes(existing.status)) &&
+        !existing.pendingTerminal &&
+        sameResponseTerminalReceipt(existing.preparedTerminal, preparedTerminal)
+      )
+        return { ok: true, record: existing };
+      return conflict;
     },
     async stageTerminal(owner, responseId, guard, receipt, promotion) {
       const prepared = promotion?.receipt;
@@ -450,58 +452,50 @@ export function createResponseStorage(
         return { ok: false, code: 'response_conflict' };
       const execution = responseExecutionFilter(guard);
       const pendingTerminal = terminalReceipt(receipt);
-      return commitInOpenScope<ResponseMutationResult>(
-        owner,
-        responseId,
-        async (session) => {
-          const record = await model
-            .findOneAndUpdate(
-              {
-                ...scope(owner),
-                responseId,
-                ...execution,
-                generationCreatedAt: receipt.generationCreatedAt,
-                status: promotion && receipt.turnJSON != null ? 'materializing' : { $in: active },
-                pendingTerminal: { $exists: false },
-                ...(promotion
-                  ? {
-                      ...terminalFilter('preparedTerminal', promotion.receipt),
-                      cancellationRequestedAt: promotion.cancellationRequestedAt ?? {
-                        $exists: false,
-                      },
-                    }
-                  : { preparedTerminal: { $exists: false } }),
-                ...terminalProviderFilter(receipt),
-              },
-              {
-                $set: {
-                  pendingTerminal,
-                  ...(receipt.turnJSON != null ? { status: 'materializing' } : {}),
-                },
-                $unset: { preparedTerminal: 1 },
-                $inc: { revision: 1 },
-              },
-              { new: true, runValidators: true, session },
-            )
-            .lean();
-          if (record) return { ok: true, record };
-          const existing = await model
-            .findOne({ ...scope(owner), responseId, ...execution })
-            .session(session)
-            .lean();
-          if (
-            existing?.generationCreatedAt === receipt.generationCreatedAt &&
-            existing.pendingTerminal &&
-            (receipt.turnJSON != null
-              ? existing.status === 'materializing'
-              : active.includes(existing.status)) &&
-            sameResponseTerminalReceipt(existing.pendingTerminal, pendingTerminal)
-          )
-            return { ok: true, record: existing };
-          return { ok: false, code: 'response_conflict' };
-        },
-        { ok: false, code: 'response_conflict' },
-      );
+      const conflict = { ok: false, code: 'response_conflict' } as const;
+      if (!(await readOpen(owner, responseId))) return conflict;
+      const record = await model
+        .findOneAndUpdate(
+          {
+            ...scope(owner),
+            responseId,
+            ...execution,
+            generationCreatedAt: receipt.generationCreatedAt,
+            status: promotion && receipt.turnJSON != null ? 'materializing' : { $in: active },
+            pendingTerminal: { $exists: false },
+            ...(promotion
+              ? {
+                  ...terminalFilter('preparedTerminal', promotion.receipt),
+                  cancellationRequestedAt: promotion.cancellationRequestedAt ?? {
+                    $exists: false,
+                  },
+                }
+              : { preparedTerminal: { $exists: false } }),
+            ...terminalProviderFilter(receipt),
+          },
+          {
+            $set: {
+              pendingTerminal,
+              ...(receipt.turnJSON != null ? { status: 'materializing' } : {}),
+            },
+            $unset: { preparedTerminal: 1 },
+            $inc: { revision: 1 },
+          },
+          { new: true, runValidators: true },
+        )
+        .lean();
+      if (record) return { ok: true, record };
+      const existing = await model.findOne({ ...scope(owner), responseId, ...execution }).lean();
+      if (
+        existing?.generationCreatedAt === receipt.generationCreatedAt &&
+        existing.pendingTerminal &&
+        (receipt.turnJSON != null
+          ? existing.status === 'materializing'
+          : active.includes(existing.status)) &&
+        sameResponseTerminalReceipt(existing.pendingTerminal, pendingTerminal)
+      )
+        return { ok: true, record: existing };
+      return conflict;
     },
     async finishTerminal(owner, responseId, revision, receipt, writes) {
       if (
@@ -510,68 +504,72 @@ export function createResponseStorage(
           (writes.intentJSON !== receipt.turnJSON || writes.context.userId !== owner.userId))
       )
         throw new Error('Response canonical projection identity changed');
-      // Resolve operator configuration before opening the database transaction.
-      const budget = writes ? await options?.getMCPAppMessageBudget?.() : undefined;
-      return commitInOpenScope<ResponseMutationResult>(
-        owner,
-        responseId,
-        async (session, current) => {
-          if (
-            current.revision !== revision ||
-            current.generationCreatedAt !== receipt.generationCreatedAt ||
-            (receipt.turnJSON != null
-              ? current.status !== 'materializing'
-              : !active.includes(current.status)) ||
-            !current.pendingTerminal ||
-            !sameResponseTerminalReceipt(current.pendingTerminal, receipt)
-          )
-            return { ok: false, code: 'response_conflict' };
-          if (writes) {
-            if (
-              writes.conversation.conversationId !== current.conversationId ||
-              writes.messages[writes.messages.length - 1]?.messageId !== current.responseId ||
-              writes.messages.some((message) => message.conversationId !== current.conversationId)
-            )
-              throw new Error('Response canonical history identity changed');
-            await materializeResponseTurn(
-              mongoose,
-              session,
-              {
-                ...writes,
-                context: {
-                  ...writes.context,
-                  ...(current.isTemporary === true ? { isTemporary: true } : {}),
-                  ...(current.expiredAt &&
-                  (!writes.context.expiredAt || current.expiredAt < writes.context.expiredAt)
-                    ? { expiredAt: current.expiredAt }
-                    : {}),
-                },
-              },
-              async () => budget,
-              fixedScheduleClaim(options),
-            );
-          }
-          const record = await model
-            .findOneAndUpdate(
-              {
-                ...scope(owner),
-                responseId,
-                revision,
-                ...terminalFilter('pendingTerminal', receipt),
-              },
-              {
-                $set: { status: receipt.status, responseJSON: receipt.responseJSON },
-                $unset: { pendingTerminal: 1, preparedTerminal: 1 },
-                $inc: { revision: 1 },
-              },
-              { new: true, session },
-            )
-            .lean();
-          if (!record) throw new Error('Response publication changed during materialization');
-          return { ok: true, record };
-        },
-        { ok: false, code: 'response_conflict' },
-      );
+      const conflict = { ok: false, code: 'response_conflict' } as const;
+      const waiting = async () => {
+        const current = await readOpen(owner, responseId);
+        return current &&
+          current.revision === revision &&
+          current.generationCreatedAt === receipt.generationCreatedAt &&
+          (receipt.turnJSON != null
+            ? current.status === 'materializing'
+            : active.includes(current.status)) &&
+          current.pendingTerminal &&
+          sameResponseTerminalReceipt(current.pendingTerminal, receipt)
+          ? current
+          : null;
+      };
+      const current = await waiting();
+      if (!current) return conflict;
+      let turn: PublishedTurn | null = null;
+      if (writes) {
+        if (
+          writes.conversation.conversationId !== current.conversationId ||
+          writes.messages[writes.messages.length - 1]?.messageId !== current.responseId ||
+          writes.messages.some((message) => message.conversationId !== current.conversationId)
+        )
+          throw new Error('Response canonical history identity changed');
+        const budget = await options?.getMCPAppMessageBudget?.();
+        turn = await publishResponseTurn(mongoose, {
+          record: current,
+          writes: {
+            ...writes,
+            context: {
+              ...writes.context,
+              ...(current.isTemporary === true ? { isTemporary: true } : {}),
+              ...(current.expiredAt &&
+              (!writes.context.expiredAt || current.expiredAt < writes.context.expiredAt)
+                ? { expiredAt: current.expiredAt }
+                : {}),
+            },
+          },
+          getMCPAppMessageBudget: async () => budget,
+          claimFixedScheduleWrite: fixedScheduleClaim(options),
+          isCurrent: async () => (await waiting()) != null,
+        });
+        if (!turn) return conflict;
+      }
+      const record = await model
+        .findOneAndUpdate(
+          {
+            ...scope(owner),
+            responseId,
+            revision,
+            ...terminalFilter('pendingTerminal', receipt),
+          },
+          {
+            $set: { status: receipt.status, responseJSON: receipt.responseJSON },
+            $unset: { pendingTerminal: 1, preparedTerminal: 1 },
+            $inc: { revision: 1 },
+          },
+          { new: true },
+        )
+        .lean();
+      if (!record) {
+        await turn?.withdraw();
+        return conflict;
+      }
+      await turn?.close(record);
+      return { ok: true, record };
     },
     async publishReview(owner, responseId, guard, generationCreatedAt, review, responseJSON) {
       if (guard.execution.generationCreatedAt !== generationCreatedAt)
@@ -631,6 +629,7 @@ export function createResponseStorage(
                 providerExecutionId: review.providerExecutionId,
                 expiresAt: review.expiresAt,
                 partialResponseJSON: review.partialResponseJSON,
+                ...(review.projectionJSON == null ? {} : { projectionJSON: review.projectionJSON }),
                 ...(review.visibleOutputTokens == null
                   ? {}
                   : { visibleOutputTokens: review.visibleOutputTokens }),
@@ -870,68 +869,50 @@ export function createResponseStorage(
       }
     },
     async listPendingDispatches(cursor, limit, includeResume) {
-      if (getTenantId() !== SYSTEM_TENANT_ID)
-        throw new Error('Response dispatch scan requires system context');
-      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
-        throw new TypeError('Invalid response dispatch page size');
-      if (cursor != null && !/^[a-f\d]{24}$/i.test(cursor))
-        throw new TypeError('Invalid response dispatch cursor');
-      await ensureIndexes();
-      const pending: Record<string, unknown> = {
+      return scanOwners(cursor, limit, {
         'dispatchOutbox.state': 'pending',
         'dispatchOutbox.kind': { $in: includeResume ? ['create', 'resume'] : ['create'] },
-      };
-      const rows = await model
-        .find({
-          ...(cursor ? { _id: { $gt: new mongoose.Types.ObjectId(cursor) } } : {}),
-          $and: [activeExpirationFilter<StoredResponseRecord>()],
-          ...pending,
-        })
-        .select('_id tenantId userId responseId')
-        .sort({ _id: 1 })
-        .limit(limit + 1)
-        .lean();
-      const page = rows.slice(0, limit);
-      return {
-        responses: page.map((row) => ({
-          userId: row.userId,
-          ...(row.tenantId ? { tenantId: row.tenantId } : {}),
-          responseId: row.responseId,
-        })),
-        ...(rows.length > limit ? { next: String(page[page.length - 1]._id) } : {}),
-      };
+      });
+    },
+    async listPendingTerminals(cursor, limit, before) {
+      // `materializing` is brief, so the `{ status, _id }` index leaves few rows to check.
+      return scanOwners(cursor, limit, {
+        status: 'materializing',
+        pendingTerminal: { $exists: true },
+        updatedAt: { $lte: before },
+      });
     },
     async settleDispatch(owner, responseId, token) {
       if (!token.id || !['create', 'resume'].includes(token.kind))
         throw new TypeError('Invalid response dispatch identity');
-      return commitInOpenScope(
-        owner,
-        responseId,
-        async (session, record) => {
-          const marker = record.dispatchOutbox;
-          if (
-            !marker ||
-            !['create', 'resume'].includes(marker.kind) ||
-            !['pending', 'settled'].includes(marker.state)
-          )
-            return false;
-          if (marker.kind !== token.kind || marker.id !== token.id) return false;
-          // A consumed resume may pause again and clear its intent before enqueue acknowledgement.
-          if (token.kind === 'create') {
-            if (token.id !== record.responseId || record.resume?.state === 'reserved') return false;
-          } else if (record.resume && record.resume.intentId !== token.id) return false;
-          if (marker.state === 'settled') return true;
-          const updated = await model.updateOne(
-            { ...scope(owner), responseId },
-            {
-              $set: { dispatchOutbox: { ...token, state: 'settled' } },
-            },
-            { session },
-          );
-          return updated.matchedCount === 1;
+      const record = await readOpen(owner, responseId);
+      const marker = record?.dispatchOutbox;
+      if (
+        !record ||
+        !marker ||
+        !['create', 'resume'].includes(marker.kind) ||
+        !['pending', 'settled'].includes(marker.state)
+      )
+        return false;
+      if (marker.kind !== token.kind || marker.id !== token.id) return false;
+      // A consumed resume may pause again and clear its intent before enqueue acknowledgement.
+      if (token.kind === 'create') {
+        if (token.id !== record.responseId || record.resume?.state === 'reserved') return false;
+      } else if (record.resume && record.resume.intentId !== token.id) return false;
+      if (marker.state === 'settled') return true;
+      const updated = await model.updateOne(
+        {
+          ...scope(owner),
+          responseId,
+          'dispatchOutbox.kind': token.kind,
+          'dispatchOutbox.id': token.id,
+          ...(token.kind === 'create'
+            ? { 'resume.state': { $ne: 'reserved' } }
+            : { 'resume.intentId': { $in: [null, token.id] } }),
         },
-        false,
+        { $set: { dispatchOutbox: { ...token, state: 'settled' } } },
       );
+      return updated.matchedCount === 1;
     },
     async read(owner, responseId) {
       const record = await model.findOne({ ...scope(owner), responseId }).lean();
@@ -1115,32 +1096,26 @@ export function createResponseStorage(
         expected.preparedTerminal
       )
         return conflict;
-      return commitInOpenScope<ResponseMutationResult>(
-        expected,
-        expected.responseId,
-        async (session) => {
-          const record = await model
-            .findOneAndUpdate(
-              {
-                ...scope(expected),
-                ...responseExecutionFilter({ execution: expected }),
-                responseId: expected.responseId,
-                requestKey: expected.requestKey,
-                parentMessageId: expected.parentMessageId,
-                revision: expected.revision,
-                status: expected.status,
-                cancellationRequestedAt: expected.cancellationRequestedAt,
-                pendingTerminal: { $exists: false },
-                preparedTerminal: { $exists: false },
-              },
-              { $set: { status: 'cancelled', responseJSON }, $inc: { revision: 1 } },
-              { new: true, session },
-            )
-            .lean();
-          return record ? { ok: true, record } : conflict;
-        },
-        conflict,
-      );
+      if (!(await readOpen(expected, expected.responseId))) return conflict;
+      const record = await model
+        .findOneAndUpdate(
+          {
+            ...scope(expected),
+            ...responseExecutionFilter({ execution: expected }),
+            responseId: expected.responseId,
+            requestKey: expected.requestKey,
+            parentMessageId: expected.parentMessageId,
+            revision: expected.revision,
+            status: expected.status,
+            cancellationRequestedAt: expected.cancellationRequestedAt,
+            pendingTerminal: { $exists: false },
+            preparedTerminal: { $exists: false },
+          },
+          { $set: { status: 'cancelled', responseJSON }, $inc: { revision: 1 } },
+          { new: true },
+        )
+        .lean();
+      return record ? { ok: true, record } : conflict;
     },
     async requestCancellation(owner, responseId, now) {
       if (!Number.isFinite(now) || now <= 0) throw new TypeError('Invalid cancellation time');

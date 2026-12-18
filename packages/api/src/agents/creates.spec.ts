@@ -216,6 +216,21 @@ describe('createAgent service', () => {
     );
   });
 
+  it('leaves a marketplace copy ungranted until its installer takes ownership', async () => {
+    const roles = new Set<string>();
+    const deps = makeDeps({ grantPermission: async (grant) => roles.add(grant.accessRoleId) });
+    const result = await createAgent(validInput, {
+      ...makeContext(deps),
+      fixed: {
+        _id: new Types.ObjectId(),
+        marketplace: { listingId: new Types.ObjectId(), disabled: false },
+      },
+    });
+
+    expect(result.ok).toBe(true);
+    expect(roles.size).toBe(0);
+  });
+
   it('keeps the saved agent when an owner grant fails', async () => {
     const deps = makeDeps({ grantPermission: jest.fn().mockRejectedValue(new Error('acl down')) });
 
