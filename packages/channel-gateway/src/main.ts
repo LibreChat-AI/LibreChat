@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { Registry, collectDefaultMetrics, Counter, Histogram } from 'prom-client';
 import type { Server } from 'node:http';
 import type { SocketConnection } from './socket';
-import { GatewayStartupError, startupFailure, systemCode, reach } from './startup';
+import { GatewayStartupError, startupFailure, reportStart, systemCode, reach } from './startup';
 import { loadBootstrap, resolveGatewayConfig } from './config';
 import { runSharedWorkers } from './shared/worker';
 import { DiscordGatewayApp } from './discord/app';
@@ -44,6 +44,7 @@ async function main(): Promise<void> {
     let application: GatewayApp | SharedGatewayApp | DiscordGatewayApp;
     let startWorker: () => Promise<void>;
     let startSocket: (() => Promise<SocketConnection>) | undefined;
+    let announce: (() => Promise<void>) | undefined;
     const registry = new Registry();
     collectDefaultMetrics({ register: registry, prefix: 'channel_gateway_' });
     const httpRequests = new Counter({
@@ -101,6 +102,7 @@ async function main(): Promise<void> {
         startSocket = () =>
           connectSocket(runtime, boundApp, bundle.channel.slack.appId, logger, controller.signal);
       startWorker = () => new ChannelWorker(runtime, client, slack, logger).run(controller.signal);
+      announce = () => client.started(controller.signal);
     }
     app = application;
     const listener = createServer((request, response) => {
@@ -156,6 +158,7 @@ async function main(): Promise<void> {
       });
     application.ready = true;
     logger.info('channel_gateway_started');
+    if (announce) void reportStart(announce, logger);
     worker = startWorker();
     if (connection)
       await Promise.race([

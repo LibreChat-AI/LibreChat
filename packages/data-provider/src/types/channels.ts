@@ -222,6 +222,10 @@ interface AgentChannelBase {
   credentialMode: 'shared' | 'per_user';
   /** Changes whenever existing identity/execution consent must be re-established. */
   revision: string;
+  /** When a gateway bound to this connection last finished starting, in epoch milliseconds. */
+  gatewayStartedAt?: number;
+  /** When the newest message for this connection arrived, in epoch milliseconds. Read, not stored. */
+  lastMessageAt?: number;
 }
 
 export interface SlackAgentChannel extends AgentChannelBase {
