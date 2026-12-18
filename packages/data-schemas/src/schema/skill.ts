@@ -185,10 +185,11 @@ const skillSchema: Schema<ISkillDocument> = new Schema(
      * - `inline` — authored directly inside LibreChat.
      * - `github` — mirrored from a configured GitHub skill sync source.
      * - `notion` — reserved for future external sync integrations.
+     * - `marketplace`: a copy installed from a Marketplace listing.
      */
     source: {
       type: String,
-      enum: ['inline', 'github', 'notion'],
+      enum: ['inline', 'github', 'notion', 'marketplace'],
       default: 'inline',
     },
     /**
@@ -202,6 +203,17 @@ const skillSchema: Schema<ISkillDocument> = new Schema(
       type: Number,
       default: 0,
       min: 0,
+    },
+    /** Set on a Marketplace copy; `disabled` is a takedown that the runtime honors. */
+    marketplace: {
+      type: new Schema(
+        {
+          listingId: { type: Schema.Types.ObjectId, required: true },
+          disabled: { type: Boolean, default: false },
+        },
+        { _id: false },
+      ),
+      default: undefined,
     },
     /** Hidden immediately after deletion begins; retained until dependent cleanup completes. */
     deletingAt: { type: Date, default: undefined },
@@ -251,6 +263,11 @@ skillSchema.index(
   { sparse: true },
 );
 skillSchema.index({ name: 1, author: 1, tenantId: 1 }, { unique: true });
+/** Takedown finds a listing's copies by id order. */
+skillSchema.index(
+  { 'marketplace.listingId': 1, _id: 1 },
+  { partialFilterExpression: { 'marketplace.listingId': { $exists: true } } },
+);
 skillSchema.index({ source: 1, 'sourceMetadata.upstreamId': 1, tenantId: 1 });
 skillSchema.index({ source: 1, 'sourceMetadata.sourceId': 1, tenantId: 1 });
 

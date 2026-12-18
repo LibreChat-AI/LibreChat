@@ -37,7 +37,10 @@ describe('loadSkillAccess', () => {
       return ['view-1'];
     });
 
-    const pending = loadSkillAccess({ enabled: true, userId: 'user-1', role: 'USER' }, deps);
+    const pending = loadSkillAccess(
+      { enabled: true, userId: 'user-1', role: 'USER', idOnTheSource: null },
+      deps,
+    );
     await Promise.resolve();
     expect(deps.findAccessibleResources).toHaveBeenCalledTimes(2);
     expect(deps.canCreateSkill).toHaveBeenCalledTimes(1);
@@ -51,6 +54,7 @@ describe('loadSkillAccess', () => {
     expect(deps.findAccessibleResources).toHaveBeenCalledWith({
       userId: 'user-1',
       role: 'USER',
+      idOnTheSource: null,
       resourceType: ResourceType.SKILL,
       requiredPermissions: PermissionBits.VIEW,
     });

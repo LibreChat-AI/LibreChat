@@ -57,7 +57,27 @@ const slots: ContentPartsSlots = {
   ),
 };
 
-function serve() {
+const source: TAttachment = {
+  type: Tools.web_search,
+  toolCallId: 'search',
+  messageId: 'reply-2',
+  conversationId: id,
+  [Tools.web_search]: {
+    turn: 0,
+    organic: [{ link: 'https://reports.example/north', title: 'North', position: 1 }],
+  },
+};
+const file = {
+  messageId: 'reply-2',
+  conversationId: id,
+  toolCallId: 'export',
+  file_id: 'file',
+  filename: 'regions.csv',
+  filepath: '/files/regions.csv',
+  type: 'text/csv',
+};
+
+function serve(messages: TMessage[] = saved) {
   const routes: Partial<Record<string, unknown>> = {
     'GET /api/config': {},
     'GET /api/convos': {
@@ -65,7 +85,7 @@ function serve() {
       nextCursor: null,
     },
     'GET /api/agents': { data: [{ id: 'agent_analyst', name: 'Analyst' }], has_more: false },
-    [`GET /api/messages/${id}`]: saved,
+    [`GET /api/messages/${id}`]: messages,
     [`GET /api/agents/chat/status/${id}`]: { active: false },
     'POST /api/agents/chat/agents': {
       streamId: id,
@@ -97,6 +117,63 @@ async function open(props: { slots?: ContentPartsSlots }) {
   );
   fireEvent.click(await screen.findByRole('button', { name: 'Sales' }));
   await screen.findByText('Sales by region?');
+}
+
+const write = (...frames: object[]) => act(async () => Stream.opened[0].write(...frames));
+const delta = (text: string) => ({
+  event: 'on_message_delta',
+  data: { id: 'step', delta: { content: [{ type: 'text', text }] } },
+});
+const calling = (call: string, name: string) => ({
+  event: 'on_run_step',
+  data: {
+    id: `step-${call}`,
+    runId: 'reply-2',
+    index: 1,
+    type: 'tool_calls',
+    stepDetails: {
+      type: 'tool_calls',
+      tool_calls: [{ id: call, name, args: '{}', type: 'tool_call' }],
+    },
+    usage: null,
+  },
+});
+/** The two forms in which the stream may carry what a tool returned. */
+const forms: [string, (...attachments: object[]) => Promise<void>][] = [
+  [
+    'in message frames',
+    (...attachments) => write(...attachments.map((data) => ({ event: 'attachment', data }))),
+  ],
+  ['as named events', (...attachments) => act(async () => Stream.opened[0].attach(...attachments))],
+];
+
+/** Sends the next prompt, up to the reply's first and still empty part. */
+async function start() {
+  fireEvent.click(screen.getByTestId('chat-agent-picker'));
+  fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Analyst' }));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: next.text } });
+  const send = screen.getByRole('button', { name: 'com_nav_send_message' });
+  await waitFor(() => expect(send).toBeEnabled());
+  fireEvent.click(send);
+  await waitFor(() => expect(Stream.opened).toHaveLength(1));
+  await write(
+    {
+      created: true,
+      message: { ...next, responseMessageId: 'reply-2' },
+      turn: { responseMessageId: 'reply-2' },
+    },
+    {
+      event: 'on_run_step',
+      data: {
+        id: 'step',
+        runId: 'reply-2',
+        index: 0,
+        type: 'message_creation',
+        stepDetails: { type: 'message_creation', message_creation: { message_id: 'step' } },
+        usage: null,
+      },
+    },
+  );
 }
 
 const row = (messageId: string): HTMLElement => {
@@ -136,51 +213,69 @@ describe('ChatPanel with renderResource', () => {
     expect(copyReply('reply-0')).toBe('The chart: and done.');
   });
 
-  it('draws one that arrives after its marker, while the reply streams', async () => {
-    await open({ slots });
-    fireEvent.click(screen.getByTestId('chat-agent-picker'));
-    fireEvent.click(await screen.findByRole('menuitemradio', { name: 'Analyst' }));
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: next.text } });
-    const send = screen.getByRole('button', { name: 'com_nav_send_message' });
-    await waitFor(() => expect(send).toBeEnabled());
-    fireEvent.click(send);
-    await waitFor(() => expect(Stream.opened).toHaveLength(1));
-    const write = (...frames: object[]) => act(async () => Stream.opened[0].write(...frames));
-    const delta = (text: string) => ({
-      event: 'on_message_delta',
-      data: { id: 'step', delta: { content: [{ type: 'text', text }] } },
+  describe.each(forms)('while a reply streams, with attachments %s', (_form, attach) => {
+    it('draws one that arrives after its marker', async () => {
+      await open({ slots });
+      await start();
+      await write(delta('By month: \\ui{mon'));
+      await waitFor(() => expect(row('reply-2')).toHaveTextContent('By month:'));
+      expect(row('reply-2')).not.toHaveTextContent('\\ui');
+
+      await write(delta('ths} so far'));
+      await waitFor(() => expect(row('reply-2')).toHaveTextContent('By month: so far'));
+      expect(screen.queryByRole('figure', { name: 'months' })).toBeNull();
+
+      await attach(returned('reply-2', 'months'));
+      expect(await screen.findByRole('figure', { name: 'months' })).toHaveAttribute(
+        'data-message',
+        'reply-2',
+      );
     });
-    await write(
-      {
-        created: true,
-        message: { ...next, responseMessageId: 'reply-2' },
-        turn: { responseMessageId: 'reply-2' },
-      },
-      {
-        event: 'on_run_step',
-        data: {
-          id: 'step',
-          runId: 'reply-2',
-          index: 0,
-          type: 'message_creation',
-          stepDetails: { type: 'message_creation', message_creation: { message_id: 'step' } },
-          usage: null,
-        },
-      },
-      delta('By month: \\ui{mon'),
-    );
-    await waitFor(() => expect(row('reply-2')).toHaveTextContent('By month:'));
-    expect(row('reply-2')).not.toHaveTextContent('\\ui');
 
-    await write(delta('ths} so far'));
-    await waitFor(() => expect(row('reply-2')).toHaveTextContent('By month: so far'));
-    expect(screen.queryByRole('figure', { name: 'months' })).toBeNull();
+    it('draws one that arrives before its marker', async () => {
+      await open({ slots });
+      await start();
+      await attach(returned('reply-2', 'months'));
+      await write(delta('By month: \\ui{months} so far'));
+      expect(await screen.findByRole('figure', { name: 'months' })).toHaveAttribute(
+        'data-message',
+        'reply-2',
+      );
+    });
 
-    await write({ event: 'attachment', data: returned('reply-2', 'months') });
-    expect(await screen.findByRole('figure', { name: 'months' })).toHaveAttribute(
-      'data-message',
-      'reply-2',
-    );
+    it('tells what a running search has found', async () => {
+      await open({});
+      await start();
+      await write(delta('Looking.'), calling('search', Tools.web_search));
+      fireEvent.click(
+        await within(row('reply-2')).findByRole('button', { name: 'com_ui_running_var' }),
+      );
+      await waitFor(() => expect(row('reply-2')).toHaveTextContent('com_ui_web_searching'));
+
+      await attach(source);
+      await waitFor(() => expect(row('reply-2')).toHaveTextContent('com_ui_web_search_processing'));
+    });
+
+    it('shows a file beside the call that wrote it', async () => {
+      await open({});
+      await start();
+      await write(delta('Looking.'), calling('export', 'export_rows'));
+      await within(row('reply-2')).findByRole('button', { name: 'com_ui_running_var' });
+
+      await attach(file);
+      await waitFor(() => expect(row('reply-2')).toHaveTextContent('regions.csv'));
+    });
+  });
+
+  it('offers no copy of a reply made of resources alone', async () => {
+    const alone = answer(0, '\\ui{chart}', [returned('reply-0', 'chart')]);
+    serve([ask(0, 'Sales by region?'), alone, ask(1, 'Again?'), answer(1, 'No.')]);
+    await open({ slots });
+    await screen.findByRole('figure', { name: 'chart' });
+    const button = (messageId: string) =>
+      within(row(messageId)).getByRole('button', { name: /^com_ui_copy_to_clipboard$/ });
+    expect(button('reply-1')).toBeEnabled();
+    expect(button('reply-0')).toBeDisabled();
   });
 
   it('keeps the markers, on screen and in a copy, without the slot', async () => {

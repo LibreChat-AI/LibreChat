@@ -1,4 +1,4 @@
-import type { ClientSession, Connection } from 'mongoose';
+import type { Connection } from 'mongoose';
 import logger from '~/config/winston';
 
 export const CANCEL_RATE = 1.15;
@@ -98,57 +98,3 @@ export const getTransactionSupport = async (
   assertTransactionClient(mongoose, connection, client);
   return supported;
 };
-
-export class TransactionUnavailableError extends Error {
-  readonly code = 'transactions_unavailable';
-  constructor() {
-    super('This operation requires transactional storage');
-    this.name = 'TransactionUnavailableError';
-  }
-}
-
-const requiredTransactionSupport = new WeakMap<
-  Connection,
-  {
-    client: TransactionClient;
-    supported: boolean | null;
-  }
->();
-
-/** Probe before private writes: some unsupported engines fail only at commit. */
-export async function startRequiredTransactionSession(
-  mongoose: typeof import('mongoose'),
-): Promise<ClientSession> {
-  const connection = mongoose.connection;
-  const client = connection.getClient();
-  let state = requiredTransactionSupport.get(connection);
-  if (!state || state.client !== client) {
-    state = { client, supported: null };
-    requiredTransactionSupport.set(connection, state);
-  }
-  // Assignment happens only on a confirmed verdict; operational failures remain retryable.
-  state.supported = await getTransactionSupport(mongoose, state.supported);
-  assertTransactionClient(mongoose, connection, client);
-  if (!state.supported) throw new TransactionUnavailableError();
-  // The driver's synchronous call binds the session to the client we just checked.
-  return client.startSession({
-    defaultTransactionOptions: { readPreference: 'primary' },
-  });
-}
-
-/** Prepare indexes outside the transaction, after confirming storage capability. */
-export async function withRequiredTransaction<T>(
-  mongoose: typeof import('mongoose'),
-  write: (session: ClientSession) => Promise<T>,
-  prepare?: () => Promise<void>,
-): Promise<T> {
-  const session = await startRequiredTransactionSession(mongoose);
-  try {
-    await prepare?.();
-    const result = await session.withTransaction(() => write(session));
-    if (result === undefined) throw new Error('Required transaction did not commit');
-    return result;
-  } finally {
-    await session.endSession();
-  }
-}

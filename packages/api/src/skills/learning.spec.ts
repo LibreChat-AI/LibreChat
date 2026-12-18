@@ -43,19 +43,22 @@ describe('skill learning gate', () => {
     expect(run).toBeUndefined();
   });
 
-  it('asks before a model write to a review skill, offering approve and reject only', async () => {
-    const run = resolveSkillLearningRun({
-      req: makeReq(),
-      agents: [AGENT],
-      deps: makeDeps([reviewSkill]),
-    });
-    const output = await run!.hook(true)(
-      call('skills/style/SKILL.md'),
-      new AbortController().signal,
-    );
-    expect(output.decision).toBe('ask');
-    expect(output.allowedDecisions).toEqual(['approve', 'reject']);
-  });
+  it.each(['inline', 'marketplace'])(
+    'asks before a write to an owned %s skill in review mode',
+    async (source) => {
+      const run = resolveSkillLearningRun({
+        req: makeReq(),
+        agents: [AGENT],
+        deps: makeDeps([{ ...reviewSkill, source, author: 'user_1' }]),
+      });
+      const output = await run!.hook(true)(
+        call('skills/style/SKILL.md'),
+        new AbortController().signal,
+      );
+      expect(output.decision).toBe('ask');
+      expect(output.allowedDecisions).toEqual(['approve', 'reject']);
+    },
+  );
 
   it('keeps writes to off skills and sandbox files unchanged', async () => {
     const run = resolveSkillLearningRun({

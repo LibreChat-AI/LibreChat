@@ -1,12 +1,17 @@
 import { logger, ResourceCapabilityMap } from '@librechat/data-schemas';
 import {
+  AccessRoleIds,
   Permissions,
   ResourceType,
   PrincipalType,
+  isListingKind,
+  isMarketplaceEnabled,
   PermissionTypes,
   getShareScopes,
   isShareScopeType,
+  ListingErrorCodes,
   principalShareScope,
+  LISTING_KIND_PERMISSION,
 } from 'librechat-data-provider';
 import type { ShareScope } from 'librechat-data-provider';
 import type { NextFunction, Response } from 'express';
@@ -24,6 +29,7 @@ interface SharePermissionCache {
 type ShareRequest = ServerRequest & {
   params: {
     resourceType?: string;
+    resourceId?: string;
   };
   body: RequestBody & {
     public?: boolean;
@@ -32,18 +38,70 @@ type ShareRequest = ServerRequest & {
     }>;
   };
   sharePermissionContext?: SharePermissionCache;
+  shareListingGates?: ListingGates;
 };
+
+/** A role permission bit that allows one kind of share. */
+interface ShareGate {
+  permissionType: PermissionTypes;
+  permission: Permissions;
+}
+
+interface ListingGates {
+  resourceId: string;
+  share: ShareGate;
+  public: ShareGate;
+  /** The listed kind's role permission, whose sharing scopes also bound who a grant may reach. */
+  scopes: PermissionTypes;
+}
 
 interface ShareContext {
   user: CapabilityUser;
   resourceType: ResourceType;
-  permissionType: PermissionTypes;
+  /** Sharing with people, groups or roles. */
+  share: ShareGate;
+  /** Sharing with everyone in the tenant. */
+  public: ShareGate;
+  /** Listings only: the permission type whose sharing scopes the granted principals must pass. */
+  scopes?: PermissionTypes;
+}
+
+/** The listing fields the LISTING share policy reads. */
+export interface ShareListing {
+  kind: string;
+  state: string;
+  ownerId?: { toString(): string } | string;
 }
 
 export interface SharePolicyDeps {
   getRoleByName: (roleName: string, fieldsToSelect?: string | string[]) => Promise<IRole | null>;
   hasCapability: HasCapabilityFn;
+  /**
+   * Loads a marketplace listing for the LISTING share policy. Without it a listing cannot be
+   * shared through the permission routes.
+   */
+  getListing?: (id: string) => Promise<ShareListing | null>;
+  /**
+   * Resolves the config of the requesting user, for the marketplace on/off switch. Without it
+   * listing grants are not held to that switch.
+   */
+  loadConfig?: (user: NonNullable<ServerRequest['user']>) => Promise<ConfigLike | null | undefined>;
 }
+
+interface ListingPrincipal {
+  type?: string;
+  id?: unknown;
+  accessRoleId?: string;
+}
+
+interface ListingShareBody {
+  public?: unknown;
+  publicAccessRoleId?: string;
+  updated?: ListingPrincipal[];
+  removed?: ListingPrincipal[];
+}
+
+type ConfigLike = { config?: Parameters<typeof isMarketplaceEnabled>[0] };
 
 type ShareMiddleware = (
   req: ShareRequest,
@@ -63,9 +121,12 @@ const resourceToPermissionType: Record<ResourceType, PermissionTypes | undefined
   [ResourceType.REMOTE_AGENT]: PermissionTypes.REMOTE_AGENTS,
   [ResourceType.SKILL]: PermissionTypes.SKILLS,
   [ResourceType.ARTIFACT]: PermissionTypes.ARTIFACTS,
+  [ResourceType.PROJECT]: PermissionTypes.PROJECTS,
   [ResourceType.SHARED_LINK]: PermissionTypes.SHARED_LINKS,
   /** Connections are shared by whoever manages events (MANAGE_EVENTS); roles carry no share bit. */
   [ResourceType.EVENT_CONNECTION]: PermissionTypes.AGENT_EVENTS,
+  /** Resolved per listing by `resolveListingGates`: the bits depend on the listing's kind. */
+  [ResourceType.LISTING]: undefined,
 };
 
 /**
@@ -112,59 +173,200 @@ function formatError(error: unknown): string {
   return String(error);
 }
 
-function getShareContext(req: ShareRequest, res: Response, action: string): ShareContext | null {
-  const { user } = req;
-  const role = user?.role;
-  if (!user || !role) {
-    res.status(401).json({
-      error: 'Unauthorized',
-      message: 'Authentication required',
-    });
-    return null;
-  }
-
-  const resourceType = req.params.resourceType as ResourceType | undefined;
-  const permissionType = resourceType ? resourceToPermissionType[resourceType] : undefined;
-  if (!resourceType || !permissionType) {
-    res.status(400).json({
-      error: 'Bad Request',
-      message: `Unsupported resource type for ${action}: ${req.params.resourceType}`,
-    });
-    return null;
-  }
-
-  return {
-    user: {
-      id: user.id,
-      role,
-      tenantId: user.tenantId,
-    },
-    resourceType,
-    permissionType,
-  };
+/**
+ * Whether the request adds or widens a grant, as opposed to only revoking grants. `public` is
+ * read as truthy, the way the permissions controller reads it, so a string cannot slip a PUBLIC
+ * grant past this check.
+ */
+function grantsAccess(req: ShareRequest): boolean {
+  const { public: isPublic, updated } = req.body ?? {};
+  return Boolean(isPublic) || (Array.isArray(updated) && updated.length > 0);
 }
 
-export function createSharePolicyMiddleware({ getRoleByName, hasCapability }: SharePolicyDeps): {
+export function createSharePolicyMiddleware({
+  getRoleByName,
+  hasCapability,
+  getListing,
+  loadConfig,
+}: SharePolicyDeps): {
   checkShareAccess: ShareMiddleware;
   checkSharePublicAccess: ShareMiddleware;
 } {
-  async function getResourcePerms(
+  /**
+   * The LISTING share policy. A listing is shared only while it is published, though grants can
+   * always be revoked; sharing it with people needs the role's marketplace PUBLISH, and with
+   * everyone in the tenant the SHARE_PUBLIC of the listing's kind. Resolved once per request.
+   */
+  function badRequest(res: Response, message: string): true {
+    res.status(400).json({ error: 'Bad Request', code: ListingErrorCodes.FORBIDDEN, message });
+    return true;
+  }
+
+  /**
+   * Holds listing permission changes to the listing's own rules: the owner's row stays, everyone
+   * in the tenant may only view, and grants need the marketplace to be on and usable.
+   */
+  async function refuseListingChange(
+    req: ShareRequest,
+    res: Response,
+    listing: ShareListing,
+  ): Promise<boolean> {
+    const body = (req.body ?? {}) as ListingShareBody;
+    const { public: isPublic, publicAccessRoleId } = body;
+    const updates = Array.isArray(body.updated) ? body.updated : [];
+    const removals = Array.isArray(body.removed) ? body.removed : [];
+    const owner = listing.ownerId?.toString();
+    const touchesOwner = (list: ListingPrincipal[], keep: boolean) =>
+      owner != null &&
+      list.some(
+        (entry) =>
+          entry?.type === PrincipalType.USER &&
+          String(entry.id) === owner &&
+          !(keep && entry.accessRoleId === AccessRoleIds.LISTING_OWNER),
+      );
+    if (touchesOwner(updates, true) || touchesOwner(removals, false)) {
+      return badRequest(res, 'The listing owner permissions cannot be changed');
+    }
+    if (!grantsAccess(req)) {
+      return false;
+    }
+    const publicRoles = [
+      /** `public` without a role grants nothing (the controller adds no row), so only a given role is held. */
+      ...(isPublic && publicAccessRoleId ? [publicAccessRoleId] : []),
+      ...updates
+        .filter((entry) => entry?.type === PrincipalType.PUBLIC)
+        .map((entry) => entry.accessRoleId),
+    ];
+    if (publicRoles.some((role) => role !== AccessRoleIds.LISTING_VIEWER)) {
+      return badRequest(res, 'A listing can be shared with everyone for viewing only');
+    }
+    const user = req.user;
+    if (!user?.role) {
+      return false;
+    }
+    if (loadConfig && !isMarketplaceEnabled((await loadConfig(user))?.config)) {
+      res.status(404).json({
+        error: 'Not Found',
+        code: ListingErrorCodes.DISABLED,
+        message: 'Marketplace is not enabled',
+      });
+      return true;
+    }
+    const role = await getRoleByName(user.role);
+    if (role?.permissions?.[PermissionTypes.MARKETPLACE]?.[Permissions.USE] !== true) {
+      res.status(403).json({
+        error: 'Forbidden',
+        code: ListingErrorCodes.FORBIDDEN,
+        message: 'You do not have permission to use the marketplace',
+      });
+      return true;
+    }
+    return false;
+  }
+
+  async function resolveListingGates(
+    req: ShareRequest,
+    res: Response,
+  ): Promise<ListingGates | null> {
+    const resourceId = req.params.resourceId ?? '';
+    const cached = req.shareListingGates;
+    if (cached && cached.resourceId === resourceId) {
+      return cached;
+    }
+    const listing = resourceId && getListing ? await getListing(resourceId) : null;
+    if (!listing || !isListingKind(listing.kind)) {
+      res.status(404).json({
+        error: 'Not Found',
+        code: ListingErrorCodes.NOT_FOUND,
+        message: 'Listing not found',
+      });
+      return null;
+    }
+    if (listing.state !== 'published' && grantsAccess(req)) {
+      res.status(409).json({
+        error: 'Conflict',
+        code: ListingErrorCodes.NOT_PUBLISHED,
+        message: 'Only a published listing can be shared',
+      });
+      return null;
+    }
+    const denied = await refuseListingChange(req, res, listing);
+    if (denied) {
+      return null;
+    }
+    const gates: ListingGates = {
+      resourceId,
+      share: { permissionType: PermissionTypes.MARKETPLACE, permission: Permissions.PUBLISH },
+      public: {
+        permissionType: LISTING_KIND_PERMISSION[listing.kind],
+        permission: Permissions.SHARE_PUBLIC,
+      },
+      scopes: LISTING_KIND_PERMISSION[listing.kind],
+    };
+    req.shareListingGates = gates;
+    return gates;
+  }
+
+  async function getShareContext(
     req: ShareRequest,
     res: Response,
     action: string,
-    context?: ShareContext,
+  ): Promise<ShareContext | null> {
+    const { user } = req;
+    const role = user?.role;
+    if (!user || !role) {
+      res.status(401).json({
+        error: 'Unauthorized',
+        message: 'Authentication required',
+      });
+      return null;
+    }
+
+    const capabilityUser: CapabilityUser = { id: user.id, role, tenantId: user.tenantId };
+    const resourceType = req.params.resourceType as ResourceType | undefined;
+    if (resourceType === ResourceType.LISTING) {
+      const gates = await resolveListingGates(req, res);
+      if (!gates) {
+        return null;
+      }
+      return {
+        user: capabilityUser,
+        resourceType,
+        share: gates.share,
+        public: gates.public,
+        scopes: gates.scopes,
+      };
+    }
+
+    const permissionType = resourceType ? resourceToPermissionType[resourceType] : undefined;
+    if (!resourceType || !permissionType) {
+      res.status(400).json({
+        error: 'Bad Request',
+        message: `Unsupported resource type for ${action}: ${req.params.resourceType}`,
+      });
+      return null;
+    }
+
+    return {
+      user: capabilityUser,
+      resourceType,
+      share: { permissionType, permission: Permissions.SHARE },
+      public: { permissionType, permission: Permissions.SHARE_PUBLIC },
+    };
+  }
+
+  async function getResourcePerms(
+    req: ShareRequest,
+    res: Response,
+    context: ShareContext,
+    permissionType: PermissionTypes,
   ): Promise<{
     user: CapabilityUser;
     resourceType: ResourceType;
     resourcePerms: ShareResourcePermissions;
   } | null> {
-    const resolvedContext = context ?? getShareContext(req, res, action);
-    if (!resolvedContext) {
-      return null;
-    }
-
-    const { user, resourceType, permissionType } = resolvedContext;
-    const cacheKey = `${user.role}:${resourceType}`;
+    const { user, resourceType } = context;
+    const cacheKey = `${user.role}:${permissionType}`;
     const cached = req.sharePermissionContext;
     if (cached?.cacheKey === cacheKey) {
       return {
@@ -221,7 +423,7 @@ export function createSharePolicyMiddleware({ getRoleByName, hasCapability }: Sh
     next: NextFunction,
   ): Promise<Response | void> {
     try {
-      const context = getShareContext(req, res, 'sharing');
+      const context = await getShareContext(req, res, 'sharing');
       if (!context) {
         return;
       }
@@ -234,17 +436,36 @@ export function createSharePolicyMiddleware({ getRoleByName, hasCapability }: Sh
         return next();
       }
 
-      const result = await getResourcePerms(req, res, 'sharing', context);
+      /** Revoking a listing's grants needs no role permission: the route already required SHARE on it. */
+      if (context.resourceType === ResourceType.LISTING && !grantsAccess(req)) {
+        return next();
+      }
+
+      const result = await getResourcePerms(req, res, context, context.share.permissionType);
       if (!result) {
         return;
       }
 
       const { user, resourceType, resourcePerms } = result;
-      const canShare = isShareScopeType(context.permissionType)
+      /** Resource types with sharing scopes check each granted principal's scope; other gates check their one bit. */
+      const canShare = isShareScopeType(context.share.permissionType)
         ? canShareScopes(resourcePerms, req.body?.updated)
-        : resourcePerms[Permissions.SHARE] === true;
+        : resourcePerms[context.share.permission] === true;
 
-      if (!canShare) {
+      /** A listing grant must also respect the sharing scopes of the kind it lists. */
+      const grantsScoped =
+        Array.isArray(req.body?.updated) &&
+        req.body.updated.some((principal) => principalShareScope[principal?.type as PrincipalType]);
+      let canShareKind = true;
+      if (canShare && context.scopes && grantsScoped) {
+        const kind = await getResourcePerms(req, res, context, context.scopes);
+        if (!kind) {
+          return;
+        }
+        canShareKind = canShareScopes(kind.resourcePerms, req.body.updated);
+      }
+
+      if (!canShare || !canShareKind) {
         logger.warn(`[checkShareAccess][${user.id}] User denied SHARE for ${resourceType}`);
         return res.status(403).json({
           error: 'Forbidden',
@@ -277,7 +498,7 @@ export function createSharePolicyMiddleware({ getRoleByName, hasCapability }: Sh
         return next();
       }
 
-      const context = getShareContext(req, res, 'public sharing');
+      const context = await getShareContext(req, res, 'public sharing');
       if (!context) {
         return;
       }
@@ -288,13 +509,13 @@ export function createSharePolicyMiddleware({ getRoleByName, hasCapability }: Sh
         return next();
       }
 
-      const result = await getResourcePerms(req, res, 'public sharing', context);
+      const result = await getResourcePerms(req, res, context, context.public.permissionType);
       if (!result) {
         return;
       }
 
       const { user, resourceType, resourcePerms } = result;
-      const canSharePublic = resourcePerms[Permissions.SHARE_PUBLIC] === true;
+      const canSharePublic = resourcePerms[context.public.permission] === true;
 
       if (!canSharePublic) {
         logger.warn(

@@ -100,7 +100,7 @@ export async function reserveCodeEnvironmentReference(
       deletionStartedAt: { $exists: false },
     },
     { $push: { pendingAgentReferences: { reservationId, expiresAt } } },
-    { new: true },
+    { returnDocument: 'after' },
   ).lean<CodeEnvironmentDocument>();
   if (reserved != null) return { environmentId, reservationId };
 
@@ -481,7 +481,7 @@ export function createCodeEnvironmentMethods(mongoose: typeof import('mongoose')
       .findOneAndUpdate(
         { _id: new Types.ObjectId(resourceId), ...setupLiveFilter(binding) },
         { $unset: { registrationPendingAt: 1, registrationReconcileAfter: 1 } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<CodeEnvironmentDocument>();
     if (updated == null) throw new Error('Browser setup registration could not be committed');
@@ -495,7 +495,7 @@ export function createCodeEnvironmentMethods(mongoose: typeof import('mongoose')
       .findOneAndUpdate(
         setupFilter(binding),
         { $set: { setupDiscardedAt: new Date(), registrationPendingAt: new Date() } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<CodeEnvironmentDocument>();
     if (updated != null) {
@@ -654,7 +654,11 @@ export function createCodeEnvironmentMethods(mongoose: typeof import('mongoose')
       return await model().findOne(lifecycleFilter).lean<CodeEnvironmentDocument>();
     }
     return await model()
-      .findOneAndUpdate(lifecycleFilter, { $set: updates }, { new: true, runValidators: true })
+      .findOneAndUpdate(
+        lifecycleFilter,
+        { $set: updates },
+        { returnDocument: 'after', runValidators: true },
+      )
       .lean<CodeEnvironmentDocument>();
   }
 
@@ -738,7 +742,7 @@ export function createCodeEnvironmentMethods(mongoose: typeof import('mongoose')
           },
           $pull: { pendingAgentReferences: { expiresAt: { $lte: now } } },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<CodeEnvironmentDocument>();
   }

@@ -20,6 +20,8 @@ export default defineConfig({
     emptyOutDir: true,
     assetsDir: '',
     manifest: 'manifest.json',
+    /** The page may load files of its own folder and nothing from a `data:` address, such as a font. */
+    assetsInlineLimit: 0,
     /** WebKit never asks again for a file it failed to preload, so trying again would not help. */
     modulePreload: false,
     rolldownOptions: { input: 'src/exhibit/reader/main.tsx' },

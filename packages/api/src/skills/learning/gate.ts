@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { isUserEditableSkillSource } from 'librechat-data-provider';
 import type { SkillLearningMode } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
 import type {
@@ -58,7 +59,7 @@ export interface GuidedSkill {
  * not `off`, the agent can author skill files, and a person is there to answer it. That excludes a
  * temporary turn, a run a trigger started (an event actor or a schedule) and a subagent.
  *
- * The skill must be the caller's own inline skill. Its author stands in for the EDIT check, which
+ * The skill must be the caller's own editable skill. Its author stands in for the EDIT check, which
  * would cost a permission read at a site that makes none today; the write gate still decides the
  * write, so a collaborator with EDIT is reviewed as before and only goes without the footer.
  */
@@ -79,7 +80,7 @@ export function shouldGuideSkill({
   if (!authoring || subagent || userId == null || req?._isAgentTrigger === true) {
     return false;
   }
-  if (skill.author?.toString() !== userId || (skill.source != null && skill.source !== 'inline')) {
+  if (skill.author?.toString() !== userId || !isUserEditableSkillSource(skill.source)) {
     return false;
   }
   const state = getSkillLearningState(req);
@@ -276,7 +277,7 @@ function createDecision({
       const targets = new Map<string, SkillLearningTarget>();
       await Promise.all(
         rows.map(async (row) => {
-          if (row.source != null && row.source !== 'inline') {
+          if (!isUserEditableSkillSource(row.source)) {
             return;
           }
           if (effectiveLearningMode(row.learning, state.config) === 'off') {

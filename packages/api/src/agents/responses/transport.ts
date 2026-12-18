@@ -35,6 +35,9 @@ const concurrencyRefusal = z.object({
   error: z.object({ code: z.literal(CONCURRENT_RUNS_EXCEEDED) }),
 });
 
+/** A stable identifier, never text: the refusal's code reaches the response's owner. */
+const refusal = z.object({ error: z.object({ code: z.string().regex(/^[\w.-]{1,128}$/) }) });
+
 /** Waits as long as the refusal asks, so a full user does not spend the delivery's attempts. */
 function concurrencyDelayMs(response: globalThis.Response): number {
   const seconds = Number(response.headers.get('retry-after'));
@@ -177,7 +180,7 @@ function createResponseWorkerTransport(
       });
     }
     if (!response.ok) {
-      const classified = response.status === 401 || response.status === 429;
+      const classified = response.status < 500;
       const body = classified ? await response.json().catch(() => null) : undefined;
       if (response.status === 429 && concurrencyRefusal.safeParse(body).success)
         throw new AgentTriggerDeliveryDeferredError(
@@ -188,11 +191,12 @@ function createResponseWorkerTransport(
       // A classified body has already been consumed; cancelling its locked reader would hide the
       // classified outcome with a stream error.
       if (!classified) await response.body?.cancel();
+      const named = refusal.safeParse(body);
       throw new AgentTriggerExecutionError('Background response admission rejected', {
         mode: 'fire',
         certainty: response.status >= 500 ? 'ambiguous' : 'definite',
         retryable: expired || response.status >= 500 || response.status === 429,
-        code: expired ? RESPONSE_WORKER_TOKEN_EXPIRED : 'response_admission_rejected',
+        code: named.success ? named.data.error.code : 'response_admission_rejected',
         status: response.status,
       });
     }

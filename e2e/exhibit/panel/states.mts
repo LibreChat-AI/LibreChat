@@ -15,3 +15,20 @@ export const states: Record<string, { label: string; id: string; first: Source; 
   gone: { label: 'Deleted or no access', id: 'dashboard', first: 'gone', then: 'gone' },
   error: { label: 'LibreChat does not answer', id: 'dashboard', first: 'error', then: 'now' },
 };
+
+/** An artifact with several versions: which one, and the version that is opened. */
+export const opened: Record<
+  string,
+  { label: string; id: string; version: number; isChanging?: true }
+> = {
+  versions: { label: 'Versions', id: 'garden', version: 6 },
+  changing: { label: 'A call writes the next version', id: 'garden', version: 6, isChanging: true },
+  older: { label: 'An older version', id: 'garden', version: 3 },
+  visitor: { label: 'An older version, only viewing', id: 'visitor', version: 3 },
+  pruned: { label: 'A version no longer kept', id: 'garden', version: 1 },
+  files: { label: 'Files of all sorts', id: 'assorted', version: 1 },
+  faulty: { label: 'Problems', id: 'shelved-faulty', version: 1 },
+  undrawn: { label: 'Problem in a diagram', id: 'shelved-broken', version: 1 },
+  empty: { label: 'Shows nothing', id: 'shelved-blank', version: 1 },
+  contested: { label: 'Someone else changes it', id: 'contested', version: 3 },
+};

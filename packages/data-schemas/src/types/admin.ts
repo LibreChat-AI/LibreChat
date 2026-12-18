@@ -1255,6 +1255,7 @@ export const AUDIT_CATEGORIES = [
   'acl',
   'credential',
   'audit',
+  'marketplace',
 ] as const;
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];
 
@@ -1337,6 +1338,31 @@ export const AUDIT_ACTIONS = [
   'event_source.rotated',
   'event_source.retired',
   'event_source.removed',
+  /**
+   * Marketplace v2 publishing and moderation; target `{ type: 'listing', id, name }`. A
+   * moderator approving their own listing records `self_approve`, never `approve`.
+   */
+  'marketplace.publish',
+  'marketplace.approve',
+  'marketplace.self_approve',
+  'marketplace.reject',
+  'marketplace.unlist',
+  'marketplace.relist',
+  'marketplace.restore',
+  'marketplace.dismiss',
+  'marketplace.takedown',
+  'marketplace.promote',
+  'marketplace.demote',
+  'marketplace.report',
+  /**
+   * The public link of an artifact, which opens it to people without an account; target
+   * `{ type: 'artifact', id }`. No entry holds the address. All but `withdrawn` are written
+   * `pending` before the action and again with its outcome.
+   */
+  'artifact_link.created',
+  'artifact_link.updated',
+  'artifact_link.replaced',
+  'artifact_link.withdrawn',
   /** Reads of the audit log itself and retention purges. */
   'audit.read',
   'audit.exported',
@@ -1392,6 +1418,22 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'event_source.rotated': 'credential',
   'event_source.retired': 'credential',
   'event_source.removed': 'credential',
+  'marketplace.publish': 'marketplace',
+  'marketplace.approve': 'marketplace',
+  'marketplace.self_approve': 'marketplace',
+  'marketplace.reject': 'marketplace',
+  'marketplace.unlist': 'marketplace',
+  'marketplace.relist': 'marketplace',
+  'marketplace.restore': 'marketplace',
+  'marketplace.dismiss': 'marketplace',
+  'marketplace.takedown': 'marketplace',
+  'marketplace.promote': 'marketplace',
+  'marketplace.demote': 'marketplace',
+  'marketplace.report': 'marketplace',
+  'artifact_link.created': 'acl',
+  'artifact_link.updated': 'acl',
+  'artifact_link.replaced': 'acl',
+  'artifact_link.withdrawn': 'acl',
   'audit.read': 'audit',
   'audit.exported': 'audit',
   'audit.purged': 'audit',

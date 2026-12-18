@@ -1712,11 +1712,11 @@ export const useUpdatePresetMutation = (
 ): UseMutationResult<
   t.TPreset, // response data
   unknown,
-  t.TPreset,
+  t.TPresetUpdate,
   unknown
 > => {
   return useMutation([MutationKeys.updatePreset], {
-    mutationFn: (preset: t.TPreset) => dataService.updatePreset(preset),
+    mutationFn: (preset: t.TPresetUpdate) => dataService.updatePreset(preset),
     ...(options || {}),
   });
 };

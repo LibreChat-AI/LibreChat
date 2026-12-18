@@ -11,6 +11,7 @@ import {
   getMCPStatusLabelKey,
 } from '~/components/MCP/mcpServerUtils';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import MCPServerContact from '~/components/MCP/MCPServerContact';
 import McpOAuthDialog from '~/components/MCP/McpOAuthDialog';
 import { useMCPServerManager, useLocalize } from '~/hooks';
 import MCPServerDialog from './MCPServerDialog';
@@ -32,7 +33,6 @@ interface MCPServerCardProps {
  * Visual design:
  * - Status shown via colored dot on icon (no separate badge - avoids redundancy)
  * - Action buttons clearly indicate available operations
- * - Consistent with MCPServerMenuItem in chat dropdown
  */
 export default function MCPServerCard({
   server,
@@ -211,6 +211,7 @@ export default function MCPServerCard({
           }
         />
       )}
+      <MCPServerContact server={server} className="text-xs [&_a]:pointer-events-auto" />
     </div>
   );
 

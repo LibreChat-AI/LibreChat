@@ -112,6 +112,7 @@ export type FileConfig = {
   };
   text?: {
     supportedMimeTypes?: RegexLike[];
+    allowWindows1252Fallback?: boolean;
   };
   stt?: {
     supportedMimeTypes?: RegexLike[];
@@ -156,6 +157,7 @@ export type FileConfigInput = {
   };
   text?: {
     supportedMimeTypes?: string[];
+    allowWindows1252Fallback?: boolean;
   };
   stt?: {
     supportedMimeTypes?: string[];

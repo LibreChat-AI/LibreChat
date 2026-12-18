@@ -98,6 +98,7 @@ const {
   reportEndpointOverrides,
   getAgentCheckpointer,
   parseTrustedProxyHops,
+  publicPageHeaders,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -119,6 +120,7 @@ const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
 const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
+const { startMarketplaceJobs } = require('./services/Marketplace');
 const {
   initializeAgentTriggerService,
   enqueueAgentTrigger,
@@ -331,6 +333,7 @@ const startServer = async () => {
       logger,
     }),
   );
+  registerShutdownTask('stored Chat recovery', agentEventMethods.startChatPublicationRecovery());
   registerShutdownTask(
     'playground history recovery',
     startPlaygroundRecovery(
@@ -383,6 +386,7 @@ const startServer = async () => {
   initializeGitHubSkillSync(appConfig);
   startSkillDeletionSweep(appConfig.skillDeletion);
   startArtifactSweep(appConfig);
+  startMarketplaceJobs(appConfig.config);
   startExpiredFileSweep({ appConfig, loadAppConfig: getAppConfig });
   // Register any programmatic tool-approval policy hooks declared in
   // `endpoints.agents.toolApproval.hooks`. Honor the `enabled` kill switch: when tool
@@ -498,6 +502,7 @@ const startServer = async () => {
   app.use('/api/agents/chat', agentStartupIngressMiddleware);
   app.use(metricsMiddleware);
   app.use(noIndex);
+  app.use('/share/artifact', publicPageHeaders);
   /** Signed provider deliveries: before every body parser, since the signature covers the raw body. */
   app.use('/api/agents/events/in', routes.ingress);
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
@@ -587,6 +592,7 @@ const startServer = async () => {
   app.use('/api/traces', routes.traces);
   app.use('/api/presets', routes.presets);
   app.use('/api/projects', routes.projects);
+  app.use('/api/marketplace', routes.marketplace);
   app.use('/api/prompts', routes.prompts);
   app.use('/api/skills', routes.skills);
   app.use('/api/artifacts', routes.exhibits);
@@ -604,6 +610,8 @@ const startServer = async () => {
     }),
     routes.staticRoute,
   );
+  /** Before `/api/share`, whose `/:shareId` routes would otherwise read `artifact` as a chat link. */
+  app.use('/api/share/artifact', routes.artifactShare);
   app.use('/api/share', preAuthTenantMiddleware, routes.share);
   app.use('/api/roles', routes.roles);
   app.use('/api/agents/chat', rejectChatStartsUntilReady);

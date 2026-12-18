@@ -28,6 +28,8 @@ export type ChatPanelProps = Omit<ChatPanelRootProps, 'children'> &
  */
 export function ChatPanel({
   enterToSend,
+  mentions,
+  placeholder,
   messageActions,
   showScrollButton,
   ...root
@@ -42,7 +44,11 @@ export function ChatPanel({
         </ChatPanelHeader>
         <ChatPanelThread>
           <ChatPanelMessages actions={messageActions} scrollButton={showScrollButton} />
-          <ChatPanelComposer enterToSend={enterToSend} />
+          <ChatPanelComposer
+            enterToSend={enterToSend}
+            mentions={mentions}
+            placeholder={placeholder}
+          />
         </ChatPanelThread>
       </ChatPanelMain>
     </ChatPanelRoot>

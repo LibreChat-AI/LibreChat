@@ -542,7 +542,7 @@ describe.each(paths)('the commands sent by %s', (_name, build) => {
           args: [
             { scheduleId: 'sched_a', scheduledFor: at, status: 'requires_action', fixedJob: null },
             { $set: { status: 'started', capacitySlot: 3, resumeClaimedAt: now } },
-            { ...hidden, returnDocument: 'after', returnOriginal: false },
+            { returnDocument: 'after', ...hidden, returnOriginal: false },
           ],
         },
       ]),

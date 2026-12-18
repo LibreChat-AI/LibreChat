@@ -10,13 +10,14 @@ import {
   createScheduleExecutionContext,
 } from './context';
 import { parseRunTrigger, captureTrigger } from './trigger';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const user = { id: 'owner', tenantId: 'tenant' };
 
 function scheduleFire({ manual = false, agentId = 'root-agent' as unknown } = {}) {
   return {
     user,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: agentId,
       scheduleId: 'spoofed',
@@ -63,7 +64,10 @@ describe('createScheduleExecutionContext', () => {
 
   it('ignores schedule fields copied into an ordinary request', () => {
     expect(
-      createScheduleExecutionContext({ ...scheduleFire(), _isAgentTrigger: false }),
+      createScheduleExecutionContext({
+        ...scheduleFire(),
+        ...asTurn({ triggered: false }, scheduleFire()),
+      }),
     ).toBeUndefined();
     expect(
       createScheduleExecutionContext({ user, body: { scheduleId: 'forged' } }),
@@ -256,7 +260,7 @@ describe('createRemoteExecutionContext', () => {
 
 describe('whether anybody can follow a sign-in prompt', () => {
   const trigger = (body: Record<string, unknown>) =>
-    createTriggerExecutionContext({ user, _isAgentTrigger: true, body });
+    createTriggerExecutionContext({ user, ...asTurn({ triggered: true }), body });
   const event = (source: Record<string, unknown>) => ({
     id: 'event-1',
     type: 'review.submitted',
@@ -394,7 +398,7 @@ describe('createTriggerExecutionContext', () => {
   /** A new conversation the trigger host starts for an event the public route accepted. */
   const fire = (source: Record<string, unknown> = { type: 'remote_api_key', id: 'key-1' }) => ({
     user,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: 'root-agent',
       clientRequestId: 'trigger_abc',
@@ -404,7 +408,7 @@ describe('createTriggerExecutionContext', () => {
   /** A later event the trigger host continues a bound conversation with. */
   const bound = () => ({
     user,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: 'root-agent',
       conversationId: 'conversation',
@@ -480,7 +484,7 @@ describe('createTriggerExecutionContext', () => {
   /** A turn the trigger host continues a conversation with, bound to no event source. */
   const unbound = (source: Record<string, unknown>, type: string) => ({
     user,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: 'root-agent',
       conversationId: 'conversation',
@@ -685,7 +689,9 @@ describe('createTriggerExecutionContext', () => {
   });
 
   it('has none for a request that is not a trigger, whatever its body says', () => {
-    expect(createTriggerExecutionContext({ ...fire(), _isAgentTrigger: false })).toBeUndefined();
+    expect(
+      createTriggerExecutionContext({ ...fire(), ...asTurn({ triggered: false }, fire()) }),
+    ).toBeUndefined();
     expect(createTriggerExecutionContext({ user, body: fire().body })).toBeUndefined();
   });
 
@@ -712,7 +718,7 @@ describe('createTriggerExecutionContext', () => {
     expect(
       createTriggerExecutionContext({
         user,
-        _isAgentTrigger: true,
+        ...asTurn({ triggered: true }),
         body: { agent_id: 'a', conversationId: 'conversation', clientRequestId: 'trigger_ghi' },
       }),
     ).toBeUndefined();
@@ -783,7 +789,7 @@ describe('createTriggerExecutionContext', () => {
     });
 
     it('records nothing for a turn a person sent, whatever its body says', () => {
-      const typed = { ...fire(), _isAgentTrigger: false };
+      const typed = { ...fire(), ...asTurn({ triggered: false }, fire()) };
       const copied = { user, body: { trigger: { event: { type: 'subagent.completion' } } } };
 
       expect(record(typed)).toBeUndefined();
@@ -821,13 +827,13 @@ describe('createTriggerExecutionContext', () => {
       const message = { messageId: 'first', text: 'hello', trigger: { event: { type: 'forged' } } };
       const typed = { messageId: 'typed', text: 'hello' };
 
-      expect(stampMessageTrigger({ _messageTrigger: trigger }, message)).toEqual({
+      expect(stampMessageTrigger({ ...asTurn({ trigger }) }, message)).toEqual({
         ...message,
         trigger,
       });
       expect(stampMessageTrigger({}, typed)).toBe(typed);
       expect(stampMessageTrigger(undefined, typed)).toBe(typed);
-      expect(stampMessageTrigger({ _messageTrigger: trigger }, null)).toBeNull();
+      expect(stampMessageTrigger({ ...asTurn({ trigger }) }, null)).toBeNull();
     });
 
     it('records nothing for an event whose time is no date', () => {
@@ -859,7 +865,7 @@ describe('createTriggerExecutionContext', () => {
       it('records it from a continuation a watch queued, as from a new turn', () => {
         const req = {
           user,
-          _isAgentTrigger: true,
+          ...asTurn({ triggered: true }),
           body: {
             agent_id: 'root-agent',
             conversationId: 'watching',
@@ -896,9 +902,9 @@ describe('createTriggerExecutionContext', () => {
       it('records none from a request only the trigger host did not make', () => {
         const req = withDetail({ type: 'subscription', id: 'sub_1' });
         const context = createTriggerExecutionContext(req);
-        expect(toMessageTrigger(context, { ...req, _isAgentTrigger: false })).not.toHaveProperty(
-          'detail',
-        );
+        expect(
+          toMessageTrigger(context, { ...req, ...asTurn({ triggered: false }, req) }),
+        ).not.toHaveProperty('detail');
         expect(toMessageTrigger(context)).not.toHaveProperty('detail');
       });
 
@@ -918,7 +924,7 @@ describe('captureTrigger', () => {
   };
   const keyFire = {
     user,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: 'root-agent',
       clientRequestId: 'trigger_abc',
@@ -955,7 +961,7 @@ describe('captureTrigger', () => {
     const origin = { agentId: 'root-agent', delivery };
     const turn = createTriggerExecutionContext({
       user,
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: 'handoff-agent',
         conversationId: 'conversation',
@@ -980,7 +986,7 @@ describe('captureTrigger', () => {
   it('keeps where a run with no subject began, and no subject', () => {
     const turn = createTriggerExecutionContext({
       user,
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: 'root-agent',
         conversationId: 'conversation',
@@ -1048,7 +1054,7 @@ describe('parseRunTrigger', () => {
   it('keeps the subject and delivery of a run source and nothing else', () => {
     const source = createTriggerExecutionContext({
       user,
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: 'root-agent',
         clientRequestId: 'trigger_abc',

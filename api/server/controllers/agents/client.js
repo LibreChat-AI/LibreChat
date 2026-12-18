@@ -172,6 +172,7 @@ const {
   isSkillPrimeMessage,
   collectFileIds,
   dedupeDocumentNames,
+  limitRequestPages,
   processTextWithTokenLimit,
   logAgentMemorySnapshot,
   createAgentMemoryCallback,
@@ -257,6 +258,10 @@ const {
   settleAssistantPrefix,
   assistantFailureNotice,
   processAssistantStream,
+  isTriggered,
+  readEventBinding,
+  readChatTurnState,
+  isConcurrencyExempt,
 } = require('@librechat/api');
 const {
   Run,
@@ -716,8 +721,8 @@ class AgentClient extends BaseClient {
     /** @type {AgentClientOptions} */
     this.options = Object.assign({ endpoint: options.endpoint }, clientOptions);
     if (
-      this.options.req?._isAgentTrigger === true &&
-      this.options.req?._agentEventBindingParentConversationId != null
+      isTriggered(this.options.req) &&
+      readEventBinding(this.options.req)?.parentConversationId != null
     ) {
       /** Preserve initialization-time semantic inputs before buildMessages
        * decorates live agent instructions with request memory/MCP context. */
@@ -1179,7 +1184,7 @@ class AgentClient extends BaseClient {
     if (!scopeOpen()) {
       return;
     }
-    const streamId = this.options.req?._resumableStreamId || null;
+    const streamId = readChatTurnState(this.options.req).streamId || null;
     const includeCost = this.options.req?.config?.interfaceConfig?.contextCost === true;
     /** Cross-endpoint labels (`activityEndpoint`) price with THEIR endpoint's
      *  rates. `undefined` is a MEANINGFUL result for a built-in label endpoint
@@ -1981,7 +1986,7 @@ class AgentClient extends BaseClient {
     });
     const persistedCodeEnvironmentDecision = resolvePersistableCodeEnvironmentDecision({
       conversationId: this.options.req.body.conversationId,
-      decision: this.options.req._codeEnvironmentDecision,
+      decision: readChatTurnState(this.options.req).codeEnvironment,
       conversation: this.options.req.resolvedConversation,
       requested: this.options.req.body,
     });
@@ -2305,7 +2310,7 @@ class AgentClient extends BaseClient {
    * @returns {Promise<void>}
    */
   publishRunContextMeta({ live = false } = {}) {
-    const streamId = this.options?.req?._resumableStreamId;
+    const streamId = readChatTurnState(this.options?.req).streamId;
     if (!streamId) {
       return Promise.resolve();
     }
@@ -2805,6 +2810,7 @@ class AgentClient extends BaseClient {
     }
     /** After the steer stamp, which adds replayed steers' documents of its own. */
     dedupeDocumentNames(payload, agentsById.values());
+    limitRequestPages(payload, agentsById.values());
     const memoryPayload = history.memory(payload);
     if (memoryPayload != null) {
       /** The memory copy feeds `processMemory` through the same
@@ -3371,7 +3377,7 @@ class AgentClient extends BaseClient {
 
     const messageId = this.responseMessageId + '';
     const conversationId = this.conversationId + '';
-    const streamId = this.options.req?._resumableStreamId || null;
+    const streamId = readChatTurnState(this.options.req).streamId || null;
     const [withoutKeys, processMemory] = await createMemoryProcessor({
       userId,
       agentId: memoryAgentId,
@@ -3803,7 +3809,7 @@ class AgentClient extends BaseClient {
      * callback must not dereference mutable client state. */
     const options = this.options;
     const res = options.res;
-    const streamId = options.req?._resumableStreamId || null;
+    const streamId = readChatTurnState(options.req).streamId || null;
     if (!res && !streamId) {
       return undefined;
     }
@@ -4192,7 +4198,7 @@ class AgentClient extends BaseClient {
     }
     if (!this.pendingRequestReleased) {
       try {
-        if (this.options.req?._scheduleConcurrencyExempt !== true) {
+        if (!isConcurrencyExempt(this.options.req)) {
           await decrementPendingRequest(this.options.req?.user?.id);
         }
         this.pendingRequestReleased = true;
@@ -4375,7 +4381,7 @@ class AgentClient extends BaseClient {
         // Bind the pause to the authoritative project identity/revision. The key is
         // server-only and is checked before provider/tool startup on resume.
         projectContextKey: getChatProjectContextKey(this.options.req?.chatProjectContext),
-        expiresAt: this.options.req?._agentEventBindingRetention?.expiredAt,
+        expiresAt: readChatTurnState(this.options.req).retention?.expiredAt,
         // Pin the graph-determining request fields so resume can't rebuild this paused
         // run on a different agent/tool set (esp. ephemeral agents, whose agent_id is
         // undefined so the id guard can't tell two configs apart).
@@ -4484,7 +4490,7 @@ class AgentClient extends BaseClient {
       const agentsEConfig = appConfig.endpoints?.[EModelEndpoint.agents];
       const topLevelAgents = [this.options.agent, ...(this.agentConfigs?.values() ?? [])];
       const runGrant = grantExecution(getMCPRequestContext(this.options.req));
-      const streamId = this.options.req?._resumableStreamId;
+      const streamId = readChatTurnState(this.options.req).streamId;
       const steering = this.buildSteerWiring(streamId);
       const sessionSpend = prepareSessionRunSpend({
         req: this.options.req,
@@ -4627,7 +4633,7 @@ class AgentClient extends BaseClient {
                 [LIBRECHAT_EVENT_ACTOR_INVOCATION_KEY]: this.eventActorInvocationId,
                 [LIBRECHAT_CHECKPOINT_OWNER_KEY]: checkpointOwnerNamespacePrefix(
                   this.options.req.user.id,
-                  this.options.req._agentEventBindingTenantId,
+                  readEventBinding(this.options.req)?.tenantId,
                 ),
                 ...(this.eventActorCheckpointId == null
                   ? {}
@@ -5821,7 +5827,7 @@ class AgentClient extends BaseClient {
       // graph otherwise has no `Graph.sessions` entries (especially cross-replica).
       const initialSessions = buildInitialToolSessions({ skillSessions, agents });
 
-      const streamId = this.options.req?._resumableStreamId;
+      const streamId = readChatTurnState(this.options.req).streamId;
       const activityLabel = this.buildActivityLabelWiring(streamId, abortController.signal);
       const activityPhase = this.buildActivityPhaseWiring(
         streamId,

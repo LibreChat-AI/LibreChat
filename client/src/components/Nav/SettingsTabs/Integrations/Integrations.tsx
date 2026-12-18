@@ -163,7 +163,8 @@ export default function Integrations() {
   }
   const discordEnabled =
     agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
-  if (discord.available && (discordEnabled || discord.hasApplications)) {
+  /** A failed read stays listed too: the Discord row shows the error and its own Retry. */
+  if (discord.available && (discordEnabled || discord.mayHaveApplications)) {
     entries.push({
       key: 'discord',
       name: localize('com_ui_discord_name'),

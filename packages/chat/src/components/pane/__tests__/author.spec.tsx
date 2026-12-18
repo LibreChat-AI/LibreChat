@@ -4,6 +4,7 @@
 import { ContentTypes } from 'librechat-data-provider';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
+import type { ChatPanelProps } from '../Panel';
 import { Stream } from '../../../__fixtures__/stream';
 import { ChatPanel } from '../Panel';
 
@@ -82,9 +83,10 @@ function serve() {
   Object.defineProperty(globalThis, 'fetch', { value: fetch, configurable: true });
 }
 
-const mount = () =>
+const mount = (props?: Pick<ChatPanelProps, 'renderMessageIcon'>) =>
   render(
     <ChatPanel
+      {...props}
       baseUrl="https://chat.example"
       sessionKey="session"
       headers={() => ({ Authorization: 'Bearer token' })}
@@ -235,6 +237,26 @@ describe('the author of a reply in ChatPanel', () => {
     await shows('West came second.');
     expect(author()).toEqual(drawn);
     expect(calls.filter((call) => call === `GET ${uploaded}`)).toHaveLength(1);
+  });
+
+  it("draws the host's icon from the first frame on, and the stock one where it has none", async () => {
+    mount({
+      renderMessageIcon: ({ iconData, agent }) =>
+        iconData?.isCreatedByUser ? undefined : (
+          <img src="https://host.example/mark.svg" alt={agent?.name ?? ''} />
+        ),
+    });
+    await open();
+    const marked = { name: agent.name, icon: 'https://host.example/mark.svg' };
+    expect(author()).toEqual(marked);
+    const write = await send(next.text);
+    await write(created(next, answer.messageId));
+    await screen.findByText(next.text);
+    expect(author()).toEqual(marked);
+    const [asked] = Array.from(document.querySelectorAll<HTMLElement>('.message-render'));
+    expect(asked).toHaveTextContent(prompt.text ?? '');
+    expect(asked.querySelector('img')).toBeNull();
+    expect(asked.querySelector('svg')).not.toBeNull();
   });
 
   it('names the first reply of a new chat, which has no earlier one to go by', async () => {

@@ -177,7 +177,7 @@ export function createUserMethods(
       skillStates?: Record<string, boolean>;
       createdAt?: Date;
       updatedAt?: Date;
-      idOnTheSource?: string;
+      idOnTheSource?: string | null;
       tenantId?: string;
       federatedTokens?: import('~/types').OIDCTokens;
       openidTokens?: import('~/types').OIDCTokens;
@@ -371,7 +371,7 @@ export function createUserMethods(
     await Balance.findOneAndUpdate(
       { _id: userId },
       { $setOnInsert: { ...initial, user: userId } },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     ).lean();
   }
 
@@ -485,7 +485,7 @@ export function createUserMethods(
       { ...expectedState, _id: userId },
       updateOperation,
       {
-        new: true,
+        returnDocument: 'after',
         runValidators: true,
       },
     ).lean<IUser>();
@@ -508,7 +508,7 @@ export function createUserMethods(
     const User = mongoose.models.User as mongoose.Model<IUser>;
     const after = favoritedAgentIds(User.castObject({ favorites }).favorites);
     const before = await User.findOneAndUpdate({ ...expectedState, _id: userId }, updateOperation, {
-      new: false,
+      returnDocument: 'before',
       runValidators: true,
       projection: { favorites: 1, tenantId: 1 },
     }).lean<Pick<IUser, 'favorites' | 'tenantId'>>();
@@ -611,7 +611,7 @@ export function createUserMethods(
         ...guard,
       },
       { $set: updateData, $unset: { expiresAt: '' } },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     )
       .select(TWO_FACTOR_ENROLLMENT_PROJECTION)
       .lean<IUser>();
@@ -684,7 +684,7 @@ export function createUserMethods(
           $set: { termsAccepted: true, termsAcceptedAt: new Date() },
           $unset: { termsAcceptedSource: 1 },
         },
-        { new: true, runValidators: true },
+        { returnDocument: 'after', runValidators: true },
       ).lean<IUser>();
       if (firstAcceptance) {
         await invalidateAuthUserDocCache(userId);
@@ -693,7 +693,7 @@ export function createUserMethods(
       const reacceptance = await User.findOneAndUpdate(
         { _id: userId, termsAcceptedAt: { $ne: null } },
         { $set: { termsAccepted: true } },
-        { new: true, runValidators: true },
+        { returnDocument: 'after', runValidators: true },
       ).lean<IUser>();
       if (reacceptance) {
         await invalidateAuthUserDocCache(userId);
@@ -1064,7 +1064,7 @@ export function createUserMethods(
     };
 
     const updated = await User.findByIdAndUpdate(userId, updateOperation, {
-      new: true,
+      returnDocument: 'after',
       runValidators: true,
     }).lean<IUser>();
     if (updated) {
@@ -1081,7 +1081,7 @@ export function createUserMethods(
     const updated = await User.findByIdAndUpdate(
       userId,
       { $set: { 'personalization.statefulCodeEnvironment': environment } },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     ).lean<IUser>();
     if (updated) {
       await invalidateAuthUserDocCache(userId);
@@ -1154,7 +1154,7 @@ export function createUserMethods(
       skillStates?: Record<string, boolean>;
       createdAt?: Date;
       updatedAt?: Date;
-      idOnTheSource?: string;
+      idOnTheSource?: string | null;
       tenantId?: string;
       federatedTokens?: import('~/types').OIDCTokens;
       openidTokens?: import('~/types').OIDCTokens;
@@ -1237,7 +1237,7 @@ export function createUserMethods(
     const updated = await User.findByIdAndUpdate(
       userId,
       { ...arrayOperation, $unset: { expiresAt: '' } },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     ).lean<IUser>();
     await invalidateAuthUserDocCache(userId);
     return updated;

@@ -44,7 +44,7 @@ const WCAG_MARK_MIN = 3;
 /** ClickHouse light holds Click UI's text.muted and chart hues, which sit under the WCAG floors by owner decision (4.05:1 text, 1.19:1 mark at the lowest). */
 const CLICK_UI_TEXT_MIN = 4;
 const CLICK_UI_MARK_MIN = 1.1;
-const SEARCH_LABEL = 'Search for people or groups by name or email';
+const SEARCH_LABEL = 'Search people or groups';
 
 /**
  * Mirrors `clickhouse-theme.spec.ts`'s URL-param bridge, extended with a second

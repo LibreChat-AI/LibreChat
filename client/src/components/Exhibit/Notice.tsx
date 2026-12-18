@@ -4,7 +4,7 @@ import type { LucideIcon } from 'lucide-react';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import useLocalize from '~/hooks/useLocalize';
 
-export type NoticeReason = 'failed' | 'silent' | 'busy' | 'expired' | 'gone' | 'error';
+export type NoticeReason = 'failed' | 'silent' | 'busy' | 'expired' | 'gone' | 'pruned' | 'error';
 
 const NOTICES: Record<
   NoticeReason,
@@ -34,6 +34,12 @@ const NOTICES: Record<
     detail: 'com_ui_exhibit_gone_info',
     neutral: true,
   },
+  pruned: {
+    icon: CircleOff,
+    title: 'com_ui_exhibit_pruned',
+    detail: 'com_ui_exhibit_pruned_info',
+    neutral: true,
+  },
   error: {
     icon: TriangleAlert,
     title: 'com_ui_exhibit_error',
@@ -44,9 +50,12 @@ const NOTICES: Record<
 /** Why there is no artifact to see, and the way on if there is one. */
 export default function Notice({
   reason,
+  info,
   onRetry,
 }: {
   reason: NoticeReason;
+  /** In place of the usual explanation. */
+  info?: string;
   onRetry?: () => void;
 }) {
   const localize = useLocalize();
@@ -58,10 +67,10 @@ export default function Notice({
       /** The frame has already tried once by itself, and a script that never ends would again. */
       autoRetry={false}
       title={localize(title)}
-      detail={localize(detail)}
+      detail={info ?? localize(detail)}
       tone={neutral ? 'neutral' : 'error'}
       labels={{
-        retry: localize('com_ui_retry'),
+        retry: localize(reason === 'pruned' ? 'com_ui_exhibit_newest' : 'com_ui_retry'),
         retrying: localize('com_ui_exhibit_loading'),
         countdown: () => '',
       }}

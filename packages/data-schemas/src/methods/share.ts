@@ -6,6 +6,8 @@ import {
   ContentTypes,
   FileSources,
   isConfiguredSender,
+  lockArtifactResult,
+  holdsArtifactContent,
 } from 'librechat-data-provider';
 import type { AnyKeys, QueryFilter, Model } from 'mongoose';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
@@ -650,13 +652,52 @@ function applyShareFileRoute(
   return next;
 }
 
+/** What a call to an artifact tool keeps: which call it was, how it ended and where it stands. */
+const ARTIFACT_CALL_FIELDS = [
+  'id',
+  'type',
+  'name',
+  'stepId',
+  'agentId',
+  'groupId',
+  'progress',
+  'runStepStatus',
+  'runStepDurationMs',
+] as const;
+
+function pickFields(source: Record<string, unknown>): Record<string, unknown> {
+  const picked: Record<string, unknown> = {};
+  for (const field of ARTIFACT_CALL_FIELDS) {
+    if (source[field] !== undefined) {
+      picked[field] = source[field];
+    }
+  }
+  return picked;
+}
+
 /**
- * A skill call's `skillId` and a skill edit's `skillLearning` stamp name records in the author's
- * library, which a shared view never opens, so a link (and a copy continued from it) carries
- * only the output the call recorded. Subagent transcripts nest calls of their own. Returns the
- * same array when no call has one.
+ * Sharing a chat does not share the artifacts in it: the person may not even be allowed to. So the
+ * call is put together anew from the fields above and the artifact's title, kind and version, and a
+ * field that is added to it later stays out until it is listed. The empty arguments are there for
+ * a copy of the chat, because providers refuse a call without any.
  */
-function withoutSkillIds(content: unknown[]): unknown[] {
+function lockArtifactCall(
+  part: Record<string, unknown>,
+  call: Record<string, unknown>,
+): Record<string, unknown> {
+  return {
+    ...pickFields(part),
+    tool_call: { ...pickFields(call), args: '{}', output: lockArtifactResult(call.output) },
+  };
+}
+
+/**
+ * Calls as everyone with the link may see them. A skill call's `skillId` names a record in the
+ * author's library, which a shared view never opens, so a link (and a copy continued from it)
+ * carries only the output the call recorded. Artifacts are locked (see `lockArtifactCall`).
+ * Subagent transcripts nest calls of their own. Returns the same array when nothing changes.
+ */
+function toPublicCalls(content: unknown[]): unknown[] {
   let result: unknown[] | null = null;
   for (let i = 0; i < content.length; i++) {
     const part = content[i] as Record<string, unknown> | null | undefined;
@@ -670,7 +711,12 @@ function withoutSkillIds(content: unknown[]): unknown[] {
       subagent_content: transcript,
       ...rest
     } = call as Record<string, unknown>;
-    const nested = Array.isArray(transcript) ? withoutSkillIds(transcript) : transcript;
+    if (holdsArtifactContent(rest.name)) {
+      result ??= [...content];
+      result[i] = lockArtifactCall(part, rest);
+      continue;
+    }
+    const nested = Array.isArray(transcript) ? toPublicCalls(transcript) : transcript;
     if (skillId === undefined && skillLearning === undefined && nested === transcript) {
       continue;
     }
@@ -688,8 +734,8 @@ function withoutSkillIds(content: unknown[]): unknown[] {
  * refs as a message's top-level `files`, so they follow the identical share
  * policy: dropped entirely when files are excluded from the link, sanitized and
  * rewritten to the share-scoped route (with anonymized ids) when included.
- * Skill calls lose their `skillId` (see `withoutSkillIds`). Returns the original
- * array untouched when nothing changed.
+ * Skill calls lose their `skillId` and artifacts are locked (see `toPublicCalls`). Returns
+ * the original array untouched when nothing changed.
  */
 export function anonymizeSharedContent(
   content: unknown[] | undefined,
@@ -709,7 +755,7 @@ export function anonymizeSharedContent(
   }
 
   let result: unknown[] | null = null;
-  const sanitized = withoutSkillIds(
+  const sanitized = toPublicCalls(
     sanitizeUIResourceContent(content, params.sanitizeUIResourceMarkers === true) as unknown[],
   );
   if (sanitized !== content) {
@@ -1977,7 +2023,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         { _id: share._id, shareId, user, __v: share.__v ?? { $exists: false } },
         update,
         {
-          new: true,
+          returnDocument: 'after',
           upsert: false,
           runValidators: true,
         },

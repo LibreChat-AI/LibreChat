@@ -183,13 +183,19 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
       }
       setValue('skills_enabled', scope !== SkillsScope.none, { shouldDirty: true });
       setValue('skills_scope', scope, { shouldDirty: true });
-      /** Authoring is a separate capability, but `off` must mean no skills at
-       *  all — leaving it set would still inject the skill-authoring tools. */
+      /** Authoring is a separate capability: turning skills Off clears a live
+       *  flag without stamping `false` onto agents that never set it, and
+       *  re-enabling skills from Off restores a previously cleared flag while
+       *  All <-> Selected switches keep an explicit API opt-out intact. */
       if (scope === SkillsScope.none) {
-        setValue('skill_authoring_enabled', false, { shouldDirty: true });
+        if (authoringEnabledValue === true) {
+          setValue('skill_authoring_enabled', false, { shouldDirty: true });
+        }
+      } else if (mode === SkillsScope.none && authoringEnabledValue === false) {
+        setValue('skill_authoring_enabled', true, { shouldDirty: true });
       }
     },
-    [mode, setValue],
+    [authoringEnabledValue, mode, setValue],
   );
 
   const modeOptions = useMemo(

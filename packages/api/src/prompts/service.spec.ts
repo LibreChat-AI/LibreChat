@@ -6,7 +6,12 @@ jest.mock('~/admin/secrets', () => ({
 
 import mongoose, { Types } from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { AccessRoleIds, PrincipalType, ResourceType } from 'librechat-data-provider';
+import {
+  AccessRoleIds,
+  PrincipalType,
+  PrincipalModel,
+  ResourceType,
+} from 'librechat-data-provider';
 import {
   logger,
   createModels,
@@ -950,6 +955,140 @@ describe('createPromptService', () => {
     });
   });
 
+  describe('deletePrompt group scoping', () => {
+    const grantOwner = (groupId: string) =>
+      mongoose.models.AclEntry.create({
+        principalType: PrincipalType.USER,
+        principalId: new Types.ObjectId(author),
+        principalModel: PrincipalModel.USER,
+        resourceType: ResourceType.PROMPTGROUP,
+        resourceId: new Types.ObjectId(groupId),
+        permBits: 15,
+      });
+    const aclCount = (groupId: string) =>
+      mongoose.models.AclEntry.countDocuments({
+        resourceType: ResourceType.PROMPTGROUP,
+        resourceId: new Types.ObjectId(groupId),
+      });
+
+    beforeEach(async () => {
+      await grantOwner(group._id);
+    });
+
+    afterEach(async () => {
+      await mongoose.models.AclEntry.deleteMany({});
+    });
+
+    it('refuses another group without revisions and leaves it and its ACL intact', async () => {
+      const other = await mongoose.models.PromptGroup.create({
+        name: 'Source-pointer group',
+        author: new Types.ObjectId(),
+        authorName: 'Other',
+        source: 'langfuse',
+        sourcePromptName: 'other-prompt',
+        sourceProjectId: 'project-1',
+        sourceDestination: 'destination-1',
+      });
+      const otherId = other._id.toString();
+      await grantOwner(otherId);
+
+      await expect(
+        service.deletePrompt({
+          groupId: otherId,
+          promptId: production._id,
+          loadedRevision: production,
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { type: 'invalid_input' } });
+
+      await expect(db.getPromptGroup({ _id: otherId })).resolves.not.toBeNull();
+      await expect(aclCount(otherId)).resolves.toBe(1);
+      await expect(db.getPrompt({ _id: production._id })).resolves.not.toBeNull();
+      await expect(db.getPromptGroup({ _id: group._id })).resolves.not.toBeNull();
+      await expect(aclCount(group._id)).resolves.toBe(1);
+    });
+
+    it('refuses another group with revisions and changes nothing', async () => {
+      const created = await service.createPromptGroup({
+        prompt: { prompt: 'Other prompt', type: 'text' },
+        group: { name: 'Other group' },
+        author: new Types.ObjectId().toString(),
+        authorName: 'Other',
+      });
+      if (!created.ok || created.value.prompt == null) {
+        throw new Error('Other group was not created');
+      }
+      const otherId = created.value.prompt.groupId;
+      await grantOwner(otherId);
+      const deleteSpy = jest.spyOn(db, 'deletePrompt');
+
+      await expect(
+        service.deletePrompt({
+          groupId: otherId,
+          promptId: production._id,
+          loadedRevision: production,
+        }),
+      ).resolves.toMatchObject({ ok: false, error: { type: 'invalid_input' } });
+
+      expect(deleteSpy).not.toHaveBeenCalled();
+      await expect(db.getPrompts({ groupId: otherId })).resolves.toHaveLength(1);
+      await expect(aclCount(otherId)).resolves.toBe(1);
+      await expect(db.getPrompts({ groupId: group._id })).resolves.toHaveLength(1);
+      await expect(aclCount(group._id)).resolves.toBe(1);
+    });
+
+    it('refuses a revision that cannot be found, without writing', async () => {
+      const deleteSpy = jest.spyOn(db, 'deletePrompt');
+
+      await expect(
+        service.deletePrompt({ groupId: group._id, promptId: missingId() }),
+      ).resolves.toMatchObject({ ok: false, error: { type: 'invalid_input' } });
+
+      expect(deleteSpy).not.toHaveBeenCalled();
+      await expect(db.getPromptGroup({ _id: group._id })).resolves.not.toBeNull();
+    });
+
+    it('deletes a revision from its own group and keeps the group', async () => {
+      const draft = await addRevision('Draft');
+
+      await expect(
+        service.deletePrompt({ groupId: group._id, promptId: draft._id, loadedRevision: draft }),
+      ).resolves.toEqual({ ok: true, value: { prompt: 'Prompt deleted successfully' } });
+
+      await expect(db.getPrompt({ _id: draft._id })).resolves.toBeNull();
+      await expect(db.getPrompt({ _id: production._id })).resolves.not.toBeNull();
+      await expect(aclCount(group._id)).resolves.toBe(1);
+    });
+
+    it('deletes the group and its ACL with the last revision', async () => {
+      await expect(
+        service.deletePrompt({
+          groupId: group._id,
+          promptId: production._id,
+          loadedRevision: production,
+        }),
+      ).resolves.toMatchObject({ ok: true, value: { promptGroup: { id: group._id } } });
+
+      await expect(db.getPrompt({ _id: production._id })).resolves.toBeNull();
+      await expect(db.getPromptGroup({ _id: group._id })).resolves.toBeNull();
+      await expect(aclCount(group._id)).resolves.toBe(0);
+    });
+
+    it('finishes a half-done last-revision cleanup for the loaded revision', async () => {
+      await mongoose.models.Prompt.deleteOne({ _id: production._id });
+
+      await expect(
+        service.deletePrompt({
+          groupId: group._id,
+          promptId: production._id,
+          loadedRevision: production,
+        }),
+      ).resolves.toMatchObject({ ok: true, value: { promptGroup: { id: group._id } } });
+
+      await expect(db.getPromptGroup({ _id: group._id })).resolves.toBeNull();
+      await expect(aclCount(group._id)).resolves.toBe(0);
+    });
+  });
+
   describe('a source without mutations', () => {
     it('returns unsupported for each mutation before validating or writing', async () => {
       const {
@@ -984,13 +1123,16 @@ describe('createPromptService', () => {
       await expect(
         readOnly.deletePrompt({ groupId: group._id, promptId: production._id }),
       ).resolves.toEqual({ ok: false, error: { type: 'unsupported', operation: 'deletePrompt' } });
-      await expect(readOnly.getPrompts({ groupId: group._id })).resolves.toHaveLength(1);
 
       expect(readPrompt).not.toHaveBeenCalled();
       expect(readGroup).not.toHaveBeenCalled();
       expect(savePrompt).not.toHaveBeenCalled();
       expect(makePromptProduction).not.toHaveBeenCalled();
       expect(deletePrompt).not.toHaveBeenCalled();
+
+      /** Reading revisions checks the group once, so a taken-down marketplace copy stays hidden. */
+      await expect(readOnly.getPrompts({ groupId: group._id })).resolves.toHaveLength(1);
+      expect(readGroup).toHaveBeenCalledTimes(1);
     });
   });
 

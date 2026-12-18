@@ -1,5 +1,4 @@
 import mongoose from 'mongoose';
-import { RetentionMode } from 'librechat-data-provider';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type {
   ResponseReservation,
@@ -8,18 +7,16 @@ import type {
   ResponseResumeReservation,
   ResponseTerminalReceipt,
 } from './response';
-import type { ResponseTurnWrites } from './responseTurn';
 import {
   closeResponseScopes,
   eraseResponseRecords,
   createResponseRetention,
 } from './responseScope';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
+import { interceptWrites, waitForPause } from './test-helpers';
 import { createConversationMethods } from './conversation';
 import { createConversationImportMethods } from './import';
-import { materializeResponseTurn } from './responseTurn';
 import { createResponseStorage } from './response';
-import { waitForPause } from './test-helpers';
 import { createModels } from '~/models';
 
 let mongo: MongoMemoryReplSet;
@@ -144,69 +141,7 @@ it('propagates conversation retention before parent persistence and never length
     });
   }));
 
-it('releases the bookmarks of a chat its committed turn converts, and none for an aborted one', () =>
-  scoped(async () => {
-    createModels(mongoose);
-    const conversationId = 'bookmarked-before-ephemeral';
-    await mongoose.models.Conversation.create({
-      conversationId,
-      user: owner.userId,
-      title: 'Bookmarked before the mode',
-      endpoint: 'agents',
-      tags: ['probe-tag'],
-    });
-    /** Shared with another visible chat, so a second release would show as 0, not hit the clamp. */
-    await mongoose.models.ConversationTag.create({
-      user: owner.userId,
-      tag: 'probe-tag',
-      count: 2,
-      position: 0,
-    });
-    const writes: ResponseTurnWrites = {
-      intentJSON: '{}',
-      context: {
-        userId: owner.userId,
-        interfaceConfig: { retentionMode: RetentionMode.EPHEMERAL, temporaryChatRetention: 24 },
-      },
-      conversation: { conversationId, endpoint: 'agents' },
-      initialAgentId: null,
-      messages: [],
-    };
-    const read = async () => ({
-      conversation: await mongoose.models.Conversation.findOne({ conversationId })
-        .select('isTemporary tags')
-        .lean(),
-      count: (
-        await mongoose.models.ConversationTag.findOne({ user: owner.userId, tag: 'probe-tag' })
-          .select('count')
-          .lean<{ count: number }>()
-      )?.count,
-    });
-
-    const session = await mongoose.startSession();
-    try {
-      await expect(
-        session.withTransaction(async () => {
-          await materializeResponseTurn(mongoose, session, writes);
-          throw new Error('Publication refused');
-        }),
-      ).rejects.toThrow('Publication refused');
-      expect(await read()).toMatchObject({
-        conversation: { isTemporary: false, tags: ['probe-tag'] },
-        count: 2,
-      });
-
-      await session.withTransaction(() => materializeResponseTurn(mongoose, session, writes));
-      expect(await read()).toMatchObject({
-        conversation: { isTemporary: true, tags: [] },
-        count: 1,
-      });
-    } finally {
-      await session.endSession();
-    }
-  }));
-
-it('applies newly resolved expiry to replay and sibling payloads in the reservation transaction', () =>
+it('applies newly resolved expiry to replay and sibling payloads', () =>
   scoped(async () => {
     await storage.reserve(reservation());
     await storage.reserve(reservation({ responseId: 'resp_sibling', requestKey: 'sibling' }));
@@ -250,7 +185,7 @@ it('replays concurrent retries against the winning conversation rather than thei
     expect(await mongoose.models.StoredResponse.countDocuments({})).toBe(1);
   }));
 
-it('rolls back admission writes when insertion fails before commit', () =>
+it('accepts nothing when the insertion fails', () =>
   scoped(async () => {
     jest
       .spyOn(mongoose.models.StoredResponse.collection, 'insertOne')
@@ -356,20 +291,14 @@ it('fences an in-flight response before import rollback deletes its conversation
       tenantId: owner.tenantId,
       conversationIds: ['conversation-one'],
     });
-    const drained = Promise.allSettled([pending, rollback]);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(
-        await mongoose.models.Conversation.exists({ conversationId: 'conversation-one' }),
-      ).not.toBeNull();
+      await rollback;
     } finally {
       release();
       paused.mockRestore();
-      await drained;
     }
-    expect((await pending).ok).toBe(true);
-    await rollback;
-    expect(await storage.read(owner, 'resp_one')).toBeNull();
+    expect(await pending).toEqual({ ok: false, code: 'response_unavailable' });
+    expect(await mongoose.models.StoredResponse.countDocuments({})).toBe(0);
     expect(
       await mongoose.models.Conversation.exists({ conversationId: 'conversation-one' }),
     ).toBeNull();
@@ -1256,59 +1185,6 @@ it('does not close another tenant or owner and retains only hashed scope metadat
     expect(anchors).not.toContain('Hello');
   }));
 
-it.each(['owner', 'conversation', 'retention'])(
-  'waits for admitted insertion before %s erasure sweeps records',
-  (kind) =>
-    scoped(async () => {
-      let entered!: () => void;
-      let release!: () => void;
-      const started = new Promise<void>((resolve) => {
-        entered = resolve;
-      });
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const collection = mongoose.models.StoredResponse.collection;
-      const insert = collection.insertOne.bind(collection);
-      const paused = jest.spyOn(collection, 'insertOne').mockImplementation(async (...args) => {
-        entered();
-        await gate;
-        return insert(...args);
-      });
-      const pending = storage.reserve(reservation());
-      await waitForPause(started, pending);
-      let erased = false;
-      const intent =
-        kind === 'retention'
-          ? createResponseRetention(mongoose)(owner, 'conversation-one', new Date(Date.now() - 1))
-          : closeResponseScopes(
-              mongoose,
-              owner,
-              kind === 'conversation' ? ['conversation-one'] : undefined,
-            );
-      const erasure = intent.then(async () => {
-        await mongoose.models.StoredResponse.deleteMany({ userId: owner.userId });
-        erased = true;
-      });
-      const drained = Promise.allSettled([pending, erasure]);
-      try {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-        expect(erased).toBe(false);
-      } finally {
-        release();
-        paused.mockRestore();
-        await drained;
-      }
-      expect((await pending).ok).toBe(true);
-      await erasure;
-      expect(await mongoose.models.StoredResponse.countDocuments({})).toBe(0);
-      expect(await storage.reserve(reservation())).toEqual({
-        ok: false,
-        code: 'response_unavailable',
-      });
-    }),
-);
-
 it.each(['owner_deleted', 'conversation_deleted', 'expired'] as const)(
   'keeps %s cleanup authority after private row removal without inventing a deadline',
   (retirement) =>
@@ -1561,29 +1437,6 @@ it('propagates cleanup lookup outages instead of treating retained metadata as a
     );
   }));
 
-it.each(['session', 'commit'] as const)(
-  'retries reservation after a transient capability %s failure',
-  (failure) =>
-    scoped(async () => {
-      const fresh = createResponseStorage(mongoose);
-      if (failure === 'session')
-        jest
-          .spyOn(mongoose, 'startSession')
-          .mockRejectedValueOnce(new Error('transient probe outage'));
-      else {
-        const session = await mongoose.startSession();
-        jest
-          .spyOn(session, 'commitTransaction')
-          .mockRejectedValueOnce(new Error('transient probe outage'));
-        jest.spyOn(mongoose, 'startSession').mockResolvedValueOnce(session);
-      }
-      await expect(fresh.reserve(reservation())).rejects.toThrow('transient probe outage');
-      expect(await mongoose.models.StoredResponse.countDocuments({})).toBe(0);
-      expect(await mongoose.models.ResponseScope.countDocuments({})).toBe(0);
-      expect(await fresh.reserve(reservation())).toMatchObject({ ok: true, replayed: false });
-    }),
-);
-
 it('keeps response-bound conversation identity immutable without cancelling its work', () =>
   scoped(async () => {
     createModels(mongoose);
@@ -1660,7 +1513,7 @@ it('fences an empty old identity and propagates retention to its replacement bef
     expect(await storage.read(owner, 'resp_one')).toBeNull();
   }));
 
-it('serializes ID replacement with a reservation already inserting private data', () =>
+it('refuses a reservation whose conversation ID is replaced while it inserts', () =>
   scoped(async () => {
     createModels(mongoose);
     const methods = createConversationMethods(mongoose, {
@@ -1684,77 +1537,24 @@ it('serializes ID replacement with a reservation already inserting private data'
     });
     const pending = storage.reserve(reservation({ conversationId: 'racing-source' }));
     await waitForPause(started, pending);
-    let settled = false;
-    const replacement = methods
-      .saveConvo(
-        { userId: owner.userId },
-        {
-          conversationId: 'racing-source',
-          newConversationId: 'replacement',
-          endpoint: 'agents',
-        },
-      )
-      .then((value) => {
-        settled = true;
-        return value;
-      });
-    const drained = Promise.allSettled([pending, replacement]);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(settled).toBe(false);
+      expect(
+        await methods.saveConvo(
+          { userId: owner.userId },
+          {
+            conversationId: 'racing-source',
+            newConversationId: 'replacement',
+            endpoint: 'agents',
+          },
+        ),
+      ).toMatchObject({ conversationId: 'replacement' });
     } finally {
       release();
       paused.mockRestore();
-      await drained;
     }
-    expect(await pending).toMatchObject({ ok: true });
-    expect(await replacement).toEqual({
-      message: 'Conversation ID cannot be replaced after persistence.',
-    });
-    expect(await storage.read(owner, 'resp_one')).toMatchObject({
-      conversationId: 'racing-source',
-    });
-    expect(
-      await mongoose.models.Conversation.exists({ conversationId: 'racing-source' }),
-    ).toBeNull();
+    expect(await pending).toEqual({ ok: false, code: 'response_unavailable' });
+    expect(await mongoose.models.StoredResponse.countDocuments({})).toBe(0);
   }));
-
-it.each(['transient_read', 'missing_canary', 'failed_canary_create'] as const)(
-  'classifies capability probe errors without caching an outage: %s',
-  (kind) =>
-    scoped(async () => {
-      const db = mongoose.connection.db!;
-      const probe = db.collection('__transaction_test__');
-      const collection = db.collection.bind(db);
-      jest
-        .spyOn(db, 'collection')
-        .mockImplementation((name, options) =>
-          name === '__transaction_test__' ? probe : collection(name, options),
-        );
-      const failure =
-        kind === 'transient_read'
-          ? new Error('transient database read outage')
-          : new mongoose.mongo.MongoServerError({
-              code: 303,
-              message: 'Feature not supported: non-existent collection in transaction',
-            });
-      const read = jest.spyOn(probe, 'findOne').mockRejectedValueOnce(failure);
-      if (kind === 'failed_canary_create')
-        jest
-          .spyOn(db, 'createCollection')
-          .mockRejectedValueOnce(new Error('canary creation denied'));
-      const fresh = createResponseStorage(mongoose);
-      if (kind === 'missing_canary') {
-        expect(await fresh.reserve(reservation())).toMatchObject({ ok: true });
-        expect(read).toHaveBeenCalledTimes(2);
-      } else {
-        await expect(fresh.reserve(reservation())).rejects.toThrow(
-          kind === 'transient_read' ? 'transient database read outage' : 'canary creation denied',
-        );
-        expect(await fresh.reserve(reservation())).toMatchObject({ ok: true });
-      }
-    }),
-);
 
 it('never renames a source conversation inserted after initial assignment checked absence', () =>
   scoped(async () => {
@@ -1934,6 +1734,10 @@ async function runningForReview() {
 
 it('publishes one immutable pause independently of polling before and after publication', () =>
   scoped(async () => {
+    const checkpoint = {
+      ...review,
+      projectionJSON: JSON.stringify({ rounds: [['item', 'call', 'round']] }),
+    };
     const running = await runningForReview();
     for (let i = 0; i < 30; i++) {
       const current = (await storage.read(owner, 'resp_one'))!;
@@ -1948,12 +1752,12 @@ it('publishes one immutable pause independently of polling before and after publ
     }
     const attempts = await Promise.all(
       Array.from({ length: 12 }, () =>
-        storage.publishReview(owner, 'resp_one', { execution: running }, 10, review, '{}'),
+        storage.publishReview(owner, 'resp_one', { execution: running }, 10, checkpoint, '{}'),
       ),
     );
     expect(attempts.every((result) => result.ok)).toBe(true);
     const paused = (await storage.read(owner, 'resp_one'))!;
-    expect(paused.review).toEqual(review);
+    expect(paused.review).toEqual(checkpoint);
     expect(paused.revision).toBe(running.revision + 31);
     const projected = await storage.publish(owner, 'resp_one', paused.revision, {
       status: 'requires_action',
@@ -1962,7 +1766,7 @@ it('publishes one immutable pause independently of polling before and after publ
     if (!projected.ok) throw new Error('Projection failed');
     for (const execution of [running, projected.record]) {
       expect(
-        (await storage.publishReview(owner, 'resp_one', { execution }, 10, review, '{}')).ok,
+        (await storage.publishReview(owner, 'resp_one', { execution }, 10, checkpoint, '{}')).ok,
       ).toBe(true);
       expect(
         await storage.publishReview(
@@ -1970,7 +1774,17 @@ it('publishes one immutable pause independently of polling before and after publ
           'resp_one',
           { execution },
           10,
-          { ...review, partialResponseJSON: '{"changed":true}' },
+          { ...checkpoint, projectionJSON: undefined },
+          '{}',
+        ),
+      ).toEqual({ ok: false, code: 'response_conflict' });
+      expect(
+        await storage.publishReview(
+          owner,
+          'resp_one',
+          { execution },
+          10,
+          { ...checkpoint, partialResponseJSON: '{"changed":true}' },
           '{}',
         ),
       ).toEqual({ ok: false, code: 'response_conflict' });
@@ -1978,7 +1792,7 @@ it('publishes one immutable pause independently of polling before and after publ
     const saved = (await storage.read(owner, 'resp_one'))!;
     expect(saved.revision).toBe(projected.record.revision);
     expect(saved.responseJSON).toBe('{"projection":"new"}');
-    expect(saved.review).toEqual(review);
+    expect(saved.review).toEqual(checkpoint);
   }));
 
 it.each(['agentId', 'conversationId', 'sourceKeyId', 'generationCreatedAt'] as const)(
@@ -2187,48 +2001,58 @@ it('cannot finish a pending terminal receipt after scope closure even when physi
     expect(await mongoose.models.StoredResponse.countDocuments({})).toBe(1);
   }));
 
-it('does not return an aborted attempt success when the transaction retries after scope closure', () =>
-  scoped(async () => {
-    await storage.reserve(reservation());
-    const enrolled = await storage.publish(owner, 'resp_one', 0, {
-      status: 'in_progress',
-      responseJSON: '{}',
-      generationCreatedAt: 17,
-    });
-    if (!enrolled.ok) throw new Error('Enrollment failed');
-    const outcome: ResponseTerminalReceipt = {
-      generationCreatedAt: 17,
-      providerExecutionId: 'provider-retry',
-      status: 'completed',
-      responseJSON: '{"private":"answer"}',
-    };
-    const session = await mongoose.startSession();
-    const start = jest.spyOn(mongoose, 'startSession').mockResolvedValueOnce(session);
-    const commit = jest.spyOn(session, 'commitTransaction').mockImplementationOnce(async () => {
-      await session.abortTransaction();
-      await closeResponseScopes(mongoose, owner, ['conversation-one']);
-      const error = new mongoose.mongo.MongoServerError({
-        message: 'Retry transaction after closure',
+it.each(['prepareTerminal', 'stageTerminal', 'cancelOrphan', 'settleDispatch'] as const)(
+  'shows and keeps nothing that %s writes while its scope closes',
+  (method) =>
+    scoped(async () => {
+      await storage.reserve(reservation({ dispatch: true }));
+      const enrolled = await storage.publish(owner, 'resp_one', 0, {
+        status: 'in_progress',
+        responseJSON: '{}',
+        generationCreatedAt: 17,
       });
-      error.addErrorLabel('TransientTransactionError');
-      throw error;
-    });
-    try {
-      expect(
-        await storage.stageTerminal(owner, 'resp_one', { execution: enrolled.record }, outcome),
-      ).toEqual({ ok: false, code: 'response_conflict' });
-      expect(commit).toHaveBeenCalledTimes(2);
+      if (!enrolled.ok) throw new Error('Enrollment failed');
+      const outcome: ResponseTerminalReceipt = {
+        generationCreatedAt: 17,
+        providerExecutionId: 'provider-retry',
+        status: 'completed',
+        responseJSON: '{"private":"answer"}',
+      };
+      const { StoredResponse } = mongoose.models;
+      const stopped =
+        method === 'cancelOrphan' && (await storage.requestCancellation(owner, 'resp_one', 1));
+      let closed = false;
+      const restore = interceptWrites(mongoose, {
+        before: async () => {
+          if (closed) return;
+          closed = true;
+          await closeResponseScopes(mongoose, owner, ['conversation-one']);
+        },
+      });
+      const { record } = enrolled;
+      await {
+        prepareTerminal: () =>
+          storage.prepareTerminal(owner, 'resp_one', { execution: record }, outcome),
+        stageTerminal: () =>
+          storage.stageTerminal(owner, 'resp_one', { execution: record }, outcome),
+        cancelOrphan: () => storage.cancelOrphan(stopped || record, '{"private":"cancelled"}'),
+        settleDispatch: () =>
+          storage.settleDispatch(owner, 'resp_one', { kind: 'create', id: 'resp_one' }),
+      }[method]();
+      restore();
+      expect(closed).toBe(true);
       expect(await storage.read(owner, 'resp_one')).toBeNull();
-      const stored = await mongoose.models.StoredResponse.findOne({
-        responseId: 'resp_one',
-      }).lean();
-      expect(stored).toMatchObject({ status: 'in_progress' });
-      expect(stored).not.toHaveProperty('pendingTerminal');
-    } finally {
-      start.mockRestore();
-      commit.mockRestore();
-    }
-  }));
+      const { revision } = (await StoredResponse.findOne({ responseId: 'resp_one' }).lean<{
+        revision: number;
+      }>()) ?? { revision: 0 };
+      expect(await storage.finishTerminal(owner, 'resp_one', revision, outcome)).toEqual({
+        ok: false,
+        code: 'response_conflict',
+      });
+      await eraseResponseRecords(mongoose, owner, ['conversation-one']);
+      expect(await StoredResponse.countDocuments({})).toBe(0);
+    }),
+);
 
 it.each(['prepared', 'pending'] as const)(
   'keeps %s materialization private until exact publication completes',
@@ -2390,7 +2214,7 @@ it('atomically reserves a dispatch outbox and exposes only bounded maintenance i
     const result = await storage.reserve({ ...reservation(), dispatch: true });
     expect(result).toMatchObject({
       ok: true,
-      record: { dispatchOutbox: { kind: 'create', id: 'resp_one', state: 'pending' } },
+      record: { dispatchOutbox: { kind: 'create', id: 'resp_one', state: 'reserved' } },
     });
     const page = await runAsSystem(() => storage.listPendingDispatches(undefined, 1, false));
     expect(page.responses).toEqual([{ ...owner, responseId: 'resp_one' }]);

@@ -27,7 +27,7 @@ async function startWorker(graph = 'complex') {
       env: {
         ...process.env,
         SDK_RUNTIME_ID: 'remote-example',
-        SDK_RUNTIME_PORT: '8804',
+        SDK_RUNTIME_PORT: process.env.E2E_REMOTE_SDK_PORT ?? '8804',
         SDK_RUNTIME_SECRET: 'e2e-remote-sdk-fixture-secret-not-a-production-key',
         SDK_EXAMPLE_GRAPH: graph,
         SDK_EXAMPLE_LIVE_MODEL: 'false',

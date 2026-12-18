@@ -353,13 +353,17 @@ describe('Meilisearch Mongoose plugin', () => {
       await Model.findOneAndUpdate(
         filter,
         { title: 'first', user: 'user', isTemporary: false, expiredAt: null },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
       await waitForMock(mockAddDocuments);
       expect(mockAddDocuments).toHaveBeenCalledTimes(1);
 
       for (let index = 0; index < 10; index++) {
-        await Model.findOneAndUpdate(filter, { title: `title-${index}` }, { new: true });
+        await Model.findOneAndUpdate(
+          filter,
+          { title: `title-${index}` },
+          { returnDocument: 'after' },
+        );
       }
       expect(findById).toHaveBeenCalledTimes(1);
       unblock();
@@ -398,7 +402,7 @@ describe('Meilisearch Mongoose plugin', () => {
           status: 'running',
         },
       },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
 
     expect(mockAddDocuments).not.toHaveBeenCalled();
@@ -423,7 +427,7 @@ describe('Meilisearch Mongoose plugin', () => {
             status: 'running',
           },
         },
-        { upsert: true, new: true, projection: { unfinished: 1 } },
+        { upsert: true, returnDocument: 'after', projection: { unfinished: 1 } },
       )
       .lean();
 
@@ -451,7 +455,7 @@ describe('Meilisearch Mongoose plugin', () => {
       .findOneAndUpdate(
         { messageId, user: 'user-explicit' },
         { $set: { 'subagentTask.resultClaim': { kind: 'manual', claimId: 'claim-1' } } },
-        { new: true, projection: { messageId: 1, subagentTask: 1 } },
+        { returnDocument: 'after', projection: { messageId: 1, subagentTask: 1 } },
       )
       .lean();
 
@@ -915,7 +919,7 @@ describe('Meilisearch Mongoose plugin', () => {
     await conversationModel.findOneAndUpdate(
       { conversationId },
       { $set: { title: 'Updated via findOneAndUpdate' } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     const storedDoc = await conversationModel.collection.findOne({ conversationId });
 

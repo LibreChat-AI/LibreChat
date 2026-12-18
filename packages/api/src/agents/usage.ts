@@ -98,6 +98,7 @@ interface RawProviderUsage {
 interface ModelEndOutput {
   usage_metadata?: UsageMetadata;
   response_metadata?: {
+    model_provider?: string;
     usage?: RawProviderUsage | null;
     /** Bedrock's streamed `metadata` event */
     metadata?: { usage?: RawProviderUsage | null } | null;
@@ -886,7 +887,7 @@ function hasSummarizationBaseURLOverride(parameters: unknown): boolean {
 }
 
 function resolveCanonicalEndpoint(
-  rawEndpoint: string | undefined,
+  rawEndpoint: string | null | undefined,
   appConfig?: AppConfig,
 ):
   | { canonical: string; sdkProvider: string; customEndpointConfig?: Partial<TEndpoint> }
@@ -1021,7 +1022,7 @@ export async function createAgentTokenConfigResolver({
   byAgentId?: Map<string, EndpointTokenConfig | undefined>;
   fallback?: EndpointTokenConfig;
   appConfig?: AppConfig;
-  primaryEndpoint?: string;
+  primaryEndpoint?: string | null;
   userId?: string;
   tenantId?: string | null;
   tokenConfigStore?: TokenConfigStore;
@@ -1085,7 +1086,7 @@ export function resolveAgentTokenConfig({
   fallback?: EndpointTokenConfig;
   usageType?: string | null;
   appConfig?: AppConfig;
-  primaryEndpoint?: string;
+  primaryEndpoint?: string | null;
   summarizationTokenConfig?: ResolvedSummarizationTokenConfig;
   resolver?: (
     usage?: Pick<UsageMetadata, 'agentId' | 'usage_type'> | null,

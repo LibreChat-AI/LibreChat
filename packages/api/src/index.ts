@@ -29,6 +29,7 @@ export * from './mcp/MCPManager';
 export * from './mcp/connection';
 export * from './mcp/toolsChanged';
 export * from './mcp/defer';
+export * from './mcp/signin';
 export * from './mcp/oauth';
 export * from './mcp/oauth/routes';
 export * from './mcp/auth';
@@ -53,6 +54,9 @@ export * from './mcp/request';
 export * from './mcp/admission';
 export * from './mcp/agent';
 export * from './mcp/arguments';
+export * from './mcp/contact';
+export * from './mcp/configs';
+export * from './mcp/obo';
 export * from './mcp/reinitialize';
 export * from './mcp/readiness';
 export * from './mcp/connect';
@@ -106,6 +110,7 @@ export * from './actions';
 export * from './prompts';
 /* Projects */
 export * from './projects';
+export * from './marketplace';
 /* Conversations */
 export * from './conversations';
 export * from './titles';

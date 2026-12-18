@@ -37,16 +37,18 @@ import {
   mbToBytes,
   inferMimeType,
   convertStringsToRegex,
+  canToolResourceConsume,
+  getFileSearchAccept,
 } from 'librechat-data-provider';
 import type {
   TFile,
   TError,
+  RegexLike,
   TFileUpload,
   TChatProjectFile,
   TChatProjectsConfig,
 } from 'librechat-data-provider';
 import type { RefObject } from 'react';
-import type { FileView } from '~/components/Chat/Input/Composer/Files';
 import {
   useAddProjectFileMutation,
   useGetStartupConfig,
@@ -58,9 +60,9 @@ import {
 import { useAgentCapabilities, useGetAgentsConfig, useHasAccess, useLocalize } from '~/hooks';
 import { OverflowTooltip, Refresh, ScrollSentinel, useRefresh } from '~/components/ui';
 import { getDisplayType } from '~/components/Chat/Messages/Content/FilePreviewDialog';
-import FileGrid, { FILE_VIEWS } from '~/components/Chat/Input/Composer/Files';
 import { CatalogContent } from '~/components/Chat/Input/Composer/Catalog';
 import { NotificationSeverity, type LocalizeFunction } from '~/common';
+import FileGrid from '~/components/Chat/Input/Composer/Files';
 import { getResponseErrorCode } from '~/utils/errors';
 import ProjectFileDialog from './ProjectFileDialog';
 import { formatProjectCount } from './format';
@@ -95,21 +97,22 @@ const getUploadErrorMessage = (error: unknown, localize: LocalizeFunction): stri
 
 type ProjectFileLimits = NonNullable<TChatProjectsConfig['files']>;
 
-/** Names the `projects.files` limit a file breaks, so it is refused before it is uploaded. */
+/** Names the file-search or `projects.files` limit a file breaks, so it is refused before upload. */
 const getFileLimitMessage = (
   file: File,
   limits: ProjectFileLimits | undefined,
+  supportedMimeTypes: RegexLike[] | undefined,
   localize: LocalizeFunction,
 ): string | undefined => {
   if (limits?.fileSizeLimit != null && file.size > mbToBytes(limits.fileSizeLimit)) {
     return localize('com_ui_project_file_too_large', { size: limits.fileSizeLimit });
   }
-  if (
-    limits?.supportedMimeTypes != null &&
-    !convertStringsToRegex(limits.supportedMimeTypes).some((pattern) =>
-      pattern.test(inferMimeType(file.name, file.type)),
-    )
-  ) {
+  const mimeType = inferMimeType(file.name, file.type);
+  const baseMimeType = mimeType.split(';', 1)[0].trim().toLowerCase();
+  if (!canToolResourceConsume(EToolResources.file_search, baseMimeType)) {
+    return localize('com_ui_project_file_type_unsupported');
+  }
+  if (supportedMimeTypes != null && !supportedMimeTypes.some((pattern) => pattern.test(mimeType))) {
     return localize('com_ui_project_file_type');
   }
   return undefined;
@@ -196,6 +199,14 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
   const { data: startupConfig } = useGetStartupConfig();
   const projectFileLimit = startupConfig?.projects?.maxFiles ?? MAX_CHAT_PROJECT_FILES;
   const fileLimits = startupConfig?.projects?.files;
+  const supportedMimeTypes = useMemo(
+    () =>
+      fileLimits?.supportedMimeTypes != null
+        ? convertStringsToRegex(fileLimits.supportedMimeTypes)
+        : undefined,
+    [fileLimits?.supportedMimeTypes],
+  );
+  const fileAccept = useMemo(() => getFileSearchAccept(supportedMimeTypes), [supportedMimeTypes]);
   const canUseFileSearch = useHasAccess({
     permissionType: PermissionTypes.FILE_SEARCH,
     permission: Permissions.USE,
@@ -223,11 +234,6 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
   const [selectedFile, setSelectedFile] = useState<TChatProjectFile | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
   const deferredPickerSearch = useDeferredValue(pickerSearch);
-  const [pickerView, setPickerView] = useState<FileView>('all');
-  const fileViewOptions = useMemo(
-    () => FILE_VIEWS.map((option) => ({ value: option.value, label: localize(option.labelKey) })),
-    [localize],
-  );
   const [uploading, setUploading] = useState<UploadState[]>([]);
   const pendingUploadIdsRef = useRef(new Set<string>());
   const optimisticAttachedIdsRef = useRef(new Set<string>());
@@ -360,7 +366,6 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
   ]);
   useEffect(() => {
     setPickerSearch('');
-    setPickerView('all');
   }, [project._id]);
 
   const addExistingFile = async (fileId: string) => {
@@ -445,7 +450,7 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
     const refused: UploadState[] = [];
     const valid: File[] = [];
     for (const file of selected) {
-      const errorMessage = getFileLimitMessage(file, fileLimits, localize);
+      const errorMessage = getFileLimitMessage(file, fileLimits, supportedMimeTypes, localize);
       if (errorMessage) {
         refused.push({
           id: v4(),
@@ -506,7 +511,10 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
     if (pendingUploadIdsRef.current.has(item.id) || (!item.fileId && !canUploadFromDevice)) {
       return;
     }
-    if (!item.fileId && getFileLimitMessage(item.file, fileLimits, localize) != null) {
+    if (
+      !item.fileId &&
+      getFileLimitMessage(item.file, fileLimits, supportedMimeTypes, localize) != null
+    ) {
       return;
     }
     if (getEffectiveFileCount() >= projectFileLimit) {
@@ -560,7 +568,7 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
             </span>
           )}
         </div>
-        <FileUpload ref={inputRef} handleFileChange={handleUploadChange}>
+        <FileUpload ref={inputRef} accept={fileAccept} handleFileChange={handleUploadChange}>
           <DropdownPopup
             portal={true}
             focusLoop={true}
@@ -818,25 +826,21 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
             searchLabel={localize('com_ui_search_files')}
             search={pickerSearch}
             onSearchChange={setPickerSearch}
-            filterLabel={localize('com_ui_composer_files_filter')}
-            viewOptions={fileViewOptions}
-            view={pickerView}
-            onViewChange={(value) => setPickerView(value as FileView)}
           >
             <FileGrid
               query={deferredPickerSearch.trim().toLowerCase()}
-              view={pickerView}
+              view="all"
               onAttach={(file) => void addExistingFile(file.file_id)}
               source={{
                 files: availableFiles,
-                /* A further page can still hold a match for the current search or view. */
+                /* A further page can still hold a match for the current search. */
                 isLoading: isFilesLoading || isFetchingNextPage,
                 isError: isFilesError,
                 refetch: () => void refetchFiles(),
               }}
               disabled={addFile.isLoading || !hasFileCapacity}
               emptyText={
-                deferredPickerSearch || pickerView !== 'all'
+                deferredPickerSearch
                   ? localize('com_ui_no_search_results')
                   : localize('com_ui_project_no_eligible_files')
               }

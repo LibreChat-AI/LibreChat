@@ -90,6 +90,7 @@ const defaultRolesSchema = z.object({
       }),
       [PermissionTypes.MARKETPLACE]: z.object({
         [Permissions.USE]: z.boolean().default(false),
+        [Permissions.PUBLISH]: z.boolean().default(false),
       }),
       [PermissionTypes.FILE_SEARCH]: fileSearchPermissionsSchema.extend({
         [Permissions.USE]: z.boolean().default(true),
@@ -134,6 +135,8 @@ const defaultRolesSchema = z.object({
       [PermissionTypes.PROJECTS]: projectsPermissionsSchema.extend({
         [Permissions.USE]: z.boolean().default(true),
         [Permissions.CREATE]: z.boolean().default(true),
+        [Permissions.SHARE]: z.boolean().default(true),
+        [Permissions.SHARE_PUBLIC]: z.boolean().default(true),
       }),
       [PermissionTypes.AGENT_EVENTS]: agentEventsPermissionsSchema,
     }),
@@ -201,6 +204,7 @@ export const roleDefaults = defaultRolesSchema.parse({
       },
       [PermissionTypes.MARKETPLACE]: {
         [Permissions.USE]: true,
+        [Permissions.PUBLISH]: true,
       },
       [PermissionTypes.FILE_SEARCH]: {
         [Permissions.USE]: true,
@@ -249,6 +253,9 @@ export const roleDefaults = defaultRolesSchema.parse({
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: true,
+        [Permissions.SHARE_GROUPS]: true,
+        [Permissions.SHARE_PUBLIC]: true,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,
@@ -286,6 +293,7 @@ export const roleDefaults = defaultRolesSchema.parse({
       },
       [PermissionTypes.MARKETPLACE]: {
         [Permissions.USE]: false,
+        [Permissions.PUBLISH]: false,
       },
       [PermissionTypes.FILE_SEARCH]: {},
       [PermissionTypes.FILE_CITATIONS]: {},
@@ -330,6 +338,9 @@ export const roleDefaults = defaultRolesSchema.parse({
       [PermissionTypes.PROJECTS]: {
         [Permissions.USE]: true,
         [Permissions.CREATE]: true,
+        [Permissions.SHARE]: false,
+        [Permissions.SHARE_GROUPS]: false,
+        [Permissions.SHARE_PUBLIC]: false,
       },
       [PermissionTypes.AGENT_EVENTS]: {
         [Permissions.USE]: false,

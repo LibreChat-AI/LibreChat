@@ -1720,6 +1720,11 @@ export type TModelSpecPreset = z.infer<typeof tModelSpecPresetSchema>;
 
 export type TPreset = z.infer<typeof tPresetSchema>;
 
+/** Preset update payload; `null` explicitly unsets a cleared optional field on the server. */
+export type TPresetUpdate = {
+  [K in keyof TPreset]?: TPreset[K] | null;
+} & Pick<TPreset, 'endpoint'>;
+
 export type TSetOption = (
   param: number | string,
 ) => (newValue: number | string | boolean | string[] | Partial<TPreset>) => void;

@@ -12,6 +12,7 @@ const {
   GenerationJobManager,
   getSafeErrorMetadata,
   validateChatMessageIds,
+  rejectClientOrigin,
   admitAssistantRequest,
   createOpenIDTokenRefresh,
   createKeyRunResume,
@@ -24,6 +25,7 @@ const {
   buildEndpointOption,
   canAccessAgentFromBody,
 } = require('~/server/middleware');
+const { getAccessibleMCPServers } = require('~/server/services/MCP');
 const { createOpenIDSessionTokenProvider } = require('~/server/services/OpenIDSessionRefresh');
 const { initializeClient } = require('~/server/services/Endpoints/agents');
 const guardSubagentThreadTurn = require('~/server/middleware/validate/subagentThreadTurn');
@@ -61,6 +63,7 @@ const restoreResumeContext = createChatResumeContext({
     logger.warn('[agents/chat] Failed to restore resume context', getSafeErrorMetadata(error)),
 });
 
+router.use(rejectClientOrigin);
 router.use(admitAssistantRequest);
 router.use(validateChatMessageIds);
 router.use(restoreResumeContext);
@@ -82,6 +85,7 @@ router.use(guardSubagentThreadTurn);
 router.use(buildEndpointOption);
 router.use(
   createOpenIDTokenRefresh({
+    getAccessibleMCPServers,
     createOpenIDSessionTokenProvider,
     getAgent: getAgentWithVersionCount,
   }),

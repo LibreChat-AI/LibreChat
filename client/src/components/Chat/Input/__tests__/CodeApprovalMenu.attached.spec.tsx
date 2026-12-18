@@ -4,8 +4,12 @@ import { useResumeOnLoad } from '@librechat/chat/react';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { activeGenerationCreatedAtByConvoId } from '@librechat/chat/react';
 import { EModelEndpoint, LocalStorageKeys, dataService, request } from 'librechat-data-provider';
+import {
+  activeGenerationCreatedAtByConvoId,
+  attachRunApprovalAtom,
+  runApprovalFamily,
+} from '@librechat/chat/react';
 import type { CodeApprovalMode, TConversation, TMessage } from 'librechat-data-provider';
 import type { StreamStatusResponse } from '@librechat/chat';
 import type { ContextType } from 'react';
@@ -14,6 +18,7 @@ import ApprovalProvider, {
   useApprovalContext,
 } from '~/components/Chat/Messages/Content/ApprovalContext';
 import { ChatSettingsContext, defaultChatSettings } from '~/Providers/ChatSettingsContext';
+import { recordSavedApproval } from '~/utils/draftApproval';
 import { StreamHostTestProvider } from 'test/streamHost';
 import { SteerHostTestProvider } from 'test/steerHost';
 import { ChatContext } from '~/Providers/ChatContext';
@@ -123,7 +128,7 @@ const pausedRun = (codeApprovalMode?: CodeApprovalMode): StreamStatusResponse =>
 });
 
 /** A reader whose last pick here was Full access, opening a chat whose turn runs elsewhere. */
-function show(codeApprovalMode?: CodeApprovalMode) {
+function show(codeApprovalMode?: CodeApprovalMode, client = new QueryClient()) {
   localStorage.setItem(LocalStorageKeys.LAST_CODE_APPROVAL_MODE, JSON.stringify('fullAccess'));
   const conversation: TConversation = {
     conversationId: ID,
@@ -137,7 +142,7 @@ function show(codeApprovalMode?: CodeApprovalMode) {
   const chat: Partial<NonNullable<ContextType<typeof ChatContext>>> = { conversation };
   const store = createStore();
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <JotaiProvider store={store}>
         <RecoilRoot>
           <SteerHostTestProvider>
@@ -212,9 +217,10 @@ describe('CodeApprovalMenu on a run this view attached to', () => {
     jest
       .mocked(request.authenticatedFetch)
       .mockReset()
-      .mockImplementation(
-        async () => new Response(JSON.stringify({ streamId: ID, status: 'resuming' })),
-      );
+      .mockResolvedValue({
+        ok: true,
+        text: async () => JSON.stringify({ streamId: ID, status: 'resuming' }),
+      } as Response);
     jest.spyOn(console, 'log').mockImplementation(() => undefined);
     jest
       .mocked(dataService.setCodeApprovalMode)
@@ -242,11 +248,69 @@ describe('CodeApprovalMenu on a run this view attached to', () => {
     expect(picker()).toHaveTextContent(ASK);
   });
 
+  test('does not send a stale saved choice when the attached run reports Ask', async () => {
+    const client = new QueryClient();
+    recordSavedApproval(client, ID, 'fullAccess');
+    jest.mocked(request.get).mockResolvedValue(pausedRun('ask'));
+    const store = show('fullAccess', client);
+
+    await waitFor(() => expect(store.get(activeGenerationCreatedAtByConvoId(ID))).toBe(STARTED_AT));
+    expect(picker()).toHaveTextContent(ASK);
+    expect(await decide('reject')).not.toHaveProperty('resumeCodeApprovalMode');
+  });
+
   test('a pick takes over from the run and rides the next approval', async () => {
     await open('ask');
     await pick(FULL);
     expect(dataService.setCodeApprovalMode).toHaveBeenCalledWith(ID, { mode: 'fullAccess' });
     expect(await decide('approve')).toMatchObject({ resumeCodeApprovalMode: 'fullAccess' });
+  });
+
+  test('keeps a failed Ask save when a later attach still reports Full access', async () => {
+    const client = new QueryClient();
+    jest.mocked(request.get).mockResolvedValue(pausedRun('fullAccess'));
+    const store = show('fullAccess', client);
+    await waitFor(() => expect(store.get(activeGenerationCreatedAtByConvoId(ID))).toBe(STARTED_AT));
+    jest
+      .mocked(dataService.setCodeApprovalMode)
+      .mockRejectedValueOnce({ response: { status: 404 } });
+
+    await userEvent.click(picker());
+    await userEvent.click(await screen.findByText(ASK));
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    act(() =>
+      store.set(attachRunApprovalAtom, {
+        conversationId: ID,
+        createdAt: STARTED_AT,
+        mode: 'fullAccess',
+        askedAt: Date.now() + 1,
+      }),
+    );
+
+    expect(store.get(runApprovalFamily(ID))).toEqual({
+      pick: { conversationId: ID, mode: 'ask', generationCreatedAt: STARTED_AT },
+    });
+    expect(await decide('reject')).toMatchObject({ resumeCodeApprovalMode: 'ask' });
+  });
+
+  test('a failed Full access pick does not carry forward to a newer Ask generation', async () => {
+    const store = await open('ask');
+    jest
+      .mocked(dataService.setCodeApprovalMode)
+      .mockRejectedValueOnce({ response: { status: 404 } });
+    await pick(FULL);
+    act(() => {
+      store.set(attachRunApprovalAtom, {
+        conversationId: ID,
+        createdAt: STARTED_AT + 1,
+        mode: 'ask',
+        askedAt: Date.now() + 1,
+      });
+      store.set(activeGenerationCreatedAtByConvoId(ID), STARTED_AT + 1);
+    });
+
+    expect(picker()).toHaveTextContent(ASK);
+    expect(await decide('reject')).not.toHaveProperty('resumeCodeApprovalMode');
   });
 
   test('a pick made while the status is being read is not replaced by it', async () => {

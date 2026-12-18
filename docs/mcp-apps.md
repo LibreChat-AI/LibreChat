@@ -89,6 +89,7 @@ mcpAppSandbox:
     maxBytes: 4194304
     timeoutMs: 30000
     maxActive: 16
+    maxActivePerUser: 8
 ```
 
 These positive-integer settings come only from the base deployment configuration; role, group, and
@@ -148,7 +149,9 @@ recovery and the SDK operation; progress notifications cannot extend the SDK cal
 16-slot concurrency bound is **per LibreChat process**, shared across App resource, tool and binding
 validation routes and the optional initial document read after a tool completes. There is no queue:
 follow-up requests above it receive 503; an overloaded optional first read retains the bound URI
-for retry without changing the canonical tool result. An aborted or timed-out operation holds its
+for retry without changing the canonical tool result. `maxActivePerUser` limits how many of those
+slots one user can hold at a time, so that other users can still open Apps. When it is not set, it
+is half of `maxActive`, rounded up. An aborted or timed-out operation holds its
 slot until its underlying work actually settles, avoiding a false capacity
 release while upstream work remains active. This is not a distributed cluster-wide quota. Measure
 capacity per replica when sizing deployments. For safety, App-profile WebSocket connections are not

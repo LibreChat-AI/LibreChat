@@ -1,6 +1,7 @@
 import { Constants } from '@librechat/agents';
 import {
   actionDelimiter,
+  isUserEditableSkillSource,
   isEphemeralAgentId,
   PermissionBits,
   Constants as ProviderConstants,
@@ -237,7 +238,7 @@ async function isShared(
 /**
  * Whether the conversation read anything from outside it: attachments, untrusted tools, a
  * third-party agent, provider web search, or a skill that is not the caller's own unshared
- * inline skill. Computed once per run, on the first automatic candidate.
+ * editable skill. Computed once per run, on the first automatic candidate.
  */
 function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined> {
   state.branchTaint ??= (async () => {
@@ -321,7 +322,7 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
         if (!row || row.source === 'deployment') {
           continue;
         }
-        const synced = row.source != null && row.source !== 'inline';
+        const synced = !isUserEditableSkillSource(row.source);
         if (synced || row.author?.toString() !== userId) {
           return 'skill';
         }
@@ -351,10 +352,7 @@ export function foreignSkill(req: ServerRequest): boolean {
     if (skill.source === 'deployment') {
       continue;
     }
-    if (
-      skill.author?.toString() !== userId ||
-      (skill.source != null && skill.source !== 'inline')
-    ) {
+    if (skill.author?.toString() !== userId || !isUserEditableSkillSource(skill.source)) {
       return true;
     }
   }

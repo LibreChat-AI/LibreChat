@@ -87,8 +87,13 @@ export const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]*$/;
  * `deployment` means the skill was loaded from the server's configured
  * deployment skill directory and is not persisted as a Skill document.
  * `github` is populated by admin-configured GitHub skill sync; `notion` is reserved.
+ * `marketplace` is a copy installed from a Marketplace listing.
  */
-export type SkillSource = 'inline' | 'deployment' | 'github' | 'notion';
+export type SkillSource = 'inline' | 'deployment' | 'github' | 'notion' | 'marketplace';
+
+/** Sources whose skill and files the user owns and may edit; the rest are managed elsewhere. */
+export const isUserEditableSkillSource = (source?: string | null): boolean =>
+  source == null || source === 'inline' || source === 'marketplace';
 
 /**
  * How edits an agent makes to a skill are handled, chosen by the skill's author. `off` keeps

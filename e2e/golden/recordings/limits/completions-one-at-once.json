@@ -1,0 +1,178 @@
+{
+  "caller": {
+    "second": {
+      "body": {
+        "error": {
+          "code": "concurrent_runs_exceeded",
+          "message": "Too many agent runs in progress (limit 1). Retry after one finishes.",
+          "param": null,
+          "type": "rate_limit_error"
+        }
+      },
+      "status": 429,
+      "type": "application/json"
+    },
+    "third": {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "Free again",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<time>",
+        "id": "<completion:1>",
+        "model": "<agent main>",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 102,
+          "primary": {
+            "completion_tokens": 102,
+            "prompt_tokens": 1102,
+            "total_tokens": 1204
+          },
+          "prompt_tokens": 1102,
+          "subagent": {
+            "completion_tokens": 0,
+            "prompt_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 1204
+        }
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Hi",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "And now?",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1102,
+        "output": 102
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 1101,
+        "keyId": "<object:1>",
+        "outputTokens": 101,
+        "runId": "<completion:2>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      },
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 1102,
+        "keyId": "<object:1>",
+        "outputTokens": 102,
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:2>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -102,
+        "tokenType": "completion",
+        "tokenValue": -612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:2>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:2>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1102,
+        "tokenType": "prompt",
+        "tokenValue": -6612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

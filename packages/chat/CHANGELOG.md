@@ -1,5 +1,93 @@
 # Changelog
 
+## 0.1.0-next.21
+
+- `ChatPanel` shows the new branch from the click when a reply is regenerated or continued, or an edited prompt is sent again. The old reply and every turn after it stayed on the page until the server answered, and went away only then. If the server refuses the turn or cannot be reached, the old messages come back with the same answer on show, the reader where they were, and the failure.
+- `ChatPanel`: Stop pressed before the server has answered a message ends the reply on the server too, and the chat then shows what was saved of it.
+- `ChatPanel` and `ChatPanelRoot` take `renderMessageIcon`, the host's own icon beside a message's author. Without it, and for each message it returns `undefined` for, the icon is the one it was.
+- The card of an artifact an agent saves says that its result is being checked, and then how many problems it has. It needs a LibreChat server that reports this.
+- The tool an agent uses to look at an artifact again, `inspect_artifact`, has its own name and the artifact icon.
+
+## 0.1.0-next.20
+
+- `ChatPanel` and `ChatRoot` take the whole width of the element they render in. In a flex or grid container that does not stretch its items, such as a column with `align-items: flex-start`, the chat was as narrow as its history, and 0 pixels wide without one. `ChatPanelMain` does the same in a column of the host's own.
+- A reply that stops because a tool call was cut off at the model's output limit says so to the reader, and its `turn` event ends with the reason `output_limit`. It needs a LibreChat server that reports this.
+
+## 0.1.0-next.19
+
+- A follow-up the reader sent while the first reply of a new chat was running is shown when it becomes the next turn. The chat could stay on Stop without drawing it, though the reply was finished and saved on the server.
+- A queued follow-up that has already been answered no longer stays below its reply as the next turn until the next poll, up to 30 seconds later. That happened when the reader came back after the server had let go of the finished run. The server's record of how that run ended now clears it.
+- `ApprovalPick` takes an optional `generationCreatedAt`, the run the reader was looking at when they picked an approval mode. With it, the mode of a newer run replaces the pick. Without it, a pick stands as before.
+- An artifact whose attributes are separated by commas (`:::artifact{identifier="a", type="b"}`) stays one block of Markdown while a reply is written. It used to be split as plain text. For a host that reads artifacts itself, the root entry has `artifactDirective` (micromark) and `remarkArtifactDirective` (remark), which accept such a header next to the stock directive plugin.
+
+## 0.1.0-next.18
+
+- The ClickHouse card's table no longer traps the keyboard. It is one stop for Tab, which goes on to the next control and, with Shift, back to the one before. The arrow keys still move between cells, and a dialog around the card keeps the focus in it.
+- `ChatPanel`: after a click in the messages, the arrow and page keys scroll them, also where the host has something focusable around the panel, such as a dialog. `MessagesView` already did.
+- Dark mode: numbers, types and attributes (`#e65e97`) and titles (`#f55764`) in code blocks are lighter. They had a contrast of 3.4:1 to 4.4:1 on the surfaces code is drawn on, and now have at least 4.5:1.
+
+## 0.1.0-next.17
+
+- A host can tell a lost sign-in and a reached limit from other failures. `cause` is `sign_in` or `limit` on the `turn` events `refused` and `failed`, on what `send` and `open` resolve with, and on the controller's snapshot until the next try. The reader is told which of the two it is, in place of a general failure. Existing fields keep their values.
+- `ChatComposer` takes `{ accepted, cause }` from `onSend` too. A boolean works as before.
+- The keyboard focus is no longer lost when Stop or the control that scrolls to the newest message goes away. It moves to the message field, except on a touch screen, where that would open the keyboard.
+
+## 0.1.0-next.16
+
+- `ChatPanel` lets go of everything it read when it unmounts. Its cache used to keep the chats, and a timer for each request, for five more minutes.
+- Dark mode: keywords in code blocks are slightly lighter (`#3197d4`). On a code surface as light as `#282828` they had a contrast of 4.46:1, and now have 4.57:1.
+- Opening a chat mounts what its thread holds once. It was drawn, taken down and drawn again as soon as the panel began to follow the chat, so every row, a host's own parts among them, mounted twice.
+- A new chat the reader left before it had a title gets its name in the history once the server has written one. It used to keep the server's placeholder until the history was read again for another reason.
+
+## 0.1.0-next.15
+
+- `@librechat/chat/clickhouse` is a new, optional entry: a card for the tools of a ClickHouse server, with the query, its rows, services, tables and costs in views of their own. `clickHouseToolInfo()` gives it to every server whose name contains `clickhouse`, and `ClickHouseToolCard` is the card by itself. A host that uses it installs `@clickhouse/click-ui` and `dayjs`; for any other, nothing is installed or loaded. A host can pass a `chart` and `queryActions`.
+- `extendPartRenderers` takes `matchToolInfo`, which finds the body of a tool's card by its server or its name without the server. A body named in `toolInfo` still wins. Bodies also receive `functionName` and `domain`.
+- The `turn` event that ends a reply has `firstTextMs`, the time from sending to the first text of the answer. Reasoning and tool calls are not text, so the time they take before it counts.
+- A reply the reader left for another chat now ends with the same `reason`, `tools`, `code` and `durationMs` as one in the open chat, so `output_limit` is told there too. The panel reads the saved reply for that, with one more request for each reply that was left (`loadMessage` in `ChatBackend`). `durationMs` needs a LibreChat server that says when the turn ended.
+- A reply that was left, and followed by a newer turn before the panel asked about it, no longer ends without an event.
+- `MessagesView`: after a click in the message list, the arrow and page keys scroll it again. The list takes the focus for that, without a ring and without a stop of its own for Tab. `ChatPanel` draws its own list, which is unchanged.
+- Asks for `@radix-ui/react-dialog` `^1.3.1`.
+
+## 0.1.0-next.14
+
+- `ChatPanel` and `ChatPanelComposer` take `placeholder`, a hint shown while the message field is empty. Without it the field stays blank, as before.
+
+## 0.1.0-next.13
+
+- Every entry can be imported in plain Node as an ES module, such as by a server or a test without a DOM. `/host`, `/components` and `/markdown` threw `document is not defined`. Drawing a panel still needs a browser.
+
+## 0.1.0-next.12
+
+- `ChatPanel` and `ChatPanelComposer` take `mentions`: sources of the host's own records, offered when the reader types `@` anywhere in a message. A source searches, at once or with a promise, and says what a pick does: write text, list another source, or act by itself. The message stays ordinary text. Without `mentions`, nothing changes.
+
+## 0.1.0-next.11
+
+- The `turn` event of a reply that ended early has a `reason`: `user` when the reader pressed Stop in the panel, `output_limit`, `tool_call_limit`, `replaced`, or `unknown` when the server did not say. A reply that reached the output limit ends as `finished`, as before, and its `reason` is how to tell.
+- The `turn` event of a regenerated reply names the reply it writes again as `replacesId`, and a `feedback` action says with `hasText` whether the reader wrote something. Neither holds any text.
+
+## 0.1.0-next.10
+
+- A reply in `ChatPanel` no longer shows the raw markers of its citations, such as `turn0search0`, while it streams or once saved. They are taken out where no `citation` element is given through `markdownExtensions`; a marker in code stays.
+- Copying a reply that was saved as text alone leaves out the `\ui{…}` markers of the resources it draws, as it did for a reply of content parts. A prompt keeps a marker its author typed in both forms. The line that tells what a running reply is doing and the previews beside the message list leave out the markers of citations and resources too.
+- While a web search runs, `ChatPanel` shows the sources it finds later too. Until now only the first ones appeared before the reply was saved.
+
+## 0.1.0-next.9
+
+- Opening a chat whose reply is running, or sending a turn, no longer flashes the control that returns to the newest message. The trip to the end is no longer taken for over as it starts, after which the panel could stop following the reply.
+- The composer keeps its Stop button until the saved copy of a finished reply is read. The saved messages above are drawn once at that point, where it was three times, and no longer for each turn that starts.
+
+## 0.1.0-next.8
+
+- `onEvent` tells what came of each turn: `accepted`, `refused` or `unconfirmed`, and then `finished`, `failed` or `stopped`, also for a reply the reader left for another chat. Every `turn` event and `conversation` `created` carry the same `turnId`. None holds any text. A listener that reads fields without checking `type` first no longer compiles.
+- `ChatPanelMessages` takes children for each message's toolbar. `ChatPanelAction` is a button of the host's own, after LibreChat's, for the messages `when` picks. `ChatPanelFork` lets the reader branch a chat into a new one from any message; it is off unless a host renders it. `ChatBackend` gains the optional `forkConversation`.
+- `ChatPanelPicker` takes `describe`, which puts a line of text and an icon beside an agent's name. The host's own choices take a `description` too.
+- `onEvent` tells of `action`: a copy, an edit saved in place, a rating and a step between branches, with the message and the chat. `disclosure` is told when the reader opens or closes a reply's reasoning, a tool's card or a group of steps. A fork is a `conversation` with the new reason `forked`.
+- A message the server refused is reported beside the composer alone, no longer together with "Could not load this chat". A reply whose connection dropped and a refused Regenerate or Continue have messages of their own, and Retry asks for that reply again.
+- When the connection drops before a turn began, its text is kept until it is known whether the server ran it. If it did not, Retry puts the text back in the composer or the editor. A turn the reader stops before it runs gives its text back too, and `send` answers it with the new code `stopped`. A host that switches over every code has to handle this one too.
+- A reply made only of resources the host draws no longer offers a Copy that copies nothing.
+- A streaming reply shows a file, search result or `ui://` resource that arrives as an event named `attachment`, as a host's own server may send it. Until now it appeared only once the reply was saved. LibreChat's server sends the same data inside a `message` event, which was read before and still is.
+
 ## 0.1.0-next.7
 
 - A controller can `send` a turn, also into another chat or before a panel is mounted. The promise settles once the server runs the turn and tells a refused turn from one that may have been delivered. `setDraft` and `focus` reach the composer.

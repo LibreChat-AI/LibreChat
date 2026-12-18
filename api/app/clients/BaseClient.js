@@ -38,6 +38,7 @@ const {
   saveTurnMessageAfterConversation,
   savePrivateTextMessage,
   getTurnSaveMetadata,
+  withInputModel,
   stampPrivateTextMessage,
   deferPrivateTextStart,
   requirePrivateTextPersistence,
@@ -50,6 +51,7 @@ const {
   orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
+  readChatTurnState,
 } = require('@librechat/api');
 const {
   Constants,
@@ -506,6 +508,7 @@ class BaseClient {
   }
 
   createUserMessage({ messageId, parentMessageId, conversationId, text, createdAt }) {
+    const { projection } = readChatTurnState(this.options?.req);
     return stampMessageTrigger(this.options?.req, {
       messageId,
       parentMessageId,
@@ -514,9 +517,7 @@ class BaseClient {
       text,
       ...(createdAt != null && { createdAt }),
       isCreatedByUser: true,
-      ...(this.options?.req?._agentEventTriggerProjection != null && {
-        subagentTriggerProjection: this.options.req._agentEventTriggerProjection,
-      }),
+      ...(projection != null && { subagentTriggerProjection: projection }),
     });
   }
 
@@ -1355,6 +1356,7 @@ class BaseClient {
       throw new Error('User mismatch.');
     }
 
+    const row = withInputModel(message, this.getResponseModel());
     const hasAddedConvo = options?.req?.body?.addedConvo != null;
     const req = options?.req;
     if (needsRetentionConversation(req)) {
@@ -1375,7 +1377,7 @@ class BaseClient {
           req,
           context,
           {
-            ...message,
+            ...row,
             endpoint: options.endpoint,
             unfinished: false,
             user,

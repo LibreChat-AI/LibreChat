@@ -54,7 +54,11 @@ describe('scheduled denial lifecycle with the real generation manager', () => {
       initializeNullBalance: async () => null,
       preflightMCP: async () => [],
       resolveAgentFireAccess: async () => 'ok',
-      getChatProject: async () => ({ _id: 'project' }),
+      getChatProjectGrant: async () => ({
+        project: { _id: 'project', user: 'user-1' },
+        owner: true,
+        permissions: 15,
+      }),
       enqueueAgentTrigger: async () => undefined,
       isUserDeleting: async () => false,
       getTriggerDelivery: async () => null,

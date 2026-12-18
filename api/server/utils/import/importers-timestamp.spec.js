@@ -157,6 +157,7 @@ describe('Import Timestamp Ordering', () => {
       const root2 = savedMessages.find((msg) => msg.text === 'Root 2');
       const c2 = savedMessages.find((msg) => msg.text === 'C2');
       const d2 = savedMessages.find((msg) => msg.text === 'D2');
+      expect(importBatchBuilder.conversations[0].updatedAt).toEqual(c2.createdAt);
 
       // Branch 1: timestamps should now be in correct order
       expect(new Date(a1.createdAt).getTime()).toBeGreaterThan(new Date(root1.createdAt).getTime());
@@ -358,6 +359,7 @@ describe('Import Timestamp Ordering', () => {
 
       expect(nullTimeMsg).toBeDefined();
       expect(validTimeMsg).toBeDefined();
+      expect(importBatchBuilder.conversations[0].updatedAt).toEqual(validTimeMsg.createdAt);
 
       // Null timestamp should fall back to conv.create_time
       expect(nullTimeMsg.createdAt).toEqual(new Date(convCreateTime * 1000));

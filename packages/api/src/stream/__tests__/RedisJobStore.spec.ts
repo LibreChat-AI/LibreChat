@@ -128,6 +128,7 @@ describe('RedisJobStore', () => {
       receiptsKey,
       receiptOrderKey,
       terminalOutcomeKey,
+      terminalAttemptKey,
       from,
       actionId,
       createdAt,
@@ -155,11 +156,12 @@ describe('RedisJobStore', () => {
       receiptsKey,
       receiptOrderKey,
       terminalOutcomeKey,
+      terminalAttemptKey,
       from,
       actionId,
       createdAt,
     ]).toEqual([
-      11,
+      12,
       'stream:{stream-epoch}:job',
       'stream:{stream-epoch}:seq',
       'stream:{stream-epoch}:chunks',
@@ -171,6 +173,7 @@ describe('RedisJobStore', () => {
       'stream:{stream-epoch}:steer-receipts',
       'stream:{stream-epoch}:steer-receipt-order',
       'stream:{stream-epoch}:terminal-outcome',
+      'stream:{stream-epoch}:terminal-attempt',
       'running',
       '',
       '123456',
@@ -207,7 +210,7 @@ describe('RedisJobStore', () => {
 
     // ARGV[5] is the terminal job TTL. The persistence owner/recovery path
     // gets five minutes even when ordinary completed records are immediate.
-    expect(evalTransition.mock.calls.find((call) => call[1] === 11)?.[17]).toBe('300');
+    expect(evalTransition.mock.calls.find((call) => call[1] === 12)?.[18]).toBe('300');
   });
 
   test('retains the generation epoch beyond the paused job TTL', async () => {
@@ -224,13 +227,13 @@ describe('RedisJobStore', () => {
       expectCreatedAt: 123456,
     });
 
-    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 11)!;
+    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 12)!;
     expect(transitionCall[0]).toContain(
       'redis.call("SET", KEYS[8], currentCreatedAt, "EX", ttl + generationEpochGraceTtl)',
     );
-    expect(transitionCall[17]).toBe('4621');
-    expect(transitionCall[18]).toBe('0');
-    expect(transitionCall[22]).toBe('300');
+    expect(transitionCall[18]).toBe('4621');
+    expect(transitionCall[19]).toBe('0');
+    expect(transitionCall[23]).toBe('300');
   });
 
   test('seeds the guarded epoch when reaping a legacy job without a marker', async () => {
@@ -581,6 +584,26 @@ describe('RedisJobStore', () => {
           contentMissing: true,
         },
       ]),
+    });
+  });
+
+  test('reads the answer so far from Redis for another process', async () => {
+    const redis = {
+      isCluster: true,
+      hgetall: jest.fn().mockResolvedValue({
+        streamId: 'stream-preview',
+        userId: 'user-1',
+        status: 'running',
+        createdAt: '100',
+        preview: 'Partial answer',
+        previewLength: '40',
+      }),
+    } as unknown as Cluster;
+    const store = new RedisJobStore(redis);
+
+    await expect(store.getJob('stream-preview')).resolves.toMatchObject({
+      preview: 'Partial answer',
+      previewLength: 40,
     });
   });
 
@@ -1064,7 +1087,7 @@ describe('RedisJobStore', () => {
     const redis = {
       isCluster: true,
       eval: jest.fn(async (_script: string, keyCount: number, ...args: string[]) => {
-        if (keyCount === 11) {
+        if (keyCount === 12) {
           durableHash = { ...durableHash, status: 'requires_action' };
         } else {
           const [ownerKey, streamId] = args;
@@ -1253,10 +1276,10 @@ describe('RedisJobStore', () => {
     expect(sadd.mock.invocationCallOrder[0]).toBeLessThan(
       evalTransition.mock.invocationCallOrder[0],
     );
-    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 11)!;
-    expect(transitionCall[17]).toBe('86400');
-    expect(transitionCall[19]).toBe('86400');
+    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 12)!;
+    expect(transitionCall[18]).toBe('86400');
     expect(transitionCall[20]).toBe('86400');
+    expect(transitionCall[21]).toBe('86400');
   });
 
   test('pre-arms detached completion recovery outside the legacy terminal index', async () => {
@@ -1313,7 +1336,7 @@ describe('RedisJobStore', () => {
       'stream:terminal_host_action',
       '["stream-detached-host-action",100]',
     ]);
-    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 11)!;
+    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 12)!;
     expect(transitionCall).toContain('status');
     expect(transitionCall).toContain('detached_terminal_pending_v1');
     expect(transitionCall).toContain('detachedAgentEventTerminalStatus');

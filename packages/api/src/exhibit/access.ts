@@ -3,7 +3,16 @@ import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import type { AllMethods } from '@librechat/data-schemas';
 import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
 
-export type ArtifactOperation = 'metadata' | 'content' | 'edit' | 'archive' | 'delete';
+export type ArtifactOperation =
+  | 'metadata'
+  | 'content'
+  | 'edit'
+  | 'archive'
+  | 'delete'
+  /** Making the artifact public by a link, changing that link and seeing its address. */
+  | 'share'
+  /** Ending the public link, whoever made it. */
+  | 'withdraw';
 
 interface Rule {
   bit: PermissionBits;
@@ -21,6 +30,8 @@ const rules: Record<ArtifactOperation, Rule> = {
   edit: { bit: PermissionBits.EDIT, managed: false },
   archive: { bit: PermissionBits.DELETE, managed: true },
   delete: { bit: PermissionBits.DELETE, managed: true },
+  share: { bit: PermissionBits.SHARE, managed: false },
+  withdraw: { bit: PermissionBits.SHARE, managed: true },
 };
 
 export type ArtifactAccess =

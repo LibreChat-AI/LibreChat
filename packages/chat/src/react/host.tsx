@@ -17,6 +17,7 @@ import type { Dispatch, ElementType, ReactNode, RefObject, SetStateAction } from
 import type { UseQueryOptions, QueryObserverResult } from '@tanstack/react-query';
 import type { TShowToast } from '@librechat/client';
 import type { PluggableList } from 'unified';
+import type { ArtifactWriting, LibraryArtifact, SavedArtifacts } from '../core/parts/exhibit';
 import type { ErrorEnvironment, ErrorSource } from '../core/errors';
 import type { CurrencyConfig } from '../core/usage/format';
 import type { ApprovalResumeHost } from './approval';
@@ -272,6 +273,23 @@ export type ErrorActionsProps = {
   messageId?: string;
 };
 
+/** The host's panel for artifacts of the library, as the rows that open it drive it. */
+export type ExhibitPanel = {
+  /** What is on display, if anything: one version of one artifact. */
+  current: Pick<LibraryArtifact, 'artifactId' | 'version'> | null;
+  /** What calls of the reply around have saved before they answered, by the id of the call. */
+  saved?: SavedArtifacts;
+  /** Shows an artifact because the reader asked for it. */
+  open: (artifact: LibraryArtifact) => void;
+  close: () => void;
+  /** Told when a call of the reply being written has published; the host decides what to show. */
+  offer: (artifact: LibraryArtifact) => void;
+  /** Told of a call of that reply that is writing an artifact, each time more of it has arrived. */
+  follow?: (writing: ArtifactWriting) => void;
+  /** Told when that call is over. What it published, if anything, is offered after this. */
+  settle?: (callId: string) => void;
+};
+
 /** What a part asks the host's markdown renderer to draw. */
 export type MessagePartsMarkdownProps = {
   /** The markdown source. */
@@ -358,6 +376,12 @@ export interface MessagePartsHost {
   useToolArtifactClaim: (
     artifactId: string,
   ) => [string | null, Dispatch<SetStateAction<string | null>>];
+  /**
+   * A hook: the panel that shows artifacts of the library, or `null` where none can be opened,
+   * such as a share link. Its functions are stable across renders. Without it a published artifact
+   * is named in the reply and cannot be opened.
+   */
+  useExhibitPanel?: () => ExhibitPanel | null;
   /** Whether a steer in a conversation is being escalated to an interrupt. */
   useSteerEscalating: (conversationId: string) => boolean;
   /** The conversation a pane is showing, or `null`. */

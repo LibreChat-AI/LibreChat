@@ -21,6 +21,7 @@ export interface ArtifactOrigin {
   serves: (host: string, artifactId: string) => boolean;
   /** Origins that may show artifacts in a frame. */
   ancestors: string[];
+  isSecure: boolean;
 }
 
 export interface OriginSettings {
@@ -92,6 +93,7 @@ export function resolveArtifactOrigin({
     ok: true,
     value: {
       ancestors,
+      isSecure: sample.protocol === 'https:',
       of: (artifactId) => `${sample.protocol}//${hostOf(artifactId)}`,
       serves: (host, artifactId) => host.toLowerCase() === hostOf(artifactId),
       owns: (host) => {

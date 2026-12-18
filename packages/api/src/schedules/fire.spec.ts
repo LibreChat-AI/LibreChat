@@ -1108,6 +1108,7 @@ it('fires without a server that is not ready, and says which the run goes withou
       metadata: {
         skip: ['Notion', 'Warehouse', 'Vault'],
         servers: ['Notion', 'Linear', 'Warehouse', 'Vault'],
+        signIn: ['Notion'],
       },
     },
   });

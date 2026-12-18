@@ -241,12 +241,16 @@ describe('hasProjectsPermission', () => {
     );
   });
 
-  it('seeds both system roles with projects on', () => {
-    for (const role of [SystemRoles.USER, SystemRoles.ADMIN]) {
-      expect(roleDefaults[role].permissions[PermissionTypes.PROJECTS]).toEqual({
-        [Permissions.USE]: true,
-        [Permissions.CREATE]: true,
-      });
-    }
+  it.each([
+    [SystemRoles.USER, false],
+    [SystemRoles.ADMIN, true],
+  ] as const)('seeds %s with projects on and sharing %s', (role, sharing) => {
+    expect(roleDefaults[role].permissions[PermissionTypes.PROJECTS]).toEqual({
+      [Permissions.USE]: true,
+      [Permissions.CREATE]: true,
+      [Permissions.SHARE]: sharing,
+      [Permissions.SHARE_GROUPS]: sharing,
+      [Permissions.SHARE_PUBLIC]: sharing,
+    });
   });
 });

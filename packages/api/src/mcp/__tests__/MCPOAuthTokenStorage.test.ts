@@ -468,11 +468,13 @@ describe('MCPTokenStorage', () => {
         metadata: {
           ...storedBindingMetadata,
           credential_set_id: 'provider-controlled-generation',
+          authorization_id: 'provider-controlled-authorization',
         },
       });
 
       expect(result.credential_set_id).toEqual(expect.any(String));
       expect(result.credential_set_id).not.toBe('provider-controlled-generation');
+      expect(result.authorization_id).toBe(result.credential_set_id);
       expect(store.getAll()).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -3393,6 +3395,11 @@ describe('MCPTokenStorage', () => {
 
       const second = await MCPTokenStorage.forceRefreshTokens(params);
       expect(second!.access_token).toBe('at-3');
+      expect(second!.credential_set_id).not.toBe(first!.credential_set_id);
+      expect(second!.authorization_id).toBe(credentialSetId);
+      await expect(MCPTokenStorage.getTokens(params)).resolves.toMatchObject({
+        authorization_id: credentialSetId,
+      });
 
       expect(refreshTokens).toHaveBeenCalledTimes(2);
       expect(refreshTokens.mock.calls[1][0]).toBe('rt-2');

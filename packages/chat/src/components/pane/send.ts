@@ -1,3 +1,4 @@
+import type { ChatFailureCause } from '../../core/errors/cause';
 import type { ChatTarget } from './target';
 
 /**
@@ -5,10 +6,13 @@ import type { ChatTarget } from './target';
  * being finished. Otherwise no turn runs, except perhaps an `unconfirmed` one: the server may have
  * taken it, so check the chat before sending again.
  *
- * `refused`: the server said no, or the request could not be made. `empty`: no text. `busy`: a turn
+ * `refused`: the server said no, or the request could not be made. `stopped`: the reader stopped it
+ * before it ran, and nothing of it was saved. `empty`: no text. `busy`: a turn
  * is running or waiting. `no_target`, `target_unavailable`: nothing to send to. `load_failed`: the
  * chat could not be opened. `superseded`: another chat was opened first. `closed`: the account
  * changed first.
+ *
+ * `cause` is there when the reader can do something about it: sign in again, or wait for a limit.
  */
 export type ChatSubmitResult =
   | { accepted: true; conversationId: string }
@@ -21,9 +25,11 @@ export type ChatSubmitResult =
         | 'target_unavailable'
         | 'load_failed'
         | 'refused'
+        | 'stopped'
         | 'unconfirmed'
         | 'superseded'
         | 'closed';
+      cause?: ChatFailureCause;
     };
 
 /**
@@ -35,6 +41,14 @@ export type TurnResult = ChatSubmitResult | { accepted: false; code: 'taken' };
 /** Whether the turn's text is the server's now. A taken turn most likely runs, so text offered again
  *  would be sent twice. */
 export const landed = (result: TurnResult): boolean => result.accepted || result.code === 'taken';
+
+/** Why it went wrong, when the reader can do something about it. */
+export const causeIn = (result: TurnResult): ChatFailureCause | undefined =>
+  'cause' in result ? result.cause : undefined;
+
+/** Whether the turn went wrong, which the reader is told. One they stopped did not. */
+export const erred = (result: TurnResult): boolean =>
+  !landed(result) && !(result.accepted === false && result.code === 'stopped');
 
 /** The same for the host, which is told only what is certain. */
 export const reported = (result: TurnResult): ChatSubmitResult =>

@@ -13,14 +13,20 @@ import {
   withRefusedMCP,
   noteMCPLoadFailure,
 } from '~/agents/authority/readiness';
+import {
+  createChunk,
+  sendFinalChunk,
+  createFirstChunk,
+  createOpenAIStreamTracker,
+} from '~/agents/openai/handlers';
 import { checkMCPLoad, asMCPLoadError, resolveMCPStrict, resolveEventMCPStrict } from './mcp';
 import { createErrorResponse, buildNonStreamingResponse } from '~/agents/openai/service';
 import { buildResponse, createResponseTracker } from '~/agents/responses/handlers';
-import { createChunk, createFirstChunk } from '~/agents/openai/handlers';
 import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
 import { restoreExecutionContext } from '~/agents/authority/context';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getMCPRequestContext } from '~/mcp/request';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const deployment = (mcpStrict?: boolean) => ({
   endpoints: { agents: { remoteApi: mcpStrict == null ? {} : { mcpStrict } } },
@@ -37,7 +43,7 @@ function loaded(req: MCPLoadRequest): MCPLoadRequest {
 
 const event = (source: Record<string, unknown>): MCPLoadRequest => ({
   user: { id: 'owner' },
-  _isAgentTrigger: true,
+  ...asTurn({ triggered: true }),
   body: {
     agent_id: 'agent_a',
     clientRequestId: 'trigger_abc',
@@ -277,6 +283,24 @@ describe('the servers a run went without, on the wire', () => {
       buildNonStreamingResponse({ ...chat, mcp: skipped }, 'hi', '', new Map(), usage),
     ).toMatchObject({ object: 'chat.completion', mcp: skipped });
     expect(buildNonStreamingResponse(chat, 'hi', '', new Map(), usage)).not.toHaveProperty('mcp');
+  });
+
+  it('repeats them on the last chunk only when a subagent added one during the run', () => {
+    const last = (named: typeof skipped | undefined, mcp: typeof skipped | undefined) => {
+      const frames: string[] = [];
+      sendFinalChunk({
+        writer: { write: (frame) => frames.push(frame) > 0 },
+        context: { ...chat, mcp },
+        tracker: createOpenAIStreamTracker(named),
+      });
+      return JSON.parse(frames[0].slice('data: '.length));
+    };
+    const grown = [...skipped, { ...skipped[0], agentId: 'agent_child' }];
+
+    expect(last(undefined, skipped)).toMatchObject({ mcp: skipped });
+    expect(last(skipped, grown)).toMatchObject({ mcp: grown });
+    expect(last(skipped, [...skipped])).not.toHaveProperty('mcp');
+    expect(last(undefined, undefined)).not.toHaveProperty('mcp');
   });
 
   it('puts them on a Response', () => {

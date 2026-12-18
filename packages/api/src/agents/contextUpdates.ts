@@ -180,6 +180,23 @@ function getTurnUserMessageCreatedAt(req?: TurnTimestampRequest | null): Date | 
   return new Date(turnStartedAt);
 }
 
+/** Attribute the persisted input without adding a model to the live turn or replacing a known one. */
+export function withInputModel<T extends { model?: string; isCreatedByUser?: boolean }>(
+  message: T,
+  model?: string,
+): T {
+  return message.isCreatedByUser === false || message.model != null || !model
+    ? message
+    : { ...message, model };
+}
+
+/** Edited replies replay a stored input. Keep its database attribution out of live events. */
+export function inputForStream<T extends { model?: string | null; isCreatedByUser?: boolean }>(
+  message: T,
+): T | (Omit<T, 'model'> & { model: null }) {
+  return message?.isCreatedByUser && message.model != null ? { ...message, model: null } : message;
+}
+
 /** Omit `message` only at a known user-message write site. */
 export function getTurnSaveMetadata(
   req: TurnTimestampRequest | null | undefined,

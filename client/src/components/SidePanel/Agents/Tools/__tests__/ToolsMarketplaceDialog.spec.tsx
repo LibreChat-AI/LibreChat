@@ -74,6 +74,7 @@ jest.mock('@ariakit/react/menu', () => ({
 
 jest.mock('~/data-provider', () => ({
   useGetToolFavoritesQuery: () => ({ data: [] }),
+  useGetStartupConfig: () => ({ data: undefined }),
 }));
 
 jest.mock('react-router-dom', () => ({
@@ -114,6 +115,7 @@ jest.mock('../hooks', () => {
           runCode: true,
           fileSearch: true,
           agentBuilder: true,
+          artifacts: true,
         },
       });
       const selected = deriveSelectedItems(
@@ -259,6 +261,29 @@ describe('ToolsMarketplaceDialog', () => {
       },
       { shouldDirty: true },
     );
+  });
+
+  test.each([
+    ['com_ui_artifact_library', { tools: ['artifact_tools'], artifacts: '' }],
+    ['com_ui_artifacts', { tools: [], artifacts: 'default' }],
+  ])('turning on %s turns the other kind of artifacts off', (name, expected) => {
+    mockCapabilities = ['artifacts', 'artifact_tools'];
+    const isLibrary = name === 'com_ui_artifact_library';
+    const form: Record<string, unknown> = {
+      tools: isLibrary ? [] : ['artifact_tools'],
+      artifacts: isLibrary ? 'default' : '',
+    };
+    mockWatchedTools = isLibrary ? [] : ['artifact_tools'];
+    mockGetValues.mockImplementation((field: string) => form[field]);
+    mockSetValue.mockImplementation((field: string, value: unknown) => {
+      form[field] = value;
+    });
+
+    render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${name}\\b(?!_)`) }));
+
+    expect(form).toEqual(expected);
+    mockSetValue.mockReset();
   });
 
   test('typing in search input filters the catalog', () => {

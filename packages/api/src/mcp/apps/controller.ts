@@ -256,6 +256,7 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
             return result;
           },
           limits,
+          user,
         );
         if (canWriteResponse(response)) {
           response.json(result);
@@ -314,6 +315,7 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
           return result;
         },
         limits,
+        user,
       );
       if (canWriteResponse(response)) {
         response.json(result);

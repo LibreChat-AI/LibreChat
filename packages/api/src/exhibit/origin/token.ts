@@ -1,17 +1,47 @@
-import { hkdfSync, createHmac, timingSafeEqual } from 'node:crypto';
+import {
+  hkdfSync,
+  createHmac,
+  createCipheriv,
+  timingSafeEqual,
+  createDecipheriv,
+} from 'node:crypto';
 
 const HOUR_MS = 3_600_000;
 const MAX_TOKEN = 1024;
 const SECRET = /^[a-f0-9]{64}$/i;
 const SHAPE = /^([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/;
-const KEY_LABEL = 'librechat:exhibit:view:v1';
+const CIPHER = 'aes-256-ctr';
+const IV_BYTES = 16;
+const KEY_LABEL = 'librechat:exhibit:view:v2';
 
-/** What a view address allows: reading one version of one artifact. */
-export interface ViewGrant {
+/** Marks the content of an address for a public link. Servers that do not know it refuse it. */
+const LINK_MARK = 'link';
+
+interface VersionGrant {
   artifactId: string;
   version: number;
   tenantId?: string;
 }
+
+/** What a view address allows: one person reads one version of one artifact. */
+export interface PersonGrant extends VersionGrant {
+  /** Who the address was made for. Whether that person may still read it is asked again. */
+  userId: string;
+  /** What `credentialsOf` said for that person. A new password ends the address. */
+  credentials: number;
+}
+
+/** Or whoever opens a public link reads the version that the link showed them. */
+export interface LinkGrant extends VersionGrant {
+  /** Whether the link still works, and for this version, is asked again. */
+  linkId: string;
+  /** The state of the link that the address was made from. */
+  revision: number;
+  /** Whether the link followed the live version then, or named this one. */
+  newest: boolean;
+}
+
+export type ViewGrant = PersonGrant | LinkGrant;
 
 export interface SignedView {
   token: string;
@@ -24,12 +54,34 @@ export interface ViewTokens {
   verify: (token: string, now?: number) => ViewGrant | undefined;
 }
 
-function parseGrant(payload: string): (ViewGrant & { expires: number }) | undefined {
-  const value: unknown = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-  const [artifactId, version, expires, tenantId]: unknown[] = value;
+interface Keys {
+  cipher: Buffer;
+  mac: Buffer;
+}
+
+interface Opened {
+  grant: ViewGrant;
+  expires: number;
+}
+
+const contentOf = (grant: ViewGrant, expires: number): unknown[] => {
+  const { artifactId, version, tenantId = null } = grant;
+  return 'linkId' in grant
+    ? [
+        LINK_MARK,
+        grant.linkId,
+        grant.revision,
+        grant.newest,
+        artifactId,
+        version,
+        expires,
+        tenantId,
+      ]
+    : [artifactId, version, expires, tenantId, grant.userId, grant.credentials];
+};
+
+function parseVersion(value: unknown[]): { to: VersionGrant; expires: number } | undefined {
+  const [artifactId, version, expires, tenantId] = value;
   if (
     typeof artifactId !== 'string' ||
     typeof version !== 'number' ||
@@ -38,13 +90,50 @@ function parseGrant(payload: string): (ViewGrant & { expires: number }) | undefi
   ) {
     return undefined;
   }
-  return { artifactId, version, expires, ...(tenantId !== null && { tenantId }) };
+  return { to: { artifactId, version, ...(tenantId !== null && { tenantId }) }, expires };
+}
+
+function parseLinkGrant([, linkId, revision, newest, ...rest]: unknown[]): Opened | undefined {
+  const shown = parseVersion(rest);
+  if (
+    !shown ||
+    typeof linkId !== 'string' ||
+    typeof revision !== 'number' ||
+    typeof newest !== 'boolean'
+  ) {
+    return undefined;
+  }
+  return { grant: { linkId, revision, newest, ...shown.to }, expires: shown.expires };
+}
+
+function parsePersonGrant(value: unknown[]): Opened | undefined {
+  const shown = parseVersion(value);
+  const [userId, credentials] = value.slice(4);
+  if (!shown || typeof userId !== 'string' || typeof credentials !== 'number') {
+    return undefined;
+  }
+  return { grant: { userId, credentials, ...shown.to }, expires: shown.expires };
+}
+
+function parseContent(payload: Buffer): Opened | undefined {
+  const value: unknown = JSON.parse(payload.toString('utf8'));
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  /** The second place of the other form is a number, whatever the artifact is called. */
+  const isLink = value[0] === LINK_MARK && typeof value[1] === 'string';
+  return isLink ? parseLinkGrant(value) : parsePersonGrant(value);
 }
 
 /**
  * Signs the addresses that artifact content is loaded from. The frame that loads it has no
- * session, so the address itself is the permission. Nothing is stored: every replica derives
- * the same key.
+ * session, so the address says which person or link it was made for. Nothing is stored: every
+ * replica derives the same keys.
+ *
+ * The artifact can read its own address and must not learn who looks at it, or which link was
+ * opened, so the content is encrypted. The signature of the plain text is also the start value of
+ * the encryption (as in SIV, RFC 5297): the same content gives the same address and no start value
+ * is used for two.
  *
  * The expiry is rounded up to an hour and one more is added. Addresses handed out within the
  * same hour are therefore identical, which lets the browser reuse what it has cached.
@@ -58,21 +147,30 @@ export function createViewTokens(secrets: {
   if (!current || !SECRET.test(current)) {
     return undefined;
   }
-  const derive = (secret: string): Buffer =>
-    Buffer.from(hkdfSync('sha256', Buffer.from(secret, 'hex'), Buffer.alloc(32), KEY_LABEL, 32));
+  const derive = (secret: string): Keys => {
+    const bytes = Buffer.from(
+      hkdfSync('sha256', Buffer.from(secret, 'hex'), Buffer.alloc(32), KEY_LABEL, 64),
+    );
+    return { cipher: bytes.subarray(0, 32), mac: bytes.subarray(32) };
+  };
   const signer = derive(current);
   const keys = previous && SECRET.test(previous) ? [signer, derive(previous)] : [signer];
-  const mac = (key: Buffer, payload: string): Buffer =>
-    createHmac('sha256', key).update(payload).digest();
+  const sealOf = ({ mac }: Keys, payload: Buffer): Buffer =>
+    createHmac('sha256', mac).update(payload).digest();
+  const open = ({ cipher }: Keys, sealed: Buffer, seal: Buffer): Buffer => {
+    const decipher = createDecipheriv(CIPHER, cipher, seal.subarray(0, IV_BYTES));
+    return Buffer.concat([decipher.update(sealed), decipher.final()]);
+  };
 
   return {
-    sign({ artifactId, version, tenantId }, now = Date.now()) {
+    sign(grant, now = Date.now()) {
       const expires = (Math.ceil(now / HOUR_MS) + 1) * HOUR_MS;
-      const payload = Buffer.from(
-        JSON.stringify([artifactId, version, expires, tenantId ?? null]),
-      ).toString('base64url');
+      const payload = Buffer.from(JSON.stringify(contentOf(grant, expires)));
+      const seal = sealOf(signer, payload);
+      const cipher = createCipheriv(CIPHER, signer.cipher, seal.subarray(0, IV_BYTES));
+      const sealed = Buffer.concat([cipher.update(payload), cipher.final()]);
       return {
-        token: `${payload}.${mac(signer, payload).toString('base64url')}`,
+        token: `${sealed.toString('base64url')}.${seal.toString('base64url')}`,
         expiresAt: new Date(expires),
       };
     },
@@ -81,17 +179,13 @@ export function createViewTokens(secrets: {
       if (!match) {
         return undefined;
       }
-      const [, payload, signature] = match;
-      const given = Buffer.from(signature, 'base64url');
-      if (!keys.some((key) => timingSafeEqual(mac(key, payload), given))) {
-        return undefined;
-      }
-      const grant = parseGrant(payload);
-      if (!grant || grant.expires <= now) {
-        return undefined;
-      }
-      const { artifactId, version, tenantId } = grant;
-      return { artifactId, version, ...(tenantId !== undefined && { tenantId }) };
+      const [sealed, seal] = [match[1], match[2]].map((part) => Buffer.from(part, 'base64url'));
+      /** Nothing is made of the text before its signature is known to be ours. */
+      const payload = keys
+        .map((key) => ({ key, text: open(key, sealed, seal) }))
+        .find(({ key, text }) => timingSafeEqual(sealOf(key, text), seal))?.text;
+      const opened = payload && parseContent(payload);
+      return opened && opened.expires > now ? opened.grant : undefined;
     },
   };
 }

@@ -44,6 +44,18 @@ import {
 import { specsConfigSchema, tModelSpecSchema, materializeModelSpecEndpoints } from '../src/models';
 import { FileSources } from '../src/types/files';
 
+it('lets operators tune the marketplace recount budgets independently', () => {
+  const { marketplace } = configSchema.parse({
+    version: '1.3.1',
+    marketplace: {
+      moderation: { reportRecountAttempts: 2 },
+      installRepair: { recountAttempts: 7 },
+    },
+  });
+  expect(marketplace?.moderation.reportRecountAttempts).toBe(2);
+  expect(marketplace?.installRepair.recountAttempts).toBe(7);
+});
+
 describe('paramDefinitionSchema', () => {
   it('accepts a minimal definition with only key', () => {
     const result = paramDefinitionSchema.safeParse({ key: 'temperature' });

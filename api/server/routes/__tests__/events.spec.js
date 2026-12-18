@@ -6,7 +6,7 @@ const express = require('express');
 const request = require('supertest');
 const { PermissionTypes, Permissions } = require('librechat-data-provider');
 
-jest.mock('~/models', () => ({ getRoleByName: jest.fn(), getChatProject: jest.fn() }));
+jest.mock('~/models', () => ({ getRoleByName: jest.fn(), getChatProjectGrant: jest.fn() }));
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/server/services/Schedules/access', () => ({ resolveAgentFireAccess: jest.fn() }));
 jest.mock('~/server/services/Events/subject', () => ({ service: {} }));

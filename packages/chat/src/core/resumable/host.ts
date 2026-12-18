@@ -309,7 +309,12 @@ export interface ResumableEvents {
   stepHandler: (event: StepEvent, submission: EventSubmission) => void;
   finalHandler: (data: ChatFinalFrame, submission: EventSubmission) => void;
   createdHandler: (data: ChatCreatedFrame, submission: EventSubmission) => void;
-  attachmentHandler: (params: { data: TAttachment; submission: EventSubmission }) => void;
+  /** `replayed` marks an attachment the run sent before this connection, which may be held already. */
+  attachmentHandler: (params: {
+    data: TAttachment;
+    submission: EventSubmission;
+    replayed?: boolean;
+  }) => void;
   titleHandler: (data: ChatTitleFrame) => void;
   /** Legacy streams' cumulative text. */
   messageHandler: (text: string | undefined, submission: EventSubmission) => void;

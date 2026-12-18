@@ -1,0 +1,88 @@
+{
+  "caller": {
+    "events": [
+      {
+        "data": {
+          "data": {
+            "id": "<step:1>:oauth:<user>:locked:<time>",
+            "index": 0,
+            "runId": "<id:1>",
+            "stepDetails": {
+              "tool_calls": [
+                {
+                  "id": "oauth:<user>:locked:<time>",
+                  "name": "oauth_mcp_locked",
+                  "type": "tool_call_chunk"
+                }
+              ],
+              "type": "tool_calls"
+            },
+            "type": "tool_calls"
+          },
+          "event": "on_run_step"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "delta": {
+              "auth": "<mcp>/authorize?response_type=code&client_id=golden&code_challenge=<oauth:1>&code_challenge_method=S256&redirect_uri=<server>%2Fapi%2Fmcp%2Flocked%2Foauth%2Fcallback&state=<oauth:2>",
+              "expires_at": "<time>",
+              "tool_calls": [
+                {
+                  "args": "",
+                  "id": "oauth:<user>:locked:<time>",
+                  "name": "oauth_mcp_locked",
+                  "type": "tool_call_chunk"
+                }
+              ],
+              "type": "tool_calls"
+            },
+            "id": "<step:1>:oauth:<user>:locked:<time>"
+          },
+          "event": "on_run_step_delta"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "aborted": true,
+          "conversation": null,
+          "earlyAbort": true,
+          "final": true,
+          "generationProtocolVersion": 2,
+          "requestMessage": {
+            "conversationId": "<id:2>",
+            "isCreatedByUser": true,
+            "messageId": "<id:3>",
+            "parentMessageId": "00000000-0000-0000-0000-000000000000",
+            "text": "Use the tool"
+          },
+          "responseMessage": null,
+          "title": "New Chat"
+        },
+        "event": "message"
+      }
+    ],
+    "status": 200,
+    "stopped": {
+      "body": {
+        "aborted": "<id:2>",
+        "generationProtocolVersion": 2,
+        "success": true
+      },
+      "status": 200,
+      "type": "application/json"
+    },
+    "type": "text/event-stream"
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [],
+    "messages": [],
+    "usage": []
+  }
+}

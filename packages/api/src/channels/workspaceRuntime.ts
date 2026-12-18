@@ -125,6 +125,7 @@ export function createSlackWorkspaceRuntime(
           channels.enabled &&
           channels.transport === 'webhook' &&
           channels.slackApp?.enabled === true,
+        nativeSessions: channels.nativeSessions,
         setup: {
           redirectUri: getOAuthCallbackUrl(deps.publicBaseUrl, SLACK_WORKSPACE_CALLBACK_PATH),
           eventsBaseUrl: getOAuthCallbackUrl(

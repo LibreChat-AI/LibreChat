@@ -276,6 +276,25 @@ describe('ServerConfigsDB', () => {
       expect(result.config.updatedAt).toBeDefined();
       expect(typeof result.config.updatedAt).toBe('number');
     });
+
+    it('stores a listing server with its listing and no owner ACL row', async () => {
+      const listingId = new mongoose.Types.ObjectId().toString();
+      const result = await serverConfigsDB.addForListing(
+        createSSEConfig('Listing Server'),
+        userId,
+        listingId,
+      );
+
+      const stored = await mongoose.models.MCPServer.findById(result.config.dbId).lean<{
+        listingId?: mongoose.Types.ObjectId;
+      }>();
+      expect(stored?.listingId?.toString()).toBe(listingId);
+      const entries = await mongoose.models.AclEntry.countDocuments({
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: new mongoose.Types.ObjectId(result.config.dbId),
+      });
+      expect(entries).toBe(0);
+    });
   });
 
   describe('update()', () => {
@@ -294,6 +313,25 @@ describe('ServerConfigsDB', () => {
 
       const retrieved = await serverConfigsDB.get(created.serverName, userId);
       expect(retrieved?.description).toBe('Updated description');
+    });
+
+    it('should persist support contact through create, update, and retrieval', async () => {
+      const config: ParsedServerConfig = {
+        ...createSSEConfig('Support Contact Server'),
+        support_contact: { name: 'Original Support', email: 'original@example.com' },
+      };
+      const created = await serverConfigsDB.add('temp-name', config, userId);
+
+      expect(created.config.support_contact).toEqual(config.support_contact);
+
+      const updatedConfig: ParsedServerConfig = {
+        ...config,
+        support_contact: { name: 'Updated Support', email: 'updated@example.com' },
+      };
+      await serverConfigsDB.update(created.serverName, updatedConfig, userId);
+
+      const retrieved = await serverConfigsDB.get(created.serverName, userId);
+      expect(retrieved?.support_contact).toEqual(updatedConfig.support_contact);
     });
 
     it('returns the config as persisted, so an overlapping update is not mistaken for this one', async () => {
@@ -1978,6 +2016,7 @@ describe('ServerConfigsDB', () => {
         const result = await serverConfigsDB.get(created.serverName, userId2);
         expect(result).toBeDefined();
         expect(result?.consumeOnly).toBe(true);
+        expect(result?.conveyedBy).toEqual(['agent-for-user2']);
         expect(result?.title).toBe('Agent Accessible Server');
       });
 

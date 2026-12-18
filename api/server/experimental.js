@@ -90,6 +90,7 @@ const {
   protectSearchTelemetry,
   getAgentCheckpointer,
   parseTrustedProxyHops,
+  publicPageHeaders,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const initializeOAuthReconnectManager = require('./services/initializeOAuthReconnectManager');
@@ -591,6 +592,7 @@ if (cluster.isMaster) {
         logger,
       }),
     );
+    registerShutdownTask('stored Chat recovery', agentEventMethods.startChatPublicationRecovery());
     registerShutdownTask(
       'playground history recovery',
       startPlaygroundRecovery(
@@ -725,6 +727,7 @@ if (cluster.isMaster) {
     app.use(createProductTrackingMiddleware(appConfig.config?.telemetry));
     app.use(requestContextMiddleware);
     app.use(noIndex);
+    app.use('/share/artifact', publicPageHeaders);
     app.use(express.json({ limit: '3mb' }));
     app.use(express.urlencoded({ extended: true, limit: '3mb' }));
 
@@ -814,6 +817,7 @@ if (cluster.isMaster) {
       }),
       routes.staticRoute,
     );
+    app.use('/api/share/artifact', routes.artifactShare);
     app.use('/api/share', preAuthTenantMiddleware, routes.share);
     app.use('/api/roles', routes.roles);
     app.use('/api/agents/events', requireJwtAuth, rejectClusteredAgentEvents);

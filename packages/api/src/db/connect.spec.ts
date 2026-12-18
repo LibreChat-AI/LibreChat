@@ -1,5 +1,7 @@
+import { Mongoose } from 'mongoose';
 import { EventEmitter } from 'events';
 import { logger } from '@librechat/data-schemas';
+import { MongoMemoryServer } from 'mongodb-memory-server';
 import type { MongoConnectionCache, MongoConnectionLike, MongooseLike } from './connect';
 import {
   DEFAULT_MAX_IDLE_TIME_MS,
@@ -146,6 +148,31 @@ describe('createMongoConnector', () => {
     jest.spyOn(logger, 'info').mockImplementation(() => logger);
     jest.spyOn(logger, 'warn').mockImplementation(() => logger);
     jest.spyOn(logger, 'error').mockImplementation(() => logger);
+  });
+
+  test('prepares collections before secondaryPreferred transactions unless explicitly disabled', async () => {
+    const server = await MongoMemoryServer.create();
+    const mongoose = new Mongoose();
+    try {
+      mongoose.model('ChannelReply', new mongoose.Schema({ conversationId: String }));
+      const connect = (db: string, env: NodeJS.ProcessEnv) =>
+        createMongoConnector({
+          mongoose,
+          uri: `${server.getUri(db)}?readPreference=secondaryPreferred`,
+          env,
+        })();
+
+      const managed = await connect('managed', {});
+      expect(await managed.listCollections()).toContainEqual(
+        expect.objectContaining({ name: 'channelreplies' }),
+      );
+      await mongoose.disconnect();
+      const manual = await connect('manual', { MONGO_AUTO_CREATE: 'false' });
+      expect(await manual.listCollections()).toEqual([]);
+    } finally {
+      await mongoose.disconnect();
+      await server.stop();
+    }
   });
 
   test('throws eagerly when MONGO_URI is missing', () => {

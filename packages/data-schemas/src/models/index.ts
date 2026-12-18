@@ -1,13 +1,23 @@
 import {
+  createInstallModel,
+  createListingModel,
+  createListingJobModel,
+  createListingBlobModel,
+  createListingReportModel,
+  createListingVersionModel,
+} from './listing';
+import {
+  createArtifactBlobModel,
+  createArtifactLinkModel,
+  createArtifactModel,
+  createArtifactReportModel,
+  createArtifactVersionModel,
+} from './exhibit';
+import {
   createChannelReplyModel,
   createChannelFeedbackEventModel,
   createChannelFeedbackModel,
 } from './channelFeedback';
-import {
-  createArtifactBlobModel,
-  createArtifactModel,
-  createArtifactVersionModel,
-} from './exhibit';
 import { createAgentQueuedTurnModel, createAgentQueuedTurnSequenceModel } from './queuedTurn';
 import { createChannelRunModel, createChannelLaneModel } from './channelRun';
 import { createAgentTriggerLaneSequenceModel } from './triggerLaneSequence';
@@ -40,6 +50,7 @@ import { createTransactionModel } from './transaction';
 import { createAgentKeyRunModel } from './agentKeyRun';
 import { createPromptGroupModel } from './promptGroup';
 import { createSystemGrantModel } from './systemGrant';
+import { createMCPAudienceModel } from './mcpAudience';
 import { createAgentEventLogModel } from './eventLog';
 import { createAgentEventWatchModel } from './watch';
 import { createPluginAuthModel } from './pluginAuth';
@@ -104,6 +115,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
   ChannelFeedback: ReturnType<typeof createChannelFeedbackModel>;
   AgentCategory: ReturnType<typeof createAgentCategoryModel>;
   MCPName: ReturnType<typeof createMCPNameModel>;
+  MCPAudiencePage: ReturnType<typeof createMCPAudienceModel>;
   MCPServer: ReturnType<typeof createMCPServerModel>;
   Role: ReturnType<typeof createRoleModel>;
   Action: ReturnType<typeof createActionModel>;
@@ -126,6 +138,14 @@ export function createModels(mongoose: typeof import('mongoose')): {
   Artifact: ReturnType<typeof createArtifactModel>;
   ArtifactVersion: ReturnType<typeof createArtifactVersionModel>;
   ArtifactBlob: ReturnType<typeof createArtifactBlobModel>;
+  ArtifactReport: ReturnType<typeof createArtifactReportModel>;
+  ArtifactLink: ReturnType<typeof createArtifactLinkModel>;
+  Listing: ReturnType<typeof createListingModel>;
+  ListingVersion: ReturnType<typeof createListingVersionModel>;
+  ListingBlob: ReturnType<typeof createListingBlobModel>;
+  ListingReport: ReturnType<typeof createListingReportModel>;
+  ListingJob: ReturnType<typeof createListingJobModel>;
+  Install: ReturnType<typeof createInstallModel>;
   ConversationTag: ReturnType<typeof createConversationTagModel>;
   SharedLink: ReturnType<typeof createSharedLinkModel>;
   ToolCall: ReturnType<typeof createToolCallModel>;
@@ -179,6 +199,7 @@ export function createModels(mongoose: typeof import('mongoose')): {
     ChannelFeedback: createChannelFeedbackModel(mongoose),
     AgentCategory: createAgentCategoryModel(mongoose),
     MCPName: createMCPNameModel(mongoose),
+    MCPAudiencePage: createMCPAudienceModel(mongoose),
     MCPServer: createMCPServerModel(mongoose),
     Role: createRoleModel(mongoose),
     Action: createActionModel(mongoose),
@@ -201,6 +222,14 @@ export function createModels(mongoose: typeof import('mongoose')): {
     Artifact: createArtifactModel(mongoose),
     ArtifactVersion: createArtifactVersionModel(mongoose),
     ArtifactBlob: createArtifactBlobModel(mongoose),
+    ArtifactReport: createArtifactReportModel(mongoose),
+    ArtifactLink: createArtifactLinkModel(mongoose),
+    Listing: createListingModel(mongoose),
+    ListingVersion: createListingVersionModel(mongoose),
+    ListingBlob: createListingBlobModel(mongoose),
+    ListingReport: createListingReportModel(mongoose),
+    ListingJob: createListingJobModel(mongoose),
+    Install: createInstallModel(mongoose),
     ConversationTag: createConversationTagModel(mongoose),
     SharedLink: createSharedLinkModel(mongoose),
     ToolCall: createToolCallModel(mongoose),

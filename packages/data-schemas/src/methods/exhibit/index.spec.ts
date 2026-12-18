@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { PrincipalType, ResourceType } from 'librechat-data-provider';
 import type {
   PublishArtifactInput,
   ListArtifactsParams,
@@ -193,6 +194,47 @@ describe('createArtifact', () => {
 });
 
 describe('publishArtifact', () => {
+  it('records how a version came about', async () => {
+    const { artifact, version } = await create();
+    expect(version).not.toHaveProperty('origin');
+    const origin = {
+      by: 'model' as const,
+      model: 'some-model',
+      conversationId: 'chat',
+      messageId: 'message',
+      toolCallId: 'call',
+      reason: 'Fix the totals',
+    };
+    unwrap(await publish(artifact.artifactId, 1, 'two', { origin }));
+    const stored = await methods.getArtifactSnapshot(artifact.artifactId, 2);
+    expect(stored?.version.origin).toEqual(origin);
+  });
+
+  it('refuses a reason that is too long before anything is written', async () => {
+    const { artifact } = await create();
+    const because = (reason: string) => ({ origin: { by: 'model' as const, reason } });
+    const invalid = { ok: false, error: { code: 'invalid_reason' } };
+    const before = [await ArtifactVersion.countDocuments(), await ArtifactBlob.countDocuments()];
+    const long = because('x'.repeat(201));
+    expect(await publish(artifact.artifactId, 1, 'new', long)).toEqual(invalid);
+    const files = [{ path: 'index.html', content: 'new' }];
+    expect(
+      await methods.createArtifact({ author, title: 'New', kind: 'html', files, ...long }, limits),
+    ).toEqual(invalid);
+    expect(await Artifact.countDocuments()).toBe(1);
+    expect([await ArtifactVersion.countDocuments(), await ArtifactBlob.countDocuments()]).toEqual(
+      before,
+    );
+
+    const longest = `  ${'x'.repeat(200)}  `;
+    unwrap(await publish(artifact.artifactId, 1, 'two', because(longest)));
+    unwrap(await publish(artifact.artifactId, 2, 'three', because('  ')));
+    const reasonOf = async (number: number) =>
+      (await methods.getArtifactSnapshot(artifact.artifactId, number))?.version.origin;
+    expect(await reasonOf(2)).toEqual({ by: 'model', reason: longest.trim() });
+    expect(await reasonOf(3)).toEqual({ by: 'model' });
+  });
+
   it('carries unchanged files over and keeps the previous version readable', async () => {
     const { artifact } = await create();
     const second = unwrap(
@@ -754,6 +796,20 @@ describe('limits and input', () => {
   });
 });
 
+describe('getArtifactAudience', () => {
+  it('reads the grants of that artifact alone', async () => {
+    const acl = createAclEntryMethods(mongoose);
+    const [mine, shared] = [(await create()).artifact, (await create()).artifact];
+    const grant = (type: PrincipalType, principalId: typeof author | null, id: typeof author) =>
+      acl.grantPermission(type, principalId, ResourceType.ARTIFACT, id, 1, author);
+    await grant(PrincipalType.USER, author, mine._id);
+    await grant(PrincipalType.USER, author, shared._id);
+    await grant(PrincipalType.PUBLIC, null, shared._id);
+    expect(await methods.getArtifactAudience(mine._id.toString())).toBe('owner');
+    expect(await methods.getArtifactAudience(shared._id.toString())).toBe('everyone');
+  });
+});
+
 describe('metadata', () => {
   it('edits under the expected revision and reports a stale edit', async () => {
     const { artifact } = await create();
@@ -822,6 +878,88 @@ describe('lists', () => {
     expect(await titles({ accessibleIds: [] })).toEqual([]);
   });
 
+  it('finds a part of a title in any case and takes no pattern from it', async () => {
+    const rows = [];
+    for (const title of ['Sales Report', 'report (draft)', 'Garden']) {
+      rows.push((await create(title, title)).artifact);
+    }
+    const accessibleIds = rows.map((row) => row._id);
+    const find = async (query: string, ids = accessibleIds) =>
+      (await methods.listArtifacts({ accessibleIds: ids, query })).artifacts.map((r) => r.title);
+    expect(await find(' REPORT ')).toEqual(['report (draft)', 'Sales Report']);
+    expect(await find('(draft)')).toEqual(['report (draft)']);
+    expect(await find('.*')).toEqual([]);
+    expect(await find('  ')).toHaveLength(3);
+    expect(await find('report', [rows[0]._id])).toEqual(['Sales Report']);
+  });
+
+  describe('of a conversation', () => {
+    const origin = { by: 'model' as const, conversationId: 'chat' };
+    const list = async (params: Partial<ListArtifactsParams> = {}) => {
+      const rows = await Artifact.find().lean();
+      return methods.listArtifacts({
+        accessibleIds: rows.map((row) => row._id),
+        conversationId: 'chat',
+        ...params,
+      });
+    };
+    const titles = async (params?: Partial<ListArtifactsParams>) =>
+      (await list(params)).artifacts.map((row) => row.title);
+
+    it('finds those with a version made in it, live or replaced since', async () => {
+      const [live, replaced, elsewhere] = [
+        await create('a', 'live'),
+        await create('b', 'replaced'),
+        await create('c', 'elsewhere'),
+      ];
+      unwrap(await publish(live.artifact.artifactId, 1, 'x', { origin }));
+      unwrap(await publish(replaced.artifact.artifactId, 1, 'x', { origin }));
+      unwrap(await publish(replaced.artifact.artifactId, 2, 'y'));
+      const other = { origin: { ...origin, conversationId: 'other' } };
+      unwrap(await publish(elsewhere.artifact.artifactId, 1, 'x', other));
+      expect(await titles()).toEqual(['replaced', 'live']);
+      expect(await titles({ query: 'liv' })).toEqual(['live']);
+      expect(await titles({ conversationId: 'none' })).toEqual([]);
+      expect(await titles({ accessibleIds: [live.artifact._id] })).toEqual(['live']);
+      expect(await titles({ accessibleIds: [elsewhere.artifact._id] })).toEqual([]);
+    });
+
+    it('leaves out a version that never became live', async () => {
+      const { artifact } = await create('a', 'mine');
+      intercept(movesPointer, fails);
+      await expect(publish(artifact.artifactId, 1, 'x', { origin })).rejects.toBe(down);
+      expect(await ArtifactVersion.countDocuments({ 'origin.conversationId': 'chat' })).toBe(1);
+      expect(await titles()).toEqual([]);
+    });
+
+    it('pages through all of them', async () => {
+      for (let i = 0; i < 5; i++) {
+        const { artifact } = await create(`${i}`, `${i}`);
+        unwrap(await publish(artifact.artifactId, 1, 'x', { origin }));
+      }
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      do {
+        const page = await list({ limit: 2, cursor });
+        seen.push(...page.artifacts.map((row) => row.title));
+        cursor = page.nextCursor;
+      } while (cursor);
+      expect(seen).toEqual(['4', '3', '2', '1', '0']);
+    });
+  });
+
+  it('reads several contents in one query, and only of the artifact asked for', async () => {
+    const { artifact, version } = await create();
+    const foreign = (await create('secret')).version.files[0].blobId;
+    const ids = version.files.map((file) => file.blobId);
+    const exec = jest.spyOn(mongoose.Query.prototype, 'exec');
+    const rows = await methods.getArtifactBlobs(artifact.artifactId, [...ids, foreign]);
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(rows.map((row) => row.content).sort()).toEqual(['one', '{}']);
+    expect(await methods.getArtifactBlobs(artifact.artifactId, [])).toEqual([]);
+    expect(exec).toHaveBeenCalledTimes(1);
+  });
+
   it('pages through versions without their file lists', async () => {
     const { artifact } = await create();
     for (let n = 1; n < 4; n++) {
@@ -840,6 +978,21 @@ describe('lists', () => {
 describe('tenant isolation', () => {
   const as = <T>(tenantId: string, run: () => Promise<T>): Promise<T> =>
     tenantStorage.run({ tenantId }, run);
+
+  it('keeps conversations and contents of tenants apart', async () => {
+    const { artifact, version } = await as('a', () => create());
+    const origin = { by: 'model' as const, conversationId: 'chat' };
+    unwrap(await as('a', () => publish(artifact.artifactId, 1, 'two', { origin })));
+    const ids = version.files.map((file) => file.blobId);
+    const list = async () =>
+      (await methods.listArtifacts({ accessibleIds: [artifact._id], conversationId: 'chat' }))
+        .artifacts.length;
+    expect(await as('a', list)).toBe(1);
+    expect(await as('b', list)).toBe(0);
+    const read = () => methods.getArtifactBlobs(artifact.artifactId, ids);
+    expect(await as('a', read)).toHaveLength(2);
+    expect(await as('b', read)).toEqual([]);
+  });
 
   it('keeps every read and write inside the tenant', async () => {
     const { artifact, version } = await as('a', () => create());

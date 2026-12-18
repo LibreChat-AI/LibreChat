@@ -71,10 +71,22 @@ beforeAll(async () => {
 
   methods = createConversationMethods(mongoose, { getMessages, deleteMessages, searchMessages });
 
-  await mongoose.connect(mongoUri);
-  /** Tests below record the exact commands sent to this collection; the background index
-   * build must finish first or its `createIndex` calls land inside a recording window. */
-  await Conversation.init();
+  /** Connecting builds the indexes of all registered models, over 500, which can outlast this
+   * hook on a busy machine. Only the models used here get theirs, and before the first test:
+   * some tests record the exact commands sent to the database. */
+  await mongoose.connect(mongoUri, { autoIndex: false });
+  await Promise.all(
+    [
+      'Message',
+      'SharedLink',
+      'ChatProject',
+      'Conversation',
+      'ResponseScope',
+      'StoredResponse',
+      'ConversationTag',
+      'AgentTriggerDelivery',
+    ].map((name) => mongoose.models[name].createIndexes()),
+  );
 });
 
 afterAll(async () => {
@@ -396,9 +408,14 @@ describe('Conversation Operations', () => {
     });
 
     it('returns the durable conversation when the optional reply stamp fails', async () => {
-      const find = jest.spyOn(Conversation, 'findOne').mockImplementationOnce(() => {
-        throw new Error('reply stamp read unavailable');
-      });
+      const read = Conversation.collection.findOne.bind(Conversation.collection);
+      const find = jest
+        .spyOn(Conversation.collection, 'findOne')
+        .mockImplementation((filter, options) => {
+          if (options?.projection?.lastResponseAt === 1)
+            throw new Error('reply stamp read unavailable');
+          return read(filter, options);
+        });
       let result;
       try {
         result = await saveConvo(mockCtx, mockConversationData, {
@@ -4119,7 +4136,7 @@ describe('Conversation Operations', () => {
       await Conversation.findOneAndUpdate(
         { conversationId: mockConversationData.conversationId, user: 'user123' },
         { $unset: { lastSeenAt: '' } },
-        { timestamps: false, new: true },
+        { timestamps: false, returnDocument: 'after' },
       );
       const { conversations } = await getConvosByCursor('user123');
       expect(conversations[0].isMarkedUnread).toBe(false);
@@ -4269,20 +4286,32 @@ describe('Conversation Operations', () => {
         );
       }
 
-      it('rejects background reservation on standalone Mongo before storing private state', async () => {
-        const result = await createResponseStorage(mongoose).reserve({
+      it('accepts a background reservation, and neither keeps nor accepts one after deletion', async () => {
+        const conversationId = uuidv4();
+        await Conversation.create({
+          conversationId,
+          user: 'user123',
+          endpoint: EModelEndpoint.agents,
+        });
+        const reservation = () => ({
           userId: 'user123',
           responseId: uuidv4(),
           requestKey: uuidv4(),
           fingerprint: 'request',
           agentId: 'agent',
           requestJSON: '{"input":"private"}',
-          conversationId: uuidv4(),
+          conversationId,
           parentMessageId: 'root',
         });
-        expect(result).toEqual({ ok: false, code: 'response_unavailable' });
+        const storage = createResponseStorage(mongoose);
+        expect(await storage.reserve(reservation())).toMatchObject({ ok: true, replayed: false });
+        await deleteConvos('user123', { conversationId });
         expect(await mongoose.models.StoredResponse.countDocuments({})).toBe(0);
-        expect(await mongoose.models.ResponseScope.countDocuments({})).toBe(0);
+        expect(await storage.reserve(reservation())).toEqual({
+          ok: false,
+          code: 'response_unavailable',
+        });
+        expect(await mongoose.models.StoredResponse.countDocuments({})).toBe(0);
       });
 
       it('erases only the selected tenant and keeps ordinary deletion nontransactional', async () => {
@@ -6088,7 +6117,7 @@ describe('Conversation Operations', () => {
       expect(result).toEqual({ message: 'Error saving conversation' });
 
       // Reconnect for other tests
-      await mongoose.connect(mongoServer.getUri());
+      await mongoose.connect(mongoServer.getUri(), { autoIndex: false });
     });
   });
 
@@ -6509,7 +6538,6 @@ describe('Conversation Operations', () => {
     it('reads one page past a deep cursor instead of rescanning the rows before it', async () => {
       /* A cursor was only an `$or` of boundary clauses, which gives the planner no index
          bounds, so page N examined every row of the pages before it again. */
-      await Conversation.init();
       const base = Date.parse('2026-01-01T00:00:00.000Z');
       await Conversation.collection.insertMany(
         Array.from({ length: 200 }, (_, i) => ({
@@ -6556,7 +6584,6 @@ describe('Conversation Operations', () => {
     it('reads only the tagged conversations when filtering by a rare tag', async () => {
       /* A tag filter had no index that finds tagged rows, so it fetched the user's whole
          list and sorted it in memory to return a handful. */
-      await Conversation.init();
       const base = Date.parse('2026-01-01T00:00:00.000Z');
       await Conversation.collection.insertMany(
         Array.from({ length: 200 }, (_, i) => ({
@@ -6590,7 +6617,6 @@ describe('Conversation Operations', () => {
       /* Legacy chats lacking both `title` and `isArchived` came back ahead of the other
          untitled chats whatever their `updatedAt`, so title-sorted pages repeated rows in one
          direction and skipped them in the other. */
-      await Conversation.init();
       const base = Date.parse('2026-01-01T00:00:00.000Z');
       await Conversation.collection.insertMany(
         Array.from({ length: 40 }, (_, i) => ({
@@ -6975,7 +7001,6 @@ describe('Conversation Operations', () => {
 
   describe('subagent thread leases', () => {
     it('reserves child lineage once without overwriting a concurrent winner', async () => {
-      await Conversation.init();
       const conversationId = uuidv4();
       const lineage = {
         rootConversationId: 'root',

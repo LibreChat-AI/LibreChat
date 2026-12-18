@@ -39,6 +39,12 @@ const json = (body: unknown, status = 200): Response => Response.json(body, { st
 export class ReplayServer {
   private messages: TMessage[];
   private run?: Run;
+  /** How the last turn ended, for a reader who went to another chat before it did. */
+  private outcome?: {
+    status: 'complete' | 'aborted';
+    createdAt: number;
+    responseMessageId: string;
+  };
   private turns = 0;
 
   constructor(
@@ -72,7 +78,11 @@ export class ReplayServer {
       return json(this.run ? [...this.messages, this.run.prompt] : this.messages);
     }
     if (route === `GET ${chat}/status/${id}`) {
-      return json(this.run ? { ...this.generation(this.run), active: true } : { active: false });
+      return json(
+        this.run
+          ? { ...this.generation(this.run), active: true }
+          : { active: false, terminalOutcome: this.outcome },
+      );
     }
     if (route === `POST ${chat}/agents`) {
       this.onPhase('send');
@@ -151,7 +161,7 @@ export class ReplayServer {
       const last = run.at === run.beats.length;
       if (last) this.onPhase('settle');
       else if (run.played === STREAMING) this.onPhase('stream');
-      if (last) this.settle([run.prompt, run.reply]);
+      if (last) this.settle(run, 'complete');
       for (const reader of [...run.attached]) reader.write(beat.frame);
       if (last) this.end(run);
       else this.play(run);
@@ -164,8 +174,9 @@ export class ReplayServer {
   }
 
   /** Saves what the turn left, before its last frame tells the reader to load it. */
-  private settle(rows: TMessage[]): void {
-    this.messages = [...this.messages, ...rows];
+  private settle(run: Run, status: 'complete' | 'aborted', reply = run.reply): void {
+    this.messages = [...this.messages, run.prompt, reply];
+    this.outcome = { status, createdAt: run.created, responseMessageId: reply.messageId };
     this.run = undefined;
   }
 
@@ -180,7 +191,7 @@ export class ReplayServer {
     this.onPhase('settle');
     const { content } = partial(run.reply, run.beats.slice(0, run.at));
     const stopped: TMessage = { ...run.reply, content, unfinished: true };
-    this.settle([run.prompt, stopped]);
+    this.settle(run, 'aborted', stopped);
     for (const reader of [...run.attached]) {
       reader.write({
         final: true,

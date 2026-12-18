@@ -635,9 +635,10 @@ describe('accounting and actor-lane summary', () => {
       reason: 'priced',
       calls: [],
     } as const;
-    expect(accountingPriceDescription({ ...accounting, calls: [] })).toBe(
-      '$0.05 USD (provider reported)',
-    );
+    expect(accountingPriceDescription({ ...accounting, calls: [] })).toBe('$0.05');
+    expect(
+      accountingPriceDescription({ ...accounting, basis: 'application_billing', calls: [] }),
+    ).toBe('$0.05');
     for (const value of ['-1', 'NaN', '1e8', '1\n<!here>', '00.1']) {
       expect(accountingPriceDescription({ ...accounting, amount: value, calls: [] })).toBe(
         'Cost unavailable',
@@ -646,6 +647,32 @@ describe('accounting and actor-lane summary', () => {
     expect(accountingPriceDescription({ ...accounting, coverage: 'partial', calls: [] })).toBe(
       'Cost unavailable',
     );
+  });
+
+  it('shows a complete thread cost as a plain amount and qualifies partial tokens', () => {
+    const view = run();
+    view.sequence = 3;
+    view.snapshot!.summary = {
+      version: 1,
+      scope: 'actor_lane',
+      includesCurrent: true,
+      throughSequence: 3,
+      expectedRuns: 3,
+      observedRuns: 3,
+      priorRuns: 2,
+      costUSD: { coverage: 'complete', coveredRuns: 3, value: '0.12', basis: 'provider_reported' },
+      elapsedMs: { coverage: 'complete', coveredRuns: 3, value: 4200 },
+      tokens: {
+        coverage: 'partial',
+        coveredRuns: 2,
+        knownValue: { inputTokens: 90, outputTokens: 30, totalTokens: 120 },
+      },
+    };
+    const text = makeSlackPlan(view).parts[0].text;
+    expect(text).toContain('Your thread · 3 runs · $0.12 · 4.2s processing');
+    expect(text).toContain('at least 120 tokens (2 of 3 runs counted)');
+    expect(text).not.toContain('USD');
+    expect(text).not.toContain('provider reported');
   });
 
   it('qualifies partial thread totals and only renders backend-authorized session URLs', () => {
@@ -670,8 +697,9 @@ describe('accounting and actor-lane summary', () => {
       session: { url: 'https://chat.example.com/c/session' },
     };
     const part = makeSlackPlan(view).parts[0];
-    expect(part.text).toContain('known $0.04 USD (application billing; partial 2/3 runs)');
-    expect(part.text).toContain('known 5.0s processing (partial 1/3)');
+    expect(part.text).toContain('at least $0.04 (2 of 3 runs priced)');
+    expect(part.text).toContain('at least 5.0s processing (1 of 3 runs timed)');
+    expect(part.text).not.toContain('application billing');
     expect(part.text).toContain('tokens unavailable');
     const context = durableSlackMessage(part, rendererVersion).blocks?.find(
       (block) => block.type === 'context',
@@ -691,7 +719,7 @@ describe('accounting and actor-lane summary', () => {
         .map((part) => JSON.stringify(part))
         .join(),
     ).not.toContain('https://chat.example.com/c/session');
-    expect(JSON.stringify(context)).toContain('known $0.04');
+    expect(JSON.stringify(context)).toContain('at least $0.04');
     view.snapshot!.summary.throughSequence = 4;
     expect(makeSlackPlan(view).parts[0].text).toContain('Your thread: totals unavailable');
   });

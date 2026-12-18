@@ -25,6 +25,15 @@ const compat = new FlatCompat({
   allConfig: js.configs.all,
 });
 
+/** Mongoose 9 warns on every query that passes these; `returnDocument` says the same thing. */
+const deprecatedQueryOptions = [
+  {
+    selector: 'Property[key.name=/^(new|returnOriginal)$/][value.raw=/^(true|false)$/]',
+    message:
+      "Use returnDocument: 'after' (or 'before') instead of the deprecated new/returnOriginal query option.",
+  },
+];
+
 const tenantModelRestrictions = [
   {
     selector: "CallExpression[callee.property.name='bulkSave']",
@@ -317,6 +326,8 @@ export default [
           allow: [
             // client/src/style.css and the library's component CSS
             'icon-*',
+            // packages/chat/src/clickhouse.css, which loads with the ClickHouse card
+            'ch-*',
             'avatar-stroke',
             'hover-button',
             'toast-root',
@@ -659,7 +670,25 @@ export default [
     files: ['packages/data-schemas/**/*.ts', 'packages/api/**/*.{ts,js}', 'api/**/*.{ts,js}'],
     ignores: ['**/*.spec.{ts,js}', '**/*.test.{ts,js}'],
     rules: {
-      'no-restricted-syntax': ['error', ...tenantModelRestrictions],
+      'no-restricted-syntax': ['error', ...tenantModelRestrictions, ...deprecatedQueryOptions],
+    },
+  },
+  {
+    // **Remote agent APIs — one executor**
+    // Their routes check the request and hand it to the executor in packages/api, which builds the
+    // run. A run built here would be a second path, with its own checks to keep in step.
+    files: ['api/server/controllers/agents/{openai,responses,remote}.js'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Identifier[name=/^(createRun|createRemoteRun|executeAgentRun)$/]',
+          message:
+            'Run an envelope with createRemoteAgentExecutor() instead of building a run in the controller.',
+        },
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
     },
   },
   {
@@ -682,6 +711,7 @@ export default [
             'Avoid Model.collection.* — raw driver calls bypass all Mongoose middleware including tenant isolation. Use Mongoose model methods or tenantSafeBulkWrite() instead.',
         },
         ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
       ],
     },
   },

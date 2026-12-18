@@ -188,6 +188,32 @@ describe('ChatPanel message actions', () => {
     expect(await screen.findByRole('menuitem', { name: 'com_ui_feedback_positive' })).toBeVisible();
   });
 
+  it.each([
+    ['text alone', { content: undefined, text: 'West led. \\ui{a} Write `\\ui{a}`.' }],
+    [
+      'content parts',
+      {
+        text: '',
+        content: [{ type: ContentTypes.TEXT as const, text: 'West led. \\ui{a} Write `\\ui{a}`.' }],
+      },
+    ],
+  ])('copies a reply of %s without the marker of a resource it draws', async (_name, saved) => {
+    stored = [
+      { ...prompt, text: 'Draw \\ui{a}' },
+      { ...reply, ...saved },
+    ];
+    routes();
+    mount({ slots: { renderResource: () => <i>chart</i> } });
+    fireEvent.click(await screen.findByRole('button', { name: gallery.title }));
+    await waitFor(() => expect(document.getElementById(reply.messageId)).not.toBeNull());
+    const copyOf = (row: HTMLElement) =>
+      fireEvent.click(within(row).getByRole('button', { name: 'com_ui_copy_to_clipboard' }));
+    copyOf(replyById());
+    expect(copy).toHaveBeenLastCalledWith('West led. Write `\\ui{a}`.', { format: 'text/plain' });
+    copyOf(promptById());
+    expect(copy).toHaveBeenLastCalledWith('Draw \\ui{a}', { format: 'text/plain' });
+  });
+
   it('copies a prompt and a reply as their text', async () => {
     routes();
     mount();
@@ -257,7 +283,7 @@ describe('ChatPanel message actions', () => {
     expect(screen.getByRole('button', { name: 'com_nav_stop_generating' })).toBeVisible();
 
     await act(async () => start.settle());
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_conversation_load_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_chat_rerun_failed');
     expect(screen.getByText(prompt.text)).toBeVisible();
     expect(within(replyById()).getByRole('button', { name: 'com_ui_regenerate' })).toBeVisible();
   });
@@ -460,7 +486,7 @@ describe('ChatPanel message actions', () => {
     expect(screen.getByRole('button', { name: 'com_nav_stop_generating' })).toBeVisible();
 
     await act(async () => start.settle());
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_conversation_load_error');
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_chat_rerun_failed');
     expect(within(replyById()).getByRole('button', { name: 'com_ui_continue' })).toBeVisible();
   });
 
@@ -517,15 +543,19 @@ describe('ChatPanel message actions', () => {
   it('sends an edited prompt again as a new branch with its files', async () => {
     const file = { file_id: 'brief', filename: 'brief.txt', type: 'text/plain' };
     stored = [{ ...prompt, files: [file] }, reply];
-    const edited: TMessage = {
-      ...prompt,
-      messageId: 'gallery-prompt-2',
-      text: 'Which regions shrank?',
-      createdAt: '2026-11-24T12:02:00.000Z',
-    };
     const calls = routes({
       'POST /api/agents/chat/agents': () => {
-        stored = [...stored, edited];
+        /* Saved under the id it was sent with, as LibreChat saves one. */
+        const { messageId } = calls[calls.length - 1].body as Pick<TMessage, 'messageId'>;
+        stored = [
+          ...stored,
+          {
+            ...prompt,
+            messageId,
+            text: 'Which regions shrank?',
+            createdAt: '2026-11-24T12:02:00.000Z',
+          },
+        ];
         return settled;
       },
     });

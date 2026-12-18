@@ -8,6 +8,12 @@ import type { Types } from 'mongoose';
  */
 export type ArtifactKind = 'html' | 'react' | 'document' | 'diagram';
 
+/**
+ * Who can see an artifact, as the widest kind of grant on it. Names and numbers stay out of it.
+ * `link`: a public link follows the newest version, so anyone who has it sees a change at once.
+ */
+export type ArtifactAudience = 'owner' | 'users' | 'groups' | 'everyone' | 'link';
+
 export interface IArtifact {
   /** Public id. Version and blob rows reference it so they can be read in parallel with the row. */
   artifactId: string;
@@ -23,6 +29,11 @@ export interface IArtifact {
   /** Guards title and description edits; publishing is guarded by `currentVersion`. */
   revision: number;
   archivedAt?: Date;
+  /**
+   * When the sweep looks whether anyone has access, set by the call that creates the artifact and
+   * gone once it looked. Nobody has when that call ended before it recorded the owner.
+   */
+  checkAt?: Date;
   /** Set when deletion starts; the row is hidden from every read from then on. */
   deletingAt?: Date;
   tenantId?: string;
@@ -37,6 +48,21 @@ export interface IArtifactFile {
   blobId: Types.ObjectId;
 }
 
+/**
+ * How a version came about. `createdBy` is the person either way. The ids lead into a private
+ * chat, so only that person may see them, not everyone who can see the artifact.
+ */
+export interface ArtifactOrigin {
+  by: 'model' | 'person';
+  model?: string;
+  agentId?: string;
+  conversationId?: string;
+  messageId?: string;
+  toolCallId?: string;
+  /** Why the model made this version, in its own words. */
+  reason?: string;
+}
+
 export interface IArtifactVersion {
   artifactId: string;
   /** Unique per artifact and increasing, with gaps where a writer lost a race. */
@@ -48,11 +74,14 @@ export interface IArtifactVersion {
   totalSize: number;
   /** Labelled versions are never pruned. */
   label?: string;
+  /** When a public link was made for this version. It is not pruned while the link names it. */
+  linkedAt?: Date;
   /** See `isVersionPublished`: the live version may not carry this flag yet. */
   published: boolean;
   createdBy: { user: Types.ObjectId };
   /** The call that made this version, and the version that was live when it started. */
   call?: { key: string; base: number };
+  origin?: ArtifactOrigin;
   tenantId?: string;
   createdAt: Date;
 }
@@ -109,6 +138,110 @@ export interface IArtifactBlob {
   updatedAt: Date;
 }
 
+/**
+ * What was found out when a version was displayed. `blank` drew nothing, `timeout` never answered.
+ * `declined` is only in a row of the source of that name.
+ */
+export type ArtifactReportStatus = 'ok' | 'blank' | 'errors' | 'timeout' | 'declined';
+
+/**
+ * Where it comes from. A row of its own for each, so that one does not replace the other.
+ * `declined` is a client that a run asked and that does not display the version. Its `renderId` is
+ * the id of the question, so that an old no is not taken for an answer to a new one.
+ */
+export type ArtifactReportSource = 'viewer' | 'declined';
+
+/** Written by the page itself, so every text in it is as untrusted as the artifact. */
+export interface ArtifactReport {
+  status: ArtifactReportStatus;
+  errors: { message: string; path?: string; line?: number }[];
+  /** Files and addresses that the page asked for and did not get. */
+  failedRequests: { url: string; reason: string }[];
+  /** What the policy of the page refused. */
+  violations: { directive: string; url: string }[];
+  signals?: {
+    textLength: number;
+    elements: number;
+    emptyCanvases: number;
+    overflows: boolean;
+    /** Milliseconds until there was something to see. */
+    firstContent?: number;
+  };
+}
+
+/** The last report of one person about one version. Others who see the artifact do not see it. */
+export interface IArtifactReport extends ArtifactReport {
+  artifactId: string;
+  number: number;
+  user: Types.ObjectId;
+  source: ArtifactReportSource;
+  /** Tells one display from the next, so that an old report is not taken for an answer. */
+  renderId: string;
+  /** When the row is removed. Whoever saves a report decides how long it is kept. */
+  expiresAt: Date;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/**
+ * The public address of an artifact. Whoever has it may look, without an account. There is one for
+ * each artifact at most, so that its owner sees at a glance whether the artifact is public.
+ */
+export interface IArtifactLink {
+  /** What the address ends in, and all that keeps the artifact from strangers. */
+  linkId: string;
+  artifactId: string;
+  /** Absent for the live version, whichever that is. */
+  version?: number;
+  /** Who chose its present state. It works only while this person may make the artifact public. */
+  publishedBy: Types.ObjectId;
+  /** Grows with every change, so that nobody replaces a state they have not seen. */
+  revision: number;
+  /** When the link ends and the row is removed. Absent for no end. */
+  expiresAt?: Date;
+  /** When that end, or none, was chosen. A limit on how long links last counts from here. */
+  endChosenAt: Date;
+  tenantId?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface SaveArtifactLinkInput {
+  artifactId: string;
+  /** The link that the person saw, or null if there was none. Anything else is a conflict. */
+  seen: Pick<IArtifactLink, 'linkId' | 'revision'> | null;
+  version?: number;
+  /** Null for no end. Left out, the end of an existing link stays as it is. */
+  expiresAt?: Date | null;
+  publishedBy: string | Types.ObjectId;
+  /** Gives it another address. The one from before stops working. */
+  replace?: boolean;
+}
+
+export type SaveArtifactLinkFailure =
+  | { code: 'version_not_found' }
+  | { code: 'link_conflict'; current: LeanArtifactLink | null };
+
+export type LeanArtifactLink = IArtifactLink & { _id: Types.ObjectId };
+
+export interface ArtifactReportKey {
+  artifactId: string;
+  number: number;
+  user: string | Types.ObjectId;
+  source: ArtifactReportSource;
+}
+
+/** What a run that has asked for a report finds. */
+export interface ArtifactAnswer {
+  report: LeanArtifactReport | null;
+  declined: boolean;
+}
+
+export type SaveArtifactReportInput = ArtifactReportKey &
+  Pick<IArtifactReport, 'renderId' | 'expiresAt'> & { report: ArtifactReport };
+
+export type LeanArtifactReport = IArtifactReport & { _id: Types.ObjectId };
 export type LeanArtifact = IArtifact & { _id: Types.ObjectId };
 export type LeanArtifactVersion = IArtifactVersion & { _id: Types.ObjectId };
 export type LeanArtifactBlob = IArtifactBlob & { _id: Types.ObjectId };
@@ -147,6 +280,7 @@ export type ArtifactInputCode =
   | 'invalid_title'
   | 'invalid_description'
   | 'invalid_label'
+  | 'invalid_reason'
   | 'invalid_path'
   | 'duplicate_path'
   | 'file_not_found'
@@ -188,6 +322,7 @@ export interface CreateArtifactInput {
    * what the first one made, or finishes it. The key decides the artifact's id.
    */
   callKey?: string;
+  origin?: ArtifactOrigin;
 }
 
 export interface PublishArtifactInput {
@@ -205,6 +340,7 @@ export interface PublishArtifactInput {
   title?: string;
   /** See `CreateArtifactInput`. */
   callKey?: string;
+  origin?: ArtifactOrigin;
 }
 
 export interface UpdateArtifactInput {
@@ -228,6 +364,10 @@ export interface ListArtifactsParams {
   author?: string | Types.ObjectId;
   excludeAuthor?: string | Types.ObjectId;
   archived?: boolean;
+  /** Part of the title, in any case. */
+  query?: string;
+  /** Only artifacts with a version that was made in this conversation and became live. */
+  conversationId?: string;
   limit?: number;
   cursor?: string | null;
 }

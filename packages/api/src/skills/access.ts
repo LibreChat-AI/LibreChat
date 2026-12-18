@@ -5,12 +5,15 @@ export interface SkillAccessParams {
   enabled: boolean;
   userId: string;
   role?: string | null;
+  /** `null` when the user is known to have none; left out, each lookup reads it again. */
+  idOnTheSource?: string | null;
 }
 
 export interface SkillAccessDeps<TId> {
   findAccessibleResources: (params: {
     userId: string;
     role?: string | null;
+    idOnTheSource?: string | null;
     resourceType: ResourceType;
     requiredPermissions: number;
   }) => Promise<TId[]>;
@@ -31,7 +34,7 @@ export interface SkillAccess<TId> {
  * nothing is read.
  */
 export async function loadSkillAccess<TId>(
-  { enabled, userId, role }: SkillAccessParams,
+  { enabled, userId, role, idOnTheSource }: SkillAccessParams,
   deps: SkillAccessDeps<TId>,
 ): Promise<SkillAccess<TId>> {
   if (!enabled) {
@@ -41,12 +44,14 @@ export async function loadSkillAccess<TId>(
     deps.findAccessibleResources({
       userId,
       role,
+      idOnTheSource,
       resourceType: ResourceType.SKILL,
       requiredPermissions: PermissionBits.VIEW,
     }),
     deps.findAccessibleResources({
       userId,
       role,
+      idOnTheSource,
       resourceType: ResourceType.SKILL,
       requiredPermissions: PermissionBits.EDIT,
     }),

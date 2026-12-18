@@ -33,6 +33,7 @@ type ErasureMethods = Pick<
   | 'deleteToolCalls'
   | 'deleteUserAgents'
   | 'deleteLegacyAssistants'
+  | 'deleteHandoffs'
   | 'deleteAllAgentApiKeys'
   | 'deleteConversationTags'
   | 'deleteAllUserMemories'
@@ -70,6 +71,11 @@ export interface UserErasureDeps extends ErasureMethods {
   deleteSharedLinks: (userId: string) => Promise<unknown>;
   /** Removes the user's event subscriptions, and with them the grants they hold. */
   deleteSubscriptions: (userId: string) => Promise<unknown>;
+  /**
+   * Withdraws the event connections made with the user's own token, shared or not. Connections
+   * that belong to the tenant, such as app installations, stay.
+   */
+  withdrawTokenConnections: (userId: string) => Promise<unknown>;
   /** Removes stored file objects (local disk, S3, Firebase, vector store) before their metadata. */
   deleteStoredFiles: (files: IMongoFile[]) => Promise<Required<FileDeletionOutcome>>;
   /** Runtime cleanup for a removed MCP server; each hook is best effort. */
@@ -82,6 +88,9 @@ export interface UserErasureDeps extends ErasureMethods {
   mcpOAuth?: MCPOAuthErasureHooks;
   /** Runs once the user's sessions are revoked, before the rest of the cascade can fail. */
   onSessionsDeleted?: () => void;
+  eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
+  /** Marketplace install rows of the user, with their listings' install counts. */
+  deleteUserInstalls?: (userId: string) => Promise<unknown>;
 }
 
 /** The stored-file fields deletion reads, without the document members of the persisted model. */
@@ -151,6 +160,11 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteSharedLinks: DeleteUserRecords;
   deleteUserAgents: DeleteUserRecords;
   deleteLegacyAssistants: DeleteUserRecords;
+  deleteHandoffs: DeleteUserRecords;
+  /** Marketplace listings the user owns are removed and their reports deleted; installs keep working. */
+  eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
+  /** Marketplace install rows of the user, with their listings' install counts. */
+  deleteUserInstalls?: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
   deleteUserSkills: DeleteUserRecords;
   /** Unsets the user on skill revisions of skills that outlive them; the rest go with their skill. */
@@ -162,6 +176,7 @@ interface ErasureCascade<File extends { file_id: string }> {
   removeUserFromAllGroups(userId: string, tenantId?: string): Promise<unknown>;
   deleteSchedulesByUser: DeleteUserRecords;
   deleteSubscriptions: DeleteUserRecords;
+  withdrawTokenConnections: DeleteUserRecords;
   onSessionsDeleted?: () => void;
   openCheckpointDeletion: OpenCheckpointDeletion;
   findUserErasableMCPServers(userId: string): Promise<{ id: string; serverName: string }[]>;
@@ -204,6 +219,7 @@ export interface UserErasureParams {
   userId: string;
   tenantId?: string;
   checkpointer?: TCheckpointerConfig;
+  reportRecountAttempts?: number;
   /** Whether the caller’s stored-file adapter has vector cleanup configured. */
   ragEnabled?: boolean;
   fileConfig?: Pick<TFileConfig, 'retainedFileCleanup' | 'vectorOwnershipTrackingStart'>;
@@ -569,8 +585,11 @@ async function runErasure<File extends ErasureSnapshot>(
       : deps.deleteUserToolFavorites(userId, params.deletionAttemptId),
     deps.deleteAllUserMemories(userId),
     deps.deleteLegacyAssistants(userId),
+    deps.deleteHandoffs(userId),
   ]);
   await deps.deleteSharedLinks(userId);
+  await deps.eraseOwnerListings?.(userId, params.reportRecountAttempts);
+  await deps.deleteUserInstalls?.(userId);
   await deps.deleteUserAgents(userId);
   await ownership.deleteAllAgentApiKeys(userId);
   await deps.deleteUserPrompts(userId);
@@ -581,6 +600,8 @@ async function runErasure<File extends ErasureSnapshot>(
   await deps.deleteActions({ user: userId });
   await deps.deleteTokens({ userId });
   await deps.removeUserFromAllGroups(userId, tenantId);
+  /** Before the access entries, so a failure in between leaves no usable connection unowned. */
+  await deps.withdrawTokenConnections(userId);
   await ownership.deleteAclEntriesForUser(userId);
   await deps.deleteSchedulesByUser(userId);
   await deps.deleteSubscriptions(userId);

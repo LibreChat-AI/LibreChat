@@ -24,10 +24,17 @@ import {
 import type { FiltersConfig, TArtifactDetail, TArtifactFileInput } from 'librechat-data-provider';
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
+import type {
+  ArtifactCaller,
+  ArtifactOutcome,
+  ArtifactService,
+  ArtifactServiceDeps,
+} from './service';
+import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactStorageStrategy } from './store';
-import type { ArtifactServiceDeps } from './service';
+import { createArtifactService, exhibitCapabilities } from './service';
+import { ContentFilterError } from '~/middleware/contentFilter';
 import { createArtifactHandlers } from './handlers';
-import { createArtifactService } from './service';
 import { createArtifactAccess } from './access';
 import { createArtifactStore } from './store';
 
@@ -39,6 +46,7 @@ const forbidden = { error: { code: 'forbidden' } };
 let root: string;
 let server: MongoMemoryServer;
 let db: AllMethods;
+let service: ArtifactService;
 let app: express.Express;
 let config: AppConfig;
 let settings: Record<string, unknown>;
@@ -97,22 +105,26 @@ beforeAll(async () => {
   grantPermission = jest.fn(({ principalId, resourceId, accessRoleId }) =>
     grant(principalId, resourceId, accessRoleId),
   );
+  const hasCapability: HasCapabilityFn = async ({ id }, capability) =>
+    capability === SystemCapabilities.MANAGE_ARTIFACTS && managers.has(id);
+  service = createArtifactService({
+    db,
+    hasCapability,
+    grantPermission,
+    logger: { error: errors },
+    store: createArtifactStore({
+      getFileStrategy: () => FileSources.local,
+      getStrategyFunctions: () => disk,
+    }),
+    check: createArtifactAccess({ db, hasCapability }),
+  });
   const { requireEnabled, ...handlers } = createArtifactHandlers({
     logger: { error: errors },
-    service: createArtifactService({
-      db,
-      grantPermission,
-      logger: { error: errors },
-      store: createArtifactStore({
-        getFileStrategy: () => FileSources.local,
-        getStrategyFunctions: () => disk,
-      }),
-      check: createArtifactAccess({
-        db,
-        hasCapability: async ({ id }, capability) =>
-          capability === SystemCapabilities.MANAGE_ARTIFACTS && managers.has(id),
-      }),
+    links: ({ artifactId, version }) => ({
+      url: `https://view.example/${artifactId}/${version}`,
+      expiresAt: new Date('2027-01-01'),
     }),
+    service,
   });
 
   /** What the route's middleware does before a handler runs: sign-in, tenant, settings, switch. */
@@ -142,7 +154,9 @@ beforeAll(async () => {
   router.get('/:id/versions', on(handlers.listVersions));
   router.post('/:id/versions', on(handlers.publish));
   router.get('/:id/versions/:number', on(handlers.getVersion));
+  router.get('/:id/versions/:number/view', on(handlers.view));
   router.patch('/:id/versions/:number', on(handlers.label));
+  router.post('/:id/versions/:number/report', on(handlers.report));
   router.get('/:id/versions/:number/files/*path', on(handlers.getFile));
   app = express();
   app.use(express.json({ limit: '3mb' }));
@@ -186,6 +200,26 @@ async function create(user: string, body: object = page(), tenant?: string) {
   const detail: TArtifactDetail = response.body;
   return { ...detail, url: `/${detail.artifact.artifactId}` };
 }
+
+describe('what a signed-in client is told', () => {
+  it('gives the largest file in bytes with the library, and nothing without it', () => {
+    const on = (settings: object): AppConfig => ({
+      ...config,
+      exhibits: exhibitsConfigSchema.parse(settings),
+    });
+    expect(exhibitCapabilities(on({ enabled: true, fileSizeLimit: 0.5 }))).toEqual({
+      exhibitsEnabled: true,
+      exhibitsFileSizeLimit: 524_288,
+    });
+    expect(exhibitCapabilities(on({ enabled: true }))).toEqual({
+      exhibitsEnabled: true,
+      exhibitsFileSizeLimit: 2 * 1024 * 1024,
+    });
+    expect(exhibitCapabilities(on({ enabled: false, fileSizeLimit: 5 }))).toEqual({
+      exhibitsEnabled: false,
+    });
+  });
+});
 
 describe('life of an artifact', () => {
   it('creates, reads, renames, archives and deletes', async () => {
@@ -252,7 +286,11 @@ describe('life of an artifact', () => {
     const rest = await call(user, 'get', `${url}/versions?before=${first.body.nextBefore}`);
     expect(rest.body).toMatchObject({ data: [{ number: 1 }], nextBefore: null });
     expect((await call(user, 'get', `${url}/versions/1`)).body.version.number).toBe(1);
-    expect((await call(user, 'get', `${url}/versions/9`)).body).toEqual(notFound);
+    expect((await call(user, 'get', `${url}/versions/9`)).body).toEqual({
+      error: { code: 'version_not_found' },
+    });
+    const stranger = new mongoose.Types.ObjectId().toString();
+    expect((await call(stranger, 'get', `${url}/versions/9`)).body).toEqual(notFound);
   });
 
   it('lets one of several writers win and gives the others the live version', async () => {
@@ -309,6 +347,54 @@ describe('lists', () => {
     expect((await call(owner, 'get', '?scope=shared')).body.data).toEqual([]);
   });
 
+  it('names who made what others shared, and says what everyone can see', async () => {
+    const [{ _id }, { _id: nameless }] = await mongoose.models.User.create([
+      { name: 'Ada', email: 'ada@example.com', provider: 'local', role: SystemRoles.USER },
+      { email: 'nameless@example.com', provider: 'local', role: SystemRoles.USER },
+    ]);
+    const [ada, reader] = [_id.toString(), newUser()];
+    const [first, second] = [await create(ada), await create(nameless.toString())];
+    await grant(reader, first.artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    const role = await db.findRoleByIdentifier(AccessRoleIds.ARTIFACT_VIEWER);
+    await db.grantPermission(
+      PrincipalType.PUBLIC,
+      null,
+      ResourceType.ARTIFACT,
+      second.artifact._id,
+      role?.permBits ?? 0,
+    );
+    const { body } = await call(reader, 'get', '?scope=shared');
+    expect(body.data).toEqual([
+      { ...second.artifact, permissions: 1, everyone: true },
+      { ...first.artifact, permissions: 1, owner: 'Ada' },
+    ]);
+    expect(JSON.stringify(body)).not.toContain('example.com');
+    expect((await call(ada, 'get')).body.data).toEqual([first.artifact]);
+    expect((await call(ada, 'get', '?scope=all')).body.data).toEqual([
+      { ...second.artifact, permissions: 1, everyone: true },
+      first.artifact,
+    ]);
+  });
+
+  it('finds part of a title, taken literally, only in what the person may see', async () => {
+    const [user, other] = [newUser(), newUser()];
+    for (const title of ['Budget 2026', 'budget (draft)', 'Plan']) {
+      await create(user, { ...page(), title });
+    }
+    await create(other, { ...page(), title: 'Secret budget' });
+    const find = async (query: string, scope = 'mine') => {
+      const url = `?scope=${scope}&query=${encodeURIComponent(query)}`;
+      const { body } = await call(user, 'get', url);
+      return body.data.map(({ title }: { title: string }) => title);
+    };
+    expect(await find('BUDGET')).toEqual(['budget (draft)', 'Budget 2026']);
+    expect(await find('budget (')).toEqual(['budget (draft)']);
+    expect(await find('.*')).toEqual([]);
+    expect(await find('secret', 'shared')).toEqual([]);
+    expect(await find('  ')).toHaveLength(3);
+    expect((await call(user, 'get', `?query=${'x'.repeat(201)}`)).status).toBe(400);
+  });
+
   it('pages through everything once and refuses a cursor it did not give out', async () => {
     const user = newUser();
     for (let i = 0; i < 5; i++) {
@@ -322,7 +408,7 @@ describe('lists', () => {
       cursor = body.nextCursor;
     }
     expect(titles).toEqual(['4', '3', '2', '1', '0']);
-    for (const query of ['?cursor=nonsense', '?limit=0', '?limit=x', '?scope=all']) {
+    for (const query of ['?cursor=nonsense', '?limit=0', '?limit=x', '?scope=every']) {
       const response = await call(user, 'get', query);
       expect(response.status).toBe(400);
       expect(response.body).toEqual({ error: { code: 'invalid_request' } });
@@ -341,12 +427,61 @@ describe('lists', () => {
   });
 });
 
+describe('the address of the newest version', () => {
+  const view = (user: string, url: string, number: string | number = 'live') =>
+    call(user, 'get', `${url}/versions/${number}/view`);
+
+  it('follows what is published, and names the version that it shows', async () => {
+    const user = newUser();
+    const { artifact, url } = await create(user);
+    const address = `https://view.example/${artifact.artifactId}`;
+    expect((await view(user, url)).body).toMatchObject({
+      artifact: { title: 'Report', currentVersion: 1 },
+      version: { number: 1 },
+      url: `${address}/1`,
+    });
+    await call(user, 'post', `${url}/versions`, { baseVersion: 1, files: [text('b.css')] });
+    const second = await view(user, url);
+    expect(second.body).toMatchObject({ version: { number: 2 }, url: `${address}/2` });
+    expect(second.headers['cache-control']).toBe('no-store');
+    expect((await view(user, url, 1)).body.url).toBe(`${address}/1`);
+  });
+
+  it('is there when the version was replaced between two reads', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    jest.spyOn(db, 'getArtifactVersion').mockResolvedValueOnce(null);
+    expect((await view(user, url)).body.version.number).toBe(1);
+  });
+
+  it('is only asked for by that name', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    for (const number of ['newest', '0', '-1', 'LIVE']) {
+      expect((await view(user, url, number)).body).toEqual(notFound);
+    }
+    expect((await view(user, url, 2)).body).toEqual({ error: { code: 'version_not_found' } });
+    expect((await call(user, 'get', `${url}/versions/live`)).body).toEqual(notFound);
+  });
+});
+
+const report = {
+  renderId: 'one',
+  status: 'errors',
+  errors: [{ message: 'PRIVATE words of a page' }],
+  failedRequests: [],
+  violations: [],
+};
+
 describe('access', () => {
   const routes: [string, Method, string, object?][] = [
     ['get', 'get', ''],
     ['versions', 'get', '/versions'],
     ['version', 'get', '/versions/1'],
     ['file', 'get', '/versions/1/files/index.html'],
+    ['view', 'get', '/versions/1/view'],
+    ['newest', 'get', '/versions/live/view'],
+    ['report', 'post', '/versions/1/report', report],
     ['rename', 'patch', '', { expectedRevision: 1, title: 'Other' }],
     ['publish', 'post', '/versions', { baseVersion: 1, files: [text('b.css')] }],
     ['label', 'patch', '/versions/1', { label: 'Final' }],
@@ -355,7 +490,8 @@ describe('access', () => {
     ['delete', 'delete', ''],
   ];
   const all = (status: number) => Object.fromEntries(routes.map(([name]) => [name, status]));
-  const reads = { get: 200, versions: 200, version: 200, file: 200 };
+  const looks = { view: 200, newest: 200 };
+  const reads = { get: 200, versions: 200, version: 200, file: 200, report: 204, ...looks };
   const life = { archive: 200, unarchive: 200, delete: 204 };
 
   it.each<[string, AccessRoleIds | 'manager' | null, Record<string, number>]>([
@@ -404,10 +540,40 @@ describe('access', () => {
     const manager = newUser();
     managers.add(manager);
     expect((await call(manager, 'get', url)).body).toEqual({
-      artifact: { ...artifact, permissions: 0 },
+      artifact: { ...artifact, permissions: 0, managed: true },
       version: null,
     });
+    await mongoose.models.User.create({
+      _id: artifact.author,
+      name: 'Ada',
+      email: 'ada@example.com',
+      provider: 'local',
+    });
+    expect((await call(manager, 'get', url)).body.owner).toBe('Ada');
     expect((await call(manager, 'get', '?scope=shared')).body.data).toEqual([]);
+  });
+
+  it('tells a manager who may also view an artifact that they can archive and delete it', async () => {
+    const owner = newUser();
+    const { artifact, url } = await create(owner);
+    const manager = newUser();
+    await grant(manager, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    const reader = newUser();
+    await grant(reader, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    managers.add(manager);
+    expect((await call(manager, 'get', url)).body.artifact.managed).toBe(true);
+    expect((await call(manager, 'get', '?scope=shared')).body.data[0].managed).toBe(true);
+    /** A grant that allows it already needs no mark, and a mere viewer gets none. */
+    for (const [who, query] of [
+      [owner, url],
+      [owner, '?scope=mine'],
+      [reader, url],
+      [reader, '?scope=shared'],
+    ] as const) {
+      const { body } = await call(who, 'get', query);
+      expect((body.artifact ?? body.data[0]).managed).toBeUndefined();
+    }
+    expect((await call(manager, 'delete', url)).status).toBeLessThan(300);
   });
 
   it('stops at an expired grant', async () => {
@@ -448,6 +614,70 @@ describe('access', () => {
       expect(response.status).toBe(404);
       expect(response.body).toEqual(notFound);
     }
+  });
+});
+
+describe('reports', () => {
+  const stored = (artifactId: string, user: string, number = 1) =>
+    db.getArtifactReport({ artifactId, number, user, source: 'viewer' });
+
+  it('belong to the person who sent them, and last as long as the setting says', async () => {
+    settings = { reports: { retentionDays: 2, maxPerMinute: 30 } };
+    const [owner, reader] = [newUser(), newUser()];
+    const { artifact, url } = await create(owner);
+    await grant(reader, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    const sent = await call(reader, 'post', `${url}/versions/1/report`, { ...report, user: owner });
+    expect(sent.status).toBe(204);
+    expect(await stored(artifact.artifactId, owner)).toBeNull();
+    const row = await stored(artifact.artifactId, reader);
+    expect(row).toMatchObject(report);
+    const days = ((row?.expiresAt.getTime() ?? 0) - Date.now()) / 86_400_000;
+    expect(days).toBeGreaterThan(1.99);
+    expect(days).toBeLessThanOrEqual(2);
+  });
+
+  it('are taken only for a version that the person can open', async () => {
+    const [owner, stranger, manager] = [newUser(), newUser(), newUser()];
+    managers.add(manager);
+    const { artifact, url } = await create(owner, page(), 'acme');
+    const send = (user: string, number = 1, tenant = 'acme') =>
+      call(user, 'post', `${url}/versions/${number}/report`, report, tenant);
+    const answers = [await send(stranger), await send(manager), await send(owner, 1, 'other')];
+    expect(answers.map(({ status }) => status)).toEqual([404, 404, 404]);
+    expect((await send(owner, 2)).body).toEqual({ error: { code: 'version_not_found' } });
+    expect(await mongoose.models.ArtifactReport.countDocuments()).toBe(0);
+    expect((await send(owner)).status).toBe(204);
+    const row = { artifactId: artifact.artifactId, tenantId: 'acme', source: 'viewer', number: 1 };
+    const rows = await mongoose.models.ArtifactReport.find().lean();
+    expect(rows).toEqual([expect.objectContaining(row)]);
+    expect(String(rows[0].user)).toBe(owner);
+  });
+
+  it('are refused when they are too large or no report', async () => {
+    const owner = newUser();
+    const { url } = await create(owner);
+    const send = (sent: object) => call(owner, 'post', `${url}/versions/1/report`, sent);
+    const large = await send({ ...report, errors: [{ message: 'a'.repeat(17 * 1024) }] });
+    expect([large.status, large.body]).toEqual([413, { error: { code: 'report_too_large' } }]);
+    expect((await send({ html: '<b>' })).status).toBe(400);
+  });
+
+  it('leave nothing of their text in the log when they cannot be saved', async () => {
+    const owner = newUser();
+    const { url } = await create(owner);
+    const failure = new Error('PRIVATE words of a page');
+    jest.spyOn(mongoose.models.ArtifactReport, 'updateOne').mockRejectedValueOnce(failure);
+    const sent = await call(owner, 'post', `${url}/versions/1/report`, report);
+    expect([sent.status, sent.body]).toEqual([500, { error: { code: 'server_error' } }]);
+    expect(errors).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(errors.mock.calls)).not.toContain('PRIVATE');
+  });
+
+  it('work with a configuration that an earlier release left without their settings', async () => {
+    settings = { reports: undefined };
+    const owner = newUser();
+    const { url } = await create(owner);
+    expect((await call(owner, 'post', `${url}/versions/1/report`, report)).status).toBe(204);
   });
 });
 
@@ -661,5 +891,217 @@ describe('content filters', () => {
       expect(response.body.error).toBe('content_filter_uninspectable');
     }
     await create(user);
+  });
+});
+
+describe('calls of a model', () => {
+  const input = { title: 'Report', kind: 'html' as const, files: [text('index.html', 'one')] };
+  const origin = { by: 'model' as const, conversationId: 'chat', reason: 'Asked for' };
+  const caller = (id = newUser()): ArtifactCaller => ({
+    user: { id, role: SystemRoles.USER, idOnTheSource: null },
+    config: { ...config, exhibits: exhibitsConfigSchema.parse(settings), filters },
+  });
+  async function value<T>(outcome: Promise<ArtifactOutcome<T>>): Promise<T> {
+    const result = await outcome;
+    if (!result.ok) {
+      throw new Error(`Expected success, got ${result.error.code}`);
+    }
+    return result.value;
+  }
+  const refused = (code: string) => ({ ok: false, error: { code } });
+  const stored = () => mongoose.models.Artifact.countDocuments();
+
+  /** Dropping the database took the unique indexes along, and they are what recognises a repeat. */
+  beforeEach(() =>
+    Promise.all([
+      mongoose.models.Artifact.createIndexes(),
+      mongoose.models.ArtifactVersion.createIndexes(),
+    ]),
+  );
+
+  it('records who made a version and keeps it out of what the API returns', async () => {
+    const author = caller();
+    const { artifact } = await value(service.create(author, input, { origin }));
+    const files = [text('index.html', 'two')];
+    const { version } = await value(
+      service.publish(author, artifact.artifactId, { baseVersion: 1, files }),
+    );
+    expect(version).not.toHaveProperty('origin');
+    const rows = await mongoose.models.ArtifactVersion.find().sort({ number: 1 }).lean();
+    expect(rows.map((row) => row.origin)).toEqual([origin, { by: 'person' }]);
+  });
+
+  it('reads the reason as content, also where the rules leave out names', async () => {
+    const author = caller();
+    const { artifact } = await value(service.create(author, input));
+    const customPatterns = [{ id: 'key', label: 'test key', regex: 'zebra-[0-9]+' }];
+    const call = { origin: { ...origin, reason: 'For zebra-4711' } };
+    for (const field of ['content', 'extracted_text'] as const) {
+      filters = { files: { pii: { customPatterns, fields: [field] } } };
+      const filtered = caller(author.user.id);
+      await expect(service.create(filtered, input, call)).rejects.toThrow(ContentFilterError);
+      await expect(
+        service.publish(filtered, artifact.artifactId, { baseVersion: 1, files: [] }, call),
+      ).rejects.toThrow(ContentFilterError);
+    }
+    expect(await mongoose.models.ArtifactVersion.countDocuments()).toBe(1);
+  });
+
+  it('keeps the artifact a repeat has finished when the first attempt fails after it', async () => {
+    const author = caller();
+    const call = { key: 'call', origin };
+    let failFirst: (error: Error) => void = () => undefined;
+    const waiting = new Promise<void>((started) => {
+      grantPermission.mockImplementationOnce(() => {
+        started();
+        return new Promise((_resolve, reject) => {
+          failFirst = reject;
+        });
+      });
+    });
+    const first = service.create(author, input, call);
+    await waiting;
+    const repeated = await value(service.create(author, input, call));
+    failFirst(new Error('down'));
+    await expect(first).rejects.toThrow('down');
+    const opened = await value(service.open(author, repeated.artifact.artifactId, 'edit'));
+    expect(`${(await opened.read(['index.html'])).get('index.html')}`).toBe('one');
+  });
+
+  it('frees the place of an artifact that nobody was given, unless a repeat finishes it', async () => {
+    settings = { maxPerUser: 1 };
+    const author = caller();
+    const abandon = async (key: string) => {
+      grantPermission.mockRejectedValueOnce(new Error('down'));
+      await expect(service.create(author, input, { key, origin })).rejects.toThrow('down');
+      await mongoose.models.Artifact.updateMany({}, { $set: { checkAt: new Date(0) } });
+      return db.listUncheckedArtifacts(10);
+    };
+    const found = await abandon('first');
+    expect(await service.create(author, input, { key: 'next', origin })).toEqual(
+      refused('artifact_limit'),
+    );
+    await Promise.all(found.map(db.checkArtifact));
+
+    const overlapped = await abandon('next');
+    const repeated = await value(service.create(author, input, { key: 'next', origin }));
+    await Promise.all(overlapped.map(db.checkArtifact));
+    expect((await service.open(author, repeated.artifact.artifactId, 'edit')).ok).toBe(true);
+  });
+
+  it('returns what a repeated create made, even at the limit', async () => {
+    settings = { maxPerUser: 1 };
+    const author = caller();
+    const call = { key: 'call', origin };
+    const first = await value(service.create(author, input, call));
+    expect(first).not.toHaveProperty('replayed');
+    expect(await value(service.create(author, input, call))).toEqual({ ...first, replayed: true });
+    expect(await service.create(author, input, { key: 'next', origin })).toEqual(
+      refused('artifact_limit'),
+    );
+    expect(await stored()).toBe(1);
+    expect(grantPermission).toHaveBeenCalledTimes(1);
+  });
+
+  it('records the owner on the second attempt and keeps the artifact if that fails', async () => {
+    const author = caller();
+    const call = { key: 'call', origin };
+    const { artifact } = await value(service.create(author, input, call));
+    await mongoose.models.AclEntry.deleteMany({});
+    grantPermission.mockRejectedValueOnce(new Error('down'));
+    await expect(service.create(author, input, call)).rejects.toThrow('down');
+    expect(await db.getArtifact(artifact.artifactId)).not.toBeNull();
+    const again = await value(service.create(author, input, call));
+    expect(again).toMatchObject({ replayed: true, artifact: { permissions: 15 } });
+    expect((await service.open(author, artifact.artifactId, 'edit')).ok).toBe(true);
+  });
+
+  it('does not give back access that was taken away since', async () => {
+    const author = caller();
+    const call = { key: 'call', origin };
+    const { artifact } = await value(service.create(author, input, call));
+    await mongoose.models.AclEntry.deleteMany({});
+    await grant(newUser(), artifact._id, AccessRoleIds.ARTIFACT_OWNER);
+    expect(await service.create(author, input, call)).toEqual(refused('not_found'));
+    await grant(author.user.id, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    const { replayed, artifact: seen } = await value(service.create(author, input, call));
+    expect([replayed, seen.permissions]).toEqual([true, 1]);
+    expect(grantPermission).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns what a repeated publish made after later work', async () => {
+    const author = caller();
+    const { artifact } = await value(service.create(author, input));
+    const id = artifact.artifactId;
+    const change = { baseVersion: 1, files: [text('index.html', 'two')] };
+    await value(service.publish(author, id, change, { key: 'call', origin }));
+    await value(service.publish(author, id, { baseVersion: 2, files: [text('x.css')] }));
+    const again = await value(service.publish(author, id, change, { key: 'call', origin }));
+    expect(again).toMatchObject({ replayed: true, version: { number: 2 } });
+    expect(await mongoose.models.ArtifactVersion.countDocuments()).toBe(3);
+  });
+
+  it('lists everything of a conversation the caller may see, whoever made it', async () => {
+    const [author, reader] = [caller(), caller()];
+    const call = { origin };
+    const shared = await value(service.create(author, { ...input, title: 'Shared' }, call));
+    await value(service.create(author, { ...input, title: 'Private' }, call));
+    await value(service.create(reader, { ...input, title: 'Own' }, call));
+    await value(service.create(reader, { ...input, title: 'Elsewhere' }));
+    await grant(reader.user.id, shared.artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    const titles = async (query?: string) => {
+      const page = { scope: 'all' as const, archived: false, conversationId: 'chat', query };
+      return (await service.list(reader, page)).data.map(({ title }) => title);
+    };
+    expect(await titles()).toEqual(['Own', 'Shared']);
+    expect(await titles('sha')).toEqual(['Shared']);
+  });
+
+  describe('opening', () => {
+    const large = 'x'.repeat(100 * KB);
+
+    it('gives a version, its audience and its files', async () => {
+      const author = caller();
+      const files = [text('index.html', 'one'), text('same.html', 'one'), text('big.txt', large)];
+      const { artifact } = await value(service.create(author, { ...input, files }));
+      const id = artifact.artifactId;
+      await value(
+        service.publish(author, id, { baseVersion: 1, files: [text('index.html', 'two')] }),
+      );
+      const live = await value(service.open(author, id, 'edit'));
+      expect(live).toMatchObject({ audience: 'owner', version: { number: 2 } });
+      const contents = await live.read(['index.html', 'same.html', 'big.txt', 'missing']);
+      expect(Object.fromEntries(Array.from(contents, ([name, data]) => [name, `${data}`]))).toEqual(
+        { 'index.html': 'two', 'same.html': 'one', 'big.txt': large },
+      );
+      const first = await value(service.open(author, id, 'content', 1));
+      expect(`${(await first.read(['index.html'])).get('index.html')}`).toBe('one');
+      expect((await value(service.open(author, id, 'content', 9))).version).toBeNull();
+    });
+
+    it('asks for the right that the operation needs', async () => {
+      const [author, reader, manager] = [caller(), caller(), caller()];
+      managers.add(manager.user.id);
+      const { artifact } = await value(service.create(author, input));
+      const id = artifact.artifactId;
+      await grant(reader.user.id, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+      expect(await value(service.open(reader, id, 'content'))).toMatchObject({ audience: 'users' });
+      expect(await service.open(reader, id, 'edit')).toEqual(refused('forbidden'));
+      for (const operation of ['content', 'edit'] as const) {
+        expect(await service.open(caller(), id, operation)).toEqual(refused('not_found'));
+        expect(await service.open(manager, id, operation)).toEqual(refused('not_found'));
+        expect(await service.open(author, 'artifact_none', operation)).toEqual(
+          refused('not_found'),
+        );
+      }
+    });
+
+    it('does not pass off lost content as an empty or missing file', async () => {
+      const author = caller();
+      const { artifact } = await value(service.create(author, input));
+      const opened = await value(service.open(author, artifact.artifactId, 'content'));
+      await mongoose.models.ArtifactBlob.deleteMany({});
+      await expect(opened.read(['index.html'])).rejects.toThrow('missing');
+    });
   });
 });

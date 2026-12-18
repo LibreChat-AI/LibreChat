@@ -6,6 +6,7 @@ const CLEANUP_STEPS: DeleteSkillCleanupStep[] = [
   'upload_intents',
   'permissions',
   'skill_revisions',
+  'marketplace_listing',
 ];
 
 /**

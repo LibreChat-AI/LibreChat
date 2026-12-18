@@ -1,6 +1,15 @@
 import { Constants } from 'librechat-data-provider';
-import type { ChatSubmitOptions, ChatSubmitResult, Sender } from './send';
-import type { ChatPanelEvent, Deliver } from './events';
+import type {
+  ChatAction,
+  ChatDisclosure,
+  ChatPanelEvent,
+  ChatTurnEnding,
+  ChatTurnStart,
+  Deliver,
+} from './events';
+import type { ChatSubmitOptions, ChatSubmitResult, Sender, TurnResult } from './send';
+import type { ChatFailureCause } from '../../core/errors/cause';
+import type { AskStatus, LoadReply, Run } from './runs';
 import type { ComposerDraft } from '../composer/draft';
 import type { DraftStorage } from './drafts';
 import type { ChatTarget } from './target';
@@ -8,6 +17,8 @@ import { isSubmittableMessage } from '../../core/turns/draft';
 import { reportListenerError } from '../../core/listeners';
 import { createDrafts } from './drafts';
 import { sameTarget } from './target';
+import { createRuns } from './runs';
+import { reported } from './send';
 
 /** What a chat panel shows, for a host drawing its own header or remembering the last chat. */
 export type ChatSnapshot = {
@@ -28,6 +39,9 @@ export type ChatSnapshot = {
   status: 'loading' | 'ready' | 'running' | 'paused' | 'failed';
   /** Why a chat failed to open. */
   error: 'not_found' | 'unavailable' | null;
+  /** There while the last thing that failed, a load or a turn, did so because the reader is signed
+   *  out or has reached a limit. The next try takes it away. */
+  cause?: ChatFailureCause;
 };
 
 /**
@@ -41,6 +55,7 @@ export type ChatOpenResult =
       opened: false;
       conversationId: string;
       code: 'not_found' | 'unavailable' | 'superseded' | 'closed';
+      cause?: ChatFailureCause;
     };
 
 /**
@@ -98,7 +113,7 @@ export type ChatView = {
 };
 
 /** What the transcript on screen is doing. */
-export type ChatPhase = Pick<ChatSnapshot, 'status' | 'error'>;
+export type ChatPhase = Pick<ChatSnapshot, 'status' | 'error' | 'cause'>;
 
 /**
  * One mounted panel's side of a controller. While a newer panel is attached to the same
@@ -107,15 +122,23 @@ export type ChatPhase = Pick<ChatSnapshot, 'status' | 'error'>;
 export type ChatLink = {
   /** Takes the controller over and delivers its events; returns the release. */
   attach(deliver: Deliver): () => void;
+  /** How this panel reads what became of a reply nobody follows any more; nothing to not read it. */
+  watch(ask: AskStatus | undefined, load?: LoadReply): void;
   getView(): ChatView;
   subscribe(listener: () => void): () => void;
   /** The reader opened a chat, or started a new one. */
   open(conversationId: string | null): void;
+  /** The server branched `from` into a new chat, which opens unless the reader has moved on. */
+  fork(conversationId: string, from: string): void;
+  /** The reader did something in the open chat that sends no turn. */
+  note(event: ChatAction | ChatDisclosure): void;
   /** The reader chose a target; `known` when it came from the list of agents they can use. */
   select(target: ChatTarget, known: boolean): void;
   /** A turn of this conversation runs on the server. A new chat's first one gives it this id;
    *  `target` is absent for a turn another client started. */
-  start(conversationId: string, target?: ChatTarget): void;
+  start(conversationId: string, target?: ChatTarget, turnId?: string): void;
+  /** The transcript sends a turn to the server. */
+  send(turn: Outgoing, key: number): void;
   /** What the server stores for a saved chat. */
   describe(
     conversationId: string,
@@ -127,17 +150,29 @@ export type ChatLink = {
   report(phase: ChatPhase, key: number): void;
   /** The transcript is gone while its panel stays: the next one opens the chat from the server. */
   leave(): void;
-  /** What came of the turn the transcript sent last, as soon as that is known. */
-  settle(result: ChatSubmitResult, key: number): void;
+  /** What came of the turn the transcript sent last, as soon as that is known. `named` is what the
+   *  server called the turn, and the error it refused it with. */
+  settle(result: TurnResult, key: number, named?: Pick<ChatTurnStart, 'turnId' | 'code'>): void;
+  /** The transcript follows a reply. */
+  follow(turnId: string): void;
+  /** It no longer does; `over` when the server said nothing runs. */
+  lose(run: Run, over?: boolean): void;
+  /** A reply it followed ended. */
+  end(ending: ChatTurnEnding): void;
   /** The open chat's unsent text. */
   draft: ComposerDraft;
   /** Stores the unsent text now, as when the page may be closing. */
   flush(): void;
+  /** A control that had the focus is gone, so the composer is to take it. */
+  focus(): void;
   /** The composer took the focus. */
   focused(): void;
   /** Offers the transcript on screen for the host's sends; returns the withdrawal. */
   serve(sender: Sender): () => void;
 };
+
+/** A turn on its way to the server. */
+export type Outgoing = Pick<ChatTurnStart, 'trigger' | 'target' | 'replacesId'>;
 
 type State = {
   /** The account the state belongs to, once a panel has attached. */
@@ -166,8 +201,14 @@ type Command = {
   by?: Attachment;
 };
 
+/** The turn on its way to the server, and the panel and seat it left from. */
+type Sending = Outgoing &
+  Pick<ChatTurnStart, 'origin' | 'draft' | 'turnId'> & { by: Attachment; key: number };
+
 type Attachment = {
   deliver: Deliver;
+  ask?: AskStatus;
+  load?: LoadReply;
   /** What this panel showed when a newer one took the controller over. */
   held?: ChatView;
   /** What this panel's transcript last reported, and for which seat. */
@@ -188,6 +229,7 @@ const READY: ChatPhase = { status: 'ready', error: null };
 const LOADING: ChatPhase = { status: 'loading', error: null };
 /** How long two panels may overlap, as during a transition, before it is a mistake. */
 const OVERLAP_MS = 2000;
+const UNCONFIRMED: ChatSubmitResult = { accepted: false, code: 'unconfirmed' };
 
 /** An absent id in any of the ways a host may store one. */
 const normalize = (id: string | null | undefined): string | null =>
@@ -253,6 +295,7 @@ export function createChatController({
   let openings: Opening[] = [];
   const drafts = createDrafts(storage);
   let command: Command | undefined;
+  let sending: Sending | undefined;
   let state: State = {
     session: undefined,
     seat: seat(first),
@@ -292,7 +335,8 @@ export function createChatController({
       sameTarget(held.target, snapshot.target) &&
       held.targetStatus === snapshot.targetStatus &&
       held.status === snapshot.status &&
-      held.error === snapshot.error;
+      held.error === snapshot.error &&
+      held.cause === snapshot.cause;
     const picked = from.pick !== undefined;
     if (
       same &&
@@ -332,16 +376,59 @@ export function createChatController({
     }
   };
 
+  const tell = (event: ChatPanelEvent) => {
+    queue.push(event);
+    deliverSoon();
+  };
+  const runs = createRuns(tell);
+
+  /** Tells what came of the turn on its way to the server: once for each. */
+  const conclude = (
+    result: ChatSubmitResult,
+    { turnId, code }: Pick<ChatTurnStart, 'turnId' | 'code'> = {},
+  ) => {
+    if (!sending) {
+      return;
+    }
+    const { by: _by, key: _key, turnId: started, ...turn } = sending;
+    sending = undefined;
+    const sent = { type: 'turn' as const, ...turn, turnId: turnId ?? started };
+    if (result.accepted) {
+      tell({ ...sent, phase: 'accepted', conversationId: result.conversationId });
+      return;
+    }
+    const { conversationId } = state;
+    if (result.code === 'unconfirmed') {
+      tell({ ...sent, phase: 'unconfirmed', conversationId });
+      return;
+    }
+    const { cause } = result;
+    const reason = result.code === 'refused' ? code : result.code;
+    tell({
+      ...sent,
+      phase: 'refused',
+      conversationId,
+      code: reason,
+      ...(cause && { cause }),
+    });
+  };
+
   /** Answers the host about the chats it opened, as far as the state now says. */
   const answer = () => {
     const { conversationId: open, phase } = state;
+    const { cause } = phase;
     const waiting = openings;
     openings = waiting.filter(({ id }) => id === open && phase.status === 'loading');
     for (const { id, settle } of waiting) {
       if (id !== open) {
         settle({ opened: false, conversationId: id, code: 'superseded' });
       } else if (phase.status === 'failed') {
-        settle({ opened: false, conversationId: id, code: phase.error ?? 'unavailable' });
+        settle({
+          opened: false,
+          conversationId: id,
+          code: phase.error ?? 'unavailable',
+          ...(cause && { cause }),
+        });
       } else if (phase.status !== 'loading') {
         settle({ opened: true, conversationId: id });
       }
@@ -376,8 +463,11 @@ export function createChatController({
   /** A transcript went before the server answered the turn it sent: nothing will tell what came of
    *  it, so its text is the reader's again. */
   const abandon = (panel: Attachment, drove: boolean) => {
+    if (sending?.by === panel) {
+      conclude(UNCONFIRMED);
+    }
     if (command?.by === panel) {
-      finish({ accepted: false, code: 'unconfirmed' });
+      finish(UNCONFIRMED);
     }
     if (drove) {
       drafts.release();
@@ -387,13 +477,13 @@ export function createChatController({
 
   /** Hands a waiting turn to the transcript on screen, once the chat it is for is there. */
   function advance() {
-    const { target, targetStatus, status } = view.snapshot;
+    const { target, targetStatus, status, cause } = view.snapshot;
     const panel = newest();
     if (!command || command.by || !panel || status === 'loading') {
       return;
     }
     if (status === 'failed') {
-      finish({ accepted: false, code: 'load_failed' });
+      finish({ accepted: false, code: 'load_failed', ...(cause && { cause }) });
     } else if (status !== 'ready') {
       finish({ accepted: false, code: 'busy' });
     } else if (
@@ -431,9 +521,7 @@ export function createChatController({
             finish(result);
           }
         };
-        void sender
-          .run(waiting.text)
-          .then(settle, () => settle({ accepted: false, code: 'unconfirmed' }));
+        void sender.run(waiting.text).then(settle, () => settle(UNCONFIRMED));
       });
     }
   }
@@ -445,13 +533,18 @@ export function createChatController({
     };
   };
 
-  const open = (requested: string | null, origin: 'user' | 'host') => {
+  const open = (
+    requested: string | null,
+    origin: 'user' | 'host',
+    reason: 'opened' | 'forked' = 'opened',
+  ) => {
     const id = normalize(requested);
     const previousId = state.conversationId;
     if (id !== null && id === previousId && state.phase.status !== 'failed') {
       return;
     }
-    finish({ accepted: false, code: command?.by ? 'unconfirmed' : 'superseded' });
+    conclude(UNCONFIRMED);
+    finish(command?.by ? UNCONFIRMED : { accepted: false, code: 'superseded' });
     drafts.open(id);
     commit(
       {
@@ -464,7 +557,7 @@ export function createChatController({
       },
       {
         type: 'conversation',
-        reason: id === null ? 'cleared' : 'opened',
+        reason: id === null ? 'cleared' : reason,
         conversationId: id,
         previousId,
         origin,
@@ -526,6 +619,8 @@ export function createChatController({
   const link = (session: string): ChatLink => {
     let own: Attachment | undefined;
     let foreign: ChatView | undefined;
+    /** This panel, where several follow the same reply. */
+    const panel = {};
     const current = () => own !== undefined && newest() === own;
     return {
       subscribe,
@@ -543,6 +638,8 @@ export function createChatController({
         attachments.push(attachment);
         if (state.session !== undefined && state.session !== session) {
           queue = [];
+          sending = undefined;
+          runs.forget();
           for (const { id, settle } of openings) {
             settle({ opened: false, conversationId: id, code: 'closed' });
           }
@@ -556,6 +653,7 @@ export function createChatController({
           commit({ session, ...moved, ...(moved.seat && { phase: LOADING }) });
         }
         drafts.attach(session, state.conversationId);
+        runs.use(undefined);
         return () => {
           const index = attachments.indexOf(attachment);
           if (index < 0) {
@@ -563,6 +661,7 @@ export function createChatController({
           }
           const drove = index === attachments.length - 1;
           attachments.splice(index, 1);
+          runs.use(newest()?.ask, newest()?.load);
           abandon(attachment, drove);
           if (attachments.length < 2) {
             clearTimeout(overlap);
@@ -598,12 +697,24 @@ export function createChatController({
           open(id, 'user');
         }
       },
+      fork(id, from) {
+        if (current() && state.conversationId === from) {
+          open(id, 'user', 'forked');
+          /* The button that had the focus went with the chat it was in. */
+          commit({ focus: true });
+        }
+      },
+      note(event) {
+        if (current()) {
+          tell(event);
+        }
+      },
       select(target, known) {
         if (current()) {
           select(target, 'user', known);
         }
       },
-      start(id, ran) {
+      start(id, ran, turnId) {
         if (!current()) {
           return;
         }
@@ -624,6 +735,7 @@ export function createChatController({
             conversationId: id,
             previousId: null,
             origin: command?.by ? 'host' : 'user',
+            turnId,
           },
         );
         drafts.rename(id);
@@ -665,20 +777,65 @@ export function createChatController({
           commit({ ...reseat(), phase: phaseOf(state.conversationId) });
         }
       },
-      settle(result, key) {
+      send(turn, key) {
+        if (!own || !current() || key !== state.seat.key) {
+          return;
+        }
+        const origin = command?.by === own ? 'host' : 'user';
+        const draft = origin === 'host' ? 'set' : drafts.source();
+        sending = { ...turn, origin, ...(turn.trigger === 'send' && { draft }), by: own, key };
+      },
+      watch(ask, load) {
+        if (!own) {
+          return;
+        }
+        own.ask = ask;
+        own.load = load;
+        if (current()) {
+          runs.use(ask, load);
+        }
+      },
+      follow(turnId) {
+        /* A chat left before the turn is known to run still says which turn that was. */
+        if (own && sending?.by === own) {
+          sending.turnId ??= turnId;
+        }
+        runs.follow(turnId, panel);
+      },
+      lose(run, over) {
+        /* The last account's transcript can go after the next one's panel has come. */
+        if (state.session === session) {
+          runs.lose(run, panel, over);
+        }
+      },
+      end(ending) {
+        if (state.session === session) {
+          runs.end(ending);
+        }
+      },
+      settle(result, key, named) {
+        if (sending?.key === key && sending.by === own) {
+          conclude(reported(result), named);
+        }
         /* The last chat's transcript can still hear of its turn after another chat opened. */
         if (key !== state.seat.key) {
           return;
         }
-        if (current()) {
+        /* Text of a turn the server took is kept, out of the field, until it is known to run. */
+        if (current() && (result.accepted || result.code !== 'taken')) {
           drafts.settle(result.accepted);
         }
         if (command?.by && command.by === own) {
-          finish(result);
+          finish(reported(result));
         }
       },
       draft: drafts,
       flush: drafts.flush,
+      focus() {
+        if (current()) {
+          commit({ focus: true });
+        }
+      },
       focused() {
         if (current()) {
           commit({ focus: false });
@@ -748,7 +905,7 @@ export function createChatController({
     },
     select: (target) => select(target, 'host'),
     send,
-    setDraft: drafts.setText,
+    setDraft: drafts.prefill,
     focus: () => commit({ focus: true }),
   };
   drivers.set(controller, { link });

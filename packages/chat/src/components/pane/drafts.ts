@@ -5,9 +5,16 @@ import { createDraft } from '../composer/draft';
 /** Where unsent text is kept, such as `sessionStorage`. */
 export type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
+/** Whether the reader typed the text, the host set it, or the reader changed what the host set. */
+export type DraftSource = 'typed' | 'set' | 'edited';
+
 /** One controller's unsent text: the open chat's, in memory and, when the host gives a storage,
  *  kept there for each chat. */
 export type Drafts = DraftBuffer & {
+  /** Puts the host's own text in the field. */
+  prefill(text: string): void;
+  /** Where the text of the turn the composer sent last came from. */
+  source(): DraftSource;
   /** Reads the chat's stored text, for the account a panel attached with. Text the host set
    *  before that stays. */
   attach(session: string, conversationId: string | null): void;
@@ -65,7 +72,9 @@ export function createDrafts(storage?: DraftStorage): Drafts {
   };
   const buffer = createDraft(schedule);
   let sent: SentDraft | undefined;
+  let source: DraftSource = 'typed';
   const load = () => {
+    source = 'typed';
     buffer.reset(attempt((store, key) => store.getItem(key)) ?? '');
     clearTimeout(timer);
     timer = undefined;
@@ -73,6 +82,16 @@ export function createDrafts(storage?: DraftStorage): Drafts {
   return {
     ...buffer,
     flush,
+    setText(text) {
+      /* Text written over an emptied field is the reader's own. */
+      source = source === 'typed' || buffer.getText() === '' ? 'typed' : 'edited';
+      buffer.setText(text);
+    },
+    prefill(text) {
+      source = text === '' ? 'typed' : 'set';
+      buffer.setText(text);
+    },
+    source: () => source,
     attach(next, conversationId) {
       session = next;
       chat = conversationId;
@@ -87,14 +106,24 @@ export function createDrafts(storage?: DraftStorage): Drafts {
       schedule();
       flush();
       const taken = buffer.take();
-      sent = {
+      const held: SentDraft = {
         text: taken.text,
         settle(accepted) {
           taken.settle(accepted);
           flush();
         },
       };
-      return sent;
+      sent = held;
+      return {
+        text: held.text,
+        /* The composer knows a turn that could not go out. What came of one that did is the
+           transcript's to say, which can be later. */
+        settle(accepted) {
+          if (!accepted) {
+            held.settle(false);
+          }
+        },
+      };
     },
     settle: (accepted) => sent?.settle(accepted),
     open(conversationId) {
@@ -114,6 +143,7 @@ export function createDrafts(storage?: DraftStorage): Drafts {
       timer = undefined;
       session = undefined;
       chat = null;
+      source = 'typed';
       buffer.reset('');
     },
   };

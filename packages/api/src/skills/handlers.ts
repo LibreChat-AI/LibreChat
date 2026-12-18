@@ -9,6 +9,7 @@ import {
   SKILL_SUGGESTION_STALE,
   resolveSkillLearningConfig,
   SKILL_LEARNING_AUTHOR_ONLY,
+  isUserEditableSkillSource,
 } from 'librechat-data-provider';
 import type {
   TSkill,
@@ -713,7 +714,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         }
       ).resourceAccess?.resourceInfo;
       const current = resolved ?? (await getSkillById(id));
-      if (current && (current.source ?? 'inline') !== 'inline') {
+      if (current && !isUserEditableSkillSource(current.source)) {
         return res.status(403).json({ error: 'Externally managed skills are read-only' });
       }
 
@@ -854,7 +855,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         return res;
       }
       const { skill, userId } = authored;
-      if ((skill.source ?? 'inline') !== 'inline') {
+      if (!isUserEditableSkillSource(skill.source)) {
         return res.status(403).json({ error: 'Externally managed skills are read-only' });
       }
       const { expectedVersion } = (req.body ?? {}) as { expectedVersion?: unknown };
@@ -1016,7 +1017,7 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         return res;
       }
       const { skill, userId } = authored;
-      if ((skill.source ?? 'inline') !== 'inline') {
+      if (!isUserEditableSkillSource(skill.source)) {
         return res.status(403).json({ error: 'Externally managed skills are read-only' });
       }
       const { revisions } = resolveSkillLearningConfig(

@@ -16,6 +16,7 @@ import {
   hasActivePiiFields,
   hasActivePiiPatterns,
   hasToolCallErrorPrefix,
+  isUserEditableSkillSource,
 } from 'librechat-data-provider';
 import type {
   LCTool,
@@ -469,7 +470,7 @@ export interface ToolExecuteOptions {
      *  prior cache entry. */
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
     /** Owner-set learning mode; read by the write gate, never derived from content. */
@@ -511,7 +512,7 @@ export interface ToolExecuteOptions {
     _id: Types.ObjectId;
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
     disableModelInvocation?: boolean;
   } | null>;
   /** Creates a skill from a tool-authored SKILL.md body. */
@@ -3801,7 +3802,7 @@ async function writeSkillMd({
   if (editDenied) {
     return editDenied;
   }
-  if (skill.source != null && skill.source !== 'inline') {
+  if (!isUserEditableSkillSource(skill.source)) {
     return errorResult(tc, 'Externally managed skills are read-only.');
   }
   const { updateSkill } = options;
@@ -4097,7 +4098,7 @@ async function writeBundledSkillFile({
   if (!req || !options.saveSkillFileContent) {
     return errorResult(tc, 'Skill file writing is not configured.');
   }
-  if (skill.source != null && skill.source !== 'inline') {
+  if (!isUserEditableSkillSource(skill.source)) {
     return errorResult(tc, 'Externally managed skill files are read-only.');
   }
   const gate = authorizeSkillWrite({ req, toolCallId: tc.id, name: skill.name, skill });
@@ -6139,7 +6140,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               ? await provisionFiles(toolNames, agentId, runSignal, executionContext)
               : undefined;
 
-            const { loadedTools, configurable: toolConfigurable } = await loadTools(
+            const {
+              loadedTools,
+              mcpSignIns,
+              configurable: toolConfigurable,
+            } = await loadTools(
               toolNames,
               agentId,
               sourceConfigurable,
@@ -7734,6 +7739,27 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     !(tc.args as { path: string }).path.startsWith(SKILL_FILE_PREFIX);
                   if (runSignal?.reason instanceof SteerToolInterrupt) {
                     return interruptedToolResult(tc.id);
+                  }
+                  const signIn = mcpSignIns?.get(tc.name);
+                  if (signIn) {
+                    try {
+                      const { content, toolAdditions } = await observeToolExecution(
+                        toolTelemetryIdentity(tc, 'foreground'),
+                        () =>
+                          signIn.run({
+                            toolCallId: tc.id,
+                            stepId: tc.stepId,
+                            runId: eventRunId,
+                            signal: runSignal,
+                          }),
+                      );
+                      return { toolCallId: tc.id, status: 'success', content, toolAdditions };
+                    } catch {
+                      /** It only rejects when the run was stopped while the user was asked. */
+                      return runSignal?.reason instanceof SteerToolInterrupt
+                        ? interruptedToolResult(tc.id)
+                        : errorResult(tc, 'The sign-in was stopped.');
+                    }
                   }
                   let sandboxReadSucceeded = false;
                   if (

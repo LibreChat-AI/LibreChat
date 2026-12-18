@@ -120,6 +120,7 @@ import {
   stampChunkEmission,
   emitChunkWithReceipt,
 } from './internal/chunkPublication';
+import { AttachmentReplay, isAttachmentEvent } from './internal/attachments';
 import { resolveCoalesceWindowMs } from './internal/coalescing';
 import {
   REDIS_ABORT_TERMINAL_GRACE_MS,
@@ -158,6 +159,21 @@ function resumeUserMessage(job: SerializableJobData): SerializableJobData['userM
   const message = job.userMessage;
   if (!job.compact || !message) return message;
   return { messageId: message.messageId, conversationId: message.conversationId, text: '' };
+}
+
+function buildFallbackCreatedEvent(
+  streamId: string,
+  userMessage: NonNullable<SerializableJobData['userMessage']>,
+): t.CreatedEvent {
+  return {
+    created: true,
+    message: {
+      ...userMessage,
+      sender: 'User',
+      isCreatedByUser: true,
+    },
+    streamId,
+  };
 }
 
 /** Current agents SDK releases serialize tool failures into one of these
@@ -969,6 +985,12 @@ interface RuntimeJobState {
   outstandingCoalescedReceipts?: number;
   hasSubscriber: boolean;
   everHadSubscriber: boolean;
+  /** Attachments this replica has sent for the run, for readers who join after them. */
+  attachments: AttachmentReplay;
+  /** False while other replicas may have sent attachments that only the durable log holds. */
+  attachmentsComplete: boolean;
+  /** Set once this replica has registered the run's content. */
+  contentRegistered?: boolean;
   /** Ordered, non-blocking durable subscriber lifecycle writes. */
   subscriberStateWrite?: Promise<unknown>;
   /** Whether this runtime's local subscriber group is represented durably. */
@@ -3388,6 +3410,8 @@ class GenerationJobManagerClass {
       inFlightSnapshotEmissions: new Map(),
       hasSubscriber: false,
       everHadSubscriber: jobData.firstSubscriberAttachedAt != null,
+      attachments: new AttachmentReplay(),
+      attachmentsComplete: true,
       subscriberStateAttached: false,
       subscriberLeaseId: randomUUID(),
       attachmentGeneration: 0,
@@ -3561,6 +3585,8 @@ class GenerationJobManagerClass {
         conversationId: jobData.conversationId,
         checkpointNamespace: jobData.checkpointNamespace,
         responseCheckpointConfigJSON: jobData.responseCheckpointConfigJSON,
+        preview: jobData.preview,
+        previewLength: jobData.previewLength,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,
@@ -3738,6 +3764,8 @@ class GenerationJobManagerClass {
       inFlightSnapshotEmissions: new Map(),
       hasSubscriber: false,
       everHadSubscriber: false,
+      attachments: new AttachmentReplay(),
+      attachmentsComplete: !this._isRedis,
       subscriberStateAttached: false,
       subscriberLeaseId: randomUUID(),
       attachmentGeneration: 0,
@@ -3843,7 +3871,7 @@ class GenerationJobManagerClass {
   getJobTerminalOutcome(job: t.GenerationJob): Agents.TerminalOutcome | undefined {
     return terminalOutcome(
       job.status,
-      { ...job.metadata, createdAt: job.createdAt },
+      { ...job.metadata, createdAt: job.createdAt, completedAt: job.completedAt },
       job.finalEvent,
     );
   }
@@ -5147,6 +5175,7 @@ class GenerationJobManagerClass {
         if (!retainTerminalHostEvidence) {
           this.jobStore.clearContentState(streamId, createdAt);
           this.runStepBuffers?.delete(streamId);
+          runtime.attachments = new AttachmentReplay();
         }
         this.replayEventWriteQueues.delete(streamId);
         this.tokenUsageWriteQueues.delete(streamId);
@@ -6275,6 +6304,37 @@ class GenerationJobManagerClass {
     }
 
     if (initialReplayUnavailable) {
+      if (options?.onInitialReplay) {
+        // Check after SUBSCRIBE so a prompt or chunk published during attachment cannot be missed.
+        // This replica has no local replay; recover inline from durable state on this connection
+        // instead of dropping the initial SSE request and forcing a client reconnect.
+        subscription.unsubscribe();
+        if (options.signal?.aborted || this.shuttingDown) {
+          recordGenerationStreamSubscription(this.storeLabel, subscriptionType, 'error');
+          return null;
+        }
+        const replay = await this.subscribeWithResumeInternal(
+          streamId,
+          onChunk,
+          onDone,
+          onError,
+          {
+            signal: options.signal,
+            expectedCreatedAt: options.expectedCreatedAt ?? runtime.createdAt,
+          },
+          { includeCreated: true },
+        );
+        if (options.signal?.aborted || this.shuttingDown) {
+          replay.subscription?.unsubscribe();
+          return null;
+        }
+        try {
+          return options.onInitialReplay(replay);
+        } catch (err) {
+          replay.subscription?.unsubscribe();
+          throw err;
+        }
+      }
       // Check after SUBSCRIBE so a prompt published during attachment cannot be missed.
       // This replica has no local replay; resume reconstructs the durable prefix before live data.
       queueError(TERMINAL_PUBLICATION_RECONNECT_ERROR);
@@ -6404,15 +6464,7 @@ class GenerationJobManagerClass {
           logger.debug(
             `[GenerationJobManager] Cross-replica subscribe: emitting created event from metadata for ${streamId}`,
           );
-          const fallbackCreatedEvent: t.ServerSentEvent = {
-            created: true,
-            message: {
-              ...jobData.userMessage,
-              sender: 'User',
-              isCreatedByUser: true,
-            },
-            streamId,
-          };
+          const fallbackCreatedEvent = buildFallbackCreatedEvent(streamId, jobData.userMessage);
           for (const replayHandler of runtime.earlyReplayHandlers) {
             replayHandler(fallbackCreatedEvent);
           }
@@ -6853,15 +6905,7 @@ class GenerationJobManagerClass {
             jobData?.createdEventEmitted === true &&
             jobData.userMessage
           ) {
-            const fallbackCreatedEvent: t.ServerSentEvent = {
-              created: true,
-              message: {
-                ...jobData.userMessage,
-                sender: 'User',
-                isCreatedByUser: true,
-              },
-              streamId,
-            };
+            const fallbackCreatedEvent = buildFallbackCreatedEvent(streamId, jobData.userMessage);
             for (const replayHandler of runtime.earlyReplayHandlers) {
               replayHandler(fallbackCreatedEvent);
             }
@@ -6997,6 +7041,17 @@ class GenerationJobManagerClass {
     onError?: t.ErrorHandler,
     options?: Pick<t.SubscribeOptions, 'signal' | 'expectedCreatedAt'>,
   ): Promise<t.SubscribeWithResumeResult> {
+    return this.subscribeWithResumeInternal(streamId, onChunk, onDone, onError, options);
+  }
+
+  private async subscribeWithResumeInternal(
+    streamId: string,
+    onChunk: t.ChunkHandler,
+    onDone?: t.DoneHandler,
+    onError?: t.ErrorHandler,
+    options?: Pick<t.SubscribeOptions, 'signal' | 'expectedCreatedAt'>,
+    internal?: { includeCreated?: boolean },
+  ): Promise<t.SubscribeWithResumeResult> {
     if (options?.signal?.aborted) {
       recordGenerationStreamSubscription(this.storeLabel, 'resume', 'error');
       return { subscription: null, resumeState: null, pendingEvents: [] };
@@ -7098,6 +7153,8 @@ class GenerationJobManagerClass {
     let snapshotFrontier = 0;
     /** The appended deltas the snapshot a Redis client receives already holds. */
     let deltaFrontier: ChunkFrontier | undefined;
+    /** What the run sent before this reader joined; a live frame it covers is not delivered. */
+    let attachments: AttachmentReplay | undefined;
     let startSequence: number | undefined;
     let snapshotClassified = this._isRedis;
     const classifyEmission = (event: t.ServerSentEvent, sequence: number): void => {
@@ -7219,6 +7276,7 @@ class GenerationJobManagerClass {
           }
           unclassifiedEmissions.length = 0;
           snapshotClassified = true;
+          attachments = runtime.attachments.copy();
           break;
         }
       } else {
@@ -7353,8 +7411,15 @@ class GenerationJobManagerClass {
         resumeState ? 'found' : 'missing',
       );
 
+      let suppressLiveCreated = false;
       const forwardLiveChunk = (event: t.ServerSentEvent): void => {
+        if (suppressLiveCreated && 'created' in event) {
+          return;
+        }
         if (capturedEventSet.has(event) || snapshotCoveredEventSet.has(event)) {
+          return;
+        }
+        if (attachments?.covers(event)) {
           return;
         }
         if (deltaFrontier != null && 'event' in event && isAppendedDelta(event)) {
@@ -7427,6 +7492,15 @@ class GenerationJobManagerClass {
            fenced read so a missed publication still hydrates skills in the sync. */
         resumeState.userMessage = resumeUserMessage(liveJob);
       }
+      const createdEvent =
+        internal?.includeCreated === true &&
+        liveJob.createdEventEmitted === true &&
+        liveJob.userMessage != null
+          ? buildFallbackCreatedEvent(streamId, liveJob.userMessage)
+          : undefined;
+      if (createdEvent != null) {
+        suppressLiveCreated = true;
+      }
       const liveOverflow = liveJob.earlyBufferOverflow;
       if (liveOverflow != null) {
         runtime.earlyBufferOverflow = liveOverflow;
@@ -7443,7 +7517,14 @@ class GenerationJobManagerClass {
            * that window: retire the paused attachment and rebuild its snapshot
            * through the durable-only recovery path now reflected in `runtime`. */
           cancelResumeSubscription();
-          return this.subscribeWithResume(streamId, onChunk, onDone, onError, options);
+          return this.subscribeWithResumeInternal(
+            streamId,
+            onChunk,
+            onDone,
+            onError,
+            options,
+            internal,
+          );
         }
       }
 
@@ -7665,6 +7746,20 @@ class GenerationJobManagerClass {
         }
       }
 
+      if (this._isRedis && resumeState != null) {
+        attachments = await this.readAttachments(
+          streamId,
+          runtime,
+          freshContent ?? recoveryContentSnapshot,
+        );
+        if (options?.signal?.aborted || this.detachSubscriptionDuringShutdown(subscription)) {
+          return cancelResumeSubscription();
+        }
+      }
+      if (attachments != null && resumeState != null) {
+        pendingEvents.unshift(...attachments.events);
+      }
+
       // Reconciliation is complete. Events that arrive after this point already belong to the
       // paused transport subscription and must remain there for activation rather than being
       // appended to a pending-events array the caller may already be serializing.
@@ -7698,7 +7793,12 @@ class GenerationJobManagerClass {
           snapshotCoveredEventSet.clear();
         },
       };
-      return { subscription: resumeSubscription, resumeState, pendingEvents };
+      return {
+        subscription: resumeSubscription,
+        resumeState,
+        pendingEvents,
+        ...(createdEvent && { createdEvent }),
+      };
     } catch (err) {
       removeCaptureHandler();
       subscription?.unsubscribe();
@@ -7754,6 +7854,30 @@ class GenerationJobManagerClass {
   }
 
   /**
+   * The attachments a run has sent, read after the reader's subscription so that none falls in
+   * between. A snapshot rebuilt from the durable log already carries them. A snapshot of this
+   * replica's own content does not: they are the ones it sent, plus the log's when the run was
+   * hosted elsewhere before it paused, which takes one read per takeover.
+   */
+  private async readAttachments(
+    streamId: string,
+    runtime: RuntimeJobState,
+    snapshot: Awaited<ReturnType<IJobStore['getContentParts']>> | undefined,
+  ): Promise<AttachmentReplay> {
+    if (snapshot?.attachments != null) {
+      return new AttachmentReplay(snapshot.attachments);
+    }
+    if (snapshot != null && !runtime.attachmentsComplete) {
+      const log = await this.jobStore.getContentParts(streamId, runtime.createdAt, {
+        durableOnly: true,
+      });
+      runtime.attachments.restore(log?.attachments ?? []);
+      runtime.attachmentsComplete = true;
+    }
+    return runtime.attachments.copy();
+  }
+
+  /**
    * Emit a chunk event to all subscribers.
    * Uses runtime state check for performance (avoids async job store lookup per token).
    *
@@ -7783,6 +7907,11 @@ class GenerationJobManagerClass {
      *  resolved successfully and made that retry unreachable, leaving the
      *  flag absent after a transient write failure. */
     await this.jobStore.updateJob(streamId, { activityLabels: true }, expectedCreatedAt);
+  }
+
+  /** Whether a client is connected to this generation now, on any replica. */
+  hasActiveSubscriber(streamId: string, expectedCreatedAt: number): Promise<boolean> {
+    return this.jobStore.hasActiveSubscriber(streamId, expectedCreatedAt, Date.now());
   }
 
   /** Publish a durable non-streaming control event from any API replica.
@@ -7952,6 +8081,9 @@ class GenerationJobManagerClass {
         return;
       }
     }
+    if (isAttachmentEvent(event)) {
+      runtime.attachments.add(event);
+    }
     markSnapshotReady();
 
     // Retain run-step identity independently of the live graph. Paused in-memory
@@ -8012,8 +8144,11 @@ class GenerationJobManagerClass {
         runtime.durableEventSequence += 1;
         // Store in format expected by aggregateContent: { event, data }
         const logged = { event: eventType, data: eventData };
-        /** Lets a resume on any replica tell which deltas its log snapshot holds. */
-        const emission = isAppendedDelta(logged) ? readChunkEmission(event) : undefined;
+        /** Lets a resume on any replica tell which of these its log snapshot holds. */
+        const emission =
+          isAppendedDelta(logged) || isAttachmentEvent(logged)
+            ? readChunkEmission(event)
+            : undefined;
         if (emission != null) {
           stampChunkEmission(logged, emission);
         }
@@ -9849,6 +9984,11 @@ class GenerationJobManagerClass {
     if (!runtime || (expectedCreatedAt != null && runtime.createdAt !== expectedCreatedAt)) {
       return;
     }
+    if (this._isRedis && runtime.contentRegistered) {
+      /** A segment resumed after a pause: another replica may have run the one before it. */
+      runtime.attachmentsComplete = false;
+    }
+    runtime.contentRegistered = true;
     this.jobStore.setContentParts(streamId, contentParts, runtime.createdAt);
   }
 

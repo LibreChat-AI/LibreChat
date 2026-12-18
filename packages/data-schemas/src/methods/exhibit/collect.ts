@@ -4,13 +4,16 @@ import type { Model, QueryFilter, Types } from 'mongoose';
 import type {
   LeanArtifactBlob,
   IArtifactVersion,
+  IArtifactReport,
   IArtifactBlob,
+  IArtifactLink,
   LeanArtifact,
   IArtifact,
 } from '~/types/exhibit';
 import type { AclEntryMethods } from '~/methods/aclEntry';
 import type { IAclEntry } from '~/types';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { asTombstone } from './read';
 
 /**
  * How long one collector may take to decide about a blob before another may start over.
@@ -26,7 +29,12 @@ export const BLOB_RETRY_MS: number = 60 * 60 * 1000;
 /** Longer than any writer runs, so a publish in progress when deletion started has ended. */
 export const PURGE_DELAY_MS: number = 35 * 60 * 1000;
 
-export type ExhibitDeps = Pick<AclEntryMethods, 'deleteAclEntries' | 'getSoleOwnedResourceIds'>;
+export type ExhibitDeps = Pick<
+  AclEntryMethods,
+  'deleteAclEntries' | 'findEntriesByResource' | 'getSoleOwnedResourceIds'
+>;
+
+type PurgedArtifact = Pick<LeanArtifact, '_id' | 'artifactId' | 'tenantId'>;
 
 export interface ExhibitCollectMethods {
   /**
@@ -43,16 +51,25 @@ export interface ExhibitCollectMethods {
   /** Puts a blob whose object could not be deleted at the back of the queue. */
   deferArtifactBlob: (blob: LeanArtifactBlob) => Promise<void>;
   /**
-   * Deletes the versions and grants of a tombstoned artifact and makes its content due.
+   * Deletes the versions, reports, grants and the public link of a tombstoned artifact and makes
+   * its content due.
    * Safe to repeat.
    */
   purgeArtifact: (artifact: LeanArtifact) => Promise<void>;
   listDeletedArtifacts: (limit: number) => Promise<LeanArtifact[]>;
+  /** New artifacts whose creation must have ended by now, with or without an owner. */
+  listUncheckedArtifacts: (limit: number) => Promise<LeanArtifact[]>;
+  /**
+   * Deletes the artifact if nobody was ever given access: it cannot be opened, yet counts for
+   * the person who created it. Does nothing if a repeat of that creation has started meanwhile.
+   */
+  checkArtifact: (artifact: LeanArtifact) => Promise<void>;
   /** Purges again and drops the tombstone once no content is left. */
   finishArtifactDeletion: (artifact: LeanArtifact) => Promise<boolean>;
   /**
    * Deletes the artifacts nobody but this user owns, and the ones they created that nobody
    * was ever granted, which is what a creation that died halfway leaves. Returns how many.
+   * Also deletes their reports about artifacts of others, and the public links they made.
    */
   deleteUserArtifacts: (userId: string) => Promise<number>;
 }
@@ -134,11 +151,26 @@ export function createExhibitCollectMethods(
     );
   }
 
-  async function purge(artifacts: Pick<LeanArtifact, '_id' | 'artifactId'>[]): Promise<void> {
+  /** Names the tenant, because the sweep runs outside of any and an id is unique in its own only. */
+  async function purgeReportsAndLinks(artifacts: PurgedArtifact[]): Promise<void> {
+    const tenants = new Map<string | null, string[]>();
+    for (const { artifactId, tenantId = null } of artifacts) {
+      tenants.set(tenantId, [...(tenants.get(tenantId) ?? []), artifactId]);
+    }
+    const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
+    const ArtifactLink: Model<IArtifactLink> = mongoose.models.ArtifactLink;
+    for (const [tenantId, ids] of tenants) {
+      const filter = { artifactId: { $in: ids }, tenantId };
+      await Promise.all([ArtifactLink.deleteMany(filter), ArtifactReport.deleteMany(filter)]);
+    }
+  }
+
+  async function purge(artifacts: PurgedArtifact[]): Promise<void> {
     const artifactId = { $in: artifacts.map((artifact) => artifact.artifactId) };
     const ArtifactVersion: Model<IArtifactVersion> = mongoose.models.ArtifactVersion;
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
     await ArtifactVersion.deleteMany({ artifactId });
+    await purgeReportsAndLinks(artifacts);
     /** A pending blob keeps its lease: its upload may still be running and would outlive the row. */
     await ArtifactBlob.updateMany(
       { artifactId, state: { $in: ['ready', 'condemned'] } },
@@ -155,6 +187,29 @@ export function createExhibitCollectMethods(
       throw new Error('[exhibit] Only a tombstoned artifact can be purged');
     }
     await purge([artifact]);
+  }
+
+  async function listUncheckedArtifacts(limit: number): Promise<LeanArtifact[]> {
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    return Artifact.find({ checkAt: { $lte: new Date() } })
+      .sort({ checkAt: 1 })
+      .limit(limit)
+      .lean<LeanArtifact[]>();
+  }
+
+  /** A repeated creation moves `checkAt` before it grants, so one of the two always loses. */
+  async function checkArtifact({ _id, checkAt }: LeanArtifact): Promise<void> {
+    if (!checkAt) {
+      throw new Error('[exhibit] Only an artifact that is due for a check can be checked');
+    }
+    const Artifact: Model<IArtifact> = mongoose.models.Artifact;
+    const AclEntry: Model<IAclEntry> = mongoose.models.AclEntry;
+    const granted = await AclEntry.exists({ resourceType: ResourceType.ARTIFACT, resourceId: _id });
+    await Artifact.updateOne(
+      { _id, checkAt },
+      granted ? { $unset: { checkAt: 1 } } : asTombstone(),
+      { timestamps: false },
+    );
   }
 
   async function listDeletedArtifacts(limit: number): Promise<LeanArtifact[]> {
@@ -203,9 +258,13 @@ export function createExhibitCollectMethods(
       return 0;
     }
     const user = new mongoose.Types.ObjectId(userId);
+    const ArtifactReport: Model<IArtifactReport> = mongoose.models.ArtifactReport;
+    const ArtifactLink: Model<IArtifactLink> = mongoose.models.ArtifactLink;
     const [owned, ungranted] = await Promise.all([
       deps.getSoleOwnedResourceIds(user, ResourceType.ARTIFACT),
       findUngranted(user),
+      ArtifactReport.deleteMany({ user }),
+      ArtifactLink.deleteMany({ publishedBy: user }),
     ]);
     const ids = [...owned, ...ungranted];
     if (ids.length === 0) {
@@ -213,26 +272,25 @@ export function createExhibitCollectMethods(
     }
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     const filter: QueryFilter<IArtifact> = { _id: { $in: ids } };
-    await Artifact.updateMany(
-      { ...filter, deletingAt: { $exists: false } },
-      { $set: { deletingAt: new Date(), title: '' }, $unset: { description: 1 } },
-    );
+    await Artifact.updateMany({ ...filter, deletingAt: { $exists: false } }, asTombstone());
     /** Includes ones tombstoned earlier, so a retry finishes what a failed attempt began. */
     const artifacts = await Artifact.find(filter)
-      .select('_id artifactId')
-      .lean<Pick<LeanArtifact, '_id' | 'artifactId'>[]>();
+      .select('_id artifactId tenantId')
+      .lean<PurgedArtifact[]>();
     await purge(artifacts);
     return artifacts.length;
   }
 
   return {
     purgeArtifact,
+    checkArtifact,
     deleteUserArtifacts,
     deferArtifactBlob,
     removeArtifactBlob,
     condemnArtifactBlob,
     listDeletedArtifacts,
     listDueArtifactBlobs,
+    listUncheckedArtifacts,
     finishArtifactDeletion,
   };
 }

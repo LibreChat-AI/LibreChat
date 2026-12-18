@@ -23,15 +23,18 @@ interface Owner {
 export interface AgentRunBalanceParams extends Owner {
   /** The initialized primary agent: its model prices the estimate. */
   agent: {
-    model?: string;
-    endpoint?: string;
+    model?: string | null;
+    endpoint?: string | null;
     endpointTokenConfig?: unknown;
-    instructions?: string;
+    instructions?: string | null;
     model_parameters?: { model?: unknown };
   };
   /** What the caller sends the model: chat `messages`, or Responses `input` and `instructions`. */
   prompt: unknown;
 }
+
+/** The same admission as a run asks for it: whose request it is, its host knows. */
+export type AgentRunAdmission = Omit<AgentRunBalanceParams, 'req' | 'res'>;
 
 export interface AgentRunBalance {
   /**
@@ -146,7 +149,7 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
         owner,
         {
           model,
-          endpoint: agent.endpoint,
+          endpoint: agent.endpoint ?? undefined,
           endpointTokenConfig: agent.endpointTokenConfig,
           // At least one token: a free estimate (an image-only prompt) must not pass an
           // empty balance, which a reservation of zero would.

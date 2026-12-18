@@ -420,6 +420,8 @@ export type TChatProject = {
   instructions?: string;
   contextRevision?: number;
   file_ids?: string[];
+  /** Who added a file, for those that are not the owner's. */
+  contributed?: { file_id: string; user: string }[];
   hasInstructions?: boolean;
   fileCount?: number;
   user?: string;

@@ -43,15 +43,15 @@ jest.mock('~/data-provider', () => ({
 
 jest.mock('~/components/Conversations/Convo', () => ({
   __esModule: true,
-  default: ({ conversation, isGenerating }) => (
+  default: ({ conversation, isGenerating, date }) => (
     <div data-testid="convo" data-generating={String(isGenerating === true)}>
       {conversation.title}
+      {date != null && <time dateTime={date.raw}>{date.label}</time>}
     </div>
   ),
 }));
 
 jest.mock('~/utils', () => ({
-  groupConversations: jest.requireActual('~/utils/convos').groupConversations,
   cn: (...args) => args.filter(Boolean).join(' '),
 }));
 
@@ -104,16 +104,14 @@ describe('workspace chat list', () => {
 
   afterEach(() => height.mockRestore());
 
-  it('lists chats as tiles under a date heading', () => {
+  it('lists chats as one flat list with no date headings', () => {
     renderList();
     expect(screen.getByRole('list', { name: 'com_ui_chats' })).toBeInTheDocument();
-    expect(
-      screen.getByRole('heading', { name: 'com_a11y_chats_date_section' }),
-    ).toBeInTheDocument();
+    expect(screen.queryByRole('heading')).not.toBeInTheDocument();
     expect(screen.getAllByTestId('convo')).toHaveLength(12);
   });
 
-  it('numbers chats without counting the headings', () => {
+  it('numbers each chat within the whole list', () => {
     renderList({ conversations: [convo('a', 'Alpha'), convo('b', 'Beta')] });
     const chats = screen
       .getAllByRole('listitem')
@@ -123,14 +121,31 @@ describe('workspace chat list', () => {
     expect(chats[1]).toHaveAttribute('aria-setsize', '2');
   });
 
-  it('groups an alphabetical sort under its initial', () => {
-    renderList({
-      conversations: [convo('alpha', 'Alpha')],
-      sort: { field: 'title', direction: 'asc' },
+  it('lists a chat once when a later page returns it again', () => {
+    renderList({ conversations: [convo('a', 'Alpha'), convo('b', 'Beta'), convo('a', 'Alpha')] });
+    expect(screen.getAllByTestId('convo').map((row) => row.textContent)).toEqual([
+      expect.stringContaining('Alpha'),
+      expect.stringContaining('Beta'),
+    ]);
+  });
+
+  it('dates archived rows by when they were archived when sorted that way', () => {
+    const archivedAt = new Date().toISOString();
+    const archived = {
+      ...convo('a', 'Archived'),
+      updatedAt: '2025-01-02T00:00:00.000Z',
+      createdAt: '2025-01-01T00:00:00.000Z',
+      archivedAt,
+    } as TConversation;
+    const legacy = { ...convo('b', 'Legacy'), createdAt: '2025-01-01T00:00:00.000Z' };
+    const { container } = renderList({
+      conversations: [archived, legacy],
+      sort: { field: 'archivedAt', direction: 'desc' },
     });
-    expect(screen.getByRole('heading', { name: 'com_a11y_chats_alpha_section' })).toHaveTextContent(
-      'A',
+    const times = [...container.querySelectorAll('time')].map((time) =>
+      time.getAttribute('datetime'),
     );
+    expect(times).toEqual([archivedAt, '2025-01-01T00:00:00.000Z']);
   });
 
   it('marks a running chat', () => {
@@ -183,10 +198,14 @@ describe('workspace chat list', () => {
     expect(later.props.onRetry).toHaveBeenCalledTimes(1);
   });
 
-  it('shows an empty list without a fetch', () => {
-    const { props: p } = renderList({ conversations: [], hasNextPage: false });
-    expect(screen.getByText('com_ui_workspace_no_chats')).toBeInTheDocument();
+  it('shows an empty list without a fetch, in the words of its tab', () => {
+    const { props: p, unmount } = renderList({ conversations: [], hasNextPage: false });
+    expect(screen.getByText('com_ui_no_chats')).toBeInTheDocument();
     expect(p.onLoadMore).not.toHaveBeenCalled();
+    unmount();
+
+    renderList({ conversations: [], hasNextPage: false, tab: 'pinned' });
+    expect(screen.getByText('com_ui_no_pinned_chats')).toBeInTheDocument();
   });
 
   it('says nothing matched a search and clears it', () => {

@@ -8,6 +8,7 @@ import {
 } from './turn';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { CHAT_PROJECT_CONTEXT_UNAVAILABLE } from './context';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const pattern = { id: 'secret', label: 'secret code', regex: 'SECRET-[0-9]+' };
 const filters = {
@@ -18,6 +19,7 @@ const filters = {
 const legacyPii = { customPatterns: [pattern] };
 const project = {
   _id: 'project-a',
+  user: 'user-a',
   instructions: 'Use the project policy.',
   contextRevision: 2,
   file_ids: [],
@@ -47,7 +49,13 @@ describe('getChatProjectTurnFailure', () => {
     let rejection: unknown;
     try {
       assertChatProjectInstructions({
-        context: { ...project, projectId: 'project-a', instructions: 'SECRET-42', resources: [] },
+        context: {
+          projectId: 'project-a',
+          contextRevision: 2,
+          instructions: 'SECRET-42',
+          files: [],
+          resources: [],
+        },
         filters,
       });
     } catch (error) {
@@ -64,7 +72,7 @@ describe('assertChatProjectInstructions', () => {
     projectId: 'project-a',
     contextRevision: 1,
     instructions,
-    file_ids: [],
+    files: [],
     resources: [],
   });
 
@@ -175,8 +183,7 @@ describe('resolveInitializationProjectContext', () => {
     const req = {
       user: { id: 'user-a', tenantId: 'tenant-user' },
       body: { chatProjectId: 'project-a' },
-      _agentEventBindingParentConversationId: 'parent',
-      _agentEventBindingTenantId: 'tenant-binding',
+      ...asTurn({ eventBinding: { parentConversationId: 'parent', tenantId: 'tenant-binding' } }),
     };
     const context = await resolveInitializationProjectContext(
       { req, endpointOption: {}, conversationPromise: Promise.resolve(null) },

@@ -142,6 +142,7 @@ export const RUNTIME_CONFIG_INTERFACE_FIELDS = new Set<string>(['schedules']);
  *   'groups'        → Permissions.VIEW_GROUPS  (peoplePicker only)
  *   'roles'         → Permissions.VIEW_ROLES   (peoplePicker only)
  *   'configureObo'  → Permissions.CONFIGURE_OBO (mcpServers only)
+ *   'publish'       → Permissions.PUBLISH  (marketplace only)
  */
 export const PERMISSION_SUB_KEYS = new Set([
   'use',
@@ -153,6 +154,7 @@ export const PERMISSION_SUB_KEYS = new Set([
   'groups',
   'roles',
   'configureObo',
+  'publish',
 ]);
 
 /**
@@ -183,6 +185,8 @@ export enum Permissions {
    * per-user delegated tokens to whatever URL the server points at.
    */
   CONFIGURE_OBO = 'CONFIGURE_OBO',
+  /** Can publish resources to the marketplace (Marketplace v2). */
+  PUBLISH = 'PUBLISH',
 }
 
 export const promptPermissionsSchema = z.object({
@@ -246,6 +250,7 @@ export type TPeoplePickerPermissions = z.infer<typeof peoplePickerPermissionsSch
 
 export const marketplacePermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(false),
+  [Permissions.PUBLISH]: z.boolean().default(false),
 });
 export type TMarketplacePermissions = z.infer<typeof marketplacePermissionsSchema>;
 
@@ -305,6 +310,9 @@ export type TSchedulesPermissions = z.infer<typeof schedulesPermissionsSchema>;
 export const projectsPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
+  [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
+  [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TProjectsPermissions = z.infer<typeof projectsPermissionsSchema>;
 

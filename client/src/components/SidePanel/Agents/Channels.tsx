@@ -802,7 +802,9 @@ function OwnedChannels({
                 dialog === 'add' ? 'pt-6' : 'pt-4',
               )}
             >
-              {dialog !== 'add' && selected && <ChannelHeaderIcon channel={selected} />}
+              {dialog !== 'add' && selected && (
+                <ChannelHeaderIcon channel={selected} onOpen={() => void channels.refetch()} />
+              )}
               <div className="min-w-0 space-y-1">
                 <OGDialogTitle>
                   {dialog === 'discord'

@@ -20,9 +20,9 @@ import type { EarlyBufferOverflowState } from './earlyBufferRecovery';
 import type { ResolvedAskUserQuestion } from '../agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { AuthoredSkillBinding } from '~/agents/authored';
+import type { CreatedEvent, ServerSentEvent } from './events';
 import type { RunTrigger } from '~/agents/authority/trigger';
 import type { MCPRuntimeRequestBody } from '../mcp/types';
-import type { ServerSentEvent } from './events';
 
 /** The insert intent only. Owner, tenant, agent, and subscription come from the same job. */
 export interface EventProjectBinding {
@@ -40,6 +40,10 @@ export interface GenerationJobMetadata {
   checkpointNamespace?: string;
   /** Server-pinned saver settings retained for expired background-response cleanup. */
   responseCheckpointConfigJSON?: string;
+  /** The start of the answer written so far, for a channel that shows it while the run works. */
+  preview?: string;
+  /** The full length of that answer so far; `preview` may hold only its start. */
+  previewLength?: number;
   /** Immutable generation protocol. Missing on legacy records means v1. */
   sessionBudgetExecutionId?: string;
   sessionMessageCapable?: true;
@@ -243,6 +247,15 @@ export interface SubscribeOptions {
    * are reused by later turns, so a stale client must never attach to a
    * replacement job that now occupies the same stream id. */
   expectedCreatedAt?: number;
+  /**
+   * Handles inline durable replay when an initial cross-replica subscription
+   * observes durable events that this replica cannot replay locally. Returning
+   * the activated subscription keeps the initial HTTP stream alive instead of
+   * tearing it down to force a reconnect.
+   */
+  onInitialReplay?: (
+    replay: SubscribeWithResumeResult,
+  ) => SubscribeWithResumeResult['subscription'];
 }
 
 /** Result of an atomic subscribe-with-resume operation */
@@ -250,9 +263,16 @@ export interface SubscribeWithResumeResult {
   subscription: ResumeSubscription | null;
   resumeState: ResumeState | null;
   /**
-   * Events that arrived between the resume snapshot and the subscribe call.
-   * In-memory mode: drained from earlyEventBuffer (only place they exist).
-   * Redis mode: empty — chunks are persisted to the store and appear in aggregatedContent on next resume.
+   * Events the snapshot does not hold, in order: the attachments the run has already sent, then
+   * events that arrived between the resume snapshot and the subscribe call.
+   * In-memory mode: those are captured as they are emitted (only place they exist).
+   * Redis mode: only approval, steer and label changes — chunks are persisted to the store and
+   * appear in aggregatedContent.
    */
   pendingEvents: ServerSentEvent[];
+  /**
+   * Synthetic `created` frame for an initial cross-replica attachment whose
+   * owning replica already emitted `created` before this replica subscribed.
+   */
+  createdEvent?: CreatedEvent;
 }

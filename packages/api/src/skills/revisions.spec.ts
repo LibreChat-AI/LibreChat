@@ -55,10 +55,12 @@ afterEach(async () => {
   );
 });
 
-async function createSkill(name: string) {
+async function createSkill(name: string, source: 'inline' | 'marketplace' = 'inline') {
   const { skill } = await inTenant(() =>
     db.createSkill({
       name,
+      source,
+      ...(source === 'marketplace' ? { marketplace: { listingId: new Types.ObjectId() } } : {}),
       description: 'A skill used to test revisions.',
       body: 'Original body',
       author,
@@ -587,6 +589,32 @@ describe('skill revision endpoints', () => {
     if (!('id' in stored)) throw new Error('The suggestion queue is full');
     return stored.id;
   }
+
+  it('only lets the owner approve and restore a learning edit on an installed Marketplace copy', async () => {
+    const skill = await createSkill('installed', 'marketplace');
+    const id = skill._id.toString();
+    const suggestion = await suggest(id, author.toString());
+    const approve = `/skills/${id}/suggestions/${suggestion}/approve`;
+
+    caller = editor;
+    await request(app).post(approve).expect(404);
+    caller = author;
+    await request(app).post(approve).expect(200);
+    expect((await loadSkill(id)).body).toBe('Proposed body');
+    const history = await request(app).get(`/skills/${id}/revisions`).expect(200);
+    const restore = `/skills/${id}/revisions/${history.body.revisions[0]._id}/restore`;
+
+    caller = editor;
+    await request(app).get(`/skills/${id}/revisions`).expect(404);
+    await request(app).post(restore).send({ expectedVersion: 2 }).expect(404);
+    caller = author;
+    await request(app).post(restore).send({ expectedVersion: 2 }).expect(200);
+    expect(await loadSkill(id)).toMatchObject({
+      body: 'Original body',
+      version: 3,
+      source: 'marketplace',
+    });
+  });
 
   it('applies a suggestion against the version it was made for and commits its row', async () => {
     const skill = await createSkill('suggested');

@@ -1,8 +1,10 @@
 import { EXHIBITS_CONFIG_KEY } from 'librechat-data-provider';
-import type { TArtifactError, TArtifactErrorCode } from 'librechat-data-provider';
+import type { TArtifactAddress, TArtifactError, TArtifactErrorCode } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ArtifactCaller, ArtifactFile, ArtifactOutcome, ArtifactService } from './service';
+import type { TokenRetirementSignals } from '~/auth/twoFactor';
+import type { ViewLinks } from './origin';
 import type { Parsed } from './input';
 import {
   parseVersionList,
@@ -15,6 +17,8 @@ import {
 } from './input';
 import { getContentFilterError } from '~/middleware/contentFilter';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { credentialsOf } from './origin/viewer';
+import { parseReport } from './report';
 
 /** Codes that are not simply a bad request. */
 const statuses: Partial<Record<TArtifactErrorCode, number>> = {
@@ -24,13 +28,23 @@ const statuses: Partial<Record<TArtifactErrorCode, number>> = {
   forbidden: 403,
   not_found: 404,
   version_not_found: 404,
+  report_too_large: 413,
   version_conflict: 409,
   revision_conflict: 409,
+  view_unavailable: 503,
 };
+
+/** Stands for the number of the newest version, which a link to the artifact does not know. */
+const LIVE = 'live';
 
 /** A wildcard parameter arrives as its decoded segments. */
 type ArtifactRequest = Request<Record<string, string | string[]>> & {
-  user?: { id: string; role?: string; tenantId?: string; idOnTheSource?: string | null };
+  user?: TokenRetirementSignals & {
+    id: string;
+    role?: string;
+    tenantId?: string;
+    idOnTheSource?: string | null;
+  };
   config?: AppConfig;
 };
 type Handler = (req: ArtifactRequest, res: Response) => Promise<void>;
@@ -55,12 +69,17 @@ export interface ArtifactHandlers {
   publish: Handler;
   listVersions: Handler;
   getVersion: Handler;
+  /** Gives out the address that shows a version to the person who asks. */
+  view: Handler;
   label: Handler;
+  /** Keeps what the panel found out when it displayed a version. */
+  report: Handler;
   getFile: Handler;
 }
 
 export interface ArtifactHandlerDeps {
   service: ArtifactService;
+  links: ViewLinks;
   logger: { error: (...args: unknown[]) => void };
 }
 
@@ -100,7 +119,11 @@ async function sendFile(req: ArtifactRequest, res: Response, file: ArtifactFile)
 }
 
 /** REST boundary of the artifact library: reads the request, calls the service, maps the result. */
-export function createArtifactHandlers({ service, logger }: ArtifactHandlerDeps): ArtifactHandlers {
+export function createArtifactHandlers({
+  links,
+  logger,
+  service,
+}: ArtifactHandlerDeps): ArtifactHandlers {
   const handle =
     (name: string, run: Run): Handler =>
     async (req, res) => {
@@ -167,7 +190,10 @@ export function createArtifactHandlers({ service, logger }: ArtifactHandlerDeps)
     list: handleInput(
       'List',
       (req) => parseList(req.query),
-      async (caller, _id, input) => ({ ok: true, value: await service.list(caller, input) }),
+      async (caller, _id, input) => ({
+        ok: true,
+        value: await service.list(caller, { ...input, withOwners: input.scope !== 'mine' }),
+      }),
     ),
     create: handleInput(
       'Create',
@@ -202,6 +228,35 @@ export function createArtifactHandlers({ service, logger }: ArtifactHandlerDeps)
     getVersion: handleNumber('Version', async (req, res, caller, number) => {
       send(res, await service.getVersion(caller, param(req, 'id'), number));
     }),
+    view: handle('View', async (req, res, { user, config }) => {
+      const asked = param(req, 'number');
+      const number = asked === LIVE ? undefined : parseNumber(asked);
+      if (number === null) {
+        sendFailure(res, { code: 'not_found' });
+        return;
+      }
+      const opened = await service.getVersion({ user, config }, param(req, 'id'), number);
+      if (!opened.ok) {
+        sendFailure(res, opened.error);
+        return;
+      }
+      const { artifactId } = opened.value.artifact;
+      const version = opened.value.version.number;
+      const { id: userId, tenantId } = user;
+      const credentials = credentialsOf(req.user ?? {});
+      const link = links({ userId, credentials, artifactId, version, tenantId }, config);
+      if (!link) {
+        sendFailure(res, { code: 'view_unavailable' });
+        return;
+      }
+      const address: TArtifactAddress = {
+        ...opened.value,
+        url: link.url,
+        expiresAt: link.expiresAt.toISOString(),
+      };
+      res.set('Cache-Control', 'no-store');
+      res.status(200).json(address);
+    }),
     label: handleNumber('Label', async (req, res, caller, number) => {
       const input = parseLabelChange(req.body);
       if (!input.ok) {
@@ -209,6 +264,17 @@ export function createArtifactHandlers({ service, logger }: ArtifactHandlerDeps)
         return;
       }
       send(res, await service.label(caller, param(req, 'id'), number, input.value.label));
+    }),
+    report: handleNumber('Report', async (req, res, caller, number) => {
+      const input = parseReport(req.body);
+      const saved = input.ok
+        ? await service.report(caller, param(req, 'id'), number, input.value)
+        : input;
+      if (!saved.ok) {
+        sendFailure(res, saved.error);
+        return;
+      }
+      res.status(204).end();
     }),
     getFile: handleNumber('File', async (req, res, caller, number) => {
       const file = await service.getFile(caller, param(req, 'id'), number, param(req, 'path'));

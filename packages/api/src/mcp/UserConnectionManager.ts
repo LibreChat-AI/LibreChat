@@ -50,6 +50,7 @@ import { isMCPDomainAllowed } from '~/auth/domain';
 import { getMCPRequestSignal } from './request';
 import { MCPConnection } from './connection';
 import { mcpConfig } from './mcpConfig';
+import { UserCycles } from './cycles';
 import { isEnabled } from '~/utils';
 
 type PendingConnection = {
@@ -183,6 +184,8 @@ export abstract class UserConnectionManager {
     t.DirectBearerRecoveryState
   >();
 
+  /** Reconnect counts of user connections, kept across the connections they replace. */
+  protected readonly cycles: UserCycles = new UserCycles();
   private readonly connectionBorrowers = new WeakMap<MCPConnection, number>();
   private readonly connectionBorrowerDrainWaiters = new WeakMap<MCPConnection, Set<() => void>>();
   private readonly deferredConnectionDisposalHolds = new WeakMap<MCPConnection, number>();
@@ -931,6 +934,7 @@ export abstract class UserConnectionManager {
     }
     if (clearCooldown) {
       MCPConnection.clearCooldown(serverName);
+      this.cycles.clear(userId, serverName);
     }
     const now = Date.now();
 
@@ -1091,6 +1095,7 @@ export abstract class UserConnectionManager {
         allowedDomains,
         allowedAddresses,
         ephemeralConnection,
+        cycles: this.cycles.for(userId, serverName),
         capabilityProfile,
         ...(capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
           operationLimits: mcpApps.operationLimits,
