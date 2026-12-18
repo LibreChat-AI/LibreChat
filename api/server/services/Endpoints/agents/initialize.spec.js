@@ -165,7 +165,7 @@ describe('initializeClient — processAgent ACL gate', () => {
     body: { conversationId: 'conv_1', files: [] },
     resolvedConversation: null,
     config: { endpoints: {} },
-    ...asTurn({ streamId: null }),
+    ...asTurn({ streamId: 'stream-1' }),
   });
 
   const makeEndpointOption = () => ({
@@ -243,6 +243,61 @@ describe('initializeClient — processAgent ACL gate', () => {
       ...(codeWorkspaces && { codeWorkspaces }),
     });
     expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
+  });
+
+  describe('without the response', () => {
+    const start = (req, extra = {}) =>
+      initializeClient({
+        req,
+        res: {},
+        signal: new AbortController().signal,
+        endpointOption: makeEndpointOption(),
+        ...extra,
+      });
+
+    it('refuses a run that has no stream', async () => {
+      const req = makeReq();
+      setTurn(req, { streamId: undefined });
+
+      await expect(start(req)).rejects.toThrow('A chat run needs its stream before setup');
+      expect(mockInitializeAgent).not.toHaveBeenCalled();
+    });
+
+    it('refuses a request without its user', async () => {
+      const req = makeReq();
+      delete req.user;
+
+      await expect(start(req)).rejects.toThrow('signed-in user and the loaded config');
+      expect(mockInitializeAgent).not.toHaveBeenCalled();
+    });
+
+    it("reports a disallowed model through the route's reporter", async () => {
+      const reportViolation = jest.fn();
+      const req = makeReq();
+      mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
+
+      await start(req, { reportViolation });
+
+      expect(mockValidateAgentModel).toHaveBeenCalledWith({
+        config: req.config,
+        agent: expect.objectContaining({ id: PRIMARY_ID }),
+        getEndpointModels: expect.any(Function),
+        reportViolation,
+      });
+    });
+
+    it('loads tools and agents without the response', async () => {
+      const req = makeReq();
+      mockInitializeAgent.mockResolvedValue(makePrimaryConfig([]));
+
+      await start(req);
+      const [params] = mockInitializeAgent.mock.calls[0];
+      await params.loadTools({ tools: [], agentId: PRIMARY_ID });
+
+      expect(params).not.toHaveProperty('res');
+      expect(loadAgentTools).toHaveBeenCalledTimes(1);
+      expect(loadAgentTools.mock.calls[0][0]).not.toHaveProperty('res');
+    });
   });
 
   it.each([false, true])('defers host credential resolution with restored=%s', async (restored) => {
@@ -777,14 +832,12 @@ describe('initializeClient — processAgent ACL gate', () => {
       }),
     );
     expect(createAttachmentEmitter).toHaveBeenCalledWith({
-      res: {},
       streamId: 'conv_1',
       jobCreatedAt: 1234,
     });
     /** The PTC trace emitter is generation-fenced like every other resumable
      *  emitter; a stale epoch would leak one run's inner calls into the next. */
     expect(createPtcProgressEmitter).toHaveBeenCalledWith({
-      res: {},
       streamId: 'conv_1',
       jobCreatedAt: 1234,
     });
@@ -1652,7 +1705,7 @@ describe('initializeClient — subagent loading', () => {
         },
       },
     },
-    ...asTurn({ streamId: null }),
+    ...asTurn({ streamId: 'stream-1' }),
   });
 
   const makeEndpointOption = () => ({

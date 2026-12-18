@@ -84,7 +84,8 @@ export type CheckAgentPermission = (params: {
 
 export interface DiscoverConnectedAgentsParams {
   req: ServerRequest;
-  res: ServerResponse;
+  /** Unused; chat setup passes none. */
+  res?: ServerResponse;
   /** Owning run signal used to distinguish cancellation from dependency aborts. */
   signal?: AbortSignal;
   /** The already-initialized primary agent config (starting point for BFS). */
@@ -201,8 +202,8 @@ export interface DiscoverConnectedAgentsDeps {
   prepareSelectedAgent?: (config: InitializedAgent) => Promise<void>;
   /** Permission check (typically a wrapper around PermissionService.checkPermission). */
   checkPermission: CheckAgentPermission;
-  /** Violation logger passed through to validateAgentModel. */
-  logViolation?: ValidateAgentModelParams['logViolation'];
+  /** Records an agent whose model is not allowed, against the run's caller. */
+  reportViolation?: ValidateAgentModelParams['reportViolation'];
   /** DB methods consumed by initializeAgent for each sub-agent. */
   db: InitializeAgentDbMethods;
   /** Optional callback invoked after each sub-agent is initialized. */
@@ -319,11 +320,10 @@ async function initializeLoadedAgent(
   const validateAgentModel = deps.validateAgentModel ?? defaultValidateAgentModel;
   const validation = await detachOnAbort(
     validateAgentModel({
-      req: params.req,
-      res: params.res,
+      config: params.req.config,
       agent,
       getEndpointModels: params.getEndpointModels,
-      logViolation: deps.logViolation,
+      reportViolation: deps.reportViolation,
     }),
     params.signal,
   );
@@ -352,7 +352,6 @@ async function initializeLoadedAgent(
     initializeAgent(
       {
         req: params.req,
-        res: params.res,
         agent,
         loadTools: params.loadTools,
         requestFiles: params.requestFiles,
