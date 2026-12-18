@@ -581,7 +581,9 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   // when its key or the deployment says so.
   await resolveEventMCPStrict(scope, appConfig, db, runContext);
   const loadTools = createToolLoader(signal, deps.loadAgentTools);
-  const parentMessageId = scope.body.parentMessageId;
+  /** Where the files of the thread are looked up from. A resumed turn starts at its own reply,
+   *  which was saved at the pause with the files the turn had made by then. */
+  const parentMessageId = (isResume && foregroundRunId) || scope.body.parentMessageId;
   /**
    * Skill names the user invoked via the `$` popover for this turn. Only flows
    * to the primary agent — handoff agents are follow-up turns that don't see

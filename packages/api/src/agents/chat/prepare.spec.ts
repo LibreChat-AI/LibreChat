@@ -183,6 +183,21 @@ describe('prepareChatRun', () => {
     await prepared;
   });
 
+  it.each([
+    { turn: 'a new', isResume: false, anchor: 'earlier-reply' },
+    { turn: 'a resumed', isResume: true, anchor: 'own-reply' },
+  ])('looks up the files of $turn turn from $anchor', async ({ isResume, anchor }) => {
+    const { run, deps, scope } = setup();
+    scope.body.parentMessageId = 'earlier-reply';
+
+    await prepareChatRun({ ...run, isResume, foregroundRunId: 'own-reply' }, deps);
+
+    const params = expect.objectContaining({ parentMessageId: anchor });
+    expect(deps.initializeAgent).toHaveBeenCalledWith(params);
+    expect(deps.processAddedConvo).toHaveBeenCalledWith(params);
+    expect(deps.discoverConnectedAgents).toHaveBeenCalledWith(params, expect.any(Function));
+  });
+
   it('settles where code runs before it loads any tool', async () => {
     const { run, deps, scope } = setup();
     const seen: unknown[] = [];

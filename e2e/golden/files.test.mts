@@ -152,3 +152,132 @@ test('responses: a conversation continued by its ID keeps its files', async () =
 
   assert.deepEqual(files, [named(one)]);
 });
+
+const guarded = { name: 'guarded_mcp_plain', args: { value: 'one' } };
+
+/** Runs a turn that stops at a guarded call `stops` times and approves each one. */
+type Approve = (options: {
+  agent: string;
+  stops: number;
+  parent?: Turn;
+  /** Runs while the turn waits. */
+  waiting?: () => Promise<unknown>;
+}) => Promise<void>;
+
+const approval = (pending: unknown) => ({
+  actionId: text(pending, 'actionId'),
+  decisions: [
+    {
+      tool_call_id: text(pending, 'payload', 'action_requests', 0, 'tool_call_id'),
+      decision: 'approve',
+    },
+  ],
+});
+
+/** Waits until the turn asks for another approval than the last one. */
+async function asked(read: () => Promise<unknown>, last: unknown): Promise<unknown> {
+  const deadline = Date.now() + 20_000;
+  for (;;) {
+    const seen = await read();
+    const pending = at(seen, 'pendingAction');
+    if (pending != null && at(pending, 'actionId') !== at(last, 'actionId')) return pending;
+    if (Date.now() > deadline) throw new Error(`Never paused: ${JSON.stringify(seen)}`);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+const APPROVED: Record<'web chat' | 'background responses', Approve> = {
+  'web chat': async ({ agent, stops, parent, waiting }) => {
+    const extra: Json = parent
+      ? { conversationId: parent.conversation, parentMessageId: parent.id }
+      : {};
+    const started = await chat.start(chat.turn(agent, 'Go on', extra));
+    const stream = await chat.follow(started);
+    let pending: unknown;
+    for (let stop = 0; stop < stops; stop += 1) {
+      pending = await asked(async () => (await chat.status(started.conversation)).body, pending);
+      await waiting?.();
+      const resumed = await chat.resume({
+        endpoint: 'agents',
+        agent_id: agent,
+        conversationId: started.conversation,
+        generationCreatedAt: started.createdAt,
+        ...approval(pending),
+      });
+      assert.equal(resumed.status, 200, JSON.stringify(resumed.body));
+    }
+    await stream.ended;
+    await harness.store.settled(() => chat.idle());
+  },
+  'background responses': async ({ agent, stops, parent, waiting }) => {
+    const body = ask('responses', agent, 'Go on', {
+      store: true,
+      background: true,
+      ...(parent && { previous_response_id: parent.id }),
+    });
+    const id = text((await remote.post('responses', body)).body, 'id');
+    const path = `/api/agents/responses/${id}/review`;
+    const { token } = harness.owner;
+    let pending: unknown;
+    for (let stop = 0; stop < stops; stop += 1) {
+      pending = await asked(async () => (await harness.client.send(path, { token })).body, pending);
+      await waiting?.();
+      await harness.client.expect(path, { token, body: approval(pending) });
+    }
+    const { body: ended } = await remote.poll(id, over);
+    assert.equal(at(ended, 'status'), 'completed', JSON.stringify(ended));
+  },
+};
+
+for (const route of ['web chat', 'background responses'] as const) {
+  test(`${route}: code finds the files that its turn made before each approval`, async () => {
+    const current = begin();
+    const agent = await current.agent('main', { tools: ['execute_code', 'guarded_mcp_plain'] });
+    const [one, two] = [label(), label()];
+    const before = (await harness.code.inputs()).length;
+    current.script(
+      'main',
+      { tools: [write(one)] },
+      { tools: [guarded] },
+      { tools: [write(two)] },
+      { tools: [guarded] },
+      { tools: [read] },
+      { text: ['Done'] },
+    );
+
+    await APPROVED[route]({ agent, stops: 2 });
+
+    const inputs = (await harness.code.inputs()).slice(before).map((files) => files.sort());
+    assert.deepEqual(inputs, [[], [named(one)], [named(one), named(two)].sort()]);
+  });
+
+  test(`${route}: an approved turn gets no files of another branch or owner`, async () => {
+    const current = begin();
+    const agent = await current.agent('main', { tools: ['execute_code', 'guarded_mcp_plain'] });
+    const [one, two, three, four] = [label(), label(), label(), label()];
+
+    const first = await take(current, ROUTES[route], write(one), agent);
+    await take(current, ROUTES[route], write(two), agent, first.turn);
+    const before = (await harness.code.inputs()).length;
+    current.script(
+      'main',
+      { tools: [write(three)] },
+      { tools: [write(four)] },
+      { tools: [guarded] },
+      { tools: [read] },
+      { text: ['Done'] },
+    );
+    await APPROVED[route]({
+      agent,
+      stops: 1,
+      parent: first.turn,
+      waiting: () =>
+        harness.store.db
+          .collection('files')
+          .updateMany({ filename: named(four) }, { $set: { user: new ObjectId() } }),
+    });
+
+    const inputs = (await harness.code.inputs()).slice(before);
+    assert.deepEqual(inputs.at(-1)?.sort(), [named(one), named(three)].sort());
+  });
+}

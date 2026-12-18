@@ -119,9 +119,14 @@ export interface ResponseExecutionRuntime {
   responseId: string;
   /** A background worker run, whose events go to a stream the owner can follow. */
   background: boolean;
-  inputChain: <T>(chain: { messages: T[]; parentMessageId: string }) => {
+  inputChain: <T extends { parentMessageId?: string }>(chain: {
     messages: T[];
     parentMessageId: string;
+  }) => {
+    messages: T[];
+    parentMessageId: string;
+    /** The newest message of the thread that is stored already; its files are found from there. */
+    lastStoredId: string;
   };
   graphOptions: (
     agents?: Parameters<typeof createRun>[0]['agents'],
@@ -619,7 +624,9 @@ export function createResponseExecutionRuntime(
     inputChain(chain) {
       if (!admission?.resume) {
         responseParentMessageId = chain.parentMessageId;
-        return chain;
+        // New inputs are stored when the turn ends.
+        const lastStoredId = chain.messages[0]?.parentMessageId ?? chain.parentMessageId;
+        return { ...chain, lastStoredId };
       }
       const action: Agents.PendingAction = JSON.parse(
         admission.record.review?.pendingActionJSON ?? 'null',
@@ -628,7 +635,8 @@ export function createResponseExecutionRuntime(
       if (typeof parent !== 'string' || parent.length === 0)
         throw new Error('Response resumed input identity unavailable');
       responseParentMessageId = parent;
-      return { messages: [], parentMessageId: parent };
+      // The pause stored the reply, with the files the run had made by then.
+      return { messages: [], parentMessageId: parent, lastStoredId: admission.record.responseId };
     },
     visibleOutputTokens,
     seedAggregator(aggregator) {

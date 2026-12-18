@@ -1293,6 +1293,7 @@ it.each([
         ).toEqual({
           messages: [],
           parentMessageId: 'original-user-message',
+          lastStoredId: responseId,
         });
         expect(await runtime.graphOptions([])).toMatchObject({
           sessionStartSource: 'resume',
