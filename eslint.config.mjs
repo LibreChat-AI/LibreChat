@@ -674,6 +674,39 @@ export default [
     },
   },
   {
+    // **Agent runs — one run loop**
+    // `createRunLoop` in packages/api builds, starts and settles every run of the server. A run
+    // built here would be a second path, with its own steps to keep in step.
+    files: ['api/**/*.{ts,js}'],
+    ignores: ['**/*.spec.{ts,js}', '**/*.test.{ts,js}', 'api/test/**'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Identifier[name="createRun"]',
+          message: 'Run an agent with createRunLoop() from @librechat/api instead of createRun().',
+        },
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    // **The run loop — no HTTP**
+    files: ['packages/api/src/agents/loop.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'Identifier[name=/^(req|res|Request|Response|ServerRequest|ServerResponse)$/]',
+          message: 'The run loop also runs without an HTTP request. Pass it the values it needs.',
+        },
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
     // **Remote agent APIs — one executor**
     // Their routes check the request and hand it to the executor in packages/api, which builds the
     // run. A run built here would be a second path, with its own checks to keep in step.
