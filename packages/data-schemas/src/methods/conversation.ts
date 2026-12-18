@@ -13,7 +13,7 @@ import type {
   Types,
   UpdateQuery,
 } from 'mongoose';
-import type { CodeApprovalMode } from 'librechat-data-provider';
+import type { CodeApprovalMode, TConversationChannel } from 'librechat-data-provider';
 import type { ClientSession, QueryOptions } from 'mongoose';
 import type { SearchParams } from 'meilisearch';
 import type {
@@ -127,6 +127,8 @@ const LANE_PRIVATE_FIELDS = [
   'codeRunGrant',
   'codeRestoreCommit',
   'codeRestoredLane',
+  /* Written once by the channel service through `stampConvoChannel`. */
+  'channel',
 ] as const;
 
 /** Written only by `setConvoContextAnchor`; may hold memory text. */
@@ -523,6 +525,12 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
     pinned: boolean,
   ): Promise<IConversation | null>;
   getConvoExcludedFiles(conversationId: string, user?: string): Promise<string[]>;
+  /** Marks the channel thread a conversation came from; false when it carries a mark already. */
+  stampConvoChannel(
+    user: string,
+    conversationId: string,
+    channel: TConversationChannel,
+  ): Promise<boolean>;
   setConvoFileExclusion(
     user: string,
     conversationId: string,
@@ -3665,6 +3673,24 @@ export function createConversationMethods(
   }
 
   /**
+   * Marks the channel thread a conversation came from. Only the first stamp lands, so a later
+   * turn in another thread cannot move it, and `timestamps: false` keeps the sidebar order.
+   */
+  async function stampConvoChannel(
+    user: string,
+    conversationId: string,
+    channel: TConversationChannel,
+  ): Promise<boolean> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const result = await Conversation.updateOne(
+      { conversationId, user, channel: { $exists: false } },
+      { $set: { channel } },
+      { timestamps: false },
+    );
+    return result.modifiedCount === 1;
+  }
+
+  /**
    * Leaves files out of a conversation's later turns, or takes them back in. One direction per
    * call, so each is a single atomic array update and two tabs changing different files cannot
    * overwrite each other. `timestamps: false` because choosing files is not activity and must
@@ -4758,7 +4784,7 @@ export function createConversationMethods(
       sortObj._id = sortOrder;
 
       const fields =
-        'conversationId endpoint title expiredAt retentionDeadline titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces';
+        'conversationId endpoint title expiredAt retentionDeadline titleSetByUser titleRevision createdAt updatedAt archivedAt isArchived user model agent_id spec iconURL chatProjectId pinned lastResponseAt lastResponseMessageId lastResponseIsManual isMarkedUnread lastSeenAt codeEnvironmentMode codeWorkspaces channel';
       let convos: IConversation[];
       if (sharedOnly || hasFiles) {
         // DocumentDB 5.0 cannot correlate a lookup. Stream the sorted candidates and
@@ -5667,6 +5693,7 @@ export function createConversationMethods(
     getConvoCodeApprovalMode,
     recordTurnCodeApprovalMode,
     getConvoExcludedFiles,
+    stampConvoChannel,
     setConvoFileExclusion,
     appendConvoMessageReference,
     getConvoCodeEnvironmentDecision,

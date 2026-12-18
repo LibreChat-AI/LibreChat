@@ -151,6 +151,62 @@ class SlackRefusal extends Error {
   }
 }
 
+type SlackApp = NonNullable<
+  Awaited<ReturnType<ReturnType<typeof createSlackWorkspaceSettingsReader>>>['app']
+>;
+
+/** Calls one Slack Web API method with the workspace's bot token. */
+type SlackWorkspaceRecord = Awaited<ReturnType<SlackWorkspaceStorage['read']>>;
+
+/** The bot token of an active workspace; one that is gone or disconnected is refused. */
+async function botToken(record: SlackWorkspaceRecord): Promise<string> {
+  if (record?.status !== 'active' || !record.encryptedBotToken)
+    throw new SlackRefusal('workspace_unavailable');
+  return decryptCredential(record.encryptedBotToken);
+}
+
+/** Calls Slack with a token already read, or with the workspace record to read it from. */
+async function callSlack(
+  fetch: SlackWorkspaceFetch,
+  credential: string | SlackWorkspaceRecord,
+  app: Pick<SlackApp, 'requestTimeoutMs' | 'maxResponseBytes'>,
+  method: string,
+  params: Record<string, string>,
+): Promise<unknown> {
+  const bearer = typeof credential === 'string' ? credential : await botToken(credential);
+  const response = await fetch(`https://slack.com/api/${method}`, {
+    method: 'POST',
+    redirect: 'error',
+    headers: {
+      Authorization: `Bearer ${bearer}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: new URLSearchParams(params).toString(),
+    signal: AbortSignal.timeout(app.requestTimeoutMs),
+  });
+  if (!response.ok) throw new SlackRefusal('slack_unavailable');
+  return readSlackJSON(response, app.maxResponseBytes);
+}
+
+/** A channel's name for a conversation's Slack mark; none for a DM, a missing scope or an outage. */
+export function createSlackChannelNamer(deps: {
+  storage: Pick<SlackWorkspaceStorage, 'read'>;
+  readSettings: ReturnType<typeof createSlackWorkspaceSettingsReader>;
+  fetch: SlackWorkspaceFetch;
+}): (workspaceId: string, channelId: string) => Promise<string | undefined> {
+  return async (workspaceId, channelId) => {
+    if (!/^[CG]/.test(channelId)) return undefined;
+    const record = await deps.storage.read(workspaceId);
+    if (record?.status !== 'active') return undefined;
+    const { app } = await deps.readSettings(record.appId);
+    if (!app) return undefined;
+    const result = slackChannel.safeParse(
+      await callSlack(deps.fetch, record, app, 'conversations.info', { channel: channelId }),
+    );
+    return result.success && result.data.ok ? result.data.channel?.name : undefined;
+  };
+}
+
 /** Workspace-side routing and checks for bot managers and Slack administrators. */
 export function createSlackWorkspaceAdminHandlers(deps: {
   storage: SlackWorkspaceStorage;
@@ -251,10 +307,7 @@ export function createSlackWorkspaceAdminHandlers(deps: {
 
   /** The bot token of the still-active workspace, read once per Slack operation. */
   async function token(context: Context): Promise<string> {
-    const record = await deps.storage.read(context.workspace.workspaceId);
-    if (record?.status !== 'active' || !record.encryptedBotToken)
-      throw new SlackRefusal('workspace_unavailable');
-    return decryptCredential(record.encryptedBotToken);
+    return botToken(await deps.storage.read(context.workspace.workspaceId));
   }
 
   async function slack(
@@ -263,18 +316,7 @@ export function createSlackWorkspaceAdminHandlers(deps: {
     params: Record<string, string>,
     bearer?: string,
   ): Promise<unknown> {
-    const response = await deps.fetch(`https://slack.com/api/${method}`, {
-      method: 'POST',
-      redirect: 'error',
-      headers: {
-        Authorization: `Bearer ${bearer ?? (await token(context))}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-      },
-      body: new URLSearchParams(params).toString(),
-      signal: AbortSignal.timeout(context.app.requestTimeoutMs),
-    });
-    if (!response.ok) throw new SlackRefusal('slack_unavailable');
-    return readSlackJSON(response, context.app.maxResponseBytes);
+    return callSlack(deps.fetch, bearer ?? (await token(context)), context.app, method, params);
   }
 
   async function readChannels(context: Context): Promise<SlackChannelOptions> {

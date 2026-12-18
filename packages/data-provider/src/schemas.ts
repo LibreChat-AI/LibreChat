@@ -1398,7 +1398,19 @@ export const subagentThreadLineageSchema = z.object({
 
 export type TSubagentThreadLineage = z.infer<typeof subagentThreadLineageSchema>;
 
+/** Where a channel run started a conversation. Written once by the server, never by a client. */
+export const conversationChannelSchema = z.object({
+  provider: z.literal('slack'),
+  teamId: z.string(),
+  channelId: z.string(),
+  threadTs: z.string().optional(),
+  name: z.string().optional(),
+});
+
+export type TConversationChannel = z.infer<typeof conversationChannelSchema>;
+
 export const tConversationSchema = z.object({
+  channel: conversationChannelSchema.optional(),
   conversationId: z.string().nullable(),
   endpoint: conversationEndpointSchema.nullable(),
   endpointType: conversationEndpointSchema.nullable().optional(),
