@@ -3,16 +3,9 @@ import { X } from 'lucide-react';
 import { Button } from '@librechat/client';
 import type { TArtifactKind } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
-import type { TranslationKeys } from '~/hooks/useLocalize';
 import useLocalize from '~/hooks/useLocalize';
+import { KINDS } from './kinds';
 import { cn } from '~/utils';
-
-const KINDS: Record<TArtifactKind, TranslationKeys> = {
-  html: 'com_ui_artifact_format_html',
-  react: 'com_ui_artifact_format_react',
-  document: 'com_ui_artifact_format_document',
-  diagram: 'com_ui_artifact_format_diagram',
-};
 
 export interface ShellProps {
   title: string;
@@ -93,7 +86,7 @@ export default function Shell({
         </Heading>
         {kind && (
           <span className="text-text-secondary shrink-0 text-xs @max-md/exhibit:hidden">
-            {localize(KINDS[kind])}
+            {localize(KINDS[kind].label)}
           </span>
         )}
         <div

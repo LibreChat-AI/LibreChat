@@ -96,6 +96,7 @@ beforeAll(async () => {
     logger: { error: errors },
     grantPermission: ({ principalType, principalId, resourceId, accessRoleId }) =>
       grant(principalType, principalId, resourceId, accessRoleId),
+    hasCapability: async () => false,
     check: createArtifactAccess({ db, hasCapability: async () => false }),
     store: createArtifactStore({
       getFileStrategy: () => 'local',

@@ -1,3 +1,4 @@
+import { SystemCapabilities } from '@librechat/data-schemas';
 import {
   ResourceType,
   AccessRoleIds,
@@ -24,13 +25,14 @@ import type {
   TArtifactDetail,
   TExhibitsConfig,
   TArtifactError,
+  TArtifactEntry,
   TArtifactList,
   TArtifactView,
   TArtifact,
 } from 'librechat-data-provider';
 import type { VersionListInput, PublishInput, CreateInput, UpdateInput, ListInput } from './input';
+import type { CapabilityUser, HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactOperation, CheckArtifactAccess } from './access';
-import type { CapabilityUser } from '~/middleware/capabilities';
 import type { ArtifactStore } from './store';
 import type { ReportInput } from './report';
 import { toArtifact, toDetail, toVersion, toVersionSummary } from './view';
@@ -90,6 +92,8 @@ export interface ArtifactServiceDeps {
     | 'listArtifacts'
     | 'purgeArtifact'
     | 'countArtifacts'
+    | 'getUserNames'
+    | 'findPublicResourceIds'
     | 'createArtifact'
     | 'updateArtifact'
     | 'publishArtifact'
@@ -112,6 +116,8 @@ export interface ArtifactServiceDeps {
   >;
   store: Pick<ArtifactStore, 'createReserver' | 'read'>;
   check: CheckArtifactAccess;
+  /** Tells who manages artifacts: they may archive and delete one without a grant on it. */
+  hasCapability: HasCapabilityFn;
   grantPermission: (grant: {
     principalType: PrincipalType;
     principalId: string;
@@ -205,6 +211,11 @@ export const settingsOf = ({ config }: ArtifactCaller): TExhibitsConfig =>
 export const displayWaitOf = (caller: ArtifactCaller): number =>
   settingsOf(caller).tools.displayWaitMs ?? exhibitsConfigSchema.parse({}).tools.displayWaitMs;
 
+/** What the startup configuration tells a signed-in client about the artifact library. */
+export const exhibitCapabilities = (config?: AppConfig): { exhibitsEnabled: boolean } => ({
+  exhibitsEnabled: config?.[EXHIBITS_CONFIG_KEY]?.enabled === true,
+});
+
 export function limitsOf(caller: ArtifactCaller): ArtifactLimits {
   const settings = settingsOf(caller);
   return {
@@ -268,8 +279,13 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     });
   }
 
+  const mayRemove = (permissions: number): boolean => (permissions & PermissionBits.DELETE) !== 0;
+  /** Asked only when a grant does not already allow it. */
+  const manages = (user: CapabilityUser): Promise<boolean> =>
+    deps.hasCapability(user, SystemCapabilities.MANAGE_ARTIFACTS);
+
   async function list({ user }: ArtifactCaller, input: ListInput): Promise<TArtifactList> {
-    const { scope, ...page } = input;
+    const { scope, withOwners, ...page } = input;
     const principals = await db.getUserPrincipals({
       userId: user.id,
       role: user.role,
@@ -286,13 +302,33 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       ...(scope === 'mine' && { author: user.id }),
       ...(scope === 'shared' && { excludeAuthor: user.id }),
     });
-    const permissions = await db.getEffectivePermissionsForResources(
-      principals,
-      ResourceType.ARTIFACT,
-      artifacts.map(({ _id }) => _id),
-    );
+    const ids = artifacts.map(({ _id }) => _id);
+    const [permissions, names, publicIds] = await Promise.all([
+      db.getEffectivePermissionsForResources(principals, ResourceType.ARTIFACT, ids),
+      withOwners ? db.getUserNames(artifacts.map(({ author }) => author.toString())) : null,
+      withOwners ? db.findPublicResourceIds(ResourceType.ARTIFACT, PermissionBits.VIEW, ids) : null,
+    ]);
+    const forEveryone = new Set(publicIds?.map(String));
+    const data = artifacts.map((row): TArtifactEntry => {
+      const id = row._id.toString();
+      const author = row.author.toString();
+      const isOwn = author === user.id;
+      const owner = isOwn ? undefined : names?.get(author);
+      return {
+        ...toArtifact(row, permissions.get(id) ?? 0),
+        ...(owner && { owner }),
+        ...(!isOwn && forEveryone.has(id) && { everyone: true }),
+      };
+    });
+    const isManager =
+      data.some(({ permissions }) => !mayRemove(permissions)) && (await manages(user));
+    if (!isManager) {
+      return { data, nextCursor };
+    }
     return {
-      data: artifacts.map((row) => toArtifact(row, permissions.get(row._id.toString()) ?? 0)),
+      data: data.map((entry) =>
+        mayRemove(entry.permissions) ? entry : { ...entry, managed: true },
+      ),
       nextCursor,
     };
   }
@@ -382,11 +418,28 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     }
     const { permissions } = access;
     if ((permissions & PermissionBits.VIEW) === 0) {
-      return { ok: true, value: { artifact: toArtifact(artifact, permissions), version: null } };
+      const author = artifact.author.toString();
+      const owner = (await db.getUserNames([author])).get(author);
+      /** Only management lets a caller without a grant this far. */
+      const value: TArtifactView = {
+        artifact: { ...toArtifact(artifact, permissions), managed: true },
+        version: null,
+      };
+      return { ok: true, value: { ...value, ...(owner && { owner }) } };
     }
     /** A publish between the two reads can prune the version that was live in the first. */
-    const snapshot = version ? { artifact, version } : await db.getArtifactSnapshot(id);
-    return snapshot ? { ok: true, value: toDetail(snapshot, permissions) } : fail('not_found');
+    const [snapshot, isManager] = await Promise.all([
+      version ? { artifact, version } : db.getArtifactSnapshot(id),
+      !mayRemove(permissions) && manages(user),
+    ]);
+    if (!snapshot) {
+      return fail('not_found');
+    }
+    const detail = toDetail(snapshot, permissions);
+    return {
+      ok: true,
+      value: isManager ? { ...detail, artifact: { ...detail.artifact, managed: true } } : detail,
+    };
   }
 
   async function update(

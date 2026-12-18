@@ -88,6 +88,11 @@ const loadEventsRedirect = () =>
 const loadArtifact = () =>
   importWithRecovery(() => import('./Artifact')).then((m) => ({ Component: m.default }));
 
+const loadLibrary = () =>
+  importWithRecovery(() => import('~/components/Exhibit/library/Gate')).then((m) => ({
+    Component: m.default,
+  }));
+
 const loadSearch = () =>
   importWithRecovery(() => import('./Search')).then((m) => ({ Component: m.default }));
 
@@ -241,6 +246,10 @@ export const router = createBrowserRouter(
                 {
                   path: 'a/:artifactId',
                   lazy: loadArtifact,
+                },
+                {
+                  path: 'workspace/artifacts',
+                  lazy: loadLibrary,
                 },
                 {
                   path: 'workspace/projects',

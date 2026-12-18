@@ -3,7 +3,9 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import type {
   TArtifact,
   TArtifactAddress,
+  TArtifactList,
   TArtifactView,
+  TArtifactListParams,
   TArtifactVersionRef,
   TArtifactVersionList,
 } from 'librechat-data-provider';
@@ -86,6 +88,39 @@ export const useNewestArtifactQuery = (id: string, version: TArtifactVersionRef)
     retry: false,
     cacheTime: 0,
   });
+
+/** A page of the library. Changed last comes first, so an entry can move between two pages. */
+export const useArtifactsQuery = (params: Omit<TArtifactListParams, 'limit' | 'cursor'>) =>
+  useInfiniteQuery<TArtifactList>(
+    [QueryKeys.artifacts, params],
+    ({ pageParam }) =>
+      dataService.listArtifacts({
+        ...params,
+        ...(typeof pageParam === 'string' && { cursor: pageParam }),
+      }),
+    { keepPreviousData: true, getNextPageParam: ({ nextCursor }) => nextCursor ?? undefined },
+  );
+
+/**
+ * What there is to know about an artifact that the person may not see. An answer only for people
+ * who manage artifacts; for everybody else there is no such artifact.
+ */
+export const useManagedArtifactQuery = (id: string, enabled: boolean) =>
+  useQuery<TArtifactView | null>(
+    [QueryKeys.artifact, id, 'managed'],
+    async () => {
+      try {
+        const view = await dataService.getArtifact(id);
+        return view.version ? null : view;
+      } catch (error) {
+        if (isArtifactGone(error)) {
+          return null;
+        }
+        throw error;
+      }
+    },
+    { enabled, retry: false, cacheTime: 0 },
+  );
 
 /** Newest first. */
 export const useArtifactVersionsQuery = (id: string, enabled: boolean) => {
