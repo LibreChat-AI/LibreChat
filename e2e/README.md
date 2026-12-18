@@ -292,6 +292,45 @@ npm run e2e:golden:update
 are meant. A fix fails there; delete its line and refresh the recordings. To look at a failed run, `GOLDEN_KEEP=true` keeps the
 server's home with its log.
 
+### Time to first token
+
+`first.mts` compares how long a chat run takes to start on two builds: until the model receives its
+request, and until the browser receives the first text. It runs both servers side by side on one
+database and alternates between them in blocks of 10 runs, so a slower moment slows both alike.
+One server process can be a few percent faster than another of the same build, so the runs are
+spread over 20 rounds, each with a fresh pair of servers, and the 95% range resamples whole rounds:
+
+```bash
+node e2e/golden/first.mts --calibrate --before ../before-checkout
+```
+
+It is not a test and needs a quiet machine: 1,000 runs per side for three scenes (a plain agent; an
+agent with an MCP tool, a subagent and an attached file; a later turn of a long conversation), once
+as they are and once with 5 ms added to each query. The rule a change must pass:
+
+| Check                                                    | Passes when                                                                                                                                                                  |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--calibrate`: this build against itself, 5 ms per query | Its 95% ranges include 0 and stay within ±2.5%. If not, run once more; a second miss means the result does not count                                                         |
+| The change, 5 ms per query                               | Every median is less than 2% slower, and its 95% range does not lie entirely above the calibration range of the same run. A range entirely below it passes, marked as faster |
+| The change, no delay                                     | Every median is at most 2 ms slower. These rows are reported only, and do not decide, when the calibration's medians differ by more than 1 ms                                |
+| `count.mts`                                              | No new database or Redis call: the counts are exact                                                                                                                          |
+
+The limits are in `golden/rule.mts`. They come from what two identical builds show, in CI, at 5 ms
+per query with the plain agent:
+
+| Run         | Rounds | Range, until the model | Range, until the first text |
+| ----------- | ------ | ---------------------- | --------------------------- |
+| 50203541079 | 20     | −1.95% to +1.21%       | −2.19% to +1.37%            |
+| 50204203910 | 20     | −0.43% to +2.73%       | +0.07% to +2.80%            |
+| 50304495065 | 20     | −2.12% to +0.53%       | −1.81% to +0.58%            |
+
+At 20 rounds a range reaches 1.2 to 1.8 points to each side of its middle, so a limit of ±1.5%
+would turn away most runs of identical builds. With no delay, identical builds differed by up to
+1.06 ms, which is why that limit is 2 ms.
+
+In CI it is the manual workflow "Golden first token". Pushing a branch named `first-token/...` also
+starts it against `dev`. The table is in the run's summary.
+
 ## Count budgets for a long thread
 
 `e2e/specs/mock/scenarios/thread-budgets.spec.ts` opens a generated 250-row agent conversation and
