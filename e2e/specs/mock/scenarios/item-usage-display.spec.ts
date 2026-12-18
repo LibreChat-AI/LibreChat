@@ -30,6 +30,7 @@ test('a prompt owner changes the usage period without retaining restricted data 
   try {
     await page.route('**/api/insights/usage/item?**', async (route) => {
       const params = new URL(route.request().url()).searchParams;
+      if (params.get('days') === '90') return route.fulfill({ status: 500 });
       const item = { kind: 'prompt', itemId: group._id, name: 'Outline' };
       const lastUsed = new Date().toISOString();
       const json =
@@ -56,6 +57,16 @@ test('a prompt owner changes the usage period without retaining restricted data 
     await expect(block.getByText('Limited data')).toBeVisible();
     await expect(block.getByText('Last used')).toHaveCount(0);
     await expect(block.getByText('Daily uses')).toHaveCount(0);
+    await block.getByText('7 days').click();
+    await page.getByRole('option', { name: '90 days' }).click();
+    await expect(block.getByText('Could not load usage')).toBeVisible();
+    await expect(block.getByText('Limited data')).toHaveCount(0);
+    await expect(block.getByText(/Retrying automatically in [345]s/)).toBeVisible({
+      timeout: 10000,
+    });
+    await page.route('**/api/insights/usage/item?**', (route) => route.fulfill({ status: 404 }));
+    await block.getByRole('button', { name: 'Try Again' }).click();
+    await expect(block).toHaveCount(0);
   } finally {
     await requestJson(page, { token, method: 'DELETE', path: '/api/prompts/groups/' + group._id });
   }

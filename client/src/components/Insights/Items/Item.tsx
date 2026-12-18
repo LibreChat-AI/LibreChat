@@ -39,6 +39,9 @@ function Report({ kind, itemId }: Props) {
   );
   const status = query.error?.response?.status;
   if (!user?.id || status === 401 || status === 403 || status === 404) return null;
+  // A retry without cached data returns to loading. Keep the countdown
+  // mounted until success so a persistent failure exhausts the retry budget.
+  const failed = query.isError || (query.isLoading && query.errorUpdatedAt > 0);
   const title = localize('com_ui_usage');
   return (
     <Card
@@ -65,8 +68,9 @@ function Report({ kind, itemId }: Props) {
         />
       }
     >
-      {query.isError && (
+      {failed && (
         <RetryableError
+          key={days}
           title={localize('com_ui_item_error')}
           onRetry={() => void query.refetch()}
           isRetrying={query.isFetching}
@@ -77,12 +81,8 @@ function Report({ kind, itemId }: Props) {
           }}
         />
       )}
-      {!query.isError && (query.isFetching || !query.data) && (
-        <Skeleton className="h-28 rounded-lg" />
-      )}
-      {!query.isError && !query.isFetching && query.data && (
-        <Details data={query.data} days={days} />
-      )}
+      {!failed && (query.isFetching || !query.data) && <Skeleton className="h-28 rounded-lg" />}
+      {!failed && !query.isFetching && query.data && <Details data={query.data} days={days} />}
     </Card>
   );
 }
