@@ -243,33 +243,69 @@ describe('Slack workspace installation', () => {
     });
   });
 
-  it('rejects another workspace installation early while allowing explicit reconnect', async () => {
+  it('allows multiple workspaces for the same app within one tenant while blocking another tenant', async () => {
     const { flow } = await start();
     const installed = await scoped(() => service.finish(flow, 'first-code'));
     if (!installed.ok) throw new Error('Test setup failed');
-    expect(await scoped(() => service.start(principal))).toEqual({
+    const second = await start();
+    request.mockImplementationOnce(async () =>
+      reply({ ...grant, team: { id: 'TSECOND', name: 'Second workspace' } }),
+    );
+    const installedSecond = await scoped(() => service.finish(second.flow, 'second-code'));
+    expect(installedSecond).toMatchObject({
+      ok: true,
+      value: { tenantId: 'org-a', teamId: 'TSECOND', teamName: 'Second workspace' },
+    });
+    expect((await scoped(() => storage.list())).workspaces).toHaveLength(2);
+    const otherPrincipal = { id: '000000000000000000000002', tenantId: 'org-b' };
+    expect(
+      await tenantStorage.run({ tenantId: 'org-b' }, () => service.start(otherPrincipal)),
+    ).toEqual({
       ok: false,
       error: { code: 'workspace_in_use' },
     });
-    expect(await scoped(() => service.start(principal, installed.value.workspaceId))).toMatchObject(
-      { ok: true },
-    );
     await scoped(() => storage.disconnect(installed.value.workspaceId));
-    expect(await scoped(() => service.start(principal))).toMatchObject({ ok: true });
+    expect(
+      await tenantStorage.run({ tenantId: 'org-b' }, () => service.start(otherPrincipal)),
+    ).toEqual({
+      ok: false,
+      error: { code: 'workspace_in_use' },
+    });
+    if (installedSecond.ok)
+      await scoped(() => storage.disconnect(installedSecond.value.workspaceId));
+    expect(
+      await tenantStorage.run({ tenantId: 'org-b' }, () => service.start(otherPrincipal)),
+    ).toMatchObject({ ok: true });
   });
 
-  it('rejects a second-team callback even when both attempts started before installation', async () => {
+  it('rejects a cross-tenant callback even when both attempts started before installation', async () => {
     const first = await start();
-    const second = await start();
+    const otherPrincipal = { id: '000000000000000000000002', tenantId: 'org-b' };
+    const secondResult = await tenantStorage.run({ tenantId: 'org-b' }, () =>
+      service.start(otherPrincipal),
+    );
+    if (!secondResult.ok) throw new Error(secondResult.error.code);
+    const state = new URL(secondResult.value.url).searchParams.get('state')!;
+    const pending = await service.flow(state);
+    const secondFlow = await tenantStorage.run({ tenantId: 'org-b' }, () =>
+      service.claim(pending!),
+    );
     expect((await scoped(() => service.finish(first.flow, 'first-code'))).ok).toBe(true);
     request.mockImplementationOnce(async () =>
       reply({ ...grant, team: { id: 'TSECOND', name: 'Another workspace' } }),
     );
-    expect(await scoped(() => service.finish(second.flow, 'second-code'))).toEqual({
+    expect(
+      await tenantStorage.run({ tenantId: 'org-b' }, () =>
+        service.finish(secondFlow!, 'second-code'),
+      ),
+    ).toEqual({
       ok: false,
       error: { code: 'workspace_in_use' },
     });
     expect((await scoped(() => storage.list())).workspaces).toHaveLength(1);
+    expect(
+      (await tenantStorage.run({ tenantId: 'org-b' }, () => storage.list())).workspaces,
+    ).toEqual([]);
   });
 
   it('rejects missing scopes and never stores the returned credential', async () => {
