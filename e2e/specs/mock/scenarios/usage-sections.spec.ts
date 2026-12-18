@@ -95,6 +95,10 @@ test('comparison sorts, filters, and rechecks the item on open @scenario:usage-c
   await first.click();
   const report = page.getByRole('dialog');
   await expect(report.getByText('46', { exact: true }).first()).toBeVisible();
+  const refreshed = page.waitForResponse('**/api/insights/usage/sections?*');
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await refreshed;
+  await expect(report.getByText('46', { exact: true }).first()).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(report).toHaveCount(0);
   await table.getByText('All', { exact: true }).click();

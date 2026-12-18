@@ -69,7 +69,7 @@ export default function Sections({ range, period, locale, fallback }: Props) {
       />
     );
   }
-  if (query.isFetching || !query.data) return <Skeleton className="h-72 rounded-xl" />;
+  if (!query.data) return <Skeleton className="h-72 rounded-xl" />;
   return (
     <section className="flex flex-col gap-3" aria-label={localize('com_ui_usage')}>
       <h2 className="text-text-primary mt-2 text-base font-semibold">{localize('com_ui_usage')}</h2>

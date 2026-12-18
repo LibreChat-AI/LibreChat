@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef } from 'react';
+import { atom, useAtom } from 'jotai';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { QueryKeys, dataService, usageKinds } from 'librechat-data-provider';
@@ -36,10 +37,14 @@ type Props = { period: UsagePeriod; locale: string };
 export default function Comparison({ period, locale }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
-  const [kind, setKind] = useState<UsageKind>();
-  const [order, setOrder] = useState<'asc' | 'desc'>('desc');
-  const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState<UsageItem>();
+  const filters = useMemo(
+    () =>
+      atom<{ kind?: UsageKind; order: 'asc' | 'desc'; page: number }>({ order: 'desc', page: 1 }),
+    [],
+  );
+  const report = useMemo(() => atom<UsageItem | undefined>(undefined), []);
+  const [{ kind, order, page }, setFilters] = useAtom(filters);
+  const [selected, setSelected] = useAtom(report);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const params = { ...period, kind, page, order };
   const query = useQuery<UsagePage, { response?: { status?: number } }>(
@@ -65,8 +70,7 @@ export default function Comparison({ period, locale }: Props) {
             ...usageKinds.map((value) => ({ value, label: localize(typeNames[value]) })),
           ]}
           onChange={(value) => {
-            setPage(1);
-            setKind(usageKinds.find((k) => k === value));
+            setFilters({ page: 1, order, kind: usageKinds.find((k) => k === value) });
           }}
         />
       }
@@ -79,7 +83,7 @@ export default function Comparison({ period, locale }: Props) {
                 variant="outline"
                 size="sm"
                 disabled={query.isFetching || page <= 1}
-                onClick={() => setPage((value) => value - 1)}
+                onClick={() => setFilters({ kind, order, page: page - 1 })}
               >
                 {localize('com_ui_prev')}
               </Button>
@@ -87,7 +91,7 @@ export default function Comparison({ period, locale }: Props) {
                 variant="outline"
                 size="sm"
                 disabled={query.isFetching || !hasMore}
-                onClick={() => setPage((value) => value + 1)}
+                onClick={() => setFilters({ kind, order, page: page + 1 })}
               >
                 {localize('com_ui_next')}
               </Button>
@@ -104,11 +108,9 @@ export default function Comparison({ period, locale }: Props) {
           </Button>
         </div>
       )}
-      {!query.isError && query.isFetching && <Skeleton className="h-48 rounded-lg" />}
-      {!query.isError && !query.isFetching && rows.length === 0 && (
-        <Quiet>{localize('com_ui_item_empty')}</Quiet>
-      )}
-      {!query.isError && !query.isFetching && rows.length > 0 && (
+      {query.isLoading && <Skeleton className="h-48 rounded-lg" />}
+      {query.isSuccess && rows.length === 0 && <Quiet>{localize('com_ui_item_empty')}</Quiet>}
+      {query.isSuccess && rows.length > 0 && (
         <div className="-mx-4 -mb-4 overflow-x-auto @xl/insights:-mx-5 @xl/insights:-mb-5">
           <Table unwrapped className="table-fixed">
             <TableHeader filled={false}>
@@ -126,8 +128,7 @@ export default function Comparison({ period, locale }: Props) {
                     size="sm"
                     variant="ghost"
                     onClick={() => {
-                      setPage(1);
-                      setOrder(order === 'desc' ? 'asc' : 'desc');
+                      setFilters({ page: 1, kind, order: order === 'desc' ? 'asc' : 'desc' });
                     }}
                   >
                     {localize('com_ui_item_uses')}

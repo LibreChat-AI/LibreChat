@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useMemo } from 'react';
+import { atom, useAtom } from 'jotai';
 import { CalendarDays } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
@@ -32,7 +33,9 @@ export default function Item(props: Props) {
 function Report({ kind, itemId, initialPeriod }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
-  const [period, setPeriod] = useState<UsagePeriod>(initialPeriod ?? { days: 30 });
+  const selection = useMemo(() => atom<UsageDays | undefined>(undefined), []);
+  const [days, setDays] = useAtom(selection);
+  const period: UsagePeriod = days ? { days } : (initialPeriod ?? { days: 30 });
   const custom = initialPeriod && 'fromTimestamp' in initialPeriod ? initialPeriod : undefined;
   const options = [7, 30, 90].map((value) => ({
     value: String(value),
@@ -76,9 +79,7 @@ function Report({ kind, itemId, initialPeriod }: Props) {
           ariaLabel={localize('com_insights_period')}
           value={'days' in period ? String(period.days) : 'dashboard'}
           onChange={(value) =>
-            setPeriod(
-              value === 'dashboard' && custom ? custom : { days: Number(value) as UsageDays },
-            )
+            setDays(value === 'dashboard' ? undefined : (Number(value) as UsageDays))
           }
           options={options}
         />
