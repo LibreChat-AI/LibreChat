@@ -69,7 +69,7 @@ type AgentLookup = (filter: { id: string }) => Promise<Agent | null | undefined>
 /** The initializer's reads that are functions of the app rather than of its database. */
 type AppInitialization = Pick<
   RemoteAgentDeps['initializerDb'],
-  'checkSessionsAlive' | 'loadCodeApiKey' | 'uploadRegistry' | 'getAccessibleMcpServerNames'
+  'checkSessionsAlive' | 'loadCodeApiKey' | 'getAccessibleMcpServerNames'
 >;
 
 type FileAccessFilter = NonNullable<RemoteAgentDeps['initializerDb']['filterFilesByAgentAccess']>;
@@ -452,7 +452,6 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
       adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
       hasEntityEmbeddings,
       loadCodeApiKey: wiring.loadCodeApiKey,
-      uploadRegistry: wiring.uploadRegistry,
       getToolFilesByIds: db.getToolFilesByIds,
       getCodeGeneratedFiles: db.getCodeGeneratedFiles,
       getRoleByName: db.getRoleByName,

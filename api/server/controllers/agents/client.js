@@ -1,6 +1,5 @@
 const { GraphEvents } = require('@librechat/agents');
 const { getMCPRequestContext } = require('~/server/services/MCPRequestContext');
-const { uploadRegistry } = require('~/server/services/Files/Code/uploads');
 require('events').EventEmitter.defaultMaxListeners = 100;
 const { logger, MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH } = require('@librechat/data-schemas');
 const { getBufferString, HumanMessage } = require('@librechat/agents/langchain/messages');
@@ -3353,7 +3352,7 @@ class AgentClient extends BaseClient {
         getToolFilesByIds: db.getToolFilesByIds,
         getCodeGeneratedFiles: db.getCodeGeneratedFiles,
         filterFilesByAgentAccess,
-        uploadRegistry,
+        uploadRegistry: require('~/server/services/Files/Code/uploads').uploadRegistry,
         getRoleByName: db.getRoleByName,
       },
     );

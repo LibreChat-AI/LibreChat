@@ -192,6 +192,7 @@ export async function setUpRemoteAgentRun(
   const { listSkillsByAccess, listAlwaysApplySkills, getSkillByName } = deps.getSkillMethods();
   const db: InitializeAgentDbMethods = {
     ...deps.initializerDb,
+    uploadRegistry: deps.initializerDb.uploadRegistry ?? deps.getSkillToolDeps?.()?.uploadRegistry,
     listSkillsByAccess,
     listAlwaysApplySkills,
     getSkillByName,

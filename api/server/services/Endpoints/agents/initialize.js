@@ -54,7 +54,6 @@ const {
   digestFile,
 } = require('~/server/services/Files/provision');
 const { createProvisionFilesCallback } = require('~/server/services/Files/provisionCallback');
-const { uploadRegistry } = require('~/server/services/Files/Code/uploads');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const AgentClient = require('~/server/controllers/agents/client');
@@ -163,7 +162,7 @@ const initializeClientWithProvider = async ({
     adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
     hasEntityEmbeddings,
     loadCodeApiKey,
-    uploadRegistry,
+    uploadRegistry: getSkillToolDeps()?.uploadRegistry,
     updateFile: db.updateFile,
     getRoleByName: db.getRoleByName,
   };
