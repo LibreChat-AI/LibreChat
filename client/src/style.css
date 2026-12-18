@@ -898,10 +898,6 @@ html[data-input-modality='keyboard'] .animate-popover-top-left {
   }
 }
 
-.sharepoint-picker-bg {
-  background-color: rgb(var(--surface-dialog));
-}
-
 /* ask_user_question popover <-> chat-card morph (view transition) */
 ::view-transition-group(ask-question),
 ::view-transition-old(ask-question),
