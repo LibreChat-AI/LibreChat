@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { CHANNEL_PREVIEW_RENDERER } from 'librechat-data-provider';
+import { CHANNEL_PREVIEW_RENDERER, channelPreviewConfigSchema } from 'librechat-data-provider';
 import type {
   ChannelDeliveryReceipt,
   ChannelRunActivity,
@@ -25,6 +25,17 @@ import { ChannelClient } from './client';
 const progressRenderer = 'slack-progress-v1';
 const CLEANUP_MS = 2000;
 const workingText = ':hourglass_flowing_sand: Working…';
+/** What the status message says when LibreChat does not start a run yet, by the code it gives. */
+const waitingTexts = new Map([
+  [
+    'concurrent_runs_exceeded',
+    ':hourglass_flowing_sand: Waiting: you already have the most requests running. This one starts when another finishes.',
+  ],
+  [
+    'rate_limit_exceeded',
+    ':hourglass_flowing_sand: Waiting: you sent many requests in a short time. This one starts by itself soon.',
+  ],
+]);
 const terminalStates = new Set(['delivered', 'failed', 'cancelled']);
 const fallbackStreamErrors = new Set([
   'message_not_in_streaming_state',
@@ -266,10 +277,37 @@ export class ChannelWorker {
     private readonly previews = new Previews(),
   ) {}
 
-  async run(signal: AbortSignal): Promise<void> {
+  /** Works on up to `concurrency` runs at once, so that none waits for another one to end. */
+  async run(signal: AbortSignal, concurrency = 1): Promise<void> {
+    const turns = new Map<string, Promise<void>>();
+    const start = (lease: Lease) => {
+      const { runId } = lease.fence;
+      const previous = turns.get(runId);
+      const work = async () => {
+        // A turn that lost its lease may still be ending when its run is claimed again.
+        await previous;
+        try {
+          await this.turn(lease, signal);
+        } catch (error) {
+          if (!signal.aborted) this.log.warn(recoveryEvent(error));
+        }
+      };
+      const turn: Promise<void> = work().finally(() => {
+        if (turns.get(runId) === turn) turns.delete(runId);
+      });
+      turns.set(runId, turn);
+    };
     while (!signal.aborted) {
+      if (turns.size >= concurrency) {
+        await Promise.race(turns.values());
+        continue;
+      }
       try {
-        await this.tick(signal);
+        const lease = await this.claim(signal);
+        if (lease) {
+          start(lease);
+          continue;
+        }
       } catch (error) {
         if (signal.aborted) break;
         this.log.warn(recoveryEvent(error));
@@ -280,14 +318,25 @@ export class ChannelWorker {
         break;
       }
     }
+    await Promise.all(turns.values());
   }
 
-  /** One durable projection turn, shared by bound loops and the bounded workspace pool. */
-  async tick(signal: AbortSignal): Promise<boolean> {
+  private async claim(signal: AbortSignal): Promise<Lease | null> {
     signal.throwIfAborted();
     const lease = await this.client.claim(this.owner, signal);
+    if (lease && lease.fence.owner !== this.owner) throw new Error('Claim owner changed');
+    return lease;
+  }
+
+  /** One durable projection turn, for the bounded workspace pool. */
+  async tick(signal: AbortSignal): Promise<boolean> {
+    const lease = await this.claim(signal);
     if (!lease) return false;
-    if (lease.fence.owner !== this.owner) throw new Error('Claim owner changed');
+    await this.turn(lease, signal);
+    return true;
+  }
+
+  private async turn(lease: Lease, signal: AbortSignal): Promise<void> {
     try {
       await this.process(lease, signal);
     } catch (error) {
@@ -298,7 +347,6 @@ export class ChannelWorker {
         this.log.warn('channel_yield_unconfirmed');
       }
     }
-    return true;
   }
 
   async process(lease: Lease, parent: AbortSignal): Promise<void> {
@@ -447,7 +495,15 @@ export class ChannelWorker {
           if (run.cancellationRequested)
             throw new Error('Unstarted cancellation awaits reconciliation');
           check();
-          const response = await this.client.response(prepared, 'create', signal);
+          const response = await this.client
+            .response(prepared, 'create', signal)
+            .catch(async (error: unknown) => {
+              // The run stays claimed, so it is tried again when its lease ends.
+              const limited = error instanceof ServiceError && error.status === 429;
+              const text = limited ? waitingTexts.get(error.code) : undefined;
+              if (text) await this.writeStatus(run, bundle, text, signal, check);
+              throw error;
+            });
           prepared.responseId = response.id;
           run = await this.client.mutate(
             fence,
@@ -455,6 +511,7 @@ export class ChannelWorker {
             { responseId: response.id },
             signal,
           );
+          await this.writeStatus(run, bundle, workingText, signal, check);
         }
         grant = prepared;
       }
@@ -663,25 +720,45 @@ export class ChannelWorker {
     signal: AbortSignal,
     check: () => void,
   ): Promise<void> {
-    const { progress } = run;
     const settings = bundle.delivery.preview;
     if (
       settings?.mode !== 'auto' ||
+      !run.progress ||
       !writing(run) ||
-      progress?.outcome !== 'confirmed' ||
-      !progress.externalMessageKey ||
-      progress.text !== workingText ||
       progressText(run) !== workingText
     )
       return;
     const now = Date.now();
-    const shown = this.previews.status(run.runId, progress.revision, now);
-    const text = liveStatusText(run, settings.statusIntervalMs);
-    if (text === (shown?.text ?? progress.text)) return;
+    const shown = this.previews.status(run.runId, run.progress.revision, now);
     const early = shown && now - shown.at < settings.statusIntervalMs;
     if (early && run.live?.activity !== 'writing') return;
+    const text = liveStatusText(run, settings.statusIntervalMs);
+    await this.writeStatus(run, bundle, text, signal, check);
+  }
+
+  /** Replaces what the status message shows in place of the recorded "Working…", if it differs. */
+  private async writeStatus(
+    run: ChannelRunView,
+    bundle: ChannelBundle,
+    text: string,
+    signal: AbortSignal,
+    check: () => void,
+  ): Promise<void> {
+    const { progress } = run;
+    if (
+      progress?.outcome !== 'confirmed' ||
+      !progress.externalMessageKey ||
+      progress.text !== workingText
+    )
+      return;
+    const now = Date.now();
+    const shown = this.previews.status(run.runId, progress.revision, now);
+    if (text === (shown?.text ?? progress.text)) return;
     const team = run.admission.actor.teamId;
-    if (!this.previews.take(team, 'append', settings.appendsPerMinute, now)) return;
+    const limit =
+      bundle.delivery.preview?.appendsPerMinute ??
+      channelPreviewConfigSchema.shape.appendsPerMinute.parse(undefined);
+    if (!this.previews.take(team, 'append', limit, now)) return;
     this.previews.setStatus(run.runId, { revision: progress.revision, text, at: now });
     check();
     try {
@@ -730,7 +807,8 @@ export class ChannelWorker {
         await this.stopPreview(run, bundle, signal);
       } else if (
         next &&
-        now - stream.lastWrite >= settings.intervalMs &&
+        now - stream.lastWrite >=
+          Math.max(settings.intervalMs, this.previews.spacing(team, settings.appendsPerMinute)) &&
         (next.text.length > stream.shown.length || next.note) &&
         this.previews.take(team, 'append', settings.appendsPerMinute, now)
       ) {
@@ -848,6 +926,7 @@ export class ChannelWorker {
     if (started && receipt.externalMessageKey) {
       this.previews.keep(run.runId, {
         key: receipt.externalMessageKey,
+        team,
         channel: started.channel,
         ts: started.ts,
         shown: first.text,
@@ -920,6 +999,7 @@ export class ChannelWorker {
     const target = messageAddress(run, key);
     this.previews.keep(run.runId, {
       key,
+      team: run.admission.actor.teamId,
       ...target,
       shown: stream?.key === key ? stream.shown : '',
       startedAt: stream?.key === key ? stream.startedAt : now,

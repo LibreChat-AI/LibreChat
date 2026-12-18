@@ -41,6 +41,9 @@ export async function boundedBody(response: Response, limit: number): Promise<Bu
   }
 }
 
+/** Refusals a caller may act on; any other code stays hidden. */
+const namedLimits = new Set(['token_balance', 'concurrent_runs_exceeded', 'rate_limit_exceeded']);
+
 export class ServiceClient {
   private readonly base: string;
   constructor(
@@ -80,13 +83,14 @@ export class ServiceClient {
     if (!response.ok) {
       let code = '';
       try {
-        const failure: { error?: string } = JSON.parse(bytes.toString());
+        const { error }: { error?: string | { code?: string } } = JSON.parse(bytes.toString());
+        const name = (typeof error === 'object' ? error.code : error) ?? '';
         if (
-          (response.status === 403 && failure.error === 'channel_link_required') ||
-          (response.status === 409 && failure.error === 'trace_unavailable') ||
-          (response.status === 429 && failure.error === 'token_balance')
+          (response.status === 403 && name === 'channel_link_required') ||
+          (response.status === 409 && name === 'trace_unavailable') ||
+          (response.status === 429 && namedLimits.has(name))
         )
-          code = failure.error;
+          code = name;
       } catch {
         /* Untrusted error bodies are never exposed. */
       }
