@@ -75,6 +75,7 @@ export interface OpenAIRunContextParams {
   req: ServerRequest;
   userId: string;
   memoryAvailable: boolean;
+  getUserMemories: MemoryMethods['getUserMemories'];
   getFormattedMemories: MemoryMethods['getFormattedMemories'];
   mcpManager: MCPManager;
   configServers?: Record<string, ParsedServerConfig>;
@@ -167,6 +168,7 @@ export async function applyRemoteAgentContext(
         req: contextParams.req,
         userId: contextParams.userId,
         memoryAvailable: contextParams.memoryAvailable,
+        getUserMemories: contextParams.getUserMemories,
         getFormattedMemories: contextParams.getFormattedMemories,
       });
       return applyContextToAgent({

@@ -1,3 +1,4 @@
+import { presentationFence } from './presentation';
 import { SlackWriteError } from './slack';
 
 /** Slack keeps at most 12,000 characters of one stream; the rest waits for the final answer. */
@@ -7,7 +8,6 @@ export const PREVIEW_LIFETIME_MS = 9 * 60_000;
 const REFUSAL_MEMORY_MS = 60 * 60_000;
 const IDLE_MS = 15 * 60_000;
 const MIN_PAUSE_MS = 5000;
-const PRESENTATION = '```librechat-presentation';
 const LONG_NOTE = '\n\n_… the full answer follows when it is complete._';
 const VIEW_NOTE = '\n\n_Preparing a formatted view…_';
 
@@ -20,13 +20,13 @@ const VIEW_NOTE = '\n\n_Preparing a formatted view…_';
 export function previewText(answer: string): { text: string; note?: string } {
   let end = answer.length;
   let note: string | undefined;
-  const view = answer.indexOf(PRESENTATION);
+  const view = answer.indexOf(presentationFence);
   if (view >= 0) {
     end = view;
     note = VIEW_NOTE;
   } else {
-    for (let size = Math.min(PRESENTATION.length - 1, answer.length); size > 0; size--) {
-      if (PRESENTATION.startsWith(answer.slice(answer.length - size))) {
+    for (let size = Math.min(presentationFence.length - 1, answer.length); size > 0; size--) {
+      if (presentationFence.startsWith(answer.slice(answer.length - size))) {
         end = answer.length - size;
         break;
       }

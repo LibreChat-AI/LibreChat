@@ -52,6 +52,7 @@ it('offers no handoff agent or subagent tools in the background', async () => {
     getRunContext: () => ({
       userId: 'user-1',
       memoryAvailable: false,
+      getUserMemories: jest.fn(),
       getFormattedMemories: jest.fn(),
       mcpManager: {} as MCPManager,
     }),

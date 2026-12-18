@@ -331,6 +331,7 @@ export async function setUpRemoteAgentRun(
       getRunContext: () => ({
         userId,
         memoryAvailable,
+        getUserMemories: deps.db.getUserMemories,
         getFormattedMemories: deps.db.getFormattedMemories,
         ...getMCP(),
         user: services.user,
