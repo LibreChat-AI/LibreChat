@@ -19,6 +19,13 @@ const URL_ATTRIBUTE =
   /^(?:data-)?(?:href|src|url|uri|action|formaction|poster|cite|background|data|xlink:href)$/i;
 /** An artifact's address holds a signed token in its path, and whoever has it can read the artifact. */
 const ARTIFACT_TOKEN = /\/exhibit\/[\w-]+\.[\w-]{43}(?=\/|$)/;
+/** The id in the address of an artifact's public link is the link's secret. */
+const PUBLIC_LINK = /\/share\/artifact\/[^/?#]+/;
+
+const withoutSecrets = (path: string): string =>
+  path
+    .replace(ARTIFACT_TOKEN, '/exhibit/redacted')
+    .replace(PUBLIC_LINK, '/share/artifact/redacted');
 const URL_SPAN_ATTRIBUTE = /url|uri|href|referr?er|^http\.target$|location/i;
 const HEADER_SPAN_ATTRIBUTE = /^http\.(?:request|response)\.header\.(.+)$/i;
 const CREDENTIAL_HEADER = /authorization|cookie|apikey|token|signature/i;
@@ -120,8 +127,8 @@ export function isReplayRouteAllowed(pathname: string): boolean {
 }
 
 /**
- * Preserve URL origin/path while dropping query strings, fragments, URL credentials and the
- * tokens of artifact addresses.
+ * Preserve URL origin/path while dropping query strings, fragments, URL credentials, the tokens
+ * of artifact addresses and the ids of artifacts' public links.
  */
 export function sanitizeTelemetryUrl(value: string): string {
   const trimmed = value.trim();
@@ -132,10 +139,10 @@ export function sanitizeTelemetryUrl(value: string): string {
     url.hash = '';
     url.username = '';
     url.password = '';
-    url.pathname = url.pathname.replace(ARTIFACT_TOKEN, '/exhibit/redacted');
+    url.pathname = withoutSecrets(url.pathname);
     if (trimmed.startsWith('//')) return `//${url.host}${url.pathname}`;
     if (/^[a-z][a-z\d+.-]*:/i.test(trimmed)) return url.href;
-    return trimmed.split(/[?#]/, 1)[0].replace(ARTIFACT_TOKEN, '/exhibit/redacted');
+    return withoutSecrets(trimmed.split(/[?#]/, 1)[0]);
   } catch {
     return '[redacted]';
   }

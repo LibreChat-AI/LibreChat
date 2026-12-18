@@ -134,6 +134,22 @@ it('sanitizes newly inserted nodes and attribute mutations', () => {
   expect(JSON.stringify(event)).not.toContain(secret);
 });
 
+it("removes the id of an artifact's public link from addresses", () => {
+  const linkId = 'Abc_def-0123456789abcdefGHIJKLMN';
+  expect(
+    sanitizeSpanAttributes({
+      'http.url': `https://chat.example.com/api/share/artifact/${linkId}`,
+      'location.href': `https://chat.example.com/share/artifact/${linkId}?x=1`,
+      note: `opened https://chat.example.com/share/artifact/${linkId}`,
+    }),
+  ).toEqual({
+    'http.url': 'https://chat.example.com/api/share/artifact/redacted',
+    'location.href': 'https://chat.example.com/share/artifact/redacted',
+    note: 'opened https://chat.example.com/share/artifact/redacted',
+  });
+  expect(sanitizeTelemetryUrl(`/share/artifact/${linkId}`)).toBe('/share/artifact/redacted');
+});
+
 it('removes the signed token from the address of an artifact', () => {
   const token = `WyJhIiwxXQ.${'s-'.repeat(21)}s`;
   const address = `https://artifacts.example.com/exhibit/${token}/view`;

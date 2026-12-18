@@ -208,6 +208,15 @@ export interface LinkLimiters {
   changes: RateLimitRequestHandler;
 }
 
+/**
+ * For the page of a public link, `/share/artifact/:linkId`, whatever `NO_INDEX` says. Its address
+ * is the secret of the link, so no request it makes may carry it as a referrer.
+ */
+export function publicPageHeaders(_req: Request, res: Response, next: NextFunction): void {
+  setPrivate(res);
+  next();
+}
+
 const notFound = async (_req: Request, res: Response): Promise<void> => {
   setPrivate(res);
   res.status(404).json(NOT_FOUND);

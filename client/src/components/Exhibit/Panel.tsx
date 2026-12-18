@@ -18,6 +18,7 @@ import {
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import useLocalize from '~/hooks/useLocalize';
+import PublicLink from './public/Section';
 import useFindings from './useFindings';
 import Options from './library/Options';
 import { changingAtom } from './state';
@@ -279,9 +280,12 @@ export default function Panel({
                   resourceName={known.title}
                   resourceType={ResourceType.ARTIFACT}
                   onGrantAccess={refresh}
+                  extra={
+                    <PublicLink artifactId={artifactId} shown={shown ?? known.currentVersion} />
+                  }
                 />
               )}
-              {!onClose && <Options artifact={known} />}
+              {!onClose && <Options artifact={known} shown={shown} />}
             </>
           )
         }

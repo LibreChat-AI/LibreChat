@@ -1,0 +1,284 @@
+import { useEffect, useId, useState } from 'react';
+import { Permissions, PermissionTypes } from 'librechat-data-provider';
+import { Button, Dropdown, Input, Radio, Spinner } from '@librechat/client';
+import type { TArtifactLink } from 'librechat-data-provider';
+import {
+  artifactError,
+  useArtifactLinkQuery,
+  useSaveArtifactLinkMutation,
+  useWithdrawArtifactLinkMutation,
+} from '~/data-provider/Exhibits';
+import useHasAccess from '~/hooks/Roles/useHasAccess';
+import { usePublicLinksOffered } from './offer';
+import useLocalize from '~/hooks/useLocalize';
+import { publicUrl } from '../links';
+import CopyLink from '../CopyLink';
+
+const NEWEST = 'newest';
+/** Leaves the end as it is, or gives a new link the deployment's default. */
+const KEEP = 'keep';
+const NO_END = 'none';
+const DAYS = ['7', '30', '90', '365'];
+
+type Notice =
+  | 'conflict'
+  | 'too_many'
+  | 'failed'
+  | 'disabled'
+  | { code: 'invalid_end'; maxDays: number }
+  | null;
+
+const choiceOf = (link: TArtifactLink | null, shown: number): string => {
+  if (!link) {
+    return String(shown);
+  }
+  return link.version === null ? NEWEST : String(link.version);
+};
+
+const NOTICES = {
+  conflict: 'com_ui_exhibit_public_conflict',
+  too_many: 'com_ui_exhibit_public_too_many',
+  failed: 'com_ui_exhibit_public_failed_save',
+  disabled: 'com_ui_exhibit_public_disabled',
+} as const;
+
+/**
+ * The public link of an artifact, inside its share dialog: anyone with the address can view one
+ * version, without an account. Each action applies at once, apart from the dialog's Save.
+ */
+export default function Section({ artifactId, shown }: { artifactId: string; shown: number }) {
+  const localize = useLocalize();
+  const id = useId();
+  const isOffered = usePublicLinksOffered();
+  const mayPublish =
+    useHasAccess({
+      permissionType: PermissionTypes.ARTIFACTS,
+      permission: Permissions.SHARE_PUBLIC,
+    }) && isOffered;
+  const query = useArtifactLinkQuery(artifactId, mayPublish);
+  const save = useSaveArtifactLinkMutation(artifactId);
+  const withdraw = useWithdrawArtifactLinkMutation(artifactId);
+  const link = query.data?.link ?? null;
+  const [choice, setChoice] = useState(() => choiceOf(link, shown));
+  const [end, setEnd] = useState(KEEP);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [isWithdrawing, setWithdrawing] = useState(false);
+
+  /** What is on screen follows the link whenever it changes, here or elsewhere. */
+  useEffect(() => {
+    setChoice(choiceOf(link, shown));
+    setEnd(KEEP);
+  }, [link, shown]);
+
+  if (!mayPublish) {
+    return null;
+  }
+
+  const versions = [...new Set([link?.version ?? shown, shown])].filter(
+    (number): number is number => typeof number === 'number',
+  );
+  const options = [
+    ...versions.map((number) => ({
+      value: String(number),
+      label: localize('com_ui_exhibit_public_version', { 0: String(number) }),
+    })),
+    { value: NEWEST, label: localize('com_ui_exhibit_public_newest') },
+  ];
+  const ends = [
+    {
+      value: KEEP,
+      label: localize(
+        link ? 'com_ui_exhibit_public_end_keep' : 'com_ui_exhibit_public_end_default',
+      ),
+    },
+    ...DAYS.map((days) => ({
+      value: days,
+      label: localize('com_ui_exhibit_public_days', { 0: days }),
+    })),
+    { value: NO_END, label: localize('com_ui_exhibit_public_end_none') },
+  ];
+  const isBusy = save.isLoading || withdraw.isLoading;
+  const isChanged = !link || choice !== choiceOf(link, shown) || end !== KEEP;
+
+  const run = (replace = false) => {
+    setNotice(null);
+    save.mutate(
+      {
+        seen: link && { linkId: link.linkId, revision: link.revision },
+        version: choice === NEWEST ? null : Number(choice),
+        ...(end !== KEEP && { days: end === NO_END ? null : Number(end) }),
+        ...(replace && { replace }),
+      },
+      {
+        onError: (error) => {
+          const failure = artifactError(error);
+          if (failure?.code === 'link_conflict') {
+            setNotice('conflict');
+          } else if (failure?.code === 'invalid_end' && failure.maxDays) {
+            setNotice({ code: 'invalid_end', maxDays: failure.maxDays });
+          } else if (failure?.code === 'too_many_links') {
+            setNotice('too_many');
+          } else if (failure?.code === 'links_disabled' || failure?.code === 'forbidden') {
+            setNotice('disabled');
+          } else {
+            setNotice('failed');
+          }
+        },
+      },
+    );
+  };
+
+  const message = (() => {
+    if (notice === null) {
+      return null;
+    }
+    if (typeof notice === 'object') {
+      return localize('com_ui_exhibit_public_max_days', { 0: String(notice.maxDays) });
+    }
+    return localize(NOTICES[notice]);
+  })();
+
+  const endText = (value: TArtifactLink) =>
+    value.expiresAt
+      ? localize('com_ui_exhibit_public_ends', {
+          0: new Date(value.expiresAt).toLocaleDateString(),
+        })
+      : localize('com_ui_exhibit_public_no_end');
+
+  return (
+    <section
+      aria-labelledby={`${id}-title`}
+      className="border-border-light mt-4 space-y-3 border-t pt-4"
+    >
+      <div>
+        <h3 id={`${id}-title`} className="text-sm font-semibold">
+          {localize('com_ui_exhibit_public_heading')}
+        </h3>
+        <p className="text-text-secondary text-xs">{localize('com_ui_exhibit_public_info')}</p>
+      </div>
+      {query.isLoading && <Spinner className="size-4" aria-label={localize('com_ui_loading')} />}
+      {query.isError && (
+        <p role="alert" className="text-text-secondary text-sm">
+          {localize('com_ui_exhibit_public_failed_load')}
+        </p>
+      )}
+      {query.isSuccess && (
+        <>
+          {link && (
+            <div className="flex items-center gap-2">
+              <Input
+                readOnly
+                value={publicUrl(link.linkId)}
+                aria-label={localize('com_ui_exhibit_public_address')}
+                className="min-w-0 flex-1"
+                onFocus={(event) => event.currentTarget.select()}
+              />
+              <CopyLink url={publicUrl(link.linkId)} />
+            </div>
+          )}
+          {link && (
+            <p className="text-text-secondary text-xs" aria-live="polite">
+              {link.version === null
+                ? localize('com_ui_exhibit_public_follows')
+                : localize('com_ui_exhibit_public_shows', { 0: String(link.version) })}
+              {' · '}
+              {endText(link)}
+            </p>
+          )}
+          <Radio
+            options={options}
+            value={choice}
+            onChange={setChoice}
+            disabled={isBusy}
+            aria-label={localize('com_ui_exhibit_public_which')}
+            wrap
+          />
+          {choice === NEWEST && (
+            <p className="text-text-secondary text-xs">
+              {localize('com_ui_exhibit_public_newest_info')}
+            </p>
+          )}
+          <Dropdown
+            value={end}
+            onChange={setEnd}
+            options={ends}
+            variant="field"
+            disabled={isBusy}
+            ariaLabel={localize('com_ui_exhibit_public_end')}
+          />
+          <p className="text-text-secondary text-xs">{localize('com_ui_exhibit_public_files')}</p>
+          {link && (
+            <p className="text-text-secondary text-xs">
+              {localize('com_ui_exhibit_public_old_versions')}
+            </p>
+          )}
+          {message && (
+            <p role="alert" className="text-text-primary text-sm">
+              {message}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" size="sm" disabled={isBusy || !isChanged} onClick={() => run()}>
+              {localize(link ? 'com_ui_exhibit_public_save' : 'com_ui_exhibit_public_make')}
+            </Button>
+            {link && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isBusy}
+                onClick={() => run(true)}
+              >
+                {localize('com_ui_exhibit_public_replace')}
+              </Button>
+            )}
+            {link && !isWithdrawing && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={isBusy}
+                onClick={() => setWithdrawing(true)}
+              >
+                {localize('com_ui_exhibit_public_withdraw')}
+              </Button>
+            )}
+          </div>
+          {link && isWithdrawing && (
+            <div
+              role="group"
+              aria-label={localize('com_ui_exhibit_public_withdraw')}
+              className="space-y-2"
+            >
+              <p className="text-sm">{localize('com_ui_exhibit_public_withdraw_info')}</p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setWithdrawing(false)}
+                >
+                  {localize('com_ui_cancel')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  disabled={isBusy}
+                  onClick={() =>
+                    withdraw.mutate(undefined, {
+                      onSuccess: () => setWithdrawing(false),
+                      onError: () => setNotice('failed'),
+                    })
+                  }
+                >
+                  {localize('com_ui_exhibit_public_withdraw_confirm')}
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

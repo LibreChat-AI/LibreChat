@@ -6,7 +6,10 @@ import type {
   TArtifactDetail,
   TArtifactReport,
   TUpdateArtifact,
+  TArtifactLink,
   TPublishArtifact,
+  TSaveArtifactLink,
+  TArtifactLinkState,
   ArtifactVersionEvent,
 } from 'librechat-data-provider';
 import { triggerDownload } from '~/utils/downloadFile';
@@ -21,6 +24,31 @@ export const useRefreshSharedArtifact = (id: string): (() => void) => {
     void client.invalidateQueries([QueryKeys.artifact, id]);
     void client.invalidateQueries([QueryKeys.artifacts]);
   };
+};
+
+/** Makes, changes or replaces the public link. A conflict brings the link as it is now. */
+export const useSaveArtifactLinkMutation = (id: string) => {
+  const client = useQueryClient();
+  return useMutation<TArtifactLink, unknown, TSaveArtifactLink>(
+    (payload) => dataService.saveArtifactLink(id, payload),
+    {
+      onSuccess: (link) =>
+        client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], { link }),
+      onError: () => void client.invalidateQueries([QueryKeys.artifactLink, id]),
+    },
+  );
+};
+
+export const useWithdrawArtifactLinkMutation = (id: string) => {
+  const client = useQueryClient();
+  return useMutation<{ withdrawn: boolean }, unknown, void>(
+    () => dataService.withdrawArtifactLink(id),
+    {
+      onSuccess: () =>
+        client.setQueryData<TArtifactLinkState>([QueryKeys.artifactLink, id], { link: null }),
+      onError: () => void client.invalidateQueries([QueryKeys.artifactLink, id]),
+    },
+  );
 };
 
 export const usePublishArtifactMutation = (id: string) => {
