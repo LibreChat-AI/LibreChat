@@ -5011,4 +5011,56 @@ describe('File Methods', () => {
       });
     });
   });
+
+  it('persists metadata.mcpFileTransfer through createFile for non-standard code MIME types', async () => {
+    const user = new mongoose.Types.ObjectId();
+    const fileId = uuidv4();
+    const sha256 = 'a'.repeat(64);
+    const created = await fileMethods.createFile(
+      {
+        user,
+        file_id: fileId,
+        filename: 'message.eml',
+        originalName: 'message.eml',
+        filepath: `/uploads/${fileId}__message.eml`,
+        bytes: 512,
+        type: 'message/rfc822',
+        source: FileSources.local,
+        context: FileContext.message_attachment,
+        llmDeliveryPath: 'none',
+        metadata: {
+          destinationChosen: true,
+          codeDestination: true,
+          mcpFileTransfer: {
+            serverName: 'mail',
+            toolName: 'get_attachment',
+            uri: 'file:///inbox/message.eml',
+            sha256,
+            sandboxFilename: 'message.eml',
+          },
+        },
+      },
+      true,
+    );
+
+    expect(created?.metadata?.mcpFileTransfer).toEqual({
+      serverName: 'mail',
+      toolName: 'get_attachment',
+      uri: 'file:///inbox/message.eml',
+      sha256,
+      sandboxFilename: 'message.eml',
+    });
+    expect(created?.metadata?.codeDestination).toBe(true);
+    expect(created?.metadata?.destinationChosen).toBe(true);
+    expect(created?.llmDeliveryPath).toBe('none');
+
+    const reloaded = await fileMethods.findFileById(fileId);
+    expect(reloaded?.metadata?.mcpFileTransfer).toEqual({
+      serverName: 'mail',
+      toolName: 'get_attachment',
+      uri: 'file:///inbox/message.eml',
+      sha256,
+      sandboxFilename: 'message.eml',
+    });
+  });
 });

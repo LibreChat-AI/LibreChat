@@ -115,6 +115,8 @@ export interface RemoteToolExecutionParams extends PreparedTools {
   conversationId: string;
   requestBody: AgentExecutionContext['requestBody'];
   callerCapabilityProjection?: Parameters<ToolExecuteOptions['loadTools']>[3];
+  provisionContext?: RemoteToolContext;
+  provisionContexts?: ReadonlyMap<string, RemoteToolContext>;
   /** The code session of an agent that works on shared files, in place of its usual one. */
   runFileCodeExecutionContext?: ReturnType<RemoteRunFiles['getCodeExecutionContext']>;
   signal?: AbortSignal;

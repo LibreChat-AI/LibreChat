@@ -1785,6 +1785,8 @@ async function loadToolsForExecution({
   actionsEnabled,
   accessibleMcpServerNames,
   runFileCodeExecutionContext,
+  provisionContext,
+  provisionContexts,
 }) {
   const appConfig = req.config;
   const { toolNames, mcpSignIns } = splitMCPSignInTools(requestedToolNames, toolRegistry);
@@ -2132,6 +2134,10 @@ async function loadToolsForExecution({
          *  turn already advertised. */
         accessibleMcpServerNames,
         toolRegistry,
+        codeExecutionContext,
+        runFileSharingActive: runFileCodeExecutionContext != null,
+        provisionContext,
+        provisionContexts,
         requestScopedConnections: mcpRequestScopedConnections,
         upstreamTokenProvider,
         upstreamTokenProviderResolver,

@@ -918,6 +918,20 @@ actions:
 #   # New MCP Apps require explicit opt-in. If omitted, legacy inline HTML remains enabled;
 #   # false disables both MCP Apps and legacy inline HTML.
 #   apps: true
+#   # Opt-in transfer of standard embedded MCP binary resources (resource.blob) to file storage
+#   # and the code execution environment. Disabled by default. Individual servers can disable or
+#   # narrow allowedMimeTypes via mcpServers.<server>.fileTransfer.
+#   # Note: Streamable HTTP delivers embedded blobs as base64 (~33% overhead) on a single SSE line;
+#   # raise MCP_STREAMABLE_HTTP_MAX_LINE_BYTES and MCP_STREAMABLE_HTTP_MAX_RESPONSE_BYTES to match
+#   # larger maxFileBytes values (for example, 32 MiB line / 40 MiB response for 20 MiB files).
+#   fileTransfer:
+#     enabled: false
+#     maxFiles: 10
+#     maxFileBytes: 20971520
+#     maxTotalBytes: 52428800
+#     # allowedMimeTypes:
+#     #   - 'application/pdf'
+#     #   - 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 #   oauthFailureRetentionMs: 86400000 # how long a failed OAuth reconnection is remembered
 #   allowedDomains:
 #     - 'host.docker.internal'    # Docker host access (required for Docker setups)

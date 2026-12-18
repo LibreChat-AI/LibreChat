@@ -87,12 +87,18 @@ const {
 const { getMCPServersRegistry } = require('~/config');
 const {
   getAgent,
+  createFile,
+  findFileById,
   setMemory,
   deleteMemory,
   getRoleByName,
   getFormattedMemories,
   getListAgentsByAccess,
 } = require('~/models');
+const { getFileStrategy } = require('~/server/utils/getFileStrategy');
+const { determineFileType } = require('~/server/utils/files');
+const { getRetentionExpiry } = require('~/server/services/Files/retention');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
@@ -690,6 +696,22 @@ const loadTools = async ({
       requestedTools: requestedMCPTools,
       availableTools: options.mcpAvailableTools,
       fileConfig: options.req?.config?.fileConfig,
+      fileTransfer: {
+        req: options.req,
+        runFileSharingActive: options.runFileSharingActive,
+        codeExecutionContext: options.codeExecutionContext,
+        provisionContext: options.provisionContext,
+        provisionContexts: options.provisionContexts,
+        endpoint: agent?.endpoint ?? endpoint,
+        checkCapability,
+        getRoleByName,
+        getFileStrategy,
+        getStrategyFunctions,
+        createFile,
+        findFileById,
+        getRetentionExpiry,
+        detectFileType: determineFileType,
+      },
       endpoint: agent?.endpoint,
       createTools: createMCPTools,
       createTool: createMCPTool,

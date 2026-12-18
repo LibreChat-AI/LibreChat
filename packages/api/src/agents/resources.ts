@@ -21,14 +21,17 @@ import type { CodeExecutionContext } from './execution';
 import type { CodeEnvScope } from '~/files/code/scope';
 import type { TurnCaller } from '~/agents/scope';
 import {
+  createCodeDestinationSet,
   getCodeFileDestination,
-  selectCodeFileGenerations,
+  getPersistedMcpDestination,
   planCodeSnapshotMounts,
+  reserveCodeDestination,
+  selectCodeFileGenerations,
 } from '~/files/code/destinations';
+import { allowsFileResource, canConsumeCodeFile } from '~/files/consumers';
 import { getCodeEnvScope, isCodeRefInScope } from '~/files/code/scope';
 import { isEditableImageFile } from '~/tools/toolkits/imageContext';
 import { getSnapshotReceipt } from '~/files/code/receipt';
-import { allowsFileResource } from '~/files/consumers';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { TOOL_RESOURCE_KEYS } from './orphans';
 
@@ -677,7 +680,7 @@ const computeProvisionState = async ({
       needsCodeEnv &&
       codeFileIds.has(file.file_id) &&
       allowsResource(file, EToolResources.execute_code) &&
-      canToolResourceConsume(EToolResources.execute_code, file.type ?? '')
+      canConsumeCodeFile(file)
     ) {
       const legacyRef = file.metadata?.codeEnvRef;
       const routeRef = codeEnvRefForRoute(file, activeCodeRouteKey);
@@ -779,10 +782,25 @@ const computeProvisionState = async ({
   if (codeEnvFiles.length === 0 && vectorDBFiles.length === 0) {
     return undefined;
   }
+  const codeEnvDestinations = new Map(codeSnapshotMounts);
+  const reservedDestinations = createCodeDestinationSet();
+  for (const name of codeSnapshotMounts.values()) {
+    reserveCodeDestination(reservedDestinations, name);
+  }
+  for (const file of codeEnvFiles) {
+    if (codeEnvDestinations.has(file.file_id)) continue;
+    const persistedDestination = getPersistedMcpDestination(file);
+    if (
+      persistedDestination != null &&
+      reserveCodeDestination(reservedDestinations, persistedDestination)
+    ) {
+      codeEnvDestinations.set(file.file_id, persistedDestination);
+    }
+  }
   return {
     codeEnvFiles,
     codeEnvRecoveryNames,
-    codeEnvDestinations: new Map(codeSnapshotMounts),
+    codeEnvDestinations,
     vectorDBFiles,
     aliveFileIds: aliveFileIds ?? new Set(),
     agentScopedFileIds: new Set(scopedIds),
