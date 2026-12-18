@@ -26,7 +26,8 @@ export const MODELS = {
  */
 export const COUNTED = {
   env: { LEADER_RENEW_INTERVAL: '3600', LEADER_LEASE_DURATION: '7200' },
-  config: { roleCache: { ttlMs: 300_000 } },
+  /* The TTL applies only to an enabled cache; without change streams nothing else is started. */
+  config: { roleCache: { enabled: true, changeStreamsEnabled: false, ttlMs: 300_000 } },
 } as const;
 
 /** The whole server configuration. Written as JSON, which is also YAML. */

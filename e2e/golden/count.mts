@@ -60,7 +60,7 @@ interface Scene {
 /** Timers of the server with no switch: their operations are shown, never compared. */
 const BACKGROUND = {
   mongo: ['schedules', 'scheduleruns', 'browser_setup_budget', 'browser_setup_sessions'],
-  redis: ['::stream:schedule_reconcile', '::LeadingServerUUID'],
+  redis: ['::stream:schedule_reconcile:v1', '::LeadingServerUUID'],
 };
 /** Reads that refill a cache whose entries expire on a clock. */
 const REFILLS = ['find roles', 'find configs'];
@@ -293,9 +293,9 @@ function assertCounted(): void {
     ...Object.entries(COUNTED.env)
       .filter(([name, value]) => env[name] !== value)
       .map(([name]) => name),
-    ...(at(config, 'roleCache', 'ttlMs') === COUNTED.config.roleCache.ttlMs
-      ? []
-      : ['roleCache.ttlMs']),
+    ...Object.entries(COUNTED.config.roleCache)
+      .filter(([name, value]) => at(config, 'roleCache', name) !== value)
+      .map(([name]) => `roleCache.${name}`),
   ];
   if (missing.length)
     throw new Error(`Not counting: the server runs without ${missing.join(', ')} (COUNTED)`);
