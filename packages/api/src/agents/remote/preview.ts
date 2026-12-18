@@ -2,8 +2,16 @@ import { logger } from '@librechat/data-schemas';
 import { ContentTypes, CHANNEL_PREVIEW_MAX_CHARS } from 'librechat-data-provider';
 import type { MessageContentComplex } from '@librechat/agents';
 
-/** Called with the answer's content parts after each answer event; writes at most once per interval. */
-export type AnswerPreview = (parts: ReadonlyArray<MessageContentComplex | undefined>) => void;
+/** Publishes the answer so far of one run segment. */
+export interface AnswerPreview {
+  /** Called with the answer's content parts after each answer event; writes at most once per interval. */
+  update: (parts: ReadonlyArray<MessageContentComplex | undefined>) => void;
+  /**
+   * The segment ended: nothing more is written. A run resumed after a pause shares the job's
+   * generation, so a late write from the paused segment would otherwise overwrite newer text.
+   */
+  close: () => void;
+}
 
 /** The answer's text parts, joined as the final `output_text` items are, so a preview is its start. */
 export function answerText(parts: ReadonlyArray<MessageContentComplex | undefined>): string {
@@ -37,13 +45,15 @@ export function createAnswerPreview(options: {
   let pending = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let warned = false;
+  let closed = false;
   const schedule = (): void => {
-    if (timer) return;
+    if (timer || closed) return;
     timer = setTimeout(flush, Math.max(last + options.intervalMs - now(), 0));
     timer.unref?.();
   };
   function flush(): void {
     timer = undefined;
+    if (closed) return;
     if (busy) {
       pending = true;
       return;
@@ -71,9 +81,17 @@ export function createAnswerPreview(options: {
         if (pending) schedule();
       });
   }
-  return (parts) => {
-    latest = parts;
-    if (busy) pending = true;
-    else if (!timer) flush();
+  return {
+    update: (parts) => {
+      if (closed) return;
+      latest = parts;
+      if (busy) pending = true;
+      else if (!timer) flush();
+    },
+    close: () => {
+      closed = true;
+      if (timer) clearTimeout(timer);
+      timer = undefined;
+    },
   };
 }

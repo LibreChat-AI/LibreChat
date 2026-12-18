@@ -255,7 +255,7 @@ function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPr
       handle: (name, data: AnswerEvent | undefined, ...rest) => {
         if (data) {
           aggregateContent({ event, data });
-          preview?.(contentParts);
+          preview?.update(contentParts);
         }
         return handlers?.[event]?.handle(name, data, ...rest);
       },
@@ -388,6 +388,7 @@ export async function createRemoteRun(
       }
       throw error;
     } finally {
+      preview?.close();
       execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
     }
   };

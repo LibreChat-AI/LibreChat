@@ -43,15 +43,15 @@ describe('createAnswerPreview', () => {
     const write = jest.fn(async () => {});
     const preview = createAnswerPreview({ intervalMs: 1000, write, now });
     const parts = [text('One')];
-    preview(parts);
+    preview.update(parts);
     await settle();
     expect(write).toHaveBeenLastCalledWith('One', 3);
 
     parts[0] = text('One two');
-    preview(parts);
+    preview.update(parts);
     await advance(300);
     parts[0] = text('One two three');
-    preview(parts);
+    preview.update(parts);
     await advance(300);
     expect(write).toHaveBeenCalledTimes(1);
 
@@ -63,15 +63,15 @@ describe('createAnswerPreview', () => {
   it('writes nothing before there is text, and nothing when the text did not change', async () => {
     const write = jest.fn(async () => {});
     const preview = createAnswerPreview({ intervalMs: 1000, write, now });
-    preview([]);
-    preview([{ type: 'think', think: 'thinking' }]);
+    preview.update([]);
+    preview.update([{ type: 'think', think: 'thinking' }]);
     await settle();
     expect(write).not.toHaveBeenCalled();
 
-    preview([text('Same')]);
+    preview.update([text('Same')]);
     await settle();
     await advance(2000);
-    preview([text('Same')]);
+    preview.update([text('Same')]);
     await advance(2000);
     expect(write).toHaveBeenCalledTimes(1);
   });
@@ -85,9 +85,9 @@ describe('createAnswerPreview', () => {
         }),
     );
     const preview = createAnswerPreview({ intervalMs: 100, write, now });
-    preview([text('A')]);
+    preview.update([text('A')]);
     await advance(500);
-    preview([text('AB')]);
+    preview.update([text('AB')]);
     await advance(500);
     expect(write).toHaveBeenCalledTimes(1);
 
@@ -102,7 +102,7 @@ describe('createAnswerPreview', () => {
     const write = jest.fn(async () => {});
     const preview = createAnswerPreview({ intervalMs: 1000, write, now });
     const long = 'x'.repeat(CHANNEL_PREVIEW_MAX_CHARS + 50);
-    preview([text(long)]);
+    preview.update([text(long)]);
     await settle();
     expect(write).toHaveBeenCalledWith(long.slice(0, CHANNEL_PREVIEW_MAX_CHARS), long.length);
   });
@@ -110,7 +110,7 @@ describe('createAnswerPreview', () => {
   it('starts with the text written before a pause', async () => {
     const write = jest.fn(async () => {});
     const preview = createAnswerPreview({ intervalMs: 1000, prefix: 'Before. ', write, now });
-    preview([text('After.')]);
+    preview.update([text('After.')]);
     await settle();
     expect(write).toHaveBeenCalledWith('Before. After.', 14);
   });
@@ -121,13 +121,36 @@ describe('createAnswerPreview', () => {
       .mockRejectedValueOnce(new Error('store down'))
       .mockResolvedValue(undefined);
     const preview = createAnswerPreview({ intervalMs: 1000, write, now });
-    preview([text('Kept')]);
+    preview.update([text('Kept')]);
     await settle();
     await advance(1000);
-    preview([text('Kept')]);
+    preview.update([text('Kept')]);
     await settle();
     expect(write).toHaveBeenCalledTimes(2);
     expect(write).toHaveBeenLastCalledWith('Kept', 4);
+  });
+});
+
+describe('closing a segment', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+  it('drops a pending write once the segment ends, so a resumed segment is never overwritten', async () => {
+    jest.useFakeTimers();
+    let clock = 0;
+    const write = jest.fn(async () => {});
+    const paused = createAnswerPreview({ intervalMs: 1000, write, now: () => clock });
+    paused.update([text('Before')]);
+    await Promise.resolve();
+    clock = 500;
+    paused.update([text('Before the pause')]);
+    paused.close();
+    paused.update([text('Before the pause, late')]);
+    clock = 2000;
+    jest.advanceTimersByTime(2000);
+    await Promise.resolve();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenLastCalledWith('Before', 6);
   });
 });
 

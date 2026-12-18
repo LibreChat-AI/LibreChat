@@ -684,7 +684,7 @@ describe('background Responses execution handoff', () => {
         jobs: GenerationJobManager,
       }).answerPreview?.({ createdAt: 5 });
       seen.push(preview != null);
-      preview?.([{ type: 'text', text: 'Partial' }]);
+      preview?.update([{ type: 'text', text: 'Partial' }]);
       res.json({ ok: true });
     });
     try {
