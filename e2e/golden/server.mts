@@ -68,6 +68,8 @@ export interface Setup {
   queryMs?: number;
   /** Agents may use memories, and instructions with the word `BLOCKED` may not reach a model. */
   filtered?: boolean;
+  /** Another checkout whose build this server runs, such as the one before a change. */
+  root?: string;
   /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
   counted?: boolean;
 }
@@ -136,7 +138,10 @@ export class Server {
       }),
       ...(this.setup.counted && COUNTED.env),
     };
-    this.child = spawn(process.execPath, [path.join(import.meta.dirname, 'boot.cjs')], {
+    const boot = this.setup.root
+      ? path.join(path.resolve(this.setup.root), 'e2e', 'golden', 'boot.cjs')
+      : path.join(import.meta.dirname, 'boot.cjs');
+    this.child = spawn(process.execPath, [boot], {
       /* Away from the repository, where a developer's `.env` would be read. */
       cwd: this.home,
       stdio: ['ignore', log, log],
