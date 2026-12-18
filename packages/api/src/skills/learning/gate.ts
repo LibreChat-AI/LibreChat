@@ -28,6 +28,7 @@ import { isTemporaryTurn } from '~/conversations/retention';
 import { collectPolicyAgents } from '~/agents/hitl/byom';
 import { holdReason, isTrustedTool } from './provenance';
 import { EDIT_FILE_TOOL_NAME } from '~/agents/tools';
+import { isTriggered } from '~/agents/chat/origin';
 
 export interface SkillLearningRun {
   state: SkillLearningState;
@@ -70,7 +71,7 @@ export function shouldGuideSkill({
   authoring,
   subagent = false,
 }: {
-  req?: TurnSource & { _isAgentTrigger?: boolean };
+  req?: TurnSource;
   skill: GuidedSkill;
   /** Skill file authoring is registered for the agent the prime is for. */
   authoring: boolean;
@@ -78,7 +79,7 @@ export function shouldGuideSkill({
   subagent?: boolean;
 }): boolean {
   const userId = req?.user?.id;
-  if (!authoring || subagent || userId == null || req?._isAgentTrigger === true) {
+  if (!authoring || subagent || userId == null || isTriggered(req)) {
     return false;
   }
   if (skill.author?.toString() !== userId || !isUserEditableSkillSource(skill.source)) {
