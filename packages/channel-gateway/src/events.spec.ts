@@ -211,12 +211,18 @@ describe('Slack message normalization', () => {
       expect(() => parseEnvelope(stop(overrides, event), bundle)).toThrow('mismatch'),
     );
   });
-  test('a message sent with a file still carries its text, and says a file came with it', () => {
+  test('a message sent with a file carries its text and tells the agent about the file', () => {
     const files = [{ id: 'F1', name: 'growth.csv' }];
     const direct = { type: 'message', channel_type: 'im', subtype: 'file_share', files };
-    expect(normalize({ ...direct, text: 'Which month was best?' })).toMatchObject({
+    const asked = { ...direct, text: 'Which month was best?' };
+    expect(normalize(asked)).toMatchObject({
       kind: 'message',
       attachments: true,
+      admission: {
+        input: expect.stringMatching(/^Which month was best\?\n\n\[.*cannot open.*pasted.*\]$/),
+      },
+    });
+    expect(normalize({ ...asked, files: [] })).toMatchObject({
       admission: { input: 'Which month was best?' },
     });
     expect(normalize({ ...direct, text: '' })).toMatchObject({
