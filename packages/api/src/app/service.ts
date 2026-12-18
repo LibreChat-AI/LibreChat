@@ -1128,11 +1128,6 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
         scopeCustomEndpoints(appConfig, effectiveTenantId, hiddenEndpoints),
         scopedBaseConfig,
       );
-      const settings = scopedConfig.interfaceConfig;
-      observeUsage(
-        effectiveTenantId,
-        settings?.usageStats === true ? (settings.usageStatsRetentionDays ?? 90) : null,
-      );
       if (augmentConfig == null || skipRuntimeAugmentation === true) return scopedConfig;
       try {
         const augmented = scopeCustomEndpoints(
@@ -1193,6 +1188,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     let hasOverrides = false;
     try {
       const configs = await getApplicableConfigs(principals);
+      let settings = scopedBaseConfig.interfaceConfig;
       if (configs.length > 0) {
         hasOverrides = true;
         const { appConfig: layered, raw } = mergeOverrideLayersWithSource(
@@ -1200,6 +1196,9 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
           configs,
           {
             envPolicy: getEnvPolicy(baseConfig, scopedBaseConfig, effectiveTenantId),
+            onBaseInterface(value) {
+              settings = value;
+            },
             onRebinding: warnRebinding,
             rederiveEndpoints,
           },
@@ -1221,6 +1220,14 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
           scopedMerge,
           raw.interface,
           getChangedSpecFields(scopedBaseConfig, scopedMerge, raw.interface),
+        );
+      }
+      // Cached merges include role, group and user choices. Only the deployment
+      // profile and YAML can change the tenant-wide collection interval.
+      if (deps.updateUsageCoverage && generation === getOverrideGeneration(cacheTenantId)) {
+        observeUsage(
+          effectiveTenantId,
+          settings?.usageStats === true ? (settings.usageStatsRetentionDays ?? 90) : null,
         );
       }
     } catch (error) {
