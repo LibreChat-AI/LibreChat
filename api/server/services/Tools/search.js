@@ -24,7 +24,7 @@ function writeAttachment(res, streamId, attachment, jobCreatedAt) {
 
 /**
  * Creates a function to handle search results and stream them as attachments
- * @param {import('http').ServerResponse} res - The HTTP server response object
+ * @param {import('http').ServerResponse} [res] - The HTTP server response object; unused when there is a stream
  * @param {string | null} [streamId] - The stream ID for resumable mode, or null for standard mode
  * @param {number} [jobCreatedAt] - The generation epoch that owns emitted attachments
  * @returns {{ onSearchResults: function(SearchResult, GraphRunnableConfig): void; onGetHighlights: function(string): void}} - Function that takes search results and returns or streams an attachment
@@ -93,7 +93,7 @@ function createOnSearchResults(res, streamId = null, jobCreatedAt) {
 
     const attachment = buildAttachment(context);
 
-    if (!res.headersSent) {
+    if (!streamId && !res?.headersSent) {
       return attachment;
     }
     writeAttachment(res, streamId, attachment, jobCreatedAt);
