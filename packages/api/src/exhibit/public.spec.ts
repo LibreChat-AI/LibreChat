@@ -23,6 +23,7 @@ import {
   exhibitsConfigSchema,
 } from 'librechat-data-provider';
 import type { AllMethods, AppConfig } from '@librechat/data-schemas';
+import type { Store, IncrementResponse } from 'express-rate-limit';
 import type {
   PublicLink,
   PublicLinks,
@@ -33,7 +34,8 @@ import type {
 } from './public';
 import type { AdminAuditEvent } from '~/admin/audit';
 import type { LinkGrant } from './origin';
-import { createPublicAccess, createPublicLinks } from './public';
+import { createLinkHandlers, createLinkLimiters, createBaseConfigMiddleware } from './links';
+import { createPublicAccess, createPublicLinks, publicLinkCapabilities } from './public';
 import { createViewLinks, createViewTokens } from './origin';
 import { createArtifactMount } from './origin/mount';
 import { createArtifactAccess } from './access';
@@ -813,5 +815,257 @@ describe('the address a visitor loads an artifact from', () => {
     expect(await page(addressOf(id))).toBe('1');
     expect(await page(addressOf(other.id))).toBe(404);
     expect(await page(addressOf(id, 'b'))).toBe(404);
+  });
+
+  describe('the public page of a link', () => {
+    /** Counts that every server shares, as Redis does. One store per limiter, as there. */
+    const counts = new Map<string, number>();
+    const sharedStore = (namespace: string): Store => ({
+      prefix: namespace,
+      async increment(key): Promise<IncrementResponse> {
+        const name = `${namespace}:${key}`;
+        const totalHits = (counts.get(name) ?? 0) + 1;
+        counts.set(name, totalHits);
+        return { totalHits, resetTime: new Date(Date.now() + 60_000) };
+      },
+      async decrement(key) {
+        const name = `${namespace}:${key}`;
+        counts.set(name, (counts.get(name) ?? 1) - 1);
+      },
+      async resetKey(key) {
+        counts.delete(`${namespace}:${key}`);
+      },
+    });
+    const NOT_FOUND = { error: { code: 'not_found' } };
+    const randomId = (): string =>
+      Array.from(
+        { length: 32 },
+        () => 'abcdefghijklmnopqrstuvwxyz0123456789'[Math.floor(Math.random() * 36)],
+      ).join('');
+
+    beforeEach(() => counts.clear());
+
+    /** A server: the public route, and the routes of a signed-in person for links. */
+    function serve(methods: AllMethods = db, person?: Person) {
+      const app = express();
+      app.set('trust proxy', true);
+      app.use(express.json());
+      const deps = { limiterCache: sharedStore, removePorts: (req: express.Request) => req.ip };
+      const { opens, refusals, changes } = createLinkLimiters(deps);
+      const handlers = createLinkHandlers({
+        links: createPublicLinks({ db: methods, env, check, logger: { error: jest.fn() } }),
+        openLink: openOn(methods),
+        views: createViewLinks(keys),
+        audit: () => audit,
+        logger: { error: jest.fn() },
+      });
+      const withConfig = createBaseConfigMiddleware(async () => originConfig(), {
+        error: jest.fn(),
+      });
+      app.get('/api/share/artifact/:linkId', withConfig, opens, refusals, handlers.open);
+      const signedIn: express.RequestHandler = (req, _res, next) => {
+        Object.assign(req, { user: person, config: originConfig() });
+        next();
+      };
+      app.get('/api/artifacts/:id/link', signedIn, handlers.get);
+      app.put('/api/artifacts/:id/link', signedIn, changes, handlers.save);
+      app.delete('/api/artifacts/:id/link', signedIn, handlers.withdraw);
+      return app;
+    }
+    const visit = (app: express.Express, linkId: string, from = '203.0.113.1') =>
+      request(app).get(`/api/share/artifact/${linkId}`).set('X-Forwarded-For', from);
+
+    it('answers four fields, and nothing about the artifact, its owner, its tenant or the link', async () => {
+      const { owner, id, resource, link } = await share();
+      const answer = await visit(serve(), link.linkId)
+        .set('Cookie', 'refreshToken=abc; token_provider=librechat')
+        .set('Authorization', `Bearer ${owner.id}`);
+      expect(answer.status).toBe(200);
+      expect(Object.keys(answer.body).sort()).toEqual(['expiresAt', 'kind', 'title', 'url']);
+      expect(answer.body).toEqual({
+        title: 'Report',
+        kind: 'html',
+        url: expect.stringMatching(new RegExp(`^https://${HOST}/exhibit/[\\w.-]+/view$`)),
+        expiresAt: expect.any(String),
+      });
+      expect(answer.headers['set-cookie']).toBeUndefined();
+      expect(answer.headers['cache-control']).toBe('no-store');
+      expect(answer.headers['x-robots-tag']).toBe('noindex, nofollow');
+      expect(answer.headers['referrer-policy']).toBe('no-referrer');
+      const seen = [answer.text, JSON.stringify(answer.headers)].join('\n');
+      for (const secret of [id, resource, owner.id, link.linkId, 'Internal notes']) {
+        expect(seen).not.toContain(secret);
+      }
+    });
+
+    it('gives an address that shows the version on the artifact host', async () => {
+      const { link } = await share();
+      const { page } = await start();
+      const { body } = await visit(serve(), link.linkId);
+      expect(await page(new URL(body.url).pathname)).toBe('1');
+    });
+
+    /** Off by default, and each of these alone keeps it off. */
+    const gates: [string, () => unknown][] = [
+      ['public links are not switched on', () => (publicLinks = {})],
+      ['shared links are switched off', () => (env.ALLOW_SHARED_LINKS = 'false')],
+      ['the role may not share with the public', () => setRole(false)],
+    ];
+
+    it.each(gates)('neither opens nor makes a link while %s', async (_gate, close) => {
+      const { owner, id, link } = await share();
+      await close();
+      const app = serve(db, owner);
+      const answer = await visit(app, link.linkId);
+      expect([answer.status, answer.body]).toEqual([404, NOT_FOUND]);
+      const made = await request(app)
+        .put(`/api/artifacts/${id}/link`)
+        .send({ seen: { linkId: link.linkId, revision: link.revision }, version: 2 });
+      expect(made.status).toBe(403);
+    });
+
+    it('is not offered to a person while public links are off, which is the default', () => {
+      const config = (links: Record<string, unknown> | undefined): AppConfig => ({
+        ...base,
+        exhibits: exhibitsConfigSchema.parse({ enabled: true, publicLinks: links }),
+      });
+      expect(publicLinkCapabilities(config(undefined), {})).toEqual({ exhibitsPublicLinks: false });
+      expect(publicLinkCapabilities(config({ enabled: true }), {})).toEqual({
+        exhibitsPublicLinks: true,
+      });
+      expect(
+        publicLinkCapabilities(config({ enabled: true }), { ALLOW_SHARED_LINKS: 'false' }),
+      ).toEqual({ exhibitsPublicLinks: false });
+    });
+
+    it('answers the same for an unknown, a withdrawn and a malformed link', async () => {
+      const { id, link } = await share();
+      const app = serve();
+      await db.withdrawArtifactLink(id);
+      const answers = await Promise.all(
+        [randomId(), link.linkId, 'short', `${randomId()}!`].map((linkId) =>
+          visit(app, encodeURIComponent(linkId)),
+        ),
+      );
+      for (const { status, body, headers } of answers) {
+        expect([status, body, headers['cache-control']]).toEqual([404, NOT_FOUND, 'no-store']);
+      }
+    });
+
+    it('stops looking up links for an address that tried too many, on every server', async () => {
+      const { link } = await share();
+      const [one, two] = [serve(), serve()];
+      const tried = await Promise.all(
+        Array.from({ length: 30 }, (_, index) => visit(index % 2 ? one : two, randomId())),
+      );
+      expect(tried.every(({ status }) => status === 404)).toBe(true);
+      const lookups = jest.spyOn(db, 'findArtifactLinkTenant');
+      /** Also a working link: the answer must not tell the limit from a link that is gone. */
+      const limited = await visit(two, link.linkId);
+      expect([limited.status, limited.body]).toEqual([404, NOT_FOUND]);
+      expect(lookups).not.toHaveBeenCalled();
+      expect((await visit(one, link.linkId, '203.0.113.2')).status).toBe(200);
+    });
+
+    it('does not count links that work towards the limit for those that do not', async () => {
+      const { link } = await share();
+      const app = serve();
+      for (let index = 0; index < 40; index++) {
+        expect((await visit(app, link.linkId)).status).toBe(200);
+      }
+      expect((await visit(app, randomId())).status).toBe(404);
+      expect((await visit(app, link.linkId)).status).toBe(200);
+    });
+
+    it('limits how often one address opens links', async () => {
+      const { link } = await share();
+      publicLinks = { enabled: true, opensPerMinute: 3 };
+      const app = serve();
+      const statuses = [];
+      for (let index = 0; index < 4; index++) {
+        statuses.push((await visit(app, link.linkId)).status);
+      }
+      expect(statuses).toEqual([200, 200, 200, 404]);
+    });
+
+    it('lets the person see, change, replace and withdraw the link', async () => {
+      const { owner, id, link } = await share();
+      const app = serve(db, owner);
+      const read = await request(app).get(`/api/artifacts/${id}/link`);
+      expect(read.body).toEqual({
+        link: {
+          linkId: link.linkId,
+          revision: link.revision,
+          version: 1,
+          expiresAt: expect.any(String),
+          createdAt: expect.any(String),
+        },
+      });
+      const seen = { linkId: link.linkId, revision: link.revision };
+      const changed = await request(app)
+        .put(`/api/artifacts/${id}/link`)
+        .send({ seen, version: null, days: null });
+      expect(changed.body).toMatchObject({ linkId: link.linkId, version: null, expiresAt: null });
+
+      const late = await request(app).put(`/api/artifacts/${id}/link`).send({ seen, version: 2 });
+      expect(late.status).toBe(409);
+      expect(late.body.error).toMatchObject({ code: 'link_conflict', link: { version: null } });
+
+      const replaced = await request(app)
+        .put(`/api/artifacts/${id}/link`)
+        .send({
+          seen: { linkId: link.linkId, revision: changed.body.revision },
+          version: 2,
+          replace: true,
+        });
+      expect(replaced.body.linkId).not.toBe(link.linkId);
+      expect((await visit(app, link.linkId)).status).toBe(404);
+
+      expect((await request(app).delete(`/api/artifacts/${id}/link`)).body).toEqual({
+        withdrawn: true,
+      });
+      expect((await request(app).get(`/api/artifacts/${id}/link`)).body).toEqual({ link: null });
+    });
+
+    it('refuses an end past the limit of the deployment, and says the limit', async () => {
+      const { owner, id } = await share();
+      publicLinks = { enabled: true, maxDays: 10 };
+      const app = serve(db, owner);
+      const seen = await db.getArtifactLink(id);
+      const answer = await request(app)
+        .put(`/api/artifacts/${id}/link`)
+        .send({
+          seen: seen && { linkId: seen.linkId, revision: seen.revision },
+          version: 1,
+          days: 11,
+        });
+      expect([answer.status, answer.body]).toEqual([
+        400,
+        { error: { code: 'invalid_end', maxDays: 10 } },
+      ]);
+    });
+
+    it('limits how many links a person makes in a minute', async () => {
+      const owner = await join('owner');
+      publicLinks = { enabled: true, changesPerMinute: 2 };
+      const app = serve(db, owner);
+      const statuses = [];
+      for (let index = 0; index < 3; index++) {
+        const { id } = await make(owner);
+        const made = await request(app)
+          .put(`/api/artifacts/${id}/link`)
+          .send({ seen: null, version: 1 });
+        statuses.push(made.status);
+      }
+      expect(statuses).toEqual([200, 200, 429]);
+    });
+
+    it('answers nothing for a request that is not well formed', async () => {
+      const { owner, id } = await share();
+      const answer = await request(serve(db, owner))
+        .put(`/api/artifacts/${id}/link`)
+        .send({ seen: null, version: 1, owner: 'someone' });
+      expect([answer.status, answer.body]).toEqual([400, { error: { code: 'invalid_request' } }]);
+    });
   });
 });

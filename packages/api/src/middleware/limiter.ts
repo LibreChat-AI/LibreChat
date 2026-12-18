@@ -32,6 +32,8 @@ interface Policy {
   limiter?: string;
   key?: (req: Request) => string | undefined;
   skip?: (req: Request) => boolean;
+  /** Counts only requests that end in an error, such as lookups that found nothing. */
+  onlyFailed?: boolean;
   handler?: (req: Request, res: Response) => Promise<void>;
   redirect?: (req: Request, res: Response) => boolean;
 }
@@ -52,6 +54,7 @@ export function createLimiter(
     keyGenerator: (policy.key ?? deps.removePorts) as (req: Request) => string,
     store: deps.limiterCache(policy.namespace),
     ...(policy.skip && { skip: policy.skip }),
+    ...(policy.onlyFailed && { skipSuccessfulRequests: true }),
     handler:
       policy.handler ??
       (async (req: Request, res: Response) => {

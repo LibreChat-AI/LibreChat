@@ -608,6 +608,8 @@ const startServer = async () => {
     }),
     routes.staticRoute,
   );
+  /** Before `/api/share`, whose `/:shareId` routes would otherwise read `artifact` as a chat link. */
+  app.use('/api/share/artifact', routes.artifactShare);
   app.use('/api/share', preAuthTenantMiddleware, routes.share);
   app.use('/api/roles', routes.roles);
   app.use('/api/agents/chat', rejectChatStartsUntilReady);

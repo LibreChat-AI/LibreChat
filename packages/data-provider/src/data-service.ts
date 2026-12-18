@@ -2215,6 +2215,27 @@ export function deleteArtifact(id: string): Promise<void> {
   return request.delete(endpoints.artifact(id));
 }
 
+/** Null when the artifact has no public link. */
+export function getArtifactLink(id: string): Promise<ex.TArtifactLinkState> {
+  return request.get(endpoints.artifactLink(id));
+}
+
+export function saveArtifactLink(
+  id: string,
+  payload: ex.TSaveArtifactLink,
+): Promise<ex.TArtifactLink> {
+  return request.put(endpoints.artifactLink(id), payload);
+}
+
+export function withdrawArtifactLink(id: string): Promise<{ withdrawn: boolean }> {
+  return request.delete(endpoints.artifactLink(id));
+}
+
+/** Without sign-in. */
+export function getPublicArtifact(linkId: string): Promise<ex.TPublicArtifact> {
+  return request.get(endpoints.publicArtifact(linkId));
+}
+
 export function listArtifactVersions(
   id: string,
   params?: ex.TArtifactVersionListParams,

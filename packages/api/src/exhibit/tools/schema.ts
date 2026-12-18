@@ -12,7 +12,7 @@ const files = z
   .array(z.object({ path, content: z.string() }).strict())
   .min(1)
   .max(1_000);
-const audience = z.enum(['owner', 'users', 'groups', 'everyone']);
+const audience = z.enum(['owner', 'users', 'groups', 'everyone', 'link']);
 /** An empty `old_text` is reported with the other failed edits, so the schema lets it through. */
 const edit = z
   .object({
@@ -97,7 +97,7 @@ files adds a file or replaces it whole. remove deletes files. Do not combine edi
 
 If base_version is no longer the live version, nothing is saved. Read the live version and redo your change on it. Never resend old content against the new version number.
 
-If the artifact is shared beyond its owner, pass shared_with with the audience given in the last result. This confirms that you know who will see the change. Tell the person when others will see it.
+If the artifact is shared beyond its owner, pass shared_with with the audience given in the last result. This confirms that you know who will see the change. Tell the person when others will see it. "link" means a public link follows the newest version: anyone with that link, also without an account, sees the change as soon as it is saved.
 
 Send one update at a time for each artifact.`;
 

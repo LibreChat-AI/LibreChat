@@ -38,15 +38,30 @@ const REFUSALS = { maxAge: 5_000, maxCount: 1_000 };
 
 type PublicLinkSettings = TExhibitsConfig['publicLinks'];
 
-/** A server of an earlier release may have left a configuration without this setting in the cache. */
+/**
+ * A server of an earlier release may have left a configuration in the cache without this setting,
+ * or without its newer fields.
+ */
 const settingsIn = (config: AppConfig | undefined): PublicLinkSettings =>
-  config?.[EXHIBITS_CONFIG_KEY]?.publicLinks ?? exhibitsConfigSchema.parse({}).publicLinks;
+  exhibitsConfigSchema.shape.publicLinks.parse(config?.[EXHIBITS_CONFIG_KEY]?.publicLinks);
 
 /** Whether public links work at all for whoever this configuration applies to. */
 const arePublicLinksOn = (config: AppConfig | undefined, env: NodeJS.ProcessEnv): boolean =>
   config?.[EXHIBITS_CONFIG_KEY]?.enabled === true &&
   settingsIn(config).enabled &&
   isSharedLinksEnabled(env);
+
+/** For the startup configuration of a signed-in person: whether to offer public links at all. */
+export const publicLinkCapabilities = (
+  config: AppConfig | undefined,
+  env: NodeJS.ProcessEnv,
+): { exhibitsPublicLinks: boolean } => ({ exhibitsPublicLinks: arePublicLinksOn(config, env) });
+
+/** The limits of public links, read from a configuration that may be from an earlier release. */
+export const publicLinkLimitsOf = (
+  config: AppConfig | undefined,
+): Pick<PublicLinkSettings, 'opensPerMinute' | 'refusalsPerMinute' | 'changesPerMinute'> =>
+  settingsIn(config);
 
 /**
  * When a link ends. `maxDays` also counts for links from before it was set, and from when the end

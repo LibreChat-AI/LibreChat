@@ -102,6 +102,7 @@ export interface ArtifactServiceDeps {
     | 'getArtifactBlobs'
     | 'hasCreatedArtifact'
     | 'getArtifactAudience'
+    | 'getArtifactLink'
     | 'findEntriesByResource'
     | 'tombstoneArtifact'
     | 'getUserPrincipals'
@@ -664,14 +665,17 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
       return fail('not_found');
     }
     const resourceId = artifact._id.toString();
-    const [access, audience, version] = await Promise.all([
+    const [access, granted, link, version] = await Promise.all([
       check(user, resourceId, operation),
       db.getArtifactAudience(resourceId),
+      db.getArtifactLink(id),
       db.getArtifactVersion(artifact, number ?? artifact.currentVersion),
     ]);
     if (!access.ok) {
       return access;
     }
+    /** A link to a fixed version shows no change; one that follows the newest shows each at once. */
+    const audience: ArtifactAudience = link && link.version == null ? 'link' : granted;
     /** A publish between the two reads can prune the version that was live in the first. */
     const overtaken = version === null && number === undefined;
     const snapshot = overtaken ? await db.getArtifactSnapshot(id) : { artifact, version };

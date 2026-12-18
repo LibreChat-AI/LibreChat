@@ -478,6 +478,31 @@ describe('update_artifact', () => {
     expect(changed).toMatchObject({ version: 2, shared_with: 'users' });
   });
 
+  it('names a public link that follows the newest version as the audience', async () => {
+    const { user, artifact_id } = await setup();
+    const change = { artifact_id, base_version: 1, title: 'New', shared_with: 'owner' };
+    const pinned = await db.saveArtifactLink({
+      artifactId: artifact_id,
+      seen: null,
+      version: 1,
+      publishedBy: user,
+    });
+    expect(pinned.ok).toBe(true);
+    expect(await update(as(user), { ...change, title: 'Pinned' })).toMatchObject({
+      version: 2,
+      shared_with: 'owner',
+    });
+    const seen = await db.getArtifactLink(artifact_id);
+    await db.saveArtifactLink({ artifactId: artifact_id, seen, publishedBy: user });
+    expect((await update(as(user), { ...change, base_version: 2 })).error).toMatchObject({
+      code: 'audience_changed',
+      shared_with: 'link',
+    });
+    expect(
+      await update(as(user), { ...change, base_version: 2, shared_with: 'link' }),
+    ).toMatchObject({ version: 3, shared_with: 'link' });
+  });
+
   it('gives a reader and a stranger no way in', async () => {
     const { artifact_id, row } = await setup();
     const reader = newUser();
