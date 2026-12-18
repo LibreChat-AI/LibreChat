@@ -6,6 +6,7 @@ import type {
 import type {
   Agents,
   CodeApprovalMode,
+  ChannelRunActivity,
   UserSubmittedMessageFieldPath,
 } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
@@ -44,6 +45,8 @@ export interface GenerationJobMetadata {
   preview?: string;
   /** The full length of that answer so far; `preview` may hold only its start. */
   previewLength?: number;
+  /** What the run is doing, for a channel that says so before there is text to show. */
+  previewActivity?: ChannelRunActivity;
   /** Immutable generation protocol. Missing on legacy records means v1. */
   sessionBudgetExecutionId?: string;
   sessionMessageCapable?: true;

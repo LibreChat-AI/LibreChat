@@ -4,6 +4,7 @@ import { createContentAggregator } from '@librechat/agents';
 import {
   ContentTypes,
   CODE_APPROVAL_MODES,
+  CHANNEL_RUN_ACTIVITIES,
   scheduleMCPOutcomeSchema,
   isScheduleMCPAuthorizationFailure,
   StepEvents,
@@ -6299,6 +6300,7 @@ export class RedisJobStore implements IJobStoreV2 {
       responseCheckpointConfigJSON: data.responseCheckpointConfigJSON || undefined,
       preview: data.preview ?? undefined,
       previewLength: parseJobEpoch(data.previewLength) ?? undefined,
+      previewActivity: CHANNEL_RUN_ACTIVITIES.find((value) => value === data.previewActivity),
       agentEventDeliveryKey: data.agentEventDeliveryKey || undefined,
       agentEventInvocationKey: data.agentEventInvocationKey || undefined,
       agentEventInvocationGenerationCreatedAt: data.agentEventInvocationGenerationCreatedAt

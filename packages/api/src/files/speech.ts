@@ -54,6 +54,11 @@ function warnSpeechCapped(length: number, maxInputChars: number): void {
   );
 }
 
+/** Isolates cached message text by tenant and caller, including across rolling upgrades. */
+export function getSpeechMessageCacheKey(user: string, messageId: string): string {
+  return scopedCacheKey(`tts:${JSON.stringify([user, messageId])}`);
+}
+
 /**
  * Polls a message for the next text to stream as speech. Each call returns the chunks
  * finalized since the previous one, or an error string once the message stays missing or
@@ -82,7 +87,7 @@ export function createSpeechChunkProcessor({
   let noChangeCount = 0;
   let processedText = '';
   let warnedCap = false;
-  const cacheKey = scopedCacheKey(messageId);
+  const cacheKey = getSpeechMessageCacheKey(user, messageId);
 
   return async function processChunks() {
     if (notFoundCount >= MAX_NOT_FOUND_COUNT) {

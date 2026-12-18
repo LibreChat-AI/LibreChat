@@ -1,15 +1,16 @@
 import type {
-  IAgentEventActorContextMeta,
-  AgentQueuedTurnEphemeralRun,
-  ICompactionSemanticIndexProjection,
-} from '@librechat/data-schemas';
-import type {
   Agents,
   TFile,
   TPendingSteer,
   TMessageTrigger,
+  ChannelRunActivity,
   UserSubmittedMessageFieldPath,
 } from 'librechat-data-provider';
+import type {
+  IAgentEventActorContextMeta,
+  AgentQueuedTurnEphemeralRun,
+  ICompactionSemanticIndexProjection,
+} from '@librechat/data-schemas';
 import type {
   CodeApprovalMode,
   ScheduleMCPOutcome,
@@ -157,6 +158,7 @@ export interface SerializableJobData {
   /** See `GenerationJobMetadata.preview`. */
   preview?: string;
   previewLength?: number;
+  previewActivity?: ChannelRunActivity;
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -598,6 +600,7 @@ export type JobMetadataPatch = Partial<
     | 'responseCheckpointConfigJSON'
     | 'preview'
     | 'previewLength'
+    | 'previewActivity'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'

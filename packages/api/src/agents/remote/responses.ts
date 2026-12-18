@@ -498,6 +498,9 @@ export async function runRemoteResponse(
         buildResponseInputChain(submitted, previousMessageId, previousMessages),
       );
       const { parentMessageId } = inputChain;
+      // The files of earlier turns are found from the last stored message. New inputs are stored
+      // when the turn ends; those of a resumed run have been stored, so it brings none here.
+      const lastStoredId = inputChain.messages[0]?.parentMessageId ?? parentMessageId;
       const requestBody = createMCPRuntimeRequestBody({
         messageId: responseId,
         conversationId,
@@ -521,7 +524,7 @@ export async function runRemoteResponse(
           envelope,
           executionContext,
           conversationId,
-          parentMessageId,
+          parentMessageId: lastStoredId,
           requestBody,
           manualSkills,
           signal: execution.signal,
@@ -702,6 +705,38 @@ export async function runRemoteResponse(
       const aggregator = isStreaming ? null : helpers.createResponseAggregator();
       responseRuntime.seedAggregator(aggregator);
 
+      const turnInput = {
+        agents: runAgents,
+        request: services.turn,
+        conversationId,
+        agentId,
+        agent,
+        codeEnvironmentDecision,
+        messages: inputChainMessages,
+        parentMessageId,
+        fileWrites: artifactPromises,
+      };
+      const turnStorage: Parameters<typeof turn.stage>[1] = {
+        saveConvo: deps.db.saveConvo,
+        saveMessage: deps.db.saveMessage,
+        announceReply: (announcement) => helpers.announceReply(deps.db, announcement),
+        resolveTitle: (_request, candidate) =>
+          helpers.resolveConversationTitle({
+            filters: appConfig?.filters,
+            candidate,
+            fallback: SAFE_CONVERSATION_TITLE,
+          }),
+        traceFields: helpers.getLangfuseTraceMessageFields,
+      };
+      turn.open(
+        {
+          ...turnInput,
+          clientToolNames: clientTools.clientToolNames,
+          mcpServerNames: aggregator?.mcpServerNames,
+        },
+        turnStorage,
+      );
+
       const collectedUsage: UsageMetadata[] = [];
       const snapshotAccounting = createResponseAccountingSnapshot({
         collectedUsage,
@@ -828,34 +863,15 @@ export async function runRemoteResponse(
       ) =>
         turn.stage(
           {
+            ...turnInput,
             run,
             execution,
-            agents: runAgents,
-            request: services.turn,
             response,
-            conversationId,
-            agentId,
-            agent,
-            codeEnvironmentDecision,
-            messages: inputChainMessages,
-            parentMessageId,
             visibleOutputTokens: usage.outputTokens,
             mcpServerNames,
-            fileWrites: artifactPromises,
             transport,
           },
-          {
-            saveConvo: deps.db.saveConvo,
-            saveMessage: deps.db.saveMessage,
-            announceReply: (announcement) => helpers.announceReply(deps.db, announcement),
-            resolveTitle: (_request, candidate) =>
-              helpers.resolveConversationTitle({
-                filters: appConfig?.filters,
-                candidate,
-                fallback: SAFE_CONVERSATION_TITLE,
-              }),
-            traceFields: helpers.getLangfuseTraceMessageFields,
-          },
+          turnStorage,
         );
 
       if (aggregator == null) {

@@ -1565,10 +1565,12 @@ export const channelPreviewConfigSchema = z
     mode: z.enum(['auto', 'off']).default('auto'),
     /** Least time between two writes of the text so far for one run. */
     intervalMs: z.number().int().min(250).max(10_000).default(1000),
-    /** Streamed writes one gateway process may make in a minute, per Slack workspace. */
+    /** Streamed writes and status updates one gateway process may make in a minute, per workspace. */
     appendsPerMinute: z.number().int().min(1).max(600).default(60),
     /** Streamed messages one gateway process may start in a minute, per Slack workspace. */
     startsPerMinute: z.number().int().min(1).max(60).default(10),
+    /** Least time between two updates of what the status message says the agent is doing. */
+    statusIntervalMs: z.number().int().min(3000).max(60_000).default(10_000),
   })
   .strict();
 export type ChannelPreviewConfig = z.infer<typeof channelPreviewConfigSchema>;
@@ -7263,6 +7265,7 @@ export enum CacheKeys {
    * Key for in-progress messages.
    */
   MESSAGES = 'MESSAGES',
+  TTS_MESSAGES = 'TTS_MESSAGES',
   /**
    * Key for in-progress flow states.
    */
