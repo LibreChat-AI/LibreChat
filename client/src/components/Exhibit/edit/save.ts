@@ -16,8 +16,11 @@ export const MAX_NOTE = 100;
 export const REQUEST_LIMIT = 3 * 1024 * 1024;
 
 export type SaveFailure =
-  /** Someone else published first. `touched`: the person's files that version changed. */
-  | { kind: 'conflict'; newest: number; touched: string[] }
+  /**
+   * Someone else published first. `touched`: of `paths`, the files that version changed. It holds
+   * only while the person's changed files are those `paths`.
+   */
+  | { kind: 'conflict'; newest: number; touched: string[]; paths: string[] }
   | { kind: 'file_large'; path: string }
   /** More than one request carries: fewer files at a time fit. */
   | { kind: 'request_large' }
@@ -38,7 +41,10 @@ export function useSave(
 ) {
   const { draft, changed, drop, rebase } = useDraft(artifactId);
   const publish = usePublishArtifactMutation(artifactId);
-  const [failure, setFailure] = useState<SaveFailure | null>(null);
+  const [found, setFailure] = useState<SaveFailure | null>(null);
+  /** Saving again asks again, and finds out what the newer version changed of the files now changed. */
+  const failure =
+    found?.kind === 'conflict' && found.paths.join('\n') !== changed.join('\n') ? null : found;
 
   const failureOf = useCallback(
     async (error: unknown, base: number, paths: string[]): Promise<SaveFailure> => {
@@ -54,6 +60,7 @@ export function useSave(
         return {
           kind: 'conflict',
           newest,
+          paths,
           touched: before && after ? touchedBy(before, after, paths) : paths,
         };
       }

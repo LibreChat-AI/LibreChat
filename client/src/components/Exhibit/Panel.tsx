@@ -92,13 +92,28 @@ export default function Panel({
   const isChanging = useAtomValue(changingAtom).has(artifactId);
   const guard = useAskBeforeLeaving();
   /** Showing another version, or closing, asks first while there are unsaved edits. */
-  const onShow = useCallback(
-    (next: number, held: boolean) => guard(() => display(next, held)),
-    [guard, display],
-  );
-  const onClose = hide && (() => guard(hide));
   /** As a restore does: the address of the newest version is not asked again by itself. */
   const edit = useEdit(artifactId, fileLimit, (saved) => display(saved, false));
+  const { drop } = edit;
+  /**
+   * Edits without a change are dropped as well: they would keep their version on screen. Unsaved
+   * ones were saved or dropped by the question first.
+   */
+  const onShow = useCallback(
+    (next: number, held: boolean) =>
+      guard(() => {
+        drop();
+        display(next, held);
+      }),
+    [guard, display, drop],
+  );
+  const onClose =
+    hide &&
+    (() =>
+      guard(() => {
+        drop();
+        hide();
+      }));
   /** The version being edited stays on screen, even when another one is published meanwhile. */
   const version = edit.draft?.from ?? chosen;
   const { data, error, refetch } = useArtifactAddressQuery(artifactId, version);

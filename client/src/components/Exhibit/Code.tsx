@@ -240,7 +240,7 @@ export default function Code({
               {localize('com_ui_edit')}
             </Button>
           )}
-          {data?.text && <Copy key={file.path} text={data.text} />}
+          {data?.text && <Copy key={file.path} text={draft?.files[file.path]?.text ?? data.text} />}
         </span>
       </div>
       {draft && edit && <Bar edit={edit} artifactId={artifactId} isChanging={isChanging} />}

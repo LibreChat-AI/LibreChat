@@ -20,6 +20,11 @@ import Panel from '../Panel';
 
 let mockTell: (findings: TArtifactFindings) => void = () => {};
 
+const mockCopy = jest.fn((_text: string) => true);
+jest.mock('copy-to-clipboard', () => ({
+  __esModule: true,
+  default: (text: string) => mockCopy(text),
+}));
 /** Only the requests are replaced; the module's exports cannot be spied on. */
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
@@ -684,12 +689,16 @@ describe('editing the text', () => {
       target: { value: text },
     });
   };
-  /** Someone else published `newest` first; `sha256` is what it holds for index.html. */
-  const conflict = (number: number, sha256: string): AxiosError => {
+  /** Someone else published `number` first; `sha256` is what it holds for index.html. */
+  const conflict = (
+    number: number,
+    sha256: string,
+    files = [{ path: 'index.html', size: 10, sha256 }],
+  ): AxiosError => {
     const config = { headers: new AxiosHeaders() };
     const current: TArtifactView = {
       artifact: { ...artifact(), currentVersion: number },
-      version: { ...version(number), files: [{ path: 'index.html', size: 10, sha256 }] },
+      version: { ...version(number), files },
     };
     const data = { error: { code: 'version_conflict', current } };
     const response: AxiosResponse = { status: 409, data, config, headers: {}, statusText: '' };
@@ -810,6 +819,62 @@ describe('editing the text', () => {
       baseVersion: 4,
       files: [{ path: 'index.html', content: '<h1>Mine</h1>' }],
     });
+  });
+
+  it('asks again when other files were changed after a conflict', async () => {
+    const files = (css: string) => [
+      { path: 'index.html', size: 10, sha256: 'a' },
+      { path: 'style.css', size: 10, sha256: css },
+    ];
+    view.mockImplementation(async (_id, number) => ({
+      artifact: artifact(),
+      version: { ...version(number === 'live' ? newest : number), files: files('a') },
+      url: `https://view.example/${number}`,
+      expiresAt: '2026-12-01T11:00:00.000Z',
+    }));
+    versionOf.mockImplementation(async (_id, number) => ({
+      artifact: artifact(),
+      version: { ...version(number), files: files('a') },
+    }));
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    /** Version 4 changed only the style, which the person had not changed yet. */
+    publish.mockRejectedValue(conflict(4, 'a', files('b')));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/It changed none of your files/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'File index.html, choose another' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'style.css' }));
+    fireEvent.change(await screen.findByLabelText('Text of style.css'), {
+      target: { value: 'h1 { color: red; }' },
+    });
+    expect(button('Save on top of version 4')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(
+      await screen.findByText(/Version 4 was published in the meantime and changed style.css/),
+    ).toBeInTheDocument();
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives way to another version when nothing was changed', async () => {
+    start(3);
+    await frame(3);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit index.html' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: /Version 2/ }));
+    expect(await screen.findByText('https://view.example/2')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Text of index.html')).not.toBeInTheDocument();
+  });
+
+  it('copies the text as it is shown while editing', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    await userEvent.click(screen.getByRole('button', { name: 'Copy code' }));
+    expect(mockCopy).toHaveBeenCalledWith('<h1>Mine</h1>');
   });
 
   it('says so before sending more than one request carries', async () => {
