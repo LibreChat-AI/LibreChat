@@ -233,7 +233,9 @@ describe('Slack user preference and App Home storage', () => {
       await runModel.create([
         makeRun('run-1', 'user-1', 'D1:100.001', 1000, 1),
         makeRun('run-2', 'user-1', 'D1:100.001', 2000, 2),
-        makeRun('run-3', 'user-1', 'D1:200.001', 3000, 1),
+        ...Array.from({ length: 35 }, (_, i) =>
+          makeRun(`run-busy-${i + 1}`, 'user-1', 'D1:200.001', 3000 + i, i + 1),
+        ),
         makeRun('run-other', 'user-2', 'D2:999.001', 4000, 1),
       ]);
 
@@ -250,7 +252,7 @@ describe('Slack user preference and App Home storage', () => {
         limit: 5,
       });
       expect(threads.map((t) => ({ runId: t.runId, key: t.externalThreadKey }))).toEqual([
-        { runId: 'run-3', key: 'D1:200.001' },
+        { runId: 'run-busy-35', key: 'D1:200.001' },
         { runId: 'run-2', key: 'D1:100.001' },
       ]);
     });
