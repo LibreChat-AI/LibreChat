@@ -10,8 +10,9 @@ import {
   BackgroundSignInRequiredError,
 } from './errors';
 import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
+import { isContinuation, isTriggered } from '~/agents/chat/origin';
+import { bindUpstreamTokens } from '~/auth/openid/upstream';
 import { shouldUseSecureCookie } from '~/oauth/csrf';
-import { isTriggered } from '~/agents/chat/origin';
 import { getSafeErrorMetadata } from '~/utils';
 
 export const BACKGROUND_SIGN_IN_COOKIE = 'background_sign_in';
@@ -109,8 +110,11 @@ export function createBackgroundSignInHttp({
     if (req.user?.federatedTokens?.access_token) return null;
     if (req.apiKeyId) return req.apiKeyBound ? 'channels' : 'apiKeys';
     const record = getBackgroundResponseWorkerRecord(req);
-    if (record?.sourceKeyId)
+    if (record?.sourceKeyId) {
+      /** Reading the key costs a query, so not while this is turned off. */
+      if (!(await signIn.isEnabled())) return null;
       return (await isBoundKey(record.sourceKeyId, record.userId)) ? 'channels' : 'apiKeys';
+    }
     return isTriggered(req) ? 'automations' : null;
   }
 
@@ -165,10 +169,18 @@ export function createBackgroundSignInHttp({
         const { user } = req;
         const run = user ? await runOf(req) : null;
         if (!user || !run) return next();
-        const tokens = await signIn.provide(run, toBackgroundSignInPrincipal(user));
-        if (tokens) user.federatedTokens = tokens;
+        const principal = toBackgroundSignInPrincipal(user);
+        const source = await signIn.source(run, principal);
+        if (!source) return next();
+        /** Also kept on the user, where the headers of a model endpoint read it. */
+        const provide = async (options?: Parameters<typeof source>[0]) =>
+          (user.federatedTokens = await source(options));
+        await provide();
+        bindUpstreamTokens(req, principal.id, provide);
       } catch (error) {
         if (error instanceof BackgroundSignInRequiredError) {
+          /** Work its user already started goes on as it did before, without their token. */
+          if (isContinuation(req)) return next();
           /** To the server's own dispatchers a 401 is about their credential, not the user's. */
           const dispatched = isTriggered(req) || getBackgroundResponseWorkerRecord(req) != null;
           res.status(dispatched ? 403 : error.statusCode).json({

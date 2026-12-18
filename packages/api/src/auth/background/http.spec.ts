@@ -2,15 +2,14 @@ import express from 'express';
 import request from 'supertest';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { IUser } from '@librechat/data-schemas';
+import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
 import { BackgroundSignInError, BackgroundSignInRequiredError } from './errors';
 import { createBackgroundSignInHttp, isReturnPath } from './http';
 
 const mockWorker = jest.fn();
-const mockTriggered = jest.fn();
 jest.mock('~/agents/responses/worker', () => ({
   getBackgroundResponseWorkerRecord: () => mockWorker(),
 }));
-jest.mock('~/agents/chat/origin', () => ({ isTriggered: () => mockTriggered() }));
 
 const redirectUri = 'https://chat.example.test/oauth/openid/callback';
 const user = {
@@ -26,7 +25,6 @@ const owner = (extra: Partial<IUser> = {}): IUser => Object.assign({}, user, ext
 
 beforeEach(() => {
   mockWorker.mockReset();
-  mockTriggered.mockReset().mockReturnValue(false);
 });
 
 interface Identity {
@@ -35,7 +33,10 @@ interface Identity {
   apiKeyBound?: boolean;
 }
 
-function setup(identity: Identity = { user: owner() }) {
+const EVENT = { agentTrigger: { event: { source: { type: 'remote_api_key' } } } };
+
+/** `body` makes it a request of the trigger host. */
+function setup(identity: Identity = { user: owner() }, body?: object) {
   const signIn = {
     begin: jest.fn(async () => ({
       url: 'https://issuer.example.test/a',
@@ -45,11 +46,11 @@ function setup(identity: Identity = { user: owner() }) {
     recognize: jest.fn(async (): Promise<string | null> => '/c/new?x=1'),
     complete: jest.fn(async (_flow: string, _callback: URL) => undefined),
     resolve: jest.fn(),
-    provide: jest.fn(
-      async (): Promise<{ access_token: string } | null> => ({
-        access_token: 'secret-token',
-      }),
-    ),
+    isEnabled: jest.fn(async () => true),
+    provide: jest.fn(),
+    /** What the source answers, and the source itself. */
+    tokens: jest.fn(async () => ({ access_token: 'secret-token' })),
+    source: jest.fn(async () => () => signIn.tokens()),
     status: jest.fn(async () => ({ enabled: true, connected: false })),
     revoke: jest.fn(async () => undefined),
   };
@@ -65,8 +66,10 @@ function setup(identity: Identity = { user: owner() }) {
     (
       handler: (req: Request & Identity, res: Response, next: NextFunction) => Promise<void>,
     ): RequestHandler =>
-    (req, res, next) =>
-      handler(Object.assign(req, identity), res, next);
+    (req, res, next) => {
+      if (body) captureChatTurnOrigin(req, { triggered: true, body });
+      void handler(Object.assign(req, identity), res, next);
+    };
   app.use(express.json(), (req, _res, next) => {
     const [name, value] = (req.headers.cookie ?? '').split('=');
     req.cookies = name ? { [name]: value } : {};
@@ -199,7 +202,7 @@ describe('attaching the sign-in to a run', () => {
     const response = await request(app).post('/run');
 
     expect(response.body).toEqual({ ran: true, token: 'secret-token' });
-    expect(signIn.provide).toHaveBeenCalledWith(run, expect.objectContaining({ id: 'user-1' }));
+    expect(signIn.source).toHaveBeenCalledWith(run, expect.objectContaining({ id: 'user-1' }));
   });
 
   it.each([
@@ -211,15 +214,14 @@ describe('attaching the sign-in to a run', () => {
     isBoundKey.mockResolvedValue(bound);
     await request(app).post('/run');
 
-    expect(signIn.provide).toHaveBeenCalledWith(run, expect.anything());
+    expect(signIn.source).toHaveBeenCalledWith(run, expect.anything());
   });
 
   it('covers schedules and events', async () => {
-    const { app, signIn } = setup();
-    mockTriggered.mockReturnValue(true);
+    const { app, signIn } = setup({ user: owner() }, EVENT);
     await request(app).post('/run');
 
-    expect(signIn.provide).toHaveBeenCalledWith('automations', expect.anything());
+    expect(signIn.source).toHaveBeenCalledWith('automations', expect.anything());
   });
 
   it.each([
@@ -232,12 +234,12 @@ describe('attaching the sign-in to a run', () => {
     const { app, signIn } = setup(identity);
 
     expect((await request(app).post('/run')).body.ran).toBe(true);
-    expect(signIn.provide).not.toHaveBeenCalled();
+    expect(signIn.source).not.toHaveBeenCalled();
   });
 
   it('refuses the run before it starts and says why', async () => {
     const { app, signIn } = setup({ user: owner(), apiKeyId: 'k' });
-    signIn.provide.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
+    signIn.tokens.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
     const response = await request(app).post('/run');
 
     expect(response.status).toBe(401);
@@ -247,17 +249,40 @@ describe('attaching the sign-in to a run', () => {
     });
   });
 
+  it.each<[string, object]>([
+    ['queued', { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } }],
+    ['a finished subagent', { agentCompletion: { sourceId: 'subagent-completion' } }],
+    ['a started session', { agentTrigger: { event: { source: { type: 'internal' } } } }],
+    ['a detached action', { agentEventDelivery: { event: { source: { type: 'internal' } } } }],
+    ['a background tool', { agentEvent: { source: { type: 'internal' } } }],
+  ])('goes on with work already admitted: %s', async (_name, body) => {
+    const { app } = setup({ user: owner() }, body);
+    expect((await request(app).post('/run')).body.token).toBe('secret-token');
+
+    const ended = setup({ user: owner() }, body);
+    ended.signIn.tokens.mockRejectedValueOnce(new BackgroundSignInRequiredError('missing'));
+    expect((await request(ended.app).post('/run')).body).toEqual({ ran: true });
+  });
+
+  it('reads no key of a background worker while it is turned off', async () => {
+    const { app, signIn, isBoundKey } = setup();
+    mockWorker.mockReturnValue({ sourceKeyId: 'key', userId: 'user-1' });
+    signIn.isEnabled.mockResolvedValue(false);
+
+    expect((await request(app).post('/run')).body.ran).toBe(true);
+    expect(isBoundKey).not.toHaveBeenCalled();
+  });
+
   it('does not let a dispatcher take the refusal for its own credential', async () => {
-    const { app, signIn } = setup();
-    mockTriggered.mockReturnValue(true);
-    signIn.provide.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
+    const { app, signIn } = setup({ user: owner() }, EVENT);
+    signIn.tokens.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
 
     expect((await request(app).post('/run')).status).toBe(403);
   });
 
   it('answers an outage as temporary, without detail', async () => {
     const { app, signIn } = setup({ user: owner(), apiKeyId: 'k' });
-    signIn.provide.mockRejectedValueOnce(new Error('secret-token leaked'));
+    signIn.tokens.mockRejectedValueOnce(new Error('secret-token leaked'));
     const response = await request(app).post('/run');
 
     expect(response.status).toBe(503);

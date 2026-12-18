@@ -903,6 +903,27 @@ describe('durable Channels worker', () => {
     ).toContain('This request was cancelled');
   });
 
+  test('a run that ended for want of a sign-in asks that user privately', async () => {
+    const f = fixture();
+    f.bundle.gateway.nativeSessions = true;
+    f.hooks.prepare = () => ({
+      settled: {
+        ...f.state,
+        state: 'delivering',
+        cancellationRequested: true,
+        snapshot: { text: '', status: 'cancelled', elapsedMs: 0 },
+      },
+      signInUrl: 'https://chat.example.test/background-sign-in',
+    });
+    f.state.cancellationRequested = true;
+    await f.execute();
+
+    const prompt = f.slackRequests.find(({ method }) => method === 'chat.postEphemeral');
+    expect(prompt?.body.get('user')).toBe('U1');
+    expect(prompt?.body.get('blocks')).toContain('https://chat.example.test/background-sign-in');
+    expect(f.paths().some((path) => /agents\/v1/.test(path))).toBe(false);
+  });
+
   test('unproved cancellation without a Response cursor is held instead of creating new work', async () => {
     const f = fixture();
     f.bundle.gateway.nativeSessions = true;

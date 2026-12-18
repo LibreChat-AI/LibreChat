@@ -15,7 +15,7 @@ export interface ChannelIdentityHttpDependencies {
   };
   identity: ReturnType<typeof createChannelIdentityService>;
   guard: ChannelServiceGuard;
-  /** Runs before a link is removed, so nothing stored for its runs can outlive it. */
+  /** Told once a link is removed, so the sign-in stored for its runs goes too. */
   onUnlink?: (userId: string) => Promise<void>;
   /** Receives sanitized metadata for a failure the route answers with 503. */
   logError?: (metadata: SafeErrorMetadata) => void;
@@ -188,12 +188,12 @@ export function createChannelIdentityHandlers(
           res.status(503).json({ ok: false, error: { code: 'unavailable' } });
           return;
         }
-        await deps.onUnlink?.(principal.userId);
         const result = await deps.personal.revoke(
           principal.userId,
           req.params.linkId,
           parsed.data.revision,
         );
+        if (result.ok) await deps.onUnlink?.(principal.userId);
         res.json(result);
         return;
       }
@@ -202,8 +202,9 @@ export function createChannelIdentityHandlers(
         res.status(400).json({ ok: false, error: { code: 'changed' } });
         return;
       }
-      await deps.onUnlink?.(principal.userId);
-      res.json(await deps.identity.revoke(principal, linkId.data, parsed.data.revision));
+      const result = await deps.identity.revoke(principal, linkId.data, parsed.data.revision);
+      if (result.ok) await deps.onUnlink?.(principal.userId);
+      res.json(result);
     }),
     inspectActor: actor(async (_req, res, identity) => {
       res.json(await deps.identity.inspectActor(identity));

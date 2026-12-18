@@ -1377,8 +1377,9 @@ export const backgroundSignInSchema = z.object({
   enabled: z.boolean().default(false),
   /** Counted from the sign-in; a refresh does not extend it. */
   maxAgeDays: z.number().int().min(1).max(365).default(30),
-  /** Counted from the last run that used it. */
-  idleDays: z.number().int().min(1).max(365).default(7),
+  /** Counted from the last run that used it, so it must be longer than the gap between two runs:
+   *  a weekly schedule fits the default, a monthly one does not. */
+  idleDays: z.number().int().min(1).max(365).default(14),
   /** Runs that need it, and are refused without it. `apiKeys` is left out by default, because it
    *  stops every API key of a user who has not signed in. */
   runs: z.array(z.enum(BACKGROUND_SIGN_IN_RUNS)).default(['channels', 'automations']),

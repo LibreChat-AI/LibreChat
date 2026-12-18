@@ -53,7 +53,6 @@ const logoutController = async (req, res) => {
   try {
     if (isOpenIdUser) {
       const userId = req.user?.id ?? req.user?._id?.toString?.();
-      await backgroundSignIn.revoke(req.user, 'signed_out');
       const refreshIdentity = {
         appUserId: userId,
         openidSubject: req.session?.openidTokens?.openidSubject ?? req.user?.openidId,
@@ -87,6 +86,10 @@ const logoutController = async (req, res) => {
       if (result.status !== 200) {
         logout = result;
       }
+    }
+    if (isOpenIdUser) {
+      // Last, so a failure here cannot keep the session's own tokens alive.
+      await backgroundSignIn.revoke(req.user, 'signed_out');
     }
     const { status, message } = logout;
 

@@ -302,6 +302,29 @@ it(
   }),
 );
 
+it(
+  'ends a message whose user lost the sign-in before it ran, and says where to sign in',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { body: lease } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    requireSignIn.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
+    const { body } = await post(`runs/${admitted.body.runId}/response/prepare`)
+      .send({ fence: lease.fence })
+      .expect(200);
+
+    expect(body).not.toHaveProperty('apiKey');
+    expect(body).toMatchObject({
+      signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+      settled: {
+        state: 'delivering',
+        cancellationRequested: true,
+        snapshot: { status: 'cancelled' },
+      },
+    });
+  }),
+);
+
 function event(actor = 'U1', eventId = `Ev-${actor}`): ChannelRunAdmission {
   return {
     eventId,

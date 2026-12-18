@@ -23,8 +23,8 @@ import type {
   UserMCPConnectionOptions,
   RequestScopedMCPConnectionStore,
 } from '~/mcp/types';
+import type { UpstreamTokenProvider, UpstreamTokenProviderResolver } from '~/mcp/oauth/obo';
 import type { RunGrantExecution, RunGrantExecutionFactory } from './execution';
-import type { UpstreamTokenProviderResolver } from '~/mcp/oauth/obo';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -90,6 +90,8 @@ export interface PreflightDeps<Identity extends RunGrantIdentity = ScheduledMCPI
   getRoleByName: CheckAccessParams['getRoleByName'];
   getUser: (id: string) => Promise<IUser | null>;
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig | undefined>;
+  /** The owner's stored sign-in, which the run itself will also use. */
+  getUpstreamTokens?: (user: IUser) => Promise<UpstreamTokenProvider | null>;
   ensureConfigServers: (
     config: NonNullable<AppConfig['mcpConfig']>,
     limit?: <T>(task: () => Promise<T>) => Promise<T>,
@@ -388,6 +390,9 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
     });
     const upstreamTokenProviderResolver = credentials.tokens?.(user, identity, signal);
+    const upstreamTokenProvider = upstreamTokenProviderResolver
+      ? null
+      : await deps.getUpstreamTokens?.(user);
     throwIfAborted();
     const requestBody = {
       messageId: randomUUID(),
@@ -510,6 +515,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
                 requestBody,
                 requestScopedConnections: context,
                 upstreamTokenProviderResolver,
+                ...(upstreamTokenProvider ? { upstreamTokenProvider } : {}),
                 ephemeralConnection: true,
                 returnOnOAuth: true,
                 oauthStart: async () => {

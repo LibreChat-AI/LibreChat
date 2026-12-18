@@ -191,6 +191,29 @@ export function isTriggered(req: Carrier): boolean {
   return (readTurnKind(req) ?? 'user') !== 'user';
 }
 
+const EVENT_FIELDS = ['agentTrigger', 'agentEventDelivery'] as const;
+
+function readInternalSource(event: unknown): boolean {
+  return isRecord(event) && isRecord(event.source) && event.source.type === 'internal';
+}
+
+/**
+ * Whether the trigger host only goes on with work that was admitted before: a message its user
+ * queued, a session it started, or a subagent or background tool that finished. A schedule and
+ * an event from outside start work of their own.
+ */
+export function isContinuation(req: Carrier): boolean {
+  const origin = readChatTurnOrigin(req);
+  if (origin?.kind === 'queued') return true;
+  const { delivery } = origin ?? {};
+  if (origin?.kind !== 'event' || !delivery) return false;
+  if (delivery.agentCompletion != null || readInternalSource(delivery.agentEvent)) return true;
+  return EVENT_FIELDS.some((field) => {
+    const carrier = delivery[field];
+    return isRecord(carrier) && readInternalSource(carrier.event);
+  });
+}
+
 /**
  * Whether the request's run belongs to a schedule: an occurrence, or a person's resume of one.
  * Undefined where no ingress step has looked yet.

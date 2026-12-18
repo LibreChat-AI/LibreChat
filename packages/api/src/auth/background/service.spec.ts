@@ -34,7 +34,7 @@ beforeAll(async () => {
   await mongoose.connect(mongo.getUri());
   schemas.createModels(mongoose);
   methods = schemas.createMethods(mongoose);
-});
+}, 60_000);
 
 afterAll(async () => {
   await mongoose.disconnect();
@@ -384,7 +384,7 @@ describe('using a sign-in', () => {
     const { connect, service, user, isPermitted } = setup();
     await connect();
     isPermitted.mockResolvedValue(false);
-    expect(await service.status(user)).toEqual({ enabled: true, connected: false });
+    expect(await service.status(user)).toEqual({ enabled: false, connected: false });
     isPermitted.mockResolvedValue(true);
 
     expect(await service.status(user)).toEqual({ enabled: true, connected: false });
@@ -585,7 +585,135 @@ describe('refreshing', () => {
   });
 });
 
+describe('a token that is short-lived, unstated or turned down', () => {
+  const MINUTE = 60 * 1000;
+
+  it('reuses a token that lives five minutes instead of renewing it each time', async () => {
+    const { connect, service, user, provider, grant, advance } = setup();
+    provider.exchange.mockImplementation(async () => grant({ expiresAt: Date.now() + 5 * MINUTE }));
+    await connect();
+    await service.resolve(user);
+    advance(2 * MINUTE);
+    await service.resolve(user);
+    expect(provider.refresh).not.toHaveBeenCalled();
+    advance(2 * MINUTE);
+    await service.resolve(user);
+    expect(provider.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not call a token expired when the provider gave no lifetime', async () => {
+    const { connect, service, user, provider, grant, advance } = setup();
+    provider.exchange.mockImplementation(async () => grant({ expiresAt: undefined }));
+    await connect();
+    expect(await service.resolve(user)).not.toHaveProperty('expires_at');
+    expect(provider.refresh).not.toHaveBeenCalled();
+    advance(5 * MINUTE);
+    await service.resolve(user);
+    expect(provider.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('replaces exactly the token a server turned down', async () => {
+    const { connect, service, user, provider } = setup();
+    await connect();
+    const [first, second] = [
+      await service.source('channels', user),
+      await service.source('channels', user),
+    ];
+    expect(await first?.()).toMatchObject({ access_token: 'access-secret-1' });
+    await second?.();
+
+    expect(await first?.({ forceRefresh: true })).toMatchObject({
+      access_token: 'access-secret-2',
+    });
+    expect(await second?.({ forceRefresh: true })).toMatchObject({
+      access_token: 'access-secret-2',
+    });
+    expect(provider.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops a run that is under way once the user removed the sign-in', async () => {
+    const { connect, service, user } = setup();
+    await connect();
+    const source = await service.source('channels', user);
+    await source?.();
+    await service.revoke(user, 'user_request');
+
+    await expect(source?.()).rejects.toMatchObject(required('missing'));
+  });
+});
+
+describe('a record that moves on while it is judged', () => {
+  it('uses the sign-in the user stored while the old one was refused', async () => {
+    const { connect, service, user, store, advance } = setup();
+    await connect();
+    advance(7 * DAY);
+    const { deleteTokens } = store;
+    store.deleteTokens = async (query) => {
+      store.deleteTokens = deleteTokens;
+      await connect();
+      return deleteTokens(query);
+    };
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+  });
+
+  it('accepts its own write when only the answer was lost', async () => {
+    const { connect, service, user, store, provider, grant, advance } = setup();
+    await connect();
+    advance(HOUR);
+    const { replaceTokenIfCurrent } = store;
+    provider.refresh.mockImplementationOnce(async () => {
+      store.replaceTokenIfCurrent = async (...args) => {
+        store.replaceTokenIfCurrent = replaceTokenIfCurrent;
+        await replaceTokenIfCurrent(...args);
+        throw new Error('connection lost');
+      };
+      return grant();
+    });
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    expect(provider.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not overwrite a token that was saved after its own', async () => {
+    const { connect, service, create, user, store, provider, grant, advance } = setup();
+    await connect();
+    advance(HOUR);
+    const { replaceTokenIfCurrent } = store;
+    provider.refresh.mockImplementationOnce(async () => {
+      store.replaceTokenIfCurrent = async (...args) => {
+        store.replaceTokenIfCurrent = replaceTokenIfCurrent;
+        await replaceTokenIfCurrent(...args);
+        advance(40 * 1000);
+        await create().resolve(user);
+        throw new Error('connection lost');
+      };
+      return grant({ expiresAt: Date.now() + HOUR + 90 * 1000 });
+    });
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-3' });
+    advance(HOUR);
+    await service.resolve(user);
+    expect(provider.refresh).toHaveBeenLastCalledWith('refresh-secret-3');
+  });
+});
+
 describe('what the user and the log see', () => {
+  it('offers nothing to a user who cannot sign in this way', async () => {
+    const { service, user } = setup();
+    expect(await service.status({ ...user, provider: 'local' })).toEqual({
+      enabled: false,
+      connected: false,
+    });
+  });
+
+  it('shows the idle limit when that ends it first', async () => {
+    const { connect, service, user } = setup();
+    await connect();
+    const { connectedAt = 0, expiresAt } = await service.status(user);
+    expect(expiresAt).toBe(connectedAt + 7 * DAY);
+  });
+
   it('reports dates and never tokens', async () => {
     const { connect, service, user } = setup();
     expect(await service.status(user)).toEqual({ enabled: true, connected: false });

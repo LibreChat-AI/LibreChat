@@ -350,6 +350,15 @@ export async function fireSchedule(
     // The owner's stored sign-in is missing or ended. Only they can renew it, so the schedule is
     // turned off and says why. A store or provider outage throws, and the occurrence is retried.
     if (await deps.isSignInRequired?.(user)) {
+      if (options?.manual) {
+        // The owner is looking at the answer, so there is nothing to turn off.
+        await releaseManualLease();
+        return {
+          fired: false,
+          skipped: 'sign_in_required' as const,
+          error: 'Sign in for background runs in Settings, then run this schedule again.',
+        };
+      }
       await methods.disableSchedule(schedule.id, 'sign_in_required', claimToken);
       await advance();
       return { fired: false, skipped: 'sign_in_required' as const };

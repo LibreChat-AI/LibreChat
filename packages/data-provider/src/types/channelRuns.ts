@@ -225,4 +225,7 @@ export interface ChannelResponseGrant {
     previous_response_id?: string;
   };
 }
-export type ChannelResponsePreparation = ChannelResponseGrant | { settled: ChannelRunView };
+export type ChannelResponsePreparation =
+  | ChannelResponseGrant
+  /** With `signInUrl`, it was cancelled because the user must sign in again. */
+  | { settled: ChannelRunView; signInUrl?: string };

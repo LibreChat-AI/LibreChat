@@ -671,7 +671,8 @@ interface:
 # backgroundSignIn:
 #   enabled: true
 #   maxAgeDays: 30   # Sign in again after this long, however often it is used
-#   idleDays: 7      # Sign in again after this long without a run
+#   idleDays: 14     # Sign in again after this long without a run. Keep it longer than the gap
+#                    # between two runs: a monthly schedule needs more than 31
 #   # Which runs need it. `automations` covers schedules and event triggers, including events
 #   # sent to /api/agents/v1/events with a user's API key. Adding `apiKeys` covers the other
 #   # Agents API calls, and stops them for every user who has not signed in this way.

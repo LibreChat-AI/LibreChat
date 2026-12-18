@@ -11,6 +11,7 @@ import type { GatewayConfig } from './config';
 import { durableSlackMessage, makeSlackPlan, supportedRenderer } from './render';
 import { SlackClient, SlackWriteError } from './slack';
 import { ServiceError } from './transport';
+import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
 
 const progressRenderer = 'slack-progress-v1';
@@ -311,6 +312,7 @@ export class ChannelWorker {
           throw new Error('Invalid unstarted cancellation proof');
         run = prepared.settled;
         unstartedCancellation = true;
+        if (prepared.signInUrl) await this.promptSignIn(run, prepared.signInUrl, bundle, signal);
       } else {
         if (
           !prepared.apiKey.startsWith('sk-bound-') ||
@@ -756,6 +758,27 @@ export class ChannelWorker {
     }
     receipt.externalFileId = allocation.fileId;
     return settle('confirmed');
+  }
+
+  /** Best effort: the run is settled already, and their next message asks them again. */
+  private async promptSignIn(
+    run: ChannelRunView,
+    url: string,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { externalChannelId, actor } = run.admission;
+    try {
+      await new IdentityFlow(this.client, this.slack).promptSignIn(
+        externalChannelId,
+        actor.externalUserId,
+        url,
+        bundle,
+        signal,
+      );
+    } catch {
+      this.log.warn('sign_in_prompt_unavailable');
+    }
   }
 
   private async lifecycle(

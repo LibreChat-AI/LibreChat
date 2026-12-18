@@ -411,24 +411,24 @@ test('rejects unknown providers and malformed page input', async () => {
   expect((await get('/links/summary').expect(200)).body.providers).toHaveLength(1);
 });
 
-test('every way to unlink first removes what is stored for the runs of that user', async () => {
-  const [row] = slackRows;
-  const ways = [
+test('only an unlink that worked removes what is stored for the runs of that user', async () => {
+  const [row, other] = slackRows;
+  const refused = [
     () => del(`/links/slack/${row.linkId}`).send({ revision: 'stale' }),
     () => del('/links/slack').send({ expectedActiveCount: 99 }),
     () => del(`/links/${row.linkId}`).send({ revision: 'stale' }),
     () => del(`/links/discord.${randomUUID()}`).send({ revision: randomUUID() }),
   ];
-  for (const unlink of ways) {
-    onUnlink.mockClear();
-    await unlink();
-    expect(onUnlink.mock.calls).toEqual([['user-a']]);
-  }
+  onUnlink.mockClear();
+  for (const unlink of refused) await unlink();
+  expect(onUnlink).not.toHaveBeenCalled();
 
+  await del(`/links/slack/${row.linkId}`).send({ revision: row.revision }).expect(200);
+  expect(onUnlink.mock.calls).toEqual([['user-a']]);
+
+  /** The link is gone, but the user must hear that the sign-in is still there. */
   onUnlink.mockRejectedValueOnce(new Error('store unavailable'));
-  await del(`/links/slack/${row.linkId}`).send({ revision: row.revision }).expect(503);
-  const { all } = await pages('slack');
-  expect(all.find(({ linkId }) => linkId === row.linkId)).toMatchObject({ state: 'active' });
+  await del(`/links/slack/${other.linkId}`).send({ revision: other.revision }).expect(503);
 });
 
 test('single revoke is a revision CAS that returns the new revision', async () => {

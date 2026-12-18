@@ -107,6 +107,23 @@ describe('createBackgroundSignInHost', () => {
     ).not.toThrow();
   });
 
+  it('gives the readiness check the source the run will use, for automations only', async () => {
+    const automations = setup({ ...on, runs: ['automations'] });
+    const source = await automations.host.getUpstreamTokens(user);
+    await expect(source?.()).rejects.toBeInstanceOf(BackgroundSignInRequiredError);
+
+    expect(await setup(on).host.getUpstreamTokens(user)).toBeNull();
+    expect(await setup().host.getUpstreamTokens(user)).toBeNull();
+  });
+
+  it('accepts a user who may only use event triggers', async () => {
+    const { host, methods } = setup(on);
+    const role = { permissions: { [PermissionTypes.AGENT_EVENTS]: { [Permissions.USE]: true } } };
+    methods.getRoleByName.mockResolvedValue(role as unknown as IRole);
+
+    await expect(host.require('channels', 'user-1')).rejects.toMatchObject({ reason: 'missing' });
+  });
+
   it('passes an outage on instead of answering', async () => {
     const { host, methods } = setup(on);
     methods.findToken.mockRejectedValue(new Error('store unavailable'));

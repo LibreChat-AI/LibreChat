@@ -304,6 +304,17 @@ export async function hasChannelRunAuthority(
 
 export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelRunHandlers {
   const now = deps.now ?? Date.now;
+  /** Where the linked user signs in when a run may not act for them yet. Throws on an outage. */
+  const missingSignIn = async (userId: string): Promise<string | null> => {
+    try {
+      await deps.requireSignIn?.(userId);
+      return null;
+    } catch (error) {
+      if (!(error instanceof BackgroundSignInRequiredError)) throw error;
+      const base = (deps.publicBaseUrl ?? 'http://localhost:3080').replace(/\/+$/, '');
+      return `${base}${BACKGROUND_SIGN_IN_PATH}`;
+    }
+  };
   const getLeaseMs = deps.getLeaseMs ?? (async () => deps.leaseMs ?? 60_000);
   async function hasAuthority(channel: AgentChannelRecord, run: ChannelRunRecord) {
     return hasChannelRunAuthority(channel, run, deps.resolvePrincipal);
@@ -585,14 +596,9 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(403).json({ error: 'channel_link_required' });
         return;
       }
-      try {
-        await deps.requireSignIn?.(principal.userId);
-      } catch (error) {
-        if (!(error instanceof BackgroundSignInRequiredError)) throw error;
-        const base = (deps.publicBaseUrl ?? 'http://localhost:3080').replace(/\/+$/, '');
-        res
-          .status(403)
-          .json({ error: CHANNEL_SIGN_IN_REQUIRED, url: `${base}${BACKGROUND_SIGN_IN_PATH}` });
+      const signInUrl = await missingSignIn(principal.userId);
+      if (signInUrl) {
+        res.status(403).json({ error: CHANNEL_SIGN_IN_REQUIRED, url: signInUrl });
         return;
       }
       const result = await deps.storage.admit(
@@ -705,6 +711,24 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           return;
         }
         run = recovered;
+      }
+      /** It ended after the message was admitted. Nothing has run, so the message ends here. */
+      const signInUrl = run.execution?.apiKeyId ? null : await missingSignIn(run.principal.userId);
+      if (signInUrl) {
+        if (!(await deps.storage.requestCancel(run, run.runId))) {
+          res.status(409).json({ error: 'run_not_cancellable' });
+          return;
+        }
+        const settled = await deps.storage.finishUnstartedResponseCancellation(
+          channel.tenantId ?? '_',
+          binding.fence,
+          now(),
+        );
+        res.json({
+          settled: await presentRun(channel, settled),
+          signInUrl,
+        } satisfies ChannelResponsePreparation);
+        return;
       }
       if (!deps.responseCredential) {
         res.status(503).json({ error: 'response_credential_unavailable' });

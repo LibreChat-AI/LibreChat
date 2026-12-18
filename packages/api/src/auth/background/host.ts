@@ -7,6 +7,7 @@ import type {
   BackgroundSignInPrincipal,
   BackgroundSignInRevocation,
   BackgroundSignInSettings,
+  BackgroundSignInSource,
 } from './service';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { BackgroundSignInHttp } from './http';
@@ -16,8 +17,12 @@ import { createBackgroundSignIn } from './service';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PRINCIPAL_FIELDS = '_id provider tenantId openidId openidIssuer role';
-/** Either lets a user start runs that act without them: keys and channels, or schedules. */
-const RUN_PERMISSIONS = [PermissionTypes.REMOTE_AGENTS, PermissionTypes.SCHEDULES] as const;
+/** Any of these lets a user start runs that act without them. */
+const RUN_PERMISSIONS = [
+  PermissionTypes.REMOTE_AGENTS,
+  PermissionTypes.SCHEDULES,
+  PermissionTypes.AGENT_EVENTS,
+] as const;
 
 export interface BackgroundSignInHostDependencies {
   methods: BackgroundSignInDependencies['store'] & {
@@ -40,6 +45,8 @@ export interface BackgroundSignInHost extends BackgroundSignInHttp {
   require(run: BackgroundSignInRun, userId: string): Promise<void>;
   /** Whether the user must sign in first. Throws when that cannot be told right now. */
   isBlocked(run: BackgroundSignInRun, userId: string): Promise<boolean>;
+  /** The tokens a schedule or event would run with, for the check made before it starts. */
+  getUpstreamTokens(user: IUser): Promise<BackgroundSignInSource | null>;
   /** Removes the sign-in of a user who may no longer start any of these runs. */
   recheck(userId: string): Promise<void>;
   revoke(user: IUser, reason: BackgroundSignInRevocation): Promise<void>;
@@ -99,6 +106,7 @@ export function createBackgroundSignInHost({
         (await methods.getAgentApiKeyById(keyId, userId))?.binding != null,
     }),
     require,
+    getUpstreamTokens: (user) => signIn.source('automations', toBackgroundSignInPrincipal(user)),
     async isBlocked(run, userId) {
       try {
         await require(run, userId);

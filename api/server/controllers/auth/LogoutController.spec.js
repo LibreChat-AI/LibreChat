@@ -100,9 +100,12 @@ describe('LogoutController', () => {
     expect(res.status).toHaveBeenCalledWith(200);
 
     mockRevokeBackgroundSignIn.mockRejectedValueOnce(new Error('store unavailable'));
+    mockLogoutUser.mockClear();
     const failed = buildRes();
     await logoutController(buildReq(), failed);
     expect(failed.status).toHaveBeenCalledWith(500);
+    // The session itself was ended first.
+    expect(mockLogoutUser).toHaveBeenCalled();
   });
 
   describe('id_token_hint from session', () => {

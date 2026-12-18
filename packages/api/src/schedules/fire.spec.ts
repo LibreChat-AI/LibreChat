@@ -914,12 +914,6 @@ describe('fireSchedule', () => {
     expect(calls.skipped).toEqual(['skipped_balance']);
   });
 
-  /**
-   * The HTTP terms gate refuses the loopback dispatch of an owner who has not accepted the
-   * terms, which dead-letters the delivery and walks the schedule toward `too_many_failures`.
-   * Refusing at admission instead keeps the schedule enabled for the owner to resume by
-   * accepting, and starts no MCP preflight, balance write, capacity slot or run row for them.
-   */
   describe('owner must sign in again', () => {
     it('turns the schedule off with that reason before any admission work', async () => {
       const { methods, runs, calls } = makeMethods();
@@ -941,6 +935,21 @@ describe('fireSchedule', () => {
       expect(runs.size).toBe(0);
     });
 
+    it('leaves the schedule on when its owner runs it by hand, and tells them', async () => {
+      const { methods, calls } = makeMethods();
+      const result = await fireSchedule(
+        makeDeps(methods, { isSignInRequired: async () => true }),
+        makeSchedule(),
+        LIMITS,
+        dueAt(),
+        { manual: true },
+      );
+
+      expect(result).toMatchObject({ fired: false, skipped: 'sign_in_required' });
+      expect(result.error).toContain('Sign in');
+      expect(calls.disable).toEqual([]);
+    });
+
     it('keeps the schedule on and the occurrence due through an outage', async () => {
       const { methods, calls } = makeMethods();
       const outage = new Error('store unavailable');
@@ -956,6 +965,12 @@ describe('fireSchedule', () => {
     });
   });
 
+  /**
+   * The HTTP terms gate refuses the loopback dispatch of an owner who has not accepted the
+   * terms, which dead-letters the delivery and walks the schedule toward `too_many_failures`.
+   * Refusing at admission instead keeps the schedule enabled for the owner to resume by
+   * accepting, and starts no MCP preflight, balance write, capacity slot or run row for them.
+   */
   describe('owner has not accepted the terms of service', () => {
     it('skips the occurrence before any admission work and keeps the schedule enabled', async () => {
       const { methods, runs, calls } = makeMethods();

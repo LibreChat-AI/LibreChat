@@ -14,8 +14,12 @@ import { getSafeErrorMetadata } from '~/utils';
 
 export const BACKGROUND_SIGN_IN_TOKEN_TYPE = 'background_sign_in';
 export const BACKGROUND_SIGN_IN_FLOW_MS: number = 10 * 60 * 1000;
-/** A run must not start on a token about to expire: its headers are resolved once. */
-const REFRESH_SKEW_MS = 5 * 60 * 1000;
+/** A token is renewed this long before it ends, so a run does not start on one about to expire. */
+const RENEW_BEFORE_MS = 5 * 60 * 1000;
+/** A short-lived token is kept for most of its life instead, but never into its last minute. */
+const RENEW_BEFORE_MIN_MS = 60 * 1000;
+/** How long an access token with no stated lifetime is reused. */
+const UNSTATED_LIFETIME_MS = 5 * 60 * 1000;
 /** Outlives one provider request, so a live replica never loses its claim. */
 const CLAIM_MS = 60 * 1000;
 const CLAIM_POLL_MS = 200;
@@ -36,7 +40,6 @@ export interface BackgroundSignInPrincipal {
   openidId?: string;
   openidIssuer?: string;
   role?: string;
-  email?: string;
 }
 
 /** What the identity provider issued. `subject` and `issuer` come from a validated ID token. */
@@ -56,7 +59,6 @@ export interface BackgroundSignInProvider {
     state: string;
     nonce: string;
     codeChallenge: string;
-    loginHint?: string;
   }): Promise<string>;
   exchange(
     callback: URL,
@@ -94,10 +96,18 @@ export interface BackgroundSignInTokens {
   expires_at?: number;
 }
 
+/** `forceRefresh` replaces the token this source handed out last, after a server rejected it. */
+export type BackgroundSignInSource = (options?: {
+  forceRefresh?: boolean;
+  signal?: AbortSignal;
+}) => Promise<BackgroundSignInTokens>;
+
 export interface BackgroundSignInStatus {
+  /** Whether this user can store a sign-in. */
   enabled: boolean;
   connected: boolean;
   connectedAt?: number;
+  /** When it ends if no run uses it before then. */
   expiresAt?: number;
 }
 
@@ -118,6 +128,12 @@ export interface BackgroundSignIn {
   recognize(flow: string, state: string): Promise<string | null>;
   complete(flow: string, callback: URL): Promise<void>;
   resolve(user: BackgroundSignInPrincipal): Promise<BackgroundSignInTokens>;
+  isEnabled(): Promise<boolean>;
+  /** A source a run can ask again while it works, or null when it needs no stored sign-in. */
+  source(
+    run: BackgroundSignInRun,
+    user: BackgroundSignInPrincipal,
+  ): Promise<BackgroundSignInSource | null>;
   /** The tokens a run must carry, or null when this kind of run or this user needs none. */
   provide(
     run: BackgroundSignInRun,
@@ -141,7 +157,9 @@ const signInSchema = z.object({
   accessToken: z.string().min(1),
   refreshToken: z.string().min(1),
   idToken: z.string().optional(),
-  expiresAt: z.number(),
+  /** Absent when the provider did not say. */
+  expiresAt: z.number().optional(),
+  renewAt: z.number(),
   capturedAt: z.number(),
   usedAt: z.number(),
   claimedUntil: z.number().optional(),
@@ -196,14 +214,15 @@ function sameText(left: string, right: string): boolean {
 const tokensOf = (record: SignInRecord): BackgroundSignInTokens => ({
   access_token: record.accessToken,
   ...(record.idToken ? { id_token: record.idToken } : {}),
-  expires_at: Math.floor(record.expiresAt / 1000),
+  ...(record.expiresAt != null ? { expires_at: Math.floor(record.expiresAt / 1000) } : {}),
 });
 
 /**
  * A sign-in a user gives for runs that act for them while they are away: channel messages,
- * schedules, events and API keys. It comes from its own authorization, never from the browser session, so
- * neither one's refresh can invalidate the other's. Records live encrypted in the token
- * collection, one per user, tenant and issuer, and change only by a conditional update.
+ * schedules, events and API keys. It comes from its own authorization, never from the browser
+ * session, so neither one's refresh can invalidate the other's. Records live encrypted in the
+ * token collection, one per user, tenant and issuer. A write replaces only the exact version that
+ * was read; a revocation deletes whatever is there.
  */
 export function createBackgroundSignIn({
   store,
@@ -308,18 +327,25 @@ export function createBackgroundSignIn({
     return undefined;
   }
 
+  /** Returns undefined when the row moved on: the user may have signed in again meanwhile. */
   async function refuse(
     user: BackgroundSignInPrincipal,
     token: string,
     reason: BackgroundSignInRequiredReason,
-  ): Promise<never> {
-    await remove(user, token);
+  ): Promise<undefined> {
+    const { deletedCount } = await remove(user, token);
+    if (!deletedCount) return undefined;
     audit(reason === 'expired' || reason === 'idle' ? 'expired' : 'deleted', user, reason);
     throw new BackgroundSignInRequiredError(reason);
   }
 
-  /** An access token with no stated lifetime is used for this run and refreshed for the next. */
-  const expiryOf = (grant: BackgroundSignInGrant): number => grant.expiresAt ?? now();
+  function lifetimeOf({
+    expiresAt,
+  }: BackgroundSignInGrant): Pick<SignInRecord, 'expiresAt' | 'renewAt'> {
+    if (expiresAt == null) return { expiresAt, renewAt: now() + UNSTATED_LIFETIME_MS };
+    const early = Math.max(RENEW_BEFORE_MIN_MS, (expiresAt - now()) / 3);
+    return { expiresAt, renewAt: expiresAt - Math.min(RENEW_BEFORE_MS, early) };
+  }
 
   /**
    * Refreshes under the claim stored as `token`. Returns undefined when the row moved on, so the
@@ -352,7 +378,7 @@ export function createBackgroundSignIn({
       accessToken: grant.accessToken,
       refreshToken: grant.refreshToken ?? record.refreshToken,
       idToken: grant.idToken ?? record.idToken,
-      expiresAt: expiryOf(grant),
+      ...lifetimeOf(grant),
       usedAt: now(),
       claimedUntil: undefined,
     };
@@ -363,10 +389,13 @@ export function createBackgroundSignIn({
           audit('refreshed', user);
           return next;
         }
-        /** Only a later claim on this same sign-in is overwritten: this holds the newer token. */
         const current = await read(user);
         if (current.state !== 'signed_in' || current.record.lineage !== record.lineage)
           return undefined;
+        /** This very write landed although the store reported an error. */
+        if (current.record.accessToken === next.accessToken) return next;
+        /** Only a claim on the token spent here is overwritten, never one saved after it. */
+        if (current.record.refreshToken !== record.refreshToken) return undefined;
         expected = current.token;
       } catch {
         /** Already logged. A write that landed before its error is found by the next read. */
@@ -413,7 +442,11 @@ export function createBackgroundSignIn({
     throw new BackgroundSignInRequiredError('permission_lost');
   }
 
-  async function resolve(user: BackgroundSignInPrincipal): Promise<BackgroundSignInTokens> {
+  /** `rejected` is an access token a server turned down, so it is replaced before its time. */
+  async function obtain(
+    user: BackgroundSignInPrincipal,
+    rejected?: string,
+  ): Promise<BackgroundSignInTokens> {
     const settings = await getSettings();
     if (!settings.enabled) throw new BackgroundSignInError('disabled');
     await assertAllowed(user);
@@ -426,14 +459,16 @@ export function createBackgroundSignIn({
       if (current.state !== 'signed_in') throw new BackgroundSignInRequiredError('missing');
       const { token, record } = current;
       const reason = invalidity(user, record, settings);
-      if (reason) return refuse(user, token, reason);
+      if (reason) {
+        await refuse(user, token, reason);
+        continue;
+      }
 
-      if (record.expiresAt - REFRESH_SKEW_MS > now()) {
+      if (record.renewAt > now() && record.accessToken !== rejected) {
         const interval = Math.min(USE_INTERVAL_MS, settings.idleMs / 4);
         const isDue = record.claimedUntil == null && record.usedAt + interval <= now();
         if (isDue && !(await writeSignIn(user, token, { ...record, usedAt: now() }, settings)))
           continue;
-        audit('used', user);
         return tokensOf(record);
       }
       if (record.claimedUntil != null && record.claimedUntil > now()) {
@@ -444,11 +479,33 @@ export function createBackgroundSignIn({
       const claimed = { ...record, claimedUntil: now() + CLAIM_MS };
       const claim = await writeSignIn(user, token, claimed, settings);
       const refreshed = claim ? await refresh(user, claim, claimed, settings) : undefined;
-      if (!refreshed) continue;
-      audit('used', user);
-      return tokensOf(refreshed);
+      if (refreshed) return tokensOf(refreshed);
     }
     throw new BackgroundSignInError('unavailable');
+  }
+
+  async function resolve(user: BackgroundSignInPrincipal): Promise<BackgroundSignInTokens> {
+    const tokens = await obtain(user);
+    audit('used', user);
+    return tokens;
+  }
+
+  async function source(
+    run: BackgroundSignInRun,
+    user: BackgroundSignInPrincipal,
+  ): Promise<BackgroundSignInSource | null> {
+    const { enabled, runs } = await getSettings();
+    if (!enabled || !runs.includes(run) || user.provider !== 'openid') return null;
+    let last: string | undefined;
+    return async ({ forceRefresh, signal } = {}) => {
+      signal?.throwIfAborted();
+      /** One audit line for the run, not one for each server it calls. */
+      const tokens = last
+        ? await obtain(user, forceRefresh ? last : undefined)
+        : await resolve(user);
+      last = tokens.access_token;
+      return tokens;
+    };
   }
 
   const hasLapsed = (flow: Flow): boolean => flow.startedAt + BACKGROUND_SIGN_IN_FLOW_MS <= now();
@@ -500,7 +557,7 @@ export function createBackgroundSignIn({
       accessToken: grant.accessToken,
       refreshToken: grant.refreshToken,
       idToken: grant.idToken,
-      expiresAt: expiryOf(grant),
+      ...lifetimeOf(grant),
       capturedAt: now(),
       usedAt: now(),
     };
@@ -557,7 +614,6 @@ export function createBackgroundSignIn({
         state: flow.state,
         nonce: flow.nonce,
         codeChallenge: createHash('sha256').update(flow.codeVerifier).digest('base64url'),
-        loginHint: user.email,
       })
       .catch(() => {
         throw new BackgroundSignInError('unavailable');
@@ -568,20 +624,21 @@ export function createBackgroundSignIn({
 
   async function status(user: BackgroundSignInPrincipal): Promise<BackgroundSignInStatus> {
     const settings = await getSettings();
-    if (!settings.enabled) return { enabled: false, connected: false };
+    if (!settings.enabled || user.provider !== 'openid' || !user.openidId)
+      return { enabled: false, connected: false };
     const current = await read(user);
+    if (!(await permitted(user))) {
+      if (current.state === 'signed_in') await revoke(user, 'permission_lost');
+      return { enabled: false, connected: false };
+    }
     if (current.state !== 'signed_in' || invalidity(user, current.record, settings))
       return { enabled: true, connected: false };
-    if (!(await permitted(user))) {
-      await revoke(user, 'permission_lost');
-      return { enabled: true, connected: false };
-    }
-    const { capturedAt } = current.record;
+    const { capturedAt, usedAt } = current.record;
     return {
       enabled: true,
       connected: true,
       connectedAt: capturedAt,
-      expiresAt: capturedAt + settings.maxAgeMs,
+      expiresAt: Math.min(capturedAt + settings.maxAgeMs, usedAt + settings.idleMs),
     };
   }
 
@@ -595,10 +652,8 @@ export function createBackgroundSignIn({
       const flow = await openFlow(sealed);
       return flow && sameText(flow.state, state) ? flow.returnTo : null;
     },
-    async provide(run, user) {
-      const { enabled, runs } = await getSettings();
-      if (!enabled || !runs.includes(run) || user.provider !== 'openid') return null;
-      return resolve(user);
-    },
+    source,
+    isEnabled: async () => (await getSettings()).enabled,
+    provide: async (run, user) => (await (await source(run, user))?.()) ?? null,
   };
 }
