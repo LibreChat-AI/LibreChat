@@ -1370,6 +1370,7 @@ const revertAgentVersionHandler = async (req, res) => {
     const revertOptions = await authorizeAgentRestore({
       agent: existingAgent,
       versionTools: revertVersion.tools,
+      versionActions: revertVersion.actions,
       authorizeTools: async (request) => {
         const [availableTools, configServers] = await Promise.all([
           getCachedTools().then((t) => t ?? {}),
