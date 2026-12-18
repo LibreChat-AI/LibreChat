@@ -293,6 +293,8 @@ const initializeClientWithProvider = async ({
             req,
             contexts,
             createdAt: jobCreatedAt,
+            loadFiles: (fileIds) => db.getRunFileCandidates(fileIds, req.user.tenantId),
+            filterFiles: filterFilesByAgentAccess,
             requestFiles,
             getInputs,
             artifactPromises,

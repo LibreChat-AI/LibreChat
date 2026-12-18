@@ -11,15 +11,16 @@ import {
   runAsSystem,
 } from '@librechat/data-schemas';
 import type {
+  ChannelRunFence,
+  ChannelRunPreview,
+  ChannelDeliveryPlan,
+  ChannelRunSummary,
+} from 'librechat-data-provider';
+import type {
   ChannelRunStorage,
   ChannelRunEnrollment,
   ChannelRunRecord,
 } from '@librechat/data-schemas';
-import type {
-  ChannelRunFence,
-  ChannelDeliveryPlan,
-  ChannelRunSummary,
-} from 'librechat-data-provider';
 import {
   createBackgroundResponseQueue,
   createBackgroundResponseEnvelope,
@@ -1218,6 +1219,133 @@ it('persists progress handles and monotonic update intent, freezing ambiguous wr
       ),
     ).rejects.toMatchObject({ code: 'stale_fence' });
   }));
+
+describe('streamed preview record', () => {
+  async function executing() {
+    await storage.admit(enrollment(), 100);
+    const claimed = (await storage.claim(tenantId, 'channel', 'one', 100, 100))!;
+    return storage.prepareExecution(tenantId, fence(claimed), 101);
+  }
+
+  it('records one start before Slack is asked, and a repeated begin returns the same record', () =>
+    scope(async () => {
+      const run = await executing();
+      const begun = await storage.beginPreview(tenantId, fence(run), 102);
+      expect(begun.preview).toEqual({
+        rendererVersion: 'slack-preview-v1',
+        outcome: 'inflight',
+        attempts: 1,
+      });
+      expect((await storage.beginPreview(tenantId, fence(run), 103)).preview).toEqual(
+        begun.preview,
+      );
+      const settled = await storage.settlePreview(
+        tenantId,
+        fence(run),
+        { outcome: 'confirmed', attempts: 1, externalMessageKey: 'C1:preview' },
+        104,
+      );
+      expect(settled.preview).toMatchObject({
+        outcome: 'confirmed',
+        externalMessageKey: 'C1:preview',
+      });
+      expect((await storage.beginPreview(tenantId, fence(run), 105)).preview).toEqual(
+        settled.preview,
+      );
+      // A repeated settlement of the same outcome changes nothing; another outcome is refused.
+      await storage.settlePreview(
+        tenantId,
+        fence(run),
+        { outcome: 'confirmed', attempts: 1, externalMessageKey: 'C1:preview' },
+        106,
+      );
+      await expect(
+        storage.settlePreview(tenantId, fence(run), { outcome: 'unknown', attempts: 1 }, 107),
+      ).rejects.toMatchObject({ code: 'invalid_transition' });
+    }));
+
+  it('starts again only after a deferred start, at its time and at most three times', () =>
+    scope(async () => {
+      const run = await executing();
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const at = 100 + attempt * 10;
+        expect((await storage.beginPreview(tenantId, fence(run), at)).preview).toMatchObject({
+          outcome: 'inflight',
+          attempts: attempt,
+        });
+        await storage.settlePreview(
+          tenantId,
+          fence(run),
+          {
+            outcome: 'retryable',
+            attempts: attempt,
+            retryAt: at + 5,
+            errorCode: 'transport_retryable',
+          },
+          at + 1,
+        );
+        expect((await storage.beginPreview(tenantId, fence(run), at + 2)).preview).toMatchObject({
+          outcome: 'retryable',
+          attempts: attempt,
+        });
+      }
+      expect((await storage.beginPreview(tenantId, fence(run), 150)).preview).toMatchObject({
+        outcome: 'retryable',
+        attempts: 3,
+      });
+    }));
+
+  it('refuses a settlement that does not match its start', () =>
+    scope(async () => {
+      const run = await executing();
+      await expect(
+        storage.settlePreview(tenantId, fence(run), { outcome: 'unknown', attempts: 1 }, 102),
+      ).rejects.toMatchObject({ code: 'invalid_transition' });
+      await storage.beginPreview(tenantId, fence(run), 102);
+      const receipts: Omit<ChannelRunPreview, 'rendererVersion'>[] = [
+        { outcome: 'confirmed', attempts: 1 },
+        { outcome: 'unknown', attempts: 2 },
+        { outcome: 'retryable', attempts: 1 },
+        { outcome: 'permanent_failure', attempts: 1, externalMessageKey: 'C1:preview' },
+      ];
+      for (const receipt of receipts)
+        await expect(
+          storage.settlePreview(tenantId, fence(run), receipt, 103),
+        ).rejects.toMatchObject({ code: 'invalid_transition' });
+    }));
+
+  it('never starts for a run that is not writing its answer', () =>
+    scope(async () => {
+      await storage.admit(enrollment(), 100);
+      const queued = (await storage.claim(tenantId, 'channel', 'one', 100, 100))!;
+      await expect(storage.beginPreview(tenantId, fence(queued), 101)).rejects.toMatchObject({
+        code: 'invalid_transition',
+      });
+      const run = await storage.prepareExecution(tenantId, fence(queued), 102);
+      await storage.requestCancel(run, run.runId);
+      await expect(storage.beginPreview(tenantId, fence(run), 103)).rejects.toMatchObject({
+        code: 'invalid_transition',
+      });
+    }));
+
+  it('treats a start nobody settled as unknown after a new holder or lost authority', () =>
+    scope(async () => {
+      const run = await executing();
+      await storage.beginPreview(tenantId, fence(run), 102);
+      const recovered = (await storage.claim(tenantId, 'channel', 'two', 201, 100))!;
+      expect(recovered.preview).toMatchObject({ outcome: 'unknown', attempts: 1 });
+      expect((await storage.beginPreview(tenantId, fence(recovered), 202)).preview).toMatchObject({
+        outcome: 'unknown',
+      });
+
+      await storage.admit(enrollment('second', 'other'), 300);
+      const other = (await storage.claim(tenantId, 'channel', 'three', 300, 100))!;
+      const started = await storage.prepareExecution(tenantId, fence(other), 301);
+      await storage.beginPreview(tenantId, fence(started), 302);
+      const lost = await storage.markAuthorityLost(tenantId, fence(started), 303);
+      expect(lost.preview).toMatchObject({ outcome: 'unknown' });
+    }));
+});
 
 it('allows known-handle terminal cleanup before final plan and never creates a new terminal surface', () =>
   scope(async () => {

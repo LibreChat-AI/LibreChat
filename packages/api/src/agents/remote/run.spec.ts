@@ -1,8 +1,10 @@
 import { createServer } from 'http';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
+import type { SubagentExecutionContext } from '@librechat/agents';
 import type { AddressInfo } from 'net';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
 import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
+import type { CodeExecutionContext } from '../execution';
 import type { RemoteRunSetup } from './setup';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
@@ -451,6 +453,70 @@ describe('createRemoteToolOptions', () => {
     expect(services.enrichTools).toHaveBeenCalledWith({
       result: { loadedTools: [] },
       ctx: child,
+    });
+  });
+
+  describe('when the agents share files', () => {
+    const context = { agent: { ...agent, id: 'agent-2' } } as RemoteToolContext;
+    const child = { rootRunId: 'run-1' } as SubagentExecutionContext;
+    const code = { codeSessionKey: 'shared' } as CodeExecutionContext;
+
+    function share({ active = true, prepared = true } = {}) {
+      const services = createServices();
+      const step = createStep();
+      const unshared = jest.spyOn(step.setup, 'getToolContext');
+      const provision = jest.fn();
+      const deliver = jest.fn();
+      services.provisionFiles.mockReturnValue(provision);
+      const runFiles = {
+        session: { isActive: () => active },
+        getContext: jest.fn(() => (prepared ? context : undefined)),
+        getCodeExecutionContext: jest.fn(() => (active ? code : undefined)),
+        wrapProvision: jest.fn(() => deliver),
+        wrapToolEnd: jest.fn(() => deliver),
+      };
+      const report = jest.fn();
+      const options = createRemoteToolOptions(
+        { ...step, runFiles: runFiles as unknown as RemoteRunStep['runFiles'] },
+        report,
+        services,
+        { getSkillToolDeps: () => ({}) },
+      );
+      const load = () =>
+        options.loadTools(['search'], 'agent-2', undefined, undefined, undefined, child);
+      return { options, services, runFiles, unshared, provision, deliver, report, load };
+    }
+
+    it('loads a subagent’s tools for the files and the code session it was given', async () => {
+      const { options, services, runFiles, unshared, provision, deliver, report, load } = share();
+
+      await load();
+
+      expect(runFiles.getContext).toHaveBeenCalledWith('agent-2', child);
+      expect(unshared).not.toHaveBeenCalled();
+      expect(services.loadTools).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: context.agent, runFileCodeExecutionContext: code }),
+      );
+      expect(options.runFiles).toBe(runFiles.session);
+      expect(runFiles.wrapProvision).toHaveBeenCalledWith(provision);
+      expect(runFiles.wrapToolEnd).toHaveBeenCalledWith(report);
+      expect(options).toMatchObject({ provisionFiles: deliver, toolEndCallback: deliver });
+    });
+
+    it('fails a subagent’s call whose files were not prepared, instead of using another agent’s', async () => {
+      const { services, load } = share({ prepared: false });
+
+      await expect(load()).rejects.toThrow('has not been prepared');
+      expect(services.loadTools).not.toHaveBeenCalled();
+    });
+
+    it('loads tools as any other run while nothing is shared', async () => {
+      const { unshared, runFiles, load } = share({ active: false });
+
+      await load();
+
+      expect(unshared).toHaveBeenCalledWith('agent-2', child);
+      expect(runFiles.getContext).not.toHaveBeenCalled();
     });
   });
 });

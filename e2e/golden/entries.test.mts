@@ -138,7 +138,7 @@ for (const [entry, begin] of Object.entries(entries())) {
     const agent = await run.agent('main', {
       subagents: { enabled: true, allowSelf: false, agent_ids: [child], shareFiles: true },
     });
-    if (entry === 'chat') run.script('main', { text: ['Done'] });
+    run.script('main', { text: ['Done'] });
     return put(agent, 'Delegate');
   });
 }

@@ -165,6 +165,21 @@ const progressSettleBody = z
       .strict(),
   })
   .strict();
+const previewBeginBody = z.object({ fence: fenceSchema }).strict();
+const previewSettleBody = z
+  .object({
+    fence: fenceSchema,
+    receipt: z
+      .object({
+        outcome: z.enum(['confirmed', 'retryable', 'unknown', 'permanent_failure']),
+        attempts: z.number().int().positive(),
+        externalMessageKey: id.optional(),
+        retryAt: z.number().int().nonnegative().optional(),
+        errorCode: id.optional(),
+      })
+      .strict(),
+  })
+  .strict();
 const settleBody = z
   .object({
     fence: fenceSchema,
@@ -236,6 +251,7 @@ export function channelRunView(run: ChannelRunRecord): ChannelRunView {
         }
       : undefined,
     progress: run.progress,
+    preview: run.preview,
     plan: run.plan
       ? { ...run.plan, parts: run.plan.parts.filter((part) => !part.traceUrl) }
       : undefined,
@@ -264,6 +280,8 @@ export type ChannelRunHandlers = Record<
   | 'beginProgress'
   | 'settleProgress'
   | 'reconcileProgress'
+  | 'beginPreview'
+  | 'settlePreview'
   | 'reconcileDelivery'
   | 'begin'
   | 'checkpointUpload'
@@ -878,6 +896,46 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
             channel.tenantId ?? '_',
             binding.fence,
             { ...parsed.data.receipt, revision: parsed.data.revision },
+            now(),
+          ),
+        ),
+      );
+    }),
+    beginPreview: guarded(async (req, res, channel) => {
+      const parsed = previewBeginBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'invalid_preview_operation' });
+        return;
+      }
+      const binding = await bound(req, res, channel, parsed.data.fence);
+      if (!binding) return;
+      res.json(
+        await presentRun(
+          channel,
+          await deps.storage.beginPreview(channel.tenantId ?? '_', binding.fence, now()),
+        ),
+      );
+    }),
+    settlePreview: guarded(async (req, res, channel) => {
+      const parsed = previewSettleBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'invalid_preview_receipt' });
+        return;
+      }
+      const binding = await bound(req, res, channel, parsed.data.fence);
+      if (!binding) return;
+      const key = parsed.data.receipt.externalMessageKey;
+      if (key && !key.startsWith(`${binding.run.admission.externalChannelId}:`)) {
+        res.status(400).json({ error: 'delivery_destination_mismatch' });
+        return;
+      }
+      res.json(
+        await presentRun(
+          channel,
+          await deps.storage.settlePreview(
+            channel.tenantId ?? '_',
+            binding.fence,
+            parsed.data.receipt,
             now(),
           ),
         ),

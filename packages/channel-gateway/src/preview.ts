@@ -1,0 +1,150 @@
+import { SlackWriteError } from './slack';
+
+/** Slack keeps at most 12,000 characters of one stream; the rest waits for the final answer. */
+export const PREVIEW_MAX_CHARS = 11_500;
+/** Slack ends a stream 10 minutes after it starts; stop it before that. */
+export const PREVIEW_LIFETIME_MS = 9 * 60_000;
+const REFUSAL_MEMORY_MS = 60 * 60_000;
+const IDLE_MS = 15 * 60_000;
+const MIN_PAUSE_MS = 5000;
+const PRESENTATION = '```librechat-presentation';
+const LONG_NOTE = '\n\n_… the full answer follows when it is complete._';
+const VIEW_NOTE = '\n\n_Preparing a formatted view…_';
+
+/**
+ * What a streamed reply may show of the answer so far. Each result begins with the result for any
+ * shorter text the answer started with, so the stream only ever adds text: a mention is broken
+ * up, a trailing piece that could still become a mention or a formatted view waits for the next
+ * look, and the text stops at a formatted view or at the stream's limit, with a note.
+ */
+export function previewText(answer: string): { text: string; note?: string } {
+  let end = answer.length;
+  let note: string | undefined;
+  const view = answer.indexOf(PRESENTATION);
+  if (view >= 0) {
+    end = view;
+    note = VIEW_NOTE;
+  } else {
+    for (let size = Math.min(PRESENTATION.length - 1, answer.length); size > 0; size--) {
+      if (PRESENTATION.startsWith(answer.slice(answer.length - size))) {
+        end = answer.length - size;
+        break;
+      }
+    }
+    if (end === answer.length && answer.endsWith('<')) end -= 1;
+  }
+  let text = answer.slice(0, end).replace(/<(?=[@!#])/g, '<\u200B');
+  if (text.length > PREVIEW_MAX_CHARS) {
+    text = text.slice(0, PREVIEW_MAX_CHARS);
+    note = LONG_NOTE;
+  }
+  if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
+  return note ? { text, note } : { text };
+}
+
+/** How Slack answered a request to start a streamed reply that did not succeed. */
+export type PreviewStartFailure =
+  | { kind: 'refused'; reason: string }
+  | { kind: 'deferred'; retryAfterMs: number }
+  | { kind: 'unknown' };
+
+const outages = new Set(['internal_error', 'fatal_error', 'service_unavailable']);
+
+/**
+ * The one place that decides whether Slack refused streaming. A refusal created no message: the
+ * run is delivered as it would be without a preview. A rate limit may be tried again later. Any
+ * other failure may have started a message, so it is never repeated.
+ */
+export function previewRefusal(error: unknown): PreviewStartFailure {
+  if (!(error instanceof SlackWriteError)) return { kind: 'unknown' };
+  if (error.outcome === 'retryable')
+    return { kind: 'deferred', retryAfterMs: Math.max(MIN_PAUSE_MS, error.retryAfterMs) };
+  if (error.platform && !outages.has(error.platform))
+    return { kind: 'refused', reason: error.platform };
+  if (error.outcome === 'permanent') return { kind: 'refused', reason: 'http_rejected' };
+  return { kind: 'unknown' };
+}
+
+/** A streamed reply this process started and may still add to. */
+export interface PreviewStream {
+  key: string;
+  channel: string;
+  ts: string;
+  /** The text the stream shows, as `previewText` made it. */
+  shown: string;
+  startedAt: number;
+  lastWrite: number;
+  /** Nothing more is written to it until the final answer. */
+  closed: boolean;
+}
+
+interface Budget {
+  starts: number[];
+  appends: number[];
+  pausedUntil: number;
+}
+
+/**
+ * Stream state for the gateway process, not for one worker: shared workspaces make a new worker
+ * for every turn, and a bound worker gives up its lease every few polls. Only the lease holder
+ * touches a run's entry.
+ */
+export class Previews {
+  private readonly streams = new Map<string, PreviewStream>();
+  private readonly budgets = new Map<string, Budget>();
+  private readonly refused = new Map<string, number>();
+
+  stream(runId: string, now: number): PreviewStream | undefined {
+    this.sweep(now);
+    return this.streams.get(runId);
+  }
+
+  keep(runId: string, stream: PreviewStream): void {
+    this.streams.set(runId, stream);
+  }
+
+  forget(runId: string): void {
+    this.streams.delete(runId);
+  }
+
+  /** Whether the workspace refused streaming within the last hour. */
+  refusedBy(team: string, now: number): boolean {
+    return (this.refused.get(team) ?? 0) > now;
+  }
+
+  refuse(team: string, now: number): void {
+    this.refused.set(team, now + REFUSAL_MEMORY_MS);
+  }
+
+  /** Takes one call from the workspace's per-minute budget; false when there is none left. */
+  take(team: string, kind: 'start' | 'append', limit: number, now: number): boolean {
+    const budget = this.budgets.get(team) ?? { starts: [], appends: [], pausedUntil: 0 };
+    this.budgets.set(team, budget);
+    if (budget.pausedUntil > now) return false;
+    const calls = kind === 'start' ? budget.starts : budget.appends;
+    while (calls.length && calls[0] <= now - 60_000) calls.shift();
+    if (calls.length >= limit) return false;
+    calls.push(now);
+    return true;
+  }
+
+  /** After a rate limit, no preview call for the workspace until Slack's wait has passed. */
+  pause(team: string, waitMs: number, now: number): void {
+    const budget = this.budgets.get(team) ?? { starts: [], appends: [], pausedUntil: 0 };
+    budget.pausedUntil = now + Math.max(MIN_PAUSE_MS, waitMs);
+    this.budgets.set(team, budget);
+  }
+
+  private sweep(now: number): void {
+    for (const [runId, stream] of this.streams)
+      if (now - Math.max(stream.lastWrite, stream.startedAt) > IDLE_MS) this.streams.delete(runId);
+    for (const [team, until] of this.refused) if (until <= now) this.refused.delete(team);
+    for (const [team, budget] of this.budgets)
+      if (
+        budget.pausedUntil <= now &&
+        budget.starts.every((at) => at <= now - 60_000) &&
+        budget.appends.every((at) => at <= now - 60_000)
+      )
+        this.budgets.delete(team);
+  }
+}

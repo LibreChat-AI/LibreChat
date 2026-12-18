@@ -7,10 +7,15 @@ import type {
   MessageDeltaEvent,
   ReasoningDeltaEvent,
 } from '@librechat/agents';
-import type { TAttachment } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import type {
+  RemoteAgentDeps,
+  RemoteAgentHost,
+  RemoteChatOutput,
+  RemoteRunFileTurn,
+  RemoteToolEndOptions,
+} from './ports';
 import type { ContentTraversalLimitError, TextContentFragment } from '~/protection';
-import type { RemoteAgentDeps, RemoteAgentHost, RemoteChatOutput } from './ports';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { RemoteFailureAgent } from '../failures/remote';
@@ -277,10 +282,11 @@ export async function runRemoteChat(
   );
 
   const conversationId = resolveChatConversationId(request);
-  const artifactPromises: Promise<TAttachment | null>[] = [];
+  const artifactPromises: RemoteToolEndOptions['artifactPromises'] = [];
   let artifactWritesCovered = false;
   let failureAgents: readonly RemoteFailureAgent[] = [];
   let sdkFiles: RemoteSdkFileTurn | undefined;
+  let runFileTurn: RemoteRunFileTurn | undefined;
   const waitForArtifacts = () =>
     waitForAgentExecutionWrites(artifactPromises).catch((error) => {
       logger.warn(`${LOG_PREFIX} Error processing artifacts:`, helpers.getSafeErrorMetadata(error));
@@ -300,7 +306,7 @@ export async function runRemoteChat(
      * execution must observe it after durable enrollment and before provider work. */
     isPrincipalActive: deps.db.isSubagentOwnerAdmissible,
     release: async () => {
-      await sdkFiles?.session.close();
+      await Promise.all([sdkFiles?.session.close(), runFileTurn?.close()]);
     },
     beforeSettle: (execution) => {
       if (!artifactWritesCovered && artifactPromises.length > 0) {
@@ -424,6 +430,7 @@ export async function runRemoteChat(
       });
 
       sdkFiles = services.openSdkFiles(agent);
+      runFileTurn = services.openRunFiles(agent);
       const { formattedMessages, initialSummary, indexTokenCountMap, applyContext } =
         await prepareRemoteChatPrompt(
           {
@@ -439,9 +446,10 @@ export async function runRemoteChat(
               principal,
               primaryConfig,
               recipients: runAgents,
-              getOwnedFiles: deps.db.getOwnedFiles,
+              getOwnedFiles: runFileTurn?.getOwnedFiles ?? deps.db.getOwnedFiles,
               getStrategyFunctions: deps.getStrategyFunctions,
               selectSdkFiles: sdkFiles?.selectFiles,
+              selectRunFiles: runFileTurn?.selectFiles,
             }),
             buildRunToolSet: helpers.buildRunToolSet,
             formatAgentMessages,
@@ -472,6 +480,12 @@ export async function runRemoteChat(
       }
 
       const collectedUsage: UsageMetadata[] = [];
+      const runFiles = runFileTurn?.bind({
+        contexts: agentToolContexts,
+        createdAt: execution.createdAt,
+        artifactPromises,
+        emitAttachment: output.attachments(),
+      });
       const toolEndCallback = output.toolEnd({
         artifactPromises,
         streamId: null,
@@ -479,6 +493,7 @@ export async function runRemoteChat(
           agentToolContexts,
           resolvePrimaryAgentId: () => primaryConfig.id,
           resolveExecutionContext: getRoutedToolContext,
+          resolveSharedContext: (id, child) => runFiles?.getContext(id ?? primaryConfig.id, child),
         }),
       });
 
@@ -486,6 +501,7 @@ export async function runRemoteChat(
         runId: responseId,
         agent,
         setup,
+        runFiles,
         execution,
         principal,
         executionContext,
