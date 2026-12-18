@@ -479,20 +479,49 @@ describe('Responses execution binding', () => {
         ),
       ).rejects.toMatchObject({ code: 'invalid_transition' });
     }));
-  it('does not claim an already issued credential could never have executed', () =>
+  it.each([
+    ['its key still exists', false, false],
+    ['a Response was stored before its key was deleted', true, true],
+    ['its key is deleted and no Response is stored', true, false],
+  ])('ends a cancelled run that was given a key only without a way to run: %s', (_, gone, stored) =>
     scope(async () => {
       const run = await prepared();
+      const key = await mongoose.models.AgentApiKey.create({
+        userId: new mongoose.Types.ObjectId(),
+        name: 'run',
+        keyHash: run.runId,
+        keyPrefix: 'sk-bound-',
+      });
+      const apiKeyId = String(key._id);
       await storage.attachResponseCredential(
         tenantId,
         fence(run),
-        { apiKeyId: 'issued', encryptedApiKey: 'ciphertext' },
+        { apiKeyId, encryptedApiKey: 'ciphertext' },
         102,
       );
       await storage.requestCancel(run, run.runId);
-      await expect(
-        storage.finishUnstartedResponseCancellation(tenantId, fence(run), 103),
-      ).rejects.toMatchObject({ code: 'invalid_transition' });
-    }));
+      if (stored) {
+        const response = await savedResponse(run);
+        await mongoose.models.StoredResponse.updateOne(
+          { responseId: response.responseId },
+          { $set: { sourceKeyId: apiKeyId } },
+        );
+      }
+      if (gone) await mongoose.models.AgentApiKey.deleteOne({ _id: key._id });
+      const finish = storage.finishUnstartedResponseCancellation(tenantId, fence(run), 103);
+      if (!gone || stored) {
+        await expect(finish).rejects.toMatchObject({ code: 'invalid_transition' });
+        expect((await storage.read(tenantId, 'channel', run.runId))?.execution?.apiKeyId).toBe(
+          apiKeyId,
+        );
+        return;
+      }
+      const ended = await finish;
+      expect(ended).toMatchObject({ state: 'delivering', snapshot: { status: 'cancelled' } });
+      expect(ended.execution?.apiKeyId).toBeUndefined();
+      expect(ended.execution?.encryptedApiKey).toBeUndefined();
+    }),
+  );
   it('binds the actual owner-scoped response idempotently', () =>
     scope(async () => {
       const run = await prepared();
