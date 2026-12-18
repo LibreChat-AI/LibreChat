@@ -14,6 +14,7 @@ export type {
 } from './provisioning';
 import { runAfterTransaction } from '~/utils/postCommit';
 export type { ResponseTurnWrites } from './responseTurn';
+export type { CreatePendingSkillRevisionInput, CreateSkillSuggestionInput } from './skillRevision';
 import type { ChannelStorageConfig } from 'librechat-data-provider';
 import { createSubagentContentMethods, type SubagentContentMethods } from './subagentContent';
 export type {
@@ -266,6 +267,11 @@ import { createListingModerationMethods, type ListingModerationMethods } from '.
 import { createListingBrowseMethods, type ListingBrowseMethods } from './listingBrowse';
 import { createListingInstallMethods, type ListingInstallMethods } from './listingInstall';
 import { createSkillLifecycleMethods, type SkillLifecycleMethods } from './skillLifecycle';
+import {
+  createSkillRevisionMethods,
+  type SkillRevisionMethods,
+  type SkillSuggestionOutcome,
+} from './skillRevision';
 import { createExhibitMethods, type ExhibitMethods } from './exhibit';
 import type {
   SkillSyncStatusInput,
@@ -414,6 +420,7 @@ export type AllMethods = {
   SkillMethods &
   SkillSyncMethods &
   SkillLifecycleMethods &
+  SkillRevisionMethods &
   ExhibitMethods &
   ListingMethods &
   ListingModerationMethods &
@@ -708,6 +715,7 @@ export function createMethods(
     ...skillMethods,
     ...createSkillSyncMethods(mongoose),
     ...createSkillLifecycleMethods(mongoose),
+    ...createSkillRevisionMethods(mongoose),
     ...createExhibitMethods(mongoose, aclEntryMethods),
     ...createListingMethods(mongoose),
     ...createListingModerationMethods(mongoose),
@@ -855,6 +863,8 @@ export type {
   UpsertSkillSyncCredentialInput,
   SkillSyncMethods,
   SkillLifecycleMethods,
+  SkillRevisionMethods,
+  SkillSuggestionOutcome,
   ExhibitMethods,
   AgentTriggerDeliveryMethods,
   AgentQueuedTurnMethods,

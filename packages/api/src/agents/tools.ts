@@ -38,6 +38,7 @@ import { collectReachableAgents } from './traversal';
 import { buildMcpIdentityMaps } from './mcpIdentity';
 import { unknownArguments } from '~/code/arguments';
 import { isDeferrableToolName } from './deferral';
+import { FILE_CHANGE_TITLE } from './edits';
 
 export const CREATE_FILE_TOOL_NAME = 'create_file';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
@@ -905,8 +906,9 @@ const SKILL_CREATE_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
       description: 'Must be true to replace an existing file. Refuses otherwise.',
       default: false,
     },
+    title: FILE_CHANGE_TITLE,
   },
-  required: ['path', 'content'],
+  required: ['path', 'content', 'title'],
 }) as LCTool['parameters'];
 
 const CODE_CREATE_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
@@ -966,8 +968,9 @@ const SKILL_EDIT_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
         required: ['old_text', 'new_text'],
       },
     },
+    title: FILE_CHANGE_TITLE,
   },
-  required: ['path'],
+  required: ['path', 'title'],
 }) as LCTool['parameters'];
 
 const CODE_EDIT_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({

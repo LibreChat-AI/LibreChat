@@ -9,6 +9,7 @@ const {
   createResponsesToolEndCallback,
 } = require('~/server/controllers/agents/callbacks');
 const {
+  getSkillLearningDeps,
   getSkillToolDeps,
   getSkillDbMethods,
   buildAgentToolContext,
@@ -70,6 +71,7 @@ module.exports = createRemoteAgentPorts({
   getLinkedInstructionsResolver,
   getSkillToolDeps,
   getSkillMethods: getSkillDbMethods,
+  skillLearningDeps: getSkillLearningDeps,
   getTokenConfigStore: () => getLogStores(CacheKeys.TOKEN_CONFIG),
   getKey: () => process.env.CREDS_KEY,
   getMCPManager,
