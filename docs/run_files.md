@@ -79,10 +79,10 @@ to agents outside the parent's configured subagent roster.
 ## Through the API
 
 Runs of `/api/agents/v1/chat/completions` and `/api/agents/v1/responses` share files in the same
-way, under the same two settings. A child receives the stored files that the caller names by
-`file_id` in the current input. A document sent inline or by URL is not stored, so only the agent
-it was sent to reads it. Files of somebody else are admitted only if the caller may use the agent
-they belong to through the API; access to that agent in the web chat is not enough.
+way, under the same two settings. A child receives the caller's own stored files that the current
+input names by `file_id`. A document sent inline or by URL is not stored, so only the agent it was
+sent to reads it. A child's setup files that belong to somebody else are used only if the caller
+may use that child through the API; access to it in the web chat is not enough.
 
 A published file is stored for the caller, as in the web chat. A streamed answer also reports it,
 as an `attachment` event on Chat Completions and as a `librechat:attachment` event on Responses.
