@@ -1149,6 +1149,89 @@ describe('streamed preview of the answer so far', () => {
     expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toEqual(['555.001']);
   }, 20_000);
 
+  test('a start that cannot be recorded is deleted even when stopping it times out', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world']);
+    f.hooks.slack = async (method) => {
+      if (method === 'chat.startStream') return slackOK({ channel: 'C1', ts: '555.001' });
+      if (method === 'chat.stopStream') {
+        await delay(2100);
+        throw new Error('timed out');
+      }
+      return slackOK({ channel: 'C1', ts: '123.800' });
+    };
+    const backend = f.backend.getMockImplementation();
+    if (!backend) throw new Error('Missing backend fixture');
+    f.backend.mockImplementation(async (input, init) =>
+      new URL(String(input)).pathname.endsWith('/preview/settle')
+        ? json({ error: 'unavailable' }, 503)
+        : backend(input, init),
+    );
+    await expect(f.execute()).rejects.toThrow();
+    expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toEqual(['555.001']);
+  }, 20_000);
+
+  test.each([
+    ['its first text', ['```librechat-presentation\n{']],
+    [
+      'added text',
+      ['Here:', 'Here:\n```librechat-presentation\n{', 'Here:\n```librechat-presentation\n{"a"'],
+    ],
+  ])(
+    'a formatted view in %s stops the stream at once, not at the end',
+    async (_, texts) => {
+      const f = fixture();
+      writes(
+        f,
+        texts.map((text) => (texts.length === 1 ? `Intro ${text}` : text)),
+      );
+      let stopsBeforeFinal = 0;
+      f.hooks.slack = async (method) => {
+        if (method === 'chat.startStream') return slackOK({ channel: 'C1', ts: '555.001' });
+        if (method === 'chat.stopStream' && f.state.state === 'executing') stopsBeforeFinal++;
+        return slackOK({ channel: 'C1', ts: '123.800' });
+      };
+      await f.execute();
+      expect(stopsBeforeFinal).toBe(1);
+      expect(calls(f, 'chat.stopStream')).toHaveLength(1);
+      expect(f.state.state).toBe('delivered');
+    },
+    20_000,
+  );
+
+  test.each([
+    [true, 'suspended'],
+    [false, null],
+  ])(
+    'a pause keeps the session waiting when native sessions are %p',
+    async (native, status) => {
+      const f = fixture();
+      writes(f, ['Hello']);
+      f.bundle.gateway.nativeSessions = native;
+      const grow = f.hooks.advance;
+      let poll = 0;
+      f.hooks.advance = () => {
+        if (poll++ === 0) return grow?.();
+        f.state.state = 'requires_action';
+        f.state.snapshot = {
+          status: 'requires_action',
+          text: '',
+          responseId: 'resp_test',
+          elapsedMs: 2,
+        };
+      };
+      f.hooks.slack = async (method) =>
+        method === 'chat.startStream'
+          ? slackOK({ channel: 'C1', ts: '555.001' })
+          : slackOK({ channel: 'C1', ts: '123.800' });
+      await expect(f.execute()).rejects.toThrow();
+      expect(calls(f, 'chat.stopStream').map((r) => r.body.get('session_status'))).toEqual([
+        status,
+      ]);
+    },
+    20_000,
+  );
+
   test("a server that does not offer previews gets exactly today's calls", async () => {
     const f = fixture();
     writes(f, ['Hello', 'Hello world']);

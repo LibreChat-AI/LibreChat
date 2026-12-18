@@ -156,6 +156,23 @@ export function recoveryEvent(error: unknown): string {
   return 'channel_run_held_for_recovery';
 }
 
+/** The Slack session status that fits where the run is. */
+function sessionStatusFor(run: ChannelRunView): 'active' | 'suspended' | 'processing' {
+  if (terminalSnapshot(run) || run.plan) return 'active';
+  return run.snapshot?.status === 'requires_action' ? 'suspended' : 'processing';
+}
+
+/**
+ * Stopping a stream sets its session to `active` unless told otherwise. Only a gateway that
+ * manages sessions says otherwise: without one, nothing would end a `processing` status later.
+ */
+function streamSession(
+  run: ChannelRunView,
+  bundle: ChannelBundle,
+): { sessionStatus?: ReturnType<typeof sessionStatusFor> } {
+  return bundle.gateway.nativeSessions ? { sessionStatus: sessionStatusFor(run) } : {};
+}
+
 export class ChannelWorker {
   private readonly owner = randomBytes(16).toString('hex');
   constructor(
@@ -279,9 +296,7 @@ export class ChannelWorker {
       check();
       let native = false;
       if (bundle.gateway.nativeSessions) {
-        let status: 'active' | 'suspended' | 'processing' = 'processing';
-        if (terminalSnapshot(current) || current.plan) status = 'active';
-        else if (current.snapshot?.status === 'requires_action') status = 'suspended';
+        const status = sessionStatusFor(current);
         if (!sessionRetry && sessionStatus === status && Date.now() - sessionUpdated < 60000)
           native = true;
         else if (terminalSnapshot(current) || Date.now() >= sessionRetry) {
@@ -411,7 +426,7 @@ export class ChannelWorker {
       run.plan.parts.length > 100
     )
       throw new Error('Unsupported delivery plan');
-    await this.stopPreview(run, token, signal);
+    await this.stopPreview(run, bundle, signal);
     const { rendererVersion: renderer, parts } = run.plan;
     let deliveryFailed = run.receipts.some(
       (receipt) =>
@@ -533,15 +548,15 @@ export class ChannelWorker {
       const stream = this.previews.stream(run.runId, now);
       if (stream?.key !== record.externalMessageKey || stream.closed) {
         // Started by another process, or before a restart: what it shows is unknown here.
-        if (!stream?.closed) await this.stopPreview(run, token, signal);
+        if (!stream?.closed) await this.stopPreview(run, bundle, signal);
         return run;
       }
       const next = run.live ? previewText(run.live.text) : undefined;
       if (!writing(run) || now - stream.startedAt >= PREVIEW_LIFETIME_MS)
-        await this.stopPreview(run, token, signal);
+        await this.stopPreview(run, bundle, signal);
       else if (next && !next.text.startsWith(stream.shown)) {
         this.log.warn('preview_text_diverged');
-        await this.stopPreview(run, token, signal);
+        await this.stopPreview(run, bundle, signal);
       } else if (
         next &&
         now - stream.lastWrite >= settings.intervalMs &&
@@ -561,7 +576,7 @@ export class ChannelWorker {
           );
           stream.shown = next.text;
           stream.lastWrite = now;
-          stream.closed = Boolean(next.note);
+          if (next.note) await this.stopPreview(run, bundle, signal);
         } catch (error) {
           if (error instanceof SlackWriteError && error.outcome === 'retryable') {
             this.previews.pause(team, error.retryAfterMs, now);
@@ -570,7 +585,7 @@ export class ChannelWorker {
           // An unconfirmed append may have been shown, so nothing more can be added safely.
           if (error instanceof SlackWriteError && error.platform === 'stopped_by_user')
             await this.stopRequested(run, signal);
-          await this.stopPreview(run, token, signal);
+          await this.stopPreview(run, bundle, signal);
         }
       }
       return run;
@@ -656,10 +671,10 @@ export class ChannelWorker {
         throw new Error('Preview settlement not persisted');
     } catch (error) {
       // Unrecorded, the message would stay beside the final answer: nobody else knows of it.
-      if (started) await this.discardPreview(token, started);
+      if (started) await this.discardPreview(run, bundle, started);
       throw error;
     }
-    if (started && receipt.externalMessageKey)
+    if (started && receipt.externalMessageKey) {
       this.previews.keep(run.runId, {
         key: receipt.externalMessageKey,
         channel: started.channel,
@@ -667,15 +682,17 @@ export class ChannelWorker {
         shown: first.text,
         startedAt: now,
         lastWrite: now,
-        closed: Boolean(first.note),
+        closed: false,
       });
+      if (first.note) await this.stopPreview(settled, bundle, signal);
+    }
     return { ...settled, live: run.live };
   }
 
   /** Ends the run's streamed reply where it is, once; it keeps its text until the final answer. */
   private async stopPreview(
     run: ChannelRunView,
-    token: string,
+    bundle: ChannelBundle,
     signal: AbortSignal,
   ): Promise<void> {
     const key = run.preview?.outcome === 'confirmed' ? run.preview.externalMessageKey : undefined;
@@ -694,8 +711,8 @@ export class ChannelWorker {
     });
     try {
       await this.slack.stopStream(
-        token,
-        target,
+        bundle.credentials.botToken,
+        { ...target, ...streamSession(run, bundle) },
         AbortSignal.any([signal, AbortSignal.timeout(2000)]),
       );
     } catch {
@@ -703,15 +720,24 @@ export class ChannelWorker {
     }
   }
 
-  private async discardPreview(token: string, started: { channel: string; ts: string }) {
-    const limited = AbortSignal.timeout(2000);
+  private async discardPreview(
+    run: ChannelRunView,
+    bundle: ChannelBundle,
+    started: { channel: string; ts: string },
+  ): Promise<void> {
+    const token = bundle.credentials.botToken;
     try {
-      await this.slack.stopStream(token, started, limited);
+      await this.slack.stopStream(
+        token,
+        { ...started, ...streamSession(run, bundle) },
+        AbortSignal.timeout(2000),
+      );
     } catch {
-      /* Deleting it below ends it as well. */
+      /* The message is deleted either way. */
     }
     try {
-      await this.slack.deleteMessage(token, started, limited);
+      // Its own time limit: a slow stop must not keep the delete from being sent.
+      await this.slack.deleteMessage(token, started, AbortSignal.timeout(2000));
     } catch {
       this.log.warn('optional_preview_cleanup_unavailable');
     }

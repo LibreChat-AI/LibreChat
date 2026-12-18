@@ -427,7 +427,10 @@ export class SlackClient {
   /** Ends a streamed reply where it is; one that has already ended counts as ended. */
   async stopStream(
     token: string,
-    stream: SlackMessageReceipt & { text?: string },
+    stream: SlackMessageReceipt & {
+      /** What Slack sets the session to; it uses `active` when this is left out. */
+      sessionStatus?: 'processing' | 'suspended' | 'active' | 'closed';
+    },
     signal?: AbortSignal,
   ): Promise<void> {
     try {
@@ -437,7 +440,7 @@ export class SlackClient {
         {
           channel: stream.channel,
           ts: stream.ts,
-          ...(stream.text ? { markdown_text: stream.text } : {}),
+          ...(stream.sessionStatus ? { session_status: stream.sessionStatus } : {}),
         },
         signal,
         true,
