@@ -244,3 +244,28 @@ export function setup(options: Setup = {}): Harness {
   after(() => harness.stop(), { timeout: 60_000 });
   return harness;
 }
+
+/** As `setup`, with a second server of the same installation; `second` talks to that one. */
+export function pair(options: Setup): { harness: Harness; second: Client } {
+  const harness = new Harness(options);
+  let other: Server | undefined;
+  before(
+    async () => {
+      await harness.start();
+      ({ server: other } = await harness.beside(options));
+    },
+    { timeout: 400_000 },
+  );
+  after(
+    async () => {
+      await other?.stop();
+      await harness.stop();
+    },
+    { timeout: 60_000 },
+  );
+  const origin = () => {
+    if (!other) throw new Error('The second server has not started');
+    return other.origin;
+  };
+  return { harness, second: new Client(origin, harness.timeline) };
+}
