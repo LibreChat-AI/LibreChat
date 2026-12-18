@@ -239,12 +239,15 @@ it('counts one user across batches of active skills without including pending de
 });
 
 it('stops promising coverage when shorter actor retention expires', async () => {
-  const { updateUsageCoverage, getUsageSince } = createUsageMethods(mongoose);
+  const { updateUsageCoverage, getUsageSince, recordItemUsage } = createUsageMethods(mongoose);
   const tenantId = 'mixed';
   await updateUsageCoverage(tenantId, now, 90);
   const at = new Date('2100-01-02');
   await recordItemUsage({ ...use, tenantId, at, retentionDays: 7 });
+  await updateUsageCoverage(tenantId, at, null);
+  await updateUsageCoverage(tenantId, at, 90);
+  await recordItemUsage({ ...use, tenantId, at, retentionDays: 7 });
   await updateUsageCoverage(tenantId, new Date('2100-01-05'), 90);
-  expect(await getUsageSince(tenantId, new Date('2100-01-08'))).toEqual(now);
+  expect(await getUsageSince(tenantId, new Date('2100-01-08'))).toEqual(at);
   expect(await getUsageSince(tenantId, new Date('2100-01-30'))).toEqual(new Date('2100-01-03'));
 });

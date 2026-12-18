@@ -63,6 +63,9 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
   const model = createUsageModel(mongoose);
   const coverage = createUsageCoverageModel(mongoose);
 
+  const observed = new Map<string | null, Map<string, Promise<void> | true>>();
+  let observedDay = 0;
+
   async function updateUsageCoverage(
     tenantId: string | undefined,
     at: Date,
@@ -72,6 +75,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     if (retentionDays === null) {
       // Only remove the marker. Never create a record while collection is off.
       await coverage.deleteOne(filter);
+      observed.delete(filter.tenantId);
       return;
     }
     const previous = await coverage.findOneAndUpdate(
@@ -79,6 +83,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
       { $min: { retentionDays }, $setOnInsert: { since: at } },
       { upsert: true, returnDocument: 'before' },
     );
+    if (!previous) observed.delete(filter.tenantId);
     // Older buckets keep their earlier expiry. After an increase we can
     // guarantee complete windows only from the change forward.
     if (previous && previous.retentionDays < retentionDays) {
@@ -110,16 +115,16 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
 
   // Coalesce shorter policies by tenant and UTC day, never by actor. The
   // default TTL needs no extra write. Only deployment changes create coverage.
-  const observed = new Map<string, Promise<void> | true>();
-  let observedDay = 0;
   async function noteRetention(tenantId: string | null, days: number, day: Date) {
     const today = midnight(new Date()).getTime();
     if (today !== observedDay) {
       observed.clear();
       observedDay = today;
     }
-    const key = JSON.stringify([tenantId, days, day]);
-    const existing = observed.get(key);
+    const policies = observed.get(tenantId) ?? new Map<string, Promise<void> | true>();
+    observed.set(tenantId, policies);
+    const key = days + ':' + day.getTime();
+    const existing = policies.get(key);
     if (existing === true) return;
     if (existing) return existing;
     const pending = coverage
@@ -131,14 +136,14 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
         },
       )
       .then((result) => {
-        if (result.matchedCount) observed.set(key, true);
-        else observed.delete(key);
+        if (result.matchedCount) policies.set(key, true);
+        else policies.delete(key);
       })
       .catch((error) => {
-        observed.delete(key);
+        policies.delete(key);
         throw error;
       });
-    observed.set(key, pending);
+    policies.set(key, pending);
     return pending;
   }
 
