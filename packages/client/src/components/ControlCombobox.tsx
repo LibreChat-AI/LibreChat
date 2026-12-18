@@ -32,8 +32,11 @@ interface ControlComboboxProps {
   setValue: (value: string) => void;
   onBlur?: React.FocusEventHandler<HTMLButtonElement>;
   ariaLabel: string;
+  /** External label ID(s) for the trigger button; overrides the internal sr-only SelectLabel on the trigger while preserving the popover's accessible name. */
+  ariaLabelledBy?: string;
   ariaInvalid?: boolean;
   ariaDescribedBy?: string;
+  ariaRequired?: boolean;
   searchPlaceholder?: string;
   /** Accessible name for the popover's search field; defaults to `searchPlaceholder`, then the localized "Search" label. */
   searchAriaLabel?: string;
@@ -91,8 +94,10 @@ function ControlCombobox({
   setValue,
   onBlur,
   ariaLabel,
+  ariaLabelledBy,
   ariaInvalid,
   ariaDescribedBy,
+  ariaRequired,
   searchPlaceholder,
   searchAriaLabel,
   searchActions,
@@ -246,8 +251,10 @@ function ControlCombobox({
         id={selectId}
         disabled={disabled}
         onBlur={onBlur}
+        {...(ariaLabelledBy ? { 'aria-labelledby': ariaLabelledBy } : {})}
         aria-invalid={ariaInvalid || undefined}
         aria-describedby={ariaDescribedBy}
+        aria-required={ariaRequired || undefined}
         className={cn(
           'bg-surface-secondary min-h-theme-target min-w-theme-target flex items-center justify-center gap-2 rounded-full',
           'text-text-primary hover:bg-surface-tertiary',
