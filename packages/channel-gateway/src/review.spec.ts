@@ -467,6 +467,24 @@ describe('actor-bound review handling', () => {
     expect(await flow.submit(submission(reference), bundle)).toEqual({ response_action: 'clear' });
     expect(JSON.parse(String(backend.mock.calls[1][1]?.body)).decision).toEqual(saved);
   });
+  test('a decision refused for an empty balance says so, and that it was not saved', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    backend
+      .mockResolvedValueOnce(
+        json({ actionId: 'action', pendingAction: action(reference.expiresAt) }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'token_balance' }), { status: 429 }),
+      );
+    const result = await flow.submit(submission(reference), bundle);
+    expect(result).toMatchObject({
+      response_action: 'update',
+      view: { title: { text: 'Not enough balance' } },
+    });
+    expect(JSON.stringify(result)).toContain('was not saved');
+    expect(slack).not.toHaveBeenCalled();
+  });
   test('ambiguous submission failure reports uncertainty and no raw error', async () => {
     const { backend, flow } = setup();
     const reference = ref();

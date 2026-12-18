@@ -15,6 +15,7 @@ import {
   createModels,
   createMethods,
   createResponseStorage,
+  getTenantId,
   tenantStorage,
   runAsSystem,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_RESUME_V1,
@@ -195,10 +196,12 @@ async function fixture(
   /** Holds a worker between its drain and its own end of the response. */
   let beforeAfterSettle: (() => Promise<void>) | undefined;
   const announceReply = jest.fn(async () => {});
+  const isExhausted = jest.fn(async (_owner: { user: string }) => false);
   let workerGate: RequestHandler = (_req, _res, next) => next();
   const producer = createAgentTriggerProducerBinding();
   const host = createBackgroundResponsesHost({
     decisions,
+    balance: { isExhausted },
     interactive,
     runs: concurrency,
     storage: new Proxy(storage, {
@@ -433,6 +436,7 @@ async function fixture(
       beforeReservation = callback;
     },
     announceReply,
+    isExhausted,
     holdAfterSettle: (hold: () => Promise<void>) => {
       beforeAfterSettle = hold;
     },
@@ -780,6 +784,49 @@ it('reuses canonical decision receipts and source preflight for a trusted native
     ok: false,
     status: 404,
   });
+});
+
+it('refuses a browser and a native decision on an empty balance without saving either', async () => {
+  const enqueue = jest.fn(async () => {});
+  const f = await fixture({ validate: async () => true, enqueue });
+  const { id, action, owner } = await ownerPause(f.credential.id);
+  const path = `/api/agents/responses/${id}/review`;
+  const input = { actionId: action.actionId, answer: 'staging' };
+  const scopes: (string | undefined)[] = [];
+  f.isExhausted.mockImplementation(async () => {
+    scopes.push(getTenantId());
+    return true;
+  });
+
+  await f.client.post(path).send(input).expect(429, { error: 'token_balance' });
+  // A native transport is not inside a request of this tenant.
+  expect(await f.host.submitInteractiveReview(owner, id, input)).toEqual({
+    ok: false,
+    status: 429,
+    code: 'token_balance',
+  });
+  expect(f.isExhausted.mock.calls).toEqual([
+    [expect.objectContaining({ user: owner.userId, appConfig: f.config })],
+    [
+      expect.objectContaining({
+        user: owner.userId,
+        appConfig: f.config,
+        req: { user: { id: owner.userId, tenantId: owner.tenantId }, config: f.config },
+      }),
+    ],
+  ]);
+  expect(scopes).toEqual([owner.tenantId, owner.tenantId]);
+  expect(enqueue).not.toHaveBeenCalled();
+  expect((await scoped(() => storage.read(owner, id)))?.resume).toBeUndefined();
+  const view = await f.client.get(path).expect(200);
+  expect(view.body).toMatchObject({
+    canSubmitDecision: true,
+    pendingAction: { actionId: action.actionId },
+  });
+
+  f.isExhausted.mockResolvedValue(false);
+  await f.client.post(path).send(input).expect(202);
+  expect(enqueue).toHaveBeenCalledTimes(1);
 });
 
 it('registers distinct initial/resume workers and dispatches saved intent through signed Responses ingress', async () => {
