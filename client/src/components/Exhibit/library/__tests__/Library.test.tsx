@@ -160,7 +160,7 @@ it('says whose a shared artifact is, and when it is shared with everyone', async
   const link = await screen.findByRole('link', { name: 'Plan' });
   expect(link).toHaveAccessibleDescription('HTML · Version 2 · Ana');
   expect(screen.getByRole('link', { name: 'Menu' })).toHaveAccessibleDescription(
-    'HTML · Version 2 · Ben Everyone',
+    'HTML · Version 2 · Ben All users',
   );
   expect(screen.getByRole('link', { name: 'Old' })).toHaveAccessibleDescription('HTML · Version 2');
 });
