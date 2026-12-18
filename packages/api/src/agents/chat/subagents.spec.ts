@@ -2,7 +2,6 @@ import { FileSources, AgentCapabilities, EImageOutputType } from 'librechat-data
 import type { Agent, AgentSubagentsConfig } from 'librechat-data-provider';
 import type { SubagentResolveContext } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { SubagentThreadTaskStore as Store } from '~/agents/subagentThreads';
 import type { WorkspaceAttachmentToolContext } from '~/code/attachments';
 import type { GraphSubagentHostConfig } from '~/agents/discovery';
 import type { SubagentRun, SubagentDeps } from './subagents';
@@ -77,7 +76,7 @@ function makeConfig(agent: Agent): InitializedAgent {
   };
 }
 
-function makeStore(): Store {
+function makeStore(): SubagentThreadTaskStore {
   return new SubagentThreadTaskStore({
     acquireSubagentThreadLease: jest.fn(),
     claimSubagentTaskResult: jest.fn(),

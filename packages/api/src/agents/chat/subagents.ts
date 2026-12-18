@@ -19,6 +19,11 @@ import type {
 import type { SubagentResolveContext } from '@librechat/agents';
 import type { AppConfig } from '@librechat/data-schemas';
 import type {
+  ProvisionFiles,
+  WorkspaceAttachmentToolContext,
+  createWorkspaceAttachmentPrimer,
+} from '~/code/attachments';
+import type {
   SubagentCodeFlags,
   SubagentCodeRouting,
   SubagentCodeCallContext,
@@ -26,8 +31,6 @@ import type {
 import type { InitializeAgentParams, InitializedAgent } from '~/agents/initialize';
 import type { CreateLazyAgentHistoryResolverParams } from '~/agents/lazyHistory';
 import type { validateAgentModel as validateModel } from '~/agents/validation';
-import type { createWorkspaceAttachmentPrimer } from '~/code/attachments';
-import type { WorkspaceAttachmentToolContext } from '~/code/attachments';
 import type { SubagentThreadTaskStore } from '~/agents/subagentThreads';
 import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
 import type { GraphSubagentHostConfig } from '~/agents/discovery';
@@ -179,11 +182,7 @@ export interface SubagentDeps<TToolContext extends WorkspaceAttachmentToolContex
   createProvisionFilesCallback: (input: {
     req: TurnScope;
     agentToolContexts: Map<string, TToolContext>;
-  }) => Parameters<ReturnType<typeof createWorkspaceAttachmentPrimer>>[1] extends infer O
-    ? O extends { provisionFiles?: infer P }
-      ? P
-      : never
-    : never;
+  }) => ProvisionFiles;
   threadStore: SubagentThreadTaskStore;
 }
 
