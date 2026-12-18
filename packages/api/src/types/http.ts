@@ -42,6 +42,9 @@ export type RequestBody = {
   codeApprovalMode?: CodeApprovalMode;
   codeEnvironmentMode?: CodeEnvironmentMode;
   codeWorkspaces?: CodeWorkspaceSelection[];
+  /** On a resume: the pending action it decides, and the generation the browser saw it in. */
+  actionId?: string;
+  generationCreatedAt?: number;
 };
 
 /** The authenticated caller as plain data. A request's `user` document satisfies it. */

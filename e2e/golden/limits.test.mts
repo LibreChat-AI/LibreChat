@@ -6,7 +6,7 @@ import type { Reply } from './client.mts';
 import type { Json } from './json.mts';
 import { FORBIDDEN } from './provider.mts';
 import { Gate } from './timeline.mts';
-import { text } from './json.mts';
+import { at, text } from './json.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -66,18 +66,44 @@ golden('resume-empty-balance', async (run) => {
   const started = await chat.start(chat.turn(agent, 'Use the tool'));
   const stream = await chat.follow(started);
   const paused = await chat.paused(started);
+  const approve = () =>
+    chat.post('/api/agents/chat/resume', {
+      endpoint: 'agents',
+      agent_id: agent,
+      conversationId: started.conversation,
+      generationCreatedAt: started.createdAt,
+      actionId: text(paused.body, 'pendingAction', 'actionId'),
+      decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
+    });
   await balance(0);
-  const resumed = await chat.post('/api/agents/chat/resume', {
-    endpoint: 'agents',
-    agent_id: agent,
-    conversationId: started.conversation,
-    generationCreatedAt: started.createdAt,
-    actionId: text(paused.body, 'pendingAction', 'actionId'),
-    decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
-  });
-  await stream.ended;
+  const refused = await approve();
   await balance(10_000_000);
-  return { resumed, ...received(stream) };
+  /* The refused decision was not used up: the same one resumes the run. */
+  const resumed = await approve();
+  await stream.ended;
+  return { refused, resumed, ...received(stream) };
+});
+
+golden('responses-background-resume-empty-balance', async (run) => {
+  const agent = await run.agent('main', { tools: ['guarded_mcp_plain'] });
+  const tools = [{ name: 'guarded_mcp_plain', args: { value: 'one' } }];
+  /* Only the first turn has a script: the refused run does not reach the model again. */
+  run.script('main', { tools });
+  const body = ask('responses', agent, 'Use the tool', { background: true });
+  const accepted = await remote.post('responses', body);
+  const id = text(accepted.body, 'id');
+  const paused = await remote.poll(id, (seen) => at(seen, 'required_action') != null);
+  await balance(0);
+  const decided = await harness.client.send(`/api/agents/responses/${id}/review`, {
+    token: harness.owner.token,
+    body: {
+      actionId: text(paused.body, 'required_action', 'action_id'),
+      decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
+    },
+  });
+  const read = await remote.poll(id);
+  await balance(10_000_000);
+  return { accepted, decided, read };
 });
 
 for (const route of ROUTES) {
