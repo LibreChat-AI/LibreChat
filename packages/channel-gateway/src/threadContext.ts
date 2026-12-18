@@ -1,9 +1,10 @@
-import type { SlackClient } from './slack';
+import type { SlackClient, SlackThreadReply } from './slack';
 import { SlackWriteError } from './slack';
 
 const DEFAULT_MAX_MESSAGES = 30;
 const DEFAULT_MAX_MESSAGE_CHARS = 2000;
 const DEFAULT_MAX_TOTAL_CHARS = 12_000;
+const MAX_THREAD_PAGES = 5;
 
 export interface ThreadContextMessage {
   ts: string;
@@ -34,6 +35,7 @@ export async function fetchThreadMessages(
   input: {
     channel: string;
     threadTs: string;
+    latest?: string;
     limit?: number;
     maxMessageChars?: number;
     maxTotalChars?: number;
@@ -47,14 +49,38 @@ export async function fetchThreadMessages(
   );
   const maxTotalChars = Math.max(500, Math.trunc(input.maxTotalChars ?? DEFAULT_MAX_TOTAL_CHARS));
   try {
-    // Request one extra message so we know whether the thread was truncated.
-    const raw = await slack.listThreadReplies(
-      token,
-      { channel: input.channel, ts: input.threadTs, limit: Math.min(limit + 1, 100) },
-      signal,
-    );
-    let truncated = raw.length > limit;
-    const bounded = raw.slice(0, limit);
+    const collected: SlackThreadReply[] = [];
+    const seenTs = new Set<string>();
+    let cursor: string | undefined;
+    let hasMore = false;
+    for (let pageIndex = 0; pageIndex < MAX_THREAD_PAGES; pageIndex++) {
+      const remaining = limit - collected.length;
+      // Request one extra message so truncation is detected even if has_more is omitted.
+      const pageLimit = Math.min(remaining + 1, 100);
+      const page = await slack.listThreadReplies(
+        token,
+        {
+          channel: input.channel,
+          ts: input.threadTs,
+          limit: pageLimit,
+          ...(cursor ? { cursor } : {}),
+          ...(input.latest ? { latest: input.latest } : {}),
+        },
+        signal,
+      );
+      for (const msg of page.messages) {
+        if (seenTs.has(msg.ts)) continue;
+        seenTs.add(msg.ts);
+        collected.push(msg);
+      }
+      hasMore = page.hasMore;
+      if (collected.length >= limit) break;
+      if (!page.hasMore || !page.nextCursor) break;
+      if (page.nextCursor === cursor) break;
+      cursor = page.nextCursor;
+    }
+    let truncated = collected.length > limit || hasMore;
+    const bounded = collected.slice(0, limit);
     const messages: ThreadContextMessage[] = [];
     let totalChars = 0;
     for (const msg of bounded) {
