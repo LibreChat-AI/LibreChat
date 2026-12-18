@@ -139,5 +139,6 @@ describe('channel preview settings', () => {
     expect(channelConfigSchema.parse({ preview: { mode: 'off' } }).preview.mode).toBe('off');
     expect(channelConfigSchema.safeParse({ preview: { intervalMs: 100 } }).success).toBe(false);
     expect(channelConfigSchema.safeParse({ preview: { stream: true } }).success).toBe(false);
+    expect(channelConfigSchema.safeParse({ preview: { mode: 'update' } }).success).toBe(false);
   });
 });
