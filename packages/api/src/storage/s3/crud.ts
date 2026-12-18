@@ -1094,3 +1094,27 @@ export async function refreshS3Url(fileObj: S3FileRef, bufferSeconds = 3600): Pr
     return fileObj.filepath;
   }
 }
+
+/** Signs only objects in the tenant's avatar namespace that were named for this agent.
+ * The uploader can be an editor, so its user ID need not match the agent's author.
+ */
+export async function refreshAgentS3AvatarUrl(
+  avatar: S3FileRef,
+  bufferSeconds: number,
+  agentId: string,
+  tenantId?: string | null,
+): Promise<string | undefined> {
+  const storageKey = extractKeyFromS3Url(avatar.filepath);
+  const key = parseS3Key(storageKey);
+  const prefix = `agent-${agentId}-avatar-`;
+  if (
+    key?.basePath !== AVATAR_BASE_PATH ||
+    (key.tenantId ?? null) !== (tenantId ?? null) ||
+    !key.fileName.startsWith(prefix) ||
+    !/^\d+\.[a-z0-9]+$/i.test(key.fileName.slice(prefix.length))
+  ) {
+    return undefined;
+  }
+
+  return refreshS3Url({ ...avatar, storageKey }, bufferSeconds);
+}

@@ -4,7 +4,7 @@ const { logger } = require('@librechat/data-schemas');
 const {
   createAgent,
   updateAgent,
-  refreshS3Url,
+  refreshAgentS3AvatarUrl,
   toCreatedAgent,
   sendAgentRefusal,
   checkAgentContent,
@@ -511,7 +511,8 @@ const getAgentHandler = async (req, res, expandProperties) => {
       try {
         agent.avatar = {
           ...agent.avatar,
-          filepath: await refreshS3Url(agent.avatar),
+          filepath:
+            (await refreshAgentS3AvatarUrl(agent.avatar, 3600, agent.id, req.user.tenantId)) ?? '',
         };
       } catch (e) {
         logger.warn('[/Agents/:id] Failed to refresh S3 URL', e);
@@ -1067,7 +1068,8 @@ const getListAgentsHandler = async (req, res) => {
       coverageLimit: avatarRefresh?.coverageLimit,
       maxAgents: avatarRefresh?.maxAgents,
       batchSize: avatarRefresh?.batchSize,
-      refreshS3Url,
+      refreshS3Url: (avatar, buffer, id) =>
+        refreshAgentS3AvatarUrl(avatar, buffer, id, req.user.tenantId),
       updateAgent: db.updateAgentAvatar,
     });
 

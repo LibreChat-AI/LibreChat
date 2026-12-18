@@ -1731,6 +1731,56 @@ describe('S3 CRUD', () => {
     });
   });
 
+  describe('refreshAgentS3AvatarUrl', () => {
+    it('refreshes the scoped avatar even when an editor uploaded it', async () => {
+      const { refreshAgentS3AvatarUrl } = await import('../crud');
+
+      const result = await refreshAgentS3AvatarUrl(
+        {
+          source: FileSources.s3,
+          filepath:
+            'https://bucket.s3.amazonaws.com/t/tenant-1/avatars/editor/agent-agent-1-avatar-123.png?X-Amz-Signature=abc',
+        },
+        60,
+        'agent-1',
+        'tenant-1',
+      );
+
+      expect(result).toContain('signed=true');
+      expect(getSignedUrl).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          input: expect.objectContaining({
+            Key: 't/tenant-1/avatars/editor/agent-agent-1-avatar-123.png',
+          }),
+        }),
+        expect.anything(),
+      );
+    });
+
+    it.each([
+      't/tenant-1/images/editor/agent-agent-1-avatar-123.png',
+      't/tenant-2/avatars/editor/agent-agent-1-avatar-123.png',
+      't/tenant-1/avatars/editor/agent-agent-2-avatar-123.png',
+      't/tenant-1/avatars/editor/agent-agent-1-avatar-nested/123.png',
+    ])('does not sign an unrelated key (%s)', async (key) => {
+      const { refreshAgentS3AvatarUrl } = await import('../crud');
+
+      await expect(
+        refreshAgentS3AvatarUrl(
+          {
+            source: FileSources.s3,
+            filepath: `https://bucket.s3.amazonaws.com/${key}?X-Amz-Signature=abc`,
+          },
+          60,
+          'agent-1',
+          'tenant-1',
+        ),
+      ).resolves.toBeUndefined();
+      expect(getSignedUrl).not.toHaveBeenCalled();
+    });
+  });
+
   describe('extractKeyFromS3Url', () => {
     it('extracts key from virtual-hosted-style URL', async () => {
       const { extractKeyFromS3Url } = await import('../crud');
