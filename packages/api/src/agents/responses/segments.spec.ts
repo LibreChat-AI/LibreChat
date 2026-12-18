@@ -4,9 +4,14 @@ import {
   createResponseAggregator,
   createAggregatorEventHandlers,
 } from './service';
+import {
+  pausedOutput,
+  stoppedOutput,
+  seedResponseAggregator,
+  combineResponseSegments,
+} from './segments';
 import { captureResponseProjectionState, readResponseProjectionState } from './projectionState';
 import { createResponseAccountingCollector, combineResponseAccounting } from './accounting';
-import { combineResponseSegments, seedResponseAggregator } from './segments';
 import { responsePrivateReasoning, responseToolRound } from './types';
 import { projectResponseMessage } from './persistence';
 
@@ -147,6 +152,46 @@ it('uses the cumulative snapshot for the next pause without duplicating earlier 
   expect(third.accounting?.calls).toHaveLength(3);
   expect(third.output.map((item) => item.id)).toEqual(['first', 'second', 'third']);
 });
+
+it('adds what a resumed run wrote before its Stop to what it had saved at the pause', () => {
+  const previous = response([message('before', 'Before.'), call('fc', 'reviewed')], 1, '0.1');
+  const stopped = stoppedOutput([
+    call('fc_now', 'reviewed'),
+    {
+      type: 'function_call_output',
+      id: 'fco',
+      call_id: 'reviewed',
+      output: 'ok',
+      status: 'completed',
+    },
+    message('after', ' After'),
+  ]);
+  const { output } = combineResponseSegments(previous, { ...previous, output: stopped }, 'intent');
+  expect(output).toMatchObject([
+    { id: 'before', status: 'completed' },
+    { type: 'function_call', call_id: 'reviewed' },
+    { type: 'function_call_output', output: 'ok' },
+    { id: 'after', status: 'incomplete' },
+  ]);
+});
+
+it('marks only the item a run was stopped in as incomplete', () => {
+  expect(stoppedOutput([message('first', 'One'), call('fc', 'open')])).toEqual([
+    message('first', 'One'),
+  ]);
+  expect(
+    stoppedOutput([
+      { type: 'message', id: 'empty', role: 'assistant', status: 'completed', content: [] },
+    ]),
+  ).toEqual([]);
+});
+
+it.each([undefined, '', '{}', 'null', '{"output":1}', 'not json'])(
+  'finds no output in a pause saved as %p',
+  (saved) => {
+    expect(pausedOutput(saved)).toEqual([]);
+  },
+);
 
 it('keeps output IDs unique even when independent segments generate the same message ID', () => {
   const combined = combineResponseSegments(

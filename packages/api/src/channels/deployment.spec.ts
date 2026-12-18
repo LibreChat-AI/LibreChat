@@ -98,7 +98,7 @@ describe('shared Slack deployment setup', () => {
     expect(config.endpoints?.agents?.channels?.enabled).toBe(false);
     expect(appConfig.endpoints?.agents?.remoteApi).toEqual({
       auth: { apiKey: { enabled: false } },
-      background: { enabled: true, acknowledgementTimeoutMs: 7000 },
+      background: { enabled: true, acknowledgementTimeoutMs: 7000, stoppedOutputTimeoutMs: 2000 },
     });
     const read = createSlackWorkspaceSettingsReader({
       storage: createSlackWorkspaceStorage(new mongoose.Mongoose()),
