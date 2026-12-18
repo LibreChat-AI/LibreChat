@@ -409,6 +409,110 @@ describe('createGitHubSkillSyncRunner', () => {
     );
   });
 
+  it('syncs an Azure DevOps source through the Azure DevOps adapter', async () => {
+    const skillMarkdown = '---\nname: data-map\ndescription: Map data\n---\nBody';
+    const adoResponse = (body: unknown): Response =>
+      ({
+        ok: true,
+        status: 200,
+        json: async () => body,
+        arrayBuffer: async () => new TextEncoder().encode(String(body)).buffer,
+      }) as unknown as Response;
+    const fetchFn = jest.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(input.toString());
+      if (url.pathname.endsWith('/refs')) {
+        return adoResponse({ value: [{ name: 'refs/heads/main', objectId: 'c'.repeat(40) }] });
+      }
+      if (url.pathname.includes('/commits/')) {
+        return adoResponse({ commitId: 'c'.repeat(40), treeId: 'root-tree' });
+      }
+      if (url.pathname.endsWith('/trees/root-tree')) {
+        return adoResponse({
+          treeEntries: [{ objectId: 'skills-tree', relativePath: 'skills', gitObjectType: 'tree' }],
+        });
+      }
+      if (url.pathname.endsWith('/trees/skills-tree')) {
+        return adoResponse({
+          treeEntries: [
+            { objectId: 'dm', relativePath: 'data-map', gitObjectType: 'tree', size: 36 },
+            {
+              objectId: 'dm-md',
+              relativePath: 'data-map/SKILL.md',
+              gitObjectType: 'blob',
+              size: Buffer.byteLength(skillMarkdown),
+            },
+          ],
+        });
+      }
+      return adoResponse(skillMarkdown);
+    }) as unknown as typeof fetch;
+    process.env.ADO_SKILLS_TOKEN = 'ado-pat';
+    const adoDeps = (overrides: Partial<GitHubSkillSyncDeps> = {}) =>
+      createDeps({
+        fetchFn,
+        ...overrides,
+        getConfig: () => ({
+          github: {
+            enabled: true,
+            intervalMinutes: 60,
+            runOnStartup: false,
+            sources: [
+              {
+                id: 'expana-skills',
+                provider: 'azure-devops' as const,
+                owner: 'mintec',
+                project: 'Jigsaw',
+                repo: 'librechat-agents',
+                ref: 'main',
+                paths: ['skills'],
+                token: '${ADO_SKILLS_TOKEN}',
+              },
+            ],
+          },
+        }),
+      });
+    const deps = adoDeps();
+    let rerun: ReturnType<typeof adoDeps> | undefined;
+
+    try {
+      const result = await createGitHubSkillSyncRunner(deps).runOnce();
+      expect(result.status).toBe('completed');
+
+      const created = makeSkill((deps.createSkill as jest.Mock).mock.calls[0][0]) as ISkill & {
+        _id: Types.ObjectId;
+      };
+      rerun = adoDeps({
+        findSkillBySourceIdentity: jest.fn(async () => created),
+        getSkillById: jest.fn(async () => created),
+        listSkillsBySource: jest.fn(async () => [created]),
+      });
+      await expect(createGitHubSkillSyncRunner(rerun).runOnce()).resolves.toMatchObject({
+        status: 'completed',
+      });
+    } finally {
+      delete process.env.ADO_SKILLS_TOKEN;
+    }
+    expect(rerun.updateSkill).not.toHaveBeenCalled();
+    expect(rerun.createSkill).not.toHaveBeenCalled();
+
+    const urls = (fetchFn as unknown as jest.Mock).mock.calls.map(([input]) => input.toString());
+    expect(urls.every((url) => url.startsWith('https://dev.azure.com/mintec/Jigsaw/'))).toBe(true);
+    expect(deps.getCredentialToken).not.toHaveBeenCalled();
+    expect(deps.createSkill).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'data-map',
+        sourceMetadata: expect.objectContaining({
+          sourceId: 'expana-skills',
+          upstreamId: 'expana-skills:skills/data-map',
+          owner: 'mintec',
+          project: 'Jigsaw',
+          repo: 'librechat-agents',
+          skillBlobSha: 'dm-md',
+        }),
+      }),
+    );
+  });
+
   it('drops an invalid alwaysApply alias when canonical always-apply is valid', async () => {
     const deps = createDeps({
       fetchFn: githubFetch(

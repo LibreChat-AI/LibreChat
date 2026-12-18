@@ -642,6 +642,24 @@ const skillSyncGitHubRepoSchema = z
     message: 'must be a valid GitHub repository name',
   });
 
+export const SKILL_SYNC_SOURCE_PROVIDERS = ['github', 'azure-devops'] as const;
+
+const skillSyncAzureDevOpsProjectSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-zA-Z0-9][a-zA-Z0-9 ._-]*$/, {
+    message: 'must be a valid Azure DevOps project name',
+  });
+
+/** Entra app used to mint Azure DevOps access tokens; `token` then holds its client secret. */
+const skillSyncEntraClientSchema = z
+  .object({
+    tenantId: z.string().uuid(),
+    clientId: z.string().uuid(),
+  })
+  .strict();
+
 const invalidGitRefChars = new Set(['~', '^', ':', '?', '*', '[']);
 
 function hasInvalidGitRefCharacter(value: string): boolean {
@@ -783,8 +801,38 @@ export const skillSyncGitHubSourceSchema = z
     credentialKey: skillSyncIdentifierSchema.optional(),
     token: skillSyncTokenReferenceSchema.optional(),
     tenantId: skillSyncTenantIdSchema.optional(),
+    /**
+     * Repository host. Defaults to GitHub. For `azure-devops`, `owner` is the
+     * organization, `project` is required, and only `token` credentials are
+     * supported: a PAT, or the client secret of the `entra` app when set.
+     */
+    provider: z.enum(SKILL_SYNC_SOURCE_PROVIDERS).optional(),
+    project: skillSyncAzureDevOpsProjectSchema.optional(),
+    entra: skillSyncEntraClientSchema.optional(),
   })
   .superRefine((source, ctx) => {
+    const isAzureDevOps = source.provider === 'azure-devops';
+    if (isAzureDevOps && !source.project) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['project'],
+        message: 'project is required for Azure DevOps sources',
+      });
+    }
+    if (isAzureDevOps && source.credentialKey) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['credentialKey'],
+        message: 'Azure DevOps sources support token only',
+      });
+    }
+    if (!isAzureDevOps && (source.project || source.entra)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [source.project ? 'project' : 'entra'],
+        message: 'project and entra apply only to Azure DevOps sources',
+      });
+    }
     if (!source.credentialKey && !source.token) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,

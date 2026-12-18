@@ -39,6 +39,7 @@ import {
   GITHUB_FINE_GRAINED_TOKEN_RECOMMENDATION,
   createGitHubRepoAdapter,
 } from './adapters/github';
+import { createAzureDevOpsRepoAdapter } from './adapters/azureDevOps';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from '../limits';
 import { makeSourceAuthorId } from '~/utils/author';
 import { withSkillUploadIntent } from '../intent';
@@ -579,6 +580,9 @@ const SOURCE_FATAL_ERROR_CODES = new Set([
   'GITHUB_AUTH_FAILED',
   'GITHUB_RATE_LIMITED',
   'GITHUB_REQUEST_FAILED',
+  'AZURE_DEVOPS_AUTH_FAILED',
+  'AZURE_DEVOPS_RATE_LIMITED',
+  'AZURE_DEVOPS_REQUEST_FAILED',
   'SYNC_ROLLBACK_FAILED',
 ]);
 
@@ -823,6 +827,7 @@ function makeSyncIdentity(
     upstreamId: makeUpstreamId(source, discovered.rootPath),
     owner: source.owner,
     repo: source.repo,
+    ...(source.project !== undefined && { project: source.project }),
     ref: source.ref,
     skillPath: discovered.rootPath,
     skillBlobSha: discovered.skillMd.id,
@@ -1007,6 +1012,7 @@ async function prepareRemoteSkill(params: {
     upstreamId: identity.upstreamId,
     owner: identity.owner,
     repo: identity.repo,
+    ...(identity.project !== undefined && { project: identity.project }),
     ref: identity.ref,
     skillPath: identity.skillPath,
     commitSha,
@@ -1612,14 +1618,15 @@ function getMissingCredentialMessage(
   source: SkillSyncGitHubSourceConfig,
   allowServerCredentials: boolean,
 ): string {
+  const host = source.provider === 'azure-devops' ? 'Azure DevOps' : 'GitHub';
   if (!allowServerCredentials) {
-    return 'Server GitHub credentials are not available for this skill sync config';
+    return `Server ${host} credentials are not available for this skill sync config`;
   }
   const tokenEnvVar = getTokenEnvVarName(source.token);
   if (tokenEnvVar) {
-    return `Missing GitHub token environment variable "${tokenEnvVar}"`;
+    return `Missing ${host} token environment variable "${tokenEnvVar}"`;
   }
-  return `Missing GitHub credential "${source.credentialKey ?? source.id}"`;
+  return `Missing ${host} credential "${source.credentialKey ?? source.id}"`;
 }
 
 async function syncSource(params: {
@@ -1629,7 +1636,9 @@ async function syncSource(params: {
   assertNotCancelled: AssertNotCancelled;
 }): Promise<ISkillSyncStatus> {
   const { deps, source, fetchFn, assertNotCancelled } = params;
-  const createAdapter = deps.createAdapter ?? createGitHubRepoAdapter;
+  const createAdapter =
+    deps.createAdapter ??
+    (source.provider === 'azure-devops' ? createAzureDevOpsRepoAdapter : createGitHubRepoAdapter);
   const startedAt = new Date();
   const counts: SyncCounters = {
     syncedSkillCount: 0,
