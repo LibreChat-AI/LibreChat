@@ -3,7 +3,6 @@ import { isIP } from 'node:net';
 import { timingSafeEqual } from 'node:crypto';
 import { channelGatewayPolicySchema, tenantIdSchema } from 'librechat-data-provider';
 import type { ChannelGatewayPolicy } from 'librechat-data-provider';
-import { GatewayStartupError } from './startup';
 
 const identifier = z
   .string()
@@ -75,6 +74,42 @@ export interface DiscordGatewayConfig extends Partial<ReaderConfig> {
   DISCORD_SERVICE_TOKEN: string;
   DISCORD_EDGE_VERIFY_KEY?: string;
 }
+export type StartupReason =
+  | 'invalid_configuration'
+  | 'invalid_service_url'
+  | 'removed_setting'
+  | 'invalid_provider'
+  | 'tenant_requires_channel'
+  | 'invalid_channel_policy'
+  | 'transport_mismatch'
+  | 'socket_token_missing'
+  | 'discord_token_invalid'
+  | 'channel_service_unreachable'
+  | 'listen_failed'
+  | 'slack_socket_failed';
+
+/**
+ * A startup failure an operator can fix. Its message and settings name settings, never values.
+ * Plain fields, not constructor parameter properties: the Helm render test loads this file with
+ * Node's type stripping, which refuses them.
+ */
+export class GatewayStartupError extends Error {
+  readonly reason: StartupReason;
+  readonly settings: readonly string[];
+  readonly code?: string;
+  constructor(
+    reason: StartupReason,
+    message: string,
+    settings: readonly string[] = [],
+    code?: string,
+  ) {
+    super(message);
+    this.reason = reason;
+    this.settings = settings;
+    if (code) this.code = code;
+  }
+}
+
 export class DiscordTokenConfigError extends GatewayStartupError {
   constructor() {
     super(

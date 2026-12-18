@@ -1,31 +1,9 @@
+import { GatewayStartupError } from './config';
 import { ServiceError } from './transport';
 import { recoveryEvent } from './worker';
 
-export type StartupReason =
-  | 'invalid_configuration'
-  | 'invalid_service_url'
-  | 'removed_setting'
-  | 'invalid_provider'
-  | 'tenant_requires_channel'
-  | 'invalid_channel_policy'
-  | 'transport_mismatch'
-  | 'socket_token_missing'
-  | 'discord_token_invalid'
-  | 'channel_service_unreachable'
-  | 'listen_failed'
-  | 'slack_socket_failed';
-
-/** A startup failure an operator can fix. Its message and settings name settings, never values. */
-export class GatewayStartupError extends Error {
-  constructor(
-    readonly reason: StartupReason,
-    message: string,
-    readonly settings: readonly string[] = [],
-    readonly code?: string,
-  ) {
-    super(message);
-  }
-}
+export { GatewayStartupError };
+export type { StartupReason } from './config';
 
 const SERVICE_REASONS = new Set([
   'channel_service_authentication_failed',
