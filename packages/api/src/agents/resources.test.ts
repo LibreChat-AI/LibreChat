@@ -3982,13 +3982,13 @@ describe('primeResources: Code API 413 oversized file cache', () => {
       metadata: { destinationChosen: false },
     };
     markCodeApiFileTooLarge(registry, 'default', oversized);
-    const reqWithRegistry = {
+    const reqWithUser = {
       user: { id: 'user1', role: 'USER' },
-      app: { locals: { codeApiUploadRegistry: registry } },
     } as unknown as ServerRequest;
 
     const sameRoute = await primeResources({
-      req: reqWithRegistry as never,
+      req: reqWithUser as never,
+      uploadRegistry: registry,
       appConfig: {} as AppConfig,
       getFiles: jest.fn().mockResolvedValue([]),
       requestFileSet: new Set([oversized.file_id]),
@@ -4005,7 +4005,8 @@ describe('primeResources: Code API 413 oversized file cache', () => {
     ]);
 
     const otherRoute = await primeResources({
-      req: reqWithRegistry as never,
+      req: reqWithUser as never,
+      uploadRegistry: registry,
       appConfig: {} as AppConfig,
       getFiles: jest.fn().mockResolvedValue([]),
       requestFileSet: new Set([oversized.file_id]),

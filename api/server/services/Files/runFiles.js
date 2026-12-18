@@ -12,6 +12,7 @@ const {
   createChatRunFileBindings,
 } = require('@librechat/api');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
+const { uploadRegistry } = require('~/server/services/Files/Code/uploads');
 const { provisionToCodeEnv, provisionToVectorDB } = require('~/server/services/Files/provision');
 const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { encodeAndFormat } = require('~/server/services/Files/images/encode');
@@ -35,6 +36,7 @@ function createRunFileBindings(run) {
     listPublications: db.listRunArtifacts,
     provisioning: {
       fileStorage: getFileStorage(),
+      uploadRegistry,
       provisionToCodeEnv,
       provisionToVectorDB,
       updateFile: db.updateFile,

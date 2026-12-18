@@ -25,6 +25,7 @@ const {
   getEffectivePermissions,
 } = require('~/server/services/PermissionService');
 const { checkSessionsAlive, loadCodeApiKey } = require('~/server/services/Files/provision');
+const { uploadRegistry } = require('~/server/services/Files/Code/uploads');
 const { resolveConfigServers, getAccessibleMcpServerNames } = require('~/server/services/MCP');
 const { createProvisionFilesCallback } = require('~/server/services/Files/provisionCallback');
 const { loadAgentTools, loadToolsForExecution } = require('~/server/services/ToolService');
@@ -61,6 +62,7 @@ module.exports = createRemoteAgentPorts({
   getAppConfig,
   loadCodeApiKey,
   checkSessionsAlive,
+  uploadRegistry,
   buildAgentToolContext,
   withDeploymentSkillIds,
   findAccessibleResources,

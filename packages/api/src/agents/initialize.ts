@@ -78,6 +78,7 @@ import type { CodeContextEntry } from '~/files/code/priming';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { CodeExecutionContext } from './execution';
 import type { AgentExecutionContext } from './runtime';
+import type { CodeApiUploadRegistry } from '~/utils';
 import type { MCPSignIn } from '~/mcp/signin';
 import type { TurnSource } from './scope';
 import {
@@ -1276,6 +1277,8 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
   hasEntityEmbeddings?: THasEntityEmbeddings;
   /** Optional: load CODE_API_KEY once per request */
   loadCodeApiKey?: TLoadCodeApiKey;
+  /** Optional: shared Code API upload registry, including the bounded HTTP 413 rejection cache. */
+  uploadRegistry?: CodeApiUploadRegistry;
   /** Optional: persist file metadata updates after provisioning */
   updateFile?: (data: TFileUpdate) => Promise<unknown>;
   /** Resolves a role by name for the tool role-permission grants. Optional: when
@@ -2336,6 +2339,7 @@ export async function initializeAgent(
     enabledToolResources: toolResourceSet,
     checkSessionsAlive: db.checkSessionsAlive,
     loadCodeApiKey: db.loadCodeApiKey,
+    uploadRegistry: db.uploadRegistry,
     adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
     hasEntityEmbeddings: db.hasEntityEmbeddings,
     provisionCandidates: deferredProvisionFiles as unknown as TFile[],

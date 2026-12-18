@@ -2029,9 +2029,8 @@ describe('oversized Code API file rejections (HTTP 413)', () => {
     });
     const provisionState = state([oversized, small], []);
     const registry = createCodeApiUploadRegistry();
-    const requestWithRegistry = {
+    const requestWithUser = {
       user: { id: 'user-1' },
-      app: { locals: { codeApiUploadRegistry: registry } },
     } as unknown as ServerRequest;
     const h = buildHarness({
       contexts: [['agent-a', { provisionState }]],
@@ -2067,8 +2066,9 @@ describe('oversized Code API file rejections (HTTP 413)', () => {
       }),
     });
     const provisionFiles = createProvisionFilesCallback({
-      req: requestWithRegistry,
+      req: requestWithUser,
       fileStorage: h.fileStorage,
+      uploadRegistry: registry,
       agentToolContexts: h.agentToolContexts,
       provisionToCodeEnv: h.provisionToCodeEnv as never,
       provisionToVectorDB: h.provisionToVectorDB as never,

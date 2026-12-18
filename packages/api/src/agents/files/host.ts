@@ -109,6 +109,7 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
   provisioning: Pick<
     ProvisionCallbackDeps,
     | 'fileStorage'
+    | 'uploadRegistry'
     | 'provisionToCodeEnv'
     | 'provisionToVectorDB'
     | 'updateFile'
@@ -249,6 +250,7 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
             req,
             appConfig: req.config,
             agentId: actor.agentId,
+            uploadRegistry: provisioning.uploadRegistry,
             attachments: Promise.resolve(added),
             requestFileSet: new Set(added.map((file) => file.file_id)),
             tool_resources: undefined,
@@ -374,6 +376,7 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
           req,
           appConfig: req.config,
           agentId: actor.agentId,
+          uploadRegistry: provisioning.uploadRegistry,
           attachments: Promise.resolve(currentFiles),
           requestFileSet: new Set(currentFiles.map((file) => file.file_id)),
           tool_resources: source.agent.tool_resources,

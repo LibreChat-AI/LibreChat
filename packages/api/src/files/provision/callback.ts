@@ -6,6 +6,7 @@ import type { TFile } from 'librechat-data-provider';
 import type { CodeEnvRefUpdate, ProvisionService, ProvisionedCodeFile } from './service';
 import type { ProvisionToolContext } from '../code/queued';
 import type { FileProvisionStorage } from '../operations';
+import type { CodeApiUploadRegistry } from '~/utils';
 import type { UploadBatchMember } from './batch';
 import type { ServerRequest } from '~/types';
 import {
@@ -37,6 +38,8 @@ export type { ProvisionToolContext } from '../code/queued';
 export interface ProvisionCallbackDeps {
   req: ServerRequest;
   fileStorage: FileProvisionStorage;
+  /** Shared Code API upload registry, including the bounded HTTP 413 rejection cache. */
+  uploadRegistry?: CodeApiUploadRegistry;
   agentToolContexts: Map<string, ProvisionToolContext>;
   resolvePrimaryAgentId?: () => string | undefined;
   /** A child routed per call keeps its own context, keyed by its execution. */
@@ -286,6 +289,7 @@ function createCodeProvisionError(reasons: unknown[], failed: number): unknown {
 export function createProvisionFilesCallback({
   req,
   fileStorage,
+  uploadRegistry,
   agentToolContexts,
   resolvePrimaryAgentId,
   resolveExecutionContext,
@@ -483,7 +487,6 @@ export function createProvisionFilesCallback({
       for (const { file, destination } of plannedUploads) {
         provisionState.codeEnvDestinations.set(file.file_id, destination);
       }
-      const uploadRegistry = req.app?.locals?.codeApiUploadRegistry;
       const tooLargeCacheOptions = getCodeApiTooLargeCacheOptions(req);
       const uploads: typeof plannedUploads = [];
       for (const upload of plannedUploads) {

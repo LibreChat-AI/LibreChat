@@ -73,7 +73,7 @@ export function createCodeApiUploadRegistry(): CodeApiUploadRegistry {
   return { scopes: new Map(), tooLarge: new Map() };
 }
 
-export function getCodeApiTooLargeCacheOptions(req?: ServerRequest): CodeApiTooLargeCacheOptions {
+export function getCodeApiTooLargeCacheOptions(req?: TurnCaller): CodeApiTooLargeCacheOptions {
   const agents = req?.config?.endpoints?.agents;
   return {
     ttlMs: agents?.codeApiTooLargeCacheTtlMs ?? CODE_API_TOO_LARGE_TTL_DEFAULT_MS,

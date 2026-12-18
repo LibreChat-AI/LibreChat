@@ -19,6 +19,7 @@ import type { IMongoFile, AppConfig, IUser } from '@librechat/data-schemas';
 import type { QueryFilter, QueryOptions, ProjectionType } from 'mongoose';
 import type { CodeExecutionContext } from './execution';
 import type { CodeEnvScope } from '~/files/code/scope';
+import type { CodeApiUploadRegistry } from '~/utils';
 import type { TurnCaller } from '~/agents/scope';
 import {
   createCodeDestinationSet,
@@ -459,6 +460,7 @@ const computeProvisionState = async ({
   processedResourceFiles,
   checkSessionsAlive,
   loadCodeApiKey,
+  uploadRegistry,
   agentId,
   codeRouteKey,
   codeBaseUrl,
@@ -489,6 +491,7 @@ const computeProvisionState = async ({
   processedResourceFiles: Set<string>;
   checkSessionsAlive?: TCheckSessionsAlive;
   loadCodeApiKey?: TLoadCodeApiKey;
+  uploadRegistry?: CodeApiUploadRegistry;
   /** Which resource each persisted file is filed under, before categorization mutates it. */
   persistedResourceMembership?: ReadonlyMap<EToolResources, ReadonlySet<string>>;
   adoptLegacySearchEmbeddings?: TAdoptLegacySearchEmbeddings;
@@ -654,7 +657,6 @@ const computeProvisionState = async ({
   const codeEnvRecoveryNames: NonNullable<ProvisionState['codeEnvRecoveryNames']> = new Map();
   const vectorDBFiles: TFile[] = [];
   const displacedCodeFileIds = new Set<string>();
-  const uploadRegistry = req?.app?.locals?.codeApiUploadRegistry;
   const tooLargeCacheOptions = getCodeApiTooLargeCacheOptions(req);
 
   for (const file of provisionable) {
@@ -836,6 +838,7 @@ export const primeResources = async ({
   enabledToolResources,
   checkSessionsAlive,
   loadCodeApiKey,
+  uploadRegistry,
   provisionCandidates,
   excludedCodeFileIds,
   codeSnapshotMounts: admittedSnapshotMounts,
@@ -864,6 +867,8 @@ export const primeResources = async ({
   checkSessionsAlive?: TCheckSessionsAlive;
   /** Optional callback to load CODE_API_KEY once per request */
   loadCodeApiKey?: TLoadCodeApiKey;
+  /** Shared Code API upload registry, including the bounded HTTP 413 rejection cache. */
+  uploadRegistry?: CodeApiUploadRegistry;
   /** Attachments from earlier turns that were never provisioned. Considered for
    *  provisioning only and never returned as attachments: re-delivering an earlier
    *  upload to the model on every later turn is not the intent. */
@@ -1224,6 +1229,7 @@ export const primeResources = async ({
         processedResourceFiles,
         checkSessionsAlive,
         loadCodeApiKey,
+        uploadRegistry,
         agentId,
         codeRouteKey,
         codeBaseUrl,
@@ -1297,6 +1303,7 @@ export const primeResources = async ({
       processedResourceFiles,
       checkSessionsAlive,
       loadCodeApiKey,
+      uploadRegistry,
       agentId,
       codeRouteKey,
       codeBaseUrl,
