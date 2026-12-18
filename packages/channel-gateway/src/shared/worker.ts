@@ -6,6 +6,7 @@ import { resolveGatewayConfig } from '../config';
 import { WorkspaceClient } from './client';
 import { ChannelClient } from '../client';
 import { SlackClient } from '../slack';
+import { Previews } from '../preview';
 
 /** Fixed-size turns over durable discovery; no resident process or queue per installation. */
 export async function runSharedWorkers(
@@ -16,6 +17,7 @@ export async function runSharedWorkers(
   transport: typeof fetch = fetch,
 ): Promise<void> {
   const slack = new SlackClient(config, log);
+  const previews = new Previews();
   while (!signal.aborted) {
     let wait = 1000;
     try {
@@ -39,6 +41,7 @@ export async function runSharedWorkers(
                   new ChannelClient(scoped, transport),
                   slack,
                   log,
+                  previews,
                 ).tick(signal);
               } catch (error) {
                 if (!signal.aborted) log.warn(recoveryEvent(error));

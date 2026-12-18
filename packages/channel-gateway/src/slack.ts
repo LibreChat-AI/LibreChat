@@ -36,6 +36,8 @@ export class SlackWriteError extends Error {
     readonly outcome: SlackWriteOutcome,
     readonly retryAfterMs = 0,
     readonly code: SlackPresentationRejection | '' = '',
+    /** Slack's own error code when it answered with one (bounded to known codes), else ''. */
+    readonly platform = '',
   ) {
     super(`Slack write ${outcome}`);
     this.name = 'SlackWriteError';
@@ -58,6 +60,9 @@ const methods = new Set([
   'views.update',
   'files.getUploadURLExternal',
   'files.completeUploadExternal',
+  'chat.startStream',
+  'chat.appendStream',
+  'chat.stopStream',
 ]);
 const diagnosticCodes = new Set([
   'invalid_arguments',
@@ -81,6 +86,16 @@ const diagnosticCodes = new Set([
   'fatal_error',
   'ratelimited',
   'service_unavailable',
+  'message_not_in_streaming_state',
+  'message_not_owned_by_app',
+  'streaming_state_conflict',
+  'stopped_by_user',
+  'msg_too_long',
+  'not_allowed_token_type',
+  'restricted_action',
+  'feature_not_enabled',
+  'paid_only',
+  'team_access_not_granted',
 ]);
 /** Only explicit method/authorization rejections prove that Slack did not execute a write. */
 const permanentRejections = new Set([
@@ -257,12 +272,14 @@ export class SlackClient {
         } else if (permanentHttpRejections.has(status)) {
           outcome = 'permanent';
         }
-        const failure = new SlackWriteError(outcome, retryAfterMs, code);
+        let platform = '';
+        if (platformCode != null)
+          platform = diagnosticCodes.has(platformCode) ? platformCode : 'platform_error';
+        const failure = new SlackWriteError(outcome, retryAfterMs, code, platform);
         const operation = methods.has(method) ? method : 'unknown';
         let reason = status ? 'http_error' : 'transport_error';
         if (boundedSignal.aborted) reason = 'cancelled';
-        if (platformCode != null)
-          reason = diagnosticCodes.has(platformCode) ? platformCode : 'platform_error';
+        if (platform) reason = platform;
         this.logger?.warn(`slack_api_call_failed:${operation}:${status}:${reason}`);
         const wait = retryAfterMs || 200 * 2 ** attempt;
         if (
@@ -368,6 +385,68 @@ export class SlackClient {
     )
       throw new SlackWriteError('unknown');
     return { channel, ts: result.ts };
+  }
+
+  /** Starts a streamed reply in a thread. Never repeated: a second call would start a second one. */
+  async startStream(
+    token: string,
+    stream: { channel: string; threadTs: string; teamId: string; userId: string; text: string },
+    signal?: AbortSignal,
+  ): Promise<SlackMessageReceipt> {
+    const result = await this.call(
+      token,
+      'chat.startStream',
+      {
+        channel: stream.channel,
+        thread_ts: stream.threadTs,
+        recipient_team_id: stream.teamId,
+        recipient_user_id: stream.userId,
+        markdown_text: stream.text,
+      },
+      signal,
+      true,
+    );
+    return this.messageReceipt(result, stream.channel);
+  }
+
+  /** Adds text to a streamed reply. Never repeated: Slack would show the text twice. */
+  async appendStream(
+    token: string,
+    stream: SlackMessageReceipt & { text: string },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.call(
+      token,
+      'chat.appendStream',
+      { channel: stream.channel, ts: stream.ts, markdown_text: stream.text },
+      signal,
+      true,
+    );
+  }
+
+  /** Ends a streamed reply where it is; one that has already ended counts as ended. */
+  async stopStream(
+    token: string,
+    stream: SlackMessageReceipt & { text?: string },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      await this.call(
+        token,
+        'chat.stopStream',
+        {
+          channel: stream.channel,
+          ts: stream.ts,
+          ...(stream.text ? { markdown_text: stream.text } : {}),
+        },
+        signal,
+        true,
+      );
+    } catch (error) {
+      if (error instanceof SlackWriteError && error.platform === 'message_not_in_streaming_state')
+        return;
+      throw error;
+    }
   }
 
   async ephemeral(
