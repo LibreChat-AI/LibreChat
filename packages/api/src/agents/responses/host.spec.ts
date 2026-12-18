@@ -2045,7 +2045,7 @@ describe('a stopped run keeps its output', () => {
     ];
     const { id } = await ownerPause(f.credential.id, undefined, output, true);
     const paused = await rows();
-    expect(paused[1].content).toHaveLength(2);
+    expect(paused[1]).toMatchObject({ messageId: id, finish_reason: 'in_progress' });
 
     const { body } = await stop(f, id);
 
