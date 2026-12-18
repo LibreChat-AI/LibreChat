@@ -93,7 +93,7 @@ export type SkillWriteOutcome =
  *
  * A pending row holding the pre-image is inserted first, then `write` runs, then the row is
  * committed under the version the write produced, or discarded when the write did not happen
- * (conflict, not found, or an error). Committed rows beyond `maxPerSkill` are then trimmed.
+ * (conflict or not found). Committed rows beyond `maxPerSkill` are then trimmed.
  *
  * `write` receives the row's attempt id and must store it on the skill in the same update
  * (`revisionAttempt`). That makes the skill itself the proof that the write landed: a crash or a
@@ -176,13 +176,9 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
     }
   };
 
-  let outcome: R;
-  try {
-    outcome = await write(attemptId);
-  } catch (error) {
-    await discard();
-    throw error;
-  }
+  // An error can mean a lost acknowledgement. Keep the pre-image for recovery if the
+  // attempt landed. Otherwise its pending row expires without entering history.
+  const outcome = await write(attemptId);
   if (outcome.status !== 'updated') {
     await discard();
     return outcome;

@@ -161,7 +161,7 @@ describe('withSkillRevision', () => {
     ]);
   });
 
-  it('removes the pending row when the write conflicts or throws', async () => {
+  it('discards conflicts but recovers an applied write after a lost acknowledgement', async () => {
     const skill = await createSkill('conflicted');
     const id = skill._id.toString();
     const params = { skill: held(skill), context: agentContext, revisions };
@@ -171,15 +171,24 @@ describe('withSkillRevision', () => {
         db.updateSkill({ id, expectedVersion: 7, update: { body: 'Never lands' } }),
       ),
     );
+    expect(conflict.status).toBe('conflict');
+    expect(await rows()).toEqual([]);
+
     const failure = inTenant(() =>
-      withSkillRevision(db, params, async () => {
-        throw new Error('storage failed');
+      withSkillRevision(db, params, async (revisionAttempt) => {
+        await db.updateSkill({
+          id,
+          expectedVersion: 1,
+          update: { body: 'Applied', revisionAttempt },
+        });
+        throw new Error('acknowledgement lost');
       }),
     );
-
-    expect(conflict.status).toBe('conflict');
-    await expect(failure).rejects.toThrow('storage failed');
-    expect(await rows()).toEqual([]);
+    await expect(failure).rejects.toThrow('acknowledgement lost');
+    await agentEdit(id, { body: 'Next edit' });
+    expect(await rows({ status: 'committed', toVersion: 2 })).toMatchObject([
+      { preImage: { body: 'Original body' } },
+    ]);
   });
 
   it('attributes one committed row to the writer that wins the compare-and-swap', async () => {

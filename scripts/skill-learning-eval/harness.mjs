@@ -6,7 +6,8 @@
 //   edit_file success text ("Updated skills/<name>/SKILL.md (<n> chars)." plus diff) and the
 //     frontmatter name check -> packages/api/src/agents/handlers.ts (skill edit handler)
 import yaml from 'js-yaml';
-import { applyTextEdits, limits, normalizeEditArgs } from './production.mjs';
+import { skillEditTitle } from 'librechat-data-provider';
+import { applyTextEdits, FILE_CHANGE_TITLE, limits, normalizeEditArgs } from './production.mjs';
 
 export const PREFIX = 'skills/';
 // USD per million tokens. UPDATE when prices change: in, out, cache read, cache write.
@@ -144,6 +145,7 @@ Paths starting with "skills/" target the skill file system. When code execution 
   input_schema: {
     type: 'object',
     properties: {
+      title: FILE_CHANGE_TITLE,
       path: {
         type: 'string',
         description:
@@ -166,7 +168,7 @@ Paths starting with "skills/" target the skill file system. When code execution 
         items: item,
       },
     },
-    required: ['path'],
+    required: ['path', 'title'],
   },
 };
 // The SDK-injected `intent` property is omitted: a labelling field, not behavior.
@@ -210,6 +212,9 @@ export function edit(state, input) {
   /** Production's own argument parsing: stringified batches, string booleans, missing fields. */
   const list = normalizeEditArgs(input);
   if (typeof list === 'string') return { err: list };
+  if (!skillEditTitle(input.title)) {
+    return { err: 'Provide a short title describing what changed in SKILL.md.' };
+  }
   let cur;
   let strategies;
   try {

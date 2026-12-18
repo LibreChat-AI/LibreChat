@@ -24,7 +24,9 @@ async function load(file) {
   return import(pathToFileURL(out).href);
 }
 
-export const { normalizeEditArgs } = await load('packages/api/src/agents/edits.ts');
+export const { FILE_CHANGE_TITLE, normalizeEditArgs } = await load(
+  'packages/api/src/agents/edits.ts',
+);
 export const { applyTextEdits } = await load('packages/api/src/agents/files/matching.ts');
 
 /** The limits the host edit processor applies by default (processing.ts). */

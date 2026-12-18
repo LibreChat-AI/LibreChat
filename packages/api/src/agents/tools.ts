@@ -38,6 +38,7 @@ import { collectReachableAgents } from './traversal';
 import { buildMcpIdentityMaps } from './mcpIdentity';
 import { unknownArguments } from '~/code/arguments';
 import { isDeferrableToolName } from './deferral';
+import { FILE_CHANGE_TITLE } from './edits';
 
 export const CREATE_FILE_TOOL_NAME = 'create_file';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
@@ -886,13 +887,6 @@ const LIST_WORKSPACE_FILES_TOOL_DEF: LCTool = Object.freeze({
     },
   }) as LCTool['parameters'],
 }) as LCTool;
-
-const FILE_CHANGE_TITLE = {
-  type: 'string',
-  minLength: 1,
-  description:
-    'Briefly describe what changes in this file in plain text, under 60 characters. For example, "Use emoji only on section titles". Avoid generic labels like "Suggested edit".',
-};
 
 const SKILL_CREATE_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
   type: 'object',
