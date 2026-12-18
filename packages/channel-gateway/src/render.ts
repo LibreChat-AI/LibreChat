@@ -17,9 +17,9 @@ import type {
 import type { Nodes, Root, Definition } from 'mdast';
 import {
   richSlackBlockSchema,
+  isBrokenPresentation,
   parsePresentation,
   presentComponent,
-  presentationFence,
   richBlockCount,
   withoutOpenPresentation,
 } from './presentation';
@@ -129,6 +129,8 @@ interface RenderedMessage extends SlackMessage {
   plain: string;
   /** Stands in for a formatted view that could not be shown. */
   degraded?: boolean;
+  /** A formatted view, which the plain text of a reply over its delivery limit cannot show. */
+  view?: boolean;
 }
 
 /** Every presentation path uses the same block and serialized-payload boundary. */
@@ -620,7 +622,7 @@ export function renderRichAnswer(value: string, native = false, notice = ''): Re
   const prose = native ? renderAgentAnswer : renderSlackDocument;
   if (!parsed) {
     const messages = prose(value + notice);
-    messages[0].degraded = value.includes(presentationFence);
+    messages[0].degraded = isBrokenPresentation(value);
     return messages;
   }
   const messages = parsed.text.trim() ? prose(parsed.text) : [];
@@ -630,6 +632,7 @@ export function renderRichAnswer(value: string, native = false, notice = ''): Re
       text: escapeSlackText(rendered.plain),
       plain: rendered.plain,
       blocks: [rendered.block],
+      view: true,
     };
     // Oversized nested layouts, JSON escaping and multibyte text all share the durable boundary.
     // Keep every datum in the text renderer when a component cannot fit in one rich message.
@@ -981,6 +984,7 @@ export function makeSlackPlan(
       messages.map((message) => message.plain).join('\n\n'),
       chunkLimit - Buffer.byteLength(notice),
     );
+    lossy ||= messages.some((message) => message.view);
     let selected = plain;
     if (plain.length > budget) {
       const file =

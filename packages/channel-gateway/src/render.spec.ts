@@ -710,10 +710,18 @@ describe('immutable Slack plans', () => {
       ['a Markdown table', '| a |\n| - |\n| 1 |'],
       ['a long answer Slack shows in full', 'word '.repeat(2000)],
       ['a formatted view', 'Sizes:\n\n' + view([table])],
+      ['a quoted example of a formatted view', '````md\n' + view([{ type: 'unknown' }]) + '\n````'],
+      ['an example with text after it', view([{ type: 'unknown' }]) + '\n\nThat is the format.'],
     ])('is not attached to %s', (_name, text) => expect(files(text)).toEqual([]));
 
     it('is attached when a formatted view could not be shown', () =>
       expect(files(view([{ type: 'unknown' }]))).toHaveLength(2));
+
+    it('is attached when the delivery limit turns formatted views into plain text', () => {
+      const text = view([table, table, table, table]);
+      expect(files(text)).toEqual([]);
+      expect(files(text, 3)).toHaveLength(2);
+    });
 
     it.each([3, 5])('replaces the last text when the reply is shortened to %i parts', (budget) =>
       expect(files('word '.repeat(40_000), budget)).toHaveLength(2),
