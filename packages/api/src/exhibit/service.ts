@@ -212,9 +212,16 @@ export const displayWaitOf = (caller: ArtifactCaller): number =>
   settingsOf(caller).tools.displayWaitMs ?? exhibitsConfigSchema.parse({}).tools.displayWaitMs;
 
 /** What the startup configuration tells a signed-in client about the artifact library. */
-export const exhibitCapabilities = (config?: AppConfig): { exhibitsEnabled: boolean } => ({
-  exhibitsEnabled: config?.[EXHIBITS_CONFIG_KEY]?.enabled === true,
-});
+export const exhibitCapabilities = (
+  config?: AppConfig,
+): { exhibitsEnabled: boolean; exhibitsFileSizeLimit?: number } => {
+  const settings = config?.[EXHIBITS_CONFIG_KEY];
+  if (settings?.enabled !== true) {
+    return { exhibitsEnabled: false };
+  }
+  const limit = settings.fileSizeLimit ?? exhibitsConfigSchema.parse({}).fileSizeLimit;
+  return { exhibitsEnabled: true, exhibitsFileSizeLimit: Math.floor(limit * MB) };
+};
 
 export function limitsOf(caller: ArtifactCaller): ArtifactLimits {
   const settings = settingsOf(caller);

@@ -11,6 +11,9 @@ import type {
 } from 'librechat-data-provider';
 import { isArtifactGone } from './errors';
 
+/** A file as text. `bom`: the stored bytes begin with a byte order mark, which `text` leaves out. */
+export type TArtifactFileText = { text: string | null; bom: boolean };
+
 /** Going from the page inside the panel to the chat counts as coming back, so not each time. */
 const FRESH_MS = 5_000;
 
@@ -144,6 +147,7 @@ export const useArtifactVersionsQuery = (id: string, enabled: boolean) => {
 };
 
 /** Text as it was stored, or null for a file that is not text. */
+/** The text of a file, or `null` for one that is not text. The decoder drops a byte order mark. */
 function decode(content: ArrayBuffer): string | null {
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(content);
@@ -164,11 +168,14 @@ export const useArtifactFileQuery = (
   enabled: boolean,
 ) => {
   const client = useQueryClient();
-  return useQuery<{ text: string | null }>(
+  return useQuery<TArtifactFileText>(
     [QueryKeys.artifactFile, id, version, path],
     async () => {
       const content = await dataService.getArtifactFile(id, version, path);
-      return { text: decode(await content.arrayBuffer()) };
+      const bytes = await content.arrayBuffer();
+      const head = new Uint8Array(bytes, 0, Math.min(3, bytes.byteLength));
+      const bom = head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf;
+      return { text: decode(bytes), bom };
     },
     {
       enabled,

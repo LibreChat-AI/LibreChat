@@ -1,0 +1,126 @@
+import { useCallback, useState } from 'react';
+import axios from 'axios';
+import { ErrorTypes, dataService } from 'librechat-data-provider';
+import type { TArtifactFileInput, TPublishArtifact } from 'librechat-data-provider';
+import {
+  artifactError,
+  isArtifactGone,
+  usePublishArtifactMutation,
+} from '~/data-provider/Exhibits';
+import { toStored, touchedBy } from './text';
+import { useDraft } from './drafts';
+
+/** As on the server. */
+export const MAX_NOTE = 100;
+/** The server takes no larger request body. */
+export const REQUEST_LIMIT = 3 * 1024 * 1024;
+
+export type SaveFailure =
+  /** Someone else published first. `touched`: the person's files that version changed. */
+  | { kind: 'conflict'; newest: number; touched: string[] }
+  | { kind: 'file_large'; path: string }
+  /** More than one request carries: fewer files at a time fit. */
+  | { kind: 'request_large' }
+  /** The version as a whole would exceed what the deployment keeps. */
+  | { kind: 'version_large' }
+  | { kind: 'blocked' }
+  | { kind: 'gone' }
+  | { kind: 'failed' };
+
+const size = (text: string): number => new TextEncoder().encode(text).byteLength;
+
+/** Publishes the changed files of the draft as one new version, made by the person. */
+export function useSave(
+  artifactId: string,
+  /** Largest file in bytes. Without it, the server says which file is too large. */
+  limit: number | undefined,
+  onSaved: (version: number) => void,
+) {
+  const { draft, changed, drop, rebase } = useDraft(artifactId);
+  const publish = usePublishArtifactMutation(artifactId);
+  const [failure, setFailure] = useState<SaveFailure | null>(null);
+
+  const failureOf = useCallback(
+    async (error: unknown, base: number, paths: string[]): Promise<SaveFailure> => {
+      const found = artifactError(error);
+      if (found?.code === 'version_conflict' && found.current) {
+        const newest = found.current.artifact.currentVersion;
+        const after = found.current.version?.files;
+        /** Without both lists every file counts as changed: the question then names them all. */
+        const before = await dataService
+          .getArtifactVersion(artifactId, base)
+          .then(({ version }) => version.files)
+          .catch(() => undefined);
+        return {
+          kind: 'conflict',
+          newest,
+          touched: before && after ? touchedBy(before, after, paths) : paths,
+        };
+      }
+      if (found?.code === 'file_too_large' && found.path) {
+        return { kind: 'file_large', path: found.path };
+      }
+      if (found?.code === 'file_too_large' || found?.code === 'version_too_large') {
+        return { kind: 'version_large' };
+      }
+      if (
+        axios.isAxiosError<{ error?: string }>(error) &&
+        error.response?.data?.error === ErrorTypes.CONTENT_FILTER_BLOCK
+      ) {
+        return { kind: 'blocked' };
+      }
+      return isArtifactGone(error) ? { kind: 'gone' } : { kind: 'failed' };
+    },
+    [artifactId],
+  );
+
+  /** `onto`: a version published meanwhile, which the person chose to save on top of. */
+  const save = useCallback(
+    async (note: string, onto?: number): Promise<boolean> => {
+      if (!draft || changed.length === 0) {
+        return false;
+      }
+      if (onto !== undefined) {
+        rebase(onto);
+      }
+      const base = onto ?? draft.base;
+      /** Editing the newest version keeps the other files of the one published meanwhile. */
+      const from = onto !== undefined && draft.from === draft.base ? onto : draft.from;
+      const files: TArtifactFileInput[] = changed.map((path) => ({
+        path,
+        content: toStored(draft.files[path].text, draft.files[path]),
+      }));
+      const large =
+        limit === undefined ? undefined : files.find(({ content }) => size(content) > limit);
+      if (large) {
+        setFailure({ kind: 'file_large', path: large.path });
+        return false;
+      }
+      const label = note.trim();
+      const body: TPublishArtifact = {
+        baseVersion: base,
+        ...(from !== base && { from }),
+        files,
+        ...(label && { label }),
+      };
+      if (size(JSON.stringify(body)) > REQUEST_LIMIT) {
+        setFailure({ kind: 'request_large' });
+        return false;
+      }
+      setFailure(null);
+      try {
+        const { version } = await publish.mutateAsync(body);
+        drop();
+        onSaved(version.number);
+        return true;
+      } catch (error) {
+        setFailure(await failureOf(error, base, changed));
+        return false;
+      }
+    },
+    [changed, draft, drop, failureOf, limit, onSaved, publish, rebase],
+  );
+
+  const clear = useCallback(() => setFailure(null), []);
+  return { save, failure, clear, limit, isSaving: publish.isLoading };
+}

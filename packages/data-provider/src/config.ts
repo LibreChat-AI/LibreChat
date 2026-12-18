@@ -5186,6 +5186,8 @@ export type TStartupConfig = {
   agentEventsEnabled?: boolean;
   /** `exhibits.enabled`; signed in only. Without it the client shows no artifact library. */
   exhibitsEnabled?: boolean;
+  /** `exhibits.fileSizeLimit` in bytes, with the library; the editor checks a file before sending. */
+  exhibitsFileSizeLimit?: number;
   /** Present only when the server entrypoint cannot run Automations. */
   automationsUnavailable?: 'clustered';
   /** Whether pull requests are active (on unless turned off, with a token and a repository scope);
