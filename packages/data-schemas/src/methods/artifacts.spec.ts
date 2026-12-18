@@ -33,7 +33,7 @@ beforeEach(async () => {
 });
 
 describe('readResponseArtifactCatalog', () => {
-  it('reads run and code-output artifacts without aggregation and preserves projected shape', async () => {
+  it('reads run and code-output artifacts without $lookup and preserves projected shape', async () => {
     const Message = mongoose.model('Message');
     const File = mongoose.model('File');
     await tenantStorage.run({ tenantId }, async () => {
@@ -150,14 +150,19 @@ describe('readResponseArtifactCatalog', () => {
       );
       expect(single).toEqual([listed![1]]);
       expect(messageAggregate).not.toHaveBeenCalled();
-      expect(fileAggregate).not.toHaveBeenCalled();
+      for (const [pipeline] of fileAggregate.mock.calls) {
+        expect(Array.isArray(pipeline)).toBe(true);
+        for (const stage of pipeline) {
+          expect(stage).not.toHaveProperty('$lookup');
+        }
+      }
     } finally {
       messageAggregate.mockRestore();
       fileAggregate.mockRestore();
     }
   });
 
-  it('handles non-array attachments and non-ObjectId message users without throwing', async () => {
+  it('matches string-valued file owners and non-array attachments without throwing', async () => {
     await runAsSystem(async () => {
       await mongoose.models.Message.collection.insertOne({
         user: userId,
@@ -167,14 +172,58 @@ describe('readResponseArtifactCatalog', () => {
         isCreatedByUser: false,
         attachments: 'not-an-array',
       });
-      await mongoose.models.File.create({
-        file_id: 'run-non-array',
+      await mongoose.models.File.collection.insertOne({
+        file_id: 'string-owner-run',
         user: userId,
         tenantId,
         conversationId,
-        filename: 'run.txt',
-        filepath: '/uploads/run.txt',
-        bytes: 3,
+        filename: 'legacy.txt',
+        filepath: '/uploads/legacy.txt',
+        bytes: 4,
+        type: 'text/plain',
+        source: FileSources.local,
+        context: FileContext.run_artifact,
+        metadata: {
+          runFile: {
+            runId,
+            executionId: 'exec-1',
+            agentId: 'agent-1',
+            sourceFileId: 'src-1',
+            publishedAt: '2026-12-18T00:00:00.000Z',
+            inputFileIds: [],
+          },
+        },
+        createdAt: new Date('2026-12-18T00:00:01.000Z'),
+      });
+    });
+
+    const listed = await tenantStorage.run({ tenantId }, () =>
+      readResponseArtifactCatalog(mongoose, scope, { kind: 'list', limit: 5 }),
+    );
+    expect(listed?.map((file) => file.file_id)).toEqual(['string-owner-run']);
+    const fetched = await tenantStorage.run({ tenantId }, () =>
+      readResponseArtifactCatalog(mongoose, scope, { kind: 'file', fileId: 'string-owner-run' }),
+    );
+    expect(fetched?.map((file) => file.file_id)).toEqual(['string-owner-run']);
+
+    const nonObjectIdUser = 'external-user-id';
+    await runAsSystem(async () => {
+      await mongoose.models.Message.collection.insertOne({
+        user: nonObjectIdUser,
+        tenantId,
+        conversationId,
+        messageId: runId,
+        isCreatedByUser: false,
+        attachments: [],
+      });
+      await mongoose.models.File.collection.insertOne({
+        file_id: 'external-owner-run',
+        user: nonObjectIdUser,
+        tenantId,
+        conversationId,
+        filename: 'ext.txt',
+        filepath: '/uploads/ext.txt',
+        bytes: 4,
         type: 'text/plain',
         source: FileSources.local,
         context: FileContext.run_artifact,
@@ -191,23 +240,6 @@ describe('readResponseArtifactCatalog', () => {
       });
     });
 
-    const listed = await tenantStorage.run({ tenantId }, () =>
-      readResponseArtifactCatalog(mongoose, scope, { kind: 'list', limit: 5 }),
-    );
-    expect(listed?.map((file) => file.file_id)).toEqual(['run-non-array']);
-
-    const nonObjectIdUser = 'external-user-id';
-    await runAsSystem(() =>
-      mongoose.models.Message.collection.insertOne({
-        user: nonObjectIdUser,
-        tenantId,
-        conversationId,
-        messageId: runId,
-        isCreatedByUser: false,
-        attachments: [],
-      }),
-    );
-
     const files = await tenantStorage.run({ tenantId }, () =>
       readResponseArtifactCatalog(
         mongoose,
@@ -215,6 +247,6 @@ describe('readResponseArtifactCatalog', () => {
         { kind: 'list', limit: 5 },
       ),
     );
-    expect(files).toEqual([]);
+    expect(files?.map((file) => file.file_id)).toEqual(['external-owner-run']);
   });
 });

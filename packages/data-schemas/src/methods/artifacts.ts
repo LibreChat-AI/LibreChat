@@ -127,12 +127,13 @@ export async function readResponseArtifactCatalog(
   };
   const Message = mongoose.model('Message');
   if (query.kind === 'authorize') return (await Message.exists(message)) ? [] : null;
-  // Two plain queries instead of a correlated `$lookup` so Amazon DocumentDB 5.0 accepts the read.
+  // Two queries instead of a correlated `$lookup` so Amazon DocumentDB 5.0 accepts the read.
   const response = await Message.findOne(message)
     .select({ _id: 0, attachments: 1 })
     .lean<{ attachments?: unknown } | null>();
   if (!response) return null;
-  if (!OBJECT_ID_HEX.test(scope.userId)) return [];
+  const users: Array<string | Types.ObjectId> = [scope.userId];
+  if (OBJECT_ID_HEX.test(scope.userId)) users.push(new Types.ObjectId(scope.userId));
   const versions = attachmentVersions(
     response.attachments,
     scope.runId,
@@ -157,16 +158,21 @@ export async function readResponseArtifactCatalog(
           ],
         };
   const File = mongoose.model('File');
-  const files = await File.find({
-    user: new Types.ObjectId(scope.userId),
-    tenantId: partition,
-    conversationId: scope.conversationId,
-    ...(query.kind === 'file' ? { file_id: query.fileId } : {}),
-    $and: [expiry, { $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] }, sourceFilter],
-  })
-    .sort({ createdAt: 1, file_id: 1 })
-    .limit(query.kind === 'file' ? 1 : query.limit)
-    .select(FILE_PROJECTION)
-    .lean<RawArtifactFile[]>();
+  // Single-collection aggregate avoids Mongoose's ObjectId cast on `user` so both
+  // ObjectId and string-stored owners match while staying DocumentDB-compatible.
+  const files = await File.aggregate<RawArtifactFile>([
+    {
+      $match: {
+        user: { $in: users },
+        tenantId: partition,
+        conversationId: scope.conversationId,
+        ...(query.kind === 'file' ? { file_id: query.fileId } : {}),
+        $and: [expiry, { $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] }, sourceFilter],
+      },
+    },
+    { $sort: { createdAt: 1, file_id: 1 } },
+    { $limit: query.kind === 'file' ? 1 : query.limit },
+    { $project: FILE_PROJECTION },
+  ]);
   return files.map(toArtifactFile);
 }
