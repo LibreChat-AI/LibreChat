@@ -37,7 +37,7 @@ export interface UsageMethods {
     at: Date,
     retentionDays: number | null,
   ): Promise<void>;
-  getUsageSince(tenantId: string | undefined): Promise<Date | null>;
+  getUsageSince(tenantId: string | undefined, now?: Date): Promise<Date | null>;
   resolveUsageItem(input: Catalog & Item & { ownerId?: string }): Promise<UsageItem | null>;
   getUsageComparison(
     input: Report & { page: number; kind?: UsageKind; order?: 'asc' | 'desc' },
@@ -84,12 +84,16 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     }
   }
 
-  async function getUsageSince(tenantId: string | undefined) {
+  async function getUsageSince(tenantId: string | undefined, now = new Date()) {
     const row = await coverage
       .findOne({ tenantId: usagePartition(tenantId) })
       .read('primary')
       .lean();
-    return row?.since ?? null;
+    if (!row) return null;
+    // The viewer may retain activity longer than the deployment. Only days
+    // inside both the collection interval and the tenant TTL are complete.
+    const first = midnight(now).getTime() - (row.retentionDays - 1) * dayMs;
+    return new Date(Math.max(first, row.since.getTime()));
   }
   const { resolveUsageItem, names } = usageCatalog(mongoose);
 

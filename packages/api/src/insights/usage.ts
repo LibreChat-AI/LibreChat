@@ -102,7 +102,7 @@ export function createUsageHandler(deps: Deps) {
             days,
             now,
           }),
-          deps.getUsageSince(scope.tenantId),
+          deps.getUsageSince(scope.tenantId, now),
         ]);
         const { uses, users } = totals;
         // An empty window has its own state. Small cohorts disclose only the two totals.

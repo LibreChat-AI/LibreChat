@@ -188,6 +188,9 @@ it('keeps the earliest observed enablement across restarts without relying on it
   await updateUsageCoverage('one', now, 7);
   await updateUsageCoverage('one', new Date(now.getTime() + 1000), 7);
   expect(await getUsageSince('one')).toEqual(now);
+  expect(await getUsageSince('one', new Date('2100-01-30T12:00:00Z'))).toEqual(
+    new Date('2100-01-24T00:00:00Z'),
+  );
   expect(await getUsageSince('two')).toBeNull();
   const expanded = new Date('2100-02-01T00:00:00Z');
   await updateUsageCoverage('one', expanded, 90);
