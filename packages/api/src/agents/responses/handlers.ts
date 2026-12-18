@@ -5,6 +5,7 @@
  * Events follow the Open Responses spec with proper lifecycle management.
  */
 import type { Response as ServerResponse } from 'express';
+import type { TFile } from 'librechat-data-provider';
 import type {
   Response,
   ResponseAccounting,
@@ -843,6 +844,39 @@ export interface AttachmentData {
   textFormat?: 'html' | 'text' | null;
   /** Additional metadata */
   [key: string]: unknown;
+}
+
+/** A stored file as a `librechat:attachment` event carries it. */
+export function toAttachmentData(
+  file: Pick<
+    TFile,
+    | 'file_id'
+    | 'filename'
+    | 'type'
+    | 'filepath'
+    | 'width'
+    | 'height'
+    | 'text'
+    | 'textFormat'
+    | 'status'
+    | 'previewError'
+  > & { workspaceChange?: unknown; toolCallId?: string },
+  toolCallId: string | undefined = file.toolCallId,
+): AttachmentData {
+  return {
+    file_id: file.file_id,
+    filename: file.filename,
+    type: file.type,
+    url: file.filepath,
+    width: file.width,
+    height: file.height,
+    tool_call_id: toolCallId,
+    text: file.text ?? null,
+    textFormat: file.textFormat ?? null,
+    status: file.status,
+    previewError: file.previewError,
+    workspaceChange: file.workspaceChange,
+  };
 }
 
 /**

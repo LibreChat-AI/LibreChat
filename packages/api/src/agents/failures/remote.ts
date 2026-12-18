@@ -5,7 +5,6 @@ import {
   isStepLimitError,
   AgentRunBalanceError,
   AgentModelPolicyError,
-  AgentFileSharingError,
   getLangChainErrorCode,
   getModelStreamFailure,
   GENERIC_PROVIDER_ERROR,
@@ -172,11 +171,7 @@ export function createRemoteRunFailure({
   });
 
   const getKnownMessage = (error: unknown): string | undefined => {
-    if (
-      error instanceof AgentModelPolicyError ||
-      error instanceof AgentFileSharingError ||
-      error instanceof AgentRunBalanceError
-    ) {
+    if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
       return error.message;
     }
     if (error instanceof PreflightError) return MCP_NOT_READY_MESSAGE;

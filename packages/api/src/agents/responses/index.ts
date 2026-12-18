@@ -205,6 +205,7 @@ export {
   emitResponseFailed,
   // LibreChat extension events
   emitAttachment,
+  toAttachmentData,
   writeAttachmentEvent,
   type AttachmentData,
 } from './handlers';
