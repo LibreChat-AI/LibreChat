@@ -1119,7 +1119,12 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         ? { ...lifecycle, status: 'staged', composerIndex: index }
         : undefined;
     if (assignedFileId && assignedRecovery) {
-      if (uploadErrorCallbacks.has(assignedFileId)) {
+      const previous = uploadErrorCallbacks.get(assignedFileId);
+      if (previous?.held === true) {
+        /** A held chip's X keeps removing it while its file waits for the queue and config;
+         * processing replaces this disposal once it stages the file. */
+        assignedRecovery.dispose = previous.dispose;
+      } else if (previous) {
         clearUploadRecovery(assignedFileId);
       }
       uploadErrorCallbacks.set(assignedFileId, assignedRecovery);
@@ -1216,7 +1221,8 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
           toolResource?: string,
           lifecycle?: UploadLifecycleCallbacks,
         ): Promise<boolean> => {
-          if (!take()) return false;
+          /** `handleFiles` takes the chip over from this held recovery. */
+          if (uploadErrorCallbacks.get(file_id) !== recovery) return false;
           try {
             const accepted = await handleFiles([file], toolResource, {
               ...lifecycle,
@@ -1225,6 +1231,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
             if (!accepted) release();
             return accepted;
           } catch (error) {
+            take();
             release();
             throw error;
           }

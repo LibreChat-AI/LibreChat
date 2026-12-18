@@ -1444,6 +1444,46 @@ describe('useFileHandling', () => {
       expect(mockMutate).not.toHaveBeenCalled();
     });
 
+    it('removes a held chip at once when its file is still waiting to upload', async () => {
+      mockIsConfigPending = true;
+      let releaseConfig: () => void = () => undefined;
+      mockWaitForConfig.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseConfig = resolve;
+          }),
+      );
+      const { useFileHandlingNoChatContext, clearUploadRecovery } = await import(
+        '../useFileHandling'
+      );
+      const { result } = renderHook(() =>
+        useFileHandlingNoChatContext(undefined, {
+          files: new Map(),
+          setFiles: jest.fn(),
+          setFilesLoading: mockSetFilesLoading,
+        }),
+      );
+      const [held] = result.current.holdFiles([
+        { filename: 'report.txt', type: 'text/plain', size: 5 },
+      ]);
+      const chip = mockAddFile.mock.calls[0][0] as ExtendedFile;
+      let upload: Promise<boolean> = Promise.resolve(true);
+      act(() => {
+        upload = held.attach(new File(['hello'], 'report.txt', { type: 'text/plain' }));
+      });
+
+      act(() => clearUploadRecovery(chip.file_id));
+      expect(mockDeleteFileById).toHaveBeenCalledWith(chip.file_id, expect.any(Function));
+
+      let accepted = true;
+      await act(async () => {
+        releaseConfig();
+        accepted = await upload;
+      });
+      expect(accepted).toBe(false);
+      expect(mockMutate).not.toHaveBeenCalled();
+    });
+
     it('uploads the selected file when the input is reset before processing starts', async () => {
       const selectedFile = makeSizedFile('notes.txt', 'text/plain', 1024);
       /** Mirrors the live `FileList` an input clears in place when its value is reset */
