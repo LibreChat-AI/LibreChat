@@ -1,5 +1,6 @@
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { batchUploadCodeEnvFiles } = require('~/server/services/Files/Code/crud');
+const { getUploadRegistry } = require('~/server/services/Files/Code/uploads');
 const {
   getSessionInfo,
   checkIfActive,
@@ -299,6 +300,9 @@ const skillToolDeps = {
   saveSkillFileContent,
   listSkillFiles: deploymentSkillMethods.listSkillFiles,
   getStrategyFunctions: getSkillStrategyFunctions,
+  get uploadRegistry() {
+    return getUploadRegistry();
+  },
   batchUploadCodeEnvFiles,
   getSessionInfo,
   checkIfActive,

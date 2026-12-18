@@ -62,6 +62,7 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getFileStorage } = require('~/server/services/Files/operations');
 const { convertImage } = require('~/server/services/Files/images/convert');
 const { determineFileType } = require('~/server/utils');
+const { getUploadRegistry } = require('./uploads');
 
 const axios = createAxiosInstance();
 
@@ -721,7 +722,7 @@ const primeFiles = async (options) => {
              * skill-cache-miss reupload would land in the user bucket
              * and never re-shareable cross-user. */
             const uploaded = await withCodeApiUploadRecovery({
-              registry: req.app?.locals?.codeApiUploadRegistry,
+              registry: getUploadRegistry(),
               scope: uploadOptions.scope,
               concurrency: uploadOptions.concurrency,
               label: `re-uploading file ${file.file_id} to the code environment`,

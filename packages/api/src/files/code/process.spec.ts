@@ -66,7 +66,6 @@ describe('Generated file snapshots', () => {
     directory = await mkdtemp(path.join(os.tmpdir(), 'generated-snapshots-'));
     req = {
       user: { id: user, tenantId: 'tenant-a' },
-      app: { locals: { codeApiUploadRegistry: createCodeApiUploadRegistry() } },
       config: { fileStrategy: FileSources.local, imageOutputType: 'webp' },
     } as unknown as typeof req;
     const saveBuffer: NonNullable<
@@ -265,6 +264,7 @@ describe('Generated file snapshots', () => {
       };
     });
     const service = createProvisionService({
+      uploadRegistry: createCodeApiUploadRegistry(),
       getStrategyFunctions: (source) =>
         source === FileSources.execute_code
           ? { handleFileUpload: upload }

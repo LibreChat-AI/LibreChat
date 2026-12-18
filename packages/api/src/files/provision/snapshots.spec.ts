@@ -209,7 +209,6 @@ describe('generated-file snapshots in the code environment', () => {
 
   const req = {
     user: { id: USER, role: 'USER' },
-    app: { locals: { codeApiUploadRegistry: createCodeApiUploadRegistry() } },
     config: { endpoints: { agents: { codeApiMaxRetryWaitMs: 5000 } } },
   } as unknown as ServerRequest & { user: IUser };
   const appConfig = {
@@ -221,6 +220,7 @@ describe('generated-file snapshots in the code environment', () => {
   } as AppConfig;
 
   const service = createProvisionService({
+    uploadRegistry: createCodeApiUploadRegistry(),
     getStrategyFunctions: (source) =>
       source === FileSources.execute_code
         ? {

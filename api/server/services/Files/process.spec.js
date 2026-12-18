@@ -169,6 +169,7 @@ jest.mock('@librechat/api', () => {
     createCodeApiRateLimitBudget,
     getCodeApiUploadOptions,
     withCodeApiUploadRecovery,
+    createCodeApiUploadRegistry: () => ({ scopes: new Map() }),
     /** Mirrors the package helper; its own cases live in packages/api. */
     createRecordExists:
       (findFileById) =>
@@ -289,6 +290,7 @@ const { checkCapability } = require('~/server/services/Config');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { uploadVectors } = require('./VectorDB/crud');
+const { getUploadRegistry } = require('./Code/uploads');
 const { logger } = require('@librechat/data-schemas');
 const db = require('~/models');
 const {
@@ -1472,6 +1474,7 @@ describe('processAgentFileUpload', () => {
 
       expect(getCodeApiUploadOptions).toHaveBeenCalledTimes(1);
       expect(withCodeApiUploadRecovery).toHaveBeenCalledTimes(1);
+      expect(withCodeApiUploadRecovery.mock.calls[0][0].registry).toBe(getUploadRegistry());
       expect(createCodeApiRateLimitBudget).toHaveBeenCalledTimes(1);
       expect(codeEnvUpload).toHaveBeenCalledTimes(2);
       expect(codeEnvUpload.mock.calls[0][0].stream).not.toBe(codeEnvUpload.mock.calls[1][0].stream);
