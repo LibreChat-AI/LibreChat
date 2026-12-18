@@ -20,7 +20,7 @@ import {
 } from 'librechat-data-provider';
 import type { CodeFileCommitData, IMongoFile } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
-import type { CodeOutputProcessorDeps } from './process';
+import type { CodeOutputProcessorDeps, CodeOutputProcessorInput } from './process';
 import type { TGetFiles } from '~/agents/resources';
 import type { CodeFileAgent } from './queued';
 import type { ServerRequest } from '~/types';
@@ -92,7 +92,6 @@ describe('Generated file snapshots', () => {
         conversationId: input.conversationId,
         expiresAt: input.expiresAt,
       }),
-      getRetentionExpiry: async () => ({}),
       convertImage: async (_req, input, _detail, filename) => {
         const buffer = await sharp(input).webp({ lossless: true }).toBuffer();
         return {
@@ -133,10 +132,17 @@ describe('Generated file snapshots', () => {
     await mongo?.stop();
   });
 
-  async function emit(buffer: Buffer, messageId: string, name = 'report.txt', stamp?: number) {
+  async function emit(
+    buffer: Buffer,
+    messageId: string,
+    name = 'report.txt',
+    stamp?: number,
+    getExpiry: CodeOutputProcessorInput['getExpiry'] = async () => ({}),
+  ) {
     const result = await processCodeOutput(
       {
         req,
+        getExpiry,
         id: 'same-live-object',
         session_id: 'same-live-session',
         name,
@@ -152,6 +158,46 @@ describe('Generated file snapshots', () => {
     if (!file || !('file_id' in file)) throw new Error('Expected a stored snapshot');
     return file;
   }
+
+  it.each([
+    ['text', 'report.txt', async () => Buffer.from('report')],
+    [
+      'image',
+      'plot.png',
+      () =>
+        sharp({ create: { width: 2, height: 2, channels: 3, background: 'red' } })
+          .png()
+          .toBuffer(),
+    ],
+  ])('stores the run deadline on a saved %s file', async (_kind, name, bytes) => {
+    const expiredAt = new Date('2030-01-01T00:00:00.000Z');
+
+    const saved = await emit(await bytes(), 'expiring', name, undefined, async () => ({
+      expiredAt,
+    }));
+
+    expect((await reload(saved.file_id)).file.expiredAt).toEqual(expiredAt);
+  });
+
+  it('does not ask for a deadline when the output is only a download link', async () => {
+    const getExpiry = jest.fn(async () => ({}));
+
+    await processCodeOutput(
+      {
+        req,
+        getExpiry,
+        id: 'object',
+        session_id: 'session',
+        name: 'large.bin',
+        messageId: 'message',
+        conversationId: 'conversation-a',
+        downloadFallback: true,
+      },
+      deps,
+    );
+
+    expect(getExpiry).not.toHaveBeenCalled();
+  });
 
   async function reload(file_id: string) {
     const file = await mongoose.models.File.findOne({ file_id }).lean<CodeFileCommitData>();
@@ -594,6 +640,7 @@ describe('Generated file snapshots', () => {
       const result = await processCodeOutput(
         {
           req,
+          getExpiry: async () => ({}),
           id: scope.sourceFileId,
           session_id: 'source-session',
           name: 'report.txt',
@@ -691,6 +738,7 @@ describe('Generated file snapshots', () => {
       const attempt = processCodeOutput(
         {
           req,
+          getExpiry: async () => ({}),
           id: 'fallback-source',
           session_id: 'fallback-session',
           name: 'report.txt',

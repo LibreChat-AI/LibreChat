@@ -261,10 +261,6 @@ jest.mock('~/server/services/Files/images/convert', () => ({
   convertImage: jest.fn(),
 }));
 
-jest.mock('~/server/services/Files/retention', () => ({
-  getRetentionExpiry: jest.fn(() => ({})),
-}));
-
 // Mock determineFileType
 jest.mock('~/server/utils', () => ({
   determineFileType: jest.fn(),
@@ -273,7 +269,6 @@ jest.mock('~/server/utils', () => ({
 const http = require('http');
 const https = require('https');
 const { createFile, getFiles } = require('~/models');
-const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { convertImage } = require('~/server/services/Files/images/convert');
 const { determineFileType } = require('~/server/utils');
@@ -311,8 +306,10 @@ describe('Code Process', () => {
     },
   };
 
+  const getExpiry = jest.fn(async () => ({}));
   const baseParams = {
     req: mockReq,
+    getExpiry,
     id: 'file-id-123',
     name: 'test-file.txt',
     apiKey: 'test-api-key',
@@ -591,7 +588,7 @@ describe('Code Process', () => {
         claimRunArtifactFile: async () => ({ file_id: 'published-id' }),
         publishRunArtifactFile,
         findRunArtifactFile: async () => null,
-        processCodeOutput: (input) => processCodeOutput({ ...input, req: mockReq }),
+        processCodeOutput: (input) => processCodeOutput({ ...input, req: mockReq, getExpiry }),
         prepare: async () => Buffer.from('report data'),
         discard,
         finalize: jest.fn(),
@@ -627,7 +624,7 @@ describe('Code Process', () => {
         claimRunArtifactFile: async () => ({ file_id: 'published-id' }),
         publishRunArtifactFile,
         findRunArtifactFile: async () => null,
-        processCodeOutput: (input) => processCodeOutput({ ...input, req: mockReq }),
+        processCodeOutput: (input) => processCodeOutput({ ...input, req: mockReq, getExpiry }),
         prepare: async () => Buffer.from('image data'),
         discard,
         finalize: jest.fn(),
@@ -684,7 +681,7 @@ describe('Code Process', () => {
         }),
       );
       expect(file.usage).toBe(1);
-      expect(getRetentionExpiry).toHaveBeenCalledWith(baseParams.req);
+      expect(getExpiry).toHaveBeenCalledTimes(1);
     });
 
     it('keeps an older background capture instead of discarding its history', async () => {

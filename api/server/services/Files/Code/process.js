@@ -61,7 +61,6 @@ const { getFiles, updateFile, claimCodeFile, commitCodeFile } = require('~/model
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getFileStorage } = require('~/server/services/Files/operations');
 const { convertImage } = require('~/server/services/Files/images/convert');
-const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { determineFileType } = require('~/server/utils');
 
 const axios = createAxiosInstance();
@@ -466,7 +465,6 @@ const processCodeOutput = (params) =>
     getCodeOutputFileSettings,
     downloadCodeOutputBuffer,
     createDownloadFallback,
-    getRetentionExpiry,
     convertImage,
     getStrategyFunctions,
     determineFileType,
