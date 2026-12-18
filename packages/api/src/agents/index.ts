@@ -142,6 +142,8 @@ export * from './validation';
 export { requestScope, createTurnScope } from './scope';
 export { requestRun } from './chat/run';
 export { prepareSubagents } from './chat/subagents';
+export { createChatTools } from './chat/tools';
+export type { ChatTools, ChatToolsRun, ChatToolsDeps, ChatToolContext } from './chat/tools';
 export type { SubagentRun, SubagentDeps } from './chat/subagents';
 export type { TurnCaller, TurnSource, TurnScope } from './scope';
 export * from './added';
