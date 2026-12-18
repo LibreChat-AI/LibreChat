@@ -324,8 +324,15 @@ function parity(enabled: boolean | undefined) {
       thread_ts: '1.000001',
       event_ts: '1.000002',
     };
-    expect((await send({ ...envelope(), event })).status).toBe(200);
-    expect(current.calls.at(-1)?.path).toBe('/api/channels/service/binding-a/runs/stop-thread');
+    const organization = {
+      team_id: 'E1',
+      authorizations: [{ enterprise_id: 'E1', team_id: 'T1' }],
+    };
+    for (const origin of [{}, organization]) {
+      current.calls.length = 0;
+      expect((await send({ ...envelope(), ...origin, event })).status).toBe(200);
+      expect(current.calls.at(-1)?.path).toBe('/api/channels/service/binding-a/runs/stop-thread');
+    }
     expect(current.normalize).not.toHaveBeenCalled();
   });
   it.each([
