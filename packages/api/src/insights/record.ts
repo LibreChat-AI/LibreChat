@@ -1,5 +1,6 @@
 import { logger } from '@librechat/data-schemas';
 import type { createMethods } from '@librechat/data-schemas';
+import type { ServerRequest } from '~/types';
 
 export type UsageWriter = ReturnType<typeof createMethods>['recordItemUsage'];
 
@@ -56,5 +57,24 @@ export function createTurnUsage({
     prompt(id) {
       record('prompt', id);
     },
+  };
+}
+
+/** Bind collection to the foreground turn, before any agents or tools are initialized. */
+export function withTurnUsage<T extends { req: ServerRequest; isResume?: boolean }, R>(
+  initialize: (params: T & { turnUsage?: TurnUsage }) => R,
+  storage: Pick<Options, 'secret' | 'write'>,
+): (params: T) => R {
+  return (params: T) => {
+    const { req, isResume } = params;
+    const settings = req.config?.interfaceConfig;
+    const turnUsage = createTurnUsage({
+      ...storage,
+      enabled: settings?.usageStats,
+      retentionDays: settings?.usageStatsRetentionDays,
+      user: req.user,
+      isResume,
+    });
+    return initialize({ ...params, turnUsage });
   };
 }

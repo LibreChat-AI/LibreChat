@@ -61,6 +61,7 @@ export interface ChatToolsRun<TToolContext extends ChatToolContext> {
   streamId?: string | null;
   conversationId?: string;
   appConfig?: AppConfig;
+  turnUsage?: ToolExecuteOptions['turnUsage'];
   runContext?: ToolExecuteOptions['runContext'];
   foregroundRunId?: string;
   ordinaryToolCancellation?: boolean;
@@ -267,6 +268,7 @@ export function createChatTools<TToolContext extends ChatToolContext>(
     resolveExecutionContext: getRoutedToolContext,
   });
   const toolExecuteOptions: ToolExecuteOptions = {
+    turnUsage: run.turnUsage,
     scheduledMCPExecution: scheduleExecution(getMCPRequestContext(req)),
     runContext,
     // Keep foreground cancellation owned by this request even when the agents

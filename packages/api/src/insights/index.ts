@@ -1,3 +1,3 @@
 export * from './handlers';
 export * from './access';
-export * from './record';
+export { withTurnUsage } from './record';
