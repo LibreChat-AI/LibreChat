@@ -633,10 +633,14 @@ async function cleanupMCPServerOAuthWithFenceHeld({
     return;
   }
 
-  const revocationMetadata = {
+  const revocationMetadata: Parameters<typeof MCPOAuthHandler.revokeOAuthToken>[3] = {
     serverUrl: storedServerUrl,
     clientId: clientInfo.client_id,
     clientSecret: clientInfo.client_secret ?? '',
+    clientSource: storedClientSource,
+    tokenEndpoint: clientMetadata.token_endpoint,
+    configuredTokenEndpoint: serverConfig.oauth?.token_url,
+    configuredRevocationEndpoint: serverConfig.oauth?.revocation_endpoint,
     revocationEndpoint: clientMetadata.revocation_endpoint,
     revocationEndpointAuthMethodsSupported: Array.isArray(
       clientMetadata.revocation_endpoint_auth_methods_supported,
