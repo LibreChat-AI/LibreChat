@@ -25,5 +25,10 @@ export {
   getSkillLearningState,
   markAutomaticWriteApplied,
 } from './state';
-export { shouldGuideSkill, canSkillLearningPause, resolveSkillLearningRun } from './gate';
+export {
+  shouldGuideSkill,
+  canSkillLearningPause,
+  resolveChatSkillLearning,
+  resolveSkillLearningRun,
+} from './gate';
 export { authorizeSkillWrite, checkAutomaticWrite, logSkillLearningApplied } from './write';

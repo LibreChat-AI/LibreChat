@@ -71,7 +71,7 @@ const {
   hasDurableAgentInterruptCheckpoint,
   isHITLEnabled,
   resolveToolApprovalPolicy,
-  resolveSkillLearningRun,
+  resolveChatSkillLearning,
   noteSkillLearningFiles,
   buildToolApprovalHooks,
   buildToolApprovalExecutionConfig,
@@ -4519,18 +4519,11 @@ class AgentClient extends BaseClient {
         collectAttachedCodeApprovalPolicies(topLevelAgents),
         agentsEConfig?.toolApproval?.enabled !== false,
       );
-      const skillLearning = resolveSkillLearningRun({
-        req: this.options.req,
+      const skillLearning = resolveChatSkillLearning({
+        client: this,
         agents: topLevelAgents,
         deps: () => require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
-        conversationId: this.conversationId,
-        messageId: this.responseMessageId,
-        branch: {
-          messages: payload,
-          rows: this.branchRows,
-          files: this.message_file_map,
-          compacted: this.previous_summary != null,
-        },
+        messages: payload,
       });
       const effectiveToolApprovalPolicy = resolveToolApprovalPolicy({
         endpoint: agentsEConfig?.toolApproval,
@@ -5878,13 +5871,11 @@ class AgentClient extends BaseClient {
         toolApprovalStorage: db,
         reviewedToolApprovals,
         resolvedToolApprovalHooks,
-        skillLearning: resolveSkillLearningRun({
-          req: this.options.req,
+        skillLearning: resolveChatSkillLearning({
+          client: this,
           agents: graphAgents,
           deps: () =>
             require('~/server/services/Endpoints/agents/skillDeps').getSkillLearningDeps(),
-          conversationId: this.conversationId,
-          messageId: this.responseMessageId,
           reviewed: reviewedToolApprovals,
         }),
         toolApprovalAllows: resolveRunToolApprovalAllows(

@@ -90,6 +90,45 @@ export function shouldGuideSkill({
   return effectiveLearningMode(skill.learning, state?.config ?? readConfig(req)) !== 'off';
 }
 
+type RunInput = Parameters<typeof resolveSkillLearningRun>[0];
+
+/** A resumed chat has approval decisions but no complete branch to trust for automatic edits. */
+export function resolveChatSkillLearning({
+  client,
+  agents,
+  deps,
+  ...turn
+}: Pick<RunInput, 'agents' | 'deps'> & {
+  client: {
+    options: { req: ServerRequest };
+    conversationId?: string;
+    responseMessageId?: string;
+    branchRows?: SkillLearningBranch['rows'];
+    message_file_map?: SkillLearningBranch['files'];
+    previous_summary?: unknown;
+  };
+} & ({ messages: SkillLearningBranch['messages'] } | { reviewed: RunInput['reviewed'] })):
+  | SkillLearningRun
+  | undefined {
+  return resolveSkillLearningRun({
+    req: client.options.req,
+    agents,
+    deps,
+    conversationId: client.conversationId,
+    messageId: client.responseMessageId,
+    ...('messages' in turn
+      ? {
+          branch: {
+            messages: turn.messages,
+            rows: client.branchRows,
+            files: client.message_file_map,
+            compacted: client.previous_summary != null,
+          },
+        }
+      : turn),
+  });
+}
+
 /**
  * Builds the learning gate for one request, or `undefined` when learning is disabled or no
  * agent in the run can author skills (zero work). Every admission site (chat, resume, event
