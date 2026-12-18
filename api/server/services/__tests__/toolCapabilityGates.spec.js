@@ -28,7 +28,7 @@ const CLASSIFIED = {
   'api/server/services/ToolService.js': 11,
   /** `codeEnvAvailable` and `fileSearchAvailable`, both paired after the
    *  startup batch from the one grant read that batch joins. */
-  'api/server/services/Endpoints/agents/initialize.js': 2,
+  'packages/api/src/agents/chat/prepare.ts': 2,
   /** `codeEnvAvailable` and `fileSearchAvailable` for the OpenAI-compatible
    *  and Responses routes, both paired with the shared grant read. */
   'packages/api/src/agents/remote/setup.ts': 2,
