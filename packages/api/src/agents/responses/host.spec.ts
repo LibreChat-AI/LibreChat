@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { PermissionBits, FileSources, RetentionMode } from 'librechat-data-provider';
+import { PermissionBits, FileContext, FileSources, RetentionMode } from 'librechat-data-provider';
 import {
   createModels,
   createMethods,
@@ -24,6 +24,7 @@ import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { AgentRunConcurrency } from '../limits/runs';
 import type { ResponseAggregator } from './service';
 import type { ServerRequest } from '~/types/http';
+import type { ResponseFileWrites } from './files';
 import type { RunSlots } from '../limits/slots';
 import type { OutputItem } from './types';
 import {
@@ -180,6 +181,7 @@ async function fixture(
     execution: AgentExecutionEnrollment,
     aggregator: ResponseAggregator,
   ) => Promise<string | { paused: true }> = async () => '# Real Responses lifecycle';
+  let fileWrites: ResponseFileWrites = [];
   let beforeReservation: (() => Promise<void>) | undefined;
   let onExecution: ((execution: Promise<void>) => void) | undefined;
   /** Holds a worker between its drain and its own end of the response. */
@@ -287,6 +289,7 @@ async function fixture(
               ),
               conversationId: continuation.conversationId,
               agentId: envelope.payload.model,
+              fileWrites,
               agent: { id: envelope.payload.model, name: 'HTTP Test Agent' },
               ...runtime.inputChain(
                 buildResponseInputChain(
@@ -438,6 +441,9 @@ async function fixture(
     },
     setGenerate: (value: typeof generate) => {
       generate = value;
+    },
+    setFileWrites: (value: typeof fileWrites) => {
+      fileWrites = value;
     },
     setWorkerGate: (value: RequestHandler) => {
       workerGate = value;
@@ -1264,6 +1270,71 @@ it('creates, executes and retrieves a background response through HTTP, real aut
       }),
     ]),
   );
+  expect(f.errors).toEqual([]);
+});
+
+it('lists the files that a background response made in its own catalog only', async () => {
+  const f = await fixture();
+  const owner = String(user._id);
+  const run = async (previous?: string) => {
+    const created = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({
+        model: 'agent',
+        input: 'Make a chart',
+        background: true,
+        store: true,
+        previous_response_id: previous,
+      })
+      .expect(202);
+    await f.readUntil(created.body.id, 'completed');
+    return scoped(async () => (await db.getMessage({ user: owner, messageId: created.body.id }))!);
+  };
+  const list = (reply: { messageId: string; conversationId: string }, userId = owner) =>
+    scoped(() =>
+      db.readResponseArtifacts(
+        {
+          userId,
+          tenantId,
+          conversationId: reply.conversationId,
+          runId: reply.messageId,
+        },
+        { kind: 'list', limit: 10 },
+      ),
+    );
+  f.setGenerate(async (_signal, _context, { runId }) => {
+    const job = (await GenerationJobManager.getJob(runId))!;
+    const file = {
+      file_id: 'background-chart',
+      user: owner,
+      conversationId: job.metadata.conversationId,
+      messageId: runId,
+      filename: 'chart.png',
+      filepath: '/images/chart.png',
+      bytes: 5,
+      type: 'image/png',
+      object: 'file' as const,
+      embedded: false,
+      usage: 1,
+      source: FileSources.local,
+      context: FileContext.execute_code_snapshot,
+      metadata: { codeOutput: { messageId: runId, sha256: 'a'.repeat(64) } },
+    };
+    await mongoose.models.File.create(file);
+    f.setFileWrites([Promise.resolve(file)]);
+    return 'Here is the chart';
+  });
+
+  const made = await run();
+  f.setFileWrites([]);
+  f.setGenerate(async () => 'Nothing new');
+  const after = await run(made.messageId);
+
+  expect(after.conversationId).toBe(made.conversationId);
+  expect(await list(made)).toMatchObject([{ file_id: 'background-chart', filename: 'chart.png' }]);
+  expect(await list(after)).toEqual([]);
+  expect(await list(made, String(new mongoose.Types.ObjectId()))).toBeNull();
   expect(f.errors).toEqual([]);
 });
 

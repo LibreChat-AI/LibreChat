@@ -840,6 +840,7 @@ export async function runRemoteResponse(
             parentMessageId,
             visibleOutputTokens: usage.outputTokens,
             mcpServerNames,
+            fileWrites: artifactPromises,
             transport,
           },
           {

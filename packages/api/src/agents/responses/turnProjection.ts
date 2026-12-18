@@ -34,7 +34,8 @@ export function projectCanonicalResponseTurn(
     intent.conversation.agent_id !== record.agentId ||
     !Array.isArray(intent.inputs) ||
     typeof intent.parentMessageId !== 'string' ||
-    (intent.mcpServerNames !== undefined && !isServerNameMap(intent.mcpServerNames))
+    (intent.mcpServerNames !== undefined && !isServerNameMap(intent.mcpServerNames)) ||
+    (intent.attachments !== undefined && !Array.isArray(intent.attachments))
   )
     throw new Error('Response turn projection identity changed');
   const request = readBackgroundFileRequest(record, getFileCipher);
@@ -118,6 +119,7 @@ export function projectCanonicalResponseTurn(
         model: record.agentId,
         finish_reason: response.status === 'completed' ? 'stop' : response.status,
         tokenCount: intent.visibleOutputTokens ?? response.usage?.output_tokens,
+        ...(intent.attachments && { attachments: intent.attachments }),
       },
     ],
   };

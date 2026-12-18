@@ -159,6 +159,7 @@ export type StoredResponseMessage = {
   isUserSubmitted?: boolean;
   text?: string;
   tokenCount?: number;
+  attachments?: unknown[];
   createdAt?: Date | string;
 };
 
