@@ -1682,7 +1682,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
     .min(1000)
     .max(CHANNEL_ARTIFACT_READ_TIMEOUT_HARD_MAX_MS)
     .default(30_000),
-  /** New plain-text answer files require more than this many UTF-8 bytes; fenced answers still qualify. */
+  /** An answer the channel could not show in full is attached as a file when it has more than this
+   *  many UTF-8 bytes or a code fence. */
   artifactAnswerFileThresholdBytes: z
     .number()
     .int()
