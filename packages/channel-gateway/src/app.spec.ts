@@ -873,3 +873,63 @@ test.each([false, true])(
     ).resolves.toBeUndefined();
   },
 );
+
+test('dispatches assistant_thread_started to set suggested prompts only when authorized and skips prompts on context_changed', async () => {
+  const { app, backend, slack } = setup();
+  const started = {
+    type: 'event_callback',
+    event_id: 'E-assist-started',
+    team_id: 'T1',
+    api_app_id: 'A1',
+    event: {
+      type: 'assistant_thread_started',
+      event_ts: '1793000001.000100',
+      assistant_thread: {
+        user_id: 'U1',
+        channel_id: 'D1',
+        thread_ts: '1793000001.000100',
+        context: { channel_id: 'C100', team_id: 'T1' },
+      },
+    },
+  };
+  const nativeBundle = { ...bundle, gateway: { ...bundle.gateway, nativeSessions: true } };
+
+  backend.mockResolvedValueOnce(
+    json({
+      authorized: true,
+      agentName: 'Helper',
+      suggestedPrompts: [{ title: 'Check alerts', message: 'Check alerts' }],
+    }),
+  );
+  slack.mockResolvedValueOnce(json({ ok: true }));
+  await app.dispatch(started, false, undefined, nativeBundle);
+  expect(String(backend.mock.calls[0][0])).toContain('/assistant/thread');
+  expect(slack).toHaveBeenCalledTimes(1);
+  expect(String(slack.mock.calls[0][0])).toContain('assistant.threads.setSuggestedPrompts');
+
+  // Unauthorized actor receives no suggested prompts and triggers zero Slack writes.
+  backend.mockResolvedValueOnce(json({ authorized: false }));
+  await app.dispatch(started, false, undefined, nativeBundle);
+  expect(slack).toHaveBeenCalledTimes(1);
+
+  // context_changed updates backend context without calling setSuggestedPrompts.
+  backend.mockResolvedValueOnce(json({ authorized: true }));
+  await app.dispatch(
+    {
+      ...started,
+      event_id: 'E-assist-ctx',
+      event: {
+        ...started.event,
+        type: 'assistant_thread_context_changed',
+        assistant_thread: {
+          ...started.event.assistant_thread,
+          context: { channel_id: 'C200', team_id: 'T1' },
+        },
+      },
+    },
+    false,
+    undefined,
+    nativeBundle,
+  );
+  expect(slack).toHaveBeenCalledTimes(1);
+});

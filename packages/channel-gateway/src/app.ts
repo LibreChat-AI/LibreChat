@@ -282,7 +282,45 @@ export class GatewayApp {
       if (envelope.event.type === 'agent_session_stopped' && !event)
         this.log.warn('native_stop_actor_ignored');
       if (!event) return;
-      if (event.kind === 'stop') {
+      if (event.kind === 'assistant_thread') {
+        try {
+          const result = await this.client.assistantThread(
+            {
+              kind: event.action,
+              actor: event.actor,
+              externalChannelId: event.externalChannelId,
+              externalThreadKey: event.externalThreadKey,
+              ...(event.eventAtUs == null ? {} : { eventAtUs: event.eventAtUs }),
+              ...(event.context ? { context: event.context } : {}),
+            },
+            signal,
+          );
+          if (
+            event.action === 'started' &&
+            bundle.gateway.nativeSessions &&
+            result.authorized &&
+            result.suggestedPrompts?.length
+          ) {
+            try {
+              await this.slack.setSuggestedPrompts(
+                bundle.credentials.botToken,
+                {
+                  channelId: event.externalChannelId,
+                  threadTs: event.threadTs,
+                  prompts: result.suggestedPrompts,
+                },
+                signal,
+              );
+            } catch {
+              this.log.warn('slack_assistant_prompts_unavailable');
+            }
+          }
+        } catch (error) {
+          if (!(error instanceof ServiceError && [400, 403, 404].includes(error.status)))
+            throw error;
+          this.log.warn('slack_assistant_thread_rejected');
+        }
+      } else if (event.kind === 'stop') {
         if (event.eventAt > Date.now()) this.log.warn('native_stop_future_timestamp');
         // Emission policy does not revoke cancellation for an already-created native session.
         // The service binds clock-skew normalization to one durable target across retries.

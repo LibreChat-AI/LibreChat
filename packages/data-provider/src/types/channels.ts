@@ -24,7 +24,11 @@ export const SLACK_CHANNEL_BOT_EVENTS = [
   'reaction_removed',
 ] as const;
 /** Slack sends these only for agent sessions, which only an app declared as an agent can open. */
-export const SLACK_CHANNEL_SESSION_EVENTS = ['agent_session_stopped'] as const;
+export const SLACK_CHANNEL_SESSION_EVENTS = [
+  'agent_session_stopped',
+  'assistant_thread_started',
+  'assistant_thread_context_changed',
+] as const;
 
 /** The bot scopes a Slack app needs under the deployment's native-sessions setting. */
 export function slackBotScopes(nativeSessions: boolean): string[] {
@@ -342,3 +346,26 @@ export interface SlackChannelServiceBundle {
 }
 
 export type ChannelServiceBundle = SlackChannelServiceBundle;
+
+/** One clickable starter chip sent to Slack's `assistant.threads.setSuggestedPrompts`. */
+export interface SlackSuggestedPrompt {
+  title: string;
+  message: string;
+}
+
+/** Gateway-normalized assistant thread lifecycle event sent to the channel service. */
+export interface SlackAssistantThreadEvent {
+  kind: 'started' | 'context_changed';
+  actor: { teamId: string; appId: string; externalUserId: string };
+  externalChannelId: string;
+  externalThreadKey: string;
+  eventAtUs?: number;
+  context?: { channelId?: string; teamId?: string };
+}
+
+/** Authorized response for an assistant thread event; starters are returned only when ACL permits. */
+export interface SlackAssistantThreadResult {
+  authorized: boolean;
+  agentName?: string;
+  suggestedPrompts?: SlackSuggestedPrompt[];
+}

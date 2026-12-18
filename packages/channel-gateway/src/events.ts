@@ -9,6 +9,19 @@ const address = z
   .max(256)
   .regex(/^[^:\s/\\]+$/);
 const timestamp = z.string().regex(/^\d{1,10}\.\d{1,6}$/);
+const assistantThreadSchema = z.object({
+  user_id: address,
+  channel_id: address,
+  thread_ts: timestamp,
+  context: z
+    .object({
+      channel_id: address.optional().catch(undefined),
+      team_id: address.optional().catch(undefined),
+      enterprise_id: address.nullish().catch(undefined),
+    })
+    .optional()
+    .catch(undefined),
+});
 const eventSchema = z.object({
   type: z.string(),
   user: address.optional(),
@@ -23,15 +36,21 @@ const eventSchema = z.object({
   reaction: z.string().max(256).optional(),
   item: z.unknown().optional(),
   files: z.array(z.unknown()).optional().catch(undefined),
+  assistant_thread: assistantThreadSchema.optional().catch(undefined),
 });
 const authorizationSchema = z.object({
   team_id: address.nullish(),
   enterprise_id: address.nullish(),
 });
+const orgNormalizedEvents = new Set([
+  'agent_session_stopped',
+  'assistant_thread_started',
+  'assistant_thread_context_changed',
+]);
 /**
- * For a native Stop in a workspace that belongs to an organization, Slack puts the organization in
- * `team_id` and the workspace in `authorizations`. Resolved here, before any binding check, so every
- * transport compares the workspace itself.
+ * For session and assistant events in a workspace that belongs to an organization, Slack may put
+ * the organization in `team_id` and the workspace in `authorizations`. Resolved here, before any
+ * binding check, so every transport compares the workspace itself.
  */
 const envelopeSchema = z
   .object({
@@ -43,7 +62,7 @@ const envelopeSchema = z
     event: eventSchema,
   })
   .transform(({ authorizations, ...envelope }) => {
-    if (envelope.event.type !== 'agent_session_stopped' || !envelope.team_id.startsWith('E'))
+    if (!orgNormalizedEvents.has(envelope.event.type) || !envelope.team_id.startsWith('E'))
       return envelope;
     const workspace = authorizations?.find((item) => item.enterprise_id === envelope.team_id);
     return workspace?.team_id ? { ...envelope, team_id: workspace.team_id } : envelope;
@@ -78,6 +97,16 @@ export type NormalizedEvent =
       actor: ChannelRunAdmission['actor'];
       externalThreadKey: string;
       eventAt: number;
+    }
+  | {
+      kind: 'assistant_thread';
+      action: 'started' | 'context_changed';
+      actor: ChannelRunAdmission['actor'];
+      externalChannelId: string;
+      externalThreadKey: string;
+      threadTs: string;
+      eventAtUs?: number;
+      context?: { channelId?: string; teamId?: string };
     };
 
 export function eventTimestampUs(value: string): number {
@@ -238,6 +267,32 @@ export function normalizeEvent(
 ): NormalizedEvent | null {
   const event = envelope.event;
   const bot = bundle.channel.slack.botUserId;
+  if (
+    event.type === 'assistant_thread_started' ||
+    event.type === 'assistant_thread_context_changed'
+  ) {
+    const thread = event.assistant_thread;
+    if (!thread || thread.user_id === bot) return null;
+    const context = {
+      ...(thread.context?.channel_id ? { channelId: thread.context.channel_id } : {}),
+      ...(thread.context?.team_id ? { teamId: thread.context.team_id } : {}),
+    };
+    const eventAtUs = event.event_ts ? eventTimestampUs(event.event_ts) : undefined;
+    return {
+      kind: 'assistant_thread',
+      action: event.type === 'assistant_thread_started' ? 'started' : 'context_changed',
+      actor: {
+        teamId: envelope.team_id,
+        appId: envelope.api_app_id,
+        externalUserId: thread.user_id,
+      },
+      externalChannelId: thread.channel_id,
+      externalThreadKey: `${thread.channel_id}:${thread.thread_ts}`,
+      threadTs: thread.thread_ts,
+      ...(eventAtUs == null ? {} : { eventAtUs }),
+      ...(Object.keys(context).length ? { context } : {}),
+    };
+  }
   const reaction = event.type === 'reaction_added' || event.type === 'reaction_removed';
   if (!reaction && event.type !== 'agent_session_stopped') return normalizeMessage(envelope, bot);
   if (!event.user || event.bot_id || event.user === bot) return null;

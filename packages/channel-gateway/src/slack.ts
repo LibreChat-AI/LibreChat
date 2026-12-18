@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import { isSlackReplyURL } from 'librechat-data-provider';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebClient, LogLevel, WebAPIPlatformError, WebAPIRateLimitedError } from '@slack/web-api';
+import type { SlackSuggestedPrompt } from 'librechat-data-provider';
 import type { Block, KnownBlock, View } from '@slack/types';
 import type { WebAPICallResult } from '@slack/web-api';
 import type { GatewayConfig } from './config';
@@ -50,6 +51,8 @@ const updates = new Set([
   'reactions.add',
   'reactions.remove',
   'agents.sessions.setStatus',
+  'assistant.threads.setSuggestedPrompts',
+  'assistant.threads.setTitle',
 ]);
 const methods = new Set([
   ...updates,
@@ -584,6 +587,50 @@ export class SlackClient {
       this.logger?.warn('slack_native_status_missing_stop_subscription');
       throw new SlackWriteError('permanent');
     }
+  }
+
+  async setSuggestedPrompts(
+    token: string,
+    input: {
+      channelId: string;
+      threadTs?: string;
+      title?: string;
+      prompts: readonly SlackSuggestedPrompt[];
+    },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const prompts = input.prompts.slice(0, 4).map(({ title, message }) => ({ title, message }));
+    if (!prompts.length) return;
+    await this.call(
+      token,
+      'assistant.threads.setSuggestedPrompts',
+      {
+        channel_id: input.channelId,
+        ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
+        ...(input.title?.trim() ? { title: [...input.title.trim()].slice(0, 200).join('') } : {}),
+        prompts,
+      },
+      signal,
+    );
+  }
+
+  async setThreadTitle(
+    token: string,
+    input: { channelId: string; threadTs: string; title: string },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const title = [...input.title.trim()].slice(0, 200).join('');
+    if (!title) return;
+    await this.call(
+      token,
+      'assistant.threads.setTitle',
+      {
+        channel_id: input.channelId,
+        thread_ts: input.threadTs,
+        title,
+      },
+      signal,
+    );
   }
 
   async allocateArtifact(
