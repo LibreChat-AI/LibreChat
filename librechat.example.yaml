@@ -59,6 +59,7 @@ cache: true
 #   refreshMs: 30000     # token refresh; on expiry the user is sent to login
 #   ttsMs: 60000         # time for the text-to-speech endpoint to start responding
 #   sharepointMs: 300000 # download of one SharePoint file
+#   sharepointPickerMs: 20000 # SharePoint picker loading before it offers a retry
 #   cloudfrontMs: 15000  # CloudFront signed-cookie refresh
 #   logoutRetryMs: 3000  # time a sign-in waits for a retried logout to answer
 #   uploadConcurrency: 3 # project files uploaded at once (1 to 10)

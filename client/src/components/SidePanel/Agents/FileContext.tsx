@@ -7,19 +7,12 @@ import type { ExtendedFile } from '~/common';
 import { useSharePointFileHandlingNoChatContext } from '~/hooks/Files/useSharePointFileHandling';
 import { useFileHandlingNoChatContext } from '~/hooks/Files/useFileHandling';
 import { useAgentFileConfig, useLocalize, useLazyEffect } from '~/hooks';
+import useSharePointEnabled from '~/hooks/Files/useSharePointEnabled';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { SharePointPickerDialog } from '~/components/SharePoint';
 import { RowHead } from '~/components/Workspace/Page/Section';
 import FileRow from '~/components/Chat/Input/Files/FileRow';
-import { useGetStartupConfig } from '~/data-provider';
 import { isEphemeralAgent } from '~/common';
-import { cn } from '~/utils';
-
-const addButtonClassName = cn(
-  'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-text-secondary transition-colors',
-  'hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-2 focus-visible:ring-ring-primary',
-  'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-text-secondary',
-);
 
 function FileContext({
   agent_id,
@@ -36,8 +29,7 @@ function FileContext({
   const fileHandlingState = useMemo(() => ({ files, setFiles, conversation: null }), [files]);
   const [isPopoverActive, setIsPopoverActive] = useState(false);
   const [isSharePointDialogOpen, setIsSharePointDialogOpen] = useState(false);
-  const { data: startupConfig } = useGetStartupConfig();
-  const sharePointEnabled = startupConfig?.sharePointFilePickerEnabled;
+  const sharePointEnabled = useSharePointEnabled();
   const { endpointFileConfig, providerValue, endpointType } = useAgentFileConfig();
   const endpointOverride = providerValue || EModelEndpoint.agents;
 
@@ -50,16 +42,15 @@ function FileContext({
     },
     fileHandlingState,
   );
-  const { handleSharePointFiles, isProcessing, downloadProgress } =
-    useSharePointFileHandlingNoChatContext(
-      {
-        additionalMetadata: { agent_id, tool_resource: EToolResources.context },
-        endpointOverride,
-        endpointTypeOverride: endpointType,
-        fileSetter: setFiles,
-      },
-      fileHandlingState,
-    );
+  const { handleSharePointFiles } = useSharePointFileHandlingNoChatContext(
+    {
+      additionalMetadata: { agent_id, tool_resource: EToolResources.context },
+      endpointOverride,
+      endpointTypeOverride: endpointType,
+      fileSetter: setFiles,
+    },
+    fileHandlingState,
+  );
   useLazyEffect(
     () => {
       if (_files) {
@@ -72,14 +63,6 @@ function FileContext({
   const workspace = useWorkspace();
   const isUploadDisabled = endpointFileConfig?.disabled ?? false;
   const disabledUploadButton = isEphemeralAgent(agent_id);
-  const handleSharePointFilesSelected = async (sharePointFiles: any[]) => {
-    try {
-      await handleSharePointFiles(sharePointFiles);
-      setIsSharePointDialogOpen(false);
-    } catch (error) {
-      console.error('SharePoint file processing error:', error);
-    }
-  };
   if (isUploadDisabled) {
     return null;
   }
@@ -117,7 +100,7 @@ function FileContext({
         <Ariakit.MenuButton
           disabled={disabledUploadButton}
           aria-label={addLabel}
-          className={cn(addButtonClassName, 'focus:outline-hidden')}
+          render={<Button variant="section-add" />}
         >
           <Plus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
           {localize('com_ui_add')}
@@ -197,9 +180,7 @@ function FileContext({
       <SharePointPickerDialog
         isOpen={isSharePointDialogOpen}
         onOpenChange={setIsSharePointDialogOpen}
-        onFilesSelected={handleSharePointFilesSelected}
-        isDownloading={isProcessing}
-        downloadProgress={downloadProgress}
+        onFilesSelected={(sharePointFiles) => void handleSharePointFiles(sharePointFiles)}
         maxSelectionCount={endpointFileConfig?.fileLimit}
       />
     </div>

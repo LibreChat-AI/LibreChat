@@ -161,22 +161,33 @@ jest.mock('~/hooks/useLocalize', () => {
   return { __esModule: true, default: fn, TranslationKeys: {} };
 });
 
+/** Each picked file settles with the downloaded file at its position, or `null` past the end. */
 jest.mock('../useSharePointDownload', () => ({
   __esModule: true,
-  default: (options: { onFilesDownloaded?: (files: File[]) => void | Promise<void> }) => ({
-    downloadSharePointFiles: async () => {
+  default: () => ({
+    downloadSharePointFiles: async (
+      files: unknown[],
+      onFile?: (file: unknown, downloaded: File | null) => void,
+    ) => {
       await mockDownloadGate;
       if (mockDownloadError) {
         throw mockDownloadError;
       }
-      await options.onFilesDownloaded?.(mockDownloadedFiles);
+      files.forEach((file, index) => onFile?.(file, mockDownloadedFiles[index] ?? null));
       return mockDownloadedFiles;
     },
-    isDownloading: false,
-    downloadProgress: null,
-    error: null,
   }),
 }));
+
+/** A file as the SharePoint picker hands it over. */
+const picked = (name = 'search.txt') => ({
+  id: name,
+  name,
+  size: 5,
+  webUrl: `https://contoso.sharepoint.example/${name}`,
+  driveId: 'drive-1',
+  itemId: name,
+});
 
 jest.mock('../useDelayedUploadToast', () => ({
   useDelayedUploadToast: () => mockStartUploadWarning,
@@ -1372,6 +1383,65 @@ describe('useFileHandling', () => {
       expect(mockMutate).toHaveBeenCalledTimes(1);
     });
 
+    it('uploads a held file under its chip without counting the chip against the file limit', async () => {
+      mockValidateFiles.mockImplementation(jest.requireActual('~/utils/files').validateFiles);
+      mockFileConfig = mergeFileConfig({ endpoints: { default: { fileLimit: 1 } } });
+      const { useFileHandlingNoChatContext } = await import('../useFileHandling');
+      const { result, rerender } = renderHook(
+        ({ files }: { files: Map<string, ExtendedFile> }) =>
+          useFileHandlingNoChatContext(undefined, {
+            files,
+            setFiles: jest.fn(),
+            setFilesLoading: mockSetFilesLoading,
+          }),
+        { initialProps: { files: new Map<string, ExtendedFile>() } },
+      );
+
+      const [held] = result.current.holdFiles([
+        { filename: 'report.txt', type: 'text/plain', size: 5 },
+      ]);
+      const chip = mockAddFile.mock.calls[0][0] as ExtendedFile;
+      expect(chip).toMatchObject({ filename: 'report.txt', progress: 0 });
+      rerender({ files: new Map([[chip.file_id, chip]]) });
+
+      let accepted = false;
+      await act(async () => {
+        accepted = await held.attach(new File(['hello'], 'report.txt', { type: 'text/plain' }));
+      });
+
+      expect(accepted).toBe(true);
+      expect(mockMutate).toHaveBeenCalledTimes(1);
+      expect((mockMutate.mock.calls[0][0] as FormData).get('file_id')).toBe(chip.file_id);
+    });
+
+    it('drops a held file whose chip was removed before it arrived', async () => {
+      const { useFileHandlingNoChatContext, clearUploadRecovery } = await import(
+        '../useFileHandling'
+      );
+      const { result } = renderHook(() =>
+        useFileHandlingNoChatContext(undefined, {
+          files: new Map(),
+          setFiles: jest.fn(),
+          setFilesLoading: mockSetFilesLoading,
+        }),
+      );
+      const [held] = result.current.holdFiles([
+        { filename: 'report.txt', type: 'text/plain', size: 5 },
+      ]);
+      const chip = mockAddFile.mock.calls[0][0] as ExtendedFile;
+
+      /** What the chip's remove button does for an upload in flight. */
+      act(() => clearUploadRecovery(chip.file_id));
+      let accepted = true;
+      await act(async () => {
+        accepted = await held.attach(new File(['hello'], 'report.txt', { type: 'text/plain' }));
+      });
+
+      expect(mockDeleteFileById).toHaveBeenCalledWith(chip.file_id, expect.any(Function));
+      expect(accepted).toBe(false);
+      expect(mockMutate).not.toHaveBeenCalled();
+    });
+
     it('uploads the selected file when the input is reset before processing starts', async () => {
       const selectedFile = makeSizedFile('notes.txt', 'text/plain', 1024);
       /** Mirrors the live `FileList` an input clears in place when its value is reset */
@@ -2277,7 +2347,7 @@ describe('useFileHandling', () => {
         const { result } = renderHook(() => useSharePoint());
         let pending: Promise<void> = Promise.resolve();
         act(() => {
-          pending = result.current.handleSharePointFiles([]);
+          pending = result.current.handleSharePointFiles([picked()]);
         });
         expect(mockMutate).not.toHaveBeenCalled();
         setFileSearchChoice(conversationId, false);
@@ -2465,12 +2535,7 @@ describe('useFileHandling', () => {
           ),
         );
         await act(async () => {
-          const promise = result.current.handleSharePointFiles([]);
-          if (mode === 'download failure') {
-            await expect(promise).rejects.toThrow('download failed');
-          } else {
-            await promise;
-          }
+          await result.current.handleSharePointFiles([picked()]);
         });
         expect(mockSetEphemeralAgent).not.toHaveBeenCalled();
         if (mode === 'success') {
