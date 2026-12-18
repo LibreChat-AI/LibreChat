@@ -250,6 +250,7 @@ export function createResponseExecutionRuntime(
   let prefix: Response | undefined;
   const seeded = new WeakSet<ResponseAggregator>();
   let live: ResponseAggregator | undefined;
+  let finishedCalls: ReadonlySet<string> | undefined;
   function previous(): Response | undefined {
     if (!admission?.resume) return;
     if (prefix) return prefix;
@@ -558,7 +559,7 @@ export function createResponseExecutionRuntime(
     const pending = buildPendingBackgroundResponse(admission.record);
     const { output } = composeResponse({
       ...pending,
-      output: stoppedOutput(buildAggregatedOutput(live)),
+      output: stoppedOutput(buildAggregatedOutput(live), finishedCalls),
     });
     if (!output.length) return;
     // The local signal also ends for other reasons; only the job records a Stop.
@@ -620,6 +621,12 @@ export function createResponseExecutionRuntime(
       const prior = previous();
       if (prior) seedResponseAggregator(aggregator, prior);
       seeded.add(aggregator);
+      const signal = enrolledExecution?.signal;
+      const note = () => {
+        finishedCalls = new Set(aggregator.toolOutputs.keys());
+      };
+      if (signal?.aborted) note();
+      else signal?.addEventListener('abort', note, { once: true });
     },
     async graphOptions(agents) {
       const hitlCapable = interactive;

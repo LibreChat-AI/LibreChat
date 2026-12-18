@@ -1528,13 +1528,24 @@ describe('a stopped run keeps its output', () => {
   type Fixture = Awaited<ReturnType<typeof fixture>>;
 
   /** Writes with `write`, then works until it is stopped, as a provider in the middle of a call. */
-  async function start(f: Fixture, write: (aggregator: ResponseAggregator) => void) {
+  async function start(
+    f: Fixture,
+    write: (aggregator: ResponseAggregator) => void,
+    interrupt?: (aggregator: ResponseAggregator) => void,
+  ) {
     const written = Promise.withResolvers<void>();
     f.setGenerate(async (signal, _context, _execution, aggregator) => {
       write(aggregator);
       written.resolve();
       return new Promise((_resolve, reject) => {
-        signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true });
+        signal.addEventListener(
+          'abort',
+          () => {
+            interrupt?.(aggregator);
+            reject(new Error('stopped'));
+          },
+          { once: true },
+        );
       });
     });
     const created = await f.client
@@ -1600,14 +1611,20 @@ describe('a stopped run keeps its output', () => {
     expect(f.errors).toEqual([]);
   });
 
-  it('keeps finished calls and leaves out the call that was still open', async () => {
+  it('keeps finished calls and leaves out the ones that were running or still open', async () => {
     const f = await fixture();
-    const id = await start(f, (aggregator) => {
-      aggregator.addText('Looking it up');
-      aggregator.toolCalls.set('done', { id: 'done', name: 'search', arguments: '{}' });
-      aggregator.toolOutputs.set('done', 'Found');
-      aggregator.toolCalls.set('open', { id: 'open', name: 'search', arguments: '{"q' });
-    });
+    const id = await start(
+      f,
+      (aggregator) => {
+        aggregator.addText('Looking it up');
+        aggregator.toolCalls.set('done', { id: 'done', name: 'search', arguments: '{}' });
+        aggregator.toolOutputs.set('done', 'Found');
+        aggregator.toolCalls.set('running', { id: 'running', name: 'search', arguments: '{}' });
+        aggregator.toolCalls.set('open', { id: 'open', name: 'search', arguments: '{"q' });
+      },
+      // As the SDK answers a call that the Stop interrupts.
+      (aggregator) => aggregator.toolOutputs.set('running', 'STOP. The run was stopped.'),
+    );
 
     const { body } = await stop(f, id);
 

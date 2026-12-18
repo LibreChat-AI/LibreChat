@@ -17,14 +17,18 @@ export function responseOutputText(response: Pick<Response, 'output'>): string {
 }
 
 /** What a stopped run leaves behind: its text and finished calls, the item it was cut in marked
- *  `incomplete`. A call without a result is left out, so no caller takes it for one to run. */
-export function stoppedOutput(output: OutputItem[]): OutputItem[] {
+ *  `incomplete`. A call without a result is left out, so no caller takes it for one to run.
+ *  `finished`: the calls that had a result when the Stop arrived. The SDK answers the ones it
+ *  interrupts with an error text of its own, which is not a result. */
+export function stoppedOutput(output: OutputItem[], finished?: ReadonlySet<string>): OutputItem[] {
   const answered = new Set<string>();
-  for (const item of output) if (item.type === 'function_call_output') answered.add(item.call_id);
+  for (const item of output)
+    if (item.type === 'function_call_output' && finished?.has(item.call_id) !== false)
+      answered.add(item.call_id);
   const last = output.length - 1;
   return output.flatMap((item, index): OutputItem[] => {
-    if (item.type === 'function_call') return answered.has(item.call_id) ? [item] : [];
-    if (item.type === 'function_call_output') return [item];
+    if (item.type === 'function_call' || item.type === 'function_call_output')
+      return answered.has(item.call_id) ? [item] : [];
     if (item.type === 'message' && item.content.length === 0) return [];
     return [index === last ? { ...item, status: 'incomplete' } : item];
   });
