@@ -73,7 +73,7 @@ jobs:
       - name: Set Up Node.js
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
 
       # Keep a baseline so generated changes can be checked before opening a PR.
       - name: Snapshot Repository Locales
