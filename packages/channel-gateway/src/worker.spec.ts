@@ -111,7 +111,11 @@ function fixture() {
     advance?: () => void;
     renew?: () => Promise<Response>;
     response?: () => Promise<Response>;
-    slack?: (method: string, body: URLSearchParams) => Promise<Response>;
+    slack?: (
+      method: string,
+      body: URLSearchParams,
+      signal?: AbortSignal | null,
+    ) => Promise<Response>;
     prepare?: () => ResponsePreparation;
     checkpoint?: () => Promise<Response>;
     begin?: (body: MutationBody) => Response | undefined;
@@ -264,7 +268,7 @@ function fixture() {
       const method = new URL(String(input)).pathname.split('/').at(-1) ?? '';
       const body = new URLSearchParams(String(init?.body));
       slackRequests.push({ method, body });
-      if (hooks.slack) return hooks.slack(method, body);
+      if (hooks.slack) return hooks.slack(method, body, init?.signal);
       if (method === 'files.getUploadURLExternal')
         return slackOK({ file_id: 'F1', upload_url: 'http://127.0.0.1:8080/upload' });
       if (method === 'upload') return new Response('ok');
@@ -454,13 +458,148 @@ describe('durable Channels worker', () => {
     expect(f.state.state).toBe('delivered');
   });
 
-  test.each(['failed', 'cancelled'] as const)('retains %s progress', async (status) => {
+  const deletes = (f: ReturnType<typeof fixture>) =>
+    f.slackRequests.filter((request) => request.method === 'chat.delete');
+
+  const ended = (status: 'failed' | 'cancelled') => {
+    const f = fixture();
+    f.savedProgress();
+    f.hooks.advance = () => {
+      f.state.state = 'delivering';
+      f.state.snapshot = { status, text: '', responseId: 'resp_test', elapsedMs: 10 };
+    };
+    return f;
+  };
+  const endings = [
+    ['stopped before any text', 'cancelled', 'This request was cancelled.'],
+    ['failed', 'failed', 'Something went wrong while generating a reply.'],
+  ] as const;
+
+  test.each(endings)(
+    'a run that %s loses its status only after a reply that says so',
+    async (_name, status, reply) => {
+      const f = ended(status);
+      f.hooks.slack = async (method, body) =>
+        slackOK({ channel: 'C1', ts: method === 'chat.update' ? body.get('ts') : '123.789' });
+      await f.execute();
+      const sent = f.slackRequests.filter(({ method }) => method !== 'chat.update');
+      expect(sent.map(({ method }) => method)).toEqual(['chat.postMessage', 'chat.delete']);
+      expect(sent[0].body.get('text')).toContain(reply);
+      expect(sent[1].body.get('ts')).toBe('123.700');
+      expect(f.state.state).toBe('delivered');
+    },
+  );
+
+  test.each(endings)(
+    'a run that %s keeps its status when Slack refuses the reply',
+    async (_name, status) => {
+      const f = ended(status);
+      f.hooks.slack = async (method, body) =>
+        method === 'chat.postMessage'
+          ? json({ ok: false, error: 'channel_not_found' })
+          : slackOK({ channel: 'C1', ts: body.get('ts') });
+      await f.execute();
+      expect(deletes(f)).toHaveLength(0);
+      expect(f.state.progress?.text).toContain(status === 'failed' ? 'Failed.' : 'Cancelled.');
+      expect(f.state.state).toBe('failed');
+    },
+  );
+
+  test('a failed run and its retry leave two replies in the thread and no status message', async () => {
+    const thread = new Map<string, string>();
+    const actions = (blocks: string) => blocks.match(/channel_run_\w+/g) ?? [];
+    const play = async (f: ReturnType<typeof fixture>) => {
+      f.hooks.slack = async (method, body) => {
+        const ts = body.get('ts') ?? `123.${800 + thread.size + f.slackRequests.length}`;
+        if (method === 'chat.delete') thread.delete(ts);
+        else thread.set(ts, `${body.get('text')} ${actions(body.get('blocks') ?? '')}`);
+        return slackOK({ channel: 'C1', ts });
+      };
+      await f.execute();
+    };
+    const failed = fixture();
+    failed.hooks.advance = () => {
+      failed.state.state = 'delivering';
+      failed.state.snapshot = {
+        status: 'failed',
+        text: '',
+        responseId: 'resp_test',
+        elapsedMs: 10,
+        retryable: true,
+      };
+    };
+    await play(failed);
+    const [reply] = thread.values();
+    expect(thread.size).toBe(1);
+    expect(reply).toBe(
+      'Something went wrong while generating a reply. Please try again. channel_run_retry',
+    );
+    await play(fixture());
+    expect([...thread.values()]).toEqual([reply, expect.stringContaining('Final answer')]);
+  });
+
+  test('only the delete that was cut off is tried again, after the run is closed', async () => {
     const f = fixture();
     f.savedPlan();
-    f.state.snapshot!.status = status;
     f.savedProgress();
+    f.state.preview = {
+      rendererVersion: 'slack-preview-v1',
+      outcome: 'confirmed',
+      attempts: 1,
+      externalMessageKey: 'C1:123.600',
+    };
+    const tries: [string | null, boolean][] = [];
+    f.hooks.slack = async (method, body) => {
+      if (method !== 'chat.delete') return slackOK({ channel: 'C1', ts: '123.789' });
+      const closed = f.state.state === 'delivered';
+      tries.push([body.get('ts'), closed]);
+      return body.get('ts') === '123.700' && !closed
+        ? json({ ok: false, error: 'internal_error' }, 500)
+        : slackOK();
+    };
     await f.execute();
-    expect(f.slackRequests.some((request) => request.method === 'chat.delete')).toBe(false);
+    expect(tries).toEqual([
+      ['123.600', false],
+      ['123.700', false],
+      ['123.700', false],
+      ['123.700', false],
+      ['123.700', true],
+    ]);
+    expect(f.log.warn).not.toHaveBeenCalledWith(expect.stringMatching(/^optional_/));
+  });
+
+  test('one time limit ends the second try, however many deletes hang', async () => {
+    const f = fixture();
+    f.savedPlan();
+    f.savedProgress();
+    f.state.preview = {
+      rendererVersion: 'slack-preview-v1',
+      outcome: 'confirmed',
+      attempts: 1,
+      externalMessageKey: 'C1:123.600',
+    };
+    // After the commit only the first limit fires, so a limit per delete would leave one hanging.
+    let second = false;
+    const limits = jest.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+      const limit = new AbortController();
+      const closed = f.state.state === 'delivered';
+      const fires = !closed || !second;
+      second ||= closed;
+      if (fires) setTimeout(() => limit.abort(new DOMException('too slow', 'TimeoutError')), 20);
+      return limit.signal;
+    });
+    f.hooks.slack = (method, _body, signal) =>
+      method === 'chat.delete'
+        ? new Promise((_resolve, reject) => {
+            if (signal?.aborted) reject(signal.reason);
+            signal?.addEventListener('abort', () => reject(signal.reason));
+          })
+        : Promise.resolve(slackOK({ channel: 'C1', ts: '123.789' }));
+    await f.execute().finally(() => limits.mockRestore());
+    expect(second).toBe(true);
+    expect(f.state.state).toBe('delivered');
+    expect(f.log.warn).toHaveBeenCalledWith('optional_preview_cleanup_unavailable');
+    expect(f.log.warn).toHaveBeenCalledWith('optional_progress_cleanup_unavailable');
   });
 
   test.each(['network', 'permanent'] as const)(
@@ -483,7 +622,7 @@ describe('durable Channels worker', () => {
         f.slackRequests.filter((request) => request.method === 'chat.postMessage'),
       ).toHaveLength(1);
       expect(f.slackRequests.filter((request) => request.method === 'chat.delete')).toHaveLength(
-        failure === 'network' ? 3 : 1,
+        failure === 'network' ? 6 : 1,
       );
     },
   );
@@ -1506,6 +1645,21 @@ describe('streamed preview of the answer so far', () => {
       outcome: 'confirmed',
       externalMessageKey: 'C1:555.001',
     });
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('a reply finished in place stays, and only the status message above it goes', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world'], 'Hello world!');
+    f.hooks.slack = async (method, body) =>
+      slackOK({
+        channel: 'C1',
+        ts: method === 'chat.startStream' ? '555.001' : (body.get('ts') ?? '123.800'),
+      });
+    await f.execute();
+    expect(f.state.receipts[0].externalMessageKey).toBe('C1:555.001');
+    expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toEqual(['123.800']);
+    expect(f.log.warn).not.toHaveBeenCalled();
     expect(f.state.state).toBe('delivered');
   }, 20_000);
 

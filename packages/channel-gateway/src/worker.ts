@@ -23,6 +23,7 @@ import { ServiceError } from './transport';
 import { ChannelClient } from './client';
 
 const progressRenderer = 'slack-progress-v1';
+const CLEANUP_MS = 2000;
 const workingText = ':hourglass_flowing_sand: Working…';
 const terminalStates = new Set(['delivered', 'failed', 'cancelled']);
 const fallbackStreamErrors = new Set([
@@ -143,6 +144,21 @@ function messageAddress(run: ChannelRunView, key: string): { channel: string; ts
   if (!key.startsWith(channel + ':') || !ts || /[:\s]/.test(ts))
     throw new Error('Invalid message address');
   return { channel, ts };
+}
+
+type Leftover = { kind: 'preview' | 'progress'; key: string };
+
+/**
+ * The streamed copy of the answer and the status message. Once the reply is delivered they say
+ * nothing new: every reply says how its run ended, also one that was stopped early or failed.
+ */
+function leftovers({ preview, progress }: ChannelRunView): Leftover[] {
+  const messages: Leftover[] = [];
+  if (preview?.outcome === 'confirmed' && preview.externalMessageKey)
+    messages.push({ kind: 'preview', key: preview.externalMessageKey });
+  if (progress?.externalMessageKey)
+    messages.push({ kind: 'progress', key: progress.externalMessageKey });
+  return messages;
 }
 
 /** A run whose answer may still grow: not paused, stopping, finished or delivering. */
@@ -615,17 +631,26 @@ export class ChannelWorker {
       }
     }
     check();
-    if (!deliveryFailed) {
-      await this.removePreview(run, token, signal);
-      await this.finishProgress(run, token, false, signal);
-    }
+    // Short, because the thread's next request waits for the commit.
+    const left = deliveryFailed
+      ? []
+      : await this.cleanUp(
+          run,
+          token,
+          leftovers(run),
+          AbortSignal.any([signal, AbortSignal.timeout(CLEANUP_MS)]),
+        );
     check();
     run = await this.client.mutate(fence, 'commit', {}, signal);
     if (!terminalStates.has(run.state) || (deliveryFailed && run.state !== 'failed'))
       throw new Error('Commit not confirmed');
     // Release the lane before the best-effort failure notice.
-    if (deliveryFailed) await this.finishProgress(run, token, true, signal);
+    if (deliveryFailed) await this.reportUndelivered(run, token, signal);
     await this.lifecycle(run, bundle, run.state === 'delivered' ? 'completed' : 'failed', signal);
+    if (left.length) {
+      const limit = AbortSignal.timeout(this.config.API_CALL_TIMEOUT_MS);
+      await this.cleanUp(run, token, left, AbortSignal.any([signal, limit]), true);
+    }
   }
 
   /**
@@ -935,28 +960,37 @@ export class ChannelWorker {
     }
   }
 
-  /** The final answer is out: the streamed reply would only repeat its start. */
-  private async removePreview(
+  /**
+   * Deletes messages that the delivered reply made pointless and returns those that another try may
+   * still remove. Only the last try warns about one that failed for a passing reason.
+   */
+  private async cleanUp(
     run: ChannelRunView,
     token: string,
+    messages: Leftover[],
     signal: AbortSignal,
-  ): Promise<void> {
-    const key = run.preview?.outcome === 'confirmed' ? run.preview.externalMessageKey : undefined;
-    if (!key) return;
-    if (run.receipts.some((receipt) => receipt.externalMessageKey === key)) {
-      this.previews.forget(run.runId);
-      return;
+    last = false,
+  ): Promise<Leftover[]> {
+    const left: Leftover[] = [];
+    for (const message of messages) {
+      const { key, kind } = message;
+      const isReply = run.receipts.some((receipt) => receipt.externalMessageKey === key);
+      if (isReply && kind === 'preview') {
+        // Finished in place: the streamed message is the reply.
+        this.previews.forget(run.runId);
+        continue;
+      }
+      try {
+        if (isReply) throw new SlackWriteError('permanent');
+        await this.slack.deleteMessage(token, messageAddress(run, key), signal);
+        if (kind === 'preview') this.previews.forget(run.runId);
+      } catch (error) {
+        if (!last && error instanceof SlackWriteError && error.outcome !== 'permanent')
+          left.push(message);
+        else this.log.warn(`optional_${kind}_cleanup_unavailable`);
+      }
     }
-    try {
-      await this.slack.deleteMessage(
-        token,
-        messageAddress(run, key),
-        AbortSignal.any([signal, AbortSignal.timeout(2000)]),
-      );
-      this.previews.forget(run.runId);
-    } catch {
-      this.log.warn('optional_preview_cleanup_unavailable');
-    }
+    return left;
   }
 
   /** Slack's own stop on the streamed reply asks for the same cancellation as the Stop button. */
@@ -975,33 +1009,27 @@ export class ChannelWorker {
     }
   }
 
-  private async finishProgress(
+  /** The status message is the only place left to say that a finished answer did not arrive. */
+  private async reportUndelivered(
     run: ChannelRunView,
     token: string,
-    deliveryFailed: boolean,
     signal: AbortSignal,
   ): Promise<void> {
-    const key = run.progress?.externalMessageKey;
-    if (run.snapshot?.status !== 'completed' || !key) return;
-    if (deliveryFailed && run.progress?.outcome !== 'confirmed') return;
+    const { progress } = run;
+    const key = progress?.externalMessageKey;
+    if (run.snapshot?.status !== 'completed' || !key || progress.outcome !== 'confirmed') return;
     try {
       if (run.receipts.some((receipt) => receipt.externalMessageKey === key))
         throw new Error('Progress address overlaps answer');
-      const target = progressAddress(run);
-      const limited = AbortSignal.any([signal, AbortSignal.timeout(2000)]);
-      if (deliveryFailed) {
-        await this.slack.updateMessageOnce(
-          token,
-          {
-            ...target,
-            text: ':warning: The agent completed, but Slack could not deliver the reply.',
-            blocks: [],
-          },
-          limited,
-        );
-      } else {
-        await this.slack.deleteMessage(token, target, limited);
-      }
+      await this.slack.updateMessageOnce(
+        token,
+        {
+          ...progressAddress(run),
+          text: ':warning: The agent completed, but Slack could not deliver the reply.',
+          blocks: [],
+        },
+        AbortSignal.any([signal, AbortSignal.timeout(CLEANUP_MS)]),
+      );
     } catch {
       this.log.warn('optional_progress_cleanup_unavailable');
     }
