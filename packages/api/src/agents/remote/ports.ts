@@ -173,8 +173,11 @@ export type RemoteRunFiles = ChatRunFileBindings<RemoteToolContext>;
 
 /** The files one run's agents share, from its caller's documents to what its subagents publish. */
 export interface RemoteRunFileTurn {
-  /** Offers the subagents the stored documents admitted for this turn, re-read as their owner's. */
-  selectFiles(ids: string[]): Promise<void>;
+  /** Reads the caller's stored documents for their admission, and keeps them complete, with their
+   *  text, for the subagents. */
+  getOwnedFiles: FileInputHost['getOwnedFiles'];
+  /** Offers the subagents the documents that were admitted, of those read before. */
+  selectFiles(ids: string[]): void;
   /** Called once the caller's documents are known and before any tool runs. */
   bind(
     run: Pick<RunFileInputs, 'contexts' | 'createdAt' | 'artifactPromises' | 'emitAttachment'>,

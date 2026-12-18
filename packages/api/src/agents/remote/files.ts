@@ -1,7 +1,7 @@
+import { FileSources } from 'librechat-data-provider';
 import type { Agent, TFile } from 'librechat-data-provider';
 import type { RemoteRunFiles, RemoteRunFileTurn, RunFileInputs } from './ports';
 import { isRunFileSharingRequested } from '../files/session';
-import { FileInputError } from './documentUrl';
 
 /** Nothing for an agent that keeps its files to itself. Documents sent inline are not stored, so
  *  only the agent they were sent to can read them. */
@@ -13,20 +13,36 @@ export function createRemoteRunFileTurn({
   agent: Pick<Agent, 'subagents'>;
   create: (run: RunFileInputs) => RemoteRunFiles;
 }): RemoteRunFileTurn | undefined {
-  const { user, config } = inputs.req;
-  const { fileSharing: policy, capabilities = [] } = config?.endpoints?.agents ?? {};
+  const { fileSharing: policy, capabilities = [] } = inputs.req.config?.endpoints?.agents ?? {};
   if (!isRunFileSharingRequested({ policy, capabilities, agent })) return;
+  const read = new Map<string, TFile>();
   let selected: TFile[] = [];
   let bindings: RemoteRunFiles | undefined;
   return {
-    async selectFiles(ids) {
+    async getOwnedFiles(ids, owner) {
       const files = await inputs.loadFiles(ids);
-      const owned = new Map(
-        files.filter((file) => file.user === user?.id).map((file) => [file.file_id, file]),
-      );
+      return files.flatMap((file) => {
+        if (file.user !== owner.userId || (file.tenantId ?? null) !== (owner.tenantId ?? null))
+          return [];
+        read.set(file.file_id, file);
+        const { file_id, filename, filepath, storageKey, bytes, type, metadata, expiredAt } = file;
+        return {
+          file_id,
+          filename,
+          filepath,
+          storageKey,
+          bytes,
+          type,
+          metadata,
+          source: file.source ?? FileSources.local,
+          expiredAt: expiredAt == null ? null : new Date(expiredAt),
+        };
+      });
+    },
+    selectFiles(ids) {
       selected = ids.map((id) => {
-        const file = owned.get(id);
-        if (!file) throw new FileInputError('An input file is no longer available.');
+        const file = read.get(id);
+        if (!file) throw new Error('A file was admitted that this run did not read.');
         return file;
       });
     },

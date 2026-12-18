@@ -29,11 +29,23 @@ function inputPdf(): string {
   return `${pdf}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
 }
 
-const ROUTES = {
+/** How the caller gets the answer. Only Responses offers the background. */
+const MODES = { stream: 'streamed', json: 'as JSON', background: 'in the background' };
+type Mode = keyof typeof MODES;
+
+interface Route {
+  path: string;
+  event: string;
+  modes: Mode[];
+  body: (text: string, fileId: string) => object;
+}
+
+const ROUTES: Record<string, Route> = {
   completions: {
     path: '/api/agents/v1/chat/completions',
     event: 'event: attachment',
-    body: (text: string, fileId: string) => ({
+    modes: ['stream', 'json'],
+    body: (text, fileId) => ({
       messages: [
         {
           role: 'user',
@@ -48,7 +60,8 @@ const ROUTES = {
   responses: {
     path: '/api/agents/v1/responses',
     event: 'event: librechat:attachment',
-    body: (text: string, fileId: string) => ({
+    modes: ['stream', 'json', 'background'],
+    body: (text, fileId) => ({
       input: [
         {
           role: 'user',
@@ -62,9 +75,9 @@ const ROUTES = {
   },
 };
 
-for (const [route, { path, event, body }] of Object.entries(ROUTES)) {
-  for (const stream of [true, false]) {
-    test(`a subagent reads the caller's file and publishes its own on ${route}, ${stream ? 'streamed' : 'as JSON'} @scenario:api-run-files`, async ({
+for (const [route, { path, event, modes, body }] of Object.entries(ROUTES)) {
+  for (const mode of modes) {
+    test(`a subagent reads the caller's file and publishes its own on ${route}, ${MODES[mode]} @scenario:api-run-files`, async ({
       request,
     }) => {
       test.setTimeout(120_000);
@@ -111,17 +124,31 @@ for (const [route, { path, event, body }] of Object.entries(ROUTES)) {
         const input = (await upload.json()) as TFile;
         files.push(input);
 
+        const caller = { Authorization: `Bearer ${key.key}` };
         const response = await request.post(path, {
-          headers: { Authorization: `Bearer ${key.key}` },
+          headers: caller,
           data: {
             model: parent,
-            stream,
+            stream: mode === 'stream',
+            ...(mode === 'background' ? { background: true, store: true } : {}),
             ...body(`E2E_RUN_FILES:${child}:${label}`, input.file_id),
           },
           timeout: 90_000,
         });
-        const answer = await response.text();
-        expect(response.status(), answer).toBe(200);
+        let answer = await response.text();
+        expect(response.status(), answer).toBe(mode === 'background' ? 202 : 200);
+        if (mode === 'background') {
+          const { id } = JSON.parse(answer) as { id: string };
+          await expect
+            .poll(
+              async () => {
+                answer = await (await request.get(`${path}/${id}`, { headers: caller })).text();
+                return (JSON.parse(answer) as { status: string }).status;
+              },
+              { timeout: 90_000 },
+            )
+            .not.toMatch(/^(queued|in_progress)$/);
+        }
 
         const published = (await listFiles()).find(
           (file) => file.filename === outputName && file.context === FileContext.run_artifact,
@@ -144,7 +171,7 @@ for (const [route, { path, event, body }] of Object.entries(ROUTES)) {
         ).json()) as { embedded: { file_id: string }[] };
         expect(embedded.map((file) => file.file_id)).toContain(input.file_id);
 
-        if (!stream) {
+        if (mode !== 'stream') {
           expect(answer).toContain(`E2E run files complete ${label} file=${published.file_id}`);
           return;
         }

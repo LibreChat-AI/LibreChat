@@ -662,7 +662,7 @@ export async function runRemoteResponse(
             principal,
             primaryConfig,
             recipients: runAgents,
-            getOwnedFiles: deps.db.getOwnedFiles,
+            getOwnedFiles: runFileTurn?.getOwnedFiles ?? deps.db.getOwnedFiles,
             getStrategyFunctions: deps.getStrategyFunctions,
             getFileCipher: () => createPrivateTextCipher(deps.getKey() ?? ''),
             selectSdkFiles: sdkFiles?.selectFiles,

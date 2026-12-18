@@ -440,7 +440,12 @@ describe('createRemoteAgentExecutor', () => {
     const seedAggregator = jest.fn();
     const sdkFiles = { session: { bind: jest.fn(), close: jest.fn() }, selectFiles: jest.fn() };
     const runFiles = { session: {}, getContext: jest.fn() };
-    const runFileTurn = { selectFiles: jest.fn(), bind: jest.fn(() => runFiles), close: jest.fn() };
+    const runFileTurn = {
+      getOwnedFiles: jest.fn(),
+      selectFiles: jest.fn(),
+      bind: jest.fn(() => runFiles),
+      close: jest.fn(),
+    };
     const emitAttachment = jest.fn();
     const files = jest.fn((host: object) => host);
     const skillSessions = new Map([['code', { session_id: 'skills' }]]);
@@ -479,6 +484,7 @@ describe('createRemoteAgentExecutor', () => {
       expect.objectContaining({
         selectSdkFiles: sdkFiles.selectFiles,
         selectRunFiles: runFileTurn.selectFiles,
+        getOwnedFiles: runFileTurn.getOwnedFiles,
       }),
     );
     expect(sdkFiles.session.close).toHaveBeenCalledTimes(1);

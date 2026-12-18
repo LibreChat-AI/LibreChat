@@ -3,15 +3,24 @@ import type { RemoteRunFiles, RunFileInputs } from './ports';
 import { createRemoteRunFileTurn } from './files';
 
 const sharing = { subagents: { enabled: true, shareFiles: true } };
-const stored = { file_id: 'report', user: 'user-1', filename: 'report.pdf' } as TFile;
-const foreign = { file_id: 'other', user: 'user-2', filename: 'other.pdf' } as TFile;
+const owner = { userId: 'user-1', tenantId: 'tenant-1' };
+const stored = {
+  file_id: 'report',
+  user: 'user-1',
+  tenantId: 'tenant-1',
+  filename: 'report.txt',
+  text: 'The extracted text',
+  expiredAt: '2026-01-01T00:00:00.000Z',
+} as TFile;
+const foreign = { ...stored, file_id: 'other', user: 'user-2' };
+const elsewhere = { ...stored, file_id: 'elsewhere', tenantId: 'tenant-2' };
 
 function createTurn({ agent = sharing, enabled = true, capabilities = ['subagents'] } = {}) {
   const close = jest.fn(async () => undefined);
   const bindings = { session: { close } } as unknown as RemoteRunFiles;
   const create = jest.fn((_run: RunFileInputs) => bindings);
   const loadFiles = jest.fn(async (ids: string[]) =>
-    [stored, foreign].filter((file) => ids.includes(file.file_id)),
+    [stored, foreign, elsewhere].filter((file) => ids.includes(file.file_id)),
   );
   const filterFiles = jest.fn(async () => []);
   const req = {
@@ -38,14 +47,15 @@ describe('createRemoteRunFileTurn', () => {
     expect(createTurn(options).turn).toBeUndefined();
   });
 
-  it('gives the run its caller’s documents, read again as theirs', async () => {
+  it('gives the run its caller’s documents as admission read them, with their text', async () => {
     const { turn, req, create, bindings, loadFiles, filterFiles } = createTurn();
     const inputs = run();
 
-    await turn?.selectFiles(['report']);
+    await turn?.getOwnedFiles(['report'], owner);
+    turn?.selectFiles(['report']);
     expect(turn?.bind(inputs)).toBe(bindings);
 
-    expect(loadFiles).toHaveBeenCalledWith(['report']);
+    expect(loadFiles.mock.calls).toEqual([[['report']]]);
     const [given] = create.mock.calls[0];
     expect(given).toMatchObject({ req, loadFiles, filterFiles, requestFiles: [stored] });
     expect(given.contexts).toBe(inputs.contexts);
@@ -55,16 +65,19 @@ describe('createRemoteRunFileTurn', () => {
     expect(given.getInputs()).toEqual([stored]);
   });
 
-  it.each([
-    ['is somebody else’s', 'other'],
-    ['is gone', 'deleted'],
-  ])('refuses a document that %s by the time the run reads it', async (_name, id) => {
+  it('admits the caller’s own documents only, as any other run reads them', async () => {
     const { turn } = createTurn();
 
-    await expect(turn?.selectFiles(['report', id])).rejects.toMatchObject({
-      status: 400,
-      code: 'invalid_file_input',
+    const files = await turn?.getOwnedFiles(['report', 'other', 'elsewhere', 'deleted'], owner);
+
+    expect(files).toHaveLength(1);
+    expect(files?.[0]).toMatchObject({
+      file_id: 'report',
+      source: 'local',
+      expiredAt: new Date('2026-01-01T00:00:00.000Z'),
     });
+    expect(files?.[0]).not.toHaveProperty('text');
+    expect(() => turn?.selectFiles(['other'])).toThrow('did not read');
   });
 
   it('closes what it opened, and nothing for a run that ended before its files were bound', async () => {

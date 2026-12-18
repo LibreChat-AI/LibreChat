@@ -446,7 +446,7 @@ export async function runRemoteChat(
               principal,
               primaryConfig,
               recipients: runAgents,
-              getOwnedFiles: deps.db.getOwnedFiles,
+              getOwnedFiles: runFileTurn?.getOwnedFiles ?? deps.db.getOwnedFiles,
               getStrategyFunctions: deps.getStrategyFunctions,
               selectSdkFiles: sdkFiles?.selectFiles,
               selectRunFiles: runFileTurn?.selectFiles,
