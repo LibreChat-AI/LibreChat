@@ -14,10 +14,10 @@ import {
 } from 'librechat-data-provider';
 import type { CodeEnvRef, CodeEnvRefContent, CodeEnvRefMap, TFile } from 'librechat-data-provider';
 import type { Readable } from 'node:stream';
+import type { CodeApiRateLimitBudget, CodeApiUploadRegistry } from '~/utils';
 import type { FileStorageUploadObserver } from '../operations';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { CodeEnvIdentity } from '~/files/code/identity';
-import type { CodeApiRateLimitBudget } from '~/utils';
 import type { TurnCaller } from '~/agents/scope';
 import type { ServerRequest } from '~/types';
 import {
@@ -47,6 +47,8 @@ import { dispatchCodeApiUpload } from '../dispatch';
 /** Storage strategy lookup, injected so this module stays free of the api workspace. */
 export interface ProvisionDeps {
   env?: NodeJS.ProcessEnv;
+  /** Limits concurrent uploads. Every uploader of the process has to share one. */
+  uploadRegistry: CodeApiUploadRegistry;
   getStrategyFunctions: (source: string) => {
     getDownloadStream?: (
       req: ServerRequest,
@@ -211,6 +213,7 @@ const codeEnvRefForRoute = (file: TFile, routeKey: string): CodeEnvRef | undefin
 
 export function createProvisionService({
   env = {},
+  uploadRegistry,
   getStrategyFunctions,
   uploadVectors,
   loadAuthValues,
@@ -368,7 +371,7 @@ export function createProvisionService({
       route?.executionRouteKey ?? route?.baseUrl ?? executionProfile,
     );
     const uploaded = await withCodeApiUploadRecovery({
-      registry: req.app.locals.codeApiUploadRegistry,
+      registry: uploadRegistry,
       scope: uploadOptions.scope,
       concurrency: uploadOptions.concurrency,
       label: `uploading "${file.filename}" to the code environment`,
@@ -549,7 +552,7 @@ export function createProvisionService({
     );
     try {
       const uploaded = await withCodeApiUploadRecovery({
-        registry: req.app.locals.codeApiUploadRegistry,
+        registry: uploadRegistry,
         scope: uploadOptions.scope,
         concurrency: uploadOptions.concurrency,
         label: `uploading ${files.length} file(s) to the code environment`,

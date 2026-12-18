@@ -46,7 +46,6 @@ import {
   combineResponseSegments,
 } from './segments';
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
-import { AgentFileSharingError, AgentRunBalanceError } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { buildAggregatedOutput, generateResponseId } from './service';
 import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
@@ -65,6 +64,7 @@ import { cleanupResponseCheckpoint } from './checkpoint';
 import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
 import { collectReachableAgents } from '../traversal';
+import { AgentRunBalanceError } from '../errors';
 import { pauseResponseForReview } from './pause';
 import { withTimeout } from '~/utils/promise';
 import { responseTenantId } from './scope';
@@ -181,8 +181,6 @@ export interface ResponseExecutionRuntime {
 /** The error a failed background response reports; a refusal for balance keeps its OpenAI code. */
 function backgroundFailure(error: unknown, message: string): ResponseError {
   if (error instanceof AgentRunBalanceError) return { type: error.type, code: error.code, message };
-  if (error instanceof AgentFileSharingError)
-    return { type: 'invalid_request', code: error.code, message };
   // A strict run refused because an MCP server it needs did not load, as a foreground one is.
   if (error instanceof PreflightError)
     return {

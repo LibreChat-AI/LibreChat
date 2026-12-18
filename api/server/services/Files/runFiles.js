@@ -13,7 +13,7 @@ const {
 } = require('@librechat/api');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
 const { provisionToCodeEnv, provisionToVectorDB } = require('~/server/services/Files/provision');
-const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
+const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { encodeAndFormat } = require('~/server/services/Files/images/encode');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getFileStorage } = require('~/server/services/Files/operations');
@@ -24,7 +24,7 @@ const db = require('~/models');
  * The files that the agents of one run share, on this app's storage, code and search services.
  * @param {Pick<
  *   Parameters<typeof createChatRunFileBindings>[0],
- *   'req' | 'contexts' | 'createdAt' | 'requestFiles' | 'getInputs' | 'artifactPromises' | 'emitAttachment'
+ *   'req' | 'contexts' | 'createdAt' | 'loadFiles' | 'filterFiles' | 'requestFiles' | 'getInputs' | 'artifactPromises' | 'emitAttachment'
  * >} run
  */
 function createRunFileBindings(run) {
@@ -32,8 +32,6 @@ function createRunFileBindings(run) {
   return createChatRunFileBindings({
     ...run,
     audit: (event) => logger.info('[agents:run-files]', event),
-    loadFiles: (fileIds) => db.getRunFileCandidates(fileIds, req.user.tenantId),
-    filterFiles: filterFilesByAgentAccess,
     listPublications: db.listRunArtifacts,
     provisioning: {
       fileStorage: getFileStorage(),
@@ -50,7 +48,8 @@ function createRunFileBindings(run) {
       publishRunArtifactFile: db.publishRunArtifactFile,
       findRunArtifactFile: db.findRunArtifactFile,
     },
-    processCodeOutput,
+    processCodeOutput: (input) =>
+      processCodeOutput({ ...input, getExpiry: () => getRetentionExpiry(req) }),
     snapshotAdapter: {
       request: createAxiosInstance(),
       getAuthHeaders: getCodeApiAuthHeaders,

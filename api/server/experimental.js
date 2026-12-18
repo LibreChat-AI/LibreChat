@@ -76,7 +76,6 @@ const {
   startMeiliRetention,
   mountProtectedSearch,
   waitForKeyvRedisClient,
-  createCodeApiUploadRegistry,
   createSdkFileHost,
   createSdkModelHost,
   cacheConfig,
@@ -422,7 +421,6 @@ if (cluster.isMaster) {
    */
   const app = express();
   app.locals.automationsUnavailable = 'clustered';
-  app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
   // The clustered entrypoint deliberately does not arm the v1 schedule engine,
   // but an already-fired scheduled generation can still reach HITL here. Settle
   // its durable run when the generic approval runtime expires it.

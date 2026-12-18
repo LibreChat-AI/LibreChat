@@ -14,6 +14,7 @@ let service;
 const getService = () =>
   (service ??= createProvisionService({
     env: process.env,
+    uploadRegistry: require('./Code/uploads').uploadRegistry,
     getStrategyFunctions,
     uploadVectors,
     loadAuthValues,

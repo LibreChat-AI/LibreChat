@@ -173,6 +173,7 @@ function createServices(): RemoteAgentServices {
     },
     openRecord: () => undefined,
     openSdkFiles: () => undefined,
+    openRunFiles: () => undefined,
     balance: { admit: async () => undefined },
     prepareGrant: async () => undefined,
     isGranted: () => false,
@@ -224,6 +225,7 @@ function chatOutput(): { output: RemoteChatOutput; answers: unknown[]; frames: s
       throw error;
     },
     toolEnd: () => async () => undefined,
+    attachments: () => () => undefined,
     summarization: () => ({}),
     createCompletion: (options) =>
       createChatCompletionOutput({
@@ -256,7 +258,9 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
     },
     retire: async () => undefined,
     toolEnd: () => async () => undefined,
+    attachments: () => () => undefined,
     streamToolEnd: () => async () => undefined,
+    streamAttachments: () => () => undefined,
     summarization: () => ({}),
     createRuntime: ({ generateResponseId }) => ({
       background: false,

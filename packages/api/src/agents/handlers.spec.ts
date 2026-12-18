@@ -2262,7 +2262,6 @@ describe('createToolExecuteHandler', () => {
           ...(codeExecutionContext ? { codeExecutionContext } : {}),
           req: {
             user: { id: 'user-1', tenantId: 'tenant-1' },
-            app: { locals: { codeApiUploadRegistry: createCodeApiUploadRegistry() } },
             config: {
               endpoints: {
                 agents: { codeApiUploadConcurrency: 1, codeApiMaxRetryWaitMs: 1_000 },
@@ -2294,6 +2293,7 @@ describe('createToolExecuteHandler', () => {
         loadTools,
         getSkillByName,
         listSkillFiles,
+        uploadRegistry: createCodeApiUploadRegistry(),
         getStrategyFunctions,
         batchUploadCodeEnvFiles,
       });
@@ -3110,6 +3110,7 @@ describe('createToolExecuteHandler', () => {
         loadTools,
         getSkillByName,
         listSkillFiles: params.listSkillFiles as unknown as ToolExecuteOptions['listSkillFiles'],
+        uploadRegistry: createCodeApiUploadRegistry(),
         batchUploadCodeEnvFiles: (params.batchUploadCodeEnvFiles ??
           jest.fn()) as unknown as ToolExecuteOptions['batchUploadCodeEnvFiles'],
         getStrategyFunctions: (params.getStrategyFunctions ??
@@ -3238,7 +3239,6 @@ describe('createToolExecuteHandler', () => {
           codeEnvAvailable: true,
           req: {
             user: { id: 'user-1', tenantId: 'tenant-1' },
-            app: { locals: { codeApiUploadRegistry: createCodeApiUploadRegistry() } },
             config: {
               endpoints: {
                 agents: { codeApiUploadConcurrency: 2, codeApiMaxRetryWaitMs: 1_000 },
@@ -3269,6 +3269,7 @@ describe('createToolExecuteHandler', () => {
         getStrategyFunctions: jest.fn(() => ({
           getDownloadStream: jest.fn(async () => Readable.from(Buffer.from(''))),
         })) as unknown as ToolExecuteOptions['getStrategyFunctions'],
+        uploadRegistry: createCodeApiUploadRegistry(),
         batchUploadCodeEnvFiles:
           params.batchUploadCodeEnvFiles as unknown as ToolExecuteOptions['batchUploadCodeEnvFiles'],
         ...(params.options ?? {}),

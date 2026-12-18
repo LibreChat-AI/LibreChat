@@ -37,7 +37,6 @@ import { mintBackgroundResponseWorkerToken, mintResponseResumeWorkerToken } from
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { createBackgroundResponseEnvelope, createResponseResumeEnvelope } from './queue';
 import { buildPendingBackgroundResponse, canonicalResponseJSON } from './background';
-import { AgentFileSharingError, MCP_NOT_READY_MESSAGE } from '~/agents/errors';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
@@ -46,6 +45,7 @@ import { createRemoteRunFailure } from '../failures/remote';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { createAgentRunConcurrency } from '../limits/runs';
+import { MCP_NOT_READY_MESSAGE } from '~/agents/errors';
 import { buildResponseInputChain } from './persistence';
 import { createBackgroundResponsesHost } from './host';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -2460,27 +2460,6 @@ it('fails a background response whose worker finds the owner out of balance, wit
     message: 'Insufficient token balance for this request.',
   });
   expect(modelCalled).toBe(false);
-});
-
-it('fails a background response of an agent that shares files with its subagents, saying why', async () => {
-  const f = await fixture();
-  const refusal = new AgentFileSharingError();
-  f.setGenerate(async () => {
-    throw refusal;
-  });
-
-  const created = await f.client
-    .post('/api/agents/v1/responses')
-    .auth(f.credential.key, { type: 'bearer' })
-    .send({ model: 'agent', input: 'Delegate', background: true, store: true })
-    .expect(202);
-  const failed = await f.readUntil(created.body.id, 'failed');
-
-  expect(failed.body.error).toEqual({
-    type: 'invalid_request',
-    code: refusal.code,
-    message: refusal.message,
-  });
 });
 
 it('fails a background response refused for an MCP server it needs, with its code and servers', async () => {
