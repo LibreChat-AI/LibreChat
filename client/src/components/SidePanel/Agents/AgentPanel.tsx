@@ -413,7 +413,7 @@ export async function persistAvatarChanges({
   }
 
   const formData = new FormData();
-  formData.append('file', avatarFile, avatarFile.name);
+  formData.append('file', avatarFile, encodeURIComponent(avatarFile.name));
 
   await uploadAvatar({
     agent_id: agentId,

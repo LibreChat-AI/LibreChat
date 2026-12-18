@@ -3,15 +3,18 @@ import type { ResponseAggregator } from './service';
 import { responsePrivateReasoning, responseToolRound } from './types';
 import { composeResponseReasoning } from './projectionState';
 import { combineResponseAccounting } from './accounting';
+import { joinAnswer } from '~/agents/remote/preview';
 
-/** The answer text of a Response: its assistant `output_text` items, joined as they stand. */
+/** The answer text of a Response: each assistant message, which a tool call ends, is a paragraph. */
 export function responseOutputText(response: Pick<Response, 'output'>): string {
   let text = '';
   for (const item of response.output) {
     if (item.type !== 'message' || item.role !== 'assistant') continue;
+    let segment = '';
     for (const content of item.content) {
-      if (content.type === 'output_text') text += content.text;
+      if (content.type === 'output_text') segment += content.text;
     }
+    text = joinAnswer(text, segment);
   }
   return text;
 }
