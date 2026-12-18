@@ -86,11 +86,20 @@ export function ChannelDetails({ channel }: { channel: AgentChannel }) {
   );
 }
 
-/** The Slack mark with a dot for the connection's state; hovering or focusing it shows the details. */
-export function ChannelHeaderIcon({ channel }: { channel: AgentChannel }) {
+/**
+ * The Slack mark with a dot for the connection's state; hovering or focusing it shows the details.
+ * `onOpen` lets the owner refresh the connection, so the activity rows are current when shown.
+ */
+export function ChannelHeaderIcon({
+  channel,
+  onOpen,
+}: {
+  channel: AgentChannel;
+  onOpen?: () => void;
+}) {
   const localize = useLocalize();
   return (
-    <HoverCard openDelay={100}>
+    <HoverCard openDelay={100} onOpenChange={(open) => open && onOpen?.()}>
       <HoverCardTrigger asChild>
         <Button
           type="button"

@@ -1,7 +1,7 @@
 import React from 'react';
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { AgentChannel } from 'librechat-data-provider';
-import { ChannelDetails } from '../ChannelDetails';
+import { ChannelDetails, ChannelHeaderIcon } from '../ChannelDetails';
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
@@ -80,5 +80,17 @@ describe('ChannelDetails activity', () => {
     );
     expect(screen.queryByText('com_ui_channels_gateway_started')).not.toBeInTheDocument();
     expect(value('com_ui_channels_last_message')).toBe('2h ago');
+  });
+
+  it('asks its owner for fresh activity each time the details open', () => {
+    const onOpen = jest.fn();
+    render(<ChannelHeaderIcon channel={active} onOpen={onOpen} />);
+    const trigger = screen.getByRole('button', { name: 'com_ui_channels_connection_details' });
+    fireEvent.pointerEnter(trigger, { pointerType: 'mouse' });
+    act(() => {
+      jest.advanceTimersByTime(200);
+    });
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('com_ui_channels_last_message')).toBeInTheDocument();
   });
 });
