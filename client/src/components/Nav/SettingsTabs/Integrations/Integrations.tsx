@@ -15,6 +15,8 @@ import { useAuthContext, useClockFormat, useGetAgentsConfig, useLocalize } from 
 import { useGetStartupConfig, usePullRequestConnectionQuery } from '~/data-provider';
 import { useDiscordApplications } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
+import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
+import BackgroundSignIn from '~/components/Nav/Settings/BackgroundSignIn';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import DiscordSettings from '~/components/Channels/discord/Settings';
 import { ProviderIcon } from '~/components/Events/Provider';
@@ -25,7 +27,14 @@ import Webhooks from './Webhooks';
 import Detail from './Detail';
 import { cn } from '~/utils';
 
-type Key = IntegrationDialog | 'gitlab' | 'bitbucket' | 'slack' | 'discord' | 'account';
+type Key =
+  | IntegrationDialog
+  | 'gitlab'
+  | 'bitbucket'
+  | 'slack'
+  | 'discord'
+  | 'account'
+  | 'backgroundSignIn';
 
 interface Entry {
   key: Key;
@@ -75,6 +84,7 @@ export default function Integrations() {
   const principalKey = user ? JSON.stringify([user.tenantId ?? '_', user.id]) : '';
   const slack = useSlackWorkspaces(principalKey, user != null);
   const discord = useDiscordApplications();
+  const signIn = useBackgroundSignInQuery(user?.provider === 'openid');
   const [request, setRequest] = useAtom(eventConnectionsDialogAtom);
   const [open, setOpen] = useState<Key | null>(null);
   const triggers = useRef(new Map<Key, HTMLButtonElement | null>());
@@ -106,6 +116,15 @@ export default function Integrations() {
       setups(list.data).some((setup) => setup.provider === 'github' && setup.configured));
 
   const entries: Entry[] = [];
+  if (signIn.data?.enabled === true) {
+    entries.push({
+      key: 'backgroundSignIn',
+      name: localize('com_ui_background_sign_in'),
+      icon: null,
+      connected: signIn.data.connected,
+      row: <BackgroundSignIn />,
+    });
+  }
   if ((canList && githubOffered) || (pullShown && pullProvider === 'github')) {
     entries.push({
       key: 'github',

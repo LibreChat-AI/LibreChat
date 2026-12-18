@@ -46,6 +46,10 @@ export interface ChannelLinkView {
   expiresAtMs: number;
   /** Populated only for the signed-in owner or verified external actor. */
   accountLabel?: string;
+  /** On the link page only: the name the Slack account gives itself, where the app may read it. */
+  actorName?: string;
+  /** On the link page only: whether both accounts have the same email. Absent where unknown. */
+  emailMatches?: boolean;
 }
 
 /** Browser-only projection. Discord actor, tenant and agent identifiers stay on the server. */

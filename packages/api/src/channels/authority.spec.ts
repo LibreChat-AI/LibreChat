@@ -33,11 +33,12 @@ import type {
   ChannelDeliveryPlan,
   ChannelRunLive,
 } from 'librechat-data-provider';
-import type { IUser, ChannelRunRecord } from '@librechat/data-schemas';
+import type { IUser, AgentChannelRecord, ChannelRunRecord } from '@librechat/data-schemas';
 import type { ChannelResponseCredentialDependencies } from './credentials';
 import type { BackgroundResponsesHost } from '~/agents/responses/host';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import { createChannelAuthority, channelExternalIdentity } from './authority';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { createChannelResponseCredentials } from './credentials';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { createChannelArtifactService } from './artifacts';
@@ -59,6 +60,9 @@ let retirement: 'stopped' | 'pending';
 let artifactRead: () => Promise<void>;
 let nextSnapshot: ChannelRunSnapshot;
 let nextLive: ChannelRunLive | undefined;
+const requireSignIn = jest.fn(
+  async (_channel: AgentChannelRecord, _externalUserId: string, _userId: string) => undefined,
+);
 let summarize: jest.Mock<Promise<ChannelRunSummary>, [ChannelRunRecord, ChannelRunSnapshot]>;
 let responseCredential: jest.Mock<Promise<string>, [ChannelRunRecord]>;
 let app: express.Express;
@@ -212,6 +216,7 @@ beforeEach(async () => {
     guard: handlers.service,
     resolvePrincipal: authority.resolvePrincipal,
     summarize: (run, snapshot) => summarize(run, snapshot),
+    requireSignIn: (...run) => requireSignIn(...run),
     publicBaseUrl: 'http://127.0.0.1:3088/base',
     advance: async (run) => {
       if (advanceError) throw advanceError;
@@ -281,6 +286,52 @@ beforeEach(async () => {
   app.post('/service/:channelId/runs/:runId/begin', runs.begin);
   app.post('/service/:channelId/runs/:runId/artifacts/:artifactId', runs.artifact);
 });
+
+it(
+  'refuses a run before it is stored while its user must sign in, and admits the repeat',
+  scoped(async () => {
+    await link('U1', users[0]);
+    requireSignIn.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
+    const refused = await post('runs').send(event()).expect(403);
+    expect(refused.body).toEqual({
+      error: 'channel_sign_in_required',
+      url: 'http://127.0.0.1:3088/base/background-sign-in',
+    });
+    expect(requireSignIn).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: 'channel', credentialMode: 'per_user' }),
+      'U1',
+      String(users[0]._id),
+    );
+    expect((await post('runs/claim').send({ owner: 'worker' })).status).toBe(204);
+
+    requireSignIn.mockRejectedValueOnce(new Error('store unavailable'));
+    expect((await post('runs').send(event())).status).toBeGreaterThanOrEqual(500);
+    await post('runs').send(event()).expect(201);
+  }),
+);
+
+it(
+  'ends a message whose user lost the sign-in before it ran, and says where to sign in',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { body: lease } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    requireSignIn.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
+    const { body } = await post(`runs/${admitted.body.runId}/response/prepare`)
+      .send({ fence: lease.fence })
+      .expect(200);
+
+    expect(body).not.toHaveProperty('apiKey');
+    expect(body).toMatchObject({
+      signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+      settled: {
+        state: 'delivering',
+        cancellationRequested: true,
+        snapshot: { status: 'cancelled' },
+      },
+    });
+  }),
+);
 
 function event(actor = 'U1', eventId = `Ev-${actor}`): ChannelRunAdmission {
   return {

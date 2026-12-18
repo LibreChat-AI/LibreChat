@@ -154,6 +154,25 @@ export class IdentityFlow {
     );
   }
 
+  /** Only this user sees it. Their message was not run and is not kept, so they send it again. */
+  async promptSignIn(
+    channelId: string,
+    actorId: string,
+    url: string,
+    bundle: ChannelBundle,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!safePrivateURL(url)) throw new Error('Invalid sign-in address');
+    await this.notify(
+      channelId,
+      actorId,
+      'This bot needs its own sign-in to act as you while you are not in LibreChat. Yours is missing or has ended. Sign in, then send your message again.',
+      bundle,
+      { label: 'Sign in', action: 'channel_sign_in_open', url },
+      signal,
+    );
+  }
+
   private unavailable(
     channelId: string,
     actorId: string,

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { CHANNEL_SIGN_IN_REQUIRED } from 'librechat-data-provider';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ChannelBundle, Logger } from './types';
 import type { GatewayRuntimeConfig } from './config';
@@ -243,6 +244,7 @@ export class GatewayApp {
         else if (
           ![
             'channel_link_open',
+            'channel_sign_in_open',
             'channel_run_open',
             'channel_presentation_link_0',
             'channel_presentation_link_1',
@@ -315,6 +317,20 @@ export class GatewayApp {
           if (event.attachments && !admitted.duplicate)
             await this.attachmentNotice(event, bundle.credentials.botToken, signal);
         } catch (error) {
+          if (
+            error instanceof ServiceError &&
+            error.code === CHANNEL_SIGN_IN_REQUIRED &&
+            error.url
+          ) {
+            await this.identity.promptSignIn(
+              event.admission.externalChannelId,
+              event.admission.actor.externalUserId,
+              error.url,
+              bundle,
+              signal,
+            );
+            return;
+          }
           if (!(error instanceof ServiceError && error.code === 'channel_link_required'))
             throw error;
           await this.identity.prompt(

@@ -1,11 +1,17 @@
 import { z } from 'zod';
 import { getTenantId } from '@librechat/data-schemas';
-import type { ChannelExternalIdentity } from 'librechat-data-provider';
+import type {
+  ChannelLinkView,
+  ChannelIdentityResult,
+  ChannelExternalIdentity,
+} from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
 import type { createChannelIdentityService, ChannelLinkPrincipal } from './identity';
+import type { SlackProfileReader } from './slackProfile';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import type { ChannelServiceGuard } from './types';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isSameEmail } from '~/auth/email';
 
 export interface ChannelIdentityHttpDependencies {
   personal?: ReturnType<typeof import('./discord/personal').createDiscordPersonalLinks>;
@@ -15,6 +21,10 @@ export interface ChannelIdentityHttpDependencies {
   };
   identity: ReturnType<typeof createChannelIdentityService>;
   guard: ChannelServiceGuard;
+  /** Says more about the Slack account on the page that links it. */
+  readSlackProfile?: SlackProfileReader;
+  /** Told once a link is removed, so the sign-in stored for its runs goes too. */
+  onUnlink?: (userId: string) => Promise<void>;
   /** Receives sanitized metadata for a failure the route answers with 503. */
   logError?: (metadata: SafeErrorMetadata) => void;
 }
@@ -46,6 +56,7 @@ const acceptBody = previewBody
   );
 const confirmBody = z.object({ linkId: revision, revision }).strict();
 const revisionBody = z.object({ revision }).strict();
+const accountEmail = z.object({ email: z.string().min(1) });
 
 type BrowserHandler = (
   req: Request,
@@ -147,7 +158,27 @@ export function createChannelIdentityHandlers(
         res.json(result ?? { ok: false, error: { code: 'invalid_ticket' } });
         return;
       }
-      res.json(await deps.identity.preview(principal, parsed.data.ticket));
+      const result = await deps.identity.preview(principal, parsed.data.ticket);
+      if (!result.ok || result.value.state !== 'pending') {
+        res.json(result);
+        return;
+      }
+      const { channelId, channelRevision, externalUserId } = result.value.identity;
+      const profile = await deps.readSlackProfile?.(
+        { channelId, revision: channelRevision },
+        externalUserId,
+      );
+      const account = accountEmail.safeParse(req.user);
+      res.json({
+        ok: true,
+        value: {
+          ...result.value,
+          ...(profile?.name && { actorName: profile.name }),
+          /** Only whether they are the same: the address itself is nobody else's to see. */
+          ...(profile?.email &&
+            account.success && { emailMatches: isSameEmail(profile.email, account.data.email) }),
+        },
+      } satisfies ChannelIdentityResult<ChannelLinkView>);
     }),
     accept: route(async (req, res, principal, name) => {
       const parsed = acceptBody.safeParse(req.body);
@@ -191,6 +222,7 @@ export function createChannelIdentityHandlers(
           req.params.linkId,
           parsed.data.revision,
         );
+        if (result.ok) await deps.onUnlink?.(principal.userId);
         res.json(result);
         return;
       }
@@ -199,7 +231,9 @@ export function createChannelIdentityHandlers(
         res.status(400).json({ ok: false, error: { code: 'changed' } });
         return;
       }
-      res.json(await deps.identity.revoke(principal, linkId.data, parsed.data.revision));
+      const result = await deps.identity.revoke(principal, linkId.data, parsed.data.revision);
+      if (result.ok) await deps.onUnlink?.(principal.userId);
+      res.json(result);
     }),
     inspectActor: actor(async (_req, res, identity) => {
       res.json(await deps.identity.inspectActor(identity));

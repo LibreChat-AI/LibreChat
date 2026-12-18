@@ -116,6 +116,8 @@ export interface AppConfig {
   twoFactor?: TCustomConfig['twoFactor'];
   registration?: TCustomConfig['registration'];
   nameChange?: TCustomConfig['nameChange'];
+  /** Stored sign-ins for runs that act for an absent user */
+  backgroundSignIn?: TCustomConfig['backgroundSignIn'];
   /** Changing the registered email address */
   emailChange?: TCustomConfig['emailChange'];
   /** Passkey enrollment configuration */

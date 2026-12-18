@@ -9,6 +9,7 @@ import {
   tenantStorage,
   runAsSystem,
 } from '@librechat/data-schemas';
+import type { SlackProfileReader } from './slackProfile';
 import { createChannelIdentityHandlers } from './identityHttp';
 import { createSameOriginGuard } from '~/middleware/origin';
 import { createChannelIdentityService } from './identity';
@@ -21,6 +22,7 @@ const discord = {
   preview: jest.fn<ReturnType<Discord['preview']>, Parameters<Discord['preview']>>(),
   accept: jest.fn<ReturnType<Discord['accept']>, Parameters<Discord['accept']>>(),
 };
+const readSlackProfile = jest.fn<ReturnType<SlackProfileReader>, Parameters<SlackProfileReader>>();
 let mongo: MongoMemoryReplSet;
 let app: express.Express;
 let db: ReturnType<typeof createMethods>;
@@ -92,12 +94,15 @@ beforeEach(async () => {
     ticketLifetimeMs: 60000,
     linkLifetimeMs: 600000,
   });
+  readSlackProfile.mockReset();
+  readSlackProfile.mockResolvedValue({});
   discord.preview.mockReset();
   discord.accept.mockReset();
   const handlers = createChannelIdentityHandlers({
     identity,
     guard: channelHandlers.service,
     discord,
+    readSlackProfile,
   });
   app = express();
   app.use(express.json());
@@ -159,6 +164,37 @@ test('HTTP acceptance plus verified actor confirmation activates without exposin
   await browser('/links/confirm')
     .send({ linkId: link.linkId, revision: link.revision })
     .expect(404);
+});
+
+test('the page that links an account names the Slack account, and works without a name', async () => {
+  const issued = await svc('/service/channel-a/identity/U1/ticket').send({}).expect(200);
+  const ticket = new URL(issued.body.value.url).hash.slice(1);
+  readSlackProfile.mockResolvedValueOnce({ name: 'Ada', email: 'ada@example.test' });
+  const named = await browser('/links/preview').send({ ticket }).expect(200);
+  expect(named.body.value).toMatchObject({
+    state: 'pending',
+    actorName: 'Ada',
+    emailMatches: false,
+  });
+  expect(JSON.stringify(named.body)).not.toMatch(/ada@example|private@example/);
+  readSlackProfile.mockResolvedValueOnce({ email: ' Private@Example.com' });
+  const same = await browser('/links/preview').send({ ticket }).expect(200);
+  expect(same.body.value).toMatchObject({ emailMatches: true });
+  expect(JSON.stringify(same.body)).not.toMatch(/private@example/i);
+  expect(readSlackProfile).toHaveBeenCalledWith(
+    { channelId: 'channel-a', revision: 'rev-1' },
+    'U1',
+  );
+
+  readSlackProfile.mockResolvedValueOnce({ missing: 'missing_scope' });
+  const unnamed = await browser('/links/preview').send({ ticket }).expect(200);
+  expect(unnamed.body.value.state).toBe('pending');
+  expect(unnamed.body.value).not.toHaveProperty('actorName');
+  expect(unnamed.body.value).not.toHaveProperty('emailMatches');
+
+  readSlackProfile.mockClear();
+  await browser('/links/preview', 'stranger').send({ ticket }).expect(200);
+  expect(readSlackProfile).not.toHaveBeenCalled();
 });
 
 test('HTTP B cannot confirm a forwarded A ticket and never receives A links', async () => {

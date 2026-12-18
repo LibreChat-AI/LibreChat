@@ -10,6 +10,8 @@ import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement }
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
 import { createSubagentUsageSink, recordFallbackTokenUsage } from '../usage';
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
+import { createRemoteExecutionContext } from '../authority/context';
+import { captureTrigger } from '../authority/trigger';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
@@ -465,6 +467,40 @@ describe('createRemoteUsageSettlement', () => {
 });
 
 describe('createRemoteToolOptions', () => {
+  /**
+   * A channel message runs through this path with a key, and whether it may carry its user's
+   * stored sign-in is checked from that key. Work that came back as a turn of its own would have
+   * no key, so it would count as the user's automation and skip that check.
+   */
+  it('lets no work of a run come back later as a turn of its own', async () => {
+    const executionContext = createRemoteExecutionContext({
+      principal: { userId: 'user-1' },
+      agentId: 'agent-1',
+      protocol: 'responses',
+      background: true,
+    });
+    const step = {
+      ...createStep({ job: { streamId: 'run-1', jobCreatedAt: 7 } }),
+      executionContext,
+    };
+    const options = createRemoteToolOptions(step, jest.fn(), createServices(), {
+      getSkillToolDeps: () => ({}),
+    });
+    const wakeUps: Array<keyof typeof options> = [
+      'backgroundToolCompletion',
+      'eventActorDetachedAction',
+      'subagentTasks',
+    ];
+    for (const wakeUp of wakeUps) expect(options).not.toHaveProperty(wakeUp);
+    expect(captureTrigger(executionContext)).toBeUndefined();
+
+    const { createRun } = await startRun(step, async () => undefined, jest.fn());
+    expect(createRun).toHaveBeenCalledTimes(1);
+    expect(createRun).toHaveBeenCalledWith(
+      expect.not.objectContaining({ subagentTasks: expect.anything() }),
+    );
+  });
+
   it('loads the tools of the agent that called them, for the job of the run', async () => {
     const services = createServices();
     const child = { agent: { ...agent, id: 'agent-2' }, actionsEnabled: true } as RemoteToolContext;

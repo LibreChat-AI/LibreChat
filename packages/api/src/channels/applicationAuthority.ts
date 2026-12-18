@@ -1,18 +1,21 @@
 import { channelConfigSchema } from 'librechat-data-provider';
-import type { ChannelRunStorage } from '@librechat/data-schemas';
+import type { AgentChannelMethods, ChannelRunStorage } from '@librechat/data-schemas';
 import type { ChannelAuthority, ChannelAuthorityDependencies } from './authority';
 import type { ChannelResponseCredentialDependencies } from './credentials';
 import type { ChannelApplicationPolicy } from './applicationPolicy';
+import type { SlackProfileReader } from './slackProfile';
 import { createChannelResponseCredentials } from './credentials';
 import { checkRemoteAgentAccess } from '~/apiKeys/service';
+import { createSlackProfileReader } from './slackProfile';
 import { createChannelAuthority } from './authority';
 import { updateSlackLinkReply } from './linkReply';
 
 export interface ChannelApplicationAuthorityDependencies
   extends Omit<
     ChannelAuthorityDependencies,
-    'getConfig' | 'getLifetimes' | 'getAgentPermissions' | 'publicBaseUrl'
+    'channels' | 'getConfig' | 'getLifetimes' | 'getAgentPermissions' | 'publicBaseUrl'
   > {
+  channels: Pick<AgentChannelMethods, 'getAgentChannelMetadata' | 'getActiveAgentChannel'>;
   storage: ChannelRunStorage;
   policy: ChannelApplicationPolicy;
   publicBaseUrl?: string;
@@ -30,6 +33,7 @@ export interface ChannelApplicationAuthority {
   storage: ChannelRunStorage;
   policy: ChannelApplicationPolicy;
   authority: ChannelAuthority;
+  readSlackProfile: SlackProfileReader;
   responseCredentials: ReturnType<typeof createChannelResponseCredentials>;
   authorizeChannelResponseKeyRequest: ReturnType<
     typeof createChannelResponseCredentials
@@ -82,6 +86,10 @@ export function createChannelApplicationAuthority(
     storage: deps.storage,
     policy: deps.policy,
     authority,
+    readSlackProfile: createSlackProfileReader({
+      channels: deps.channels,
+      decrypt: deps.credentials.decrypt,
+    }),
     responseCredentials,
     authorizeChannelResponseKeyRequest: responseCredentials.authorizeRequest,
     authorizeChannelResponseKeySource: responseCredentials.authorizeSource,

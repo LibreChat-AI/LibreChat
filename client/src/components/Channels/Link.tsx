@@ -244,6 +244,7 @@ function OwnedLink({
   let step: TranslationKeys = 'com_ui_channel_link_step_slack';
   if (discord) step = modal ? 'com_ui_discord_pin_step' : 'com_ui_discord_consent_step';
   const slack = data && 'identity' in data ? data.identity : undefined;
+  const { actorName, emailMatches } = data && 'identity' in data ? data : {};
   const canReturnToSlack = slack && nextStep && !error && !preview.isError;
   const acceptFailed = accept.isError && (data?.state === 'pending' || discord);
   const reauthenticate = mutationError === 'reauthenticate';
@@ -370,6 +371,41 @@ function OwnedLink({
                     </p>
                   </div>
                 </div>
+                {slack && (
+                  <div className="flex items-center gap-3">
+                    <AtSign className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="text-text-secondary text-xs">
+                        {localize('com_ui_channel_link_slack_account')}
+                      </p>
+                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
+                        {localize('com_ui_channel_link_slack_identity', {
+                          0: slack.externalUserId,
+                          1: slack.teamId,
+                        })}
+                      </p>
+                      {actorName && (
+                        <p className="text-text-secondary mt-0.5 text-xs [overflow-wrap:anywhere]">
+                          {localize('com_ui_channel_link_slack_name', { 0: actorName })}
+                        </p>
+                      )}
+                      {emailMatches != null && (
+                        <p
+                          className={cn(
+                            'mt-0.5 text-xs',
+                            emailMatches ? 'text-text-secondary' : 'text-text-primary font-medium',
+                          )}
+                        >
+                          {localize(
+                            emailMatches
+                              ? 'com_ui_channel_link_slack_email_matches'
+                              : 'com_ui_channel_link_slack_email_differs',
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
                 {proof && (
                   <div className="flex items-center gap-3">
                     <Hash className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
@@ -408,6 +444,9 @@ function OwnedLink({
                       </p>
                     </div>
                   </div>
+                )}
+                {slack && data?.state === 'pending' && (
+                  <Alert variant="warning">{localize('com_ui_channel_link_slack_caution')}</Alert>
                 )}
               </div>
             )}

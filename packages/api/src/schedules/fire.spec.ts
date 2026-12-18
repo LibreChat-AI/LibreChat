@@ -914,6 +914,56 @@ describe('fireSchedule', () => {
     expect(calls.skipped).toEqual(['skipped_balance']);
   });
 
+  describe('owner must sign in again', () => {
+    it('turns the schedule off with that reason before any admission work', async () => {
+      const { methods, runs, calls } = makeMethods();
+      const enqueueTrigger = jest.fn(async () => undefined);
+      const isSignInRequired = jest.fn(async () => true);
+
+      const result = await fireSchedule(
+        makeDeps(methods, { isSignInRequired, enqueueTrigger }),
+        makeSchedule(),
+        LIMITS,
+        dueAt(),
+      );
+
+      expect(result).toEqual({ fired: false, skipped: 'sign_in_required' });
+      expect(isSignInRequired).toHaveBeenCalledWith(OWNER);
+      expect(calls.disable).toEqual(['sign_in_required']);
+      expect(calls.advance).toBe(1);
+      expect(enqueueTrigger).not.toHaveBeenCalled();
+      expect(runs.size).toBe(0);
+    });
+
+    it('leaves the schedule on when its owner runs it by hand, and tells them', async () => {
+      const { methods, calls } = makeMethods();
+      const result = await fireSchedule(
+        makeDeps(methods, { isSignInRequired: async () => true }),
+        makeSchedule(),
+        LIMITS,
+        dueAt(),
+        { manual: true },
+      );
+
+      expect(result).toEqual({ fired: false, skipped: 'sign_in_required' });
+      expect(calls.disable).toEqual([]);
+    });
+
+    it('keeps the schedule on and the occurrence due through an outage', async () => {
+      const { methods, calls } = makeMethods();
+      const outage = new Error('store unavailable');
+      const isSignInRequired = async () => {
+        throw outage;
+      };
+
+      await expect(
+        fireSchedule(makeDeps(methods, { isSignInRequired }), makeSchedule(), LIMITS, dueAt()),
+      ).rejects.toBe(outage);
+      expect(calls.disable).toEqual([]);
+      expect(calls.advance).toBe(0);
+    });
+  });
+
   /**
    * The HTTP terms gate refuses the loopback dispatch of an owner who has not accepted the
    * terms, which dead-letters the delivery and walks the schedule toward `too_many_failures`.
@@ -988,17 +1038,19 @@ describe('fireSchedule', () => {
     });
 
     it('does not mask a revoked schedule permission, which still disables', async () => {
+      const onAccessLost = jest.fn(async () => undefined);
       const { methods, calls } = makeMethods();
       const isTermsBlocked = jest.fn(async () => true);
 
       const result = await fireSchedule(
-        makeDeps(methods, { isTermsBlocked, hasScheduleAccess: async () => false }),
+        makeDeps(methods, { isTermsBlocked, onAccessLost, hasScheduleAccess: async () => false }),
         makeSchedule(),
         LIMITS,
         dueAt(),
       );
 
       expect(result.skipped).toBe('permission_revoked');
+      expect(onAccessLost).toHaveBeenCalledWith(OWNER);
       expect(calls.disable).toEqual(['permission_revoked']);
       expect(isTermsBlocked).not.toHaveBeenCalled();
     });

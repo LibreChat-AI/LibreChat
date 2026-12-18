@@ -5,6 +5,8 @@ import {
   sameChannelRunActor,
   channelActorMatchesChannel,
   responseReviewDecisionSchema,
+  BACKGROUND_SIGN_IN_PATH,
+  CHANNEL_SIGN_IN_REQUIRED,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
   CHANNEL_DELIVERY_TEXT_MAX_CHARS,
   CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES,
@@ -31,6 +33,7 @@ import type { ResponseDecisionSubmission } from '~/agents/responses/decision';
 import type { createChannelArtifactService } from './artifacts';
 import type { ChannelResponseProjection } from './responses';
 import type { ChannelServiceGuard } from './types';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { ChannelExecutionError } from './execution';
 import { ChannelArtifactError } from './artifacts';
 
@@ -52,6 +55,16 @@ export interface ChannelRunDependencies {
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
   ) => Promise<ChannelRunPrincipal | null>;
+  /**
+   * Throws `BackgroundSignInRequiredError` when the linked user must sign in before a run may act
+   * for them, so the run is refused here instead of failing after it started. Asks nothing of a
+   * run that would not carry the sign-in, as in a shared channel.
+   */
+  requireSignIn?: (
+    channel: AgentChannelRecord,
+    externalUserId: string,
+    userId: string,
+  ) => Promise<void>;
   /** The response's state, and the answer so far, which the view carries but storage never sees. */
   advance: (run: ChannelRunRecord) => Promise<ChannelResponseProjection>;
   retireForAuthorityLoss: (run: ChannelRunRecord) => Promise<'stopped' | 'pending'>;
@@ -315,6 +328,21 @@ export async function hasChannelRunAuthority(
 
 export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelRunHandlers {
   const now = deps.now ?? Date.now;
+  /** Where the linked user signs in when a run may not act for them yet. Throws on an outage. */
+  const missingSignIn = async (
+    channel: AgentChannelRecord,
+    { externalUserId }: ChannelRunAdmission['actor'],
+    userId: string,
+  ): Promise<string | null> => {
+    try {
+      await deps.requireSignIn?.(channel, externalUserId, userId);
+      return null;
+    } catch (error) {
+      if (!(error instanceof BackgroundSignInRequiredError)) throw error;
+      const base = (deps.publicBaseUrl ?? 'http://localhost:3080').replace(/\/+$/, '');
+      return `${base}${BACKGROUND_SIGN_IN_PATH}`;
+    }
+  };
   const getLeaseMs = deps.getLeaseMs ?? (async () => deps.leaseMs ?? 60_000);
   async function hasAuthority(channel: AgentChannelRecord, run: ChannelRunRecord) {
     return hasChannelRunAuthority(channel, run, deps.resolvePrincipal);
@@ -641,6 +669,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(403).json({ error: 'channel_link_required' });
         return;
       }
+      const signInUrl = await missingSignIn(channel, admission.actor, principal.userId);
+      if (signInUrl) {
+        res.status(403).json({ error: CHANNEL_SIGN_IN_REQUIRED, url: signInUrl });
+        return;
+      }
       const result = await deps.storage.admit(
         {
           tenantId: channel.tenantId ?? '_',
@@ -751,6 +784,26 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           return;
         }
         run = recovered;
+      }
+      /** It ended after the message was admitted. Nothing has run, so the message ends here. */
+      const signInUrl = run.execution?.apiKeyId
+        ? null
+        : await missingSignIn(channel, run.admission.actor, run.principal.userId);
+      if (signInUrl) {
+        if (!(await deps.storage.requestCancel(run, run.runId))) {
+          res.status(409).json({ error: 'run_not_cancellable' });
+          return;
+        }
+        const settled = await deps.storage.finishUnstartedResponseCancellation(
+          channel.tenantId ?? '_',
+          binding.fence,
+          now(),
+        );
+        res.json({
+          settled: await presentRun(channel, settled),
+          signInUrl,
+        } satisfies ChannelResponsePreparation);
+        return;
       }
       if (!deps.responseCredential) {
         res.status(503).json({ error: 'response_credential_unavailable' });

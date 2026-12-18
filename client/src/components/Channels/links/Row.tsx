@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { Button } from '@librechat/client';
 import type { ChannelProviderLink } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
@@ -12,6 +12,8 @@ interface RowProps {
   scope?: string;
   confirming: boolean;
   busy: boolean;
+  /** What else goes with the link, said while asking for the confirmation. */
+  consequence?: string;
   /** Registers the Disconnect button, so the dialog can move focus to it after a revocation. */
   register: (node: HTMLButtonElement | null) => void;
   onAsk: () => void;
@@ -26,12 +28,14 @@ export default function Row({
   scope,
   confirming,
   busy,
+  consequence,
   register,
   onAsk,
   onCancel,
   onConfirm,
 }: RowProps) {
   const localize = useLocalize();
+  const id = useId();
   const name = scope ? `${label}, ${scope}` : label;
   const confirmRef = useRef<HTMLButtonElement | null>(null);
   const askRef = useRef<HTMLButtonElement | null>(null);
@@ -97,6 +101,11 @@ export default function Row({
           <span className="text-text-primary me-auto text-sm text-pretty" aria-hidden="true">
             {localize('com_ui_channel_links_confirm_named', { 0: name })}
           </span>
+          {consequence && (
+            <p id={id} className="text-text-secondary order-first w-full text-xs text-pretty">
+              {consequence}
+            </p>
+          )}
           <Button variant="outline" size="sm" disabled={busy} onClick={onCancel}>
             {localize('com_ui_cancel')}
           </Button>
@@ -106,6 +115,7 @@ export default function Row({
             size="sm"
             disabled={busy}
             aria-label={localize('com_ui_channel_links_confirm_named', { 0: name })}
+            aria-describedby={consequence ? id : undefined}
             onClick={onConfirm}
           >
             {localize('com_ui_channel_link_revoke')}

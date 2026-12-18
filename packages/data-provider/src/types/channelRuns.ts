@@ -11,6 +11,11 @@ export const CHANNEL_PREVIEW_MAX_CHARS = 12_000;
  */
 export const CHANNEL_RUN_MAX_JSON_BYTES = 128 * 1024 * 1024;
 
+/** A run was refused until its user signs in again; the response's `url` is where they can. */
+export const CHANNEL_SIGN_IN_REQUIRED = 'channel_sign_in_required';
+/** The page that lets runs act for a user who is away. */
+export const BACKGROUND_SIGN_IN_PATH = '/background-sign-in';
+
 /** Verified transport identities are supplied by the gateway, never by Agent output. */
 export interface SlackChannelRunActor {
   provider?: never;
@@ -243,4 +248,7 @@ export interface ChannelResponseGrant {
     previous_response_id?: string;
   };
 }
-export type ChannelResponsePreparation = ChannelResponseGrant | { settled: ChannelRunView };
+export type ChannelResponsePreparation =
+  | ChannelResponseGrant
+  /** With `signInUrl`, it was cancelled because the user must sign in again. */
+  | { settled: ChannelRunView; signInUrl?: string };

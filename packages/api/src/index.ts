@@ -16,6 +16,8 @@ export * from './code';
 export * from './pulls';
 /* Auth */
 export * from './auth';
+/** Not part of './auth', which the modules it uses import. */
+export * from './auth/background';
 /* API Keys */
 export * from './apiKeys';
 /* MCP */
@@ -211,6 +213,7 @@ export { applySlackWorkspaceEnvironment } from './channels/deployment';
 export * from './channels/slackDispatch';
 export * from './channels/applicationPolicy';
 export * from './channels/applicationAuthority';
+export * from './channels/slackProfile';
 export * from './channels/runs';
 export * from './channels/authority';
 export * from './channels/execution';

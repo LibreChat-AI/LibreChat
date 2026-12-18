@@ -1,9 +1,11 @@
-import { CHANNEL_RUN_MAX_JSON_BYTES } from 'librechat-data-provider';
+import { CHANNEL_RUN_MAX_JSON_BYTES, CHANNEL_SIGN_IN_REQUIRED } from 'librechat-data-provider';
 
 export class ServiceError extends Error {
   constructor(
     readonly status: number,
     readonly code = '',
+    /** Where the user can fix the failure. Untrusted: check it before showing it. */
+    readonly url?: string,
   ) {
     super(`Channel service returned HTTP ${status}`);
   }
@@ -79,18 +81,27 @@ export class ServiceClient {
     const bytes = await boundedBody(response, response.ok ? CHANNEL_RUN_MAX_JSON_BYTES : 64 * 1024);
     if (!response.ok) {
       let code = '';
+      let url: string | undefined;
       try {
-        const failure: { error?: string } = JSON.parse(bytes.toString());
+        const failure: { error?: string; url?: unknown } = JSON.parse(bytes.toString());
         if (
           (response.status === 403 && failure.error === 'channel_link_required') ||
           (response.status === 409 && failure.error === 'trace_unavailable') ||
           (response.status === 429 && failure.error === 'token_balance')
         )
           code = failure.error;
+        if (
+          response.status === 403 &&
+          failure.error === CHANNEL_SIGN_IN_REQUIRED &&
+          typeof failure.url === 'string'
+        ) {
+          code = failure.error;
+          url = failure.url;
+        }
       } catch {
         /* Untrusted error bodies are never exposed. */
       }
-      throw new ServiceError(response.status, code);
+      throw new ServiceError(response.status, code, url);
     }
     try {
       const value: T = JSON.parse(bytes.toString());

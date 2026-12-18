@@ -53,6 +53,7 @@ const {
   requireRemoteAgentAuth,
   checkRemoteAgentsFeature,
 } = require('./middleware');
+const backgroundSignIn = require('~/server/services/BackgroundSignIn');
 const db = require('~/models');
 
 const router = express.Router();
@@ -139,6 +140,7 @@ router.post(
   ...agentRunLimiters,
   admitChatCompletionOutputProtection,
   checkAgentPermission,
+  backgroundSignIn.attach,
   createRemoteModeration('chat.completions', process.env),
   agentRunConcurrency.admit,
   agentRunConcurrency.run(OpenAIChatCompletionController),
