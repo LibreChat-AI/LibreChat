@@ -16,7 +16,7 @@ import { Chat } from './chat.mts';
  * Compares how long a chat run takes to start on two builds of the server.
  *
  *   npm run build:api   (in both checkouts)
- *   node e2e/golden/first.mts --before <checkout> [--runs 1000] [--block 10] [--warm 20] [--rounds 10]
+ *   node e2e/golden/first.mts --before <checkout> [--runs 1000] [--block 10] [--warm 20] [--rounds 20]
  *     [--delays 0,5] [--scenes plain,setup,long] [--calibrate] [--out result.json]
  *
  * Not a test: it is read by hand, or by the manual "Golden first token" workflow. Two servers run
@@ -29,8 +29,16 @@ import { Chat } from './chat.mts';
  * Each run records two times from sending the message: until the model receives its request,
  * which is the part the server controls, and until the browser receives the first text.
  *
- * `--calibrate` first compares this checkout with itself. When two runs of the same build differ
- * by more than 1%, the machine is too busy, and the comparison does not count.
+ * The rule a change must pass:
+ * - With 5 ms added per query, as with a database on another machine, the 95% range of the change
+ *   stays under +2%.
+ * - With no delay, every median is at most 1 ms slower. Without a database to wait for, one server
+ *   process can be several percent faster than another of the same build, so these rows catch
+ *   only a gross regression, such as added work on every turn; otherwise they are information.
+ *
+ * `--calibrate` first compares this checkout with itself at 5 ms per query. Its range must include
+ * 0 and stay within ±1.5%; otherwise the machine or the method cannot tell builds apart, and the
+ * comparison does not count.
  */
 const PROTOCOL = { 'X-LibreChat-Generation-Protocol': '2' };
 /** The app refuses requests that do not look like a browser's on its own routes. */
@@ -49,17 +57,19 @@ const BLOCK = Number(option('block', '10'));
 /** Runs per side before measuring, so neither server measures while it still compiles. */
 const WARM = Number(option('warm', '20'));
 /** Pairs of servers per scene, each started fresh, sharing the runs. */
-const ROUNDS = Number(option('rounds', '10'));
+const ROUNDS = Number(option('rounds', '20'));
 const DELAYS = option('delays', '0,5').split(',').map(Number);
 const SCENES = option('scenes', 'plain,setup,long').split(',');
 const OUT = option('out', '');
 const CALIBRATE = process.argv.includes('--calibrate');
 /** Earlier turns of the long conversation. */
 const HISTORY = 20;
-/** The most the median may be slower: 2%, or 1 ms where that is more. */
-const LIMIT = { share: 0.02, ms: 1 };
-/** Two medians of the same build further apart than this mean a busy machine. */
-const NOISE = 0.01;
+/** Milliseconds added per query in the case that decides: the change's range stays under +2%. */
+const GATE = { delayMs: 5, share: 0.02 };
+/** Without that delay, a median at most this much slower: a gross regression only. */
+const FLOOR_MS = 1;
+/** How far the range of the same build against itself may reach, which must also include 0. */
+const NOISE = 0.015;
 
 if (!BEFORE && !CALIBRATE) {
   console.error('Name the checkout to compare with: --before <path>, or use --calibrate');
@@ -312,7 +322,7 @@ function compare(scene: string, delayMs: number, samples: Samples): Row[] {
       p90: percentile(values, 0.9),
     });
     const change = (median(after) - median(before)) / median(before);
-    const allowed = Math.max(LIMIT.share * median(before), LIMIT.ms);
+    const range = interval(rounds('before'), rounds('after'));
     return {
       scene,
       delayMs,
@@ -320,8 +330,11 @@ function compare(scene: string, delayMs: number, samples: Samples): Row[] {
       before: stats(before),
       after: stats(after),
       change,
-      range: interval(rounds('before'), rounds('after')),
-      within: median(after) - median(before) <= allowed,
+      range,
+      within:
+        delayMs === GATE.delayMs
+          ? range[1] < GATE.share
+          : median(after) - median(before) <= FLOOR_MS,
     };
   });
 }
@@ -421,12 +434,14 @@ const here = path.join(import.meta.dirname, '..', '..');
 const summary: string[] = [`Runs per side: ${RUNS}, in blocks of ${BLOCK}.`];
 
 if (CALIBRATE) {
-  report.calibration = await measureScenes(0, here, ['plain']);
-  report.busy = report.calibration.some((row) => Math.abs(row.change) > NOISE);
+  report.calibration = await measureScenes(GATE.delayMs, here, ['plain']);
+  report.busy = report.calibration.some(
+    ({ range: [low, high] }) => low > 0 || high < 0 || low < -NOISE || high > NOISE,
+  );
   summary.push('\n**The same build on both sides**\n', table(report.calibration));
   if (report.busy)
     summary.push(
-      '\nThe same build differs by more than 1%: the machine is too busy, and the comparison below does not count.',
+      '\nThe same build is told apart from itself, or its range passes ±1.5%: the comparison below does not count.',
     );
 }
 if (BEFORE) {

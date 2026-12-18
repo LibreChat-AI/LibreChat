@@ -296,7 +296,9 @@ server's home with its log.
 
 `first.mts` compares how long a chat run takes to start on two builds: until the model receives its
 request, and until the browser receives the first text. It runs both servers side by side on one
-database and alternates between them in blocks of 10 runs, so a slower moment slows both alike:
+database and alternates between them in blocks of 10 runs, so a slower moment slows both alike.
+One server process can be a few percent faster than another of the same build, so the runs are
+spread over 20 rounds, each with a fresh pair of servers, and the 95% range resamples whole rounds:
 
 ```bash
 node e2e/golden/first.mts --calibrate --before ../before-checkout
@@ -304,9 +306,14 @@ node e2e/golden/first.mts --calibrate --before ../before-checkout
 
 It is not a test and needs a quiet machine: 1,000 runs per side for three scenes (a plain agent; an
 agent with an MCP tool, a subagent and an attached file; a later turn of a long conversation), once
-as they are and once with 5 ms added to each query. `--calibrate` first compares this build with
-itself; when that differs by more than 1%, the result does not count. A change keeps the median
-within 2% or 1 ms, whichever is more, and `count.mts` shows no new database or Redis call.
+as they are and once with 5 ms added to each query. The rule a change must pass:
+
+| Check                                                    | Passes when                                                                                                                                                                                                                   |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--calibrate`: this build against itself, 5 ms per query | Its 95% range includes 0 and stays within ±1.5%. If not, run once more; a second failure means the result does not count                                                                                                      |
+| The change, 5 ms per query                               | Its 95% range stays under +2%                                                                                                                                                                                                 |
+| The change, no delay                                     | Every median is at most 1 ms slower. Without a database to wait for, server processes differ by several percent on their own, so these rows catch only gross regressions such as added work on every turn; report them anyway |
+| `count.mts`                                              | No new database or Redis call: the counts are exact                                                                                                                                                                           |
 
 In CI it is the manual workflow "Golden first token". Pushing a branch named `first-token/...` also
 starts it against `dev`. The table is in the run's summary.
