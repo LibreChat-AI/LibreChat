@@ -646,6 +646,7 @@ type OutputMessage = ReturnType<typeof projectStoredResponseMessage> & {
   model: string;
   finish_reason: string;
   tokenCount?: number;
+  attachments?: unknown[];
 };
 interface StoredReply extends PersistedReply {
   conversationId: string;
@@ -688,6 +689,8 @@ export interface ResponseStageInput {
   mcpIdentityRoots?: readonly (McpIdentityAgent | null | undefined)[];
   mcpServerNames?: ReadonlyMap<string, string> | Readonly<Record<string, string>>;
   clientToolNames?: ReadonlySet<string>;
+  /** The files the run made, once they are saved; nothing when it made none. */
+  files?: () => Promise<unknown[] | undefined>;
   transport:
     | { type: 'json'; response: HttpResponse }
     | {
@@ -722,6 +725,7 @@ export interface ResponseTurnIntent {
     langfuseRunId?: string;
   };
   visibleOutputTokens?: number;
+  attachments?: unknown[];
 }
 
 export function createResponsePersistence(
@@ -737,6 +741,7 @@ export function createResponsePersistence(
     mcpIdentityRoots,
     mcpServerNames,
     clientToolNames,
+    files,
   }: Omit<ResponseStageInput, 'terminal' | 'response' | 'transport'>,
   deps: ResponsePersistenceDependencies,
 ) {
@@ -797,6 +802,7 @@ export function createResponsePersistence(
         }
       }
       const outputServerNames = resolveOutputServerNames(result);
+      const attachments = await files?.();
       const intent: ResponseTurnIntent = {
         version: messages.some((m) => m.responseFileReplay) ? 3 : 2,
         projectionState: captureResponseProjectionState(result),
@@ -833,6 +839,7 @@ export function createResponsePersistence(
           isTemporary: isTemporaryTurn(request),
         }),
         visibleOutputTokens,
+        ...(attachments && { attachments }),
       };
       return JSON.stringify(intent);
     },
@@ -874,6 +881,7 @@ export function createResponsePersistence(
       );
     },
     async saveOutput(result: Response): Promise<StoredReply> {
+      const attachments = await files?.();
       const traceFields = await deps.traceFields(request.config, result.id, {
         isTemporary: isTemporaryTurn(request),
       });
@@ -895,6 +903,7 @@ export function createResponsePersistence(
             model: agentId,
             finish_reason: result.status === 'completed' ? 'stop' : result.status,
             tokenCount: visibleOutputTokens ?? result.usage?.output_tokens,
+            ...(attachments && { attachments }),
           },
           { context: 'Responses API - save assistant response' },
         ),

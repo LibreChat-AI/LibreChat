@@ -18,6 +18,7 @@ import type { Response, ResponseError } from './types';
 import type { ResponseAggregator } from './service';
 import type { ReachableAgent } from '../traversal';
 import type { ServerRequest } from '~/types/http';
+import type { ResponseFile } from './files';
 import type { createRun } from '../run';
 import {
   createResponseCompletion,
@@ -68,6 +69,7 @@ import { collectReachableAgents } from '../traversal';
 import { AgentRunBalanceError } from '../errors';
 import { pauseResponseForReview } from './pause';
 import { withTimeout } from '~/utils/promise';
+import { mergeResponseFiles } from './files';
 import { responseTenantId } from './scope';
 
 /** The default of `remoteApi.background.stoppedOutputTimeoutMs`, for a config without the block. */
@@ -134,6 +136,9 @@ export interface ResponseExecutionRuntime {
   >;
   seedAggregator: (aggregator: ResponseAggregator | null) => void;
   composeResponse: (response: Response) => Response;
+  /** The files of the whole run, with those a reply kept when it paused; nothing without new ones,
+   *  since a reply keeps the files it has. */
+  composeFiles: (files: ResponseFile[]) => Promise<unknown[] | undefined>;
   visibleOutputTokens: (current: number) => number;
   completeTurn: <T>(
     input: {
@@ -295,6 +300,13 @@ export function createResponseExecutionRuntime(
     return prior && admission?.resume
       ? combineResponseSegments(prior, response, admission.resume.intentId)
       : response;
+  }
+  async function composeFiles(files: ResponseFile[]): Promise<unknown[] | undefined> {
+    if (!files.length) return;
+    if (!admission?.resume) return files;
+    const { userId, responseId } = admission.record;
+    const paused = await continuation.getMessage({ user: userId, messageId: responseId });
+    return mergeResponseFiles(paused?.attachments ?? [], files);
   }
   let candidate: TerminalResponse | undefined;
   const completion = admission
@@ -602,6 +614,7 @@ export function createResponseExecutionRuntime(
           }
         : undefined,
     composeResponse,
+    composeFiles,
     inputChain(chain) {
       if (!admission?.resume) {
         responseParentMessageId = chain.parentMessageId;
