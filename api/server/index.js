@@ -91,7 +91,6 @@ const {
   mountProtectedSearch,
   waitForKeyvRedisClient,
   warnOnUnreachableDeliveryPaths,
-  createCodeApiUploadRegistry,
   createSdkModelHost,
   createSdkFileHost,
   createRequestSanitizer,
@@ -179,7 +178,6 @@ const host = HOST || 'localhost';
 const trustedProxy = parseTrustedProxyHops(TRUST_PROXY);
 
 const app = express();
-app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
 let serverReady = false;
 /** @type {import('@librechat/api').ScheduleEngineState} */
 let scheduleEngineState = 'starting';

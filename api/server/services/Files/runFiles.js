@@ -14,6 +14,7 @@ const {
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
 const { provisionToCodeEnv, provisionToVectorDB } = require('~/server/services/Files/provision');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
+const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { encodeAndFormat } = require('~/server/services/Files/images/encode');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { getFileStorage } = require('~/server/services/Files/operations');
@@ -50,7 +51,8 @@ function createRunFileBindings(run) {
       publishRunArtifactFile: db.publishRunArtifactFile,
       findRunArtifactFile: db.findRunArtifactFile,
     },
-    processCodeOutput,
+    processCodeOutput: (input) =>
+      processCodeOutput({ ...input, getExpiry: () => getRetentionExpiry(req) }),
     snapshotAdapter: {
       request: createAxiosInstance(),
       getAuthHeaders: getCodeApiAuthHeaders,
