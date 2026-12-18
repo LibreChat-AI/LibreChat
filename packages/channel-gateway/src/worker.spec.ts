@@ -1509,6 +1509,28 @@ describe('streamed preview of the answer so far', () => {
     expect(f.state.state).toBe('delivered');
   }, 20_000);
 
+  test.each([
+    ['closing inline backtick', 'Use `value`', '`'],
+    ['closing code fence', 'Run:\n```sh\necho hi\n```', '```'],
+    ['trailing less-than sign', 'Check a <', '<'],
+  ])(
+    'flushes a withheld %s when finalizing a stream in place',
+    async (_label, answer, tail) => {
+      const f = fixture();
+      f.bundle.gateway.nativeSessions = true;
+      writes(f, [answer], answer);
+      f.hooks.slack = async (method) =>
+        method === 'chat.startStream' || method === 'chat.stopStream'
+          ? slackOK({ channel: 'C1', ts: '555.001' })
+          : slackOK({ channel: 'C1', ts: '123.800' });
+      await f.execute();
+      expect(calls(f, 'chat.postMessage')).toHaveLength(0);
+      expect(calls(f, 'chat.stopStream')[0].body.get('markdown_text')).toBe(tail);
+      expect(f.state.state).toBe('delivered');
+    },
+    20_000,
+  );
+
   test('falls back to postMessage and cleans up the preview if in-place stopStream is rejected', async () => {
     const f = fixture();
     writes(f, ['Hello', 'Hello world'], 'Hello world!');

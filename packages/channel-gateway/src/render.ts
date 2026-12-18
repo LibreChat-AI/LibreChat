@@ -19,11 +19,12 @@ import {
   richSlackBlockSchema,
   isBrokenPresentation,
   parsePresentation,
+  presentationFence,
   presentComponent,
   richBlockCount,
   withoutOpenPresentation,
 } from './presentation';
-import { previewText } from './preview';
+import { PREVIEW_MAX_CHARS } from './preview';
 
 export const rendererVersion = 'slack-structured-v1';
 export const presentationFormat = 'slack-blocks-v1';
@@ -1282,14 +1283,15 @@ export function streamFinalization(
     : '';
   const finalSource = snapshot.text + notice;
   if (
+    finalSource.length > PREVIEW_MAX_CHARS ||
+    finalSource.includes(presentationFence) ||
     /<[@!#]/.test(finalSource) ||
     parsePresentation(snapshot.text) ||
     isBrokenPresentation(snapshot.text)
   )
     return null;
   if (hasUnsafeMarkdownLink(parseMarkdown(finalSource))) return null;
-  const finalPreview = previewText(finalSource);
-  if (finalPreview.note || !finalPreview.text || !finalPreview.text.startsWith(shown)) return null;
+  if (!finalSource.startsWith(shown)) return null;
   const message = durableSlackMessage(part, renderer);
   const blocks = message.blocks ?? [];
   if (!blocks.length) return null;
@@ -1309,7 +1311,7 @@ export function streamFinalization(
   )
     return null;
   return {
-    tail: finalPreview.text.slice(shown.length),
+    tail: finalSource.slice(shown.length),
     blocks: blocks.slice(split),
   };
 }
