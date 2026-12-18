@@ -3,7 +3,9 @@ import { logger, decryptV2, encryptV2, tenantStorage } from '@librechat/data-sch
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { BackgroundSignInRun } from 'librechat-data-provider';
 import type { TokenMethods } from '@librechat/data-schemas';
+import type { OpenIDRefreshFlightService } from '~/auth/openid/flight';
 import type { BackgroundSignInRequiredReason } from './errors';
+import type { LeaseContext } from '~/auth/openid/types';
 import {
   BackgroundSignInError,
   BackgroundSignInRefusedError,
@@ -20,10 +22,10 @@ const RENEW_BEFORE_MS = 5 * 60 * 1000;
 const RENEW_BEFORE_MIN_MS = 60 * 1000;
 /** How long an access token with no stated lifetime is reused. */
 const UNSTATED_LIFETIME_MS = 5 * 60 * 1000;
-/** Outlives one provider request, so a live replica never loses its claim. */
-const CLAIM_MS = 60 * 1000;
-const CLAIM_POLL_MS = 200;
-const CLAIM_POLL_MAX_MS = 2000;
+/** Outlives one provider request and its save, so a run waits for a replica that is renewing. */
+const RENEWAL_WAIT_MS = 60 * 1000;
+/** How long to wait on another replica before checking whether its lease can be taken over. */
+const LEASE_WAIT_MS = 3 * 1000;
 /** Voids every flow a revocation could still meet, with room for clocks that disagree. */
 const REVOKED_MS = BACKGROUND_SIGN_IN_FLOW_MS + 5 * 60 * 1000;
 /** A use is recorded at most this often, so a busy user does not cost a write per run. */
@@ -78,6 +80,16 @@ export interface BackgroundSignInSettings {
 
 export interface BackgroundSignInDependencies {
   store: Pick<TokenMethods, 'findToken' | 'replaceTokenIfCurrent' | 'deleteTokens'>;
+  /** The lease that browser sessions refresh under, so one replica spends a refresh token once. */
+  flights: Pick<
+    OpenIDRefreshFlightService,
+    | 'acquireOpenIDRefreshFlight'
+    | 'completeOpenIDRefreshFlight'
+    | 'createOpenIDRefreshFlightKey'
+    | 'failOpenIDRefreshFlight'
+    | 'waitForOpenIDRefreshFlight'
+    | 'withOpenIDRefreshFlightLease'
+  >;
   provider: BackgroundSignInProvider;
   getSettings(): Promise<BackgroundSignInSettings>;
   /** The active account, or null once it is gone or being deleted. */
@@ -127,7 +139,7 @@ export interface BackgroundSignIn {
   /** The page to return to when `state` is this flow's; null for an ordinary sign-in's callback. */
   recognize(flow: string, state: string): Promise<string | null>;
   complete(flow: string, callback: URL): Promise<void>;
-  resolve(user: BackgroundSignInPrincipal): Promise<BackgroundSignInTokens>;
+  resolve(user: BackgroundSignInPrincipal, signal?: AbortSignal): Promise<BackgroundSignInTokens>;
   isEnabled(): Promise<boolean>;
   /** A source a run can ask again while it works, or null when it needs no stored sign-in. */
   source(
@@ -162,7 +174,6 @@ const signInSchema = z.object({
   renewAt: z.number(),
   capturedAt: z.number(),
   usedAt: z.number(),
-  claimedUntil: z.number().optional(),
 });
 const revokedSchema = z.object({
   kind: z.literal('revoked'),
@@ -211,6 +222,9 @@ function sameText(left: string, right: string): boolean {
   return timingSafeEqual(digest(left), digest(right));
 }
 
+const isSameTokens = (left: SignInRecord, right: SignInRecord): boolean =>
+  left.accessToken === right.accessToken && left.refreshToken === right.refreshToken;
+
 const tokensOf = (record: SignInRecord): BackgroundSignInTokens => ({
   access_token: record.accessToken,
   ...(record.idToken ? { id_token: record.idToken } : {}),
@@ -226,6 +240,7 @@ const tokensOf = (record: SignInRecord): BackgroundSignInTokens => ({
  */
 export function createBackgroundSignIn({
   store,
+  flights,
   provider,
   getSettings,
   getPrincipal,
@@ -348,22 +363,28 @@ export function createBackgroundSignIn({
   }
 
   /**
-   * Refreshes under the claim stored as `token`. Returns undefined when the row moved on, so the
-   * caller reads it again: a revocation or a reconnection always wins over this refresh.
+   * Refreshes the record stored as `token`; the caller holds its lease. Returns undefined when the
+   * row moved on, so the caller reads it again: a revocation or a reconnection always wins.
+   * `assertLeaseOwned` throws once another replica took over: a token it may have spent is neither
+   * sent nor, when the provider refuses it, held against the record.
    */
   async function refresh(
     user: BackgroundSignInPrincipal,
     token: string,
     record: SignInRecord,
     settings: BackgroundSignInSettings,
+    assertLeaseOwned: LeaseContext['assertLeaseOwned'],
   ): Promise<SignInRecord | undefined> {
+    await assertLeaseOwned();
     let grant: BackgroundSignInGrant;
     try {
       grant = await provider.refresh(record.refreshToken);
     } catch (error) {
-      if (error instanceof BackgroundSignInRefusedError) return refuse(user, token, 'refused');
+      if (error instanceof BackgroundSignInRefusedError) {
+        await assertLeaseOwned();
+        return refuse(user, token, 'refused');
+      }
       logger.warn('[backgroundSignIn] Refresh unavailable', { userId: user.id });
-      await writeSignIn(user, token, { ...record, claimedUntil: undefined }, settings);
       throw new BackgroundSignInError('unavailable');
     }
     if (
@@ -380,7 +401,6 @@ export function createBackgroundSignIn({
       idToken: grant.idToken ?? record.idToken,
       ...lifetimeOf(grant),
       usedAt: now(),
-      claimedUntil: undefined,
     };
     let expected = token;
     for (let attempt = 0; attempt < SAVE_ATTEMPTS; attempt++) {
@@ -393,9 +413,9 @@ export function createBackgroundSignIn({
         if (current.state !== 'signed_in' || current.record.lineage !== record.lineage)
           return undefined;
         /** This very write landed although the store reported an error. */
-        if (current.record.accessToken === next.accessToken) return next;
-        /** Only a claim on the token spent here is overwritten, never one saved after it. */
-        if (current.record.refreshToken !== record.refreshToken) return undefined;
+        if (isSameTokens(current.record, next)) return next;
+        /** Only a recorded use of the tokens replaced here is overwritten, never later ones. */
+        if (!isSameTokens(current.record, record)) return undefined;
         expected = current.token;
       } catch {
         /** Already logged. A write that landed before its error is found by the next read. */
@@ -403,6 +423,80 @@ export function createBackgroundSignIn({
       }
     }
     throw new BackgroundSignInError('unavailable');
+  }
+
+  /**
+   * Refreshes under the shared lease. `joined` means another replica just did. The record, not
+   * the lease, says what came of it: undefined asks the caller to read it again.
+   */
+  async function renew(
+    user: BackgroundSignInPrincipal,
+    record: SignInRecord,
+    settings: BackgroundSignInSettings,
+    signal?: AbortSignal,
+  ): Promise<SignInRecord | 'joined' | undefined> {
+    /** Both tokens, because a provider that never rotates one still needs a lease per renewal. */
+    const key = flights.createOpenIDRefreshFlightKey({
+      user: {
+        id: user.id,
+        openidId: user.openidId,
+        tenantId: user.tenantId,
+        openidIssuer: user.openidIssuer ?? provider.issuer(),
+      },
+      refreshToken: JSON.stringify([record.refreshToken, record.accessToken]),
+    });
+    const { acquired, ownerId } = await persist(user, () =>
+      flights.acquireOpenIDRefreshFlight({ key }),
+    );
+    if (!acquired) {
+      const joined = await flights
+        .waitForOpenIDRefreshFlight({ key, timeoutMs: LEASE_WAIT_MS, signal })
+        .catch(() => null);
+      return joined ? 'joined' : undefined;
+    }
+
+    /** A lease that cannot be settled lapses by itself, and nobody needs this one again. */
+    const settle = (outcome: Promise<unknown>) => outcome.catch(() => undefined);
+    const work = async (
+      assertLeaseOwned: LeaseContext['assertLeaseOwned'],
+    ): Promise<SignInRecord | undefined> => {
+      const current = await read(user);
+      if (current.state !== 'signed_in' || !isSameTokens(current.record, record)) return undefined;
+      return refresh(user, current.token, current.record, settings, assertLeaseOwned);
+    };
+    try {
+      return await flights.withOpenIDRefreshFlightLease({
+        key,
+        ownerId,
+        operation: async ({ assertLeaseOwned, markLeaseSettled }) => {
+          let renewed: SignInRecord | undefined;
+          try {
+            renewed = await work(assertLeaseOwned);
+          } finally {
+            /** Says only when the token ends: replicas that waited read the record itself. */
+            await settle(
+              renewed
+                ? flights.completeOpenIDRefreshFlight({
+                    key,
+                    ownerId,
+                    tokens:
+                      renewed.expiresAt == null
+                        ? {}
+                        : { expires_at: Math.floor(renewed.expiresAt / 1000) },
+                  })
+                : flights.failOpenIDRefreshFlight({ key, ownerId }),
+            );
+          }
+          markLeaseSettled();
+          return renewed;
+        },
+      });
+    } catch (error) {
+      if (error instanceof BackgroundSignInError || error instanceof BackgroundSignInRequiredError)
+        throw error;
+      logger.warn('[backgroundSignIn] Lost the refresh lease', { userId: user.id });
+      return undefined;
+    }
   }
 
   async function revoke(
@@ -445,14 +539,16 @@ export function createBackgroundSignIn({
   /** `rejected` is an access token a server turned down, so it is replaced before its time. */
   async function obtain(
     user: BackgroundSignInPrincipal,
-    rejected?: string,
+    { rejected, signal }: { rejected?: string; signal?: AbortSignal } = {},
   ): Promise<BackgroundSignInTokens> {
     const settings = await getSettings();
     if (!settings.enabled) throw new BackgroundSignInError('disabled');
     await assertAllowed(user);
-    const deadline = now() + CLAIM_MS + CLAIM_POLL_MAX_MS;
-    let poll = CLAIM_POLL_MS;
+    const deadline = now() + RENEWAL_WAIT_MS;
+    /** Another replica renewed it meanwhile, so what is stored is the newest there is. */
+    let joined = false;
     while (now() <= deadline) {
+      signal?.throwIfAborted();
       const current = await read(user);
       /** Kept, not removed: a replica deployed with the wrong key must not erase every sign-in. */
       if (current.state === 'unreadable') throw new BackgroundSignInRequiredError('unreadable');
@@ -464,28 +560,30 @@ export function createBackgroundSignIn({
         continue;
       }
 
-      if (record.renewAt > now() && record.accessToken !== rejected) {
+      const isCurrent = joined
+        ? record.expiresAt == null || record.expiresAt > now()
+        : record.renewAt > now() && record.accessToken !== rejected;
+      if (isCurrent) {
         const interval = Math.min(USE_INTERVAL_MS, settings.idleMs / 4);
-        const isDue = record.claimedUntil == null && record.usedAt + interval <= now();
+        const isDue = record.usedAt + interval <= now();
         if (isDue && !(await writeSignIn(user, token, { ...record, usedAt: now() }, settings)))
           continue;
         return tokensOf(record);
       }
-      if (record.claimedUntil != null && record.claimedUntil > now()) {
-        await wait(poll);
-        poll = Math.min(poll * 2, CLAIM_POLL_MAX_MS);
-        continue;
-      }
-      const claimed = { ...record, claimedUntil: now() + CLAIM_MS };
-      const claim = await writeSignIn(user, token, claimed, settings);
-      const refreshed = claim ? await refresh(user, claim, claimed, settings) : undefined;
-      if (refreshed) return tokensOf(refreshed);
+      /** A read that lags behind the replica that renewed it must not be repeated in a tight loop. */
+      if (joined) await wait(SAVE_RETRY_MS);
+      const renewed = await renew(user, record, settings, signal);
+      joined = renewed === 'joined';
+      if (renewed && renewed !== 'joined') return tokensOf(renewed);
     }
     throw new BackgroundSignInError('unavailable');
   }
 
-  async function resolve(user: BackgroundSignInPrincipal): Promise<BackgroundSignInTokens> {
-    const tokens = await obtain(user);
+  async function resolve(
+    user: BackgroundSignInPrincipal,
+    signal?: AbortSignal,
+  ): Promise<BackgroundSignInTokens> {
+    const tokens = await obtain(user, { signal });
     audit('used', user);
     return tokens;
   }
@@ -501,8 +599,8 @@ export function createBackgroundSignIn({
       signal?.throwIfAborted();
       /** One audit line for the run, not one for each server it calls. */
       const tokens = last
-        ? await obtain(user, forceRefresh ? last : undefined)
-        : await resolve(user);
+        ? await obtain(user, { signal, ...(forceRefresh ? { rejected: last } : {}) })
+        : await resolve(user, signal);
       last = tokens.access_token;
       return tokens;
     };

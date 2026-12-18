@@ -6,6 +6,7 @@ import type {
   BackgroundSignInPrincipal,
   BackgroundSignInDependencies,
 } from './service';
+import type { OpenIDRefreshFlightDeps } from '~/auth/openid/flight';
 
 process.env.CREDS_KEY =
   process.env.CREDS_KEY || '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -13,6 +14,9 @@ process.env.CREDS_KEY =
 // Loaded in beforeAll: encryption reads CREDS_KEY once, when its module loads.
 let logger: typeof import('@librechat/data-schemas').logger;
 let createBackgroundSignIn: typeof import('./service').createBackgroundSignIn;
+let createFlights: typeof import('~/auth/openid/flight').createOpenIDRefreshFlightService;
+let encryptV2: OpenIDRefreshFlightDeps['encrypt'];
+let decryptV2: OpenIDRefreshFlightDeps['decrypt'];
 let BackgroundSignInError: typeof import('./errors').BackgroundSignInError;
 let BackgroundSignInRefusedError: typeof import('./errors').BackgroundSignInRefusedError;
 let BackgroundSignInRequiredError: typeof import('./errors').BackgroundSignInRequiredError;
@@ -22,12 +26,13 @@ const DAY = 24 * HOUR;
 const issuer = 'https://issuer.example.test';
 
 let mongo: MongoMemoryServer;
-let methods: BackgroundSignInDependencies['store'];
+let methods: BackgroundSignInDependencies['store'] & OpenIDRefreshFlightDeps['db'];
 
 beforeAll(async () => {
   const schemas = await import('@librechat/data-schemas');
-  ({ logger } = schemas);
+  ({ logger, encryptV2, decryptV2 } = schemas);
   ({ createBackgroundSignIn } = await import('./service'));
+  ({ createOpenIDRefreshFlightService: createFlights } = await import('~/auth/openid/flight'));
   ({ BackgroundSignInError, BackgroundSignInRefusedError, BackgroundSignInRequiredError } =
     await import('./errors'));
   mongo = await MongoMemoryServer.create();
@@ -44,6 +49,7 @@ afterAll(async () => {
 const logged: string[] = [];
 beforeEach(async () => {
   await mongoose.models.Token.collection.deleteMany({});
+  await mongoose.models.OpenIDRefreshFlight.collection.deleteMany({});
   logged.length = 0;
   for (const level of ['info', 'warn', 'error', 'debug'] as const) {
     jest.spyOn(logger, level).mockImplementation((...args: unknown[]) => {
@@ -100,9 +106,16 @@ function setup() {
     deleteTokens: methods.deleteTokens,
     replaceTokenIfCurrent: methods.replaceTokenIfCurrent,
   };
+  const flights = createFlights({
+    db: methods,
+    logger,
+    encrypt: encryptV2,
+    decrypt: decryptV2,
+  });
   const create = () =>
     createBackgroundSignIn({
       store,
+      flights,
       provider,
       isPermitted,
       getPrincipal,
@@ -133,10 +146,12 @@ function setup() {
     service,
     connect,
     callback,
+    flights,
     settings,
     provider,
     isPermitted,
     getPrincipal,
+    leases: () => mongoose.models.OpenIDRefreshFlight.collection.find({}).toArray(),
     rows: () => mongoose.models.Token.collection.find({}).toArray(),
     advance: (ms: number) => {
       clock += ms;
@@ -565,23 +580,118 @@ describe('refreshing', () => {
     await expect(service.resolve(user)).rejects.toMatchObject(required('missing'));
   });
 
-  it('lets another replica take over a claim whose owner died', async () => {
-    const { connect, service, create, user, provider, advance } = setup();
+  it('lets another replica take over a lease whose owner died', async () => {
+    const { connect, service, user, provider, flights, advance, leases } = setup();
+    const acquire = flights.acquireOpenIDRefreshFlight;
     await connect();
     advance(HOUR);
-    let claimed: () => void = () => undefined;
-    const started = new Promise<void>((resolve) => {
-      claimed = resolve;
-    });
-    provider.refresh.mockImplementationOnce(() => {
-      claimed();
-      return new Promise(() => undefined);
-    });
-    void service.resolve(user);
-    await started;
-    advance(2 * 60 * 1000);
+    const dead = jest
+      .spyOn(flights, 'acquireOpenIDRefreshFlight')
+      .mockImplementationOnce(async (args) => {
+        await acquire({ ...args, ownerId: 'dead', lockTtl: 300 });
+        return acquire(args);
+      });
 
-    expect(await create().resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    expect(dead.mock.calls.length).toBeGreaterThan(1);
+    expect(provider.refresh).toHaveBeenCalledTimes(1);
+    expect((await leases())[0]).toMatchObject({ status: 'completed' });
+  }, 15_000);
+
+  it('keeps the record when the provider refuses a token another replica took over', async () => {
+    const { connect, service, user, provider, advance } = setup();
+    await connect();
+    advance(HOUR);
+    provider.refresh.mockImplementationOnce(async () => {
+      /** This replica stalled, so another one holds the lease and spent the token first. */
+      await mongoose.models.OpenIDRefreshFlight.collection.updateMany(
+        {},
+        { $set: { ownerId: 'other', lockExpiresAt: new Date(0) } },
+      );
+      throw new BackgroundSignInRefusedError();
+    });
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    expect(provider.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not send a token once another replica took its lease over', async () => {
+    const { connect, service, user, store, provider, advance } = setup();
+    await connect();
+    advance(HOUR);
+    const { findToken } = store;
+    let reads = 0;
+    store.findToken = async (query) => {
+      if (++reads === 2) {
+        await mongoose.models.OpenIDRefreshFlight.collection.updateMany(
+          {},
+          { $set: { ownerId: 'other', lockExpiresAt: new Date(0) } },
+        );
+      }
+      return findToken(query);
+    };
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    expect(reads).toBe(4);
+    expect(provider.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('spends nothing when the lease cannot be taken', async () => {
+    const { connect, service, user, provider, flights, advance } = setup();
+    await connect();
+    advance(HOUR);
+    jest
+      .spyOn(flights, 'acquireOpenIDRefreshFlight')
+      .mockRejectedValueOnce(new Error('connection lost'));
+
+    await expect(service.resolve(user)).rejects.toMatchObject({ code: 'unavailable' });
+    expect(provider.refresh).not.toHaveBeenCalled();
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+  });
+
+  it('does not spend a token again that was replaced before it got the lease', async () => {
+    const { connect, service, create, user, provider, flights, advance } = setup();
+    const acquire = flights.acquireOpenIDRefreshFlight;
+    await connect();
+    advance(HOUR);
+    jest.spyOn(flights, 'acquireOpenIDRefreshFlight').mockImplementationOnce(async (args) => {
+      await create().resolve(user);
+      await mongoose.models.OpenIDRefreshFlight.collection.deleteMany({});
+      return acquire(args);
+    });
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    expect(provider.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps no credential in the lease', async () => {
+    const { connect, service, user, advance, leases } = setup();
+    await connect();
+    advance(HOUR);
+    await service.resolve(user);
+
+    const [lease] = await leases();
+    expect(await decryptV2(lease.encryptedResult)).not.toContain('secret');
+    expect(JSON.stringify(lease)).not.toContain(user.id);
+  });
+
+  it('stops waiting for another replica when the run is cancelled', async () => {
+    const { connect, service, user, provider, flights, advance } = setup();
+    const acquire = flights.acquireOpenIDRefreshFlight;
+    await connect();
+    const source = await service.source('channels', user);
+    advance(HOUR);
+    const controller = new AbortController();
+    jest.spyOn(flights, 'acquireOpenIDRefreshFlight').mockImplementationOnce(async (args) => {
+      await acquire({ ...args, ownerId: 'other' });
+      setTimeout(() => controller.abort(), 50);
+      return acquire(args);
+    });
+
+    await expect(source?.({ signal: controller.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+    expect(provider.refresh).not.toHaveBeenCalled();
   });
 });
 
@@ -627,6 +737,24 @@ describe('a token that is short-lived, unstated or turned down', () => {
     });
     expect(await second?.({ forceRefresh: true })).toMatchObject({
       access_token: 'access-secret-2',
+    });
+    expect(provider.refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait on a provider that returns the token a server turned down', async () => {
+    const { connect, service, user, provider, grant } = setup();
+    await connect();
+    const source = await service.source('channels', user);
+    await source?.();
+    provider.refresh.mockImplementation(async () =>
+      grant({ accessToken: 'access-secret-1', refreshToken: undefined }),
+    );
+
+    expect(await source?.({ forceRefresh: true })).toMatchObject({
+      access_token: 'access-secret-1',
+    });
+    expect(await source?.({ forceRefresh: true })).toMatchObject({
+      access_token: 'access-secret-1',
     });
     expect(provider.refresh).toHaveBeenCalledTimes(1);
   });
@@ -695,6 +823,23 @@ describe('a record that moves on while it is judged', () => {
     advance(HOUR);
     await service.resolve(user);
     expect(provider.refresh).toHaveBeenLastCalledWith('refresh-secret-3');
+  });
+
+  it('keeps the newer access token of a provider that never rotates the refresh token', async () => {
+    const { connect, service, user, provider, grant, advance } = setup();
+    await connect();
+    advance(HOUR);
+    const newer = grant({ accessToken: 'access-newer', refreshToken: undefined });
+    provider.refresh.mockImplementationOnce(async () => {
+      /** This replica's lease lapsed while it waited, and another one renewed meanwhile. */
+      await mongoose.models.OpenIDRefreshFlight.collection.deleteMany({});
+      provider.refresh.mockImplementationOnce(async () => newer);
+      await service.resolve(user);
+      return grant({ accessToken: 'access-older', refreshToken: undefined });
+    });
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-newer' });
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-newer' });
   });
 });
 

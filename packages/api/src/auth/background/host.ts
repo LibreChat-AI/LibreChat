@@ -34,6 +34,7 @@ export interface BackgroundSignInHostDependencies {
       userId: string,
     ): Promise<{ binding?: AgentApiKeyBinding } | null>;
   };
+  flights: BackgroundSignInDependencies['flights'];
   provider: BackgroundSignInDependencies['provider'];
   getAppConfig(options: GetAppConfigOptions): Promise<AppConfig>;
   redirectUri: string;
@@ -56,6 +57,7 @@ export interface BackgroundSignInHost extends BackgroundSignInHttp {
 /** Background sign-in for one deployment: its settings, its users and its routes. */
 export function createBackgroundSignInHost({
   methods,
+  flights,
   provider,
   getAppConfig,
   redirectUri,
@@ -79,6 +81,7 @@ export function createBackgroundSignInHost({
   }
 
   const signIn = createBackgroundSignIn({
+    flights,
     provider,
     getSettings,
     getPrincipal,

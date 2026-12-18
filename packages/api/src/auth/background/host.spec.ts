@@ -1,6 +1,7 @@
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
 import type { BackgroundSignInHostDependencies } from './host';
+import { createOpenIDRefreshFlightService } from '~/auth/openid/flight';
 import { BackgroundSignInRequiredError } from './errors';
 import { createBackgroundSignInHost } from './host';
 
@@ -12,6 +13,22 @@ const user = {
   openidIssuer: issuer,
   role: 'USER',
 } as unknown as IUser;
+
+const flights = createOpenIDRefreshFlightService({
+  db: {
+    acquireOpenIDRefreshFlight: jest.fn(),
+    claimOpenIDRefreshFlightDelivery: jest.fn(),
+    completeOpenIDRefreshFlight: jest.fn(),
+    failOpenIDRefreshFlight: jest.fn(),
+    findOpenIDRefreshFlight: jest.fn(),
+    releaseOpenIDRefreshFlightDelivery: jest.fn(),
+    renewOpenIDRefreshFlight: jest.fn(),
+    revokeOpenIDRefreshFlight: jest.fn(),
+  },
+  logger: { warn: jest.fn() },
+  encrypt: jest.fn(),
+  decrypt: jest.fn(),
+});
 
 function setup(section?: AppConfig['backgroundSignIn']) {
   const methods = {
@@ -35,6 +52,7 @@ function setup(section?: AppConfig['backgroundSignIn']) {
   const host = createBackgroundSignInHost({
     methods,
     getAppConfig,
+    flights,
     provider: {
       issuer: () => issuer,
       authorizationUrl: jest.fn(),
@@ -93,6 +111,7 @@ describe('createBackgroundSignInHost', () => {
   it('turns on without a usable callback address while nobody signs in', async () => {
     expect(() =>
       createBackgroundSignInHost({
+        flights,
         methods: setup().methods,
         getAppConfig: async () => ({}) as AppConfig,
         provider: {

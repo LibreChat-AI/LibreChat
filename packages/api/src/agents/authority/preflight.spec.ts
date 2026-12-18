@@ -196,7 +196,7 @@ async function setup(
   const preflight = createPreflight<AgentKeyMCPIdentity>(deps, credentials, cache);
   const probed = () =>
     (deps.connect as jest.Mock).mock.calls.map(([options]) => options.serverName).sort();
-  return { preflight, probed, ready, expired, state, servers, listed, host, gate, storage };
+  return { preflight, probed, ready, expired, state, servers, listed, host, gate, storage, deps };
 }
 
 it("checks the servers an API key's grant allows, with no schedule to name", async () => {
@@ -206,6 +206,24 @@ it("checks the servers an API key's grant allows, with no schedule to name", asy
   ]);
   // The key's owner left the docs tool out, so the run is not held back for that server.
   expect(probed()).toEqual(['warehouse']);
+});
+
+it("sends the owner's stored sign-in nowhere until the run has the consent it needs", async () => {
+  const { preflight, probed, deps } = await setup();
+  const stored = jest.fn(async () => ({ access_token: 'stored' }));
+  deps.getUpstreamTokens = async () => stored;
+  const ungranted = { ...identity, agentId: 'agent_b' };
+  await expect(
+    preflight('agent_b', principal, { identity: ungranted, concurrency: 2 }),
+  ).rejects.toMatchObject({
+    outcomes: expect.arrayContaining([expect.objectContaining({ reason: 'consent_missing' })]),
+  });
+  expect(probed()).toEqual([]);
+
+  await preflight('agent_a', principal, { identity, concurrency: 2 });
+  expect(deps.connect).toHaveBeenLastCalledWith(
+    expect.objectContaining({ serverName: 'warehouse', upstreamTokenProvider: stored }),
+  );
 });
 
 it('does not authorize a catalog that is missing the selected tools', async () => {

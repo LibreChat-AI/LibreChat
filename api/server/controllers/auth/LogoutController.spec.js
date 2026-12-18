@@ -108,6 +108,15 @@ describe('LogoutController', () => {
     expect(mockLogoutUser).toHaveBeenCalled();
   });
 
+  it('removes the stored background sign-in when another part of the sign-out fails', async () => {
+    mockRevokeBackgroundSignIn.mockClear();
+    mockRevokeOpenIDRefreshTokenChain.mockRejectedValueOnce(new Error('store unavailable'));
+    const res = buildRes();
+    await logoutController(buildReq(), res);
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(mockRevokeBackgroundSignIn).toHaveBeenCalledTimes(1);
+  });
+
   describe('id_token_hint from session', () => {
     it('sets id_token_hint when session has idToken', async () => {
       const req = buildReq();
