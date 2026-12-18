@@ -756,4 +756,29 @@ describe('one-click key-value HITL approval cards', () => {
     expect(backend).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(slack.mock.calls)).toContain('unavailable');
   });
+
+  test('falls back to opening the modal when posting an inline approval card fails', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    backend.mockResolvedValueOnce(
+      json({
+        url: 'https://chat.example/review',
+        actionId: 'action',
+        pendingAction: action(reference.expiresAt),
+      }),
+    );
+    slack
+      .mockResolvedValueOnce(json({ ok: false, error: 'channel_not_found' }))
+      .mockResolvedValueOnce(json({ ok: true, view: { id: 'view' } }));
+    await flow.control(
+      'channel_run_review',
+      JSON.stringify({ runId: 'run', revision: 'r1' }),
+      interaction(),
+      bundle,
+    );
+    expect(slack.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual([
+      'chat.postEphemeral',
+      'views.open',
+    ]);
+  });
 });

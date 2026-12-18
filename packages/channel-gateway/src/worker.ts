@@ -38,7 +38,7 @@ const fallbackStreamErrors = new Set([
   'method_not_supported_for_channel_type',
 ]);
 const THREAD_TITLE_MAX_POINTS = 60;
-const MAX_PROACTIVE_APPROVAL_CARDS = 500;
+const MAX_PROACTIVE_APPROVAL_CARDS = 2000;
 class YieldRun extends Error {}
 
 /** Derives a concise dynamic Slack thread title from the user's first prompt. */
@@ -272,7 +272,7 @@ export class ChannelWorker {
     /** Streamed replies of this gateway process; shared by the workers it creates. */
     private readonly previews = new Previews(),
     /** Bounded set of `(tenant:channel:run:action)` keys whose proactive approval card was sent. */
-    private readonly sentApprovals = new Set<string>(),
+    private readonly sentApprovals = new Map<string, number>(),
   ) {}
 
   async run(signal: AbortSignal): Promise<void> {
@@ -1328,9 +1328,28 @@ export class ChannelWorker {
     signal: AbortSignal,
   ): Promise<void> {
     const pending = run.snapshot?.pendingAction;
-    if (!pending?.actionId || pending.kind !== 'tool_approval') return;
+    const now = Date.now();
+    if (!pending?.actionId || pending.kind !== 'tool_approval' || pending.expiresAt <= now) return;
     const key = `${bundle.channel.tenantId}:${run.channelId}:${run.runId}:${pending.actionId}`;
     if (this.sentApprovals.has(key)) return;
+    const markHandled = () => {
+      const current = Date.now();
+      for (const [entry, expiresAt] of this.sentApprovals) {
+        if (expiresAt <= current) this.sentApprovals.delete(entry);
+      }
+      if (this.sentApprovals.size >= MAX_PROACTIVE_APPROVAL_CARDS) {
+        let soonestKey: string | undefined;
+        let soonestExpiry = Number.POSITIVE_INFINITY;
+        for (const [entry, expiresAt] of this.sentApprovals) {
+          if (expiresAt < soonestExpiry) {
+            soonestExpiry = expiresAt;
+            soonestKey = entry;
+          }
+        }
+        if (soonestKey) this.sentApprovals.delete(soonestKey);
+      }
+      this.sentApprovals.set(key, pending.expiresAt);
+    };
     const target = address(run);
     const limited = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
     try {
@@ -1341,14 +1360,16 @@ export class ChannelWorker {
         target.channel,
         limited,
       );
+      if (review.actionId !== pending.actionId) return;
       if (
         !review.pendingAction?.expiresAt ||
         review.pendingDecision ||
-        review.actionId !== pending.actionId ||
         review.pendingAction.actionId !== pending.actionId ||
         !simpleToolApproval(review.pendingAction)
-      )
+      ) {
+        markHandled();
         return;
+      }
       const card = approvalCardMessage(
         {
           runId: run.runId,
@@ -1362,22 +1383,27 @@ export class ChannelWorker {
         review.url,
         this.config.APP_TITLE,
       );
-      if (!card) return;
-      if (this.sentApprovals.size >= MAX_PROACTIVE_APPROVAL_CARDS) {
-        const oldest = this.sentApprovals.values().next().value;
-        if (oldest) this.sentApprovals.delete(oldest);
+      if (!card) {
+        markHandled();
+        return;
       }
-      this.sentApprovals.add(key);
-      await this.slack.ephemeral(
-        bundle.credentials.botToken,
-        {
-          channel: target.channel,
-          user: run.admission.actor.externalUserId,
-          thread_ts: target.thread_ts,
-          ...card,
-        },
-        limited,
-      );
+      markHandled();
+      try {
+        await this.slack.ephemeral(
+          bundle.credentials.botToken,
+          {
+            channel: target.channel,
+            user: run.admission.actor.externalUserId,
+            thread_ts: target.thread_ts,
+            ...card,
+          },
+          limited,
+        );
+      } catch (error) {
+        if (error instanceof SlackWriteError && error.outcome === 'retryable')
+          this.sentApprovals.delete(key);
+        throw error;
+      }
     } catch {
       this.log.warn('proactive_approval_card_unavailable');
     }

@@ -18,7 +18,7 @@ export async function runSharedWorkers(
 ): Promise<void> {
   const slack = new SlackClient(config, log);
   const previews = new Previews();
-  const sentApprovals = new Set<string>();
+  const sentApprovals = new Map<string, number>();
   while (!signal.aborted) {
     let wait = 1000;
     try {
