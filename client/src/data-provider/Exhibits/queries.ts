@@ -4,6 +4,7 @@ import type {
   TArtifact,
   TArtifactAddress,
   TArtifactView,
+  TArtifactVersionRef,
   TArtifactVersionList,
 } from 'librechat-data-provider';
 import { isArtifactGone } from './errors';
@@ -15,7 +16,7 @@ const FRESH_MS = 5_000;
  * Where a version can be seen. Asked again each time a version is opened, because access may have
  * ended, and never by itself: a new address loads the page again and loses what was done in it.
  */
-export const useArtifactAddressQuery = (id: string, version: number) => {
+export const useArtifactAddressQuery = (id: string, version: TArtifactVersionRef) => {
   const client = useQueryClient();
   return useQuery<TArtifactAddress>(
     [QueryKeys.artifactView, id, version],
@@ -79,7 +80,7 @@ export const useArtifactQuery = (id: string) => {
  * The artifact as it is now, for a person whose `version` is no longer kept. Loaded when they ask
  * for it. Each version has its own, so a failure is not shown again at another version.
  */
-export const useNewestArtifactQuery = (id: string, version: number) =>
+export const useNewestArtifactQuery = (id: string, version: TArtifactVersionRef) =>
   useQuery<TArtifactView>([QueryKeys.artifact, id, version], () => dataService.getArtifact(id), {
     enabled: false,
     retry: false,

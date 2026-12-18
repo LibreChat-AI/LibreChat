@@ -1,10 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useAtomValue } from 'jotai';
-import { CodeXml, Eye } from 'lucide-react';
 import { parseDraft } from '@librechat/chat/react';
 import { Button, Spinner, TooltipAnchor } from '@librechat/client';
 import { PermissionBits, ResourceType } from 'librechat-data-provider';
-import type { TArtifactAddress, TArtifactKind } from 'librechat-data-provider';
+import { CodeXml, ExternalLink, Eye, MessageSquarePlus } from 'lucide-react';
+import type { TArtifactAddress, TArtifactKind, TArtifactVersionRef } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { ArtifactAddress } from './Viewer';
 import {
   artifactError,
@@ -17,9 +18,11 @@ import { GenericGrantAccessDialog } from '~/components/Sharing';
 import useLocalize from '~/hooks/useLocalize';
 import useFindings from './useFindings';
 import { changingAtom } from './state';
+import { artifactUrl } from './links';
 import Versions from './Versions';
 import Outdated from './Outdated';
 import Problems from './Problems';
+import CopyLink from './CopyLink';
 import Drawing from './Drawing';
 import Viewer from './Viewer';
 import Code from './Code';
@@ -38,19 +41,26 @@ function addressOf(data: TArtifactAddress | undefined, error: unknown): Artifact
 
 export interface PanelProps {
   artifactId: string;
-  version: number;
+  version: TArtifactVersionRef;
   /** Shown until the artifact has answered. */
   title: string;
-  kind: TArtifactKind;
+  kind?: TArtifactKind;
   /** `held`: the version is an older one, where the person wants to stay. */
   onShow: (version: number, held: boolean) => void;
-  onClose: () => void;
+  /** See `Shell`. */
+  onClose?: () => void;
   /** Puts a request to the agent into the composer. The person reads it and sends it, or not. */
   onAsk?: (request: string) => void;
+  /** Begins a request for any change. Given where there is no composer beside the artifact. */
+  onRequest?: (title: string) => void;
   /** See `Viewer`. */
   quiet?: boolean;
   /** See `Exhibit`. */
   drawn?: string;
+  /** See `Shell`. */
+  lead?: ReactNode;
+  /** See `Viewer`. */
+  absent?: ReactNode;
 }
 
 /** A standalone artifact with its versions, as far as the person may see and change them. */
@@ -62,8 +72,11 @@ export default function Panel({
   onShow,
   onClose,
   onAsk,
+  onRequest,
   quiet,
   drawn,
+  lead,
+  absent,
 }: PanelProps) {
   const localize = useLocalize();
   const [isCode, setCode] = useState(false);
@@ -94,23 +107,29 @@ export default function Panel({
   const CodeIcon = isCode ? Eye : CodeXml;
   const can = (bit: PermissionBits): boolean => ((known?.permissions ?? 0) & bit) !== 0;
   const draft = useMemo(() => (drawn ? parseDraft(drawn) : null), [drawn]);
-  const newest = known?.currentVersion ?? version;
+  /** Not known of the newest version until it has answered. */
+  const shown =
+    data?.version.number ?? (typeof version === 'number' ? version : known?.currentVersion);
+  const newest = known?.currentVersion ?? shown;
   /** The list of versions may have been loaded since, and know of a newer one. */
-  const show = (next: number, listed = next) => onShow(next, next < Math.max(newest, listed));
+  const show = (next: number, listed = next) =>
+    onShow(next, next < Math.max(newest ?? next, listed));
   /**
    * Only names the artifact. What the page says about its errors stays out of the person's own
    * words: the agent reads it with its tool, where it is marked as coming from the page.
    */
   const ask =
-    onAsk && version === newest && can(PermissionBits.EDIT)
+    onAsk && shown !== undefined && shown === newest && can(PermissionBits.EDIT)
       ? () =>
           onAsk(
             localize('com_ui_exhibit_fix_request', {
               0: known?.title ?? title,
-              1: String(version),
+              1: String(shown),
             }),
           )
       : undefined;
+  /** A link to the newest version stays with the newest one. */
+  const url = artifactUrl(artifactId, shown === newest ? undefined : shown);
   return (
     <Viewer
       kind={known?.kind ?? kind}
@@ -120,6 +139,8 @@ export default function Panel({
       artifactId={artifactId}
       onClose={onClose}
       quiet={quiet}
+      lead={lead}
+      absent={absent}
       onRenew={load}
       onFindings={take}
       footer={
@@ -142,6 +163,24 @@ export default function Panel({
                 <span className="@max-md/exhibit:sr-only">{localize('com_ui_updating')}</span>
               </span>
             )}
+            {onRequest && can(PermissionBits.EDIT) && (
+              <TooltipAnchor
+                side="bottom"
+                description={localize('com_ui_exhibit_change')}
+                render={
+                  <Button
+                    size="icon"
+                    type="button"
+                    variant="ghost"
+                    onClick={() => onRequest(known.title)}
+                    aria-label={localize('com_ui_exhibit_change')}
+                    className="size-9"
+                  >
+                    <MessageSquarePlus className="size-4" aria-hidden="true" />
+                  </Button>
+                }
+              />
+            )}
             <TooltipAnchor
               side="bottom"
               description={codeLabel}
@@ -158,7 +197,33 @@ export default function Panel({
                 </Button>
               }
             />
-            <Versions artifactId={artifactId} version={version} onShow={show} />
+            {onClose && (
+              <TooltipAnchor
+                side="bottom"
+                description={localize('com_ui_exhibit_open_page')}
+                render={
+                  <Button
+                    asChild
+                    size="icon"
+                    variant="ghost"
+                    className="size-9 @max-md/exhibit:hidden"
+                  >
+                    <a
+                      href={url}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label={localize('com_ui_exhibit_open_page')}
+                    >
+                      <ExternalLink className="size-4" aria-hidden="true" />
+                    </a>
+                  </Button>
+                }
+              />
+            )}
+            <CopyLink url={url} />
+            {shown !== undefined && (
+              <Versions artifactId={artifactId} version={shown} onShow={show} />
+            )}
             {can(PermissionBits.SHARE) && (
               <GenericGrantAccessDialog
                 compact
@@ -172,10 +237,12 @@ export default function Panel({
       }
       notice={
         address.status === 'ready' &&
-        version < newest && (
+        shown !== undefined &&
+        newest !== undefined &&
+        shown < newest && (
           <Outdated
             artifactId={artifactId}
-            version={version}
+            version={shown}
             newest={newest}
             canRestore={can(PermissionBits.EDIT)}
             onShow={show}
