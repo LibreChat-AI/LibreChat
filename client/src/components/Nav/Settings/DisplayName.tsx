@@ -14,6 +14,7 @@ import {
 import type { TUser } from 'librechat-data-provider';
 import { useGetUserQuery } from '~/data-provider';
 import { useLocalize } from '~/hooks';
+import Row from './Row';
 
 export default function DisplayName() {
   const localize = useLocalize();
@@ -50,11 +51,7 @@ export default function DisplayName() {
         setOpen(next);
       }}
     >
-      <div className="flex items-center justify-between gap-4">
-        <div className="min-w-0">
-          <span>{localize('com_ui_display_name')}</span>
-          <p className="text-text-secondary truncate text-xs">{user?.name}</p>
-        </div>
+      <Row label={localize('com_ui_display_name')} description={user?.name}>
         <OGDialogTrigger asChild>
           <Button
             variant="outline"
@@ -64,7 +61,7 @@ export default function DisplayName() {
             {localize('com_ui_edit')}
           </Button>
         </OGDialogTrigger>
-      </div>
+      </Row>
       <OGDialogTemplate
         title={localize('com_ui_edit_display_name')}
         className="max-w-md"
