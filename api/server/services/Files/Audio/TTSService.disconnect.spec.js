@@ -8,7 +8,7 @@ const { TTSService } = require('./TTSService');
 const { getLogStores } = require('~/cache');
 
 /** The cache automatic playback reads a message from, ahead of the database. */
-const messages = getLogStores(CacheKeys.MESSAGES);
+const messages = getLogStores(CacheKeys.TTS_MESSAGES);
 
 /**
  * A text-to-speech provider that records every text it is asked to speak. A held provider never
