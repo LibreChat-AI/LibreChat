@@ -229,7 +229,7 @@ export async function reconcileCodeEnvironmentLifecycle({
             registrationLeaseExpiresAt: new Date(leaseNow.getTime() + RECONCILE_LEASE_MS),
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<CodeEnvironmentDocument>();
       if (environment == null) continue;
       const deferRegistration = async (): Promise<void> => {
@@ -384,7 +384,7 @@ export async function reconcileCodeEnvironmentLifecycle({
           },
           $inc: { revocationAttempts: 1 },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<CodeEnvironmentDocument>();
       if (environment == null || environment.workerId == null) continue;
       const tokenEnv = environment.revocationTokenEnv;

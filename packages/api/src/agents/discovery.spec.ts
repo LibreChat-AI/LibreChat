@@ -86,7 +86,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent: jest.fn(),
         checkPermission: jest.fn(),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -122,7 +122,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
         onAgentInitialized,
       },
@@ -153,7 +153,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent: jest.fn(async () => makeAgent('B', [])),
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -185,7 +185,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent: jest.fn(async ({ id }: { id: string }) => agents[id] ?? null),
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -225,7 +225,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
         onAgentSkipped,
       },
@@ -267,7 +267,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -298,7 +298,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -336,7 +336,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -370,7 +370,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent,
           checkPermission,
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       );
@@ -402,7 +402,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -437,7 +437,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -471,7 +471,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -504,7 +504,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -533,7 +533,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -578,7 +578,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -620,7 +620,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -666,7 +666,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -709,7 +709,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -759,7 +759,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -822,7 +822,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -865,7 +865,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -913,7 +913,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -973,7 +973,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1014,7 +1014,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1060,7 +1060,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1096,7 +1096,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1130,7 +1130,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1166,7 +1166,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1206,7 +1206,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent: jest.fn(async ({ id }: { id: string }) => makeAgent(id)),
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1237,7 +1237,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1275,7 +1275,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1309,7 +1309,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -1343,7 +1343,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent,
           checkPermission,
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       ),
@@ -1379,7 +1379,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent: jest.fn(async ({ id }: { id: string }) => makeAgent(id)),
           checkPermission: jest.fn().mockResolvedValue(true),
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       ),
@@ -1415,7 +1415,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent: jest.fn(async ({ id }: { id: string }) => makeAgent(id)),
           checkPermission: jest.fn().mockResolvedValue(true),
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       ),
@@ -1449,7 +1449,7 @@ describe('discoverConnectedAgents', () => {
           {
             getAgent,
             checkPermission,
-            logViolation: jest.fn(),
+            reportViolation: jest.fn(),
             db: {} as never,
           },
         ),
@@ -1479,7 +1479,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent: jest.fn(async () => makeAgent('B', [])),
           checkPermission: jest.fn().mockResolvedValue(true),
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       ),
@@ -1521,7 +1521,7 @@ describe('discoverConnectedAgents', () => {
         {
           getAgent,
           checkPermission,
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       );
@@ -1559,7 +1559,7 @@ describe('discoverConnectedAgents', () => {
       {
         getAgent,
         checkPermission,
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -2059,7 +2059,7 @@ describe('resolveSubagentGraphs', () => {
     const deps = {
       getAgent,
       checkPermission: jest.fn().mockResolvedValue(true),
-      logViolation: jest.fn(),
+      reportViolation: jest.fn(),
       db: {} as never,
     };
     const discovered = await discoverConnectedAgents(params, deps);
@@ -2124,7 +2124,7 @@ describe('resolveSubagentGraphs', () => {
       {
         getAgent,
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
         onAgentInitialized,
       },
@@ -2186,7 +2186,7 @@ describe('resolveSubagentGraphs', () => {
         {
           getAgent: jest.fn(async ({ id }: { id: string }) => makeAgent(id)),
           checkPermission: jest.fn().mockResolvedValue(true),
-          logViolation: jest.fn(),
+          reportViolation: jest.fn(),
           db: {} as never,
         },
       ),
@@ -2238,7 +2238,7 @@ describe('resolveSubagentGraphs', () => {
       {
         getAgent,
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -2279,7 +2279,7 @@ describe('resolveSubagentGraphs', () => {
       {
         getAgent: jest.fn(async ({ id }: { id: string }) => makeAgent(id)),
         checkPermission: jest.fn().mockResolvedValue(false),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -2332,7 +2332,7 @@ describe('resolveSubagentGraphs', () => {
       {
         getAgent,
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
         onAgentInitialized,
       },
@@ -2377,7 +2377,7 @@ describe('resolveSubagentGraphs', () => {
       {
         getAgent,
         checkPermission: jest.fn(),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
         onAgentSkipped,
       },
@@ -2431,7 +2431,7 @@ describe('resolveSubagentGraphs', () => {
       {
         getAgent,
         checkPermission: jest.fn(),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: {} as never,
       },
     );
@@ -2476,7 +2476,7 @@ describe('model spec handoffs', () => {
   const deps = () => ({
     getAgent: jest.fn(),
     checkPermission: jest.fn(),
-    logViolation: jest.fn(),
+    reportViolation: jest.fn(),
     db: {} as never,
   });
   beforeEach(() => {

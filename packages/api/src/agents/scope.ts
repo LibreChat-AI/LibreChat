@@ -41,3 +41,26 @@ export interface TurnScope extends TurnSource {
   user: RequestUser;
   config: AppConfig;
 }
+
+function isTurnScope(source: TurnSource): source is TurnScope {
+  return source.user != null && source.config != null;
+}
+
+/**
+ * The scope of a web request's run: the request itself, never a copy, so what earlier code stored
+ * under the request stays the run's. Throws when the request has no user or no config.
+ */
+export function requestScope(req: TurnSource): TurnScope {
+  if (!isTurnScope(req)) {
+    throw new Error('A chat run needs the signed-in user and the loaded config');
+  }
+  return req;
+}
+
+/**
+ * A new scope for a run that no request started. Nothing may have been stored for the run before
+ * this object exists. The body is copied, so the run never writes to the caller's.
+ */
+export function createTurnScope(facts: TurnScope): TurnScope {
+  return { ...facts, body: { ...facts.body } };
+}

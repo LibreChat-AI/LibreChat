@@ -301,7 +301,7 @@ describe('mongoMeili bulk write indexing (duplicate, fork, import)', () => {
     await conversationModel.findOneAndUpdate(
       { conversationId, user },
       { $set: { title: 'Concurrent Fresh Title' } },
-      { new: true, includeResultMetadata: true },
+      { returnDocument: 'after', includeResultMetadata: true },
     );
 
     await waitForCondition(async () => {

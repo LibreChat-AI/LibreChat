@@ -1009,16 +1009,14 @@ describe('create_agent model check', () => {
     expect(guessed.ok).toBe(false);
     expect(offered.ok).toBe(true);
     const saved = await methods.getAgent({ id: offered.ok ? offered.value.id : '' });
-    const logViolation = jest.fn();
+    const reportViolation = jest.fn();
     const validation = await validateAgentModel({
-      req: {} as never,
-      res: {} as never,
       agent: saved as never,
       getEndpointModels: () => modelLookupDeps.getEndpointModels(),
-      logViolation,
+      reportViolation,
     });
     expect(validation).toEqual({ isValid: true });
-    expect(logViolation).not.toHaveBeenCalled();
+    expect(reportViolation).not.toHaveBeenCalled();
   });
 });
 

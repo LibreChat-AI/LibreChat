@@ -22,6 +22,7 @@ const {
   createWorkspaceAttachmentPrimer,
   createGeneratedFileQueue,
   validateAgentModel,
+  requestRun,
   extractManualSkills,
   GenerationJobManager,
   getCustomEndpointConfig,
@@ -141,7 +142,7 @@ const {
   claimBackgroundToolResult,
   createDeadBackgroundToolClaimRecovery,
 } = require('./backgroundCompletion');
-const { logViolation, getLogStores } = require('~/cache');
+const { getLogStores } = require('~/cache');
 const db = require('~/models');
 
 /** Agents a run loads as subagents or graph members; a marketplace-disabled copy reads as missing. */
@@ -158,7 +159,6 @@ const SUBAGENT_GRAPH_LOAD_CONCURRENCY = 4;
 /**
  * Creates a tool loader function for the agent.
  * @param {ServerRequest} req - Request-backed tool adapter input
- * @param {ServerResponse} res - Response-backed tool adapter input
  * @param {AbortSignal} signal - The abort signal
  * @param {string | null} [streamId] - The stream ID for resumable mode
  * @param {boolean} [definitionsOnly=false] - When true, returns only serializable
@@ -168,7 +168,6 @@ const SUBAGENT_GRAPH_LOAD_CONCURRENCY = 4;
  */
 function createToolLoader(
   req,
-  res,
   signal,
   streamId = null,
   definitionsOnly = false,
@@ -210,7 +209,6 @@ function createToolLoader(
     try {
       return await loadAgentTools({
         req,
-        res,
         agent,
         prefetchRepositoryInstructions,
         signal,
@@ -239,7 +237,10 @@ function createToolLoader(
  * Initializes the AgentClient for a given request/response cycle.
  * @param {Object} params
  * @param {Express.Request} params.req
- * @param {Express.Response} params.res
+ * @param {Express.Response} params.res Only for the run's event handlers and client; setup
+ *   itself writes to the run's stream, never to the response.
+ * @param {import('@librechat/api').ReportViolation} [params.reportViolation] Records a
+ *   violation against the caller; the route binds it over its own request.
  * @param {AbortSignal} params.signal
  * @param {Object} params.endpointOption
  * @param {number} [params.jobCreatedAt]
@@ -256,6 +257,7 @@ function createToolLoader(
 const initializeClientWithProvider = async ({
   req,
   res,
+  reportViolation,
   signal,
   endpointOption,
   executionContext: runContext,
@@ -272,6 +274,7 @@ const initializeClientWithProvider = async ({
   if (!endpointOption) {
     throw new Error('Endpoint option not provided');
   }
+  const { streamId } = requestRun(req);
   const appConfig = req.config;
   const completionWakeupsEnabled = backgroundCompletionWakeupsEnabled(
     appConfig?.endpoints?.[EModelEndpoint.agents],
@@ -292,9 +295,6 @@ const initializeClientWithProvider = async ({
     loadConversation: (conversationId) => db.getConvo(req.user.id, conversationId),
   });
   const startupTelemetry = getAgentStartupTelemetry(req);
-
-  /** @type {string | null} */
-  const streamId = readChatTurnState(req).streamId || null;
 
   /** @type {Array<UsageMetadata>} */
   const collectedUsage = [];
@@ -402,10 +402,9 @@ const initializeClientWithProvider = async ({
       await admitResolvedAgent(primaryAgent, admitAgent);
 
       const validationResult = await validateAgentModel({
-        req,
-        res,
+        config: appConfig,
         getEndpointModels,
-        logViolation,
+        reportViolation,
         agent: primaryAgent,
       });
       if (!validationResult.isValid) {
@@ -510,7 +509,7 @@ const initializeClientWithProvider = async ({
 
   const invokedSkillIdentities = new Map();
   const toolExecuteOptions = {
-    scheduledMCPExecution: scheduleExecution(getMCPRequestContext(req, res)),
+    scheduledMCPExecution: scheduleExecution(getMCPRequestContext(req)),
     runContext,
     // Keep foreground cancellation owned by this request even when the agents
     // SDK rebuilds a graph for approval resume. The SDK event's breaker signal
@@ -538,7 +537,6 @@ const initializeClientWithProvider = async ({
 
       const result = await loadToolsForExecution({
         req,
-        res,
         signal: runSignal ?? signal,
         streamId,
         conversationId,
@@ -622,8 +620,8 @@ const initializeClientWithProvider = async ({
           ),
       ),
     },
-    emitAttachment: createAttachmentEmitter({ res, streamId, jobCreatedAt }),
-    emitPtcProgress: createPtcProgressEmitter({ res, streamId, jobCreatedAt }),
+    emitAttachment: createAttachmentEmitter({ streamId, jobCreatedAt }),
+    emitPtcProgress: createPtcProgressEmitter({ streamId, jobCreatedAt }),
     onSkillResolved: (skill, { agentId }) => {
       if (agentId === primaryConfig.id) {
         invokedSkillIdentities.set(skill.id, skill);
@@ -732,7 +730,7 @@ const initializeClientWithProvider = async ({
    *  forwards the code-environment context to their handlers — so the grant has
    *  to travel with the flag, not just with the tool list. */
   const codeEnvAvailable = codeCapabilityEnabled && toolRoleGrants?.runCode === true;
-  const authority = grantExecution(getMCPRequestContext(req, res));
+  const authority = grantExecution(getMCPRequestContext(req));
   const { decision: codeEnvironmentDecision, conversation: admittedConversation } =
     await resolveAdmittedCodeEnvironmentDecision({
       appConfig,
@@ -786,7 +784,6 @@ const initializeClientWithProvider = async ({
   /** Event-driven mode: only load tool definitions, not full instances */
   const loadTools = createToolLoader(
     req,
-    res,
     signal,
     streamId,
     true,
@@ -866,7 +863,6 @@ const initializeClientWithProvider = async ({
     {
       useChatProjectContext: true,
       req,
-      res,
       loadTools,
       requestFiles,
       conversationId,
@@ -943,7 +939,6 @@ const initializeClientWithProvider = async ({
   } = await discoverConnectedAgents(
     {
       req,
-      res,
       signal,
       primaryConfig,
       agent_ids: primaryConfig.agent_ids,
@@ -990,7 +985,7 @@ const initializeClientWithProvider = async ({
     {
       getAgent: loadAgentCopy,
       checkPermission,
-      logViolation,
+      reportViolation,
       db: {
         getProjectFiles: db.getProjectFiles,
         getFiles: db.getFiles,
@@ -1048,9 +1043,8 @@ const initializeClientWithProvider = async ({
   /** Multi-Convo: Process addedConvo for parallel agent execution */
   const { userMCPAuthMap: updatedMCPAuthMap } = await processAddedConvo({
     req,
-    res,
     loadTools,
-    logViolation,
+    reportViolation,
     getEndpointModels,
     requestFiles,
     agentConfigs,
@@ -1460,7 +1454,7 @@ const initializeClientWithProvider = async ({
       throw new Error(`You no longer have access to subagent ${agentId}.`);
     }
     const validation = await waitForAbort(
-      validateAgentModel({ req, res, agent, getEndpointModels, logViolation }),
+      validateAgentModel({ config: appConfig, agent, getEndpointModels, reportViolation }),
       context.signal,
     );
     throwIfAborted(context.signal);
@@ -1496,11 +1490,9 @@ const initializeClientWithProvider = async ({
         initializeAgent(
           {
             req,
-            res,
             agent: routedAgent,
             loadTools: createToolLoader(
               req,
-              res,
               context.signal,
               streamId,
               true,
@@ -1944,8 +1936,8 @@ const initializeClientWithProvider = async ({
           },
           {
             completionWakeups: completionWakeupsEnabled,
-            requestScopedConnections: getMCPRequestContext(req, res),
-            scheduleMCPIdentity: scheduleExecution(getMCPRequestContext(req, res))?.identity,
+            requestScopedConnections: getMCPRequestContext(req),
+            scheduleMCPIdentity: scheduleExecution(getMCPRequestContext(req))?.identity,
             runContext,
           },
         )
@@ -2100,7 +2092,7 @@ const initializeClientWithProvider = async ({
     requestFiles,
     getInputs: () => primaryConfig.currentRequestAttachments,
     artifactPromises,
-    emitAttachment: createAttachmentEmitter({ res, streamId, jobCreatedAt }),
+    emitAttachment: createAttachmentEmitter({ streamId, jobCreatedAt }),
   });
   toolExecuteOptions.runFiles = runFileBindings.session;
   toolExecuteOptions.provisionFiles = runFileBindings.wrapProvision(
@@ -2267,10 +2259,7 @@ function createInitializeClient(dependencies = {}) {
       {
         req: params.req,
         signal: params.signal,
-        context: require('~/server/services/MCPRequestContext').getMCPRequestContext(
-          params.req,
-          params.res,
-        ),
+        context: require('~/server/services/MCPRequestContext').getMCPRequestContext(params.req),
         executionContext: params.executionContext,
         restoredJob: params.scheduleJobIdentity,
         approvedToolCalls: params.approvedToolCalls,

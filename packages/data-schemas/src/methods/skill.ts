@@ -1686,7 +1686,7 @@ export function createSkillMethods(
     const result = await Skill.findOneAndUpdate(
       { _id: new ObjectId(id), version: expectedVersion, deletingAt: { $exists: false } },
       updateOps,
-      { new: true },
+      { returnDocument: 'after' },
     ).lean();
 
     if (result) {
@@ -2101,7 +2101,7 @@ export function createSkillMethods(
         $set: fields,
         $unset: { content: '', isBinary: '', codeEnvRef: '', codeEnvRefs: '' },
       },
-      { new: true, upsert: row.expectedFileId == null, includeResultMetadata: true },
+      { returnDocument: 'after', upsert: row.expectedFileId == null, includeResultMetadata: true },
     ).lean()) as unknown as SkillFileUpsertResult;
     const current = result.value;
     if (!current && row.expectedFileId != null) {

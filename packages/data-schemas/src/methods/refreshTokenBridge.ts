@@ -74,7 +74,7 @@ export function createRefreshTokenBridgeMethods(mongoose: typeof import('mongoos
       };
       return await RefreshTokenBridge.findOneAndUpdate(filter, update, {
         upsert: true,
-        new: true,
+        returnDocument: 'after',
       }).lean<IRefreshTokenBridge>();
     } catch (error) {
       logger.debug('[upsertRefreshTokenBridge] Error storing bridge:', error);

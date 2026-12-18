@@ -1,8 +1,9 @@
 import { createServer } from 'node:net';
 import { DEFAULT_CHANNEL_GATEWAY_POLICY } from 'librechat-data-provider';
 import { loadBootstrap, loadConfig, resolveGatewayConfig } from './config';
-import { startupFailure, systemCode, reach } from './startup';
+import { startupFailure, systemCode, reportStart, reach } from './startup';
 import { ServiceError } from './transport';
+import { ChannelClient } from './client';
 
 const SECRET = 'xoxb-private-secret-value-0123456789';
 const required = {
@@ -130,5 +131,35 @@ describe('startup failure reasons', () => {
 
   test('says nothing of an unexpected error but that it was unexpected', () => {
     expect(startupFailure(new Error(SECRET))).toEqual({ reason: 'unexpected' });
+  });
+});
+
+describe('reportStart', () => {
+  const logger = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+  const client = (status: number) =>
+    new ChannelClient(
+      loadConfig({ ...required, LIBRECHAT_INTERNAL_URL: 'http://127.0.0.1:3080/' }),
+      jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>().mockResolvedValue(
+        status === 204
+          ? new Response(null, { status })
+          : new Response(JSON.stringify({ error: 'not_found' }), {
+              status,
+              headers: { 'Content-Type': 'application/json' },
+            }),
+      ),
+    );
+  beforeEach(() => jest.clearAllMocks());
+
+  test('runs on when an older LibreChat has no route for the report', async () => {
+    const older = client(404);
+    await expect(reportStart(() => older.started(), logger)).resolves.toBeUndefined();
+    expect(logger.warn).toHaveBeenCalledWith('channel_gateway_start_unrecorded');
+    expect(logger.error).not.toHaveBeenCalled();
+  });
+
+  test('notes nothing when LibreChat records the start', async () => {
+    const current = client(204);
+    await expect(reportStart(() => current.started(), logger)).resolves.toBeUndefined();
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });

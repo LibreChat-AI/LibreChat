@@ -759,7 +759,7 @@ export function createListingModerationMethods(
         },
         $unset: { 'review.landing': 1 },
       },
-      { new: true, projection: { listingId: 1 } },
+      { returnDocument: 'after', projection: { listingId: 1 } },
     );
     if (!version) {
       await settle(false);
@@ -1088,7 +1088,7 @@ export function createListingModerationMethods(
             $max: { disableCopies: params.disableCopies },
             $set: { reason: params.reason, rerun: true },
           },
-          { new: true, projection: { _id: 1 } },
+          { returnDocument: 'after', projection: { _id: 1 } },
         );
       const requeue = () =>
         Job().findOneAndUpdate(
@@ -1111,7 +1111,7 @@ export function createListingModerationMethods(
             $unset: { leaseUntil: '', leaseOwner: '', lastError: '' },
             $setOnInsert: { listingId, type: 'takedown' },
           },
-          { upsert: true, new: true, projection: { _id: 1 } },
+          { upsert: true, returnDocument: 'after', projection: { _id: 1 } },
         );
       /**
        * A worker can claim the job between the two writes (the upsert then hits the unique index)
@@ -1281,7 +1281,7 @@ export function createListingModerationMethods(
           },
           $inc: { attempts: 1 },
         },
-        { new: true, sort: { nextAttemptAt: 1 } },
+        { returnDocument: 'after', sort: { nextAttemptAt: 1 } },
       )
       .lean<IListingJobDocument>();
     return job

@@ -84,7 +84,9 @@ const {
   readEventBinding,
   readChatTurnState,
   updateChatTurnState,
+  bindViolationReporter,
 } = require('@librechat/api');
+const { logViolation } = require('~/cache');
 const { disposeClient } = require('~/server/cleanup');
 const { decryptMetadata } = require('~/server/services/ActionService');
 const { checkPermission } = require('~/server/services/PermissionService');
@@ -1889,6 +1891,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           approvedToolCalls: collectApprovedToolCalls(mapped.resumeValue),
           req,
           res,
+          reportViolation: bindViolationReporter(req, res, logViolation),
           endpointOption: req.body.endpointOption,
           signal: job.abortController.signal,
           jobCreatedAt: job.createdAt,
