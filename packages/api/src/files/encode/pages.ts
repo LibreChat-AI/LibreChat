@@ -1,0 +1,155 @@
+import { Providers } from '@librechat/agents';
+import { ErrorTypes } from 'librechat-data-provider';
+import type { TFileConfig } from 'librechat-data-provider';
+import type { DocumentRecipient, PayloadContentPart } from './document';
+import {
+  CONTENT_TRAVERSAL_MAX_DEPTH,
+  CONTENT_TRAVERSAL_MAX_NODES,
+  ContentTraversalLimitError,
+} from '~/protection/adapters/nested';
+import { getAnthropicPdfPageLimit, pdfPages } from '~/files/validation';
+import { someReachableAgent } from '~/agents/traversal';
+
+/** A part of a formatted message that may carry a PDF's page count. */
+export interface PagedContentPart extends PayloadContentPart {
+  [pdfPages]?: number;
+  metadata?: { name?: string; filename?: string };
+  media?: PagedContentPart[];
+  /** The note that stands in for a PDF left out. */
+  text?: string;
+}
+
+/**
+ * The newest message's own PDFs hold more pages than one request may carry, so no earlier
+ * document can make room. Its message is the typed payload the client maps to localized copy.
+ */
+export class DocumentPageLimitError extends Error {
+  constructor(
+    readonly pages: number,
+    readonly limit: number,
+  ) {
+    super(JSON.stringify({ type: ErrorTypes.DOCUMENT_PAGE_LIMIT, pages, limit }));
+    this.name = 'DocumentPageLimitError';
+  }
+}
+
+/**
+ * The most PDF pages one request may carry for these agents: the lowest limit among the providers
+ * that have one, lowered further by `fileConfig.pdfPageCount.maxPagesPerRequest`. Undefined when
+ * neither sets one.
+ */
+export function documentPageLimit(
+  recipients: Iterable<DocumentRecipient>,
+  configured?: number,
+): number | undefined {
+  let limit = configured;
+  someReachableAgent(recipients, ({ provider, model, model_parameters }) => {
+    if (provider === Providers.ANTHROPIC) {
+      const own = getAnthropicPdfPageLimit(model ?? model_parameters?.model ?? undefined);
+      limit = limit == null ? own : Math.min(limit, own);
+    }
+    return false;
+  });
+  return limit;
+}
+
+function documentName(part: PagedContentPart): string {
+  return part.metadata?.filename ?? part.metadata?.name ?? part.document?.name ?? 'document';
+}
+
+interface Budget {
+  /** Pages still free in this request. */
+  pages: number;
+  /** Parts still to read before the walk stops, as in every walk over formatted content. */
+  nodes: number;
+}
+
+/**
+ * The parts with each PDF that no longer fits replaced by a note that names it; the same array
+ * when every PDF fits. Parts are read last to first, so the latest of a message's PDFs are kept.
+ */
+function fitParts(parts: PagedContentPart[], budget: Budget, depth = 0): PagedContentPart[] {
+  if (depth > CONTENT_TRAVERSAL_MAX_DEPTH || parts.length > budget.nodes) {
+    throw new ContentTraversalLimitError();
+  }
+  budget.nodes -= parts.length;
+  let fitted: PagedContentPart[] | undefined;
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const part = parts[i];
+    let next = part;
+    const pages = part?.[pdfPages];
+    if (pages != null) {
+      if (pages <= budget.pages) {
+        budget.pages -= pages;
+      } else {
+        next = { type: 'text', text: `[File: "${documentName(part)}" left out of this request]` };
+      }
+    } else if (Array.isArray(part?.media)) {
+      const media = fitParts(part.media, budget, depth + 1);
+      next = media === part.media ? part : { ...part, media };
+    }
+    if (next !== part) {
+      fitted ??= [...parts];
+      fitted[i] = next;
+    }
+  }
+  return fitted ?? parts;
+}
+
+function pagesOf(parts: PagedContentPart[], budget: { nodes: number }, depth = 0): number {
+  if (depth > CONTENT_TRAVERSAL_MAX_DEPTH || parts.length > budget.nodes) {
+    throw new ContentTraversalLimitError();
+  }
+  budget.nodes -= parts.length;
+  let total = 0;
+  for (const part of parts) {
+    const pages = part?.[pdfPages];
+    if (pages != null) total += pages;
+    else if (Array.isArray(part?.media)) total += pagesOf(part.media, budget, depth + 1);
+  }
+  return total;
+}
+
+/**
+ * Keeps a request within the PDF pages its providers accept. Every turn resends the documents of
+ * earlier turns, so a conversation could otherwise pass the limit and fail on every later turn.
+ * PDFs are kept newest first; an earlier one that no longer fits becomes a note that names it, so
+ * the model knows it was there. When the newest message's own PDFs pass the limit, nothing can
+ * make room and the turn fails with {@link DocumentPageLimitError}. A message whose documents
+ * change gets a new content array.
+ */
+export function limitDocumentPages(
+  messages: Array<{ content?: string | PagedContentPart[] | null }>,
+  limit: number | undefined,
+): void {
+  if (limit == null) return;
+  const newest = messages[messages.length - 1]?.content;
+  if (Array.isArray(newest)) {
+    const pages = pagesOf(newest, { nodes: CONTENT_TRAVERSAL_MAX_NODES - 1 });
+    if (pages > limit) throw new DocumentPageLimitError(pages, limit);
+  }
+  const budget = { pages: limit, nodes: 0 };
+  for (let m = messages.length - 1; m >= 0; m--) {
+    const message = messages[m];
+    if (message == null) throw new ContentTraversalLimitError();
+    if (!Array.isArray(message.content)) continue;
+    budget.nodes = CONTENT_TRAVERSAL_MAX_NODES - 1;
+    const content = fitParts(message.content, budget);
+    if (content !== message.content) message.content = content;
+  }
+}
+
+/**
+ * Fits a chat request to the PDF pages its agents' providers accept, and to
+ * `fileConfig.pdfPageCount.maxPagesPerRequest`; see {@link limitDocumentPages}.
+ */
+export function limitRequestPages(
+  messages: Array<{ content?: string | PagedContentPart[] | null }>,
+  recipients: Iterable<DocumentRecipient>,
+  fileConfig?: Pick<TFileConfig, 'pdfPageCount'> | null,
+): void {
+  limitDocumentPages(
+    messages,
+    documentPageLimit(recipients, fileConfig?.pdfPageCount?.maxPagesPerRequest),
+  );
+}

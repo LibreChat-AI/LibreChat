@@ -1257,6 +1257,7 @@
   "com_error_compaction_budget": "Could not compact the context: the agent's instructions and tool definitions already exceed the context budget.",
   "com_error_compaction_disabled": "Context compaction is not available for this agent because summarization is disabled.",
   "com_error_compaction_failed": "Could not compact the context: the summarizer produced no summary. Nothing was changed.",
+  "com_error_document_page_limit": "The PDFs attached to this message have more pages than one request can carry. Send fewer or shorter PDFs, or split them across messages.",
   "com_error_compaction_nothing": "Nothing to compact: the retained recent turns already cover the whole conversation.",
   "com_error_concurrent_other": "Only {{0}} messages can run at once. Wait for the other responses to finish.",
   "com_error_concurrent_one": "Only one message can run at a time. Wait for the current response to finish.",
