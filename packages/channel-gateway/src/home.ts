@@ -321,20 +321,26 @@ export function buildAgentPickerResponse(
 
   const blocks: SlackBlocks = [{ type: 'section', text: plain(summary) }];
   const hasDefault = agents.some((agent) => agent.isDefault);
-  if (agents.length > 1 || !selected) {
+  const showSelector = agents.length > 1 || !selected;
+  const showReset = Boolean(selected && !selected.isDefault);
+  if (showSelector || showReset) {
     const options = selectOptions(agents);
     const initial = selected ? options.find((opt) => opt.value === selected.channelId) : undefined;
     blocks.push({
       type: 'actions',
       elements: [
-        {
-          type: 'static_select',
-          action_id: HOME_ACTION_IDS.SELECT_INLINE,
-          placeholder: plain('Switch agent', 150),
-          options,
-          ...(initial ? { initial_option: initial } : {}),
-        },
-        ...(selected && !selected.isDefault
+        ...(showSelector
+          ? [
+              {
+                type: 'static_select' as const,
+                action_id: HOME_ACTION_IDS.SELECT_INLINE,
+                placeholder: plain('Switch agent', 150),
+                options,
+                ...(initial ? { initial_option: initial } : {}),
+              },
+            ]
+          : []),
+        ...(showReset
           ? [
               {
                 type: 'button' as const,

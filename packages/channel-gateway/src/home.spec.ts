@@ -125,6 +125,24 @@ describe('Slack App Home view and agent picker builders', () => {
     expect(res.text).toContain('first message');
     expect(JSON.stringify(res.blocks)).toContain(HOME_ACTION_IDS.SELECT_INLINE);
     expect(JSON.stringify(res.blocks)).toContain(HOME_ACTION_IDS.RESET_INLINE);
+
+    // Sole selected non-default agent still renders the Clear selection reset action
+    const soleNonDefault = buildAgentPickerResponse({
+      ok: true,
+      selected: {
+        channelId: 'ch-2',
+        agentId: 'a2',
+        name: 'Only Agent',
+        linked: true,
+        selected: true,
+      },
+      agents: [
+        { channelId: 'ch-2', agentId: 'a2', name: 'Only Agent', linked: true, selected: true },
+      ],
+    });
+    expect(JSON.stringify(soleNonDefault.blocks)).not.toContain(HOME_ACTION_IDS.SELECT_INLINE);
+    expect(JSON.stringify(soleNonDefault.blocks)).toContain(HOME_ACTION_IDS.RESET_INLINE);
+    expect(JSON.stringify(soleNonDefault.blocks)).toContain('Clear selection');
   });
 });
 
