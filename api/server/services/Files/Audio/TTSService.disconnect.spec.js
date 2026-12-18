@@ -2,7 +2,8 @@ const http = require('node:http');
 const express = require('express');
 const { once } = require('node:events');
 const { CacheKeys } = require('librechat-data-provider');
-const { logger, scopedCacheKey } = require('@librechat/data-schemas');
+const { logger } = require('@librechat/data-schemas');
+const { getSpeechMessageCacheKey } = require('@librechat/api');
 const { TTSService } = require('./TTSService');
 const { getLogStores } = require('~/cache');
 
@@ -127,7 +128,7 @@ function post(port, path, body) {
  * any earlier could land first and be overwritten.
  */
 function watchReads(messageId) {
-  const key = scopedCacheKey(messageId);
+  const key = getSpeechMessageCacheKey('user-1', messageId);
   const get = messages.get;
   const waiters = new Map();
   const steps = new Map();
