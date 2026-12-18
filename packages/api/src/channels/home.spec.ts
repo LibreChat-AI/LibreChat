@@ -135,6 +135,7 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     const chSecret = makeChannel({ channelId: 'ch-secret', agentId: 'agent-secret' });
     let pref: SlackUserPreferenceRecord | null = null;
     let linked = false;
+    let hasDefaultRoute = true;
 
     const getAgent = jest.fn(
       async (id: string) =>
@@ -197,7 +198,10 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
           }) as never,
       } as never,
       routes: {
-        read: async () => ({ channelId: 'ch-1', revision: 'rr1', workspaceId: 'ws-1' }) as never,
+        read: async () =>
+          hasDefaultRoute
+            ? ({ channelId: 'ch-1', revision: 'rr1', workspaceId: 'ws-1' } as never)
+            : null,
       } as never,
       preferences: {
         read: async () => pref,
@@ -353,6 +357,24 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     expect(resetRes.body.ok).toBe(true);
     expect(resetRes.body.cleared).toBe(true);
     expect(resetRes.body.selected.channelId).toBe('ch-1');
+
+    // Without a workspace default route, App Home and reset report no selected DM agent
+    hasDefaultRoute = false;
+    const noDefaultReset = await request(app)
+      .post('/agent')
+      .set('Authorization', `Bearer ${SERVICE_TOKEN}`)
+      .send({ ...base, reset: true });
+    expect(noDefaultReset.body.ok).toBe(true);
+    expect(noDefaultReset.body.cleared).toBe(true);
+    expect(noDefaultReset.body.selected).toBeNull();
+
+    const noDefaultHome = await request(app)
+      .post('/home')
+      .set('Authorization', `Bearer ${SERVICE_TOKEN}`)
+      .send(base);
+    expect(noDefaultHome.body.activeChannelId).toBeUndefined();
+    expect(noDefaultHome.body.agents.every((a: { selected: boolean }) => !a.selected)).toBe(true);
+    expect(noDefaultHome.body.suggestedPrompts).toBeUndefined();
   });
 
   it('routes new DM threads via SlackUserPreference while keeping existing threads pinned and channels on SlackRoute', async () => {
