@@ -2018,7 +2018,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         { _id: share._id, shareId, user, __v: share.__v ?? { $exists: false } },
         update,
         {
-          new: true,
+          returnDocument: 'after',
           upsert: false,
           runValidators: true,
         },

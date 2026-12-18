@@ -533,7 +533,7 @@ export function createPromptMethods(
     const result = await PromptGroup.findByIdAndUpdate(
       groupId,
       { $inc: { numberOfGenerations: 1 } },
-      { new: true, select: 'numberOfGenerations' },
+      { returnDocument: 'after', select: 'numberOfGenerations' },
     ).lean();
 
     if (!result) {
@@ -570,7 +570,7 @@ export function createPromptMethods(
           source: { $in: [PromptGroupSources.native, null] },
         },
         { $setOnInsert: { ...group, author, authorName, productionId: null } },
-        { new: true, upsert: true },
+        { returnDocument: 'after', upsert: true },
       )
         .lean()
         .select('-__v')
@@ -579,7 +579,7 @@ export function createPromptMethods(
       const newPrompt = await Prompt.findOneAndUpdate(
         { ...prompt, author, groupId: newPromptGroup!._id },
         { $setOnInsert: { ...prompt, author, groupId: newPromptGroup!._id } },
-        { new: true, upsert: true },
+        { returnDocument: 'after', upsert: true },
       )
         .lean<IPrompt & { _id: Types.ObjectId } & Record<string, unknown>>()
         .select('-__v')
@@ -588,7 +588,7 @@ export function createPromptMethods(
       newPromptGroup = (await PromptGroup.findByIdAndUpdate(
         newPromptGroup!._id,
         { productionId: newPrompt!._id },
-        { new: true },
+        { returnDocument: 'after' },
       )
         .lean()
         .select('-__v')
@@ -1128,7 +1128,7 @@ export function createPromptMethods(
   ): Promise<IPromptGroup> {
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
     const updatedDoc = await PromptGroup.findOneAndUpdate(filter, data, {
-      new: true,
+      returnDocument: 'after',
       upsert: false,
     }).lean();
 
@@ -1152,7 +1152,11 @@ export function createPromptMethods(
       throw new Error('Prompt not found');
     }
 
-    await PromptGroup.findByIdAndUpdate(prompt.groupId, { productionId: prompt._id }, { new: true })
+    await PromptGroup.findByIdAndUpdate(
+      prompt.groupId,
+      { productionId: prompt._id },
+      { returnDocument: 'after' },
+    )
       .lean()
       .exec();
 

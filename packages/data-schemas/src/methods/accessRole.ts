@@ -145,7 +145,7 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
     return await AccessRole.findOneAndUpdate(
       { accessRoleId: accessRoleId.toString() },
       { $set: updateData },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<IAccessRole>();
   }
 
@@ -398,7 +398,7 @@ export function createAccessRoleMethods(mongoose: typeof import('mongoose')): {
       const upsertedRole = await AccessRole.findOneAndUpdate(
         { accessRoleId: role.accessRoleId },
         { $setOnInsert: role },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       ).lean<IAccessRole>();
 
       if (upsertedRole) {

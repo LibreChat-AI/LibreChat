@@ -65,7 +65,7 @@ export function createConversationRetention(
         recoverable
           ? { $set: { ...set, isTemporary: true, expiredAt }, $rename: { tags: 'retentionTags' } }
           : { $set: { ...set, isTemporary: true, expiredAt, tags: [] } },
-        { new: false, timestamps: false, session },
+        { returnDocument: 'before', timestamps: false, session },
       ),
     )
       .select('tags')
@@ -135,7 +135,7 @@ export function createConversationRetention(
         Conversation.findOneAndUpdate(
           { _id: stored._id, expiredAt: null, retentionDeadline: null },
           { $set: { retentionDeadline: expiredAt } },
-          { new: true, timestamps: false, session },
+          { returnDocument: 'after', timestamps: false, session },
         ),
       )
         .select('_id')

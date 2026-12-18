@@ -437,7 +437,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     const row = await Model.findOneAndUpdate(
       { ...install, ...mine() },
       { $set: { account, ...held } },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     ).lean<ConnectionRecord>();
     if (row == null) {
       return { ok: false, error: { code: 'taken' } };
@@ -565,7 +565,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
         await Model.findOneAndUpdate(
           filter,
           { $set: { status, operatorSuspended: status === 'suspended' } },
-          { new: true, runValidators: true },
+          { returnDocument: 'after', runValidators: true },
         ).lean<ConnectionRecord>(),
       );
     }
@@ -578,7 +578,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
             providerStatus: providerStatus === 'active' ? { $ne: 'suspended' } : 'suspended',
           },
           { $set: { status: providerStatus, operatorSuspended: false } },
-          { new: true, runValidators: true },
+          { returnDocument: 'after', runValidators: true },
         ).lean<ConnectionRecord>();
         if (row != null) return view(row);
       }
@@ -730,7 +730,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     const row = await Model.findOneAndUpdate(
       { ...sourced(id), 'secrets.1': { $exists: false } },
       { $push: { secrets: sealed } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<ConnectionRecord>();
     if (row != null) {
       return { ok: true, value: view(row) };
@@ -743,7 +743,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     const row = await Model.findOneAndUpdate(
       { ...sourced(id), 'secrets.1': { $exists: true } },
       { $pop: { secrets: -1 } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<ConnectionRecord>();
     if (row != null) {
       return { ok: true, value: view(row) };
@@ -846,7 +846,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
 
   async function withdraw(id: string): Promise<Connection | null> {
     const row = await Model.findOneAndUpdate({ id, kind: 'github_token', ...mine() }, WITHDRAWN, {
-      new: true,
+      returnDocument: 'after',
     }).lean<ConnectionRecord>();
     return found(row);
   }

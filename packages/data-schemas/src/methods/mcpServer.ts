@@ -477,7 +477,7 @@ export function createMCPServerMethods(
     return await MCPServer.findOneAndUpdate(
       { serverName },
       { $set: updateData },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     ).lean<MCPServerDocument>();
   }
 

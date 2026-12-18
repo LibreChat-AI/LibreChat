@@ -333,7 +333,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
               encryptedClientSecret: input.sealed.encryptedClientSecret,
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       return updated
@@ -430,7 +430,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
               $inc: { credentialEpoch: 1 },
               $unset: { registrationChange: '', healthStatus: '', healthObservedAt: '' },
             },
-            { new: true, overwriteImmutable: true },
+            { returnDocument: 'after', overwriteImmutable: true },
           )
           .lean();
         const accepted =
@@ -513,7 +513,7 @@ export function createDiscordApplicationStorage(db: typeof import('mongoose')) {
         .findOneAndUpdate(
           { ...partition, createdBy: actorId, revision, pendingUntil: { $gt: new Date() } },
           { $set: fields, $unset: { pendingUntil: '' } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       const current =

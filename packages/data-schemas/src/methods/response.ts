@@ -459,7 +459,7 @@ export function createResponseStorage(
             },
             $inc: { revision: 1 },
           },
-          { new: true, runValidators: true },
+          { returnDocument: 'after', runValidators: true },
         )
         .lean();
       if (record) return { ok: true, record };
@@ -520,7 +520,7 @@ export function createResponseStorage(
             $unset: { preparedTerminal: 1 },
             $inc: { revision: 1 },
           },
-          { new: true, runValidators: true },
+          { returnDocument: 'after', runValidators: true },
         )
         .lean();
       if (record) return { ok: true, record };
@@ -600,7 +600,7 @@ export function createResponseStorage(
             $unset: { pendingTerminal: 1, preparedTerminal: 1 },
             $inc: { revision: 1 },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       if (!record) {
@@ -686,7 +686,7 @@ export function createResponseStorage(
             $unset: { resume: 1 },
             $inc: { revision: 1 },
           },
-          { new: true, runValidators: true },
+          { returnDocument: 'after', runValidators: true },
         )
         .lean();
       if (record) return { ok: true, record };
@@ -730,7 +730,7 @@ export function createResponseStorage(
             },
             $inc: { revision: 1 },
           },
-          { new: true, runValidators: true },
+          { returnDocument: 'after', runValidators: true },
         )
         .lean();
       if (record) return { ok: true, record, replayed: false };
@@ -781,7 +781,7 @@ export function createResponseStorage(
             },
             $inc: { revision: 1 },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       if (record) return { ok: true, record };
@@ -1034,14 +1034,14 @@ export function createResponseStorage(
           .findOneAndUpdate(
             { ...filter, deliveryKey: { $exists: false }, 'dispatchOutbox.state': 'reserved' },
             { $set: { deliveryKey, 'dispatchOutbox.state': 'pending' } },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean()) ??
         (await model
           .findOneAndUpdate(
             { ...filter, $or: [{ deliveryKey: { $exists: false } }, { deliveryKey }] },
             { $set: { deliveryKey } },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean());
       return record ? { ok: true, record } : { ok: false, code: 'response_conflict' };
@@ -1093,7 +1093,7 @@ export function createResponseStorage(
                 }),
           },
           { $set: update, $inc: { revision: 1 } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       return record ? { ok: true, record } : { ok: false, code: 'response_conflict' };
@@ -1126,7 +1126,7 @@ export function createResponseStorage(
             preparedTerminal: { $exists: false },
           },
           { $set: { status: 'cancelled', responseJSON }, $inc: { revision: 1 } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       return record ? { ok: true, record } : conflict;
