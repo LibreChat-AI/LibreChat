@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChildProcess } from 'node:child_process';
-import { createConfig } from './config.mts';
+import { COUNTED, createConfig } from './config.mts';
 import { at, parse } from './json.mts';
 
 const STARTUP_MS = 180_000;
@@ -24,6 +24,8 @@ const REDIS = {
   REDIS_URI,
   REDIS_KEY_PREFIX: `golden-${randomBytes(6).toString('hex')}`,
 };
+/** Where the servers of this process keep their Redis keys. */
+export const REDIS_KEY_PREFIX = REDIS.REDIS_KEY_PREFIX;
 
 const secret = (bytes: number) => randomBytes(bytes).toString('hex');
 /** The same for every server of this process, since two of them can be one installation. */
@@ -66,6 +68,8 @@ export interface Setup {
   queryMs?: number;
   /** Agents may use memories, and instructions with the word `BLOCKED` may not reach a model. */
   filtered?: boolean;
+  /** Settings for counting MongoDB and Redis calls (`COUNTED` in `config.mts`). */
+  counted?: boolean;
 }
 
 /** The real server in a process of its own, with a memory MongoDB and an empty home. */
@@ -74,6 +78,9 @@ export class Server {
   mongo = '';
   /** Runs one pass of the schedule engine. */
   tick = '';
+  /** The environment the server was started with, and the configuration it read. */
+  env: Record<string, string | undefined> = {};
+  config: unknown;
   private home = '';
   private child: ChildProcess | undefined;
   /** Owned here, not by the server, so it is stopped even when the server is killed. */
@@ -95,6 +102,7 @@ export class Server {
     );
     const config = path.join(this.home, 'librechat.yaml');
     fs.writeFileSync(config, JSON.stringify(createConfig(urls, this.setup), null, 2));
+    this.config = parse(fs.readFileSync(config, 'utf8'));
 
     this.mongo = first ? first.mongo : await this.createDatabase();
 
@@ -102,35 +110,37 @@ export class Server {
     this.origin = `http://127.0.0.1:${port}`;
     const runtime = path.join(this.home, 'runtime.json');
     const log = fs.openSync(this.log, 'w');
+    this.env = {
+      ...environment(),
+      GOLDEN_HOME: this.home,
+      CONFIG_PATH: config,
+      LIBRECHAT_LOG_DIR: path.join(this.home, 'logs'),
+      NODE_ENV: 'CI',
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      DOMAIN_CLIENT: this.origin,
+      DOMAIN_SERVER: this.origin,
+      MONGO_URI: this.mongo,
+      E2E_USE_MEMORY_MONGO: 'false',
+      E2E_RUNTIME_ENV_PATH: runtime,
+      E2E_SCHEDULE_TICK: 'true',
+      ...(this.setup.redis && REDIS),
+      ...(this.setup.shown && { GOLDEN_CLIENT: 'true' }),
+      ...(this.setup.queryMs && { E2E_LATENCY_MONGO_DELAY_MS: String(this.setup.queryMs) }),
+      ...(this.setup.limited && {
+        AGENT_RUN_KEY_MAX: '20',
+        AGENT_RUN_CONCURRENT_MAX: '1',
+        OPENAI_MODERATION: 'true',
+        OPENAI_MODERATION_API_KEY: 'golden-provider-key',
+        OPENAI_MODERATION_REVERSE_PROXY: `${urls.provider}/moderations`,
+      }),
+      ...(this.setup.counted && COUNTED.env),
+    };
     this.child = spawn(process.execPath, [path.join(import.meta.dirname, 'boot.cjs')], {
       /* Away from the repository, where a developer's `.env` would be read. */
       cwd: this.home,
       stdio: ['ignore', log, log],
-      env: {
-        ...environment(),
-        GOLDEN_HOME: this.home,
-        CONFIG_PATH: config,
-        LIBRECHAT_LOG_DIR: path.join(this.home, 'logs'),
-        NODE_ENV: 'CI',
-        HOST: '127.0.0.1',
-        PORT: String(port),
-        DOMAIN_CLIENT: this.origin,
-        DOMAIN_SERVER: this.origin,
-        MONGO_URI: this.mongo,
-        E2E_USE_MEMORY_MONGO: 'false',
-        E2E_RUNTIME_ENV_PATH: runtime,
-        E2E_SCHEDULE_TICK: 'true',
-        ...(this.setup.redis && REDIS),
-        ...(this.setup.shown && { GOLDEN_CLIENT: 'true' }),
-        ...(this.setup.queryMs && { E2E_LATENCY_MONGO_DELAY_MS: String(this.setup.queryMs) }),
-        ...(this.setup.limited && {
-          AGENT_RUN_KEY_MAX: '20',
-          AGENT_RUN_CONCURRENT_MAX: '1',
-          OPENAI_MODERATION: 'true',
-          OPENAI_MODERATION_API_KEY: 'golden-provider-key',
-          OPENAI_MODERATION_REVERSE_PROXY: `${urls.provider}/moderations`,
-        }),
-      },
+      env: this.env,
     });
     fs.closeSync(log);
 
