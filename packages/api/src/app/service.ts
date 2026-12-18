@@ -514,7 +514,11 @@ interface CacheStore {
 }
 
 export interface AppConfigServiceDeps {
-  noteUsageEnabled?: (tenantId: string | undefined, at: Date) => Promise<void>;
+  noteUsageEnabled?: (
+    tenantId: string | undefined,
+    at: Date,
+    retentionDays: number,
+  ) => Promise<void>;
   /** Load the base AppConfig from YAML + AppService processing. */
   loadBaseConfig: (mode?: CustomConfigLoadMode) => Promise<AppConfig | undefined>;
   /** Synchronous process-wide effects, after tools and the current base config publish. */
@@ -835,17 +839,17 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
    */
   let globalOverrideGeneration = 0;
   const tenantOverrideGenerations = new Map<string, number>();
-  const observed = new Set<string | undefined>();
+  const observed = new Map<string | undefined, number>();
   // The first enabled configuration, not the first use of any particular
   // item, determines how much of a reporting window was observable.
-  function observeUsage(tenantId: string | undefined) {
+  function observeUsage(tenantId: string | undefined, retentionDays: number) {
     const note = deps.noteUsageEnabled;
-    if (!note || observed.has(tenantId)) return;
-    observed.add(tenantId);
+    if (!note || observed.get(tenantId) === retentionDays) return;
+    observed.set(tenantId, retentionDays);
     const at = new Date();
     setImmediate(() => {
       void Promise.resolve()
-        .then(() => note(tenantId, at))
+        .then(() => note(tenantId, at, retentionDays))
         .catch(() => {
           observed.delete(tenantId);
           logger.warn('[usage] Could not record collection start');
@@ -1124,7 +1128,9 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
         scopeCustomEndpoints(appConfig, effectiveTenantId, hiddenEndpoints),
         scopedBaseConfig,
       );
-      if (scopedConfig.interfaceConfig?.usageStats === true) observeUsage(effectiveTenantId);
+      if (scopedConfig.interfaceConfig?.usageStats === true) {
+        observeUsage(effectiveTenantId, scopedConfig.interfaceConfig.usageStatsRetentionDays ?? 90);
+      }
       if (augmentConfig == null || skipRuntimeAugmentation === true) return scopedConfig;
       try {
         const augmented = scopeCustomEndpoints(

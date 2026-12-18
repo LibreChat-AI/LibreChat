@@ -40,12 +40,14 @@ export function createUsageModel(mongoose: typeof import('mongoose')): Model<Row
 interface Coverage {
   tenantId: string | null;
   since: Date;
+  retentionDays: number;
 }
 
 // One deployment marker per tenant. No item or account identity is retained.
 const coverage = new Schema<Coverage>({
   tenantId: { type: String, unique: true },
   since: { type: Date, required: true },
+  retentionDays: { type: Number, required: true },
 });
 
 export function createUsageCoverageModel(mongoose: typeof import('mongoose')): Model<Coverage> {

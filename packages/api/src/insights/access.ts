@@ -79,7 +79,7 @@ export function hasAdminInsights(
   role: string | undefined,
   adminDefault: boolean,
   enabled: boolean,
-) {
+): boolean {
   return role === SystemRoles.ADMIN && (adminDefault || enabled);
 }
 

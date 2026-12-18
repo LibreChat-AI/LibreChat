@@ -32,7 +32,7 @@ function empty(): ItemUsage {
 }
 
 export interface UsageMethods {
-  noteUsageEnabled(tenantId: string | undefined, at: Date): Promise<void>;
+  noteUsageEnabled(tenantId: string | undefined, at: Date, retentionDays: number): Promise<void>;
   getUsageSince(tenantId: string | undefined): Promise<Date | null>;
   resolveUsageItem(input: Catalog & Item & { ownerId?: string }): Promise<UsageItem | null>;
   getUsageComparison(
@@ -57,12 +57,18 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
   const model = createUsageModel(mongoose);
   const coverage = createUsageCoverageModel(mongoose);
 
-  async function noteUsageEnabled(tenantId: string | undefined, at: Date) {
-    await coverage.updateOne(
-      { tenantId: usagePartition(tenantId) },
-      { $min: { since: at } },
-      { upsert: true },
+  async function noteUsageEnabled(tenantId: string | undefined, at: Date, retentionDays: number) {
+    const filter = { tenantId: usagePartition(tenantId) };
+    const previous = await coverage.findOneAndUpdate(
+      filter,
+      { $min: { retentionDays }, $setOnInsert: { since: at } },
+      { upsert: true, returnDocument: 'before' },
     );
+    // Older buckets keep their earlier expiry. After an increase we can
+    // guarantee complete windows only from the change forward.
+    if (previous && previous.retentionDays < retentionDays) {
+      await coverage.updateOne(filter, { $max: { since: at, retentionDays } });
+    }
   }
 
   async function getUsageSince(tenantId: string | undefined) {

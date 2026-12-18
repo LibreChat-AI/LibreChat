@@ -185,8 +185,11 @@ it('paginates live items, drops removed servers and counts accounts once across 
 
 it('keeps the earliest observed enablement across restarts without relying on item activity', async () => {
   const { noteUsageEnabled, getUsageSince } = createUsageMethods(mongoose);
-  await noteUsageEnabled('one', now);
-  await noteUsageEnabled('one', new Date(now.getTime() + 1000));
+  await noteUsageEnabled('one', now, 7);
+  await noteUsageEnabled('one', new Date(now.getTime() + 1000), 7);
   expect(await getUsageSince('one')).toEqual(now);
   expect(await getUsageSince('two')).toBeNull();
+  const expanded = new Date('2100-02-01T00:00:00Z');
+  await noteUsageEnabled('one', expanded, 90);
+  expect(await getUsageSince('one')).toEqual(expanded);
 });
