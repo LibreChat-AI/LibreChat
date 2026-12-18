@@ -52,6 +52,7 @@ describe('Slack user preference and App Home storage', () => {
         revision: 'r1',
         scopes: ['chat:write'],
         encryptedBotToken: 'enc:tok',
+        installOrder: 1,
       });
       await channelModel.create({
         channelId: 'ch-1',
