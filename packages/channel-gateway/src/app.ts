@@ -608,7 +608,7 @@ export class GatewayApp {
             channelId,
             threadTs,
             callback.user.id,
-            callback.action_ts ?? messageTs,
+            callback.action_ts ?? callback.trigger_id ?? messageTs,
           ].join(':'),
         )
         .digest('hex');

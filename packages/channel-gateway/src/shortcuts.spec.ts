@@ -105,6 +105,31 @@ describe('Slack thread context reader (Part 2 seam)', () => {
       messages: [{ ts: '1.001', author: 'U1', text: 'Only page returned' }],
     });
 
+    // Later-page failure (e.g. rate limit on page 2) preserves already-collected replies as truncated
+    let pageCalls = 0;
+    const partialAfterRateLimit = await fetchThreadMessages(
+      {
+        listThreadReplies: async () => {
+          pageCalls++;
+          if (pageCalls === 1) {
+            return {
+              messages: [{ ts: '1.001', user: 'U1', text: 'First page preserved' }],
+              hasMore: true,
+              nextCursor: 'cursor-2',
+            };
+          }
+          throw new SlackWriteError('retryable', 60_000, '', 'ratelimited');
+        },
+      },
+      'xoxb-tok',
+      { channel: 'C1', threadTs: '1.001', limit: 30 },
+    );
+    expect(partialAfterRateLimit).toEqual({
+      ok: true,
+      truncated: true,
+      messages: [{ ts: '1.001', author: 'U1', text: 'First page preserved' }],
+    });
+
     const missing = await fetchThreadMessages(
       {
         listThreadReplies: async () => {
@@ -422,5 +447,36 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
     );
     expect(admitted[2].input).toContain('Fallback message text');
     expect(admitted[2].input).toContain('channel history scopes are not enabled');
+    // Separate clicks without action_ts use trigger_id so each invocation gets its own eventId
+    failHistory = false;
+    await app.dispatch(
+      {
+        type: 'message_action',
+        callback_id: SHORTCUT_CALLBACK_IDS.SUMMARIZE,
+        trigger_id: 'trig-sum-1',
+        team: { id: 'T1' },
+        user: { id: 'U1' },
+        channel: { id: 'C1' },
+        message: { ts: '1.002', thread_ts: '1.001', text: 'Yes, after QA signs off.' },
+      },
+      true,
+      undefined,
+      bundle,
+    );
+    await app.dispatch(
+      {
+        type: 'message_action',
+        callback_id: SHORTCUT_CALLBACK_IDS.SUMMARIZE,
+        trigger_id: 'trig-sum-2',
+        team: { id: 'T1' },
+        user: { id: 'U1' },
+        channel: { id: 'C1' },
+        message: { ts: '1.002', thread_ts: '1.001', text: 'Yes, after QA signs off.' },
+      },
+      true,
+      undefined,
+      bundle,
+    );
+    expect(admitted[3].eventId).not.toBe(admitted[4].eventId);
   });
 });
