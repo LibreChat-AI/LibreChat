@@ -32,7 +32,11 @@ function empty(): ItemUsage {
 }
 
 export interface UsageMethods {
-  noteUsageEnabled(tenantId: string | undefined, at: Date, retentionDays: number): Promise<void>;
+  updateUsageCoverage(
+    tenantId: string | undefined,
+    at: Date,
+    retentionDays: number | null,
+  ): Promise<void>;
   getUsageSince(tenantId: string | undefined): Promise<Date | null>;
   resolveUsageItem(input: Catalog & Item & { ownerId?: string }): Promise<UsageItem | null>;
   getUsageComparison(
@@ -57,8 +61,17 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
   const model = createUsageModel(mongoose);
   const coverage = createUsageCoverageModel(mongoose);
 
-  async function noteUsageEnabled(tenantId: string | undefined, at: Date, retentionDays: number) {
+  async function updateUsageCoverage(
+    tenantId: string | undefined,
+    at: Date,
+    retentionDays: number | null,
+  ) {
     const filter = { tenantId: usagePartition(tenantId) };
+    if (retentionDays === null) {
+      // Only remove the marker. Never create a record while collection is off.
+      await coverage.deleteOne(filter);
+      return;
+    }
     const previous = await coverage.findOneAndUpdate(
       filter,
       { $min: { retentionDays }, $setOnInsert: { since: at } },
@@ -299,7 +312,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
   }
 
   return {
-    noteUsageEnabled,
+    updateUsageCoverage,
     getUsageSince,
     resolveUsageItem,
     getUsageComparison,

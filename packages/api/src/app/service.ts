@@ -514,10 +514,10 @@ interface CacheStore {
 }
 
 export interface AppConfigServiceDeps {
-  noteUsageEnabled?: (
+  updateUsageCoverage?: (
     tenantId: string | undefined,
     at: Date,
-    retentionDays: number,
+    retentionDays: number | null,
   ) => Promise<void>;
   /** Load the base AppConfig from YAML + AppService processing. */
   loadBaseConfig: (mode?: CustomConfigLoadMode) => Promise<AppConfig | undefined>;
@@ -839,22 +839,22 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
    */
   let globalOverrideGeneration = 0;
   const tenantOverrideGenerations = new Map<string, number>();
-  const observed = new Map<string | undefined, number>();
-  // The first enabled configuration, not the first use of any particular
-  // item, determines how much of a reporting window was observable.
-  function observeUsage(tenantId: string | undefined, retentionDays: number) {
-    const note = deps.noteUsageEnabled;
-    if (!note || observed.get(tenantId) === retentionDays) return;
-    observed.set(tenantId, retentionDays);
+  // Serialize configuration transitions per tenant, away from the response path.
+  // Disabling collection invalidates the previous interval even after a restart.
+  const observed = new Map<string | undefined, { days: number | null; pending: Promise<void> }>();
+  function observeUsage(tenantId: string | undefined, days: number | null) {
+    const update = deps.updateUsageCoverage;
+    const previous = observed.get(tenantId);
+    if (!update || previous?.days === days) return;
     const at = new Date();
-    setImmediate(() => {
-      void Promise.resolve()
-        .then(() => note(tenantId, at, retentionDays))
-        .catch(() => {
-          observed.delete(tenantId);
-          logger.warn('[usage] Could not record collection start');
-        });
-    });
+    const pending = (previous?.pending ?? Promise.resolve())
+      .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+      .then(() => update(tenantId, at, days))
+      .catch(() => {
+        if (observed.get(tenantId)?.pending === pending) observed.delete(tenantId);
+        logger.warn('[usage] Could not update collection coverage');
+      });
+    observed.set(tenantId, { days, pending });
   }
 
   function getOverrideGeneration(tenantId: string | undefined): string {
@@ -1128,9 +1128,11 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
         scopeCustomEndpoints(appConfig, effectiveTenantId, hiddenEndpoints),
         scopedBaseConfig,
       );
-      if (scopedConfig.interfaceConfig?.usageStats === true) {
-        observeUsage(effectiveTenantId, scopedConfig.interfaceConfig.usageStatsRetentionDays ?? 90);
-      }
+      const settings = scopedConfig.interfaceConfig;
+      observeUsage(
+        effectiveTenantId,
+        settings?.usageStats === true ? (settings.usageStatsRetentionDays ?? 90) : null,
+      );
       if (augmentConfig == null || skipRuntimeAugmentation === true) return scopedConfig;
       try {
         const augmented = scopeCustomEndpoints(
