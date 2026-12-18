@@ -27,6 +27,11 @@ export const periodDays = { '24h': 1, '7d': 7, '30d': 30 } as const satisfies Re
   number
 >;
 
+// A local end-of-day selection can extend into tomorrow in UTC.
+export function usageEnd(to: string, now: number): number {
+  return Math.min(Date.parse(to), now);
+}
+
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 
 /** The choice the viewer sees, resolved against the scopes they hold. */

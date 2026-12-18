@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
 import { BarList, InfoHoverCard, RetryableError, Skeleton } from '@librechat/client';
@@ -11,8 +12,8 @@ import type {
 import type { ReactElement } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
+import { periodDays, usageEnd } from '../state';
 import { definitions, Metric } from './Item';
-import { periodDays } from '../state';
 import Card, { Quiet } from '../Card';
 import { exact } from '../format';
 import Daily from './Daily';
@@ -36,11 +37,12 @@ const day = 86400000;
 export default function Sections({ range, period, locale, fallback }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
-  const end = Date.parse(range.to);
+  // Keep the query key stable through rerenders and retries.
+  const end = useMemo(() => usageEnd(range.to, Date.now()), [range.to]);
   const days = period === '7d' || period === '30d' ? periodDays[period] : undefined;
   const selection: UsagePeriod = days
     ? { days }
-    : { fromTimestamp: range.from, toTimestamp: range.to };
+    : { fromTimestamp: range.from, toTimestamp: new Date(end).toISOString() };
   const count = days ?? Math.floor(end / day) - Math.floor(Date.parse(range.from) / day) + 1;
   const expired =
     !days && Math.floor(Date.parse(range.from) / day) < Math.floor(Date.now() / day) - 89;

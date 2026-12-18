@@ -7,6 +7,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import Conversations from '../Conversations';
 import { InsightsView } from '../Insights';
+import { usageEnd } from '../state';
 
 const quiet = {
   totalUsers: 0,
@@ -294,4 +295,12 @@ describe('Latest conversations', () => {
     await userEvent.setup().click(within(alert).getByRole('button', { name: 'com_ui_retry' }));
     expect(refetch).toHaveBeenCalled();
   });
+});
+
+it('ends usage at the current instant when a local date ends tomorrow in UTC', () => {
+  const now = Date.parse('2026-12-18T18:00:00Z');
+  expect(usageEnd('2026-12-18T23:59:59.999-08:00', now)).toBe(now);
+  expect(usageEnd('2026-12-17T23:59:59.999-08:00', now)).toBe(
+    Date.parse('2026-12-18T07:59:59.999Z'),
+  );
 });
