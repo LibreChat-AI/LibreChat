@@ -1113,6 +1113,36 @@ describe('S3 CRUD', () => {
       await expect(deleteFileFromS3(mockReq, mockFile)).rejects.toThrow('Tenant ID mismatch');
     });
 
+    it('allows deleting legacy unprefixed keys when the file record belongs to the default tenant', async () => {
+      const mockFile = {
+        filepath: 'uploads/user123/file123__skill.md',
+        storageKey: 'uploads/user123/file123__skill.md',
+        file_id: 'file123',
+        user: 'user123',
+        tenantId: 'default',
+      } as TFile;
+
+      s3Mock.on(HeadObjectCommand).resolvesOnce({});
+      s3Mock.on(DeleteObjectCommand).resolvesOnce({});
+
+      const { deleteFileFromS3 } = await import('../crud');
+      await expect(deleteFileFromS3(mockReq, mockFile)).resolves.toBeUndefined();
+      expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(1);
+    });
+
+    it('rejects legacy unprefixed keys for non-default tenants', async () => {
+      const mockFile = {
+        filepath: 'uploads/user123/file123__skill.md',
+        storageKey: 'uploads/user123/file123__skill.md',
+        file_id: 'file123',
+        user: 'user123',
+        tenantId: 'tenantB',
+      } as TFile;
+
+      const { deleteFileFromS3 } = await import('../crud');
+      await expect(deleteFileFromS3(mockReq, mockFile)).rejects.toThrow('Tenant ID mismatch');
+    });
+
     it('rejects file records without an owner', async () => {
       const mockFile = {
         filepath: 'https://bucket.s3.amazonaws.com/images/user123/file.jpg',
