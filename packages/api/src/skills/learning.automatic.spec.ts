@@ -8,6 +8,7 @@ import {
   authorizeSkillWrite,
   resolveSkillLearningRun,
 } from './learning';
+import { captureChatTurnOrigin } from '~/agents/chat/origin';
 
 type Input = Parameters<HookCallback<'PreToolUse'>>[0];
 
@@ -79,7 +80,7 @@ function setup(
   const branch = 'branch' in options ? options.branch : CLEAN;
   const req = makeReq(learning);
   if (options.trigger) {
-    (req as ServerRequest & { _isAgentTrigger?: boolean })._isAgentTrigger = true;
+    captureChatTurnOrigin(req, { triggered: true });
   }
   if (used) {
     noteSkillUsed(req, { _id: 'skill_1', name: 'style', author: USER, source: 'inline' });
