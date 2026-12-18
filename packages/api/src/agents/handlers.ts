@@ -80,6 +80,7 @@ import type { TextContentFragment } from '~/protection';
 import type { AuthoredSkillBinding } from './authored';
 import type { RunFileSession } from './files/session';
 import type { SkillCallRecord } from './aggregation';
+import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
 import type { TextEdit } from './edits';
 import {
@@ -591,6 +592,8 @@ export interface ToolExecuteOptions {
     getDownloadStream?: (req: ServerRequest, filepath: string) => Promise<NodeJS.ReadableStream>;
     [key: string]: unknown;
   };
+  /** Limits concurrent uploads. Skill files are not uploaded without it. */
+  uploadRegistry?: CodeApiUploadRegistry;
   /** Batch uploads files to the code execution environment. `kind`/`id`/
    *  `version?` carry the resource identity codeapi uses to derive the
    *  sessionKey for the batch's storage bucket. */
@@ -5543,6 +5546,7 @@ async function handleSkillToolCall(
   const {
     getSkillByName,
     listSkillFiles,
+    uploadRegistry,
     getStrategyFunctions,
     batchUploadCodeEnvFiles,
     getSessionInfo,
@@ -5676,6 +5680,7 @@ async function handleSkillToolCall(
     skill.fileCount > 0 &&
     req &&
     listSkillFiles &&
+    uploadRegistry &&
     getStrategyFunctions &&
     batchUploadCodeEnvFiles
   ) {
@@ -5688,6 +5693,7 @@ async function handleSkillToolCall(
         skill,
         skillFiles,
         req,
+        uploadRegistry,
         getStrategyFunctions,
         batchUploadCodeEnvFiles,
         getSessionInfo,

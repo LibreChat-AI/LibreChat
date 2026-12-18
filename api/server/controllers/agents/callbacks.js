@@ -49,6 +49,7 @@ const {
 const { processFileCitations } = require('~/server/services/Files/Citations');
 const { processCodeOutput, runPreviewFinalize } = require('~/server/services/Files/Code/process');
 const { preflightCodeOutputBatch } = require('~/server/services/Files/Code/preflight');
+const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { saveBase64Image } = require('~/server/services/Files/process');
 
 function isHostFileAuthoringArtifact(artifact) {
@@ -1084,6 +1085,7 @@ function createToolEndCallback({
       processEntry: async ({ file, sessionId, preparedBuffer, downloadFallback }) => {
         const result = await processCodeOutput({
           req,
+          getExpiry: () => getRetentionExpiry(req),
           id: file.id,
           name: file.name,
           messageId: metadata.run_id,
@@ -1247,6 +1249,7 @@ function createPtcProgressEmitter({ res, streamId = null, jobCreatedAt }) {
 function createBackgroundCodeResultHandler({ req, updateToolCallResult, jobCreatedAt, streamId }) {
   return createCodeHarvestHandler({
     req,
+    getExpiry: () => getRetentionExpiry(req),
     updateToolCallResult,
     preflightCodeOutputBatch,
     processCodeOutput,
@@ -1467,6 +1470,7 @@ function createResponsesToolEndCallback({
       processEntry: async ({ file, sessionId, preparedBuffer, downloadFallback }) => {
         const result = await processCodeOutput({
           req,
+          getExpiry: () => getRetentionExpiry(req),
           id: file.id,
           name: file.name,
           messageId: metadata.run_id,
