@@ -3,12 +3,14 @@ import { AgentCapabilities, PermissionBits } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ChatAgentContext, ChatRunDeps, ChatRun } from './prepare';
 import type { ExecutionContext } from '~/agents/authority/context';
+import type { RequestBody } from '~/types/http';
 import type { TurnScope } from '~/agents/scope';
 import { endMCPLoad, PreflightError, noteMCPLoadFailure } from '~/agents/authority/readiness';
 import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents';
 import { makeRunFiles, makeStore } from './__tests__/helpers/host';
 import { AgentNotFoundError } from '~/agents/errors';
 import { getMCPRequestContext } from '~/mcp/request';
+import { createTurnScope } from '~/agents/scope';
 import { readChatTurnState } from './state';
 import { prepareChatRun } from './prepare';
 
@@ -277,6 +279,30 @@ describe('prepareChatRun', () => {
     expect(scope).toHaveProperty('chatProjectContext');
     expect(prepared.requestBody).toMatchObject({ codeEnvironmentMode: 'without_attached' });
     expect(run.endpointOption).not.toHaveProperty('agent');
+  });
+
+  it('prepares a run no request started, and writes only where its code runs to the body', async () => {
+    const { run, deps } = setup();
+    const written = new Set<PropertyKey>();
+    const body: RequestBody = { conversationId: 'convo-1', codeWorkspaces: [] };
+    const scope = createTurnScope({ ...run.scope, body });
+    scope.body = new Proxy(scope.body, {
+      defineProperty: (target, key, descriptor) => {
+        written.add(key);
+        return Reflect.defineProperty(target, key, descriptor);
+      },
+      deleteProperty: (target, key) => {
+        written.add(key);
+        return Reflect.deleteProperty(target, key);
+      },
+    });
+
+    const prepared = await prepareChatRun({ ...run, scope }, deps);
+
+    expect(prepared.primaryConfig.id).toBe(PRIMARY_ID);
+    expect([...written].sort()).toEqual(['codeEnvironmentMode', 'codeWorkspaces']);
+    // The caller's own body is not the run's.
+    expect(body).toEqual({ conversationId: 'convo-1', codeWorkspaces: [] });
   });
 
   it('fails before any agent is set up when the agent is gone', async () => {

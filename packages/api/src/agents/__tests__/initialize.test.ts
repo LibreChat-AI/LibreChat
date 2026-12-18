@@ -81,7 +81,10 @@ import { getMCPRequestContext } from '~/mcp/request';
 import type { ProjectFileRecord } from '../../projects/resources';
 import { toCanonicalProjectResource } from '../../projects/resources';
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '../initialize';
+import { createRequestAgentExecutionContext } from '../runtime';
 import { resolveMarkerTools } from '../markers';
+import { user, config } from '../chat/__tests__/helpers/agents';
+import { createTurnScope } from '../scope';
 import { resolveToolApprovalPolicy } from '../hitl/policy';
 import { resolveAgentBuilderRunApproval } from '../builder';
 import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
@@ -8646,6 +8649,40 @@ describe("initializeAgent: under a schedule's grant", () => {
     // The loader is never asked about the archive server, so it is never connected to.
     expect(tools).not.toContain('purge_mcp_archive');
   });
+
+  it.each([false, true])(
+    'holds a run no request started to its grant, with its own runtime=%s',
+    async (withRuntime) => {
+      const { agent, loadTools, db } = createMocks();
+      agent.id = 'root';
+      agent.tools = [...selected];
+      loadTools.mockResolvedValue({ toolDefinitions: [] });
+      const scope = createTurnScope({ user, config, body: {} });
+      const context = getMCPRequestContext(scope, undefined, { cleanupOnResponse: false });
+      const fixture = await executionFixture('invoke', readTool, undefined, {
+        offered: ['export'],
+      });
+      await fixture.factory.attach(context!, fixture.identity, 'invoke');
+
+      await initializeAgent(
+        {
+          req: scope,
+          ...(withRuntime && { runtime: createRequestAgentExecutionContext(scope) }),
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([agent.provider]),
+          isInitialAgent: true,
+        },
+        db,
+      );
+
+      const { tools } = loadTools.mock.calls[0][0];
+      expect(tools).toContain('query_mcp_warehouse');
+      expect(tools).not.toContain('export_mcp_warehouse');
+      expect(tools).not.toContain('purge_mcp_archive');
+    },
+  );
 
   it('sets up code execution and memory for the model only where the owner allowed them', async () => {
     const defined = async (allowTools: string[]) => {

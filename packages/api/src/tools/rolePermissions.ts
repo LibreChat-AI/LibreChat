@@ -34,7 +34,8 @@ export const toolResourceRolePermissions: Partial<Record<string, PermissionTypes
 };
 
 export interface CheckToolRolePermissionParams {
-  req?: ServerRequest;
+  /** Remembers the checks: a request, or the scope of a chat run. */
+  req?: object;
   user?: CheckAccessParams['user'] | null;
   permissionType: PermissionTypes;
   getRoleByName: CheckAccessParams['getRoleByName'];
@@ -188,7 +189,7 @@ export interface ToolRoleGrants {
 }
 
 export interface ResolveToolRoleGrantsParams {
-  req?: ServerRequest;
+  req?: { user?: object };
   /**
    * Whose grants to resolve. Defaults to `req.user`, which is all a route-backed
    * caller needs. Callers that carry the user outside the request — the agent
@@ -243,9 +244,7 @@ export function resolveToolRoleGrants({
   /** Keyed on the request alone, so it assumes one subject per request — true of
    *  every caller, since a request authorizes the user who made it. Pass no `req`
    *  to resolve a different subject without reading another's cached grants. */
-  const cache = req as
-    | (ServerRequest & { [toolRoleGrantsKey]?: Promise<ToolRoleGrants> })
-    | undefined;
+  const cache = req as (object & { [toolRoleGrantsKey]?: Promise<ToolRoleGrants> }) | undefined;
   const memoized = cache?.[toolRoleGrantsKey];
   if (memoized) {
     return memoized;

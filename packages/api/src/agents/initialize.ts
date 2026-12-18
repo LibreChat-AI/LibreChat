@@ -35,7 +35,7 @@ import type {
 } from 'librechat-data-provider';
 import type { GenericTool, LCToolRegistry, ToolMap, LCTool } from '@librechat/agents';
 import type { AppConfig, IMongoFile, FileOwnerScope } from '@librechat/data-schemas';
-import type { Request, Response as ServerResponse } from 'express';
+import type { Response as ServerResponse } from 'express';
 import type {
   TFileUpdate,
   ProvisionState,
@@ -79,6 +79,7 @@ import type { MCPToolAlias } from '~/tools/classification';
 import type { CodeExecutionContext } from './execution';
 import type { AgentExecutionContext } from './runtime';
 import type { MCPSignIn } from '~/mcp/signin';
+import type { TurnSource } from './scope';
 import {
   injectSkillCatalog,
   resolveSkillCatalog,
@@ -665,7 +666,7 @@ async function resolveWebSearchGrant({
   resolve,
   getRoleByName,
 }: {
-  req?: Request;
+  req?: TurnSource;
   user?: CheckAccessParams['user'] | null;
   resolve?: () => Promise<boolean>;
   getRoleByName?: CheckAccessParams['getRoleByName'];
@@ -1011,8 +1012,11 @@ export interface InitializeAgentParams {
   signal?: AbortSignal;
   /** Explicit transport-free execution state. */
   runtime?: AgentExecutionContext;
-  /** Request-backed compatibility adapter for callers not yet migrated. */
-  req?: ServerRequest;
+  /**
+   * The chat run's scope. What a run's grant allows is found by this object, so a run that has
+   * one passes it even where it also passes `runtime`.
+   */
+  req?: TurnSource;
   /** Deprecated response adapter retained only for source compatibility. */
   res?: ServerResponse;
   /** Agent to initialize */
@@ -1707,7 +1711,7 @@ export async function initializeAgent(
   const webSearchDenied =
     hasProviderWebSearch(options.tools, llmConfig) &&
     !(await resolveWebSearchGrant({
-      req: params.req as Request | undefined,
+      req: params.req,
       user,
       resolve: params.resolveWebSearchGrant,
       getRoleByName: db.getRoleByName,
@@ -2699,7 +2703,6 @@ export async function initializeAgent(
     );
   }
 
-  const markerRequest = params.req as Request | undefined;
   if (agentBuilderEnabled === true) {
     const agentsConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
     const builderConfig = agentsConfig?.builder;
@@ -2710,7 +2713,7 @@ export async function initializeAgent(
       writes: await resolveAgentBuilderWrites({
         config: builderConfig,
         toolApproval: agentsConfig?.toolApproval,
-        req: markerRequest,
+        req: params.req,
         user,
         getRoleByName: db.getRoleByName,
       }),
@@ -2726,7 +2729,7 @@ export async function initializeAgent(
       toolRegistry,
       toolDefinitions,
       user,
-      req: markerRequest,
+      req: params.req,
       getRoleByName: db.getRoleByName,
     });
     toolDefinitions = artifactResult.toolDefinitions;
