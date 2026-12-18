@@ -142,6 +142,23 @@ export interface EventChildActivity {
   publish: (event: SubagentUpdateEvent) => Promise<void>;
 }
 
+/** A run's tool wiring, as `createChatTools` returns it. */
+export interface ChatTools<TToolContext extends ChatToolContext> {
+  agentToolContexts: Map<string, TToolContext>;
+  toolEndCallback: ToolEndCallback;
+  resolveMcpServerName: (toolName: unknown, agentId: unknown) => string | undefined;
+  endpointTokenConfigByAgentId: Map<string, InitializedAgent['endpointTokenConfig'] | undefined>;
+  invokedSkillIdentities: Map<
+    string,
+    Parameters<NonNullable<ToolExecuteOptions['onSkillResolved']>>[0]
+  >;
+  toolExecuteOptions: ToolExecuteOptions;
+  primeAttachments: ReturnType<typeof createWorkspaceAttachmentPrimer>;
+  bindRunFiles: (input: {
+    agents: ReadonlyArray<InitializedAgent>;
+  }) => Promise<{ runFiles: ChatRunFileBindings; eventChildActivity: EventChildActivity | null }>;
+}
+
 /**
  * Creates a web chat run's tool wiring: the per-agent tool contexts, the trusted tool-end
  * callback, and the options the SDK's tool execution reads. Run files do not exist yet;
@@ -150,7 +167,7 @@ export interface EventChildActivity {
 export function createChatTools<TToolContext extends ChatToolContext>(
   run: ChatToolsRun<TToolContext>,
   deps: ChatToolsDeps<TToolContext>,
-) {
+): ChatTools<TToolContext> {
   const { req, signal, streamId, conversationId, appConfig, runContext } = run;
   const agentToolContexts = new Map<string, TToolContext>();
   const getRoutedToolContext = (
