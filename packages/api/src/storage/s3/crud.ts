@@ -763,7 +763,10 @@ export async function deleteFileFromS3(
     logger.error(message);
     throw new Error(message);
   }
-  if ((parsedKey.tenantId ?? null) !== fileTenantId) {
+  const keyTenantId = parsedKey.tenantId ?? null;
+  const defaultTenantId = process.env.DEFAULT_TENANT_ID || 'default';
+  const isLegacyDefaultTenantKey = keyTenantId === null && fileTenantId === defaultTenantId;
+  if (keyTenantId !== fileTenantId && !isLegacyDefaultTenantKey) {
     const message = `[deleteFileFromS3] Tenant ID mismatch: ${fileTenantId} vs ${key}`;
     logger.error(message);
     throw new Error(message);
