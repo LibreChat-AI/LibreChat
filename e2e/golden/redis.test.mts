@@ -1,14 +1,38 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
+import type { Server } from './server.mts';
+import { Harness } from './harness.mts';
 import { chatCases } from './cases.mts';
-import { setup } from './harness.mts';
+import { Client } from './client.mts';
 import { at, isRecord } from './json.mts';
 
 /**
  * The same cases with the run's events and state in Redis. They are compared with the recordings
  * made in memory: where a run is kept must not change what it does.
  */
-const harness = setup({ redis: true });
+const SETUP = { redis: true };
+const harness = new Harness(SETUP);
+let other: Server | undefined;
+before(
+  async () => {
+    await harness.start();
+    ({ server: other } = await harness.beside(SETUP));
+  },
+  { timeout: 400_000 },
+);
+after(
+  async () => {
+    await other?.stop();
+    await harness.stop();
+  },
+  { timeout: 60_000 },
+);
+
+/** Another server of the same installation. */
+const second = new Client(() => {
+  if (!other) throw new Error('The second server has not started');
+  return other.origin;
+}, harness.timeline);
 
 chatCases(harness, {
   names: [
@@ -17,12 +41,19 @@ chatCases(harness, {
     'stop',
     'nobody-follows',
     'come-back',
-    'approval-approve',
-    'approval-reject',
-    'question',
     'steer',
     'queued',
   ],
+  settle,
+});
+
+/**
+ * A decision goes to whichever server the browser reaches. Here the first decision of a run goes to
+ * the server that did not start it, and the next one back to the server that did.
+ */
+chatCases(harness, {
+  names: ['approval-approve', 'approval-reject', 'approval-again', 'approval-race', 'question'],
+  deciders: [second, harness.client],
   settle,
 });
 
