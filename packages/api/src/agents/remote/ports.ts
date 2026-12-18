@@ -188,7 +188,7 @@ export interface RemoteRunFileTurn {
 /** What a run uses of the database, beside the agent initializer's own reads. */
 export interface RemoteRunDb
   extends Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'>,
-    Pick<OpenAIRunContextParams, 'getFormattedMemories'>,
+    Pick<OpenAIRunContextParams, 'getUserMemories' | 'getFormattedMemories'>,
     Pick<LoadSkillStatesParams, 'getUserById'>,
     Pick<CheckAccessParams, 'getRoleByName'>,
     Pick<UserMethods, 'isSubagentOwnerAdmissible'>,

@@ -94,6 +94,38 @@ export function parseEnvelope(body: unknown, bundle: ChannelBundle): SlackEnvelo
   return envelope;
 }
 
+/** Where an event's envelope can name its workspace besides `team_id`, as organization installs do. */
+const originSchema = z.object({
+  team_id: z.string().optional().catch(undefined),
+  api_app_id: z.string().optional().catch(undefined),
+  context_team_id: z.string().optional().catch(undefined),
+  authorizations: z
+    .array(z.object({ team_id: z.string().optional().catch(undefined) }))
+    .optional()
+    .catch(undefined),
+});
+
+/** Says which part of an event's binding did not match, for a log line: never an ID itself. */
+export function bindingMismatch(
+  body: unknown,
+  slack: Pick<ChannelBundle['channel']['slack'], 'teamId' | 'appId'>,
+): Record<'app' | 'team' | 'contextTeam' | 'authorizedTeam', string> {
+  const origin = originSchema.safeParse(body).data;
+  const team = (id: string | undefined): string => {
+    if (!id) return 'missing';
+    if (id === slack.teamId) return 'match';
+    return id.startsWith('E') ? 'organization' : 'other';
+  };
+  let app = 'missing';
+  if (origin?.api_app_id) app = origin.api_app_id === slack.appId ? 'match' : 'other';
+  return {
+    app,
+    team: team(origin?.team_id),
+    contextTeam: team(origin?.context_team_id),
+    authorizedTeam: team(origin?.authorizations?.[0]?.team_id),
+  };
+}
+
 export interface SlackWebhookSecurity {
   signingSecret: string;
   signatureToleranceSeconds: number;
