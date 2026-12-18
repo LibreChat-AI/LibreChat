@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from 'express';
 
 /** The event source of a message sent in Discord. The server stamps it, never the sender. */
 export const DISCORD_EVENT_SOURCE = 'discord';
+export const DISCORD_ASK_EVENT = 'discord.ask';
 
 /** The admission source of a turn its owner queued while another one ran. */
 export const AGENT_QUEUED_TURN_SOURCE = 'agent-queued-turn';
@@ -217,10 +218,24 @@ export function isContinuation(req: Carrier): boolean {
   });
 }
 
-/** Whether the trigger host starts a run for a message its user sent in a channel. */
+/** The type of the event that began the work a turn reports, as the trigger host kept it. */
+function readBeganWith(report: unknown): unknown {
+  const trigger = isRecord(report) ? report.trigger : undefined;
+  const origin = isRecord(trigger) ? trigger.origin : undefined;
+  const delivery = isRecord(origin) ? origin.delivery : undefined;
+  return isRecord(delivery) && isRecord(delivery.event) ? delivery.event.type : undefined;
+}
+
+/**
+ * Whether the trigger host starts a run for a message its user sent in a channel, or goes on
+ * with work that such a run sent to the background.
+ */
 export function isChannelMessage(req: Carrier): boolean {
-  const origin = readChatTurnOrigin(req);
-  const trigger = origin?.kind === 'event' ? origin.delivery?.agentTrigger : undefined;
+  const { kind, delivery } = readChatTurnOrigin(req) ?? {};
+  if (kind !== 'event') return false;
+  const trigger = delivery?.agentTrigger;
+  const reports = [delivery?.agentCompletion, delivery?.agentEventDelivery];
+  if (reports.some((report) => readBeganWith(report) === DISCORD_ASK_EVENT)) return true;
   return (
     isRecord(trigger) &&
     isRecord(trigger.event) &&

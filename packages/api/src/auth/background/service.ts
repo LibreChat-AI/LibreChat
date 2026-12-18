@@ -363,10 +363,12 @@ export function createBackgroundSignIn({
   async function refuse(
     user: BackgroundSignInPrincipal,
     token: string,
+    record: SignInRecord,
     reason: BackgroundSignInRequiredReason,
   ): Promise<undefined> {
     const { deletedCount } = await remove(user, token);
     if (!deletedCount) return undefined;
+    void retire(user, record);
     audit(reason === 'expired' || reason === 'idle' ? 'expired' : 'deleted', user, reason);
     throw new BackgroundSignInRequiredError(reason);
   }
@@ -444,7 +446,13 @@ export function createBackgroundSignIn({
       (grant.issuer != null &&
         !isOpenIdIssuerMatch(user.openidIssuer ?? provider.issuer(), grant.issuer))
     )
-      return refuse(user, token, 'identity_mismatch');
+      /** The grant replaced the token it was given, so the newer one is what is left to end. */
+      return refuse(
+        user,
+        token,
+        { ...record, refreshToken: grant.refreshToken ?? record.refreshToken },
+        'identity_mismatch',
+      );
 
     const next: SignInRecord = {
       ...record,
@@ -618,7 +626,7 @@ export function createBackgroundSignIn({
       if (record.refusedAt != null) throw new BackgroundSignInRequiredError('refused');
       const reason = invalidity(user, record, settings);
       if (reason) {
-        await refuse(user, token, reason);
+        await refuse(user, token, record, reason);
         continue;
       }
 

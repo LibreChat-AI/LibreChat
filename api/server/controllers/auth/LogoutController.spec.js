@@ -101,10 +101,17 @@ describe('LogoutController', () => {
     expect(mockLogoutUser).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
 
-    mockSignOut.mockRejectedValueOnce(new Error('store unavailable'));
+    mockClearCloudFrontCookies.mockClear();
+    mockSignOut.mockImplementationOnce(async (_user, endSession) => {
+      await endSession();
+      throw new Error('store unavailable');
+    });
     const failed = buildRes();
     await logoutController(buildReq(), failed);
     expect(failed.status).toHaveBeenCalledWith(500);
+    for (const name of ['refreshToken', 'openid_access_token', 'openid_id_token', 'session_hint'])
+      expect(failed.clearCookie).toHaveBeenCalledWith(name);
+    expect(mockClearCloudFrontCookies).toHaveBeenCalledTimes(1);
   });
 
   describe('id_token_hint from session', () => {

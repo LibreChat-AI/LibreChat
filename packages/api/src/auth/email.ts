@@ -212,7 +212,7 @@ function result(status: number, message: string, code?: EmailChangeErrorCode): E
   return { status, message, ...(code ? { code } : {}) };
 }
 
-function normalizeEmail(email: string): string {
+export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 

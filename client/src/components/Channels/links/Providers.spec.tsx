@@ -13,7 +13,12 @@ import type {
   Agent,
 } from 'librechat-data-provider';
 import type { AxiosRequestConfig, AxiosResponse } from 'axios';
+import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import Providers from './Providers';
+
+jest.mock('~/data-provider/BackgroundSignIn', () => ({
+  useBackgroundSignInQuery: jest.fn(() => ({ data: undefined })),
+}));
 
 /**
  * The HTTP boundary. Each endpoint answers through a handler with the data service's own
@@ -300,6 +305,37 @@ describe('manage dialog', () => {
     expect(unavailable).toHaveTextContent('The agent assigned to this channel changed');
     expect(within(unavailable).getByRole('button', { name: /^Disconnect #chan-d1/ })).toBeEnabled();
     expect(within(revoked).queryByRole('button')).not.toBeInTheDocument();
+  });
+
+  test('says that the stored sign-in goes too, only where there is one', async () => {
+    const notice = /also removes your background sign-in/;
+    const first = setup();
+    let dialog = await openDiscord(first.user);
+    await first.user.click(
+      await within(dialog).findByRole('button', { name: /^Disconnect #chan-d1/ }),
+    );
+    expect(within(dialog).queryByText(notice)).not.toBeInTheDocument();
+    first.unmount();
+
+    const signIn = { data: { enabled: true, connected: true } };
+    jest
+      .mocked(useBackgroundSignInQuery)
+      .mockReturnValue(signIn as ReturnType<typeof useBackgroundSignInQuery>);
+    const { user } = setup();
+    dialog = await openDiscord(user);
+    await user.click(await within(dialog).findByRole('button', { name: /^Disconnect #chan-d1/ }));
+    expect(
+      within(dialog).getByRole('button', { name: /^Confirm disconnecting/ }),
+    ).toHaveAccessibleDescription(notice);
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await user.click(within(dialog).getByRole('button', { name: /^Disconnect all active links/ }));
+    expect(within(dialog).getByRole('button', { name: 'Disconnect' })).toHaveAccessibleDescription(
+      notice,
+    );
+    jest.mocked(useBackgroundSignInQuery).mockReset();
+    jest
+      .mocked(useBackgroundSignInQuery)
+      .mockReturnValue({ data: undefined } as ReturnType<typeof useBackgroundSignInQuery>);
   });
 
   test('separates Last used from expiration only when both are shown', async () => {

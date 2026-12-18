@@ -1,8 +1,8 @@
 import express from 'express';
 import request from 'supertest';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
-import type { BackgroundSignInRun } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
+import type { EligibleRun } from './http';
 import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
 import { BackgroundSignInError, BackgroundSignInRequiredError } from './errors';
 import { createBackgroundSignInHttp, isReturnPath } from './http';
@@ -60,10 +60,11 @@ function setup(identity: Identity = { user: owner() }, body?: object) {
     recheck: jest.fn(),
     revoke: jest.fn(async () => undefined),
   };
-  const runOfKey = jest.fn(async (): Promise<BackgroundSignInRun | null> => 'channels');
+  const runOfKey = jest.fn(async (): Promise<EligibleRun | null> => ({ run: 'channels' }));
   const http = createBackgroundSignInHttp({
     signIn,
     runOfKey,
+    runOfChannelMessage: async () => ({ run: 'channels' }),
     redirectUri,
     clientUrl: 'https://chat.example.test/base/',
   });
@@ -248,7 +249,7 @@ describe('attaching the sign-in to a run', () => {
   it.each(['channels', 'apiKeys'] as const)('reads the key of a worker (%s)', async (run) => {
     const { app, signIn, runOfKey } = setup();
     mockWorker.mockReturnValue({ sourceKeyId: 'key', userId: 'user-1' });
-    runOfKey.mockResolvedValue(run);
+    runOfKey.mockResolvedValue({ run });
     await request(app).post('/run');
 
     expect(signIn.source).toHaveBeenCalledWith(run, expect.anything(), 'used');

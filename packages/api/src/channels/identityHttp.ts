@@ -1,8 +1,13 @@
 import { z } from 'zod';
 import { getTenantId } from '@librechat/data-schemas';
-import type { ChannelExternalIdentity } from 'librechat-data-provider';
+import type {
+  ChannelLinkView,
+  ChannelIdentityResult,
+  ChannelExternalIdentity,
+} from 'librechat-data-provider';
 import type { Request, Response, RequestHandler } from 'express';
 import type { createChannelIdentityService, ChannelLinkPrincipal } from './identity';
+import type { SlackProfileReader } from './slackProfile';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import type { ChannelServiceGuard } from './types';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -15,6 +20,8 @@ export interface ChannelIdentityHttpDependencies {
   };
   identity: ReturnType<typeof createChannelIdentityService>;
   guard: ChannelServiceGuard;
+  /** Names the Slack account on the page that links it. */
+  readSlackProfile?: SlackProfileReader;
   /** Told once a link is removed, so the sign-in stored for its runs goes too. */
   onUnlink?: (userId: string) => Promise<void>;
   /** Receives sanitized metadata for a failure the route answers with 503. */
@@ -149,7 +156,20 @@ export function createChannelIdentityHandlers(
         res.json(result ?? { ok: false, error: { code: 'invalid_ticket' } });
         return;
       }
-      res.json(await deps.identity.preview(principal, parsed.data.ticket));
+      const result = await deps.identity.preview(principal, parsed.data.ticket);
+      if (!result.ok || result.value.state !== 'pending') {
+        res.json(result);
+        return;
+      }
+      const { channelId, channelRevision, externalUserId } = result.value.identity;
+      const profile = await deps.readSlackProfile?.(
+        { channelId, revision: channelRevision },
+        externalUserId,
+      );
+      res.json({
+        ok: true,
+        value: { ...result.value, ...(profile?.name && { actorName: profile.name }) },
+      } satisfies ChannelIdentityResult<ChannelLinkView>);
     }),
     accept: route(async (req, res, principal, name) => {
       const parsed = acceptBody.safeParse(req.body);

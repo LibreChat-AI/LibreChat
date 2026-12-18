@@ -357,21 +357,24 @@ describe('using a sign-in', () => {
   });
 
   it('removes the record once it was idle too long', async () => {
-    const { connect, service, user, advance, rows } = setup();
+    const { connect, service, user, provider, advance, rows } = setup();
     await connect();
     advance(7 * DAY);
 
     await expect(service.resolve(user)).rejects.toMatchObject(required('idle'));
     expect(await rows()).toHaveLength(0);
+    expect(provider.revoke).toHaveBeenCalledWith('refresh-secret-1');
   });
 
   it('applies a shortened limit to a record stored under the longer one', async () => {
-    const { connect, service, user, settings, advance } = setup();
+    const { connect, service, user, provider, settings, advance } = setup();
     await connect();
     advance(2 * DAY);
     settings.maxAgeMs = DAY;
+    provider.revoke.mockRejectedValueOnce(new Error('provider unavailable'));
 
     await expect(service.resolve(user)).rejects.toMatchObject(required('expired'));
+    expect(provider.revoke).toHaveBeenCalledWith('refresh-secret-1');
   });
 
   it.each<[string, Partial<BackgroundSignInPrincipal>]>([
@@ -387,13 +390,14 @@ describe('using a sign-in', () => {
   });
 
   it('refuses and removes a record whose subject is no longer the same', async () => {
-    const { connect, service, user, rows } = setup();
+    const { connect, service, user, provider, rows } = setup();
     await connect();
 
     await expect(service.resolve({ ...user, openidId: 'subject-2' })).rejects.toMatchObject(
       required('identity_mismatch'),
     );
     expect(await rows()).toHaveLength(0);
+    expect(provider.revoke).toHaveBeenCalledWith('refresh-secret-1');
   });
 
   it('revokes the record when the user lost the permission', async () => {
@@ -611,6 +615,7 @@ describe('refreshing', () => {
 
     await expect(service.resolve(user)).rejects.toMatchObject(required('identity_mismatch'));
     expect(await rows()).toHaveLength(0);
+    expect(provider.revoke).toHaveBeenCalledWith('refresh-secret-2');
   });
 
   it('does not bring back a record erased with the account while it refreshed', async () => {

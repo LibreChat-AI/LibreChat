@@ -29,7 +29,13 @@ const { getHeldCapabilities } = require('~/server/middleware/roles/capabilities'
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const backgroundSignIn = require('./BackgroundSignIn');
 const db = require('~/models');
-const { storage, authority, responseCredentials, policy } = require('./ChannelAuthority');
+const {
+  storage,
+  authority,
+  responseCredentials,
+  policy,
+  readSlackProfile,
+} = require('./ChannelAuthority');
 const {
   readBackgroundResponse,
   cancelBackgroundResponse,
@@ -95,7 +101,7 @@ const runs = createChannelRunHandlers({
   publicBaseUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
   getLeaseMs: async () => (await getChannelConfig()).leaseMs,
   resolvePrincipal: authority.resolvePrincipal,
-  requireSignIn: (userId) => backgroundSignIn.require('channels', userId),
+  requireSignIn: backgroundSignIn.requireInChannel,
   advance: execution.advance,
   summarize: summary.summarize,
   retireForAuthorityLoss: execution.retireForAuthorityLoss,
@@ -116,6 +122,7 @@ const identityHandlers = createChannelIdentityHandlers({
   discord: require('./DiscordControl').link,
   personal: require('./DiscordControl').personal,
   onUnlink,
+  readSlackProfile,
   guard: handlers.service,
   logError: (metadata) => logger.error('[Channels] Link route failed', metadata),
 });

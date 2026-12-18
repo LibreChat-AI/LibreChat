@@ -87,12 +87,6 @@ const logoutController = async (req, res) => {
         logout = result;
       }
     }
-    return logout;
-  };
-
-  try {
-    const { status, message } = await backgroundSignIn.signOut(req.user, endSession);
-
     res.clearCookie('refreshToken');
     res.clearCookie('openid_access_token');
     res.clearCookie('openid_id_token');
@@ -103,6 +97,12 @@ const logoutController = async (req, res) => {
       userId: req.user?.id ?? req.user?._id?.toString?.(),
       tenantId: req.user?.tenantId,
     });
+    return logout;
+  };
+
+  try {
+    const { status, message } = await backgroundSignIn.signOut(req.user, endSession);
+
     const response = { message };
     if (
       isOpenIdUser &&

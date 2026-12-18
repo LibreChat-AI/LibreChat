@@ -1,6 +1,13 @@
-import { tenantStorage } from '@librechat/data-schemas';
+import { logger, tenantStorage } from '@librechat/data-schemas';
 import { backgroundSignInSchema, Permissions, PermissionTypes } from 'librechat-data-provider';
-import type { AgentApiKeyBinding, AppConfig, IRole, IUser } from '@librechat/data-schemas';
+import type {
+  AgentApiKeyBinding,
+  AgentChannelRecord,
+  ChannelRunRecord,
+  AppConfig,
+  IRole,
+  IUser,
+} from '@librechat/data-schemas';
 import type { BackgroundSignInRun } from 'librechat-data-provider';
 import type {
   BackgroundSignInDependencies,
@@ -9,11 +16,13 @@ import type {
   BackgroundSignInSettings,
   BackgroundSignInSource,
 } from './service';
+import type { SlackProfileReader } from '~/channels/slackProfile';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { BackgroundSignInHttp } from './http';
 import { createBackgroundSignInHttp, toBackgroundSignInPrincipal } from './http';
 import { BackgroundSignInRequiredError } from './errors';
 import { createBackgroundSignIn } from './service';
+import { normalizeEmail } from '~/auth/email';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PRINCIPAL_FIELDS = '_id provider tenantId openidId openidIssuer role';
@@ -29,6 +38,9 @@ export function resolveBackgroundSignInOffer(config?: Partial<AppConfig>): true 
   return config?.backgroundSignIn?.enabled === true ? true : undefined;
 }
 
+/** A channel as far as this needs to know it. */
+type Channel = Pick<AgentChannelRecord, 'channelId' | 'tenantId' | 'revision' | 'credentialMode'>;
+
 export interface BackgroundSignInHostDependencies {
   methods: BackgroundSignInDependencies['store'] & {
     getUserById(userId: string, fields: string): Promise<IUser | null>;
@@ -38,8 +50,15 @@ export interface BackgroundSignInHostDependencies {
       keyId: string,
       userId: string,
     ): Promise<{ binding?: AgentApiKeyBinding } | null>;
-    getAgentChannelMetadata(channelId: string): Promise<{ credentialMode?: string } | null>;
+    getAgentChannelMetadata(channelId: string): Promise<Channel | null>;
   };
+  /** Read only where the operator asks for matching emails. */
+  readChannelRun(
+    tenantId: string,
+    channelId: string,
+    runId: string,
+  ): Promise<Pick<ChannelRunRecord, 'admission' | 'principal'> | null>;
+  readSlackProfile: SlackProfileReader;
   flights: BackgroundSignInDependencies['flights'];
   provider: BackgroundSignInDependencies['provider'];
   flowSecret: BackgroundSignInDependencies['flowSecret'];
@@ -51,6 +70,8 @@ export interface BackgroundSignInHostDependencies {
 export interface BackgroundSignInHost extends BackgroundSignInHttp {
   /** Throws {@link BackgroundSignInRequiredError} when this run needs a sign-in and has none. */
   require(run: BackgroundSignInRun, userId: string): Promise<void>;
+  /** The same for a channel message. A run that would not carry the sign-in does not need it. */
+  requireInChannel(channel: Channel, externalUserId: string, userId: string): Promise<void>;
   /** Whether the user must sign in first. Throws when that cannot be told right now. */
   isBlocked(run: BackgroundSignInRun, userId: string): Promise<boolean>;
   /** The tokens a schedule or event would run with, for the check made before it starts. */
@@ -61,7 +82,8 @@ export interface BackgroundSignInHost extends BackgroundSignInHttp {
   revokeById(userId: string, reason: BackgroundSignInRevocation): Promise<void>;
   /**
    * Signs the user out: ends the browser session, then removes the stored sign-in, also when the
-   * session did not end cleanly. The retry a browser sends then may no longer name the user.
+   * session did not end cleanly. The retry a browser sends then may no longer name the user, so
+   * `endSession` must also clear the browser's cookies: the removal can still fail after it.
    */
   signOut<T>(user: IUser | undefined, endSession: () => Promise<T>): Promise<T>;
 }
@@ -69,6 +91,8 @@ export interface BackgroundSignInHost extends BackgroundSignInHttp {
 /** Background sign-in for one deployment: its settings, its users and its routes. */
 export function createBackgroundSignInHost({
   methods,
+  readChannelRun,
+  readSlackProfile,
   flights,
   provider,
   flowSecret,
@@ -77,12 +101,12 @@ export function createBackgroundSignInHost({
   clientUrl,
 }: BackgroundSignInHostDependencies): BackgroundSignInHost {
   /** The operator's file only: an override must never turn on a credential store. */
-  async function getSettings(): Promise<BackgroundSignInSettings> {
+  async function getSettings(): Promise<BackgroundSignInSettings & { requireEmailMatch: boolean }> {
     const { backgroundSignIn } = await getAppConfig({ baseOnly: true });
-    const { enabled, maxAgeDays, idleDays, runs } = backgroundSignInSchema.parse(
+    const { maxAgeDays, idleDays, ...settings } = backgroundSignInSchema.parse(
       backgroundSignIn ?? {},
     );
-    return { enabled, runs, maxAgeMs: maxAgeDays * DAY_MS, idleMs: idleDays * DAY_MS };
+    return { ...settings, maxAgeMs: maxAgeDays * DAY_MS, idleMs: idleDays * DAY_MS };
   }
 
   async function getPrincipal(userId: string): Promise<BackgroundSignInPrincipal | null> {
@@ -115,12 +139,38 @@ export function createBackgroundSignInHost({
   }
 
   /**
-   * While this is off, nothing waits for a removal or fails with it. It still runs, so a sign-in
-   * stored before does not come back to a user who signed out meanwhile.
+   * In a shared channel another person's message can run as the owner, so only channels where
+   * every member acts as themselves count. Whoever asks for a link can also have somebody else
+   * accept it, so an operator can ask for the same email on both sides. That is compared when a
+   * run needs the sign-in, never stored on the link: both addresses can change after linking.
    */
+  async function isEligible(
+    channel: Channel | null,
+    readActor: (channel: Channel) => Promise<string | undefined> | string,
+    userId: string,
+  ): Promise<boolean> {
+    if (channel?.credentialMode !== 'per_user') return false;
+    if (!(await getSettings()).requireEmailMatch) return true;
+    const { channelId } = channel;
+    const externalUserId = await readActor(channel);
+    if (!externalUserId) return false;
+    const [{ email, missing }, user] = await Promise.all([
+      readSlackProfile(channel, externalUserId),
+      methods.getUserById(userId, 'email'),
+    ]);
+    if (email && user?.email && normalizeEmail(email) === normalizeEmail(user.email)) return true;
+    logger.warn('[backgroundSignIn] Channel run goes without the stored sign-in', {
+      userId,
+      channelId,
+      externalUserId,
+      reason: email ? 'email_mismatch' : missing,
+    });
+    return false;
+  }
+
+  /** While this is off it does nothing at all: what was stored before ends on its own dates. */
   async function remove(work: () => Promise<void>): Promise<void> {
-    if ((await getSettings()).enabled) return work();
-    void work().catch(() => undefined);
+    if ((await getSettings()).enabled) await work();
   }
 
   const revoke: BackgroundSignInHost['revoke'] = async (user, reason) => {
@@ -133,21 +183,33 @@ export function createBackgroundSignInHost({
       signIn,
       clientUrl,
       redirectUri,
-      /**
-       * In a shared channel another person's message can run as the owner, so only channels where
-       * every member acts as themselves count. Neither does a key that is gone by now.
-       */
       async runOfKey(keyId, userId) {
         const key = await methods.getAgentApiKeyById(keyId, userId);
+        /** A key that is gone by now starts nothing. One that ends later stops nothing. */
         if (!key) return null;
-        if (!key.binding) return 'apiKeys';
+        if (!key.binding) return { run: 'apiKeys' };
         if (key.binding.kind !== 'channel_run') return null;
-        const [channelId] = key.binding.id.split('/');
-        const channel = await methods.getAgentChannelMetadata(channelId);
-        return channel?.credentialMode === 'per_user' ? 'channels' : null;
+        const [channelId, runId] = key.binding.id.split('/');
+        const actorOf = async ({ tenantId }: Channel) => {
+          const run = await readChannelRun(tenantId || '_', channelId, runId);
+          return run?.principal.userId === userId ? run.admission.actor.externalUserId : undefined;
+        };
+        const check = async () =>
+          isEligible(await methods.getAgentChannelMetadata(channelId), actorOf, userId);
+        return (await check()) ? { run: 'channels', isEligible: check } : null;
+      },
+      /** Only Discord messages come this way, and Discord tells the app no confirmed email. */
+      async runOfChannelMessage() {
+        return (await getSettings()).requireEmailMatch ? null : { run: 'channels' };
       },
     }),
     require,
+    async requireInChannel(channel, externalUserId, userId) {
+      const { enabled, runs } = await getSettings();
+      if (!enabled || !runs.includes('channels')) return;
+      if (await isEligible(channel, () => externalUserId, userId))
+        await require('channels', userId);
+    },
     getUpstreamTokens: (user) =>
       signIn.source('automations', toBackgroundSignInPrincipal(user), 'checked'),
     async isBlocked(run, userId) {

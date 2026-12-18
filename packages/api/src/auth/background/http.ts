@@ -25,13 +25,22 @@ type RunRequest = Request & {
   apiKeyBound?: boolean;
 };
 
+/** A run that may carry its user's stored sign-in. */
+export interface EligibleRun {
+  run: BackgroundSignInRun;
+  /** Asked again whenever the run needs a token later on. Absent where nothing can change it. */
+  isEligible?(): Promise<boolean>;
+}
+
 export interface BackgroundSignInHttpDependencies {
   signIn: BackgroundSignIn;
   /** Where the identity provider returns to: the ordinary OpenID callback. */
   redirectUri: string;
   clientUrl: string;
   /** Which kind of run a key starts; null where it must not carry its owner's stored sign-in. */
-  runOfKey(keyId: string, userId: string): Promise<BackgroundSignInRun | null>;
+  runOfKey(keyId: string, userId: string): Promise<EligibleRun | null>;
+  /** The same for a message the trigger host brings from a channel. */
+  runOfChannelMessage(): Promise<EligibleRun | null>;
 }
 
 /** Express handlers. Each sits behind the authentication that fills the fields it reads. */
@@ -75,6 +84,7 @@ export function createBackgroundSignInHttp({
   clientUrl,
   redirectUri,
   runOfKey,
+  runOfChannelMessage,
 }: BackgroundSignInHttpDependencies): BackgroundSignInHttp {
   /** Read per request: a deployment without OpenID need not have a usable address here. */
   const cookieOptions = () => ({ path: new URL(redirectUri).pathname });
@@ -106,9 +116,9 @@ export function createBackgroundSignInHttp({
     };
 
   /** Which kind of unattended run a request is; null when its user sent it, or sent a token. */
-  async function runOf(req: RunRequest, user: IUser): Promise<BackgroundSignInRun | null> {
+  async function runOf(req: RunRequest, user: IUser): Promise<EligibleRun | null> {
     if (user.federatedTokens?.access_token) return null;
-    if (req.apiKeyId && !req.apiKeyBound) return 'apiKeys';
+    if (req.apiKeyId && !req.apiKeyBound) return { run: 'apiKeys' };
     const record = getBackgroundResponseWorkerRecord(req);
     const keyId = req.apiKeyId ?? record?.sourceKeyId;
     if (keyId) {
@@ -116,8 +126,8 @@ export function createBackgroundSignInHttp({
       if (!(await signIn.isEnabled())) return null;
       return runOfKey(keyId, record?.userId ?? toBackgroundSignInPrincipal(user).id);
     }
-    if (isChannelMessage(req)) return 'channels';
-    return isTriggered(req) ? 'automations' : null;
+    if (isChannelMessage(req)) return runOfChannelMessage();
+    return isTriggered(req) ? { run: 'automations' } : null;
   }
 
   return {
@@ -170,8 +180,9 @@ export function createBackgroundSignInHttp({
       try {
         const { user } = req;
         const worker = getBackgroundResponseWorkerRecord(req);
-        const run = user ? await runOf(req, user) : null;
-        if (!user || !run) return next();
+        const eligible = user ? await runOf(req, user) : null;
+        if (!user || !eligible) return next();
+        const { run, isEligible } = eligible;
         const principal = toBackgroundSignInPrincipal(user);
         /** A queued run is logged when a worker takes it up, not when it is accepted. */
         const queued = worker == null && req.body?.background === true;
@@ -181,7 +192,13 @@ export function createBackgroundSignInHttp({
         const provide = async (options?: Parameters<typeof source>[0]) =>
           (user.federatedTokens = await source(options));
         await provide();
-        bindUpstreamTokens(req, principal.id, provide);
+        bindUpstreamTokens(req, principal.id, async (options) => {
+          if (isEligible && !(await isEligible())) {
+            user.federatedTokens = undefined;
+            throw new BackgroundSignInRequiredError('not_eligible');
+          }
+          return provide(options);
+        });
       } catch (error) {
         if (error instanceof BackgroundSignInRequiredError) {
           /** Work its user already started goes on as it did before, without their token. */

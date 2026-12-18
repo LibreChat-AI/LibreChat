@@ -10,7 +10,9 @@ export type BackgroundSignInRequiredReason =
   | 'refused'
   | 'unreadable'
   | 'identity_mismatch'
-  | 'permission_lost';
+  | 'permission_lost'
+  /** The run's channel no longer lets it carry one. Signing in again does not change that. */
+  | 'not_eligible';
 
 /** The run needs the user's sign-in and has none it may use. Only the user can fix it. */
 export class BackgroundSignInRequiredError extends OpenIDReauthRequiredError {

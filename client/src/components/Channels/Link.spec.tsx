@@ -80,6 +80,21 @@ test('preview is read-only, clears the fragment, and requires explicit acceptanc
   ).not.toBeInTheDocument();
 });
 
+test('shows whose Slack account would act as the user, by name where Slack gives one', async () => {
+  api.preview.mockResolvedValue({ ok: true, value: { ...pending, actorName: 'Ada' } });
+  const props = { api, accountLabel: 'Account A', principalKey: 'tenant:user-a', ticket: 'ticket' };
+  const { unmount } = renderPage(<Link {...props} />);
+  expect(await screen.findByText('Ada')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_channel_links_slack_user')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_channel_link_slack_caution')).toBeInTheDocument();
+  unmount();
+
+  api.preview.mockResolvedValue({ ok: true, value: pending });
+  renderPage(<Link {...props} />);
+  expect(await screen.findByText('com_ui_channel_links_slack_user')).toBeInTheDocument();
+  expect(screen.getByText('com_ui_channel_link_slack_caution')).toBeInTheDocument();
+});
+
 test('expired or failed tickets cannot activate a link or expose server error text', async () => {
   api.preview.mockResolvedValue({ ok: false, error: { code: 'expired' } });
   renderPage(

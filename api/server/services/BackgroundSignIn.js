@@ -15,8 +15,10 @@ module.exports = createBackgroundSignInHost({
   methods,
   flights,
   flowSecret: process.env.CREDS_KEY,
-  // Both loaded on first use: these modules load services that load this one.
+  // All loaded on first use: these modules load services that load this one.
   getAppConfig: (options) => require('~/server/services/Config').getAppConfig(options),
+  readChannelRun: (...scope) => require('./ChannelAuthority').storage.read(...scope),
+  readSlackProfile: (...actor) => require('./ChannelAuthority').readSlackProfile(...actor),
   redirectUri,
   clientUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
   provider: createOpenIDBackgroundProvider({

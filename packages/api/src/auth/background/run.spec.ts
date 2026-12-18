@@ -53,6 +53,7 @@ async function run(
       revoke: jest.fn(),
     },
     runOfKey: async () => null,
+    runOfChannelMessage: async () => null,
     redirectUri: 'https://chat.example.test/oauth/openid/callback',
     clientUrl: 'https://chat.example.test',
   });

@@ -2,8 +2,8 @@ import { z } from 'zod';
 import { getTenantId } from '@librechat/data-schemas';
 import type { AgentTriggerExecutionResult } from '~/agents/triggers/host';
 import type { AdmittedInteraction } from './commands';
+import { DISCORD_ASK_EVENT, DISCORD_EVENT_SOURCE } from '~/agents/chat/origin';
 import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
-import { DISCORD_EVENT_SOURCE } from '~/agents/chat/origin';
 import { discordAskAnswer, discordAskTurn } from './ask';
 import { ownsGeneration } from '~/stream/metadata';
 import copy from './locales/en.json';
@@ -175,7 +175,7 @@ export function createDiscordAskGeneration(deps: {
           principal,
           event: {
             id,
-            type: 'discord.ask',
+            type: DISCORD_ASK_EVENT,
             occurredAt: at,
             source: { type: DISCORD_EVENT_SOURCE, id },
           },

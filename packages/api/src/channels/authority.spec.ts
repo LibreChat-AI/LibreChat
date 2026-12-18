@@ -33,7 +33,7 @@ import type {
   ChannelDeliveryPlan,
   ChannelRunLive,
 } from 'librechat-data-provider';
-import type { IUser, ChannelRunRecord } from '@librechat/data-schemas';
+import type { IUser, AgentChannelRecord, ChannelRunRecord } from '@librechat/data-schemas';
 import type { ChannelResponseCredentialDependencies } from './credentials';
 import type { BackgroundResponsesHost } from '~/agents/responses/host';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
@@ -60,7 +60,9 @@ let retirement: 'stopped' | 'pending';
 let artifactRead: () => Promise<void>;
 let nextSnapshot: ChannelRunSnapshot;
 let nextLive: ChannelRunLive | undefined;
-const requireSignIn = jest.fn(async (_userId: string) => undefined);
+const requireSignIn = jest.fn(
+  async (_channel: AgentChannelRecord, _externalUserId: string, _userId: string) => undefined,
+);
 let summarize: jest.Mock<Promise<ChannelRunSummary>, [ChannelRunRecord, ChannelRunSnapshot]>;
 let responseCredential: jest.Mock<Promise<string>, [ChannelRunRecord]>;
 let app: express.Express;
@@ -214,7 +216,7 @@ beforeEach(async () => {
     guard: handlers.service,
     resolvePrincipal: authority.resolvePrincipal,
     summarize: (run, snapshot) => summarize(run, snapshot),
-    requireSignIn: (userId) => requireSignIn(userId),
+    requireSignIn: (...run) => requireSignIn(...run),
     publicBaseUrl: 'http://127.0.0.1:3088/base',
     advance: async (run) => {
       if (advanceError) throw advanceError;
@@ -295,37 +297,16 @@ it(
       error: 'channel_sign_in_required',
       url: 'http://127.0.0.1:3088/base/background-sign-in',
     });
-    expect(requireSignIn).toHaveBeenCalledWith(String(users[0]._id));
+    expect(requireSignIn).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: 'channel', credentialMode: 'per_user' }),
+      'U1',
+      String(users[0]._id),
+    );
     expect((await post('runs/claim').send({ owner: 'worker' })).status).toBe(204);
 
     requireSignIn.mockRejectedValueOnce(new Error('store unavailable'));
     expect((await post('runs').send(event())).status).toBeGreaterThanOrEqual(500);
     await post('runs').send(event()).expect(201);
-  }),
-);
-
-it(
-  'asks for no sign-in in a shared channel, where a second member can run as its owner',
-  scoped(async () => {
-    await db.updateAgentChannel('channel', users[0].id, { credentialMode: 'shared' });
-    await link('U1', users[0]);
-    await link('U2', users[0]);
-    requireSignIn.mockClear();
-    requireSignIn.mockRejectedValue(new BackgroundSignInRequiredError('missing'));
-    try {
-      const admitted = await post('runs').send(event('U2')).expect(201);
-      const run = await storage.read(tenantId, 'channel', admitted.body.runId);
-      expect(run?.principal.userId).toBe(users[0].id);
-      const { body: lease } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
-      const { body } = await post(`runs/${admitted.body.runId}/response/prepare`)
-        .send({ fence: lease.fence })
-        .expect(200);
-      expect(body).toHaveProperty('apiKey');
-      expect(requireSignIn).not.toHaveBeenCalled();
-    } finally {
-      requireSignIn.mockReset();
-      requireSignIn.mockResolvedValue(undefined);
-    }
   }),
 );
 

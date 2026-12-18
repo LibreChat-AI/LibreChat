@@ -5,6 +5,7 @@ import type { AgentApiKeyBinding, AppConfig, IRole, IUser } from '@librechat/dat
 import type { BackgroundSignInHostDependencies } from './host';
 import { createBackgroundSignInHost, resolveBackgroundSignInOffer } from './host';
 import { createOpenIDRefreshFlightService } from '~/auth/openid/flight';
+import { captureChatTurnOrigin } from '~/agents/chat/origin';
 import { BackgroundSignInRequiredError } from './errors';
 
 /** Stored records are not read here, and the real cipher needs a key when its module loads. */
@@ -21,6 +22,15 @@ const user = {
   openidIssuer: issuer,
   role: 'USER',
 } as unknown as IUser;
+
+type Channel = NonNullable<
+  Awaited<ReturnType<BackgroundSignInHostDependencies['methods']['getAgentChannelMetadata']>>
+>;
+const channelOf = (credentialMode: Channel['credentialMode']): Channel => ({
+  channelId: 'channel',
+  revision: 'r',
+  credentialMode,
+});
 
 const flights = createOpenIDRefreshFlightService({
   db: {
@@ -57,17 +67,20 @@ function setup(section?: AppConfig['backgroundSignIn']) {
       }),
     ),
     getAgentChannelMetadata: jest.fn(
-      async (): Promise<{ credentialMode?: string } | null> => ({ credentialMode: 'per_user' }),
+      async (_channelId: string): Promise<Channel | null> => channelOf('per_user'),
     ),
   };
   const getAppConfig = jest.fn<
     ReturnType<BackgroundSignInHostDependencies['getAppConfig']>,
     Parameters<BackgroundSignInHostDependencies['getAppConfig']>
   >(async () => ({ backgroundSignIn: section }) as AppConfig);
+  const readSlackProfile = jest.fn(async () => ({}));
   const host = createBackgroundSignInHost({
     methods,
     getAppConfig,
     flights,
+    readChannelRun: async () => null,
+    readSlackProfile,
     provider: {
       issuer: () => issuer,
       authorizationUrl: jest.fn(),
@@ -79,10 +92,16 @@ function setup(section?: AppConfig['backgroundSignIn']) {
     redirectUri: 'https://chat.example.test/oauth/openid/callback',
     clientUrl: 'https://chat.example.test',
   });
-  return { host, methods, getAppConfig };
+  return { host, methods, getAppConfig, readSlackProfile };
 }
 
-const on = { enabled: true, maxAgeDays: 30, idleDays: 7, runs: ['channels' as const] };
+const on = {
+  enabled: true,
+  maxAgeDays: 30,
+  idleDays: 7,
+  runs: ['channels' as const],
+  requireEmailMatch: false,
+};
 
 describe('resolveBackgroundSignInOffer', () => {
   it('offers the sign-in only while an operator has it on', () => {
@@ -122,7 +141,7 @@ describe('createBackgroundSignInHost', () => {
     );
   });
 
-  it.each([
+  it.each<[Channel['credentialMode'] | 'deleted' | 'expired key', number]>([
     ['per_user', 401],
     ['shared', 200],
     ['deleted', 200],
@@ -130,7 +149,7 @@ describe('createBackgroundSignInHost', () => {
   ])('looks for the sign-in of a %s channel only when it is per_user', async (mode, status) => {
     const { host, methods } = setup({ ...on, runs: ['channels', 'apiKeys'] });
     methods.getAgentChannelMetadata.mockResolvedValue(
-      mode === 'deleted' ? null : { credentialMode: mode },
+      mode === 'deleted' || mode === 'expired key' ? null : channelOf(mode),
     );
     if (mode === 'expired key') methods.getAgentApiKeyById.mockResolvedValue(null);
     const app = express();
@@ -154,6 +173,46 @@ describe('createBackgroundSignInHost', () => {
     expect(methods.findToken).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
   });
 
+  it('asks no sign-in of a shared channel, whose runs would not carry it', async () => {
+    const { host } = setup(on);
+    const ask = (mode: Channel['credentialMode']) =>
+      host.requireInChannel(channelOf(mode), 'U1', 'user-1');
+
+    await expect(ask('shared')).resolves.toBeUndefined();
+    await expect(ask('per_user')).rejects.toMatchObject({ reason: 'missing' });
+  });
+
+  it.each([
+    ['looks for', false, 403],
+    ['never looks for', true, 200],
+  ])('%s the sign-in of a Discord run (emails must match: %s)', async (_name, match, status) => {
+    const { host, methods } = setup({
+      ...on,
+      runs: ['channels', 'automations'],
+      requireEmailMatch: match,
+    });
+    const asked = { agentTrigger: { event: { source: { type: 'discord' } } } };
+    const trigger = { origin: { delivery: { event: { type: 'discord.ask' } } } };
+    const app = express();
+    app.use(express.json());
+    app.post(
+      '/run',
+      (req, res, next) => {
+        captureChatTurnOrigin(req, { triggered: true, body: req.body });
+        void host.attach(Object.assign(req, { user }), res, next);
+      },
+      (_req, res) => {
+        res.json({ ran: true });
+      },
+    );
+
+    await request(app).post('/run').send(asked).expect(status);
+    /** Work such a run sent to the background comes back as a turn of its own. */
+    await request(app).post('/run').send({ agentCompletion: { trigger } });
+    await request(app).post('/run').send({ agentEventDelivery: { trigger } });
+    expect(methods.findToken).toHaveBeenCalledTimes(match ? 0 : 3);
+  });
+
   it('never blocks a user who does not sign in with OpenID', async () => {
     const { host, methods } = setup(on);
     methods.getUserById.mockResolvedValue({ ...user, provider: 'local' } as IUser);
@@ -173,6 +232,8 @@ describe('createBackgroundSignInHost', () => {
       createBackgroundSignInHost({
         flights,
         methods: setup().methods,
+        readChannelRun: jest.fn(),
+        readSlackProfile: jest.fn(),
         getAppConfig: async () => ({}) as AppConfig,
         provider: {
           issuer: () => undefined,
@@ -236,18 +297,18 @@ describe('createBackgroundSignInHost', () => {
       await expect(host.signOut(user, endSession)).rejects.toBe(failure);
     });
 
-    it('neither waits for the store nor fails with it while this is off', async () => {
-      const { host, methods } = setup();
-      const down = new Error('store unavailable');
-      methods.deleteTokens
-        .mockReturnValueOnce(new Promise(() => undefined))
-        .mockRejectedValue(down);
-      methods.getUserById.mockRejectedValue(down);
+    it('touches nothing but the session while this is off', async () => {
+      const { host, methods, readSlackProfile } = setup();
+      const failure = new Error('session store unavailable');
 
       expect(await host.signOut(user, async () => ended)).toBe(ended);
-      expect(await host.signOut(user, async () => ended)).toBe(ended);
-      await expect(host.revokeById('user-1', 'unlinked')).resolves.toBeUndefined();
-      await expect(host.recheck('user-1')).resolves.toBeUndefined();
+      await expect(host.signOut(user, () => Promise.reject(failure))).rejects.toBe(failure);
+      await host.revoke(user, 'signed_out');
+      await host.revokeById('user-1', 'unlinked');
+      await host.recheck('user-1');
+      await host.requireInChannel(channelOf('per_user'), 'U1', 'user-1');
+      for (const method of Object.values(methods)) expect(method).not.toHaveBeenCalled();
+      expect(readSlackProfile).not.toHaveBeenCalled();
     });
 
     it('only ends the session of a user with no OpenID sign-in', async () => {

@@ -673,6 +673,7 @@ interface:
 # from Settings > Integrations. Without a valid one the run is refused and the user is asked
 # to sign in again. Deploy the channel gateway before turning this on.
 # It applies to per-user channels, schedules, events and API-key runs, never to shared channels.
+# Turning this off leaves what is stored unused until its own dates end it.
 # Signing out or removing a channel link removes it for every kind of run and revokes it at the
 # provider, where it has a revocation endpoint. Some providers then end the user's other sessions
 # with this client too.
@@ -685,6 +686,14 @@ interface:
 #   # sent to /api/agents/v1/events with a user's API key. Adding `apiKeys` covers the other
 #   # Agents API calls, and stops them for every user who has not signed in this way.
 #   runs: ["channels", "automations"]
+#   # Whoever asks a channel agent for a link can have somebody else accept it. Their messages
+#   # then run as the person who accepted and carry that person's stored sign-in. With this on,
+#   # a link carries it only while the chat platform's confirmed email for the sender equals the
+#   # email of the linked account. Otherwise the link still works and runs go on without it.
+#   # Slack: add the optional bot scopes `users:read` and `users:read.email`, then reinstall the
+#   # app. Until then no Slack run carries a sign-in. Discord tells the app no email, so no
+#   # Discord run carries one while this is on.
+#   requireEmailMatch: false
 
 # Two-factor credential lifetimes in seconds (positive integers).
 # twoFactor:

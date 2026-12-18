@@ -1385,6 +1385,9 @@ export const backgroundSignInSchema = z.object({
   /** Runs that need it, and are refused without it. `apiKeys` is left out by default, because it
    *  stops every API key of a user who has not signed in. */
   runs: z.array(z.enum(BACKGROUND_SIGN_IN_RUNS)).default(['channels', 'automations']),
+  /** A channel link carries the sign-in only while the chat platform's confirmed email for the
+   *  person equals the email of the account they linked. Off, any link carries it. */
+  requireEmailMatch: z.boolean().default(false),
 });
 export type TBackgroundSignInConfig = z.infer<typeof backgroundSignInSchema>;
 

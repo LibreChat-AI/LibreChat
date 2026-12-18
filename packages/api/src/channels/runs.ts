@@ -57,9 +57,14 @@ export interface ChannelRunDependencies {
   ) => Promise<ChannelRunPrincipal | null>;
   /**
    * Throws `BackgroundSignInRequiredError` when the linked user must sign in before a run may act
-   * for them, so the run is refused here instead of failing after it started.
+   * for them, so the run is refused here instead of failing after it started. Asks nothing of a
+   * run that would not carry the sign-in, as in a shared channel.
    */
-  requireSignIn?: (userId: string) => Promise<void>;
+  requireSignIn?: (
+    channel: AgentChannelRecord,
+    externalUserId: string,
+    userId: string,
+  ) => Promise<void>;
   /** The response's state, and the answer so far, which the view carries but storage never sees. */
   advance: (run: ChannelRunRecord) => Promise<ChannelResponseProjection>;
   retireForAuthorityLoss: (run: ChannelRunRecord) => Promise<'stopped' | 'pending'>;
@@ -325,12 +330,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
   /** Where the linked user signs in when a run may not act for them yet. Throws on an outage. */
   const missingSignIn = async (
     channel: AgentChannelRecord,
+    { externalUserId }: ChannelRunAdmission['actor'],
     userId: string,
   ): Promise<string | null> => {
-    /** A shared channel's run never gets a stored sign-in, so it does not ask for one either. */
-    if (channel.credentialMode !== 'per_user') return null;
     try {
-      await deps.requireSignIn?.(userId);
+      await deps.requireSignIn?.(channel, externalUserId, userId);
       return null;
     } catch (error) {
       if (!(error instanceof BackgroundSignInRequiredError)) throw error;
@@ -619,7 +623,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(403).json({ error: 'channel_link_required' });
         return;
       }
-      const signInUrl = await missingSignIn(channel, principal.userId);
+      const signInUrl = await missingSignIn(channel, admission.actor, principal.userId);
       if (signInUrl) {
         res.status(403).json({ error: CHANNEL_SIGN_IN_REQUIRED, url: signInUrl });
         return;
@@ -738,7 +742,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       /** It ended after the message was admitted. Nothing has run, so the message ends here. */
       const signInUrl = run.execution?.apiKeyId
         ? null
-        : await missingSignIn(channel, run.principal.userId);
+        : await missingSignIn(channel, run.admission.actor, run.principal.userId);
       if (signInUrl) {
         if (!(await deps.storage.requestCancel(run, run.runId))) {
           res.status(409).json({ error: 'run_not_cancellable' });
