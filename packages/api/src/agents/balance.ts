@@ -1,10 +1,15 @@
+import { ViolationTypes } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { BalanceReservation, CheckBalanceDeps } from '~/middleware/checkBalance';
+import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
+import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types/http';
 import { getBackgroundResponseWorkerRecord } from './responses/worker';
+import { isPendingActionStale } from '~/stream/interfaces/IJobStore';
 import { checkBalance } from '~/middleware/checkBalance';
 import { createErrorResponse } from './openai/service';
+import { readResumeJob } from '~/schedules/resume';
 import { getBalanceConfig } from '~/app/config';
 import { AgentRunBalanceError } from './errors';
 import { countTokens } from '~/utils/tokenizer';
@@ -36,6 +41,12 @@ export interface AgentRunBalanceParams extends Owner {
 /** The same admission as a run asks for it: whose request it is, its host knows. */
 export type AgentRunAdmission = Omit<AgentRunBalanceParams, 'req' | 'res'>;
 
+export interface ResumeAdmissionDeps {
+  jobs: Pick<GenerationJobManagerClass, 'getJob'>;
+  /** The generation protocol an answer about this job is given in. */
+  getProtocol: (req: ServerRequest, job: GenerationJob) => number;
+}
+
 export interface AgentRunBalance {
   /**
    * Holds the estimated prompt cost of an API run against its owner's balance, as the chat UI
@@ -52,6 +63,15 @@ export interface AgentRunBalance {
    * it runs the full `admit` check.
    */
   admitBackground: (req: ServerRequest, res: Response, next: NextFunction) => Promise<void>;
+  /**
+   * Refuses to resume a paused run when its owner's balance is exhausted, whatever the decision:
+   * a rejection calls the model as well. Place it before the resume host, which claims the
+   * approval: a refused one stays pending and can be decided again. Only a live pause of this
+   * user is refused here; every other request is the host's to answer. Holds nothing.
+   */
+  admitResume: (
+    deps: ResumeAdmissionDeps,
+  ) => (req: ServerRequest, res: Response, next: NextFunction) => Promise<void>;
 }
 
 /** Bounds the walk over caller-supplied content; deeper structure is not prompt text. */
@@ -101,6 +121,20 @@ const insufficientQuota = createErrorResponse(
   'insufficient_quota',
   'insufficient_quota',
 );
+
+/** Whether the request decides the action this job waits on, and the job is the requester's. */
+function isPausedFor(req: ServerRequest, job: GenerationJob): boolean {
+  const { userId, tenantId, pendingAction } = job.metadata;
+  const { actionId, generationCreatedAt } = req.body;
+  return (
+    job.status === 'requires_action' &&
+    userId === req.user?.id &&
+    (tenantId == null || tenantId === req.user?.tenantId) &&
+    !isPendingActionStale({ pendingAction }) &&
+    pendingAction?.actionId === actionId &&
+    (generationCreatedAt == null || generationCreatedAt === job.createdAt)
+  );
+}
 
 export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalance {
   const reserve = async (
@@ -175,5 +209,23 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
       }
       res.status(429).json(insufficientQuota);
     },
+    admitResume:
+      ({ jobs, getProtocol }) =>
+      async (req, res, next) => {
+        const user = req.user?.id;
+        const conversationId: unknown = req.body?.conversationId;
+        if (!user || typeof conversationId !== 'string' || !conversationId) return next();
+        if (!getBalanceConfig(req.config)?.enabled) return next();
+        try {
+          const job = await readResumeJob(req, conversationId, jobs);
+          if (!job || !isPausedFor(req, job)) return next();
+          if (!(await isExhausted({ req, res, user, appConfig: req.config }))) return next();
+          const generationProtocolVersion = getProtocol(req, job);
+          res.set('x-librechat-generation-protocol', String(generationProtocolVersion));
+          res.status(429).json({ code: ViolationTypes.TOKEN_BALANCE, generationProtocolVersion });
+        } catch (error) {
+          next(error);
+        }
+      },
   };
 }

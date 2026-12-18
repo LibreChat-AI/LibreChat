@@ -8,6 +8,7 @@ import { isCancelKey, isReboundSubmitChord, splitOtherOption } from '../../../co
 import useArrivalFocus, { isFocusIdle } from '../../../react/parts/arrival';
 import { useOptionalChatSurface } from '../../../react/subagents/surface';
 import useAskQuestionsForm from '../../../react/parts/questionsForm';
+import { getSubmitFailure } from '../../../react/parts/ask';
 import { NAV_CLEARANCE } from '../rows';
 import AutoHeight from '../AutoHeight';
 import AskOptions from '../AskOptions';
@@ -48,6 +49,7 @@ export default function AskUserQuestions({
   const localize = useLocalize();
   const promptId = useId();
   const form = useAskQuestionsForm(actionId, questions, submitAskAnswer);
+  const failure = getSubmitFailure(form.status, 'com_ui_ask_answer_error');
   const composerBindings = useOptionalChatSurface()?.composerBindings;
   const { goToStep, selectOption } = form;
 
@@ -410,12 +412,10 @@ export default function AskUserQuestions({
           </fieldset>
         </div>
         <div className="shrink-0 px-3">
-          {(form.status === 'error' || form.status === 'expired') && (
+          {failure && (
             <div className="text-text-warning flex items-center gap-1.5 pt-2 text-xs">
               <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-              {form.status === 'expired'
-                ? localize('com_ui_approval_expired')
-                : localize('com_ui_ask_answer_error')}
+              {localize(failure)}
             </div>
           )}
           {showRemaining && (

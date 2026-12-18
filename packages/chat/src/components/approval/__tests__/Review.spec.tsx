@@ -242,6 +242,23 @@ describe('PendingToolApproval', () => {
       expect(submitToolApproval).toHaveBeenCalledTimes(2);
     });
 
+    test('an empty balance is named as the reason and Continue can be used again', async () => {
+      const { host, submitToolApproval } = createHost({ conversationId: 'conversation-1' });
+      renderWithHost(host);
+      await approveBoth();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      act(() =>
+        submitToolApproval.mock.calls[0][1].onError({
+          response: { status: 429, data: { code: 'token_balance' } },
+        }),
+      );
+      expect(screen.getByRole('alert')).toHaveTextContent('com_error_token_balance_hidden');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
+      expect(submitToolApproval).toHaveBeenCalledTimes(2);
+    });
+
     test('Continue does nothing while the host has no live conversation', async () => {
       const { host, submitToolApproval } = createHost(null);
       renderWithHost(host);
