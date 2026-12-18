@@ -188,6 +188,13 @@ export default function Comparison({ period, locale }: Props) {
         >
           <OGDialogTemplate
             title={selected.name}
+            onOpenAutoFocus={(event) => {
+              // Focusing the first control would open the definitions over the report.
+              if (event.target instanceof HTMLElement) {
+                event.preventDefault();
+                event.target.focus();
+              }
+            }}
             showCloseButton
             showCancelButton={false}
             main={<Item kind={selected.kind} itemId={selected.itemId} initialPeriod={period} />}
